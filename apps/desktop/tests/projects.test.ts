@@ -150,6 +150,7 @@ function hostModules(caps: string[], S: any, sessions: Map<string, any>, dataPla
       "./hosts": { isRemote: () => true, hostName: () => "devbox" },
       "./state": { S, sessions, upsert() {} },
       "./keys": { setSkiffAgentName() {} },
+      "../workspace/model": { setMainSkipperName() {} },
       "./renderRequest": { render() {} },
     },
     { Promise, JSON, Map, Set, Date, window: { setTimeout: () => 0 }, clearTimeout() {} },

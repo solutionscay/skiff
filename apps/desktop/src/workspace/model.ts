@@ -62,9 +62,17 @@ function skipperTitle(s: SessionInfo): string {
   return `${skipperBase(s)} · ${scopeName(s.skipper ?? "")}`;
 }
 
+/** The Skiff agent's name from Settings, for the Host being drawn; null
+ *  before that Host's Settings are read. loadSkiffAgent sets it. */
+let mainSkipper: () => string | null = () => "Admiral";
+export const setMainSkipperName = (name: () => string | null) => void (mainSkipper = name);
+
 /** A user or Skiff name wins. An agent label wins over its terminal title.
- *  A project Skipper shows its name and its project. */
+ *  A project Skipper shows its name and its project. The Skiff agent shows
+ *  its name from Settings: its pane has no rename. */
 export function taskTitle(s: SessionInfo): string {
+  const main = s.coordinator ? mainSkipper() : null;
+  if (main) return main;
   if (isProjectSkipper(s)) return skipperTitle(s);
   return s.name || (s.role === "agent" ? s.label || s.title : s.title || s.label) || agentName(s);
 }

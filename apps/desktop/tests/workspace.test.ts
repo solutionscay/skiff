@@ -486,3 +486,16 @@ test("Skipper split per Skipper: each keeps its own child; back on a Skipper, it
   // Closed stays closed.
   split.closeSplit(); go("bsk"); go("ask"); assert.equal(split.splitChild(), null);
 });
+
+test("the Skiff agent's title is its name from Settings, not its stored session name", () => {
+  const model = moduleFromSource("../src/workspace/model.ts", {}, {}, "");
+  const admiral = { id: "a", coordinator: true, name: "Skipper", role: "agent", label: "bash", title: "claude", command: "/bin/bash" };
+  const skipper = { id: "s", skipper: "skiff", name: "skiff Skipper", role: "agent", label: "bash", title: "claude", command: "/bin/bash" };
+  assert.equal(model.taskTitle(admiral), "Admiral");
+  model.setMainSkipperName(() => "Captain");
+  assert.equal(model.taskTitle(admiral), "Captain");
+  assert.equal(model.taskTitle(skipper), "Skipper · skiff");
+  // A Host whose Settings are not read yet shows the stored name.
+  model.setMainSkipperName(() => null);
+  assert.equal(model.taskTitle(admiral), "Skipper");
+});

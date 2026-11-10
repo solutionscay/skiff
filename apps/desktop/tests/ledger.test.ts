@@ -77,7 +77,7 @@ function skipper(remote: boolean, clock = { now: 0 }, caps = ["skipper", "skippe
   const calls: string[] = [];
   const errors: string[] = [];
   const S: any = { skiffAgent: { enabled: true, folder: "/home/me/skiff-agent", name: null, continue_on_restore: true }, agents: [] };
-  const coordinator = { id: "s1", coordinator: true, state: "idle", resume: true, input_gen: 0 };
+  const coordinator = { id: "s1", coordinator: true, name: "Admiral", state: "idle", resume: true, input_gen: 0 };
   const sessions = new Map<string, any>([["s1", coordinator]]);
   const mod = moduleFromSource(
     "../src/app/skiffAgent.ts",
@@ -90,6 +90,7 @@ function skipper(remote: boolean, clock = { now: 0 }, caps = ["skipper", "skippe
       "./hosts": { isRemote: () => remote, hostName: () => "devbox", checkShownHost() {} },
       "./state": { S, sessions, upsert() {} },
       "./keys": { setSkiffAgentName() {} },
+      "../workspace/model": { setMainSkipperName() {} },
       "./renderRequest": { render() {} },
       "../ui/alerts": { showError: (e: unknown) => errors.push(String(e)) },
       "../appearance/agentIcon": { agentKind: () => "shell" },

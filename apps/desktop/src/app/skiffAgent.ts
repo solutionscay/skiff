@@ -15,7 +15,7 @@ import { hostCan, hostInvoke } from "./hostCaps";
 import { checkShownHost, hostName, isRemote } from "./hosts";
 import { actionDialog } from "../ui/dialogParts";
 import { h } from "../ui/dom";
-import { scopeName } from "../workspace/model";
+import { scopeName, setMainSkipperName } from "../workspace/model";
 import { t, tn } from "../i18n";
 import { clockTime } from "../i18n/time";
 
@@ -106,6 +106,7 @@ export async function loadSkiffAgent() {
   const a = await hostInvoke<SkiffAgentSettings>("skipper", "get_skiff_agent").catch(() => null);
   S.skiffAgent = a;
   setSkiffAgentName(skiffAgentName());
+  setMainSkipperName(() => (S.skiffAgent ? skiffAgentName() : null));
 }
 
 export function skiffAgentName(): string {
@@ -634,7 +635,7 @@ let continued = new Set<string>();
  * Runs on each render. A restored Skiff agent pane continues the last
  * conversation in its folder when Settings says so. Only this pane: every
  * other pane restores as a shell and the user picks. A custom agent has no
- * continue line. A rename from Settings renames the running session too.
+ * continue line. The running session takes the name from Settings.
  */
 export function syncSkiffAgent() {
   // Not read yet: the default name is not a rename.
@@ -642,15 +643,19 @@ export function syncSkiffAgent() {
   const s = skiffAgentSession();
   const name = skiffAgentName();
   const word = skipperWord();
-  // Only a change in Settings renames it, and each project Skipper with its
-  // own word ("gesher Skipper"). A rename of the pane itself stays.
-  if (shownName !== null && shownName !== name && s && s.name !== name) rename(s.id, name);
+  // Its name lives in Settings and its pane has no rename. A session with
+  // another name (a change in Settings, or an old "Skipper" kept by a
+  // restore) takes the Settings name, once for each session and name.
+  if (s && s.name !== name && renamed !== `${s.id}\n${name}`) {
+    renamed = `${s.id}\n${name}`;
+    rename(s.id, name);
+  }
+  // Each project Skipper takes its own word ("gesher Skipper") after a change in Settings.
   if (shownWord !== null && shownWord !== word) {
     for (const p of projectSkippers()) {
       if (p.name !== projectSkipperName(p)) rename(p.id, projectSkipperName(p));
     }
   }
-  shownName = name;
   shownWord = word;
   heal(s);
   if (!s) return;
@@ -662,12 +667,13 @@ export function syncSkiffAgent() {
   openCall(s.input_gen ?? 0).catch(showError);
 }
 
-/** The name the last render saw, so a change from Settings shows. */
-let shownName: string | null = null;
+/** The word the last render saw, so a change from Settings shows. */
 let shownWord: string | null = null;
+/** The Skiff agent session and name of the last rename, so a failed rename does not go again on each render. */
+let renamed = "";
 
-hostFields(() => ({ shownName: null as string | null, shownWord: null as string | null, awaited: null as string | null, continued: new Set<string>(), retries: new Map<string,{tries:number;next:number}>(), handedTo: new Map<string,string>(), startError: null as string | null, remoteSeen: {id:"",at:0}, watchAsked: {id:"",at:0}, daemon: {protocol:null as number | null,at:0} }), () => ({ shownName, shownWord, awaited, continued, retries, handedTo, startError, remoteSeen, watchAsked, daemon }),
-  (f) => { ({ shownName, shownWord, awaited, continued, retries, handedTo, startError, remoteSeen, watchAsked, daemon } = f); });
+hostFields(() => ({ renamed: "", shownWord: null as string | null, awaited: null as string | null, continued: new Set<string>(), retries: new Map<string,{tries:number;next:number}>(), handedTo: new Map<string,string>(), startError: null as string | null, remoteSeen: {id:"",at:0}, watchAsked: {id:"",at:0}, daemon: {protocol:null as number | null,at:0} }), () => ({ renamed, shownWord, awaited, continued, retries, handedTo, startError, remoteSeen, watchAsked, daemon }),
+  (f) => { ({ renamed, shownWord, awaited, continued, retries, handedTo, startError, remoteSeen, watchAsked, daemon } = f); });
 
 function rename(id: string, name: string) {
   hostInvoke<SessionInfo>("session_lifecycle", "rename_session", { session: id, name })

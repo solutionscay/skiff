@@ -28,7 +28,7 @@ function page() {
   const hostCaps = moduleFromSource("../src/app/hostCaps.ts", core, g, "");
   const state = { S, sessions, upsert: () => {}, selectedWorktree: new Map(), removeErrors: new Map(), removing: new Set() };
   const hosts = { isRemote: () => false, hostName: () => "This computer", checkShownHost: () => true };
-  const skiffAgent = moduleFromSource("../src/app/skiffAgent.ts", { ...core, "./hostCaps": hostCaps, "./state": state, "./hosts": hosts, "./keys": { setSkiffAgentName: () => {} } }, g, "");
+  const skiffAgent = moduleFromSource("../src/app/skiffAgent.ts", { ...core, "./hostCaps": hostCaps, "./state": state, "./hosts": hosts, "./keys": { setSkiffAgentName: () => {} }, "../workspace/model": { setMainSkipperName: () => {} } }, g, "");
   const menus = moduleFromSource("../src/workspace/menus.ts", {
     ...core,
     "../app/hostCaps": hostCaps,
