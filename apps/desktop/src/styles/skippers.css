@@ -8,10 +8,10 @@
 }
 .sv-tab {
   display: flex; align-items: center; justify-content: center; gap: calc(6 * var(--u));
-  border: 0; color: var(--text-dim);
+  border: 0; color: var(--text-3);
 }
 .sv-tab + .sv-tab { border-left: 1px solid var(--rule); }
-.sv-tab:hover { color: var(--text-2); }
+.sv-tab:hover { color: var(--text); }
 .sv-count { color: var(--state-waiting-text); font-family: var(--mono); letter-spacing: 0; }
 
 /* A Skipper: 60px, three lines of the row grid. The face; line 1 is the
