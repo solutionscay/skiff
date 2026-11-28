@@ -53,12 +53,19 @@ function rasterLayer(uri: string, pixels: number): Promise<string> {
   });
 }
 
-function faceDrawing(scope: string | null, seed: number, color: string): SVGElement {
+/**
+ * A face's drawing. A `sample` (a random face in Settings › Appearance or in
+ * Avatar…) is drawn once: its finish stays an SVG image, with no PNG and no
+ * cache entry. A PNG costs about 27 ms of canvas drawing and encoding on the
+ * page's thread for each face, and a strip of new samples on each Settings
+ * open blocked the page's paint and scroll for about half a second.
+ */
+function faceDrawing(scope: string | null, seed: number, color: string, sample = false): SVGElement {
   // Four pixels per SVG unit at device scale keep the row size ladder sharp,
   // including CSS zoom. The image has a 16-unit margin for fur and shadows.
   const pixels = Math.ceil(256 * (window.devicePixelRatio || 1));
   const key = JSON.stringify([scope, seed, finish, color, pixels]);
-  let template = faces.get(key);
+  let template = sample ? undefined : faces.get(key);
   if (!template) {
     const holder = document.createElement("span");
     holder.innerHTML = scope === null ? admiralAvatar(finish) : skipperAvatar(scope, seed, finish);
@@ -83,11 +90,17 @@ function faceDrawing(scope: string | null, seed: number, color: string): SVGElem
         image.setAttribute("height", "64");
         const uri = "data:image/svg+xml," + encodeURIComponent(new XMLSerializer().serializeToString(source));
         image.setAttribute("href", uri);
-        const ready = rasterLayer(uri, pixels);
-        rasterized.set(image, ready);
-        void ready.then((png) => image.setAttribute("href", png));
+        if (!sample) {
+          const ready = rasterLayer(uri, pixels);
+          rasterized.set(image, ready);
+          void ready.then((png) => image.setAttribute("href", png));
+        }
         layer.replaceWith(image);
       }
+    }
+    if (sample) {
+      template.setAttribute("style", avatarStyle(scope ?? "Admiral", scope === null ? 0 : seed));
+      return template;
     }
     if (faces.size >= FACE_CACHE_SIZE) faces.delete(faces.keys().next().value!);
     faces.set(key, template);
@@ -204,7 +217,7 @@ export function skipperFace(scope: string | null, px: number, seed?: number, pai
     }
   }
   ensureDefs();
-  face.appendChild(faceDrawing(scope, n ?? 0, color));
+  face.appendChild(faceDrawing(scope, n ?? 0, color, seed !== undefined));
   return face;
 }
 
