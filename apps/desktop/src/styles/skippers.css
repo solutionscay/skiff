@@ -1,7 +1,8 @@
 /* The side panel's two views: the tree and the Skippers list. The toggle sits
-   over both, 32px like a section head. The view on is lit, the other plain. */
+   over both, one row high like the pane heads and the Tasks | Schedules bar.
+   The view on is lit, the other plain. */
 #sidebar-view {
-  height: calc(32 * var(--u)); flex-shrink: 0;
+  height: var(--row); flex-shrink: 0;
   display: grid; grid-template-columns: 1fr 1fr;
   border-bottom: 1px solid var(--rule);
 }
