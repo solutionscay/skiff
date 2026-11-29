@@ -419,12 +419,6 @@ pub(crate) async fn set_font_size(size: Option<u8>) -> Result<Appearance, String
     .await
 }
 
-/// Sets Mission control's filter: only the running sessions, or all.
-#[tauri::command]
-pub(crate) async fn set_mission_filter(running: bool) -> Result<(), String> {
-    blocking(move || config::set_mission_filter(running)).await
-}
-
 /// Sets the app's language: a code such as `es`, or `null` for the system language.
 #[tauri::command]
 pub(crate) async fn set_language(language: Option<String>) -> Result<(), String> {

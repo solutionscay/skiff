@@ -118,7 +118,7 @@ test("the key map: plain keys on the board, the caret's keys in the search, acti
   assert.equal(on("ArrowDown", null, true), "down");
   assert.equal(on("Enter", null, true), "go");
   // The action keys keep their meaning in both places.
-  const acts: [string, G.BoardCommand][] = [["palette", "search"], ["mission-control", "close"], ["maximize", "go-max"], ["focus-mode", "running"], ["next-waiting", "next-waiting"], ["ledger", "panel"], ["project-menu", "menu"], ["settings", "settings"], ["skiff-agent", "skipper"], ["session-next", "down"], ["session-prev", "up"], ["list-project", "left"], ["list-back", "right"]];
+  const acts: [string, G.BoardCommand][] = [["palette", "search"], ["mission-control", "close"], ["maximize", "go-max"], ["next-waiting", "next-waiting"], ["ledger", "panel"], ["project-menu", "menu"], ["settings", "settings"], ["skiff-agent", "skipper"], ["session-next", "down"], ["session-prev", "up"], ["list-project", "left"], ["list-back", "right"]];
   for (const [a, cmd] of acts) {
     assert.equal(on("x", a), cmd, a);
     assert.equal(on("x", a, true), cmd, `${a} in the search`);

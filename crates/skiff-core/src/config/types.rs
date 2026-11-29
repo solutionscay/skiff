@@ -27,9 +27,6 @@ pub struct Appearance {
     /// Linux: `header-bar` or `menu-bar`. Absent: the header bar on GNOME,
     /// else the menu bar. The app reads it when the window opens.
     pub menu_layout: Option<String>,
-    /// Mission control's filter: `running` shows only the sessions that work
-    /// or wait, `all` shows every session. Absent: `running`.
-    pub mission_filter: Option<String>,
     /// The app's language, as a code such as `es`. A language Skiff has no
     /// words for shows English. Absent: the system language. The app reads
     /// it when the window opens.

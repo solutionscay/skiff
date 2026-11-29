@@ -7,10 +7,9 @@
  * session has no string. A string takes its child's state color, and a
  * working string's dashes march toward the child. missionLayout.ts places it all.
  *
- * Running / All at the right of the search (#133): Running dims every card,
- * cluster and string that is not working or waiting. Nothing moves. The choice is stored in
- * `[appearance] mission_filter`, so the board opens with the last one, also
- * after a restart. With none stored: Running.
+ * One view: every card shows as it is. Only an exited session (state done)
+ * dims, with its string, and a cluster or plan whose sessions all exited.
+ * Nothing moves.
  * Ctrl+Shift+P searches the cards and dims the rest. The search stays until
  * Esc clears it, so a close and an open keep it.
  *
@@ -34,7 +33,7 @@
  * opens and closes it.
  */
 
-import { invoke, pageRoute, routeOf, withinHost } from "../platform/invoke";
+import { pageRoute, routeOf, withinHost } from "../platform/invoke";
 
 import type { Project, SessionInfo } from "../platform/types";
 import { keyLabel } from "../app/keys";
@@ -103,7 +102,6 @@ const createState = () => ({
   view: { x: 0, y: 0, z: 1 } as G.View,
   panelOpen: true,
   keptFor: undefined as string | null | undefined,
-  running: true,
   m: { g: { admiral: null, fleets: [], projects: [] }, sess: new Map(), projects: new Map(), members: new Map(), rows: new Map(), strs: [], found: null, idx: indexLedger([]) } as Model,
   placed: { cards: new Map(), clusters: new Map(), plans: [], rungs: new Map(), at: new Map(), trunk: null } as G.Placed,
   cards: new Map<string, HTMLElement>(),
@@ -120,7 +118,7 @@ export type BoardState = typeof missionState;
 
 const appZoom = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--zoom")) || 1;
 
-// ---- The search and Running / All, in the app's top bar ----
+// ---- The search, in the app's top bar ----
 
 /**
  * The search, in the app's top bar where the palette field sits; it shows
@@ -135,51 +133,8 @@ search.setAttribute("aria-label", t("mission.search"));
 const find = h("label", "tb-cell mission-find");
 find.appendChild(search);
 document.getElementById("open-switcher")?.after(find);
-const scope = h("div", "mission-scope");
-scope.setAttribute("role", "group");
-scope.setAttribute("aria-label", t("mission.scopeAria"));
-const allCount = h("span", "mission-scope-n");
-const runningCount = h("span", "mission-scope-n");
-const scopeAll = h("button", "mission-scope-btn");
-scopeAll.append(t("mission.all"), allCount);
-const scopeRunning = h("button", "mission-scope-btn");
-scopeRunning.append(h("span", "mission-scope-dot"), t("mission.running"), runningCount);
-for (const [b, on] of [[scopeRunning, true], [scopeAll, false]] as const) {
-  b.type = "button";
-  b.tabIndex = -1;
-  // The keys stay where they are: on the board or in the search.
-  b.addEventListener("mousedown", (e) => e.preventDefault());
-  b.addEventListener("click", (e) => {
-    // Inside the search's label: the click must not go on to the search.
-    e.preventDefault();
-    setRunning(on, true);
-  });
-  scope.appendChild(b);
-}
-find.appendChild(scope);
-
-/** A session that works or waits. An idle session, a shell at its prompt and an exited one are not. */
-const isRunning = (s: SessionInfo) => s.state === "working" || s.state === "waiting";
-
-/** Shows Running or All. `store`: a change by the user, kept in the config. */
-function setRunning(on: boolean, store = false) {
-  if (store && on !== missionState.running) invoke("set_mission_filter", { running: on }).catch(console.error);
-  missionState.running = on;
-  scopeAll.setAttribute("aria-pressed", String(!on));
-  scopeRunning.setAttribute("aria-pressed", String(on));
-  if (!root.hidden) draw();
-}
-setRunning(true);
-
-/** The stored filter, from `[appearance] mission_filter` when the app starts. Only `all` shows all. */
-export function restoreRunning(filter: string | null | undefined) {
-  setRunning(filter !== "all");
-}
-
-/** The Running key here: only the running sessions stand out, or all. */
-export function toggleRunning() {
-  setRunning(!missionState.running, true);
-}
+/** A session whose program and shell exited. Only these dim. */
+const isDone = (s: SessionInfo) => s.state === "done";
 
 // ---- The model: the graph from the sessions, the projects and the ledger ----
 
@@ -325,9 +280,9 @@ function createFrame(c: Connection) {
     ...kept, drawTicks, cardName, stateWord, ownerOf, onToggle: togglePanel,
   });
   const renderer = createRenderer(state, { items, strings }, {
-    model: () => model(frames.size > 1), isRunning, stateWord, cardName, faces, key,
+    model: () => model(frames.size > 1), isDone, stateWord, cardName, faces, key,
     numberOffset: () => missionState.numbered.length,
-    dimmed: s => (state.running && !isRunning(s)) || (!!state.m.found && !state.m.found.has(s.id)),
+    dimmed: s => isDone(s) || (!!state.m.found && !state.m.found.has(s.id)),
     lookOf(id) {
       const kids = state.m.strs.filter(x => x.from === id).map(x => state.m.sess.get(x.to)!);
       const child = kids.find(s => s.state === "waiting") ?? kids[0];
@@ -395,15 +350,12 @@ function draw() {
   missionState.placed.cards.clear();
   missionState.placed.clusters.clear();
   missionState.numbered = [];
-  let all = 0;
-  let running = 0;
   const faults: string[] = [];
   for (const f of ordered) {
     const { state, c } = f;
     const up = c.phase === "up";
     f.route = routeOf(c.entry)!;
     withinHost(f.route, () => {
-      state.running = missionState.running;
       const sig = boardSignature(Date.now(), multi, c, f.route.generation);
       if (sig !== state.drawnSig) {
         f.renderer.draw();
@@ -411,11 +363,6 @@ function draw() {
         drawHostHead(f);
       }
       if (!up) return;
-      for (const s of state.m.sess.values()) {
-        if (state.m.found && !state.m.found.has(s.id)) continue;
-        all++;
-        if (isRunning(s)) running++;
-      }
       missionState.numbered.push(...state.numbered.map(f.key));
       if (!hostCan("ledger")) faults.push(t("mission.noLedgerFault", { host: hostName() }));
     });
@@ -429,8 +376,6 @@ function draw() {
   if (!missionState.cards.has(missionState.lit ?? "")) {
     missionState.lit = G.navNearest(missionState.placed.cards, old ? { x: old.x + old.w / 2, y: old.y + old.h / 2 } : { x: 0, y: 0 });
   }
-  allCount.textContent = String(all);
-  runningCount.textContent = String(running);
   fault.hidden = !faults.length;
   fault.textContent = faults.join(" · ");
   if (missionState.lit) light(missionState.lit, false, false);
@@ -492,7 +437,7 @@ function boardSignature(now: number, multi: boolean, c: Connection, generation: 
   const secs = treeSections(multi).map((sec) => [sec.fleet ?? "", sec.projects.map((p) => p.name)]);
   const ledger = hostCan("ledger") ? ledgerRows() : [];
   const since = [...sessions.values()].map((s) => sinceText(s, now));
-  return JSON.stringify([[...sessions.values()], ledger, secs, since, missionState.running, search.value, hostCan("ledger"), hostName(), multi, c.phase, generation, missionState.numbered.length, S.skiffAgent?.skippers_order]);
+  return JSON.stringify([[...sessions.values()], ledger, secs, since, search.value, hostCan("ledger"), hostName(), multi, c.phase, generation, missionState.numbered.length, S.skiffAgent?.skippers_order]);
 }
 
 function tick() {
@@ -513,7 +458,7 @@ export function missionOpen(): boolean {
 }
 
 export const { missionKey, pickSkipper, toggleSearch } = createKeyboard(missionState, { root, find, search }, {
-  missionOpen, light, go, fit, zoomBy, draw, toggleRunning, nextWaitingCard, togglePanel, openMenu,
+  missionOpen, light, go, fit, zoomBy, draw, nextWaitingCard, togglePanel, openMenu,
 });
 
 const topbar = () => document.getElementById("topbar");
@@ -530,7 +475,6 @@ export const board = {
     missionState.paused = false;
 
     search.title = t("mission.searchTip", { key: keyLabel("palette") });
-    scope.title = t("mission.scopeTip", { key: keyLabel("focus-mode") });
     const route = pageRoute();
     missionState.lit = focus && route ? keyOf(route.entry, focus) : null;
     draw();
