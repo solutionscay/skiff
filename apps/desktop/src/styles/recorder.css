@@ -60,19 +60,21 @@ body.kbd .rec-line.lit:focus-within, body.kbd .mission:focus .rec-line.lit { out
 .rec-row .rec-name { padding-left: calc((var(--x1) + 28) * var(--u)); }
 .rec-row.k-request .rec-name, .rec-row.k-fold .rec-name, .rec-row.k-inbound .rec-name { padding-left: calc((var(--x1) + 12) * var(--u)); }
 .rec-row.k-task:not(:has(.d2)) .rec-name { padding-left: calc((var(--x1) + 12) * var(--u)); }
-.rec-v { position: absolute; top: 0; bottom: 0; width: 0; border-left: 1px solid var(--rule-strong); }
+.rec-v { position: absolute; top: 0; bottom: 0; width: 1px; --ink: var(--rule-strong); background: var(--ink); }
 .rec-v.v1 { left: calc(var(--x1) * var(--u)); }
 .rec-v.v2 { left: calc((var(--x1) + 16) * var(--u)); }
 .rec-v.last { bottom: 50%; }
-.rec-stub { position: absolute; top: 50%; width: calc(8 * var(--u)); height: 0; border-top: 1px solid var(--rule-strong); }
+.rec-stub { position: absolute; top: 50%; width: calc(8 * var(--u)); height: 1px; --ink: var(--rule-strong); background: var(--ink); }
 .rec-stub.d1 { left: calc(var(--x1) * var(--u)); }
 .rec-stub.d2 { left: calc((var(--x1) + 16) * var(--u)); }
 .rec-row:is(.k-request, .k-fold, .k-inbound) .rec-stub.d1, .rec-row.k-task .rec-stub.d1 { width: calc(8 * var(--u)); }
-:is(.rec-v, .rec-stub).l-quiet { border-color: var(--rule-strong); }
-:is(.rec-v, .rec-stub).l-held { border-style: dotted; border-color: var(--state-done); }
-:is(.rec-v, .rec-stub).l-dotted { border-style: dotted; border-color: var(--state-idle); }
-:is(.rec-v, .rec-stub).l-solid { border-color: var(--state-working); }
-:is(.rec-v, .rec-stub).l-waiting { border-color: var(--state-waiting); }
+:is(.rec-v, .rec-stub).l-held { --ink: var(--state-done); }
+:is(.rec-v, .rec-stub).l-dotted { --ink: var(--state-idle); }
+:is(.rec-v, .rec-stub).l-solid { --ink: var(--state-working); }
+:is(.rec-v, .rec-stub).l-waiting { --ink: var(--state-waiting); }
+/* Dotted: 1px dots, 2px apart. */
+.rec-v:is(.l-held, .l-dotted) { background: repeating-linear-gradient(to bottom, var(--ink) 0 1px, transparent 1px 3px); }
+.rec-stub:is(.l-held, .l-dotted) { background: repeating-linear-gradient(to right, var(--ink) 0 1px, transparent 1px 3px); }
 /* The lane head's rail, from under the face to the first row. */
 .rec-lane[aria-expanded="true"]::after { content: ""; position: absolute; left: calc((16 + var(--face) / 2) * var(--u)); top: calc(50% + var(--face) / 2 * var(--u)); bottom: 0; border-left: 1px solid var(--rule-strong); }
 
@@ -145,3 +147,7 @@ body.kbd .rec-box:focus { outline: 1px solid var(--text); outline-offset: 1px; }
 .rec.narrow .rec-lane .sk-state { display: none; }
 .rec.narrow .rec-foot { height: calc(80 * var(--u)); flex-direction: column; }
 .rec.narrow .rec-foot-name { width: 100%; border-right: 0; border-bottom: 1px solid var(--rule); }
+/* An end label that would run past the window's edge: inside the bar's visible end, on the row's ground. */
+.rec-end.inside { transform: translateX(-100%); padding: 0 calc(6 * var(--u)); background: var(--item); }
+.rec-line.band .rec-end.inside { background: var(--state-waiting-bg); }
+.rec-line.lit .rec-end.inside { background: var(--sel); }

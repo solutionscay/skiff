@@ -187,6 +187,7 @@ function showView() {
     for (const f of frames.values()) f.panel.hidden = true;
     for (const f of frames.values()) f.state.paused = true;
     recorder.show(selected()?.id ?? null);
+    draw();
   } else {
     recorder.hide();
     draw();
@@ -406,7 +407,12 @@ function placeFrame(f: HostFrame, { box, dx, dy }: ReturnType<typeof G.hostFrame
 }
 
 function draw() {
-  if (view === "recorder") return recorder.draw();
+  if (view === "recorder") {
+    const none = !hostCan("ledger");
+    fault.hidden = !none;
+    fault.textContent = none ? t("mission.noLedgerFault", { host: hostName() }) : "";
+    return recorder.draw();
+  }
   drawCrew();
 }
 
@@ -575,7 +581,10 @@ export const board = {
     missionState.paused = false;
     // Focus mode and maximize leave the top bar inert. The board shows it, and its search is in it.
     topbar()?.toggleAttribute("inert", false);
-    if (view === "recorder") recorder.show(recorderFocus);
+    if (view === "recorder") {
+      recorder.show(recorderFocus);
+      draw();
+    }
     else if (frames.size > 1) fit();
     else openView();
     if (view === "crew") light(missionState.lit, false);

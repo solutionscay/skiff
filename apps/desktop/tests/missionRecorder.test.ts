@@ -87,6 +87,8 @@ test("a following window keeps its length and pad as time passes; back stops it,
   const r1 = M.range(w, later);
   assert.equal(r1.end - r1.start, r0.end - r0.start);
   assert.equal((later - r1.start) / (r1.end - r1.start), (NOW - r0.start) / (r0.end - r0.start));
+  // A tenth back from a following window stops it.
+  assert.equal(M.pan(w, -1.5 * MIN, NOW, reach).follow, false);
   w = M.pan(w, -5 * MIN, NOW, reach);
   assert.equal(w.follow, false);
   assert.equal(M.pan(w, 3 * MIN, NOW, reach).follow, false);

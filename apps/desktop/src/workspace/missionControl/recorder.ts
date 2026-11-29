@@ -19,7 +19,7 @@ import { t, tn } from "../../i18n";
 import { axisTime, clockTime, localMidnight, zoneOffset } from "../../i18n/time";
 import { openLedgerResult } from "../../terminal/peek";
 import { ledgerRows, titleOf, type Entry } from "../ledgerStore";
-import { NEED, needWord, taskTargets, units, type Target } from "../ledgerModel";
+import { needWord, taskTargets, units, type Target } from "../ledgerModel";
 import { fuzzy, taskTitle } from "../model";
 import { skipperFace } from "../skipperFace";
 import { skipperStateWord } from "../skippersView";
@@ -94,7 +94,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   let lastTimeDraw = 0;
   let dragging = false;
   let shown = false;
-  const nodes = new Map<string, { el: HTMLElement; sig: string; bar: HTMLElement; end: HTMLElement }>();
+  const nodes = new Map<string, { el: HTMLElement; sig: string; bar: HTMLElement; end: HTMLElement; endSig?: string }>();
   let matched: Set<string> | null = null;
 
   const z = () => appZoom();
@@ -320,7 +320,8 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   const laneRailX = (lane: M.Lane) => 16 + (lane.kind === "admiral" ? 40 : lane.kind === "fleet" ? 28 : 20) / 2;
 
   /** The end label: the duration and the words, the chips, and the result chip. */
-  function drawEnd(end: HTMLElement, x: M.Row, now: number) {
+  function drawEnd(n: { end: HTMLElement; endSig?: string }, x: M.Row, now: number) {
+    const end = n.end;
     const parts: HTMLElement[] = [];
     const span = x.bar.end - x.bar.start;
     if (x.kind === "fold") parts.push(h("span", "rec-words", tn("recorder.done", x.count ?? 0, { time: dur(span) })));
@@ -342,6 +343,10 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       b.dataset.result = x.r.uid;
       parts.push(b);
     }
+    // Only a changed label is built again: an unchanged tick keeps the nodes.
+    const sig = parts.map((p) => p.outerHTML).join("");
+    if (sig === n.endSig) return;
+    n.endSig = sig;
     end.replaceChildren(...parts);
   }
 
@@ -391,7 +396,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       if (sig !== n.sig) {
         n.sig = sig;
         if (l.kind === "lane") drawLane(n.el, l);
-        else Object.assign(n, drawRow(n.el, l, i));
+        else Object.assign(n, drawRow(n.el, l, i), { endSig: undefined });
       }
       n.el.style.top = `${tops[i]}px`;
       n.el.style.height = `${heights[i]}px`;
@@ -410,7 +415,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   }
 
   /** A bar and its end label at the window's scale. A bar clips at the window's edges; its label stays at the visible end. */
-  function placeBar(n: { bar: HTMLElement; end: HTMLElement }, row: M.Row, x: (ms: number) => number, least: number, tw: number, now: number) {
+  function placeBar(n: { bar: HTMLElement; end: HTMLElement; endSig?: string }, row: M.Row, x: (ms: number) => number, least: number, tw: number, now: number) {
     const b = row.bar;
     const endAt = row.r.state === "done" || row.kind === "fold" || row.r.closed_at ? b.end : now;
     let x0 = x(b.start);
@@ -424,13 +429,15 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     n.bar.style.left = `${x0}px`;
     n.bar.style.width = `${Math.max(1, x1 - x0)}px`;
     n.end.style.left = `${x1}px`;
-    drawEnd(n.end, { ...row, bar: { ...b, end: endAt } }, now);
+    drawEnd(n, { ...row, bar: { ...b, end: endAt } }, now);
+    // A label that would run past the window's edge sits inside it, at the visible end.
+    n.end.classList.toggle("inside", x1 + n.end.offsetWidth > tw);
   }
 
   const axisLabels = new Map<number, HTMLElement>();
   function drawAxis(start: number, end: number, tw: number, now: number, x: (ms: number) => number) {
     const step = M.tickStep(end - start);
-    const at = M.ticks(start, end, step, step >= 3600000 ? zoneOffset(start) : 0);
+    const at = M.ticks(start, end, step, zoneOffset(start));
     const nx = x(now);
     const seen = new Set<number>();
     for (const ms of at) {
@@ -528,6 +535,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     const handle = target.closest(".rec-handle");
     const onBox = target.closest(".rec-box");
     const from = M.range(win, now);
+    const p0 = M.pad(win.len);
     const x0 = e.clientX;
     const t0 = msAt(x0);
     let moved = false;
@@ -537,9 +545,9 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       if (!moved && Math.abs(ev.clientX - x0) < 3) return;
       moved = true;
       const t1 = msAt(ev.clientX);
-      if (handle?.classList.contains("l")) win = M.between(Math.min(t1, from.end - M.pad(win.len) - M.MIN_LEN), from.end - M.pad(win.len), now, reachStart);
+      if (handle?.classList.contains("l")) win = M.between(Math.min(t1, from.end - p0 - M.MIN_LEN), from.end - p0, now, reachStart);
       else if (handle) win = M.between(from.start, Math.max(t1, from.start + M.MIN_LEN), now, reachStart);
-      else if (onBox) win = M.pan({ ...win, follow: false, at: from.end - M.pad(win.len) }, t1 - t0, now, reachStart);
+      else if (onBox) win = M.pan({ ...win, follow: false, at: from.end - p0 }, t1 - t0, now, reachStart);
       else win = M.between(Math.min(t0, t1), Math.max(t0, t1), now, reachStart);
       drawLines(now);
     };
@@ -727,7 +735,5 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       nodes.clear();
       dataSig = "";
     },
-    /** For the board's search and Next waiting. */
-    hasNeed: () => lanes.some((l) => l.rows.some((x) => x.band && NEED[x.st])),
   };
 }

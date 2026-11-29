@@ -47,19 +47,20 @@ const clampLen = (len: number) => Math.min(MAX_LEN, Math.max(MIN_LEN, len));
 
 /**
  * A window after a move: an end at now, past it, or within 10% of the
- * length from now follows. No end before the reach's start plus the length,
- * unless the reach is shorter than the window.
+ * length from now follows. `back`: the person moved it back, so it stops
+ * following, unless it cannot go back further. No end before the reach's
+ * start plus the length, unless the reach is shorter than the window.
  */
-export function settle(w: Win, now: number, reachStart: number): Win {
+export function settle(w: Win, now: number, reachStart: number, back = false): Win {
   const len = clampLen(w.len);
-  let at = Math.max(w.at, Math.min(now, reachStart + len));
-  if (at >= now - 0.1 * len) return { len, at: now, follow: true };
+  const at = Math.min(now, Math.max(w.at, Math.min(now, reachStart + len)));
+  if (at >= now || (!back && at >= now - 0.1 * len)) return { len, at: now, follow: true };
   return { len, at, follow: false };
 }
 
-/** The window moved by `ms`: back when negative. */
+/** The window moved by `ms`: back when negative. A move back stops following; a move toward now follows again within 10%. */
 export const pan = (w: Win, ms: number, now: number, reachStart: number): Win =>
-  settle({ ...w, at: (w.follow ? now : w.at) + ms }, now, reachStart);
+  settle({ ...w, at: (w.follow ? now : w.at) + ms }, now, reachStart, ms < 0);
 
 /** The window `f` times as long. A following window keeps following; another keeps its middle. */
 export function zoom(w: Win, f: number, now: number, reachStart: number): Win {
@@ -245,9 +246,10 @@ export function taskMarks(l: Look, now: number): Pick<Row, "bar" | "band" | "lin
     return r.state === "done" ? out("done", held(r)) : out(r.state === "pending" ? "pending" : "idle", "dotted");
   }
   if (r.state === "done") {
+    // Failed wins; a pane that went says so before the outcome it left.
     if (r.outcome === "failed") chips.push("failed");
-    else if (r.outcome === "interrupted" || r.outcome === "unobserved") chips.push(r.outcome);
     else if (r.gone_at) chips.push("gone");
+    else if (r.outcome === "interrupted" || r.outcome === "unobserved") chips.push(r.outcome);
     if (!r.result_exists && r.flushed_at) chips.push("flushed");
     return out(r.outcome === "failed" ? "failed" : "done", held(r));
   }
