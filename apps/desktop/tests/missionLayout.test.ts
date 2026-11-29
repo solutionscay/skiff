@@ -105,8 +105,10 @@ test("the key map: plain keys on the board, the caret's keys in the search, acti
   assert.equal(on("ArrowUp"), "up");
   assert.equal(on("ArrowRight"), "right");
   assert.equal(on("ArrowLeft"), "left");
-  assert.equal(on(" "), null);
   assert.equal(on("Enter"), "go");
+  // The Recorder's keys: Shift+Enter, Space, Page Up, Page Down and End.
+  assert.equal(G.boardCommand("Enter", null, false, false, { ...none, shift: true }), "go-alt");
+  assert.deepEqual([" ", "PageUp", "PageDown", "End"].map((k) => on(k)), ["space", "page-back", "page-fwd", "end"]);
   assert.equal(on("Home"), "fit");
   assert.equal(on("="), "zoom-in");
   assert.equal(on("-"), "zoom-out");
@@ -114,11 +116,11 @@ test("the key map: plain keys on the board, the caret's keys in the search, acti
   assert.equal(on("Escape", null, false, true), "clear-search", "the first Esc clears the search");
   assert.equal(on("Escape", null, true, true), "clear-search");
   // In the search, Left, Right, Space and Home move the caret; Up and Down still move on the board.
-  for (const k of ["ArrowLeft", "ArrowRight", " ", "Home", "-"]) assert.equal(on(k, null, true), null, k);
+  for (const k of ["ArrowLeft", "ArrowRight", " ", "Home", "End", "PageUp", "-"]) assert.equal(on(k, null, true), null, k);
   assert.equal(on("ArrowDown", null, true), "down");
   assert.equal(on("Enter", null, true), "go");
   // The action keys keep their meaning in both places.
-  const acts: [string, G.BoardCommand][] = [["palette", "search"], ["mission-control", "close"], ["maximize", "go-max"], ["next-waiting", "next-waiting"], ["ledger", "panel"], ["project-menu", "menu"], ["settings", "settings"], ["skiff-agent", "skipper"], ["session-next", "down"], ["session-prev", "up"], ["list-project", "left"], ["list-back", "right"]];
+  const acts: [string, G.BoardCommand][] = [["palette", "search"], ["mission-control", "close"], ["maximize", "go-max"], ["focus-mode", "view"], ["next-waiting", "next-waiting"], ["ledger", "panel"], ["project-menu", "menu"], ["settings", "settings"], ["skiff-agent", "skipper"], ["session-next", "down"], ["session-prev", "up"], ["list-project", "left"], ["list-back", "right"]];
   for (const [a, cmd] of acts) {
     assert.equal(on("x", a), cmd, a);
     assert.equal(on("x", a, true), cmd, `${a} in the search`);

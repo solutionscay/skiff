@@ -115,6 +115,14 @@ function wordOf(e: Entry, watch: { state: WatchState } | null): Word {
   return { key: "exited", text: t("skippers.wordExited"), mark: mark(SHELL) };
 }
 
+/** The list's state word for a coordinator: "grand" for the Skiff agent, else its scope. `null`: no Skipper runs. */
+export function skipperStateWord(owner: string): { key: string; text: string } | null {
+  const e = skipperEntries(true).find((x) => ownerOf(x) === owner);
+  if (!e?.s) return null;
+  const w = wordOf(e, watchOf(e));
+  return { key: w.key, text: w.text };
+}
+
 /** The time today, else the day: "Oct 29". */
 const when = (ms: number) => (ms ? compactWhen(ms) : "");
 

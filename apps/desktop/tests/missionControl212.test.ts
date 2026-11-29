@@ -53,10 +53,11 @@ function harness() {
   };
   const imports = {
     "./missionControl/interact": interact, "./missionControl/persistence": persistence, "./missionControl/render": graphRenderer, "./missionControl/panel": {createPanel: () => ({drawPanel() {}, read() {}})},
+    "./missionControl/recorder": { createRecorder: () => ({ root: new El(), draw() {}, run: () => false, show() {}, hide() {}, reset() {} }) },
     "./missionLayout": G,
     "./missionControl/model": { sinceText: () => "", matchText: () => "shared" },
     "./model": { fuzzy: (q: string, text: string) => text.includes(q) ? 1 : -1 },
-    "../platform/invoke": { routeOf: (i: number) => routes[i], pageRoute: () => current,
+    "../platform/invoke": { invoke: () => Promise.resolve(), routeOf: (i: number) => routes[i], pageRoute: () => current,
       withinHost: (route: typeof current, run: () => unknown) => {
         const prev = current; current = route;
         try { return run(); } finally { current = prev; }

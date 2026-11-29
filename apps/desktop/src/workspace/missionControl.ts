@@ -10,6 +10,12 @@
  * One view: every card shows as it is. Only an exited session (state done)
  * dims, with its string, and a cluster or plan whose sessions all exited.
  * Nothing moves.
+ *
+ * Crew | Recorder at the right of the search (#306): Crew is this graph; the
+ * Recorder (missionControl/recorder.ts) puts the ledger's work on a time
+ * axis. The choice is stored in `[appearance] mission_view`, so the board
+ * opens on the last one, also after a restart. With none stored: Crew. The
+ * focus mode key switches them. While one view shows, the other does no work.
  * Ctrl+Shift+P searches the cards and dims the rest. The search stays until
  * Esc clears it, so a close and an open keep it.
  *
@@ -33,7 +39,7 @@
  * opens and closes it.
  */
 
-import { pageRoute, routeOf, withinHost } from "../platform/invoke";
+import { invoke, pageRoute, routeOf, withinHost } from "../platform/invoke";
 
 import type { Project, SessionInfo } from "../platform/types";
 import { keyLabel } from "../app/keys";
@@ -59,6 +65,7 @@ import { indexLedger, type LedgerIndex } from "./missionControl/state";
 import { createPersistence } from "./missionControl/persistence";
 import { createRenderer } from "./missionControl/render";
 import { createPanel } from "./missionControl/panel";
+import { createRecorder, type RecHost } from "./missionControl/recorder";
 import { attachPointer, createNavigation, createKeyboard, type Pan } from "./missionControl/interact";
 
 /** How often the open board reads the graph and the lit screen again. */
@@ -133,6 +140,75 @@ search.setAttribute("aria-label", t("mission.search"));
 const find = h("label", "tb-cell mission-find");
 find.appendChild(search);
 document.getElementById("open-switcher")?.after(find);
+
+// ---- Crew | Recorder, at the right of the search ----
+
+type MissionView = "crew" | "recorder";
+let view: MissionView = "crew";
+const recorder = createRecorder({ parent: root, search, appZoom, focusBoard: () => root.focus(), hosts: recorderHosts });
+const tabs = h("div", "mission-views");
+tabs.setAttribute("role", "tablist");
+tabs.setAttribute("aria-label", t("mission.viewAria"));
+const tabFor = new Map<MissionView, HTMLButtonElement>();
+for (const [v, key] of [["crew", "mission.viewCrew"], ["recorder", "mission.viewRecorder"]] as const) {
+  const b = h("button", "mission-view", t(key));
+  b.type = "button";
+  b.tabIndex = -1;
+  b.setAttribute("role", "tab");
+  // The keys stay where they are: on the board or in the search.
+  b.addEventListener("mousedown", (e) => e.preventDefault());
+  b.addEventListener("click", (e) => {
+    // Inside the search's label: the click must not go on to the search.
+    e.preventDefault();
+    setView(v, true);
+  });
+  tabs.appendChild(b);
+  tabFor.set(v, b);
+}
+find.appendChild(tabs);
+
+/** Shows Crew or the Recorder. `store`: a change by the user, kept in the config. */
+function setView(v: MissionView, store = false) {
+  if (store && v !== view) invoke("set_mission_view", { view: v }).catch(console.error);
+  view = v;
+  for (const [k, b] of tabFor) {
+    b.classList.toggle("on", k === v);
+    b.setAttribute("aria-selected", String(k === v));
+  }
+  root.classList.toggle("recording", v === "recorder");
+  canvas.hidden = v === "recorder";
+  if (root.hidden) return;
+  showView();
+}
+
+/** Puts the chosen view on the open board, and stops the other. */
+function showView() {
+  if (view === "recorder") {
+    for (const f of frames.values()) f.panel.hidden = true;
+    for (const f of frames.values()) f.state.paused = true;
+    recorder.show(selected()?.id ?? null);
+    draw();
+  } else {
+    recorder.hide();
+    draw();
+    fit();
+    light(missionState.lit, false);
+  }
+}
+setView("crew");
+/** The session the board opened on, for the Recorder's first light. */
+let recorderFocus: string | null = null;
+
+/** The stored view, from `[appearance] mission_view` when the app starts. Only `recorder` shows the Recorder. */
+export function restoreView(stored: string | null | undefined) {
+  setView(stored === "recorder" ? "recorder" : "crew");
+}
+
+/** The focus mode key here: Crew or the Recorder. */
+export function toggleView() {
+  setView(view === "crew" ? "recorder" : "crew", true);
+}
+
 /** A session whose program and shell exited. Only these dim. */
 const isDone = (s: SessionInfo) => s.state === "done";
 
@@ -295,6 +371,11 @@ function createFrame(c: Connection) {
 }
 
 function drawHostHead({ c, head }: HostFrame) {
+  head.replaceChildren(...hostHeadParts(c));
+}
+
+/** A Host frame's head: its icon, name, and its counts or its connection's state. Read inside the Host. */
+function hostHeadParts(c: Connection): Node[] {
   const name = titleOfHost(c);
   const status = h("span", "mission-roll");
   if (c.phase === "up") {
@@ -305,7 +386,23 @@ function drawHostHead({ c, head }: HostFrame) {
   } else {
     status.textContent = t(c.phase === "failed" ? "hosts.needsAttention" : "connect.connecting", { host: name });
   }
-  head.replaceChildren(hostIcon(c.endpoint !== null), h("span", "name", name), status);
+  return [hostIcon(c.endpoint !== null), h("span", "name", name), status];
+}
+
+/** The Hosts the Recorder draws, in Host order: one block of lanes each, framed as Crew frames them. */
+function recorderHosts(): RecHost[] {
+  return orderedConnections().map((c) => {
+    const route = routeOf(c.entry);
+    const within = <T,>(fn: () => T): T => (route ? withinHost(route, fn) : fn());
+    return {
+      key: String(c.entry), up: c.phase === "up", within,
+      head: () => within(() => hostHeadParts(c)),
+      focus() {
+        c.folded = false;
+        focusConnection(c, false);
+      },
+    };
+  });
 }
 
 /** The graph stays in Host coordinates. Only navigation and fit use canvas coordinates. */
@@ -331,6 +428,16 @@ function placeFrame(f: HostFrame, { box, dx, dy }: ReturnType<typeof G.hostFrame
 }
 
 function draw() {
+  if (view === "recorder") {
+    const faults = recorderHosts().filter((x) => x.up).flatMap((x) => x.within(() => (hostCan("ledger") ? [] : [t("mission.noLedgerFault", { host: hostName() })])));
+    fault.hidden = !faults.length;
+    fault.textContent = faults.join(" · ");
+    return recorder.draw();
+  }
+  drawCrew();
+}
+
+function drawCrew() {
   const connections = orderedConnections();
   const multi = connections.length > 1;
   const framed = multi || connections[0]?.phase !== "up";
@@ -385,6 +492,7 @@ function draw() {
 
 function selected() { return targets.get(missionState.lit ?? ""); }
 function drawPanel() {
+  if (view === "recorder") return;
   const target = selected();
   for (const f of frames.values()) {
     f.state.lit = target?.frame === f ? target.id : null;
@@ -394,6 +502,7 @@ function drawPanel() {
   }
 }
 async function read() {
+  if (view === "recorder") return;
   const f = selected()?.frame;
   if (f && liveRoute(f.route)) await withinHost(f.route, f.detail.read);
 }
@@ -459,6 +568,7 @@ export function missionOpen(): boolean {
 
 export const { missionKey, pickSkipper, toggleSearch } = createKeyboard(missionState, { root, find, search }, {
   missionOpen, light, go, fit, zoomBy, draw, nextWaitingCard, togglePanel, openMenu,
+  toggleView, recorder: (cmd) => view === "recorder" && recorder.run(cmd),
 });
 
 const topbar = () => document.getElementById("topbar");
@@ -469,7 +579,11 @@ const topbar = () => document.getElementById("topbar");
  */
 export const board = {
   root,
-  go,
+  /** To the lit session, or with the Recorder the lit row's pane. */
+  go(max = false) {
+    if (view === "recorder") recorder.run(max ? "go-max" : "go");
+    else go(max);
+  },
   /** Builds the board lit on `focus` and reads its screen once. Shows nothing. */
   async prepare(focus: string | null) {
     missionState.paused = false;
@@ -477,6 +591,9 @@ export const board = {
     search.title = t("mission.searchTip", { key: keyLabel("palette") });
     const route = pageRoute();
     missionState.lit = focus && route ? keyOf(route.entry, focus) : null;
+    // The Recorder draws once the root shows: it measures its width.
+    recorderFocus = focus;
+    if (view === "recorder") return;
     draw();
     if (frames.size === 1) await read();
   },
@@ -485,9 +602,13 @@ export const board = {
     missionState.paused = false;
     // Focus mode and maximize leave the top bar inert. The board shows it, and its search is in it.
     topbar()?.toggleAttribute("inert", false);
-    if (frames.size > 1) fit();
+    if (view === "recorder") {
+      recorder.show(recorderFocus);
+      draw();
+    }
+    else if (frames.size > 1) fit();
     else openView();
-    light(missionState.lit, false);
+    if (view === "crew") light(missionState.lit, false);
     window.clearInterval(missionState.timer);
     missionState.timer = window.setInterval(tick, TICK);
   },
@@ -502,6 +623,8 @@ export const board = {
     window.clearInterval(missionState.timer);
     topbar()?.toggleAttribute("inert", document.body.classList.contains("focus-mode"));
     root.hidden = true;
+    recorder.hide();
+    recorder.reset();
     missionState.pan = null;
     canvas.classList.remove("panning");
     for (const f of frames.values()) {
