@@ -12,8 +12,10 @@
 .mission.recording .mission-panel { display: none; }
 .mission-canvas[hidden] { display: none; }
 
-.rec { flex: 1; min-height: 0; display: flex; flex-direction: column; --name-w: calc(320 * var(--u)); font-size: calc(12px * var(--zoom, 1)); }
+.rec { flex: 1; min-height: 0; display: flex; --name-w: calc(320 * var(--u)); font-size: calc(12px * var(--zoom, 1)); }
 .rec[hidden] { display: none; }
+/* The name column, the timeline and the navigator; Needs you and Results at the right. */
+.rec-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 /* The name column and the timeline scroll up and down together. The axis head stays. No scrollbar: the wheel and the keys scroll. */
 .rec-scroll { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; scrollbar-width: none; position: relative; }
 .rec-scroll::-webkit-scrollbar { display: none; }
@@ -151,3 +153,53 @@ body.kbd .rec-box:focus { outline: 1px solid var(--text); outline-offset: 1px; }
 .rec-end.inside { transform: translateX(-100%); padding: 0 calc(6 * var(--u)); background: var(--item); }
 .rec-line.band .rec-end.inside { background: var(--state-waiting-bg); }
 .rec-line.lit .rec-end.inside { background: var(--sel); }
+
+/* A Host block's head, as Crew frames a Host: on --head, a rule above it. */
+.rec-host { background: var(--head); border-top: 1px solid var(--rule-strong); border-bottom: 1px solid var(--rule); box-sizing: border-box; cursor: default; }
+.rec-host:hover { background-image: none; }
+.rec-host .rec-name { width: 100%; border-right: 0; gap: calc(8 * var(--u)); color: var(--text); }
+.rec-host .rec-name .mission-roll { margin-left: auto; }
+.rec-host .rec-time { display: none; }
+.rec-lane:first-child, .rec-host + .rec-lane { border-top: 0; }
+
+/* The bar's track: a pan of the navigator moves it as one transform until the drag ends. */
+.rec-track { position: absolute; inset: 0; transform-origin: 0 0; }
+.rec-track > .rec-end, .rec-axis-track > .rec-tick { transform-origin: 0 50%; }
+.rec-track > .rec-start { transform-origin: 100% 50%; }
+.rec-axis-track { position: absolute; inset: 0; transform-origin: 0 0; }
+
+/* "sent ×N": at the bar's left end, before it. */
+.rec-start { position: absolute; top: 0; height: 100%; display: flex; align-items: center; padding-right: calc(4 * var(--u)); transform: translateX(-100%); font: calc(11px * var(--zoom, 1)) var(--mono); white-space: nowrap; }
+.rec-start[hidden] { display: none; }
+/* A commit chip: the short ref, in the mono face. */
+.rec-commit { font-family: var(--mono); color: var(--text-2); }
+
+/* Needs you and Results: 280px at zoom 1, the same model as the Ledger panel. */
+.rec-side { width: calc(280 * var(--u)); flex-shrink: 0; display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--rule-strong); background: var(--item); }
+.rec-side-head { flex-shrink: 0; height: calc(20 * var(--u)); display: flex; align-items: center; gap: calc(8 * var(--u)); padding: 0 calc(16 * var(--u)); background: var(--head); border-bottom: 1px solid var(--rule); font-size: calc(11px * var(--zoom, 1)); font-weight: 600; color: var(--text-2); }
+.rec-side-head ~ .rec-side-head { border-top: 1px solid var(--rule); }
+.rec-side-count { margin-left: auto; font: 400 calc(11px * var(--zoom, 1)) var(--mono); color: var(--text-3); }
+.rec-side-list { overflow-y: auto; scrollbar-width: none; }
+.rec-side-list::-webkit-scrollbar { display: none; }
+.rec-needs { flex-shrink: 0; max-height: 50%; }
+.rec-results { flex: 1; min-height: 0; }
+/* A strip: 40px, the owner's face beside two 20px lines. */
+.rec-item { height: calc(40 * var(--u)); display: grid; grid-template-columns: calc(20 * var(--u)) minmax(0, 1fr); grid-template-rows: calc(20 * var(--u)) calc(20 * var(--u)); column-gap: calc(8 * var(--u)); align-items: center; padding: 0 calc(16 * var(--u)); border-bottom: 1px solid var(--rule); box-sizing: border-box; cursor: pointer; }
+.rec-item:hover { background-image: linear-gradient(var(--hover), var(--hover)); }
+.rec-item > .skipper-face { grid-row: 1 / 3; align-self: center; }
+.rec-item.lit { background: var(--sel); box-shadow: inset 2px 0 0 var(--sel-bar); }
+.rec-need { background: var(--state-waiting-bg); }
+.rec-need.lit { background: color-mix(in srgb, var(--state-waiting-bg) 80%, var(--sel-bar)); }
+.rec-item-line { display: flex; align-items: center; gap: calc(6 * var(--u)); min-width: 0; white-space: nowrap; overflow: hidden; }
+.rec-item-title { color: var(--text); overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; }
+.rec-need .rec-item-title { color: var(--state-waiting-text); }
+.rec-item-line .agent-icon, .rec-item-line .rec-result { flex-shrink: 0; }
+.rec-item-line .rec-result { margin-left: auto; }
+.rec-item-words { font: calc(11px * var(--zoom, 1)) var(--mono); color: var(--text-3); overflow: hidden; text-overflow: ellipsis; }
+.rec-need .rec-item-words { color: var(--state-waiting-text); display: block; }
+.rec-res.failed .rec-item-outcome { color: var(--error); }
+.rec-item-at { margin-left: auto; }
+
+/* Below 900px at zoom 1: Needs you and Results go under the timeline as one band, Needs you first. */
+.rec.stacked { flex-direction: column; }
+.rec.stacked .rec-side { width: auto; max-height: 40%; border-left: 0; border-top: 1px solid var(--rule-strong); }

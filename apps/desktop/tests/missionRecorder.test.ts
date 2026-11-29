@@ -114,3 +114,21 @@ test("ticks take the round step that gives eight labels or fewer", () => {
   assert.deepEqual(M.ticks(5 * MIN + 1, 20 * MIN, 5 * MIN), [10 * MIN, 15 * MIN, 20 * MIN]);
   assert.deepEqual([M.minBar(60 * MIN), M.minBar(4 * 60 * MIN), M.minBar(8 * 60 * MIN)], [4, 8, 8]);
 });
+
+test("Needs you takes the Ledger's order; a wait found on open has no age, a new one counts from when the view saw it", () => {
+  const units: any[] = [
+    { r: row({ id: 900 }), st: "exited", look: look(row({ id: 900 }), "exited"), closed: null },
+    { r: row({ id: 901 }), st: "approval", look: look(row({ id: 901 }), "approval", session("waiting")), closed: null },
+    { r: row({ id: 902, state: "blocked" }), st: "blocked", look: look(row({ id: 902, state: "blocked" }), "blocked", session("idle")), closed: null },
+    { r: row({ id: 903 }), st: "approval", look: look(row({ id: 903 }), "approval", session("waiting")), closed: null },
+  ];
+  const lanes = M.buildLanes({ units, seeds: [], session: () => undefined, now: NOW });
+  assert.deepEqual(M.needRows(lanes).map((x) => [x.st, x.r.id]), [["approval", 901], ["approval", 903], ["blocked", 902], ["exited", 900]]);
+  // Found on open: no age. Seen later: counts from then. Ended: gone, so a later wait counts again.
+  let seen = M.waitsSeen(new Map(), ["a"], NOW, true);
+  seen = M.waitsSeen(seen, ["a", "b"], NOW + MIN, false);
+  assert.deepEqual([...seen], [["a", null], ["b", NOW + MIN]]);
+  seen = M.waitsSeen(seen, ["b"], NOW + 2 * MIN, false);
+  seen = M.waitsSeen(seen, ["a", "b"], NOW + 3 * MIN, false);
+  assert.deepEqual([...seen], [["a", NOW + 3 * MIN], ["b", NOW + MIN]]);
+});

@@ -159,6 +159,8 @@ export type RowKind = "request" | "handoff" | "inbound" | "task" | "fold";
 export interface Row {
   key: string;
   kind: RowKind;
+  /** The Host block the row is in: its key, "" with one Host. */
+  host: string;
   lane: string;
   /** The tree step under the lane head: 1 for a run's head or a lone task, 2 for its rows. */
   depth: number;
@@ -192,6 +194,10 @@ export interface Row {
   finished: boolean;
   /** A wait, for the session's words: the program's kind and message. */
   wait: { cause: string | null; kind: string | null; msg: string | null } | null;
+  /** The commit the task names, from `commit_ref`. `null`: none, or an older Host. */
+  commit: string | null;
+  /** The sends into its pane, from the ledger's deliveries. 0: unknown, from an older Host. */
+  sends: number;
 }
 
 export type LaneKind = "admiral" | "fleet" | "project";
@@ -199,6 +205,8 @@ export type LaneKind = "admiral" | "fleet" | "project";
 export interface LaneSeed {
   /** The ledger owner: "grand", a project, or "fleet:<name>". */
   owner: string;
+  /** The Skippers list's word for the live Skipper, read in its Host. */
+  word?: { key: string; text: string } | null;
   kind: LaneKind;
   name: string;
   /** The live Skipper, if one runs. */
@@ -206,6 +214,8 @@ export interface LaneSeed {
 }
 
 export interface Lane extends LaneSeed {
+  /** The Host block: its key, "" with one Host. */
+  host: string;
   rows: Row[];
   /** It has open work, so the live rule shows it open. */
   open: boolean;
@@ -220,6 +230,8 @@ export interface RecorderInput {
   seeds: LaneSeed[];
   session: (id: string) => SessionInfo | undefined;
   now: number;
+  /** The Host block's key: it starts each key, so two Hosts' rows never meet. "" with one Host. */
+  host?: string;
 }
 
 const ms = (s: string | null | undefined) => (s ? Date.parse(s) : NaN);
@@ -283,17 +295,21 @@ function handoffLink(l: Look): LinkKind {
 
 const WAITS_ON_YOU = new Set<State>(["approval", "blocked", "interrupted", "gone", "exited"]);
 
-function blank(kind: RowKind, lane: string, r: Entry, run: string, depth: number): Row {
+/** The key prefix of a Host block. */
+const hk = (host: string) => (host ? `${host}|` : "");
+
+function blank(kind: RowKind, host: string, lane: string, r: Entry, run: string, depth: number): Row {
   return {
-    key: `${kind}:${r.uid}`, kind, lane, depth, r, look: null, st: "sent", run, pane: null, samePane: false,
+    key: `${hk(host)}${kind}:${r.uid}`, kind, host, lane, depth, r, look: null, st: "sent", run: hk(host) + run, pane: null, samePane: false,
     bar: { start: ms(r.sent_at), end: ms(r.sent_at), kind: "span" }, band: false, link: "quiet", rail: "quiet",
     need: null, stalled: false, chips: [], reported: null, result: r.result_exists, finished: r.bucket === "finished", wait: null,
+    commit: r.commit_ref?.trim() || null, sends: r.sends ?? 0,
   };
 }
 
-function taskRow(l: Look, lane: string, run: string, depth: number, prev: Entry | null, now: number, finished: boolean): Row {
+function taskRow(l: Look, host: string, lane: string, run: string, depth: number, prev: Entry | null, now: number, finished: boolean): Row {
   const r = l.r;
-  const row = blank("task", lane, r, run, depth);
+  const row = blank("task", host, lane, r, run, depth);
   Object.assign(row, taskMarks(l, now));
   row.look = l;
   row.st = l.st;
@@ -313,12 +329,13 @@ function reportCount(kids: Look[]): Row["reported"] {
 /** The lanes and their rows, before folds. Rows in a lane keep the ledger's order. */
 export function buildLanes(input: RecorderInput): Lane[] {
   const { units, seeds, now } = input;
+  const host = input.host ?? "";
   const lanes = new Map<string, Lane>();
   const lane = (owner: string): Lane => {
     let l = lanes.get(owner);
     if (!l) {
       const kind: LaneKind = owner === "grand" ? "admiral" : owner.startsWith("fleet:") ? "fleet" : "project";
-      l = { owner, kind, name: owner.startsWith("fleet:") ? owner.slice(6) : owner, session: null, rows: [], open: false, waiting: 0, working: 0 };
+      l = { owner, kind, host, name: owner.startsWith("fleet:") ? owner.slice(6) : owner, session: null, rows: [], open: false, waiting: 0, working: 0 };
       lanes.set(owner, l);
     }
     return l;
@@ -328,8 +345,7 @@ export function buildLanes(input: RecorderInput): Lane[] {
   /** A hand-off's tasks, in the target's lane under a plan row with the sender's face. */
   const inbound = (h: Look, finished: boolean) => {
     const target = lane(h.r.project);
-    const head = blank("inbound", target.owner, h.r, h.r.uid, 1);
-    head.key = `inbound:${h.r.uid}`;
+    const head = blank("inbound", host, target.owner, h.r, h.r.uid, 1);
     head.face = h.r.owner === "grand" ? null : h.r.owner;
     head.look = h;
     head.st = h.st;
@@ -339,7 +355,7 @@ export function buildLanes(input: RecorderInput): Lane[] {
     target.rows.push(head);
     let prev: Entry | null = null;
     for (const k of h.kids ?? []) {
-      target.rows.push(taskRow(k, target.owner, h.r.uid, 2, prev, now, finished));
+      target.rows.push(taskRow(k, host, target.owner, h.r.uid, 2, prev, now, finished));
       prev = k.r;
     }
   };
@@ -348,12 +364,12 @@ export function buildLanes(input: RecorderInput): Lane[] {
     const finished = !!u.closed;
     const owner = lane(u.r.owner);
     if (u.look && u.r.kind === "task") {
-      owner.rows.push(taskRow(u.look, owner.owner, u.r.uid, 1, null, now, finished));
+      owner.rows.push(taskRow(u.look, host, owner.owner, u.r.uid, 1, null, now, finished));
       continue;
     }
     // A run with a head: the request line, then its rows.
     const kids = u.look ? [] : u.kids ?? [];
-    const req = blank("request", owner.owner, u.r, u.r.uid, 1);
+    const req = blank("request", host, owner.owner, u.r, u.r.uid, 1);
     req.look = u.look ?? null;
     req.st = u.st;
     req.bar = spanOf(u.r, now);
@@ -372,7 +388,7 @@ export function buildLanes(input: RecorderInput): Lane[] {
     let prev: Entry | null = null;
     for (const k of kids) {
       if (k.r.kind === "handoff") {
-        const row = blank("handoff", owner.owner, k.r, u.r.uid, 2);
+        const row = blank("handoff", host, owner.owner, k.r, u.r.uid, 2);
         row.look = k;
         row.st = k.st;
         row.face = k.r.project;
@@ -385,10 +401,10 @@ export function buildLanes(input: RecorderInput): Lane[] {
         prev = null;
         continue;
       }
-      owner.rows.push(taskRow(k, owner.owner, u.r.uid, 2, prev, now, finished));
+      owner.rows.push(taskRow(k, host, owner.owner, u.r.uid, 2, prev, now, finished));
       prev = k.r;
     }
-    req.link = owner.rows.filter((x) => x.run === u.r.uid && x !== req).reduce<LinkKind>((a, x) => strongest(a, x.link), "quiet");
+    req.link = owner.rows.filter((x) => x.run === req.run && x !== req).reduce<LinkKind>((a, x) => strongest(a, x.link), "quiet");
   }
 
   // Lane order: the seeds' order, then owners with no Skipper the tree knows, Admiral first.
@@ -412,22 +428,28 @@ export function buildLanes(input: RecorderInput): Lane[] {
       if (x.kind !== "inbound" || x.link !== "waiting") continue;
       const from = lanes.get(x.r.owner);
       if (!from) continue;
-      for (const y of from.rows) if (y.r.uid === x.r.uid || y.run === x.r.parent) y.rail = "waiting";
+      for (const y of from.rows) if (y.r.uid === x.r.uid || y.run === hk(host) + x.r.parent) y.rail = "waiting";
     }
   }
   return out;
 }
 
+/** A lane's key in the folds and the lines: its Host block and owner. */
+export const laneKey = (l: { host: string; owner: string }) => `${hk(l.host)}${l.owner}`;
+
 /** The folds the person made, until the view closes. `runs` clears when the window follows again. */
 export interface Folds {
-  /** Lanes the person folded (false) or opened (true). */
+  /** Lanes the person folded (false) or opened (true), by `laneKey`. */
   lanes: Map<string, boolean>;
   /** Finished runs the person opened. */
   runs: Set<string>;
 }
 
-/** A visible line: a lane head or a row. */
-export type Line = { kind: "lane"; key: string; lane: Lane; folded: boolean } | { kind: "row"; key: string; lane: Lane; row: Row };
+/** A visible line: a Host block's head, a lane head or a row. */
+export type Line =
+  | { kind: "host"; key: string; host: string }
+  | { kind: "lane"; key: string; lane: Lane; folded: boolean }
+  | { kind: "row"; key: string; lane: Lane; row: Row };
 
 /**
  * The lines on screen. A lane with no open work folds to its head; a
@@ -436,8 +458,8 @@ export type Line = { kind: "lane"; key: string; lane: Lane; folded: boolean } | 
 export function visibleLines(lanes: Lane[], folds: Folds): Line[] {
   const out: Line[] = [];
   for (const l of lanes) {
-    const folded = !(folds.lanes.get(l.owner) ?? l.open);
-    out.push({ kind: "lane", key: `lane:${l.owner}`, lane: l, folded: folded && l.rows.length > 0 });
+    const folded = !(folds.lanes.get(laneKey(l)) ?? l.open);
+    out.push({ kind: "lane", key: `lane:${laneKey(l)}`, lane: l, folded: folded && l.rows.length > 0 });
     if (folded) continue;
     const done = new Set<string>();
     for (const x of l.rows) {
@@ -450,12 +472,48 @@ export function visibleLines(lanes: Lane[], folds: Folds): Line[] {
       const run = l.rows.filter((y) => y.run === x.run);
       const head = run[0];
       const fold: Row = {
-        ...head, key: `fold:${l.owner}:${x.run}`, kind: "fold", depth: 1, pane: null, samePane: false, band: false,
+        ...head, key: `fold:${laneKey(l)}:${x.run}`, kind: "fold", depth: 1, pane: null, samePane: false, band: false,
         bar: { start: head.bar.start, end: Math.max(...run.map((y) => y.bar.end)), kind: "span" },
         count: run.filter((y) => y.kind === "task").length, chips: [], need: null, stalled: false,
       };
       out.push({ kind: "row", key: fold.key, lane: l, row: fold });
     }
   }
+  return out;
+}
+
+// ---- Needs you and Results ----
+
+/** The needs, most urgent first: the Ledger's order. */
+export const URGENT: State[] = ["approval", "blocked", "interrupted", "gone", "exited"];
+
+/** The task rows that need the person now, most urgent first, then in send order. */
+export function needRows(lanes: Lane[]): Row[] {
+  return lanes.flatMap((l) => l.rows).filter((x) => x.kind === "task" && x.band)
+    .sort((a, b) => URGENT.indexOf(a.st) - URGENT.indexOf(b.st) || a.r.id - b.r.id);
+}
+
+/** Done rows with a result, newest first by `updated_at`. A hand-off shows once, though two lanes draw it. */
+export function resultRows(lanes: Lane[]): Row[] {
+  const seen = new Set<string>();
+  const out: Row[] = [];
+  for (const x of lanes.flatMap((l) => l.rows)) {
+    const id = `${x.host}|${x.r.uid}`;
+    if (x.r.state !== "done" || !x.r.result_exists || seen.has(id)) continue;
+    seen.add(id);
+    out.push(x);
+  }
+  return out.sort((a, b) => ms(b.r.updated_at) - ms(a.r.updated_at) || b.r.id - a.r.id);
+}
+
+/**
+ * When the open view first saw each wait, by row key (Decision 4). A wait
+ * already there when the view opened, or on the first look after, has `null`:
+ * no age. A new wait gets `now`. A wait that ended drops out, so a wait that
+ * comes back later counts from then. Nothing is stored past the view.
+ */
+export function waitsSeen(prev: ReadonlyMap<string, number | null>, waits: string[], now: number, opening: boolean): Map<string, number | null> {
+  const out = new Map<string, number | null>();
+  for (const k of waits) out.set(k, prev.has(k) ? prev.get(k)! : opening ? null : now);
   return out;
 }

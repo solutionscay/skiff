@@ -65,7 +65,7 @@ import { indexLedger, type LedgerIndex } from "./missionControl/state";
 import { createPersistence } from "./missionControl/persistence";
 import { createRenderer } from "./missionControl/render";
 import { createPanel } from "./missionControl/panel";
-import { createRecorder } from "./missionControl/recorder";
+import { createRecorder, type RecHost } from "./missionControl/recorder";
 import { attachPointer, createNavigation, createKeyboard, type Pan } from "./missionControl/interact";
 
 /** How often the open board reads the graph and the lit screen again. */
@@ -145,7 +145,7 @@ document.getElementById("open-switcher")?.after(find);
 
 type MissionView = "crew" | "recorder";
 let view: MissionView = "crew";
-const recorder = createRecorder({ parent: root, search, appZoom, focusBoard: () => root.focus() });
+const recorder = createRecorder({ parent: root, search, appZoom, focusBoard: () => root.focus(), hosts: recorderHosts });
 const tabs = h("div", "mission-views");
 tabs.setAttribute("role", "tablist");
 tabs.setAttribute("aria-label", t("mission.viewAria"));
@@ -371,6 +371,11 @@ function createFrame(c: Connection) {
 }
 
 function drawHostHead({ c, head }: HostFrame) {
+  head.replaceChildren(...hostHeadParts(c));
+}
+
+/** A Host frame's head: its icon, name, and its counts or its connection's state. Read inside the Host. */
+function hostHeadParts(c: Connection): Node[] {
   const name = titleOfHost(c);
   const status = h("span", "mission-roll");
   if (c.phase === "up") {
@@ -381,7 +386,23 @@ function drawHostHead({ c, head }: HostFrame) {
   } else {
     status.textContent = t(c.phase === "failed" ? "hosts.needsAttention" : "connect.connecting", { host: name });
   }
-  head.replaceChildren(hostIcon(c.endpoint !== null), h("span", "name", name), status);
+  return [hostIcon(c.endpoint !== null), h("span", "name", name), status];
+}
+
+/** The Hosts the Recorder draws, in Host order: one block of lanes each, framed as Crew frames them. */
+function recorderHosts(): RecHost[] {
+  return orderedConnections().map((c) => {
+    const route = routeOf(c.entry);
+    const within = <T,>(fn: () => T): T => (route ? withinHost(route, fn) : fn());
+    return {
+      key: String(c.entry), up: c.phase === "up", within,
+      head: () => within(() => hostHeadParts(c)),
+      focus() {
+        c.folded = false;
+        focusConnection(c, false);
+      },
+    };
+  });
 }
 
 /** The graph stays in Host coordinates. Only navigation and fit use canvas coordinates. */
@@ -408,9 +429,9 @@ function placeFrame(f: HostFrame, { box, dx, dy }: ReturnType<typeof G.hostFrame
 
 function draw() {
   if (view === "recorder") {
-    const none = !hostCan("ledger");
-    fault.hidden = !none;
-    fault.textContent = none ? t("mission.noLedgerFault", { host: hostName() }) : "";
+    const faults = recorderHosts().filter((x) => x.up).flatMap((x) => x.within(() => (hostCan("ledger") ? [] : [t("mission.noLedgerFault", { host: hostName() })])));
+    fault.hidden = !faults.length;
+    fault.textContent = faults.join(" · ");
     return recorder.draw();
   }
   drawCrew();

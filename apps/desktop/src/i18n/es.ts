@@ -464,6 +464,7 @@ export const es = {
   "recorder.presetsAria": "Duración de la ventana",
   "recorder.today": "Hoy",
   "recorder.all": "Todo",
+  "recorder.results": "Resultados",
   "recorder.sentAgain": "enviada ×{count}",
   "recorder.dur.s#one": "{count} s",
   "recorder.dur.s#other": "{count} s",
