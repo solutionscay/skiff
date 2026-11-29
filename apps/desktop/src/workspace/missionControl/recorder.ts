@@ -123,6 +123,9 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   /** Where today's work starts: the first send today, or open work from before. Now when there is none. */
   let todayStart = Date.now();
   let noRows = true;
+  /** The growing window's start as drawn: it eases toward a new start. */
+  let easedStart: number | null = null;
+  let easedAt = 0;
   let lit: string | null = null;
   let dataSig = "";
   let lastTimeDraw = 0;
@@ -755,8 +758,17 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
 
   /** A growing window takes its start and length from now: from the first work today, or from the reach. */
   function grown(now: number): M.Win {
-    // With no rows yet, it starts at now, so the first send does not move it.
-    win = M.regrow(win, now, noRows ? now : win.grow === "all" ? reachStart : todayStart);
+    if (!win.grow) {
+      easedStart = null;
+      return win;
+    }
+    // With no rows yet, it starts at now. A new start (the first row comes a moment after its send) is eased
+    // in over about 300 ms, so the now line glides there and does not jump.
+    const target = noRows ? now : win.grow === "all" ? reachStart : todayStart;
+    if (easedStart === null || noRows) easedStart = target;
+    else easedStart += (target - easedStart) * Math.min(1, (now - easedAt) / 300);
+    easedAt = now;
+    win = M.regrow(win, now, easedStart);
     return win;
   }
 
