@@ -67,7 +67,7 @@ import { byUid, error, ledgerRows, ledgerTitle, ledgerWorkTitle, loaded, loadLed
 import { loadSchedules, scheduleError, scheduleGeneration } from "./scheduleStore";
 import { scheduleView, shownSchedules } from "./ledgerSchedules";
 import { hostCan } from "../app/hostCaps";
-import { filter, ledgerCounts, ledgerNeeds, ledgerWaiting, NEED, needing, needWord, opens, projectionKey, sections, shownOwner, taskState, units, type Look, type State, type Unit } from "./ledgerModel";
+import { filter, ledgerCounts, taskTargets, type Target, ledgerNeeds, ledgerWaiting, NEED, needing, needWord, opens, projectionKey, sections, shownOwner, taskState, units, type Look, type State, type Unit } from "./ledgerModel";
 
 export { ledgerCounts, ledgerNeeds, ledgerWaiting, ledgerRows, ledgerTitle, ledgerWorkTitle, needWord, taskState };
 
@@ -207,29 +207,12 @@ const result = (r: Entry) =>
       }
     : null;
 
-/**
- * A task's actions. Running, approval, blocked, pending, exited: the click
- * opens the pane. Restarted: the pane, and a result icon when the file
- * exists. Gone: the result, else its owning Skipper. Done: the result, with a pane
- * icon. Finished: the pane while it runs, with a result icon; else the result.
- */
+/** A task's actions: its click and its icon, from `taskTargets()`, which the Recorder shares. */
 function taskActs(l: Look, fin: boolean): Acts {
-  const r = l.r;
-  const res = result(r);
-  const pane = opens(l) ? () => openPane(l.pane!) : null;
-  // Finished work whose pane still runs: the click shows the pane, the icon the result.
-  if (fin) return pane ? { click: pane, icons: res ? [["result", t("ledger.openResult"), res]] : [] } : { click: res, icons: [] };
-  if (l.st === "done") {
-    const icons: Acts["icons"] = [];
-    if (pane) icons.push(["pane", t("ledger.openPane"), pane]);
-    return { click: res, icons };
-  }
-  if (l.st === "gone") {
-    const skipper = r.owner === "grand" ? skiffAgentSession() : projectSkipperOf(r.owner);
-    return { click: res ?? (skipper ? () => openPane(skipper, false) : null), icons: [] };
-  }
-  const icons: Acts["icons"] = l.st === "interrupted" && res ? [["result", t("ledger.openResult"), res]] : [];
-  return { click: pane, icons };
+  const { click, icon } = taskTargets(l, fin);
+  const run = (x: Target | null) => (!x ? null : "result" in x ? result(x.result) : "skipper" in x ? () => openPane(x.skipper, false) : () => openPane(x.pane));
+  const icons: Acts["icons"] = icon ? [["result" in icon ? "result" : "pane", t("result" in icon ? "ledger.openResult" : "ledger.openPane"), run(icon)!]] : [];
+  return { click: run(click), icons };
 }
 
 const keptRows = new Map<string, { sig: string; row: HTMLElement }>();

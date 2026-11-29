@@ -261,7 +261,8 @@ export interface AgentInfo {
 export interface Appearance {
   theme: string | null;
   font_size?: number | null;
-  /** Mission control's filter: `running` or `all`. Absent: `running`. */
+  /** Mission control's view: `crew` or `recorder`. Absent: `crew`. */
+  mission_view?: string | null;
   /** The app's language, such as `es`. Absent: the system language. */
   language?: string | null;
   /** The time zone times show in, such as `Europe/Madrid`. Absent: the system's. */

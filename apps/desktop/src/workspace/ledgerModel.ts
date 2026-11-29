@@ -4,7 +4,7 @@ import { pageRoute } from "../platform/invoke";
  * sections and counts. It reads the rows, the sessions and the view, and draws
  * nothing. The buckets come from the Host. `ledger.ts` keeps the public names.
  */
-import { coordinatorOf, skipperWord } from "../app/skiffAgent";
+import { coordinatorOf, projectSkipperOf, skiffAgentSession, skipperWord } from "../app/skiffAgent";
 import { S, sessions } from "../app/state";
 import { shownIds, skipperSplit } from "../app/stateQueries";
 import type { SessionInfo } from "../platform/types";
@@ -301,4 +301,27 @@ export function ownPanes(skipper: string): { id: string; title: string }[] {
     }
   }
   return out;
+}
+
+/** What a click or an icon on a task opens: its pane, its result, or the Skipper that owns it. */
+export type Target = { pane: SessionInfo } | { result: Entry } | { skipper: SessionInfo };
+
+/**
+ * A task's click and icon, for the Ledger and the Recorder. Running, approval,
+ * blocked, pending, exited: the click opens the pane. Restarted: the pane, and
+ * a result icon when the file exists. Gone: the result, else its owning
+ * Skipper. Done: the result, with a pane icon. Finished: the pane while it
+ * runs, with a result icon; else the result.
+ */
+export function taskTargets(l: Look, fin: boolean): { click: Target | null; icon: Target | null } {
+  const r = l.r;
+  const res: Target | null = r.result_exists ? { result: r } : null;
+  const pane: Target | null = opens(l) ? { pane: l.pane! } : null;
+  if (fin) return pane ? { click: pane, icon: res } : { click: res, icon: null };
+  if (l.st === "done") return { click: res, icon: pane };
+  if (l.st === "gone") {
+    const skipper = r.owner === "grand" ? skiffAgentSession() : projectSkipperOf(r.owner);
+    return { click: res ?? (skipper ? { skipper } : null), icon: null };
+  }
+  return { click: pane, icon: l.st === "interrupted" ? res : null };
 }

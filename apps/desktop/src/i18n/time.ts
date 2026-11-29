@@ -65,6 +65,36 @@ function fmt(kind: string, o: Intl.DateTimeFormatOptions, utc = false): Intl.Dat
 /** The hour and minute fields in the chosen clock. */
 const hm = (): Intl.DateTimeFormatOptions => (hour12() ? { hour: "numeric", minute: "2-digit", hour12: true } : { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 
+/** The zone's offset from UTC at `ms`, in ms east. */
+export function zoneOffset(ms: number): number {
+  const parts = fmt("offset", { year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric", hourCycle: "h23" }).formatToParts(ms);
+  const n = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? 0);
+  const wall = Date.UTC(n("year"), n("month") - 1, n("day"), n("hour") % 24, n("minute"), n("second"));
+  return wall - Math.floor(ms / 1000) * 1000;
+}
+
+/** The start of the day of `ms`, in the shown zone. */
+export function localMidnight(ms: number): number {
+  const off = zoneOffset(ms);
+  const day = Math.floor((ms + off) / 86400000) * 86400000 - off;
+  // A change of offset during the day: take the offset at that midnight.
+  return day + off - zoneOffset(day);
+}
+
+/**
+ * A time axis label. With a 12-hour clock the hour shows with its period
+ * ("9 AM") and the rest without ("9:15"); a 24-hour clock shows "09:15".
+ * `seconds`: the step is under a minute.
+ */
+export function axisTime(ms: number, seconds: boolean): string {
+  if (!hour12()) return fmt(seconds ? "axis24s" : "axis24", { hour: "2-digit", minute: "2-digit", ...(seconds ? { second: "2-digit" } : {}), hourCycle: "h23" }).format(ms);
+  const parts = fmt(seconds ? "axis12s" : "axis12", { hour: "numeric", minute: "2-digit", ...(seconds ? { second: "2-digit" } : {}), hour12: true }).formatToParts(ms);
+  const onHour = !seconds && parts.find((p) => p.type === "minute")?.value === "00";
+  if (onHour) return fmt("axis12h", { hour: "numeric", hour12: true }).format(ms);
+  const keep = parts.filter((p) => p.type !== "dayPeriod");
+  return keep.map((p) => p.value).join("").trim();
+}
+
 /** "14:05" or "2:05 PM". */
 export const clockTime = (ms: number) => fmt("time", hm()).format(ms);
 
