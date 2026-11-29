@@ -129,7 +129,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   let dragging = false;
   let shown = false;
   /** A line's node. `endW`: the end label's width, read once after it changes; `x1`: where its bar ends now. */
-  type Node = { el: HTMLElement; sig: string; bar: HTMLElement; end: HTMLElement; start: HTMLElement; track?: HTMLElement; endSig?: string; endW?: number; x1?: number };
+  type Node = { el: HTMLElement; sig: string; bar: HTMLElement; end: HTMLElement; start: HTMLElement; track?: HTMLElement; endSig?: string; endW?: number; startW?: number; x0?: number; x1?: number };
   const nodes = new Map<string, Node>();
   /** Each line's signature since the last rebuild. */
   const sigs = new Map<string, string>();
@@ -503,7 +503,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
         n.sig = sig;
         if (l.kind === "host") drawHost(n.el, l);
         else if (l.kind === "lane") drawLane(n.el, l);
-        else Object.assign(n, drawRow(n.el, l, i), { endSig: undefined });
+        else Object.assign(n, drawRow(n.el, l, i), { endSig: undefined, startW: undefined });
       }
       n.el.style.top = `${tops[i]}px`;
       n.el.style.height = `${heights[i]}px`;
@@ -512,12 +512,23 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       setAttr(n.el, "aria-selected", String(l.key === lit));
       if (l.kind === "row" && placeBar(n, l.row, x, least, tw, now, margin)) placed.push(n);
     }
-    // An end label that would run past the window's edge sits inside it. Its width is read
+    // An end label that would run past the window's edge goes before the bar, else inside it. Its width is read
     // once after it changes, in one pass, so the rows cost one layout and not one each.
     if (!margin) {
-      for (const n of placed) if (n.endW === undefined) n.endW = n.end.offsetWidth - (n.end.classList.contains("inside") ? 6 * z() : 0);
-      for (const n of placed) n.end.classList.toggle("inside", n.x1! + n.endW! > tw);
-    }
+      for (const n of placed) {
+        if (n.endW === undefined) n.endW = n.end.offsetWidth - (n.end.classList.contains("inside") ? 6 * z() : 0);
+        if (n.startW === undefined) n.startW = n.start.hidden ? 0 : n.start.offsetWidth;
+      }
+      for (const n of placed) {
+        const fits = n.x1! + n.endW! <= tw;
+        // Before the bar, so the label does not cover it, and before "sent ×N" when that shows.
+        const at = n.x0! - n.startW!;
+        const before = !fits && at - n.endW! >= 0;
+        n.end.classList.toggle("before", before);
+        n.end.classList.toggle("inside", !fits && !before);
+        n.end.style.left = `${before ? at : n.x1}px`;
+      }
+    } else for (const n of placed) n.end.classList.remove("before");
     for (const [k, n] of nodes) {
       if (keep.has(k)) continue;
       n.el.remove();
@@ -540,6 +551,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     if (off) return false;
     x0 = Math.max(-margin, x0);
     x1 = Math.min(tw + margin, x1);
+    n.x0 = x0;
     n.x1 = x1;
     n.bar.style.left = `${x0}px`;
     n.bar.style.width = `${Math.max(1, x1 - x0)}px`;

@@ -150,6 +150,8 @@ body.kbd .rec-box:focus { outline: 1px solid var(--text); outline-offset: 1px; }
 .rec.narrow .rec-foot { height: calc(80 * var(--u)); flex-direction: column; }
 .rec.narrow .rec-foot-name { width: 100%; border-right: 0; border-bottom: 1px solid var(--rule); }
 /* An end label that would run past the window's edge: inside the bar's visible end, on the row's ground. */
+/* An end label with no room after its bar: before the bar's start, so the bar stays in view. */
+.rec-end.before { transform: translateX(-100%); padding: 0 calc(6 * var(--u)) 0 0; }
 .rec-end.inside { transform: translateX(-100%); padding: 0 calc(6 * var(--u)); background: var(--item); }
 .rec-line.band .rec-end.inside { background: var(--state-waiting-bg); }
 .rec-line.lit .rec-end.inside { background: var(--sel); }

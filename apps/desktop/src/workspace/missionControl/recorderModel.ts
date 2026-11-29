@@ -474,7 +474,8 @@ export function visibleLines(lanes: Lane[], folds: Folds): Line[] {
       const fold: Row = {
         ...head, key: `fold:${laneKey(l)}:${x.run}`, kind: "fold", depth: 1, pane: null, samePane: false, band: false,
         bar: { start: head.bar.start, end: Math.max(...run.map((y) => y.bar.end)), kind: "span" },
-        count: run.filter((y) => y.kind === "task").length, chips: [], need: null, stalled: false,
+        // A hand-off's tasks are in the target's lane: the count reads the run in every lane.
+        count: lanes.flatMap((y) => y.rows).filter((y) => y.run === x.run && y.kind === "task").length, chips: [], need: null, stalled: false,
       };
       out.push({ kind: "row", key: fold.key, lane: l, row: fold });
     }
