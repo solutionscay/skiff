@@ -205,3 +205,7 @@ body.kbd .rec-box:focus { outline: 1px solid var(--text); outline-offset: 1px; }
 /* Below 900px at zoom 1: Needs you and Results go under the timeline as one band, Needs you first. */
 .rec.stacked { flex-direction: column; }
 .rec.stacked .rec-side { width: auto; max-height: 40%; border-left: 0; border-top: 1px solid var(--rule-strong); }
+
+/* At rest: a done or idle row, a finished head, an idle Skipper. It stays in place, dimmed. */
+.rec-line.quiet .rec-name, .rec-line.quiet .rec-track { opacity: 0.55; }
+.rec-line.quiet.lit .rec-name, .rec-line.quiet.lit .rec-track { opacity: 0.8; }

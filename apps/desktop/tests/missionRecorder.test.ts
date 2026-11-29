@@ -94,15 +94,61 @@ test("a following window keeps its length and pad as time passes; back stops it,
   assert.equal(M.pan(w, 3 * MIN, NOW, reach).follow, false);
   assert.equal(M.pan(w, 3.6 * MIN, NOW, reach).follow, true);
   assert.equal(M.zoom(M.lastN(15 * MIN, NOW), 1.25, NOW, reach).follow, true);
-  // Presets: the last N, Today from midnight, All the reach.
-  const midnight = NOW - 10 * 60 * MIN;
-  assert.deepEqual(M.preset("1h", w, NOW, reach, midnight), { len: 60 * MIN, at: NOW, follow: true });
-  assert.equal(M.preset("today", w, NOW, reach, midnight).len, 10 * 60 * MIN);
-  assert.equal(M.preset("all", w, NOW, reach, midnight).len, 6 * 60 * MIN);
-  assert.equal(M.presetOf(M.preset("all", w, NOW, reach, midnight), NOW, reach, midnight), "all");
+  // Presets: 15m, 1h and 4h are the last N; Today and All grow.
+  assert.deepEqual(M.preset("1h", w, NOW, reach), { len: 60 * MIN, at: NOW, follow: true });
+  assert.equal(M.presetOf(M.preset("1h", w, NOW, reach)), "1h");
+  assert.equal(M.presetOf(M.preset("all", w, NOW, reach)), "all");
   // Home: the start of the reach.
   const home = M.settle({ len: 15 * MIN, at: reach + 15 * MIN, follow: false }, NOW, reach);
   assert.equal(M.range(home, NOW).start, reach);
+});
+
+test("closed work folds only when its panes are gone; an open pane stays in place, dimmed", () => {
+  const closedAt = iso(NOW - 5 * MIN);
+  const ho = row({ kind: "handoff", owner: "grand", project: "web", pane_id: "skipper", state: "done", closed_at: closedAt, bucket: "finished" });
+  const k = row({ parent: ho.uid, owner: "web", state: "done", outcome: "succeeded", closed_at: null, bucket: "finished" });
+  const unit = (pane: any): any => ({ r: ho, st: "done", look: { ...look(ho, "done"), kids: [look(k, "done", pane)] }, closed: closedAt, working: false });
+  const lanesOf = (pane: any, skipper: any) => M.buildLanes({
+    units: [unit(pane)], session: () => undefined, now: NOW,
+    seeds: [{ owner: "grand", kind: "admiral", name: "Admiral", session: null }, { owner: "web", kind: "project", name: "web", session: skipper }],
+  });
+  const kinds = (lanes: M.Lane[]) => M.visibleLines(lanes, { lanes: new Map(), runs: new Set() })
+    .map((l) => (l.kind === "row" ? l.row.kind : l.kind === "lane" ? `lane${l.folded ? "-folded" : ""}` : l.kind));
+  // The task's pane is still an open session: nothing folds, and the done row draws dimmed.
+  const open = lanesOf(session("idle"), session("idle"));
+  assert.deepEqual(kinds(open), ["lane", "request", "lane", "inbound", "task"]);
+  assert.equal(M.quiet(open[1].rows[1]), true);
+  assert.equal(M.quietLane(open[1]), true);
+  // The pane exited: the run folds. The Skipper still runs, so its lane stays open; Admiral's, with no session, folds.
+  assert.deepEqual(kinds(lanesOf(session("done"), session("idle"))), ["lane-folded", "lane", "fold"]);
+  // No Skipper, no open pane, closed work: the lane folds to its head.
+  assert.deepEqual(kinds(lanesOf(session("done"), null)), ["lane-folded", "lane-folded"]);
+});
+
+test("a growing window stays on its start and widens a step as now nears its end", () => {
+  const start = NOW;
+  const g = M.growing("today");
+  const at = (t: number) => M.range(M.regrow(g, t, start), t);
+  // 40 s in: a 1 min window from just before the start; the start stays put.
+  const r0 = at(NOW + 40_000);
+  assert.ok(r0.start < start && start - r0.start < 2_000);
+  assert.equal(r0.end - r0.start, MIN);
+  // Now walks right on the same scale, then the window takes the next step.
+  const r1 = at(NOW + 45_000);
+  assert.equal(r1.end - r1.start, MIN);
+  assert.ok((NOW + 45_000 - r1.start) / MIN > (NOW + 40_000 - r0.start) / MIN);
+  const r2 = at(NOW + 4 * MIN);
+  assert.equal(r2.end - r2.start, 5 * MIN);
+  assert.ok(Math.abs(r2.start - start) < 0.03 * 5 * MIN);
+  // Now stays left of 85% of the window.
+  for (const t of [10_000, 70_000, 9 * MIN, 50 * MIN, 5 * 60 * MIN]) {
+    const r = at(NOW + t);
+    assert.ok((NOW + t - r.start) / (r.end - r.start) <= 0.85 + 1e-9, String(t));
+  }
+  // Past the longest step: the last 24 h, following.
+  const far = M.regrow(g, NOW + 30 * 60 * MIN, start);
+  assert.equal(far.len, 24 * 60 * MIN);
+  assert.equal(M.presetOf(far), "today");
 });
 
 test("ticks take the round step that gives eight labels or fewer", () => {

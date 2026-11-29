@@ -4,8 +4,11 @@
  * state: the caller passes it all, so the page test runs it alone. Words stay
  * out: rows carry ids, and recorder.ts picks the catalog lines.
  *
- * The window follows the FM Flight Recorder model: a window that ends at now
- * follows, as "the last N", and N stays fixed while time passes.
+ * The window follows the FM Flight Recorder model. Its day view starts at the
+ * first work and grows to the right: now walks right, and the window widens a
+ * step when now nears its end, so early work stays in place. That is how the
+ * Recorder follows now ("grow"). 15m, 1h and 4h stay "the last N", with N
+ * fixed while time passes.
  */
 import type { SessionInfo } from "../../platform/types";
 import type { Entry } from "../ledgerStore";
@@ -29,14 +32,22 @@ export interface Win {
   len: number;
   at: number;
   follow: boolean;
+  /**
+   * It grows from a start toward now: from the first work today, or from the
+   * reach. `regrow` sets `len` and `at` from now on each draw.
+   */
+  grow?: Grow;
 }
+
+/** Where a growing window starts: the first work today, or the reach (all rows). */
+export type Grow = "today" | "all";
 
 /** The room after the window's end, so the end labels of working bars fit: 6% of the length, at least 30 s. */
 export const pad = (len: number) => Math.max(30 * SEC, 0.06 * len);
 
 /** What the window covers now: start and end in ms. */
 export function range(w: Win, now: number): { start: number; end: number } {
-  const at = w.follow ? now : w.at;
+  const at = w.follow && !w.grow ? now : w.at;
   return { start: at - w.len, end: at + pad(w.len) };
 }
 
@@ -45,6 +56,33 @@ export const lastN = (len: number, now: number): Win => ({ len: clampLen(len), a
 
 const clampLen = (len: number) => Math.min(MAX_LEN, Math.max(MIN_LEN, len));
 
+/** A growing window's lengths, start to end, shortest first. */
+export const GROW_STEPS = [1, 2, 3, 5, 7.5, 10, 15, 20, 30, 45].map((m) => m * MIN)
+  .concat([1, 1.5, 2, 3, 4, 6, 8, 12, 16, 24].map((h) => h * HOUR));
+/** Now stays left of this share of a growing window; past it, the window takes the next step. */
+const GROW_AT = 0.85;
+/** The room before the start, as a share of the window, so the first bar does not touch the edge. */
+const GROW_LEAD = 0.02;
+
+/** A window that grows from its start toward now. */
+export const growing = (grow: Grow): Win => ({ len: MIN_LEN, at: 0, follow: true, grow });
+
+/**
+ * A growing window at `now`: from `start` (less a small lead) over the
+ * shortest step that keeps now left of 85%. Past the longest step it is "the
+ * last 24 h", following: the person pans from there.
+ */
+export function regrow(w: Win, now: number, start: number): Win {
+  if (!w.grow) return w;
+  const span = Math.max(0, now - start);
+  const top = GROW_STEPS[GROW_STEPS.length - 1];
+  if (span > GROW_AT * top) return { len: top, at: now, follow: true, grow: w.grow };
+  const total = GROW_STEPS.find((g) => span + GROW_LEAD * g <= GROW_AT * g) ?? top;
+  const from = start - GROW_LEAD * total;
+  // range() adds the pad after `at`: split the total into the length and its pad.
+  const len = total >= 530 * SEC ? total / 1.06 : total - 30 * SEC;
+  return { len, at: from + len, follow: true, grow: w.grow };
+}
 /**
  * A window after a move: an end at now, past it, or within 10% of the
  * length from now follows. `back`: the person moved it back, so it stops
@@ -79,12 +117,11 @@ const PRESET_LEN: Partial<Record<Preset, number>> = { "15m": 15 * MIN, "1h": HOU
 
 /**
  * A preset. From a window that holds now, 15m, 1h and 4h give the last N and
- * follow; from one in the past they keep its end. Today: local midnight to
- * now. All: the reach.
+ * follow; from one in the past they keep its end. Today and All grow: from the
+ * first work today, or from the reach, toward now.
  */
-export function preset(p: Preset, w: Win, now: number, reachStart: number, midnight: number): Win {
-  if (p === "today") return lastN(now - midnight, now);
-  if (p === "all") return lastN(now - reachStart, now);
+export function preset(p: Preset, w: Win, now: number, reachStart: number): Win {
+  if (p === "today" || p === "all") return growing(p);
   const len = PRESET_LEN[p]!;
   const { start, end } = range(w, now);
   if (w.follow || (start <= now && now <= end)) return lastN(len, now);
@@ -92,12 +129,10 @@ export function preset(p: Preset, w: Win, now: number, reachStart: number, midni
 }
 
 /** The preset the window matches, for the tab mark. `null`: none. */
-export function presetOf(w: Win, now: number, reachStart: number, midnight: number): Preset | null {
+export function presetOf(w: Win): Preset | null {
+  if (w.grow) return w.grow;
   const near = (a: number, b: number) => Math.abs(a - b) < SEC;
   for (const p of ["15m", "1h", "4h"] as const) if (near(w.len, PRESET_LEN[p]!)) return p;
-  if (!w.follow) return null;
-  if (Math.abs(now - w.len - midnight) < MIN) return "today";
-  if (Math.abs(now - w.len - reachStart) < MIN) return "all";
   return null;
 }
 
@@ -418,7 +453,8 @@ export function buildLanes(input: RecorderInput): Lane[] {
       rail = strongest(rail, l.rows[i].link);
       l.rows[i].rail = rail;
     }
-    l.open = l.rows.some((x) => !x.finished);
+    // A lane stays open while its Skipper runs, or while it has open work or an open pane.
+    l.open = (!!l.session && l.session.state !== "done") || l.rows.some((x) => !x.finished || livePane(x));
     l.waiting = l.rows.filter((x) => x.kind === "task" && x.band).length;
     l.working = l.rows.filter((x) => x.kind === "task" && x.bar.kind === "working").length;
   }
@@ -433,6 +469,24 @@ export function buildLanes(input: RecorderInput): Lane[] {
   }
   return out;
 }
+
+/** The row's pane is still an open session: it has not exited. */
+export const livePane = (x: Row) => !!x.pane?.session && x.pane.session.state !== "done";
+
+/**
+ * The row is at rest, so it draws dimmed in place: a done or idle task, a
+ * finished head, a folded run. A wait, work, a failure and pending work draw
+ * at full strength.
+ */
+export function quiet(x: Row): boolean {
+  if (x.kind === "fold") return true;
+  if (x.kind === "task") return x.bar.kind === "idle" || x.bar.kind === "done";
+  return x.finished || x.st === "done";
+}
+
+/** The lane head is at rest: its Skipper is idle or gone, and no row of the lane works or waits. */
+export const quietLane = (l: Lane) =>
+  (!l.session || l.session.state === "idle" || l.session.state === "done") && !l.working && !l.waiting;
 
 /** A lane's key in the folds and the lines: its Host block and owner. */
 export const laneKey = (l: { host: string; owner: string }) => `${hk(l.host)}${l.owner}`;
@@ -452,18 +506,22 @@ export type Line =
   | { kind: "row"; key: string; lane: Lane; row: Row };
 
 /**
- * The lines on screen. A lane with no open work folds to its head; a
- * finished run folds to one line at its time. The person's folds win.
+ * The lines on screen. Only closed work folds: a lane folds to its head when
+ * its Skipper does not run and it has no open work and no run with an open pane; a
+ * finished run folds to one line at its time when none of its panes is still
+ * open. An open row stays in place, dimmed when at rest. The person's folds win.
  */
 export function visibleLines(lanes: Lane[], folds: Folds): Line[] {
   const out: Line[] = [];
+  // A run with an open pane in any lane stays unfolded: its sessions are still there.
+  const live = new Set(lanes.flatMap((l) => l.rows).filter((x) => x.kind === "task" && livePane(x)).map((x) => x.run));
   for (const l of lanes) {
-    const folded = !(folds.lanes.get(laneKey(l)) ?? l.open);
+    const folded = !(folds.lanes.get(laneKey(l)) ?? (l.open || l.rows.some((x) => live.has(x.run))));
     out.push({ kind: "lane", key: `lane:${laneKey(l)}`, lane: l, folded: folded && l.rows.length > 0 });
     if (folded) continue;
     const done = new Set<string>();
     for (const x of l.rows) {
-      if (!x.finished || folds.runs.has(x.run) || (x.kind === "task" && x.depth === 1)) {
+      if (!x.finished || live.has(x.run) || folds.runs.has(x.run) || (x.kind === "task" && x.depth === 1)) {
         out.push({ kind: "row", key: x.key, lane: l, row: x });
         continue;
       }
