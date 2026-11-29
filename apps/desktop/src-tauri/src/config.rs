@@ -419,6 +419,12 @@ pub(crate) async fn set_font_size(size: Option<u8>) -> Result<Appearance, String
     .await
 }
 
+/// Sets the view Mission control opens on: `crew` or `recorder`.
+#[tauri::command]
+pub(crate) async fn set_mission_view(view: String) -> Result<(), String> {
+    blocking(move || config::set_mission_view(&view)).await
+}
+
 /// Sets the app's language: a code such as `es`, or `null` for the system language.
 #[tauri::command]
 pub(crate) async fn set_language(language: Option<String>) -> Result<(), String> {

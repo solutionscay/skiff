@@ -212,6 +212,7 @@ export function attachPointer(missionState: BoardState, canvas: HTMLElement, roo
     missionOpen: () => boolean; light: (id: string | null, pan?: boolean) => void; go: (max?: boolean) => void;
     fit: () => void; zoomBy: (factor: number) => void; draw: () => void;
     nextWaitingCard: () => string | null; togglePanel: () => void; openMenu: () => void;
+    toggleView: () => void; recorder: (cmd: G.BoardCommand) => boolean;
 }) {
   const { root, find, search } = dom;
   const { missionOpen, light, go, fit, zoomBy, draw, nextWaitingCard, togglePanel, openMenu } = hooks;
@@ -235,12 +236,20 @@ export function attachPointer(missionState: BoardState, canvas: HTMLElement, roo
   /** Runs a board command. `false`: the board has no such command. */
   function run(cmd: G.BoardCommand | null): boolean {
     if (!cmd) return false;
+    // The Recorder takes the moves, the acts and the time keys while it shows.
+    if (hooks.recorder(cmd)) return true;
     switch (cmd) {
       case "up":
       case "down":
       case "left":
       case "right": move(cmd); break;
-      case "go": go(); break;
+      case "go":
+      case "go-alt": go(); break;
+      case "view": hooks.toggleView(); break;
+      case "page-back":
+      case "page-fwd":
+      case "end":
+      case "space": return false;
       case "go-max": go(true); break;
       case "fit": fit(); break;
       case "zoom-in": zoomBy(1.2); break;

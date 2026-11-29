@@ -218,6 +218,7 @@ export function navNearest(cards: Map<string, Rect>, p: { x: number; y: number }
 export type BoardCommand =
   | Dir
   | "go"
+  | "go-alt"
   | "go-max"
   | "fit"
   | "zoom-in"
@@ -229,12 +230,15 @@ export type BoardCommand =
   | "panel"
   | "menu"
   | "settings" | "usage"
-  | "skipper";
+  | "skipper"
+  | "view"
+  | "page-back" | "page-fwd" | "end" | "space";
 
 const ACTIONS: Record<string, BoardCommand> = {
   palette: "search",
   "mission-control": "close",
   maximize: "go-max",
+  "focus-mode": "view",
   "next-waiting": "next-waiting",
   ledger: "panel",
   "project-menu": "menu",
@@ -251,12 +255,13 @@ const ACTIONS: Record<string, BoardCommand> = {
  * What a key does on the board. `action`: the app action the key maps to,
  * when it maps to one. `inSearch`: the keys are in the search field, where
  * Left, Right, Home, End and Space move the caret. `searchText`: the search
- * has text, so the first Esc clears it. `null`: not the board's key.
+ * has text, so the first Esc clears it. Shift+Enter, Page Up, Page Down,
+ * End and Space mean something on the Recorder only. `null`: not the board's key.
  */
 export function boardCommand(key: string, action: string | null, inSearch: boolean, searchText: boolean, mods: { ctrl: boolean; shift: boolean; alt: boolean; meta: boolean }): BoardCommand | null {
   if (action && ACTIONS[action]) return ACTIONS[action];
   if (key === "Escape") return searchText ? "clear-search" : "close";
-  if (key === "Enter") return "go";
+  if (key === "Enter") return mods.shift && !mods.ctrl && !mods.alt && !mods.meta ? "go-alt" : "go";
   if (mods.ctrl || mods.shift || mods.alt || mods.meta) return null;
   if (key === "ArrowDown") return "down";
   if (key === "ArrowUp") return "up";
@@ -266,6 +271,10 @@ export function boardCommand(key: string, action: string | null, inSearch: boole
   if (key === "Home") return "fit";
   if (key === "=" || key === "+") return "zoom-in";
   if (key === "-") return "zoom-out";
+  if (key === "PageUp") return "page-back";
+  if (key === "PageDown") return "page-fwd";
+  if (key === "End") return "end";
+  if (key === " ") return "space";
   return null;
 }
 

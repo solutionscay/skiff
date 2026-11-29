@@ -1,0 +1,153 @@
+/* Mission control's Crew | Recorder switch, and the Recorder (#306): the ledger's work on a time axis. */
+
+/* Crew | Recorder: two tabs at the right of the search, as Tree | Skippers and Tasks | Schedules. The view on has --sel and the 2px bar at its foot. */
+.mission-views { flex-shrink: 0; display: flex; align-self: stretch; border-left: 1px solid var(--rule); }
+.mission-view { display: flex; align-items: center; padding: 0 calc(16 * var(--u)); border: 0; border-right: 1px solid var(--rule); background: var(--item); color: var(--text-3); font: 400 calc(13px * var(--zoom, 1)) var(--font); cursor: pointer; }
+.mission-view:last-child { border-right: 0; }
+.mission-view:hover { color: var(--text); }
+.mission-view.on { font-weight: 600; color: var(--text); background: var(--sel); box-shadow: inset 0 -2px 0 var(--sel-bar); }
+#topbar .tb-cell.mission-find:has(.mission-views) { padding-right: 0; }
+
+/* While the Recorder shows, the graph's canvas and panel hide. */
+.mission.recording .mission-panel { display: none; }
+.mission-canvas[hidden] { display: none; }
+
+.rec { flex: 1; min-height: 0; display: flex; flex-direction: column; --name-w: calc(320 * var(--u)); font-size: calc(12px * var(--zoom, 1)); }
+.rec[hidden] { display: none; }
+/* The name column and the timeline scroll up and down together. The axis head stays. No scrollbar: the wheel and the keys scroll. */
+.rec-scroll { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; scrollbar-width: none; position: relative; }
+.rec-scroll::-webkit-scrollbar { display: none; }
+.rec-head { position: sticky; top: 0; z-index: 3; height: calc(20 * var(--u)); display: flex; background: var(--head); border-bottom: 1px solid var(--rule); }
+.rec-head-name { width: var(--name-w); flex-shrink: 0; border-right: 1px solid var(--rule); }
+.rec-axis { position: relative; flex: 1; overflow: hidden; }
+.rec-tick { position: absolute; top: 0; height: 100%; display: flex; align-items: center; padding-left: calc(4 * var(--u)); border-left: 1px solid var(--rule); font: calc(11px * var(--zoom, 1)) var(--mono); color: var(--text-3); white-space: nowrap; }
+.rec-tick.now { border-left-color: var(--text); color: var(--text); }
+.rec-tick[hidden] { display: none; }
+
+.rec-body { position: relative; }
+/* The now line: 1px of the text color, over the rows. */
+.rec-now { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--text); z-index: 2; pointer-events: none; }
+.rec-now[hidden] { display: none; }
+
+/* A line: a lane head or a row. Its name cell, then its timeline cell. */
+.rec-line { position: absolute; left: 0; right: 0; display: flex; background: var(--item); cursor: pointer; outline: none; }
+.rec-line:hover { background-image: linear-gradient(var(--hover), var(--hover)); }
+.rec-line.lit { background: var(--sel); box-shadow: inset 2px 0 0 var(--sel-bar); }
+body.kbd .rec-line.lit:focus-within, body.kbd .mission:focus .rec-line.lit { outline: 1px solid var(--text-3); outline-offset: -1px; }
+/* Waiting is the one lit band. */
+.rec-line.band { background: var(--state-waiting-bg); }
+.rec-line.band.lit { background: color-mix(in srgb, var(--state-waiting-bg) 80%, var(--sel-bar)); }
+.rec-line.dim { opacity: 0.35; }
+.rec-name { position: relative; width: var(--name-w); flex-shrink: 0; display: flex; align-items: center; gap: calc(8 * var(--u)); padding: 0 calc(16 * var(--u)); border-right: 1px solid var(--rule); box-sizing: border-box; min-width: 0; overflow: hidden; white-space: nowrap; }
+.rec-time { position: relative; flex: 1; min-width: 0; overflow: hidden; }
+
+/* A lane head: the Skipper's face, name and the Skippers list's word. A rule parts the lanes. */
+.rec-lane { border-top: 1px solid var(--rule); box-sizing: border-box; }
+.rec-lane .rec-name { gap: calc(10 * var(--u)); }
+.rec-lane-name { font-size: calc(13px * var(--zoom, 1)); color: var(--text); overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.rec-lane.k-project .rec-lane-name { font-size: calc(12px * var(--zoom, 1)); }
+.rec-lane .sk-state { margin-left: auto; }
+.rec-lane .mission-roll { margin-left: auto; }
+.rec-lane .mission-roll + .sk-state { margin-left: calc(8 * var(--u)); }
+.rec-chev { width: calc(10 * var(--u)); height: calc(10 * var(--u)); flex-shrink: 0; color: var(--text-3); margin-left: auto; }
+.rec-lane .sk-state + .rec-chev, .rec-lane .mission-roll + .rec-chev { margin-left: 0; }
+.rec-chev svg { display: block; width: 100%; height: 100%; }
+.rec-chev.closed { transform: rotate(-90deg); }
+/* A face that has no running Skipper, or a done one, does not move. */
+.skipper-face.still :is(.sk-eyes, .sk-look, .sk-front, .sk-cap, .sk-turn) { animation: none; }
+
+/* The link tree: the lane's rail under its face, a run's rail one step in, and a stub to the row. Waiting over working over idle and done. */
+.rec-row .rec-name { padding-left: calc((var(--x1) + 28) * var(--u)); }
+.rec-row.k-request .rec-name, .rec-row.k-fold .rec-name, .rec-row.k-inbound .rec-name { padding-left: calc((var(--x1) + 12) * var(--u)); }
+.rec-row.k-task:not(:has(.d2)) .rec-name { padding-left: calc((var(--x1) + 12) * var(--u)); }
+.rec-v { position: absolute; top: 0; bottom: 0; width: 1px; --ink: var(--rule-strong); background: var(--ink); }
+.rec-v.v1 { left: calc(var(--x1) * var(--u)); }
+.rec-v.v2 { left: calc((var(--x1) + 16) * var(--u)); }
+.rec-v.last { bottom: 50%; }
+.rec-stub { position: absolute; top: 50%; width: calc(8 * var(--u)); height: 1px; --ink: var(--rule-strong); background: var(--ink); }
+.rec-stub.d1 { left: calc(var(--x1) * var(--u)); }
+.rec-stub.d2 { left: calc((var(--x1) + 16) * var(--u)); }
+.rec-row:is(.k-request, .k-fold, .k-inbound) .rec-stub.d1, .rec-row.k-task .rec-stub.d1 { width: calc(8 * var(--u)); }
+:is(.rec-v, .rec-stub).l-held { --ink: var(--state-done); }
+:is(.rec-v, .rec-stub).l-dotted { --ink: var(--state-idle); }
+:is(.rec-v, .rec-stub).l-solid { --ink: var(--state-working); }
+:is(.rec-v, .rec-stub).l-waiting { --ink: var(--state-waiting); }
+/* Dotted: 1px dots, 2px apart. */
+.rec-v:is(.l-held, .l-dotted) { background: repeating-linear-gradient(to bottom, var(--ink) 0 1px, transparent 1px 3px); }
+.rec-stub:is(.l-held, .l-dotted) { background: repeating-linear-gradient(to right, var(--ink) 0 1px, transparent 1px 3px); }
+/* The lane head's rail, from under the face to the first row. */
+.rec-lane[aria-expanded="true"]::after { content: ""; position: absolute; left: calc((16 + var(--face) / 2) * var(--u)); top: calc(50% + var(--face) / 2 * var(--u)); bottom: 0; border-left: 1px solid var(--rule-strong); }
+
+.rec-cell { display: flex; align-items: center; gap: calc(6 * var(--u)); min-width: 0; overflow: hidden; }
+.rec-title { color: var(--text-2); overflow: hidden; text-overflow: ellipsis; min-width: 0; flex-shrink: 1; }
+.rec-row.k-task .rec-title { flex-shrink: 1; }
+.rec-row.band .rec-title { color: var(--state-waiting-text); }
+.rec-req { flex-shrink: 0; padding: 0 calc(4 * var(--u)); border: 1px solid var(--rule-strong); font-size: calc(11px * var(--zoom, 1)); line-height: calc(14 * var(--u)); color: var(--text-3); }
+.rec-row.k-request .rec-title { flex-shrink: 0; max-width: 60%; color: var(--text); }
+.rec-task { color: var(--text-3); overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.rec-arrow { color: var(--text-3); flex-shrink: 0; }
+.rec-cell .skipper-face { flex-shrink: 0; }
+/* The pane chip: the agent mark and the session name, or the short id once the pane is gone. */
+.rec-chip { flex-shrink: 0; display: inline-flex; align-items: center; gap: calc(4 * var(--u)); max-width: calc(120 * var(--u)); padding: 0 calc(4 * var(--u)); border: 1px solid var(--rule-strong); font: calc(11px * var(--zoom, 1)) var(--mono); line-height: calc(14 * var(--u)); color: var(--text-2); overflow: hidden; }
+.rec-chip > span:last-child { overflow: hidden; text-overflow: ellipsis; }
+.rec-chip .agent-icon { flex-shrink: 0; }
+.rec-chip:hover { color: var(--text); border-color: var(--text-3); }
+.rec-same { flex-shrink: 0; font-size: calc(10px * var(--zoom, 1)); color: var(--text-dim); }
+.rec-row.k-fold .rec-title { color: var(--text-3); }
+
+/* Bars: the only filled marks, with the band. */
+.rec-bar { position: absolute; top: calc(50% - 3 * var(--u)); height: calc(6 * var(--u)); box-sizing: border-box; }
+.rec-bar[hidden], .rec-end[hidden] { display: none; }
+.rec-bar.b-working { background: var(--state-working); }
+.rec-bar.b-idle, .rec-bar.b-need { background: var(--state-idle); }
+.rec-bar.b-waiting { background: var(--state-waiting); }
+.rec-bar.b-done { background: var(--state-done); }
+.rec-bar.b-failed { background: var(--error); }
+.rec-bar.b-pending { border: 1px solid var(--rule-strong); }
+/* A request line, a hand-off and a folded run: a 1px span. */
+.rec-bar.b-span { top: 50%; height: 1px; background: var(--rule-strong); }
+.rec-row.k-fold .rec-bar.b-span { top: calc(50% - 1 * var(--u)); height: calc(2 * var(--u)); background: var(--state-done); }
+.rec-end { position: absolute; top: 0; height: 100%; display: flex; align-items: center; gap: calc(6 * var(--u)); padding-left: calc(6 * var(--u)); white-space: nowrap; font: calc(11px * var(--zoom, 1)) var(--mono); color: var(--text-3); }
+.rec-words.g { color: var(--state-working); }
+.rec-words.w { color: var(--state-waiting-text); }
+.rec-tag { padding: 0 calc(4 * var(--u)); border: 1px solid var(--rule-strong); line-height: calc(14 * var(--u)); color: var(--text-2); }
+.rec-tag.c-failed { border-color: var(--error); color: var(--error); }
+.rec-result { display: inline-flex; align-items: center; justify-content: center; width: calc(18 * var(--u)); height: calc(16 * var(--u)); padding: 0; border: 1px solid var(--rule-strong); background: transparent; color: var(--text-2); cursor: pointer; }
+.rec-result:hover { color: var(--text); border-color: var(--text-3); }
+.rec-result svg { width: calc(10 * var(--u)); height: calc(10 * var(--u)); }
+
+/* The navigator: the whole reach, with the window as a box. The window's label and the presets sit under the name column. */
+.rec-foot { flex-shrink: 0; height: var(--row); display: flex; background: var(--head); border-top: 1px solid var(--rule-strong); }
+.rec-foot-name { width: var(--name-w); flex-shrink: 0; display: flex; flex-direction: column; border-right: 1px solid var(--rule); box-sizing: border-box; }
+.rec-window { height: calc(20 * var(--u)); display: flex; align-items: center; padding: 0 calc(16 * var(--u)); font: calc(11px * var(--zoom, 1)) var(--mono); color: var(--text-2); white-space: nowrap; overflow: hidden; }
+.rec-presets { height: calc(20 * var(--u)); display: flex; border-top: 1px solid var(--rule); }
+.rec-preset { flex: 1; display: flex; align-items: center; justify-content: center; padding: 0; border: 0; border-right: 1px solid var(--rule); background: var(--item); color: var(--text-3); font: 400 calc(11px * var(--zoom, 1)) var(--font); cursor: pointer; }
+.rec-preset:last-child { border-right: 0; }
+.rec-preset:hover { color: var(--text); }
+.rec-preset.on { font-weight: 600; color: var(--text); background: var(--sel); box-shadow: inset 0 -2px 0 var(--sel-bar); }
+.rec-strip { position: relative; flex: 1; min-width: 0; overflow: hidden; cursor: crosshair; touch-action: none; }
+.rec-strip-ticks { position: absolute; inset: 0; pointer-events: none; }
+.rec-strip-tick { position: absolute; top: calc(12 * var(--u)); bottom: calc(12 * var(--u)); width: 1px; background: var(--text-dim); opacity: 0.6; }
+.rec-strip-now { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--text); pointer-events: none; }
+.rec-box { position: absolute; top: calc(4 * var(--u)); bottom: calc(4 * var(--u)); box-sizing: border-box; border: 1px solid var(--text-3); background: color-mix(in srgb, var(--text) 8%, transparent); cursor: grab; outline: none; }
+body.kbd .rec-box:focus { outline: 1px solid var(--text); outline-offset: 1px; }
+.rec-handle { position: absolute; top: 0; bottom: 0; width: calc(6 * var(--u)); cursor: ew-resize; }
+.rec-handle.l { left: calc(-3 * var(--u)); }
+.rec-handle.r { right: calc(-3 * var(--u)); }
+
+/* Narrow: the name column keeps the face, the rail and the chip; a row's title goes on its own line under it. The foot puts the label and presets over the strip. */
+.rec.narrow .rec-row:not(.k-fold) .rec-name { align-items: flex-start; padding-top: calc(3 * var(--u)); }
+.rec.narrow .rec-row:not(.k-fold) .rec-cell { flex-wrap: wrap; row-gap: calc(6 * var(--u)); }
+.rec.narrow .rec-row:not(.k-fold) .rec-cell > .rec-title, .rec.narrow .rec-row .rec-task { position: absolute; left: calc(16 * var(--u)); top: calc(20 * var(--u)); width: calc(100vw - 32 * var(--u)); z-index: 1; }
+.rec.narrow .rec-row .rec-task { display: none; }
+.rec.narrow .rec-row .rec-name { overflow: visible; }
+.rec.narrow .rec-row .rec-bar { top: calc(10 * var(--u) - 3 * var(--u)); }
+.rec.narrow .rec-row .rec-bar.b-span { top: calc(10 * var(--u)); }
+.rec.narrow .rec-row .rec-end { height: calc(20 * var(--u)); }
+.rec.narrow .rec-lane .sk-state { display: none; }
+.rec.narrow .rec-foot { height: calc(80 * var(--u)); flex-direction: column; }
+.rec.narrow .rec-foot-name { width: 100%; border-right: 0; border-bottom: 1px solid var(--rule); }
+/* An end label that would run past the window's edge: inside the bar's visible end, on the row's ground. */
+.rec-end.inside { transform: translateX(-100%); padding: 0 calc(6 * var(--u)); background: var(--item); }
+.rec-line.band .rec-end.inside { background: var(--state-waiting-bg); }
+.rec-line.lit .rec-end.inside { background: var(--sel); }

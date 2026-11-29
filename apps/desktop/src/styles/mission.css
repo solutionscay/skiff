@@ -160,9 +160,7 @@ body.focus-mode:has(#mission-control:not([hidden])) #topbar { opacity: 1; visibi
 body:has(.mission-search:focus) .mission-card.lit { box-shadow: none; }
 .mission-search { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: calc(13px * var(--zoom, 1)); }
 .mission-search::placeholder { color: var(--text-3); }
-/* All / Running: one bordered control at the right of the search. Each part shows its count. The lit one has the raised ground, bold text and an accent line at its foot. */
-#topbar .tb-cell.mission-find { padding-right: calc(8 * var(--u)); }
-/* A narrow window shrinks the field, never the All / Running control: the cell keeps room for it. */
+/* A narrow window shrinks the field, never Crew | Recorder: the cell keeps room for it. */
 #topbar .tb-cell.mission-find { min-width: min-content; }
 @media (max-width: 900px) { .mission-search { width: 0; min-width: calc(64 * var(--u)); } }
 
