@@ -20,12 +20,17 @@ pub fn set_this_mac(on: bool) {
 /// The Ledger panel's rows from this Host's `ledger.db`, read-only. A pane
 /// is `elsewhere` when its socket is not this Host's skiffd; a result
 /// exists only when [`ledger_result`] would serve it. Each row carries its
-/// work's bucket from the sessions `all`, as `skiff ledger ls` gives it.
+/// work's bucket from the sessions `all`, as `skiff ledger ls` gives it,
+/// and its count of sends.
 pub(super) fn ledger_rows(all: Option<&[SessionInfo]>) -> Result<Vec<HostLedgerRow>, Error> {
     let file = skiff_client::ledger::path().map_err(failed)?;
     let mut rows = skiff_client::ledger::panel(&file).map_err(ledger_unread)?;
     skiff_client::ledger::mark_live(&skiff_core::state::socket(), all, &mut rows);
-    Ok(rows.into_iter().map(|r| host_row(&file, r)).collect())
+    let sends = skiff_client::ledger::send_counts(&file).map_err(ledger_unread)?;
+    Ok(rows
+        .into_iter()
+        .map(|r| HostLedgerRow { sends: sends.get(&r.uid).copied(), ..host_row(&file, r) })
+        .collect())
 }
 
 /// A ledger row as the app takes it. `file`: the ledger, for the result check.
@@ -58,6 +63,8 @@ pub(super) fn host_row(file: &Path, r: skiff_client::ledger::Row) -> HostLedgerR
         flushed_at: r.flushed_at,
         outcome: r.outcome,
         schedule: r.schedule,
+        commit_ref: r.commit_ref,
+        sends: None,
     }
 }
 
@@ -106,4 +113,18 @@ fn result_file(ledger: &Path, result: &str) -> Result<(git::Root, std::path::Pat
         }
     };
     Ok((root, folder, rel))
+}
+
+#[cfg(test)]
+mod tests {
+    use skiff_host_api::HostLedgerRow;
+
+    /// #306: a `ledger@1` row from a Host without `commit_ref` and `sends`
+    /// stays readable, and the app draws no commit or send chip for it.
+    #[test]
+    fn a_ledger_row_without_commit_or_sends_stays_readable() {
+        let old = r#"{"id":1,"uid":"a1b2c3d4","kind":"task","project":"","task":"t","sent_at":"x","state":"done","updated_at":"x","result_exists":false}"#;
+        let row: HostLedgerRow = serde_json::from_str(old).unwrap();
+        assert_eq!((row.commit_ref, row.sends), (None, None));
+    }
 }

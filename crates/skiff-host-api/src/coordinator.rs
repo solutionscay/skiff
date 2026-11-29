@@ -78,6 +78,15 @@ pub struct HostLedgerRow {
     /// A schedule's run: the schedule's uid (`schedules@2`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule: Option<String>,
+    /// The commit the task names as its evidence (`--expect commit`).
+    /// Absent from an older Host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_ref: Option<String>,
+    /// How many times the ledger sent the task's text into a pane: its
+    /// `deliveries` rows of kind `send`. Absent from an older Host, and on a
+    /// row with no send.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sends: Option<u32>,
 }
 
 /// One schedule as the Ledger's Schedules tab and Settings › Schedules show

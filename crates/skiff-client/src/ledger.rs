@@ -583,6 +583,27 @@ pub fn panel(file: &Path) -> Result<Vec<Row>> {
     Ok(rows)
 }
 
+/// How many times the ledger sent each task's text into a pane: the
+/// `deliveries` rows of kind `send`, by task uid, read-only. A file with no
+/// `deliveries` table (older than version 13) gives none.
+pub fn send_counts(file: &Path) -> Result<std::collections::HashMap<String, u32>> {
+    let mut out = std::collections::HashMap::new();
+    if !file.exists() {
+        return Ok(out);
+    }
+    let db = open_read(file)?;
+    let has: i64 = db.query_row("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'deliveries'", [], |r| r.get(0))?;
+    if has == 0 {
+        return Ok(out);
+    }
+    let mut st = db.prepare("SELECT task, count(*) FROM deliveries WHERE kind = 'send' GROUP BY task")?;
+    for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, u32>(1)?)))? {
+        let (task, n) = row?;
+        out.insert(task, n);
+    }
+    Ok(out)
+}
+
 /// One row by its uid, read-only. `None` when no row has it.
 pub fn by_uid(file: &Path, uid: &str) -> Result<Option<Row>> {
     if !file.exists() {
