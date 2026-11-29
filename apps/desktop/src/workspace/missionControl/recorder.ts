@@ -487,6 +487,11 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     const x = (ms: number) => ((ms - start) / (end - start)) * tw;
     const least = M.minBar(end - start);
     const placed: Node[] = [];
+    if (!margin) {
+      flowRows = [];
+      flowTw = tw;
+      flowStrip = strip.clientWidth || 1;
+    }
     for (let i = 0; i < lines.length; i++) {
       if (tops[i] + heights[i] < top - vh || tops[i] > top + 2 * vh) continue;
       const l = lines[i];
@@ -519,6 +524,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       n.el.classList.toggle("dim", !!matched && !matched.has(l.key));
       setAttr(n.el, "aria-selected", String(l.key === lit));
       if (l.kind === "row" && placeBar(n, l.row, x, least, tw, now, margin)) placed.push(n);
+      if (l.kind === "row" && !margin) flowRows.push({ n, row: l.row });
     }
     // An end label that would run past the window's edge goes before the bar; with no room there, after it, cut at
     // the edge; with no room at all, inside it. Its width is read once after it changes, in one pass, so the rows
@@ -528,7 +534,22 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
         if (n.endW === undefined) n.endW = n.end.scrollWidth - (n.end.classList.contains("inside") ? 6 * z() : 0);
         if (n.startW === undefined) n.startW = n.start.hidden ? 0 : n.start.offsetWidth;
       }
+      placeLabels(placed, tw);
+    } else for (const n of placed) n.end.classList.remove("before");
+    for (const [k, n] of nodes) {
+      if (keep.has(k)) continue;
+      n.el.remove();
+      nodes.delete(k);
+    }
+    drawAxis(start, end, tw, now, x, margin);
+    drawNav(now);
+    drawSide(now);
+  }
+
+  /** Where each end label and "sent ×N" go, from the widths read before: it reads no layout. */
+  function placeLabels(placed: Node[], tw: number) {
       for (const n of placed) {
+        if (n.endW === undefined || n.startW === undefined) continue;
         const fits = n.x1! + n.endW! <= tw;
         // Before the bar, so the label does not cover it, and before "sent ×N" when that shows.
         const at = n.x0! - n.startW!;
@@ -545,19 +566,52 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
         n.start.classList.toggle("over", over);
         if (!n.start.hidden) n.start.style.left = `${over ? n.startW! : n.x0}px`;
       }
-    } else for (const n of placed) n.end.classList.remove("before");
-    for (const [k, n] of nodes) {
-      if (keep.has(k)) continue;
-      n.el.remove();
-      nodes.delete(k);
-    }
-    drawAxis(start, end, tw, now, x, margin);
-    drawNav(now);
-    drawSide(now);
   }
+
+  // ---- The flow: each frame between draws ----
+
+  /** The rows of the last draw, with the timeline's and the strip's width then. */
+  let flowRows: { n: Node; row: M.Row }[] = [];
+  let flowTw = 1;
+  let flowStrip = 1;
+
+  /**
+   * A following window moves on every frame: the scale eases and now walks
+   * right. Only the positions of the drawn bars, labels, ticks and the now
+   * line change: no row is built again and no layout is read. The words and
+   * the rows change on the draw each second.
+   */
+  function flow(now: number) {
+    grown(now);
+    const { start, end } = M.range(win, now);
+    const tw = flowTw;
+    const x = (ms: number) => ((ms - start) / (end - start)) * tw;
+    const least = M.minBar(end - start);
+    const placed: Node[] = [];
+    for (const { n, row } of flowRows) if (positionBar(n, row, x, least, tw, now, 0)) placed.push(n);
+    placeLabels(placed, tw);
+    drawAxis(start, end, tw, now, x);
+    drawNav(now, flowStrip);
+  }
+  let flowing = 0;
+  const frame = () => {
+    flowing = 0;
+    if (!shown) return;
+    if (win.follow && !dragging && flowRows.length + lines.length) flow(Date.now());
+    flowing = requestAnimationFrame(frame);
+  };
 
   /** A bar and its end label at the window's scale. A bar clips at the window's edges; its label stays at the visible end. */
   function placeBar(n: Node, row: M.Row, x: (ms: number) => number, least: number, tw: number, now: number, margin: number): boolean {
+    if (!positionBar(n, row, x, least, tw, now, margin)) return false;
+    const b = row.bar;
+    const endAt = row.r.state === "done" || row.kind === "fold" || row.r.closed_at ? b.end : now;
+    drawEnd(n, { ...row, bar: { ...b, end: endAt } }, now);
+    return true;
+  }
+
+  /** A bar's place and width, and where its labels start: it writes positions only. */
+  function positionBar(n: Node, row: M.Row, x: (ms: number) => number, least: number, tw: number, now: number, margin: number): boolean {
     const b = row.bar;
     const endAt = row.r.state === "done" || row.kind === "fold" || row.r.closed_at ? b.end : now;
     let x0 = x(b.start);
@@ -574,7 +628,6 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     n.bar.style.width = `${Math.max(1, x1 - x0)}px`;
     n.end.style.left = `${x1}px`;
     if (!n.start.hidden) n.start.style.left = `${x0}px`;
-    drawEnd(n, { ...row, bar: { ...b, end: endAt } }, now);
     return true;
   }
 
@@ -1009,6 +1062,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       shown = true;
       root.hidden = false;
       if (!win.grow) win = M.lastN(win.len, Date.now());
+      if (!flowing) flowing = requestAnimationFrame(frame);
       dataSig = "";
       // Each open starts its wait ages again: a wait found on open shows no age.
       waits = new Map();
@@ -1024,11 +1078,14 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     hide() {
       shown = false;
       root.hidden = true;
+      cancelAnimationFrame(flowing);
+      flowing = 0;
     },
     /** The board closed: the person's folds go. */
     reset() {
       folds = { lanes: new Map(), runs: new Set() };
       lit = null;
+      flowRows = [];
       for (const n of nodes.values()) n.el.remove();
       nodes.clear();
       dataSig = "";

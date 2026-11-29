@@ -5,10 +5,11 @@
  * out: rows carry ids, and recorder.ts picks the catalog lines.
  *
  * The window follows the FM Flight Recorder model. Its day view starts at the
- * first work and grows to the right: now walks right, and the window widens a
- * step when now nears its end, so early work stays in place. That is how the
- * Recorder follows now ("grow"). 15m, 1h and 4h stay "the last N", with N
- * fixed while time passes.
+ * first work and grows to the right, so early work stays in place. The
+ * Recorder grows it continuously: now walks right and slows, and the scale
+ * eases a little on each frame, with no steps. That is how the Recorder
+ * follows now ("grow"). 15m, 1h and 4h stay "the last N", with N fixed while
+ * time passes.
  */
 import type { SessionInfo } from "../../platform/types";
 import type { Entry } from "../ledgerStore";
@@ -56,30 +57,31 @@ export const lastN = (len: number, now: number): Win => ({ len: clampLen(len), a
 
 const clampLen = (len: number) => Math.min(MAX_LEN, Math.max(MIN_LEN, len));
 
-/** A growing window's lengths, start to end, shortest first. */
-export const GROW_STEPS = [1, 2, 3, 5, 7.5, 10, 15, 20, 30, 45].map((m) => m * MIN)
-  .concat([1, 1.5, 2, 3, 4, 6, 8, 12, 16, 24].map((h) => h * HOUR));
-/** Now stays left of this share of a growing window; past it, the window takes the next step. */
-const GROW_AT = 0.85;
+/** The room after now in a growing window: 1 min, plus 15% of the time since the start. */
+const GROW_ROOM = MIN;
+const GROW_SHARE = 0.15;
 /** The room before the start, as a share of the window, so the first bar does not touch the edge. */
 const GROW_LEAD = 0.02;
+/** The longest growing window. Past it, the window keeps this length and follows now. */
+export const GROW_MAX = 24 * HOUR;
 
 /** A window that grows from its start toward now. */
 export const growing = (grow: Grow): Win => ({ len: MIN_LEN, at: 0, follow: true, grow });
 
 /**
- * A growing window at `now`: from `start` (less a small lead) over the
- * shortest step that keeps now left of 85%. Past the longest step it is "the
- * last 24 h", following: the person pans from there.
+ * A growing window at `now`. It starts at `start`, less a small lead, and
+ * ends 1 min plus 15% of the time since the start after now. So now walks
+ * right and slows toward 87% of the window, and the scale changes smoothly
+ * with time: no steps. At 24 h it keeps that length and follows now, with
+ * now where the growth left it.
  */
 export function regrow(w: Win, now: number, start: number): Win {
   if (!w.grow) return w;
   const span = Math.max(0, now - start);
-  const top = GROW_STEPS[GROW_STEPS.length - 1];
-  if (span > GROW_AT * top) return { len: top, at: now, follow: true, grow: w.grow };
-  const total = GROW_STEPS.find((g) => span + GROW_LEAD * g <= GROW_AT * g) ?? top;
-  const from = start - GROW_LEAD * total;
-  // range() adds the pad after `at`: split the total into the length and its pad.
+  const capped = Math.min(span, (GROW_MAX - GROW_ROOM) / (1 + GROW_SHARE));
+  const total = capped * (1 + GROW_SHARE) + GROW_ROOM;
+  const from = now - capped - GROW_LEAD * total;
+  // range() adds the pad after `at`: split the total into the length and its pad (both sides meet at 530 s).
   const len = total >= 530 * SEC ? total / 1.06 : total - 30 * SEC;
   return { len, at: from + len, follow: true, grow: w.grow };
 }

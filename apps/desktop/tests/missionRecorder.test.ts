@@ -125,30 +125,34 @@ test("closed work folds only when its panes are gone; an open pane stays in plac
   assert.deepEqual(kinds(lanesOf(session("done"), null)), ["lane-folded", "lane-folded"]);
 });
 
-test("a growing window stays on its start and widens a step as now nears its end", () => {
+test("a growing window stays on its start and widens smoothly: now walks right, with no jumps", () => {
   const start = NOW;
   const g = M.growing("today");
   const at = (t: number) => M.range(M.regrow(g, t, start), t);
-  // 40 s in: a 1 min window from just before the start; the start stays put.
-  const r0 = at(NOW + 40_000);
-  assert.ok(r0.start < start && start - r0.start < 2_000);
-  assert.equal(r0.end - r0.start, MIN);
-  // Now walks right on the same scale, then the window takes the next step.
-  const r1 = at(NOW + 45_000);
-  assert.equal(r1.end - r1.start, MIN);
-  assert.ok((NOW + 45_000 - r1.start) / MIN > (NOW + 40_000 - r0.start) / MIN);
-  const r2 = at(NOW + 4 * MIN);
-  assert.equal(r2.end - r2.start, 5 * MIN);
-  assert.ok(Math.abs(r2.start - start) < 0.03 * 5 * MIN);
-  // Now stays left of 85% of the window.
-  for (const t of [10_000, 70_000, 9 * MIN, 50 * MIN, 5 * 60 * MIN]) {
-    const r = at(NOW + t);
-    assert.ok((NOW + t - r.start) / (r.end - r.start) <= 0.85 + 1e-9, String(t));
+  const share = (t: number) => { const r = at(t); return (t - r.start) / (r.end - r.start); };
+  let prev = at(NOW);
+  let prevShare = share(NOW);
+  let prevT = NOW;
+  // One frame apart, over 30 h: the start holds until 24 h, then moves on with now; the length and now's place change by a hair.
+  for (let t = NOW + 16; t < NOW + 30 * 60 * MIN; t += t < NOW + 10 * MIN ? 997 : 61_000) {
+    const r = at(t);
+    const len = r.end - r.start;
+    const step = t - prevT;
+    assert.ok(Math.abs(len - (prev.end - prev.start)) <= 1.2 * step + 1, `length jumps at ${t - NOW}`);
+    const sh = share(t);
+    assert.ok(sh >= prevShare - 1e-9 && sh <= 0.9, `now's place at ${t - NOW}: ${sh}`);
+    if (t - NOW < 24 * 60 * MIN * 0.85) assert.ok(r.start <= start && start - r.start <= 0.02 * len + 1);
+    prev = r;
+    prevShare = sh;
+    prevT = t;
   }
-  // Past the longest step: the last 24 h, following.
-  const far = M.regrow(g, NOW + 30 * 60 * MIN, start);
-  assert.equal(far.len, 24 * 60 * MIN);
-  assert.equal(M.presetOf(far), "today");
+  // Now starts near the left and walks right: past half the window within 2 min.
+  assert.ok(share(NOW + 5_000) < 0.2);
+  assert.ok(share(NOW + 2 * MIN) > 0.5);
+  // Past 24 h: the last 24 h, following.
+  const far = M.range(M.regrow(g, NOW + 40 * 60 * MIN, start), NOW + 40 * 60 * MIN);
+  assert.ok(Math.abs(far.end - far.start - M.GROW_MAX) < 1000);
+  assert.equal(M.presetOf(M.regrow(g, NOW + 40 * 60 * MIN, start)), "today");
 });
 
 test("ticks take the round step that gives eight labels or fewer", () => {
