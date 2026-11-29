@@ -442,6 +442,10 @@ export function buildLanes(input: RecorderInput): Lane[] {
       prev = k.r;
     }
     req.link = owner.rows.filter((x) => x.run === req.run && x !== req).reduce<LinkKind>((a, x) => strongest(a, x.link), "quiet");
+    // A plan whose tasks are all done, not yet closed: its line ends where its last task ended, not at its own stamp.
+    if (!u.r.closed_at && u.r.state === "done" && kids.length) {
+      req.bar.end = Math.max(req.bar.start, ...owner.rows.filter((x) => x.run === req.run && x !== req).map((x) => x.bar.end));
+    }
   }
 
   // Lane order: the seeds' order, then owners with no Skipper the tree knows, Admiral first.

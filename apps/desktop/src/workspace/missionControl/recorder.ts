@@ -122,6 +122,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   let reachStart = Date.now();
   /** Where today's work starts: the first send today, or open work from before. Now when there is none. */
   let todayStart = Date.now();
+  let noRows = true;
   let lit: string | null = null;
   let dataSig = "";
   let lastTimeDraw = 0;
@@ -229,6 +230,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     }
     const valid = starts.filter((x) => !Number.isNaN(x));
     reachStart = valid.length ? Math.min(...valid) : now;
+    noRows = !valid.length;
     const today = todays.filter((x) => !Number.isNaN(x));
     todayStart = today.length ? Math.min(...today) : now;
     const q = search.value.trim();
@@ -753,7 +755,8 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
 
   /** A growing window takes its start and length from now: from the first work today, or from the reach. */
   function grown(now: number): M.Win {
-    win = M.regrow(win, now, win.grow === "all" ? reachStart : todayStart);
+    // With no rows yet, it starts at now, so the first send does not move it.
+    win = M.regrow(win, now, noRows ? now : win.grow === "all" ? reachStart : todayStart);
     return win;
   }
 
