@@ -209,3 +209,6 @@ body.kbd .rec-box:focus { outline: 1px solid var(--text); outline-offset: 1px; }
 /* At rest: a done or idle row, a finished head, an idle Skipper. It stays in place, dimmed. */
 .rec-line.quiet .rec-name, .rec-line.quiet .rec-track { opacity: 0.55; }
 .rec-line.quiet.lit .rec-name, .rec-line.quiet.lit .rec-track { opacity: 0.8; }
+.rec-end.cut { overflow: hidden; }
+.rec-start.over { background: var(--item); }
+.rec-line.band .rec-start.over { background: var(--state-waiting-bg); }

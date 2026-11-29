@@ -520,11 +520,12 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       setAttr(n.el, "aria-selected", String(l.key === lit));
       if (l.kind === "row" && placeBar(n, l.row, x, least, tw, now, margin)) placed.push(n);
     }
-    // An end label that would run past the window's edge goes before the bar, else inside it. Its width is read
-    // once after it changes, in one pass, so the rows cost one layout and not one each.
+    // An end label that would run past the window's edge goes before the bar; with no room there, after it, cut at
+    // the edge; with no room at all, inside it. Its width is read once after it changes, in one pass, so the rows
+    // cost one layout and not one each. scrollWidth: a cut label keeps its full width.
     if (!margin) {
       for (const n of placed) {
-        if (n.endW === undefined) n.endW = n.end.offsetWidth - (n.end.classList.contains("inside") ? 6 * z() : 0);
+        if (n.endW === undefined) n.endW = n.end.scrollWidth - (n.end.classList.contains("inside") ? 6 * z() : 0);
         if (n.startW === undefined) n.startW = n.start.hidden ? 0 : n.start.offsetWidth;
       }
       for (const n of placed) {
@@ -532,9 +533,17 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
         // Before the bar, so the label does not cover it, and before "sent ×N" when that shows.
         const at = n.x0! - n.startW!;
         const before = !fits && at - n.endW! >= 0;
+        const room = tw - n.x1!;
+        const cut = !fits && !before && room >= 80 * z();
         n.end.classList.toggle("before", before);
-        n.end.classList.toggle("inside", !fits && !before);
+        n.end.classList.toggle("cut", cut);
+        n.end.classList.toggle("inside", !fits && !before && !cut);
+        n.end.style.maxWidth = cut ? `${room}px` : "";
         n.end.style.left = `${before ? at : n.x1}px`;
+        // "sent ×N" stays in the window: at its left edge, over the bar's start, when the bar starts closer.
+        const over = !n.start.hidden && at < 0;
+        n.start.classList.toggle("over", over);
+        if (!n.start.hidden) n.start.style.left = `${over ? n.startW! : n.x0}px`;
       }
     } else for (const n of placed) n.end.classList.remove("before");
     for (const [k, n] of nodes) {
