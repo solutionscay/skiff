@@ -38,7 +38,7 @@ import { renderUsage, watchStatusbar } from "./workspace/status";
 import { toggleFocusMode, toggleMaximize } from "./app/modes";
 import { selectProject, showGroup, showSingle } from "./workspace/view";
 import { closeMission } from "./workspace/missionMotion";
-import { missionOpen, restoreRunning } from "./workspace/missionControl";
+import { missionOpen } from "./workspace/missionControl";
 import { startLedger } from "./workspace/ledger";
 import { watchNotificationClicks } from "./app/notify";
 import "./terminal/fileDrop";
@@ -130,7 +130,6 @@ async function boot() {
     invoke<Appearance>("get_appearance")
       .then((a) => {
         S.appTheme = a.theme;
-        restoreRunning(a.mission_filter);
         // No size in the daemon yet: keep this machine's and hand it over.
         if (a.font_size) setFontSize(a.font_size, false);
         else if (S.fontSize !== FONT_DEFAULT) setFontSize(S.fontSize);

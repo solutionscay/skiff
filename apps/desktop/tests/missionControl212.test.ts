@@ -35,8 +35,10 @@ function harness() {
   const sessions = new Map([[session.id, session], [admiral.id, admiral]]);
   let current = routes[0];
   const opened: string[] = [];
+  const dims: ((s: any) => boolean)[] = [];
   const graphRenderer = {
     createRenderer(state: any, _dom: any, hooks: any) {
+      dims.push(hooks.dimmed);
       return { draw() {
         state.m = hooks.model();
         state.placed = Grid.placeGraph(state.m.g);
@@ -80,10 +82,10 @@ function harness() {
   const mod = moduleFromSource("../src/workspace/missionControl.ts", imports, {
     document, localStorage: { getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, val: string) => stored.set(key, val) },
     window: {}, console, getComputedStyle: () => ({ getPropertyValue: () => "1" }),
-  }, `export const review = { draw, search, allCount, targets, light, nextWaitingCard, openCard, frames };`);
+  }, `export const review = { draw, search, targets, light, nextWaitingCard, openCard, frames };`);
   const state = { panelOpen: true, keptFor: undefined };
   const kept = persistence.createPersistence(state, () => host);
-  return { mod, render, stored, kept, state, opened, routes, connections, setHost: (next: string | null) => { host = next; }, El };
+  return { mod, render, dims, stored, kept, state, opened, routes, connections, setHost: (next: string | null) => { host = next; }, El };
 }
 
 test("loading old persistence removes obsolete layout fields", () => {
@@ -131,7 +133,7 @@ test("Mission searches both Host frames, visits both waits and rejects a stale c
   assert.equal(review.nextWaitingCard(), remote);
   review.search.value = "remote:shared";
   review.draw();
-  assert.equal(review.allCount.textContent, "1");
+  assert.equal([...review.frames.values()].reduce((n, f) => n + (f.state.m.found?.size ?? 0), 0), 1);
   review.openCard(remote, false);
   assert.deepEqual(opened, ["1/same"]);
   routes[1] = {...routes[1], generation: 2};
@@ -143,4 +145,13 @@ test("Mission searches both Host frames, visits both waits and rejects a stale c
   assert.equal(review.nextWaitingCard(), local);
   review.openCard(local, false);
   assert.deepEqual(opened, ["1/same", "0/same"]);
+});
+
+test("Mission dims only exited sessions: idle, working and waiting show as they are", async () => {
+  const { mod, dims } = harness();
+  await mod.board.prepare("same");
+  assert.ok(dims.length > 0);
+  for (const dimmed of dims) {
+    assert.deepEqual(["idle", "working", "waiting", "done"].map(state => dimmed({ id: "same", state })), [false, false, false, true]);
+  }
 });

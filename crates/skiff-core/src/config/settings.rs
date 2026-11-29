@@ -189,15 +189,6 @@ pub fn set_font_size(size: Option<u8>) -> Result<()> {
     })
 }
 
-/// Sets `[appearance] mission_filter` to `running` or `all`. `all` is
-/// written out: an absent key means `running`.
-pub fn set_mission_filter(running: bool) -> Result<()> {
-    super::client::edit_table("appearance", |t| {
-        t["mission_filter"] = toml_edit::value(if running { "running" } else { "all" });
-        Ok(())
-    })
-}
-
 /// Sets `[appearance] language` to a code such as `es`, or removes it for
 /// the system language. It goes in client.toml, as the other appearance keys.
 pub fn set_language(language: Option<&str>) -> Result<()> {

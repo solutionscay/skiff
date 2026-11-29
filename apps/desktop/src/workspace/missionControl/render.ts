@@ -31,13 +31,13 @@ export function refill(el: HTMLElement, parts: HTMLElement[]) {
 
 export function createRenderer(missionState: BoardState, dom: { items: HTMLElement; strings: SVGSVGElement }, hooks: {
   model: () => BoardState["m"];
-  isRunning: (s: SessionInfo) => boolean; dimmed: (s: SessionInfo) => boolean;
+  isDone: (s: SessionInfo) => boolean; dimmed: (s: SessionInfo) => boolean;
   stateWord: (s: SessionInfo) => string; cardName: (s: SessionInfo) => string;
   lookOf: (id: string) => 1 | -1; key: (id: string) => string; faces: ReturnType<typeof T.createFaces>; numberOffset: () => number;
 }) {
   const { items, strings } = dom;
   const drawConnectors = createConnectors(strings);
-  const { model, isRunning, dimmed, stateWord, cardName, lookOf, faces } = hooks;
+  const { model, isDone, dimmed, stateWord, cardName, lookOf, faces } = hooks;
   /** A session card's meta line: the task and its uid, a shell's program, or the state. */
   function metaOf(s: SessionInfo): HTMLElement {
     const el = h("span", "m");
@@ -152,10 +152,11 @@ export function createRenderer(missionState: BoardState, dom: { items: HTMLEleme
       }
       const list = c.fleet ? (missionState.m.g.fleets.find((f) => f.key === key)?.projects ?? []).flatMap((p) => missionState.m.members.get(p.key) ?? []) : (missionState.m.members.get(key) ?? []);
       const skipper = c.fleet ? missionState.m.g.fleets.find((f) => f.key === key)?.skipper : null;
-      const run = list.some(isRunning) || (skipper ? isRunning(missionState.m.sess.get(skipper)!) : false);
+      const members = skipper ? [...list, missionState.m.sess.get(skipper)!] : list;
+      const done = members.length > 0 && members.every(isDone);
       setClass(el, "fleet", c.fleet);
       setClass(el, "lit", key === missionState.lit);
-      setClass(el, "dim", (missionState.running && !run) || (!!missionState.m.found && !list.some((s) => missionState.m.found!.has(s.id))));
+      setClass(el, "dim", done || (!!missionState.m.found && !list.some((s) => missionState.m.found!.has(s.id))));
       el.style.setProperty("--pc", c.fleet ? "var(--accent)" : accent(missionState.m.projects.get(key) ?? null));
       Object.assign(el.style, { left: `${c.x}px`, top: `${c.y}px`, width: `${c.w}px`, height: `${c.h}px` });
       refill(el.firstElementChild as HTMLElement, clusterHeadParts(key, c.fleet));
@@ -178,7 +179,7 @@ export function createRenderer(missionState: BoardState, dom: { items: HTMLEleme
       }
       const text = t("mission.plan", { title: pl.plan.title, done: pl.plan.done, total: pl.plan.cards.length });
       if (el.textContent !== text) el.textContent = text;
-      setClass(el, "dim", missionState.running && !pl.plan.cards.some((id) => isRunning(missionState.m.sess.get(id)!)));
+      setClass(el, "dim", pl.plan.cards.length > 0 && pl.plan.cards.every((id) => isDone(missionState.m.sess.get(id)!)));
       Object.assign(el.style, { left: `${pl.x}px`, top: `${pl.y}px`, width: `${pl.w}px` });
     }
     for (const [key, el] of missionState.plans) {

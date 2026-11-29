@@ -210,11 +210,11 @@ export function attachPointer(missionState: BoardState, canvas: HTMLElement, roo
 
   export function createKeyboard(missionState: BoardState, dom: { root: HTMLElement; find: HTMLElement; search: HTMLInputElement }, hooks: {
     missionOpen: () => boolean; light: (id: string | null, pan?: boolean) => void; go: (max?: boolean) => void;
-    fit: () => void; zoomBy: (factor: number) => void; draw: () => void; toggleRunning: () => void;
+    fit: () => void; zoomBy: (factor: number) => void; draw: () => void;
     nextWaitingCard: () => string | null; togglePanel: () => void; openMenu: () => void;
 }) {
   const { root, find, search } = dom;
-  const { missionOpen, light, go, fit, zoomBy, draw, toggleRunning, nextWaitingCard, togglePanel, openMenu } = hooks;
+  const { missionOpen, light, go, fit, zoomBy, draw, nextWaitingCard, togglePanel, openMenu } = hooks;
   /** The line that a run of arrow moves keeps, from the card it lit: Up/Down keep the column, Left/Right the row. */
   let line: { id: string; x: number; y: number } | null = null;
 
@@ -251,7 +251,6 @@ export function attachPointer(missionState: BoardState, canvas: HTMLElement, roo
         draw();
         break;
       case "search": toggleSearch(); break;
-      case "running": toggleRunning(); break;
       case "next-waiting": light(nextWaitingCard()); break;
       case "panel": togglePanel(); break;
       case "menu": openMenu(); break;

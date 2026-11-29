@@ -33,7 +33,7 @@ import { modeGate, modeKeyBlocked, toggleFocusMode, toggleMaximize } from "./mod
 import { ledgerKey } from "../workspace/ledger";
 import { closePane, goBack, moveFocus, removeFromGroup } from "../workspace/view";
 import { switcher } from "./commandUi";
-import { missionKey, missionOpen, toggleRunning, toggleSearch } from "../workspace/missionControl";
+import { missionKey, missionOpen, toggleSearch } from "../workspace/missionControl";
 import { closeMission, goToSession, maximizeLit, toggleMission } from "../workspace/missionMotion";
 import { showShortcuts } from "../ui/infoDialogs";
 import { isSkiffAgent, openSkiffAgent, skiffAgentSession } from "./skiffAgent";
@@ -77,13 +77,11 @@ export function runAction(a: Action) {
   if (peekOverSettingsShown() && a !== "quit") return a === "close-pane" ? closePreview() : undefined;
   const shown = S.focused && shownIds().includes(S.focused);
   // Mission control holds the keys as a dialog does. Its own key closes it; maximize goes to the lit session;
-  // the palette key searches the board; the focus mode key switches Running / All; the list keys move
+  // the palette key searches the board; the list keys move
   // through the graph; Next waiting lights the next waiting card; the Ledger key folds the panel; the
   // menu key opens the board menu. Settings and the Skiff agent close the board first.
   if (missionOpen() && a === "maximize") return maximizeLit();
   if (missionOpen() && a === "palette") return toggleSearch();
-  // The focus mode key toggles Running / All. The menu bar sends it here.
-  if (missionOpen() && a === "focus-mode") return toggleRunning();
   if (missionKey(a)) return;
   // The top bar shows over the board, so its actions work there: Next waiting leaves the board on that session; Settings closes the board.
   // The Skiff agent's key leaves the board on its pane, or closes the board and starts it.

@@ -225,7 +225,6 @@ export type BoardCommand =
   | "close"
   | "clear-search"
   | "search"
-  | "running"
   | "next-waiting"
   | "panel"
   | "menu"
@@ -236,7 +235,6 @@ const ACTIONS: Record<string, BoardCommand> = {
   palette: "search",
   "mission-control": "close",
   maximize: "go-max",
-  "focus-mode": "running",
   "next-waiting": "next-waiting",
   ledger: "panel",
   "project-menu": "menu",
