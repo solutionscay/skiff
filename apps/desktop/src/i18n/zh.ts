@@ -455,7 +455,6 @@ export const zh = {
   "recorder.presetsAria": "窗口长度",
   "recorder.today": "今天",
   "recorder.all": "全部",
-  "recorder.results": "结果",
   "recorder.sentAgain": "发送 ×{count}",
   "recorder.dur.s#other": "{count}秒",
   "recorder.dur.m#other": "{count}分",

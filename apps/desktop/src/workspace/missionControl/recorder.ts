@@ -81,14 +81,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   strip.append(stripTicks, stripNow, box);
   foot.append(footName, strip);
   main.append(scroll, foot);
-  // Needs you and Results: the Ledger's model in a second layout.
-  const side = h("div", "rec-side");
-  const needsHead = h("div", "rec-side-head");
-  const needsList = h("div", "rec-side-list rec-needs");
-  const resultsHead = h("div", "rec-side-head");
-  const resultsList = h("div", "rec-side-list rec-results");
-  side.append(needsHead, needsList, resultsHead, resultsList);
-  root.append(main, side);
+  root.append(main);
   parent.append(root);
 
   const presetBtns = new Map<M.Preset, HTMLButtonElement>();
@@ -111,12 +104,10 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   /** The Hosts of the last rebuild, by key; `framed`: each block has its head. */
   let hostsNow = new Map<string, RecHost>();
   let framed = false;
-  /** When this open view first saw each wait (Decision 4). `opening`: the next look is the first. */
-  let waits = new Map<string, number | null>();
+  /** Each task's states since this view opened, in memory only (Decision 4). `opening`: the next look is the first. */
+  let states = new Map<string, M.Seg[]>();
   let opening = true;
   let needs: M.Row[] = [];
-  let results: M.Row[] = [];
-  let sideSig = "";
   let tops: number[] = [];
   let heights: number[] = [];
   let reachStart = Date.now();
@@ -140,8 +131,6 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
 
   const z = () => appZoom();
   const narrow = () => root.clientWidth > 0 && root.clientWidth < 600 * z();
-  /** Below 900px at zoom 1, Needs you and Results go under the timeline. */
-  const stacked = () => root.clientWidth > 0 && root.clientWidth < 900 * z();
   const nameW = () => (narrow() ? 132 : 320) * z();
   const timeW = () => Math.max(1, scroll.clientWidth - nameW());
 
@@ -239,10 +228,9 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     const q = search.value.trim();
     matched = q ? new Set(lines.filter((l) => fuzzy(q, matchText(l)) >= 0).map((l) => l.key)) : null;
     needs = M.needRows(lanes);
-    results = M.resultRows(lanes);
-    waits = M.waitsSeen(waits, needs.map((x) => x.key), now, opening);
+    states = M.trackStates(states, lanes.flatMap((l) => l.rows), now, opening);
     opening = false;
-    if (lit && !lines.some((l) => l.key === lit) && !needs.some((x) => x.key === lit)) lit = null;
+    if (lit && !lines.some((l) => l.key === lit)) lit = null;
   }
 
   function matchText(l: M.Line): string {
@@ -326,7 +314,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
 
   function rowSig(l: Extract<M.Line, { kind: "row" }>, i: number): string {
     const x = l.row;
-    return JSON.stringify(["row", x.key, x.kind, x.depth, x.st, x.r, x.pane ? [paneText(x.pane), x.pane.session ? agentIconKey(x.pane.session) : null] : null, x.samePane, x.band, x.link, x.rail, rails(i), x.need, x.stalled, x.chips, x.reported, x.result, x.count, x.face, x.wait, x.bar.kind, x.finished, x.sends, x.commit, z(), narrow()]);
+    return JSON.stringify(["row", x.key, x.kind, x.depth, x.st, x.r, x.pane ? [paneText(x.pane), x.pane.session ? agentIconKey(x.pane.session) : null] : null, x.samePane, x.band, x.link, x.rail, rails(i), x.need, x.stalled, x.chips, x.reported, x.result, x.count, x.wait, x.bar.kind, x.finished, x.sends, x.commit, z(), narrow()]);
   }
   const agentIconKey = (s: SessionInfo) => [s.foreground_program, s.title, s.label, s.command];
 
@@ -371,14 +359,13 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     const title = titleOf(r);
     if (x.kind === "request") {
       cell.append(h("span", "rec-req", t("recorder.request")));
-      if (x.face !== undefined) cell.append(face(x.face, 16, false));
       cell.append(h("span", "rec-title", title), h("span", "rec-task", r.task.replace(/\s+/g, " ")));
       el.title = `${title}\n${r.task}`;
     } else if (x.kind === "handoff") {
-      cell.append(h("span", "rec-arrow", "→"), face(x.face ?? null, 16, false), h("span", "rec-title", title));
+      cell.append(h("span", "rec-arrow", "→"), h("span", "rec-title", title));
       el.removeAttribute("title");
     } else if (x.kind === "inbound") {
-      cell.append(face(x.face ?? null, 20, false), h("span", "rec-title", title));
+      cell.append(h("span", "rec-title", title));
       el.removeAttribute("title");
     } else if (x.kind === "fold") {
       cell.append(h("span", "rec-title", title));
@@ -423,7 +410,11 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       const w = [dur(span)];
       if (x.reported) w.unshift(t("recorder.reportedOf", { count: x.reported.count, total: x.reported.total }));
       words.push(["rec-words", w.join(" · ")]);
-    } else if (x.band) words.push(["rec-words w", [...waitWords(x), dur(now - x.bar.start)].join(" · ")]);
+    } else if (x.band) {
+      // The wait's age, when this view saw it start.
+      const age = M.waitAge(states.get(x.key), now);
+      words.push(["rec-words w", [...waitWords(x), ...(age === null ? [] : [dur(age)])].join(" · ")]);
+    }
     else if (x.bar.kind === "working") words.push(["rec-words g", [t("state.working"), dur(span), ...(x.stalled ? [t("recorder.stalled")] : [])].join(" · ")]);
     else words.push(["rec-words", dur(span)]);
     for (const c of x.chips) words.push([`rec-tag c-${c}`, chipWord[c]()]);
@@ -482,7 +473,6 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     lastTimeDraw = now;
     grown(now);
     root.classList.toggle("narrow", narrow());
-    root.classList.toggle("stacked", stacked());
     root.style.setProperty("--name-w", `${nameW()}px`);
     const top = scroll.scrollTop;
     const vh = scroll.clientHeight || 800;
@@ -548,7 +538,6 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     }
     drawAxis(start, end, tw, now, x, margin);
     drawNav(now);
-    drawSide(now);
   }
 
   /** Where each end label and "sent ×N" go, from the widths read before: it reads no layout. */
@@ -633,6 +622,21 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     n.bar.style.width = `${Math.max(1, x1 - x0)}px`;
     n.end.style.left = `${x1}px`;
     if (!n.start.hidden) n.start.style.left = `${x0}px`;
+    // The states this view saw, each at its true length over the bar's own color: positions only, except when
+    // the number of spans changes.
+    const spans = row.kind === "task" ? M.spansOf(states.get(row.key), row, endAt) : [];
+    const kids = n.bar.children;
+    while (kids.length > spans.length) kids[kids.length - 1].remove();
+    while (kids.length < spans.length) n.bar.append(h("span", "rec-seg"));
+    for (let i = 0; i < spans.length; i++) {
+      const k = kids[i] as HTMLElement;
+      const a = Math.max(x(spans[i].from), x0);
+      const e = Math.min(x(spans[i].to), x1);
+      const cls = `rec-seg s-${spans[i].kind}`;
+      if (k.className !== cls) k.className = cls;
+      k.style.left = `${a - x0}px`;
+      k.style.width = `${Math.max(0, e - a)}px`;
+    }
     return true;
   }
 
@@ -656,8 +660,6 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       }
       setText(el, axisTime(ms, step < 60000));
       el.style.left = `${px}px`;
-      // A label next to the now line hides.
-      el.hidden = Math.abs(px - nx) < 44 * z();
     }
     for (const [ms, el] of axisLabels) {
       if (seen.has(ms)) continue;
@@ -667,94 +669,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     const nowShown = nx >= 0 && nx <= tw;
     nowLine.hidden = !nowShown;
     nowLine.style.left = `${nameW() + nx}px`;
-    const nowLabel = axisTrack.querySelector<HTMLElement>(".rec-tick.now") ?? axisTrack.appendChild(h("span", "rec-tick now"));
-    nowLabel.hidden = !nowShown;
-    setText(nowLabel, clockTime(now));
-    nowLabel.style.left = `${nx}px`;
   }
-
-  // ---- Needs you and Results ----
-
-  needsList.setAttribute("role", "list");
-  resultsList.setAttribute("role", "list");
-  needsList.setAttribute("aria-label", t("skippers.wordNeeds"));
-  resultsList.setAttribute("aria-label", t("recorder.results"));
-
-  /** The outcome's word on a Results strip. */
-  const outcomeWord = (x: M.Row) =>
-    x.r.outcome === "failed" ? t("recorder.failed") : x.r.outcome === "interrupted" ? t("recorder.interrupted") : x.r.outcome === "unobserved" ? t("recorder.unobserved") : t("state.done");
-
-  /** Needs you and Results. A strip and its row in the lanes are one item: the light shows on both. */
-  function drawSide(now: number) {
-    const ages = needs.map((x) => {
-      const at = waits.get(x.key);
-      return at == null ? null : dur(now - at);
-    });
-    const sig = JSON.stringify([
-      needs.map((x) => [x.key, x.st, x.wait, x.pane ? [paneText(x.pane), x.pane.session ? agentIconKey(x.pane.session) : null] : null, titleOf(x.r), x.lane]),
-      ages, results.map((x) => [x.key, x.r.updated_at, x.r.outcome, x.commit, titleOf(x.r), x.lane]), lit, z(), clockTime(0),
-    ]);
-    if (sig === sideSig) return;
-    sideSig = sig;
-    needsHead.replaceChildren(h("span", "", t("skippers.wordNeeds")), ...(needs.length ? [h("span", "rec-side-count", String(needs.length))] : []));
-    needsList.replaceChildren(...needs.map((x, i) => needStrip(x, ages[i])));
-    resultsHead.replaceChildren(h("span", "", t("recorder.results")), ...(results.length ? [h("span", "rec-side-count", String(results.length))] : []));
-    resultsList.replaceChildren(...results.map(resultStrip));
-  }
-
-  /** The owner's face at a project Skipper's size: Admiral for `grand`. */
-  const ownerFace = (x: M.Row) => face(x.lane === "grand" ? null : x.lane, 20, false);
-
-  function sideItem(x: M.Row, cls: string): HTMLElement {
-    const el = h("div", `rec-item ${cls}` + (x.key === lit ? " lit" : ""));
-    el.dataset.key = x.key;
-    el.setAttribute("role", "listitem");
-    return el;
-  }
-
-  /** A Needs you strip: the owner's face, the title, the pane's agent mark, the wait words and the wait's age. */
-  function needStrip(x: M.Row, age: string | null): HTMLElement {
-    const el = sideItem(x, "rec-need");
-    const top = h("div", "rec-item-line");
-    top.append(h("span", "rec-item-title", titleOf(x.r)));
-    if (x.pane?.session) top.append(agentIcon(x.pane.session, 12));
-    const words = [...waitWords(x), ...(age ? [age] : [])].join(" · ");
-    el.append(ownerFace(x), top, h("div", "rec-item-line rec-item-words", words));
-    el.setAttribute("aria-label", `${titleOf(x.r)}, ${words}`);
-    return el;
-  }
-
-  /** A Results strip: the title, the outcome, the commit chip, the time, and the result chip. */
-  function resultStrip(x: M.Row): HTMLElement {
-    const el = sideItem(x, "rec-res" + (x.r.outcome === "failed" ? " failed" : ""));
-    const top = h("div", "rec-item-line");
-    top.append(h("span", "rec-item-title", titleOf(x.r)));
-    const b = h("button", "rec-result");
-    b.type = "button";
-    b.tabIndex = -1;
-    b.innerHTML = RESULT_ICON;
-    b.title = t("ledger.openResult");
-    b.setAttribute("aria-label", t("ledger.openResult"));
-    top.append(b);
-    const low = h("div", "rec-item-line rec-item-words");
-    low.append(h("span", "rec-item-outcome", outcomeWord(x)));
-    if (x.commit) low.append(commitChip(x.commit));
-    low.append(h("span", "rec-item-at", clockTime(Date.parse(x.r.updated_at))));
-    el.append(ownerFace(x), top, low);
-    el.setAttribute("aria-label", `${titleOf(x.r)}, ${outcomeWord(x)}${x.commit ? `, ${x.commit.slice(0, 7)}` : ""}, ${clockTime(Date.parse(x.r.updated_at))}`);
-    return el;
-  }
-
-  side.addEventListener("mousedown", (e) => e.preventDefault());
-  side.addEventListener("click", (e) => {
-    const el = (e.target as HTMLElement).closest<HTMLElement>(".rec-item");
-    if (!el?.dataset.key) return;
-    dom.focusBoard();
-    const x = [...needs, ...results].find((r) => r.key === el.dataset.key);
-    if (!x) return;
-    lightRow(x);
-    if ((e.target as HTMLElement).closest(".rec-result")) act(true, false, "result");
-  });
 
   /** A growing window takes its start and length from now: from the first work today, or from the reach. */
   function grown(now: number): M.Win {
@@ -1080,7 +995,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       if (!flowing) flowing = requestAnimationFrame(frame);
       dataSig = "";
       // Each open starts its wait ages again: a wait found on open shows no age.
-      waits = new Map();
+      states = new Map();
       opening = true;
       draw(true);
       if (focus) {
@@ -1104,7 +1019,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       for (const n of nodes.values()) n.el.remove();
       nodes.clear();
       dataSig = "";
-      waits = new Map();
+      states = new Map();
       opening = true;
     },
   };

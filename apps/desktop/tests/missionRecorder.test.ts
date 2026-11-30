@@ -1,4 +1,4 @@
-// The Recorder's model (#306): bar ends, the state table, "same pane", the follow window and the tick steps.
+// The Recorder's model (#306): bar ends, the state table, "same pane", the window, the tick steps and the state spans.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as M from "../src/workspace/missionControl/recorderModel.ts";
@@ -66,12 +66,10 @@ test("a row after one on the same pane reads same pane; a hand-off's tasks go to
   const lanes = M.buildLanes({ units, seeds, session: () => undefined, now: NOW });
   const grand = lanes[0].rows;
   assert.deepEqual(grand.map((x) => [x.kind, x.samePane]), [["request", false], ["task", false], ["task", true], ["request", false]]);
-  assert.equal(grand[3].face, "web");
   // The wait under the hand-off: amber up the sender's rail to Admiral.
   assert.equal(grand[3].rail, "waiting");
   const web = lanes[1].rows;
   assert.deepEqual(web.map((x) => [x.kind, x.band]), [["inbound", false], ["task", true]]);
-  assert.equal(web[0].face, null);
   // The request line spans the head's sent_at to now while open.
   assert.deepEqual([grand[0].bar.start, grand[0].bar.end], [Date.parse(plan.sent_at), NOW]);
 });
@@ -165,7 +163,7 @@ test("ticks take the round step that gives eight labels or fewer", () => {
   assert.deepEqual([M.minBar(60 * MIN), M.minBar(4 * 60 * MIN), M.minBar(8 * 60 * MIN)], [4, 8, 8]);
 });
 
-test("Needs you takes the Ledger's order; a wait found on open has no age, a new one counts from when the view saw it", () => {
+test("the next wait takes the Ledger's order; a bar shows the states the open view saw, each at its true length", () => {
   const units: any[] = [
     { r: row({ id: 900 }), st: "exited", look: look(row({ id: 900 }), "exited"), closed: null },
     { r: row({ id: 901 }), st: "approval", look: look(row({ id: 901 }), "approval", session("waiting")), closed: null },
@@ -174,11 +172,24 @@ test("Needs you takes the Ledger's order; a wait found on open has no age, a new
   ];
   const lanes = M.buildLanes({ units, seeds: [], session: () => undefined, now: NOW });
   assert.deepEqual(M.needRows(lanes).map((x) => [x.st, x.r.id]), [["approval", 901], ["approval", 903], ["blocked", 902], ["exited", 900]]);
-  // Found on open: no age. Seen later: counts from then. Ended: gone, so a later wait counts again.
-  let seen = M.waitsSeen(new Map(), ["a"], NOW, true);
-  seen = M.waitsSeen(seen, ["a", "b"], NOW + MIN, false);
-  assert.deepEqual([...seen], [["a", null], ["b", NOW + MIN]]);
-  seen = M.waitsSeen(seen, ["b"], NOW + 2 * MIN, false);
-  seen = M.waitsSeen(seen, ["a", "b"], NOW + 3 * MIN, false);
-  assert.deepEqual([...seen], [["a", NOW + 3 * MIN], ["b", NOW + MIN]]);
+  // A task the view saw at work, then asking approval, then at work again.
+  const t = row({ id: 950 });
+  const at = (st: string, ses: any, now: number) =>
+    M.buildLanes({ units: [{ r: t, st, look: look(t, st, ses), closed: null }], seeds: [], session: () => undefined, now })[0].rows[0];
+  let h = M.trackStates(new Map(), [at("sent", session("working"), NOW)], NOW, true);
+  assert.deepEqual(h.get(at("sent", session("working"), NOW).key), [{ kind: "working", from: Date.parse(t.sent_at), known: false }]);
+  h = M.trackStates(h, [at("approval", session("waiting"), NOW + MIN)], NOW + MIN, false);
+  const k = at("approval", session("waiting"), NOW + MIN).key;
+  assert.equal(M.waitAge(h.get(k), NOW + 2 * MIN), MIN);
+  h = M.trackStates(h, [at("sent", session("working"), NOW + 3 * MIN)], NOW + 3 * MIN, false);
+  // Work, the wait for its 2 min, then work: the bar's own color is work, the wait draws over it.
+  assert.deepEqual(M.spansOf(h.get(k), at("sent", session("working"), NOW + 4 * MIN), NOW + 4 * MIN), [{ kind: "waiting", from: NOW + MIN, to: NOW + 3 * MIN }]);
+  // Done: the bar is grey, and keeps its wait.
+  const done = { ...at("sent", session("idle"), NOW + 5 * MIN), bar: { start: Date.parse(t.sent_at), end: NOW + 5 * MIN, kind: "done" as const } };
+  assert.deepEqual(M.spansOf(h.get(k), done, NOW + 5 * MIN), [{ kind: "waiting", from: NOW + MIN, to: NOW + 3 * MIN }]);
+  // A wait already there when the view opened: no age, and one color. A task the view never saw: one color.
+  const open = M.trackStates(new Map(), [at("approval", session("waiting"), NOW)], NOW, true);
+  assert.equal(M.waitAge(open.get(k), NOW + MIN), null);
+  assert.deepEqual(M.spansOf(open.get(k), at("approval", session("waiting"), NOW + MIN), NOW + MIN), []);
+  assert.deepEqual(M.spansOf(undefined, at("sent", session("working"), NOW), NOW), []);
 });

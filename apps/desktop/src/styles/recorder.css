@@ -23,7 +23,6 @@
 .rec-head-name { width: var(--name-w); flex-shrink: 0; border-right: 1px solid var(--rule); }
 .rec-axis { position: relative; flex: 1; overflow: hidden; }
 .rec-tick { position: absolute; top: 0; height: 100%; display: flex; align-items: center; padding-left: calc(4 * var(--u)); border-left: 1px solid var(--rule); font: calc(11px * var(--zoom, 1)) var(--mono); color: var(--text-3); white-space: nowrap; }
-.rec-tick.now { border-left-color: var(--text); color: var(--text); }
 .rec-tick[hidden] { display: none; }
 
 .rec-body { position: relative; }
@@ -107,6 +106,11 @@ body.kbd .rec-line.lit:focus-within, body.kbd .mission:focus .rec-line.lit { out
 .rec-bar.b-failed { background: var(--error); }
 .rec-bar.b-pending { border: 1px solid var(--rule-strong); }
 /* A request line, a hand-off and a folded run: a 1px span. */
+/* A state the open view saw, at its true length over the bar's own color. */
+.rec-seg { position: absolute; top: 0; bottom: 0; }
+.rec-seg.s-working { background: var(--state-working); }
+.rec-seg.s-waiting { background: var(--state-waiting); }
+.rec-seg.s-idle { background: var(--state-idle); }
 .rec-bar.b-span { top: 50%; height: 1px; background: var(--rule-strong); }
 .rec-row.k-fold .rec-bar.b-span { top: calc(50% - 1 * var(--u)); height: calc(2 * var(--u)); background: var(--state-done); }
 .rec-end { position: absolute; top: 0; height: 100%; display: flex; align-items: center; gap: calc(6 * var(--u)); padding-left: calc(6 * var(--u)); white-space: nowrap; font: calc(11px * var(--zoom, 1)) var(--mono); color: var(--text-3); }
@@ -175,36 +179,6 @@ body.kbd .rec-box:focus { outline: 1px solid var(--text); outline-offset: 1px; }
 .rec-start[hidden] { display: none; }
 /* A commit chip: the short ref, in the mono face. */
 .rec-commit { font-family: var(--mono); color: var(--text-2); }
-
-/* Needs you and Results: 280px at zoom 1, the same model as the Ledger panel. */
-.rec-side { width: calc(280 * var(--u)); flex-shrink: 0; display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--rule-strong); background: var(--item); }
-.rec-side-head { flex-shrink: 0; height: calc(20 * var(--u)); display: flex; align-items: center; gap: calc(8 * var(--u)); padding: 0 calc(16 * var(--u)); background: var(--head); border-bottom: 1px solid var(--rule); font-size: calc(11px * var(--zoom, 1)); font-weight: 600; color: var(--text-2); }
-.rec-side-head ~ .rec-side-head { border-top: 1px solid var(--rule); }
-.rec-side-count { margin-left: auto; font: 400 calc(11px * var(--zoom, 1)) var(--mono); color: var(--text-3); }
-.rec-side-list { overflow-y: auto; scrollbar-width: none; }
-.rec-side-list::-webkit-scrollbar { display: none; }
-.rec-needs { flex-shrink: 0; max-height: 50%; }
-.rec-results { flex: 1; min-height: 0; }
-/* A strip: 40px, the owner's face beside two 20px lines. */
-.rec-item { height: calc(40 * var(--u)); display: grid; grid-template-columns: calc(20 * var(--u)) minmax(0, 1fr); grid-template-rows: calc(20 * var(--u)) calc(20 * var(--u)); column-gap: calc(8 * var(--u)); align-items: center; padding: 0 calc(16 * var(--u)); border-bottom: 1px solid var(--rule); box-sizing: border-box; cursor: pointer; }
-.rec-item:hover { background-image: linear-gradient(var(--hover), var(--hover)); }
-.rec-item > .skipper-face { grid-row: 1 / 3; align-self: center; }
-.rec-item.lit { background: var(--sel); box-shadow: inset 2px 0 0 var(--sel-bar); }
-.rec-need { background: var(--state-waiting-bg); }
-.rec-need.lit { background: color-mix(in srgb, var(--state-waiting-bg) 80%, var(--sel-bar)); }
-.rec-item-line { display: flex; align-items: center; gap: calc(6 * var(--u)); min-width: 0; white-space: nowrap; overflow: hidden; }
-.rec-item-title { color: var(--text); overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; }
-.rec-need .rec-item-title { color: var(--state-waiting-text); }
-.rec-item-line .agent-icon, .rec-item-line .rec-result { flex-shrink: 0; }
-.rec-item-line .rec-result { margin-left: auto; }
-.rec-item-words { font: calc(11px * var(--zoom, 1)) var(--mono); color: var(--text-3); overflow: hidden; text-overflow: ellipsis; }
-.rec-need .rec-item-words { color: var(--state-waiting-text); display: block; }
-.rec-res.failed .rec-item-outcome { color: var(--error); }
-.rec-item-at { margin-left: auto; }
-
-/* Below 900px at zoom 1: Needs you and Results go under the timeline as one band, Needs you first. */
-.rec.stacked { flex-direction: column; }
-.rec.stacked .rec-side { width: auto; max-height: 40%; border-left: 0; border-top: 1px solid var(--rule-strong); }
 
 /* At rest: a done or idle row, a finished head, an idle Skipper. It stays in place, dimmed. */
 .rec-line.quiet .rec-name, .rec-line.quiet .rec-track { opacity: 0.55; }

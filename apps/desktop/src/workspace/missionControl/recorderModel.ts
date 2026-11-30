@@ -207,8 +207,6 @@ export interface Row {
   st: State;
   /** The run this row belongs to: its head's uid, or a lone task's own. */
   run: string;
-  /** The face on the row: a hand-off's target, or an inbound run's sender. `undefined`: none. `null`: Admiral. */
-  face?: string | null;
   /** The pane chip: the session while the pane exists, else the short id. `null`: no chip. */
   pane: { session: SessionInfo | null; id: string } | null;
   samePane: boolean;
@@ -379,11 +377,10 @@ export function buildLanes(input: RecorderInput): Lane[] {
   };
   for (const s of seeds) Object.assign(lane(s.owner), s);
 
-  /** A hand-off's tasks, in the target's lane under a plan row with the sender's face. */
+  /** A hand-off's tasks, in the target's lane under a row with the hand-off's title. */
   const inbound = (h: Look, finished: boolean) => {
     const target = lane(h.r.project);
     const head = blank("inbound", host, target.owner, h.r, h.r.uid, 1);
-    head.face = h.r.owner === "grand" ? null : h.r.owner;
     head.look = h;
     head.st = h.st;
     head.bar = spanOf(h.r, now);
@@ -413,8 +410,7 @@ export function buildLanes(input: RecorderInput): Lane[] {
     req.finished = finished;
     req.reported = reportCount(kids);
     if (u.look) {
-      // A lone hand-off: its request line with the target's face, and its tasks in the target's lane.
-      req.face = u.r.project;
+      // A lone hand-off: its request line, and its tasks in the target's lane.
       req.link = handoffLink(u.look);
       if (u.r.reported_at) req.chips.push("reported");
       owner.rows.push(req);
@@ -428,7 +424,6 @@ export function buildLanes(input: RecorderInput): Lane[] {
         const row = blank("handoff", host, owner.owner, k.r, u.r.uid, 2);
         row.look = k;
         row.st = k.st;
-        row.face = k.r.project;
         row.bar = spanOf(k.r, now);
         row.link = handoffLink(k);
         row.finished = finished;
@@ -547,7 +542,7 @@ export function visibleLines(lanes: Lane[], folds: Folds): Line[] {
   return out;
 }
 
-// ---- Needs you and Results ----
+// ---- The next wait ----
 
 /** The needs, most urgent first: the Ledger's order. */
 export const URGENT: State[] = ["approval", "blocked", "interrupted", "gone", "exited"];
@@ -558,27 +553,70 @@ export function needRows(lanes: Lane[]): Row[] {
     .sort((a, b) => URGENT.indexOf(a.st) - URGENT.indexOf(b.st) || a.r.id - b.r.id);
 }
 
-/** Done rows with a result, newest first by `updated_at`. A hand-off shows once, though two lanes draw it. */
-export function resultRows(lanes: Lane[]): Row[] {
-  const seen = new Set<string>();
-  const out: Row[] = [];
-  for (const x of lanes.flatMap((l) => l.rows)) {
-    const id = `${x.host}|${x.r.uid}`;
-    if (x.r.state !== "done" || !x.r.result_exists || seen.has(id)) continue;
-    seen.add(id);
-    out.push(x);
-  }
-  return out.sort((a, b) => ms(b.r.updated_at) - ms(a.r.updated_at) || b.r.id - a.r.id);
+// ---- State spans: what the open view saw ----
+
+/** The state a task's bar shows, as its history counts it: work, a wait, or rest. */
+export type SegKind = "working" | "waiting" | "idle";
+
+/** One state of a task from `from` on. `known`: the open view saw it start; else it was there when the view opened. */
+export interface Seg {
+  kind: SegKind;
+  from: number;
+  known: boolean;
+}
+
+/** A task's state for its history. `null`: not one the history counts (pending, done, failed). */
+export function segKind(x: Row): SegKind | null {
+  if (x.kind !== "task") return null;
+  if (x.band || x.bar.kind === "waiting") return "waiting";
+  if (x.bar.kind === "working") return "working";
+  if (x.bar.kind === "idle" || x.bar.kind === "need") return "idle";
+  return null;
 }
 
 /**
- * When the open view first saw each wait, by row key (Decision 4). A wait
- * already there when the view opened, or on the first look after, has `null`:
- * no age. A new wait gets `now`. A wait that ended drops out, so a wait that
- * comes back later counts from then. Nothing is stored past the view.
+ * Each task's states since the view opened, by row key (Decision 4: in
+ * memory only). A task the view first sees gets one state from its send: it
+ * was there when the view opened (`opening`), so its start is not known, or
+ * it came while the view was open. A change adds a state from `now`. A task
+ * that ends keeps its history. Nothing is stored past the view.
  */
-export function waitsSeen(prev: ReadonlyMap<string, number | null>, waits: string[], now: number, opening: boolean): Map<string, number | null> {
-  const out = new Map<string, number | null>();
-  for (const k of waits) out.set(k, prev.has(k) ? prev.get(k)! : opening ? null : now);
+export function trackStates(prev: ReadonlyMap<string, Seg[]>, rows: Row[], now: number, opening: boolean): Map<string, Seg[]> {
+  const out = new Map<string, Seg[]>();
+  for (const x of rows) {
+    if (x.kind !== "task") continue;
+    const k = segKind(x);
+    const h = prev.get(x.key);
+    if (!h) {
+      if (k) out.set(x.key, [{ kind: k, from: x.bar.start, known: !opening }]);
+    } else out.set(x.key, k && h[h.length - 1].kind !== k ? [...h, { kind: k, from: now, known: true }] : h);
+  }
   return out;
+}
+
+/**
+ * The spans a bar draws over its own color, up to `end`. An open task: each
+ * past state that differs from the state now, so the bar reads work, the
+ * wait, then work again, each at its true length. An ended task: only its
+ * waits. With no history the bar keeps one color.
+ */
+export function spansOf(h: Seg[] | undefined, x: Row, end: number): { kind: SegKind; from: number; to: number }[] {
+  if (!h) return [];
+  const now = segKind(x);
+  const out: { kind: SegKind; from: number; to: number }[] = [];
+  for (let i = 0; i < h.length; i++) {
+    const s = h[i];
+    const last = i === h.length - 1;
+    if (now ? last || s.kind === now : s.kind !== "waiting") continue;
+    const from = Math.max(s.from, x.bar.start);
+    const to = Math.min(last ? end : h[i + 1].from, end);
+    if (to > from) out.push({ kind: s.kind, from, to });
+  }
+  return out;
+}
+
+/** How long the task has waited, when the open view saw the wait start. `null`: not waiting, or it waited before the view opened. */
+export function waitAge(h: Seg[] | undefined, now: number): number | null {
+  const s = h?.[h.length - 1];
+  return s && s.kind === "waiting" && s.known ? now - s.from : null;
 }
