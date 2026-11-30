@@ -1342,8 +1342,6 @@ export const zh = {
   "hosts.editTitle": "编辑 {name}",
   "hosts.disconnect": "断开连接",
   "hosts.disconnected": "已断开",
-  "hosts.panesClose#one": "此视图中的 {count} 个窗格将关闭。",
-  "hosts.panesClose#other": "此视图中的 {count} 个窗格将关闭。",
   "hosts.connect": "连接",
   "hosts.connectTo": "连接到 {name}",
   "hosts.added": "已添加",

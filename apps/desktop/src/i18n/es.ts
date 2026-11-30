@@ -1384,8 +1384,6 @@ export const es = {
   "hosts.editTitle": "Editar {name}",
   "hosts.disconnect": "Desconectar",
   "hosts.disconnected": "Desconectado",
-  "hosts.panesClose#one": "Se cierra {count} panel de esta vista.",
-  "hosts.panesClose#other": "Se cierran {count} paneles de esta vista.",
   "hosts.connect": "Conectar",
   "hosts.connectTo": "Conectar con {name}",
   "hosts.added": "Añadido",

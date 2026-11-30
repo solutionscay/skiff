@@ -1,12 +1,9 @@
 import { button, h } from "../ui/dom";
-import { t, tn } from "../i18n";
+import { t } from "../i18n";
 import { copyText } from "../platform/clipboard";
 import { showError } from "../ui/alerts";
 import { canDisconnect, connectEndpoint, disconnect, orderedConnections, retry } from "./connections";
 import { hostLabel, knownHosts, type HostsPage } from "./hosts";
-import { pageRoute } from "../platform/invoke";
-import { shownIds } from "./stateQueries";
-import { isSlot } from "../workspace/layoutSlots";
 
 export function hostIcon(remote: boolean) {
   const el = h("span", "host-icon");
@@ -60,7 +57,6 @@ export function openHostsPanel(anchor: HTMLElement, manage: (p: HostsPage) => vo
     const stamp = JSON.stringify([
       ids.map(hostLabel),
       hosts.map((c) => [c.entry, c.phase, c.lines, !!c.next, c.phase === "up" ? 0 : Math.floor(Date.now() / 1000)]),
-      shownIds(),
     ]);
     if (stamp === signature) return;
     signature = stamp;
@@ -91,13 +87,7 @@ export function openHostsPanel(anchor: HTMLElement, manage: (p: HostsPage) => vo
       );
       panel.append(row);
       if (!c) return;
-      if (c.phase === "up") {
-        const note = h("div", "hp-note", t("hosts.removeKept", { name }));
-        const n = pageRoute()?.entry === c.entry ? shownIds().filter((s) => !isSlot(s)).length : 0;
-        if (n) note.append(h("div", "", tn("hosts.panesClose", n)));
-        panel.append(note);
-        return;
-      }
+      if (c.phase === "up") return;
       const lines = h("div", "hp-lines");
       for (const line of c.phase === "failed" ? c.lines : c.lines.slice(-8)) lines.append(h("div", "", line));
       panel.append(lines);

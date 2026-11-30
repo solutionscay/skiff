@@ -143,8 +143,7 @@ function renderHostLabel() {
   // The icon names the Host's kind. A dot shows only while the link is down.
   cell.replaceChildren(...(connected ? [] : [h("span", "dot error")]), hostIcon(isRemote()), h("span", "host-name", name));
   cell.classList.toggle("remote", isRemote());
-  cell.title = t("settings.tab.hosts");
-  cell.setAttribute("aria-label", cell.title + " · " + name);
+  cell.setAttribute("aria-label", t("settings.tab.hosts") + " · " + name);
 }
 
 /** True when the Host has a tree in the side panel: connected, connecting or needing attention. */
