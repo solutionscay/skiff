@@ -21,6 +21,10 @@ pub struct HostSessionLog {
     /// The bound cut rows: the newest stay.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub truncated: bool,
+    /// The Host's `[sessions] log_days`: the log's retention, so the
+    /// Recorder's reach. `0`: all rows stay. Absent from an older Host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_days: Option<u32>,
 }
 
 /// One session of the log. A restored session keeps its id and has a new

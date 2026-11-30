@@ -21,7 +21,7 @@ The rules:
 | Mission control result dot: one dot runs once from the child up its dotted line to the parent | 5 × `--motion-move` | `workspace/missionControl/connectors.ts` |
 | Recorder lanes under a lane that enters or leaves move to their new place, by transform | `--motion-move` | `workspace/missionControl/recorder.ts` |
 
-The Recorder's following window is no animation: on each frame it sets the positions of the drawn spans, labels, ticks, the now line and the navigator box from the time, and with reduced motion once a second. A window change by the person, and a new start of a growing window, show at once.
+The Recorder's following window is no animation: on each frame it sets the positions of the drawn spans, labels, ticks, the now line and the navigator box from the time, and with reduced motion once a second. Its scale stays fixed while it follows. A window change by the person shows at once.
 
 ## Loops
 

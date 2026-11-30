@@ -98,26 +98,22 @@ body.kbd .rec-line.lit:focus-within, body.kbd .mission:focus .rec-line.lit { out
 .rec-send { position: absolute; width: 0; border-left: 1px solid var(--rule-strong); }
 .rec-send.pending { border-left-style: dotted; }
 
-/* The navigator: the whole reach, with the window as a box. The window's label and the presets sit under the name column. */
+/* The navigator: the whole reach, with the window as a box. The window's label sits under the name column. */
 .rec-foot { flex-shrink: 0; height: var(--row); display: flex; background: var(--head); border-top: 1px solid var(--rule-strong); }
 .rec-foot-name { width: var(--name-w); flex-shrink: 0; display: flex; flex-direction: column; border-right: 1px solid var(--rule); box-sizing: border-box; }
-.rec-window { height: calc(20 * var(--u)); display: flex; align-items: center; padding: 0 calc(16 * var(--u)); font: calc(11px * var(--zoom, 1)) var(--mono); color: var(--text-2); white-space: nowrap; overflow: hidden; }
-.rec-presets { height: calc(20 * var(--u)); display: flex; border-top: 1px solid var(--rule); }
-.rec-preset { flex: 1; display: flex; align-items: center; justify-content: center; padding: 0; border: 0; border-right: 1px solid var(--rule); background: var(--item); color: var(--text-3); font: 400 calc(11px * var(--zoom, 1)) var(--font); cursor: pointer; }
-.rec-preset:last-child { border-right: 0; }
-.rec-preset:hover { color: var(--text); }
-.rec-preset.on { font-weight: 600; color: var(--text); background: var(--sel); box-shadow: inset 0 -2px 0 var(--sel-bar); }
+.rec-window { flex: 1; display: flex; align-items: center; padding: 0 calc(16 * var(--u)); font: calc(11px * var(--zoom, 1)) var(--mono); color: var(--text-2); white-space: nowrap; overflow: hidden; }
 .rec-strip { position: relative; flex: 1; min-width: 0; overflow: hidden; cursor: crosshair; touch-action: none; }
 .rec-strip-ticks { position: absolute; inset: 0; pointer-events: none; }
 .rec-strip-tick { position: absolute; top: calc(12 * var(--u)); bottom: calc(12 * var(--u)); width: 1px; background: var(--text-dim); opacity: 0.6; }
 .rec-strip-now { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--text); pointer-events: none; }
 .rec-box { position: absolute; top: calc(4 * var(--u)); bottom: calc(4 * var(--u)); box-sizing: border-box; border: 1px solid var(--text-3); background: color-mix(in srgb, var(--text) 8%, transparent); cursor: grab; outline: none; }
 body.kbd .rec-box:focus { outline: 1px solid var(--text); outline-offset: 1px; }
+/* The edges: drag one to widen or narrow the window. They sit outside the box, so a short window still pans from its middle. */
 .rec-handle { position: absolute; top: 0; bottom: 0; width: calc(6 * var(--u)); cursor: ew-resize; }
-.rec-handle.l { left: calc(-3 * var(--u)); }
-.rec-handle.r { right: calc(-3 * var(--u)); }
+.rec-handle.l { left: calc(-6 * var(--u)); }
+.rec-handle.r { right: calc(-6 * var(--u)); }
 
-/* Narrow: the name column keeps the face or the agent mark. The foot puts the label and presets over the strip. */
+/* Narrow: the name column keeps the face or the agent mark. The foot puts the label over the strip. */
 .rec.narrow :is(.rec-lane-name, .rec-id, .sk-state) { display: none; }
 .rec.narrow .rec-lane.k-worker .rec-name { padding-left: calc(16 * var(--u)); }
 .rec.narrow .rec-foot { height: calc(80 * var(--u)); flex-direction: column; }

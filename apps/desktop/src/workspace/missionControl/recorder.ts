@@ -7,9 +7,12 @@
  * so past waits show at their true length. A Host without the log shows its
  * live sessions from the time the view opened. recorderModel.ts does the sums.
  *
- * The name column stays in place; the timeline shows the window. The
- * navigator at the foot shows the whole reach with the window as a box. A
- * window that ends at now follows, and 15m, 1h and 4h keep their scale.
+ * One view, with no presets and no filters. The name column stays in place;
+ * the timeline shows the window. The navigator at the foot shows the whole
+ * reach, the session log's retention, with the window as a box: drag the
+ * box to go back, drag an edge to widen or narrow it. A window that ends at
+ * now follows at a fixed scale. The window's length is kept for the next
+ * open.
  *
  * The set of lanes changes only when the person moves the window, when a
  * session starts (its lane appends at the end of its group) and in the
@@ -30,7 +33,7 @@ import { S, sessions } from "../../app/state";
 import { h, setAttr, setText } from "../../ui/dom";
 import { move, still } from "../../ui/motion";
 import { t, tn } from "../../i18n";
-import { axisTime, clockTime, localMidnight, zoneOffset } from "../../i18n/time";
+import { axisTime, clockTime, zoneOffset } from "../../i18n/time";
 import { generation as ledgerGen, ledgerRows, titleOf, type Entry } from "../ledgerStore";
 import { needWord, taskLook, taskTargets, type Look, type Target } from "../ledgerModel";
 import { openLedgerResult } from "../../terminal/peek";
@@ -72,8 +75,14 @@ interface LogCache {
 }
 
 const DAY = 24 * 3600_000;
-/** The first read covers the default log days. */
-const FIRST_READ = 30 * DAY;
+/** Where the window's length is kept between opens. */
+const LEN_KEY = "skiff.recorder.len";
+/** The kept length, else about the last hour. */
+function keptLen(): number {
+  const v = Number(localStorage.getItem(LEN_KEY));
+  return Number.isFinite(v) && v >= M.MIN_LEN ? v : M.OPEN_LEN;
+}
+const keepLen = (len: number) => localStorage.setItem(LEN_KEY, String(Math.round(len)));
 /** The sweep runs at most once a minute. */
 const SWEEP = 60_000;
 const MSG_MAX = 120;
@@ -121,10 +130,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   const foot = h("div", "rec-foot");
   const footName = h("div", "rec-foot-name");
   const label = h("div", "rec-window");
-  const presets = h("div", "rec-presets");
-  presets.setAttribute("role", "group");
-  presets.setAttribute("aria-label", t("recorder.presetsAria"));
-  footName.append(label, presets);
+  footName.append(label);
   const strip = h("div", "rec-strip");
   const stripTicks = h("div", "rec-strip-ticks");
   const stripNow = h("div", "rec-strip-now");
@@ -139,20 +145,9 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   root.append(main);
   parent.append(root);
 
-  const presetBtns = new Map<M.Preset, HTMLButtonElement>();
-  for (const p of M.PRESETS) {
-    const b = h("button", "rec-preset", p === "today" ? t("recorder.today") : p === "all" ? t("recorder.all") : "");
-    b.type = "button";
-    b.tabIndex = -1;
-    b.addEventListener("mousedown", (e) => e.preventDefault());
-    b.addEventListener("click", () => setWin(M.preset(p, win, Date.now(), reachStart)));
-    presets.append(b);
-    presetBtns.set(p, b);
-  }
-
   // ---- State ----
 
-  let win: M.Win = M.growing("today");
+  let win: M.Win = { len: keptLen(), at: Date.now(), follow: true };
   /** Every lane the data can show, in Host order, then the tree's order. */
   let lanes: M.Lane[] = [];
   /** The lanes that show: the set changes only at a window move, a session start and the sweep. */
@@ -170,10 +165,8 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   let opened = Date.now();
   let tops: number[] = [];
   let heights: number[] = [];
-  let reachStart = Date.now();
-  /** Where today's work starts: the first session today, else midnight while a session ran over it. Now when there is none. */
-  let todayStart = Date.now();
-  let noRows = true;
+  /** The start of the reach: the session log's retention, from each Host's `log_days`. */
+  let reachStart = Date.now() - M.LOG_DAYS * DAY;
   /** The lit lane, or the lit bracket's key. */
   let lit: string | null = null;
   /** The lit bracket's lane, so the light falls back to it when the row goes. */
@@ -206,7 +199,6 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     if (!d.h) return tn("recorder.dur.m", d.m);
     return d.m ? t("recorder.dur.hm", { h: d.h, m: d.m }) : tn("recorder.dur.h", d.h);
   }
-  for (const [p, b] of presetBtns) if (p !== "today" && p !== "all") b.textContent = dur(p === "15m" ? 15 * 60000 : p === "1h" ? 3600000 : 4 * 3600000);
 
   const KIND: Record<string, () => string> = { permission: () => t("recorder.kindPermission"), question: () => t("recorder.kindQuestion"), auth: () => t("recorder.kindAuth") };
   const CAUSE: Record<string, () => string> = { prompt: () => t("recorder.waitPrompt"), title: () => t("recorder.waitTitle"), bell: () => t("recorder.waitBell") };
@@ -372,8 +364,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     const all: M.Lane[] = [];
     marks.clear();
     const starts: number[] = [];
-    const midnight = localMidnight(now);
-    let today = Infinity;
+    const days: (number | undefined)[] = [];
     for (const hst of hosts) {
       if (!hst.up) continue;
       const key = framed ? hst.key : "";
@@ -384,9 +375,9 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
           const at = Date.parse(r.sent_at);
           if (Number.isNaN(at)) continue;
           starts.push(at);
-          if (at >= midnight) today = Math.min(today, at);
         }
         const c = logs.get(hst.key);
+        days.push(c?.log?.log_days ?? undefined);
         const hd = held.get(hst.key)!;
         const live = [...sessions.values()].filter((s) => !s.peek);
         const liveKeys = new Set(live.map((s) => M.runKey(s.id, s.started_at)));
@@ -416,18 +407,14 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     for (const l of all) {
       for (const r of l.runs) {
         starts.push(r.start);
-        if (r.start >= midnight) today = Math.min(today, r.start);
-        else if (M.runEnd(r, now) >= midnight) today = Math.min(today, midnight);
       }
     }
-    noRows = !starts.length;
-    reachStart = Math.min(reachStart, ...starts);
-    todayStart = Number.isFinite(today) ? today : now;
+    reachStart = M.reachOf(days, now, Math.min(now, ...starts));
   }
 
   /** The set of lanes for the window now: worked out again, or with the lanes that joined. Lays the lines out when it changed. */
   function updateSet(now: number) {
-    const { start, end } = M.range(grown(now), now);
+    const { start, end } = M.range(win, now);
     const known = new Set(lanes.map((l) => l.key));
     const next = full ? M.laneSet(lanes, start, end, now) : M.joinSet(new Set([...set].filter((k) => known.has(k))), lanes, start, end, now);
     if (full) lastSweep = now;
@@ -717,7 +704,6 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
    */
   function drawLines(now: number, margin = 0) {
     lastTimeDraw = now;
-    grown(now);
     root.classList.toggle("narrow", narrow());
     root.style.setProperty("--name-w", `${nameW()}px`);
     const top = scroll.scrollTop;
@@ -825,7 +811,6 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
    * navigator box change. No lane is built again and no layout is read.
    */
   function flow(now: number) {
-    grown(now);
     const { start, end } = M.range(win, now);
     const least = M.minBar(end - start);
     for (const { n, lane } of flowLanes) paint(n, lane, start, end, now, flowTw, least, 0, false);
@@ -878,14 +863,6 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     nowLine.style.left = `${nameW() + nx}px`;
   }
 
-  /** A growing window takes its start and length from now: from the first work today, or from the reach. A new start shows at once. */
-  function grown(now: number): M.Win {
-    if (!win.grow) return win;
-    const target = noRows ? now : win.grow === "all" ? reachStart : todayStart;
-    win = M.regrow(win, now, target);
-    return win;
-  }
-
   // ---- The log ----
 
   /**
@@ -904,7 +881,8 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       const fresh = c && c.gen === hst.gen;
       if (fresh && start >= c.from && c.minMs <= 2 * minMs) continue;
       if (c && now - c.failedAt < 30_000) continue;
-      const from = fresh ? start - win.len : Math.min(start, now - FIRST_READ);
+      // The first read covers the reach.
+      const from = fresh ? start - win.len : Math.min(start, reachStart);
       const ask = hst.within(() => hst.log(from, now, minMs));
       if (!ask) {
         logs.set(hst.key, { gen: hst.gen, from: -Infinity, minMs: 0, asOf: 0, log: null, pending: false, failedAt: 0 });
@@ -939,7 +917,6 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   /** The navigator at `now`. `width`: the strip's width when the caller knows it, so a drag reads no layout. */
   function drawNav(now: number, width?: number) {
     const w = width ?? (strip.clientWidth || 1);
-    grown(now);
     const { s, e } = navSpan(now);
     const px = (ms: number) => ((ms - s) / (e - s)) * w;
     const sig = JSON.stringify([dataSig.length, lanes.length, Math.round(s / 1000), Math.round(e / 10000), w]);
@@ -958,22 +935,18 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     box.style.left = `${px(start)}px`;
     box.style.width = `${Math.max(6, px(end) - px(start))}px`;
     const at = win.follow ? now : win.at;
-    const text = t("recorder.window", { start: clockTime(start), end: clockTime(at), span: dur(win.grow ? now - start : win.len) });
+    const text = t("recorder.window", { start: clockTime(start), end: clockTime(at), span: dur(win.len) });
     setText(label, text);
     setAttr(box, "aria-valuetext", win.follow ? t("recorder.following", { window: text }) : text);
     setAttr(box, "aria-valuemin", String(Math.round(s / 1000)));
     setAttr(box, "aria-valuemax", String(Math.round(now / 1000)));
     setAttr(box, "aria-valuenow", String(Math.round(at / 1000)));
-    const on = M.presetOf(win);
-    for (const [p, b] of presetBtns) {
-      b.classList.toggle("on", p === on);
-      setAttr(b, "aria-pressed", String(p === on));
-    }
   }
 
-  /** A new window, chosen by the person: the set of lanes is worked out again. */
+  /** A new window, chosen by the person: the set of lanes is worked out again, and its length is kept. */
   function setWin(next: M.Win) {
     win = next;
+    keepLen(win.len);
     moved();
   }
 
@@ -982,7 +955,6 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     if (e.button !== 0) return;
     e.preventDefault();
     const now = Date.now();
-    grown(now);
     const { s, e: en } = navSpan(now);
     const w = strip.clientWidth || 1;
     const rect = strip.getBoundingClientRect();
@@ -1048,13 +1020,13 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
         win = M.settle({ len: win.len, at: t0 + win.len / 2, follow: false }, now, reachStart);
       }
       // The move ends: the set of lanes is worked out again.
+      keepLen(win.len);
       moved();
     };
     strip.addEventListener("pointermove", move_);
     strip.addEventListener("pointerup", up);
     strip.addEventListener("pointercancel", up);
   });
-  strip.addEventListener("dblclick", () => setWin(M.preset("all", win, Date.now(), reachStart)));
 
   // ---- Lanes: the pointer ----
 
@@ -1181,7 +1153,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   /** Runs a board command on the Recorder. `false`: not the Recorder's command. */
   function runCommand(cmd: BoardCommand): boolean {
     const now = Date.now();
-    const len = grown(now).len;
+    const len = win.len;
     switch (cmd) {
       case "up": step(-1); return true;
       case "down": step(1); return true;
@@ -1192,8 +1164,8 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       case "zoom-in": setWin(M.zoom(win, 1 / 1.25, now, reachStart)); return true;
       case "zoom-out": setWin(M.zoom(win, 1.25, now, reachStart)); return true;
       case "fit": setWin(M.settle({ len, at: reachStart + len, follow: false }, now, reachStart)); return true;
-      // End: to now, following, which grows from the start again.
-      case "end": setWin(M.growing(win.grow ?? "today")); return true;
+      // End: to now, following, with the same length.
+      case "end": setWin(M.live(win, now, reachStart)); return true;
       case "go": act(false); return true;
       case "go-alt": act(false, true); return true;
       case "go-max": act(true); return true;
@@ -1213,7 +1185,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     show(focus: string | null) {
       shown = true;
       root.hidden = false;
-      if (!win.grow) win = M.lastN(win.len, Date.now());
+      win = M.lastN(keptLen(), Date.now(), reachStart);
       if (!flowing) flowing = requestAnimationFrame(frame);
       dataSig = "";
       full = true;

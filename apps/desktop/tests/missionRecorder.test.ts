@@ -112,7 +112,7 @@ test("past waits come from the log at their true length, with their kind; a lane
   assert.deepEqual(M.fitLabels(bar.segs.filter((x) => x.state === "waiting").map((x) => ({ x: x.x1, seg: x })), tw).map((p) => p.seg), [wait]);
 });
 
-test("minimum widths: a 5-second session shows in a Today window, a short wait keeps 2 px, a short span merges into the stronger neighbor", () => {
+test("minimum widths: a 5-second session shows in a 10-hour window, a short wait keeps 2 px, a short span merges into the stronger neighbor", () => {
   const start = NOW - 10 * HOUR;
   const tw = 1000;
   const least = M.minBar(10 * HOUR);
@@ -173,62 +173,56 @@ test("the states the open view saw: a change adds a point, a message alone does 
   assert.equal(M.passLight(all, without, `w:b@${NOW - 2 * HOUR}`), "scope:web");
 });
 
-test("a following window keeps its length and pad as time passes; back stops it, near now follows again", () => {
-  const reach = NOW - 6 * 60 * MIN;
-  let w = M.lastN(15 * MIN, NOW);
+test("one view: the window follows now at a fixed scale; the navigator moves it back, widens and narrows it, and End returns to live", () => {
+  const reach = M.reachOf([undefined], NOW, NOW);
+  let w = M.lastN(M.OPEN_LEN, NOW, reach);
+  assert.deepEqual(w, { len: HOUR, at: NOW, follow: true });
   const r0 = M.range(w, NOW);
-  assert.equal(r0.end - NOW, 54_000);
   assert.equal(M.pad(MIN), 30_000);
   // An hour later: the same scale, the now line at the same place.
   const later = NOW + 60 * MIN;
   const r1 = M.range(w, later);
   assert.equal(r1.end - r1.start, r0.end - r0.start);
   assert.equal((later - r1.start) / (r1.end - r1.start), (NOW - r0.start) / (r0.end - r0.start));
-  // A tenth back from a following window stops it.
-  assert.equal(M.pan(w, -1.5 * MIN, NOW, reach).follow, false);
-  w = M.pan(w, -5 * MIN, NOW, reach);
-  assert.equal(w.follow, false);
-  assert.equal(M.pan(w, 3 * MIN, NOW, reach).follow, false);
-  assert.equal(M.pan(w, 3.6 * MIN, NOW, reach).follow, true);
-  assert.equal(M.zoom(M.lastN(15 * MIN, NOW), 1.25, NOW, reach).follow, true);
-  // Presets: 15m, 1h and 4h are the last N; Today and All grow.
-  assert.deepEqual(M.preset("1h", w, NOW, reach), { len: 60 * MIN, at: NOW, follow: true });
-  assert.equal(M.presetOf(M.preset("1h", w, NOW, reach)), "1h");
-  assert.equal(M.presetOf(M.preset("all", w, NOW, reach)), "all");
+  // Left/Right: a tenth back stops following; near now follows again.
+  assert.equal(M.pan(w, -6 * MIN, NOW, reach).follow, false);
+  w = M.pan(w, -20 * MIN, NOW, reach);
+  assert.equal(M.pan(w, 12 * MIN, NOW, reach).follow, false);
+  assert.equal(M.pan(w, 14.5 * MIN, NOW, reach).follow, true);
+  // A drag back by days: the box keeps its length and stops at the reach's start.
+  const back = M.pan(w, -3 * 24 * HOUR, NOW, reach);
+  assert.equal(back.len, HOUR);
+  assert.equal(M.range(back, NOW).start, NOW - 20 * MIN - 3 * 24 * HOUR - HOUR);
+  const far = M.pan(w, -90 * 24 * HOUR, NOW, reach);
+  assert.equal(M.range(far, NOW).start, reach);
+  // =/-: a following window keeps following; another keeps its middle.
+  assert.deepEqual(M.zoom(M.lastN(HOUR, NOW, reach), 1.25, NOW, reach), { len: 1.25 * HOUR, at: NOW, follow: true });
+  const mid = back.at - back.len / 2;
+  const wide = M.zoom(back, 2, NOW, reach);
+  assert.equal(wide.at - wide.len / 2, mid);
+  // An edge drag: the left edge back to two days widens a following window, which still follows.
+  const cover = M.between(NOW - 2 * 24 * HOUR, NOW, NOW, reach);
+  assert.deepEqual(cover, { len: 2 * 24 * HOUR, at: NOW, follow: true });
+  // No window is shorter than a minute or longer than the reach.
+  assert.equal(M.zoom(w, 1e-6, NOW, reach).len, M.MIN_LEN);
+  assert.equal(M.zoom(w, 1e6, NOW, reach).len, NOW - reach);
+  // End: back to live, with the same length.
+  assert.deepEqual(M.live(back, NOW, reach), { len: HOUR, at: NOW, follow: true });
   // Home: the start of the reach.
-  const home = M.settle({ len: 15 * MIN, at: reach + 15 * MIN, follow: false }, NOW, reach);
+  const home = M.settle({ len: HOUR, at: reach + HOUR, follow: false }, NOW, reach);
   assert.equal(M.range(home, NOW).start, reach);
 });
 
-
-test("a growing window stays on its start and widens smoothly: now walks right, with no jumps", () => {
-  const start = NOW;
-  const g = M.growing("today");
-  const at = (t: number) => M.range(M.regrow(g, t, start), t);
-  const share = (t: number) => { const r = at(t); return (t - r.start) / (r.end - r.start); };
-  let prev = at(NOW);
-  let prevShare = share(NOW);
-  let prevT = NOW;
-  // One frame apart, over 30 h: the start holds until 24 h, then moves on with now; the length and now's place change by a hair.
-  for (let t = NOW + 16; t < NOW + 30 * 60 * MIN; t += t < NOW + 10 * MIN ? 997 : 61_000) {
-    const r = at(t);
-    const len = r.end - r.start;
-    const step = t - prevT;
-    assert.ok(Math.abs(len - (prev.end - prev.start)) <= 1.2 * step + 1, `length jumps at ${t - NOW}`);
-    const sh = share(t);
-    assert.ok(sh >= prevShare - 1e-9 && sh <= 0.9, `now's place at ${t - NOW}: ${sh}`);
-    if (t - NOW < 24 * 60 * MIN * 0.85) assert.ok(r.start <= start && start - r.start <= 0.02 * len + 1);
-    prev = r;
-    prevShare = sh;
-    prevT = t;
-  }
-  // Now starts near the left and walks right: past half the window within 2 min.
-  assert.ok(share(NOW + 5_000) < 0.2);
-  assert.ok(share(NOW + 2 * MIN) > 0.5);
-  // Past 24 h: the last 24 h, following.
-  const far = M.range(M.regrow(g, NOW + 40 * 60 * MIN, start), NOW + 40 * 60 * MIN);
-  assert.ok(Math.abs(far.end - far.start - M.GROW_MAX) < 1000);
-  assert.equal(M.presetOf(M.regrow(g, NOW + 40 * 60 * MIN, start)), "today");
+test("the reach is the session log's retention: log_days, 30 when the Host does not say, the oldest row when it keeps all", () => {
+  const DAY = 24 * HOUR;
+  assert.equal(M.reachOf([undefined], NOW, NOW), NOW - 30 * DAY);
+  assert.equal(M.reachOf([], NOW, NOW), NOW - 30 * DAY);
+  assert.equal(M.reachOf([7], NOW, NOW - DAY), NOW - 7 * DAY);
+  // Two Hosts: the longer retention.
+  assert.equal(M.reachOf([7, 90], NOW, NOW), NOW - 90 * DAY);
+  // 0 keeps all rows: back to the oldest row read, and at least 30 days.
+  assert.equal(M.reachOf([0], NOW, NOW - 200 * DAY), NOW - 200 * DAY);
+  assert.equal(M.reachOf([0], NOW, NOW - DAY), NOW - 30 * DAY);
 });
 
 test("ticks take the round step that gives eight labels or fewer", () => {
@@ -293,13 +287,13 @@ test("brackets draw at their true times on the lane of the session they join, wi
   assert.equal(M.placeTasks(ls, [{ ...tasks[0], owner: "grand" }])[0].from, "scope:grand");
 });
 
-test("a few-second task shows at Today; a task sent before its session started ticks at the session's start", () => {
+test("a few-second task shows in a 10-hour window; a task sent before its session started ticks at the session's start", () => {
   const w = live("w", NOW - 5 * HOUR);
   const tasks = [task("t", { pane_id: "w", pane_gen: w.started_at, sent: NOW - 5 * HOUR - 4000, end: NOW - 5 * HOUR + 5000 })];
   const ls = lanes({ live: [...skippers(), w], tasks });
   const [m] = M.placeTasks(ls, tasks);
   assert.equal(m.start, w.started_at, "the session started for it");
-  const today = M.range(M.regrow(M.growing("today"), NOW, NOW - 10 * HOUR), NOW);
+  const today = M.range(M.lastN(10 * HOUR, NOW, M.reachOf([], NOW, NOW)), NOW);
   const x = M.bracketOf(m, today.start, today.end, NOW, 1000, M.minBar(today.end - today.start))!;
   assert.ok(x.x1 - x.x0 >= 8, `the bracket is ${x.x1 - x.x0} px`);
 });

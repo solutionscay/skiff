@@ -7,11 +7,10 @@
  * test runs it alone. Words stay out: lanes carry ids and states, and
  * recorder.ts picks the catalog lines.
  *
- * The window follows the FM Flight Recorder model. Its day view starts at the
- * first work and grows to the right, so early work stays in place. The
- * Recorder grows it continuously: now walks right and slows, with no steps.
- * That is how the Recorder follows now ("grow"). 15m, 1h and 4h stay "the
- * last N", with N fixed while time passes.
+ * One view, as the FM Flight Recorder has it: no presets and no filters.
+ * The window is a length and an end. It opens at the live edge and follows
+ * now at a fixed scale. The navigator moves it back through the reach, the
+ * session log's retention, and widens or narrows it.
  *
  * The lanes do not jump while the person reads them. The set of lanes is the
  * sessions that overlap the window (`laneSet`), worked out again only when
@@ -28,79 +27,60 @@ const SEC = 1000;
 const MIN = 60 * SEC;
 const HOUR = 60 * MIN;
 
-/** The shortest and the longest window. */
+const DAY = 24 * HOUR;
+
+/** The shortest window, and the window the Recorder opens with when none is kept. */
 export const MIN_LEN = MIN;
-export const MAX_LEN = 7 * 24 * HOUR;
+export const OPEN_LEN = HOUR;
+/** The session log's age limit when the Host does not say: `[sessions] log_days`' default. */
+export const LOG_DAYS = 30;
 
 /**
  * The window. `len`: its length, less the pad. `at`: the time at its end,
- * less the pad. `follow`: it ends at now, and `at` is now on each draw.
+ * less the pad. `follow`: it ends at now, and `at` is now on each draw, so
+ * the scale stays fixed while time passes.
  */
 export interface Win {
   len: number;
   at: number;
   follow: boolean;
-  /**
-   * It grows from a start toward now: from the first work today, or from the
-   * reach. `regrow` sets `len` and `at` from now on each draw.
-   */
-  grow?: Grow;
 }
-
-/** Where a growing window starts: the first work today, or the reach (all rows). */
-export type Grow = "today" | "all";
 
 /** The room after the window's end, so the end labels of working bars fit: 6% of the length, at least 30 s. */
 export const pad = (len: number) => Math.max(30 * SEC, 0.06 * len);
 
 /** What the window covers now: start and end in ms. */
 export function range(w: Win, now: number): { start: number; end: number } {
-  const at = w.follow && !w.grow ? now : w.at;
+  const at = w.follow ? now : w.at;
   return { start: at - w.len, end: at + pad(w.len) };
 }
 
-/** "The last N", following. */
-export const lastN = (len: number, now: number): Win => ({ len: clampLen(len), at: now, follow: true });
-
-const clampLen = (len: number) => Math.min(MAX_LEN, Math.max(MIN_LEN, len));
-
-/** The room after now in a growing window: 1 min, plus 15% of the time since the start. */
-const GROW_ROOM = MIN;
-const GROW_SHARE = 0.15;
-/** The room before the start, as a share of the window, so the first bar does not touch the edge. */
-const GROW_LEAD = 0.02;
-/** The longest growing window. Past it, the window keeps this length and follows now. */
-export const GROW_MAX = 24 * HOUR;
-
-/** A window that grows from its start toward now. */
-export const growing = (grow: Grow): Win => ({ len: MIN_LEN, at: 0, follow: true, grow });
-
 /**
- * A growing window at `now`. It starts at `start`, less a small lead, and
- * ends 1 min plus 15% of the time since the start after now. So now walks
- * right and slows toward 87% of the window, and the scale changes smoothly
- * with time: no steps. At 24 h it keeps that length and follows now, with
- * now where the growth left it.
+ * The reach: the start of the session log's retention. `days`: each Host's
+ * `log_days` (absent: an older Host, so the default). `0` keeps all rows, so
+ * the reach is the oldest row read, and at least the default.
  */
-export function regrow(w: Win, now: number, start: number): Win {
-  if (!w.grow) return w;
-  const span = Math.max(0, now - start);
-  const capped = Math.min(span, (GROW_MAX - GROW_ROOM) / (1 + GROW_SHARE));
-  const total = capped * (1 + GROW_SHARE) + GROW_ROOM;
-  const from = now - capped - GROW_LEAD * total;
-  // range() adds the pad after `at`: split the total into the length and its pad (both sides meet at 530 s).
-  const len = total >= 530 * SEC ? total / 1.06 : total - 30 * SEC;
-  return { len, at: from + len, follow: true, grow: w.grow };
+export function reachOf(days: (number | undefined)[], now: number, oldest: number): number {
+  const ds = days.length ? days.map((d) => d ?? LOG_DAYS) : [LOG_DAYS];
+  const back = now - LOG_DAYS * DAY;
+  if (ds.includes(0)) return Math.min(oldest, back);
+  return now - Math.max(...ds) * DAY;
 }
+
+/** The window's length within one minute and the whole reach. */
+const clampLen = (len: number, now: number, reachStart: number) => Math.max(MIN_LEN, Math.min(Math.max(MIN_LEN, now - reachStart), len));
+
+/** "The last N", following. */
+export const lastN = (len: number, now: number, reachStart: number): Win => ({ len: clampLen(len, now, reachStart), at: now, follow: true });
+
 /**
  * A window after a move: an end at now, past it, or within 10% of the
  * length from now follows. `back`: the person moved it back, so it stops
- * following, unless it cannot go back further. No end before the reach's
- * start plus the length, unless the reach is shorter than the window.
+ * following, unless it cannot go back further. No start before the reach.
  */
 export function settle(w: Win, now: number, reachStart: number, back = false): Win {
-  const len = clampLen(w.len);
-  const at = Math.min(now, Math.max(w.at, Math.min(now, reachStart + len)));
+  const len = clampLen(w.len, now, reachStart);
+  const at = Math.min(now, Math.max(w.at, reachStart + len));
   if (at >= now || (!back && at >= now - 0.1 * len)) return { len, at: now, follow: true };
   return { len, at, follow: false };
 }
@@ -111,39 +91,17 @@ export const pan = (w: Win, ms: number, now: number, reachStart: number): Win =>
 
 /** The window `f` times as long. A following window keeps following; another keeps its middle. */
 export function zoom(w: Win, f: number, now: number, reachStart: number): Win {
-  const len = clampLen(w.len * f);
+  const len = clampLen(w.len * f, now, reachStart);
   if (w.follow) return { len, at: now, follow: true };
   return settle({ len, at: w.at + (len - w.len) / 2, follow: false }, now, reachStart);
 }
 
-/** A window from `start` to `end`, as a drag on the navigator picks it. */
+/** A window from `start` to `end`, as a drag on the navigator picks it. An end at now follows. */
 export const between = (start: number, end: number, now: number, reachStart: number): Win =>
   settle({ len: Math.max(MIN_LEN, end - start), at: Math.max(start, end), follow: false }, now, reachStart);
 
-export type Preset = "15m" | "1h" | "4h" | "today" | "all";
-export const PRESETS: Preset[] = ["15m", "1h", "4h", "today", "all"];
-const PRESET_LEN: Partial<Record<Preset, number>> = { "15m": 15 * MIN, "1h": HOUR, "4h": 4 * HOUR };
-
-/**
- * A preset. From a window that holds now, 15m, 1h and 4h give the last N and
- * follow; from one in the past they keep its end. Today and All grow: from the
- * first work today, or from the reach, toward now.
- */
-export function preset(p: Preset, w: Win, now: number, reachStart: number): Win {
-  if (p === "today" || p === "all") return growing(p);
-  const len = PRESET_LEN[p]!;
-  const { start, end } = range(w, now);
-  if (w.follow || (start <= now && now <= end)) return lastN(len, now);
-  return settle({ len, at: w.at, follow: false }, now, reachStart);
-}
-
-/** The preset the window matches, for the tab mark. `null`: none. */
-export function presetOf(w: Win): Preset | null {
-  if (w.grow) return w.grow;
-  const near = (a: number, b: number) => Math.abs(a - b) < SEC;
-  for (const p of ["15m", "1h", "4h"] as const) if (near(w.len, PRESET_LEN[p]!)) return p;
-  return null;
-}
+/** The live window: it ends at now and follows, with the same length. */
+export const live = (w: Win, now: number, reachStart: number): Win => lastN(w.len, now, reachStart);
 
 /** The round steps of the axis, shortest first. */
 export const STEPS = [5, 10, 15, 30].map((s) => s * SEC)
@@ -219,6 +177,8 @@ export interface SessionLog {
   sessions: LogSession[];
   transitions: LogTransition[];
   truncated?: boolean;
+  /** The Host's `[sessions] log_days`: `0` keeps all rows. Absent from an older Host. */
+  log_days?: number;
 }
 
 // ---- States ----

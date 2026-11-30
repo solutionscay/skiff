@@ -19,14 +19,15 @@ pub(super) fn path() -> PathBuf {
 }
 
 /// The reply for `[from, to]`, with the project of each session from the
-/// Host's projects now.
+/// Host's projects now, and the log's retention.
 pub(super) fn session_log(host_id: HostId, from: u64, to: u64, min_ms: u64) -> Result<HostSessionLog, Error> {
     let projects = skiff_core::project::list().unwrap_or_default();
     let places: Vec<(PathBuf, String)> = projects
         .iter()
         .flat_map(|p| std::iter::once(p.path.clone()).chain(p.worktrees.iter().map(|w| w.path.clone())).map(|path| (path, p.name.clone())))
         .collect();
-    read(&path(), host_id, from, to, min_ms, SESSION_LOG_MAX, &|cwd| project_of(&places, cwd))
+    let days = skiff_core::config::load().map(|c| c.sessions.log_days()).unwrap_or(skiff_core::config::LOG_DAYS);
+    read(&path(), host_id, from, to, min_ms, SESSION_LOG_MAX, &|cwd| project_of(&places, cwd)).map(|log| HostSessionLog { log_days: Some(days), ..log })
 }
 
 /// The project whose folder or worktree holds `cwd`, the deepest one first.
@@ -43,7 +44,7 @@ type Project<'a> = &'a dyn Fn(&str) -> Option<String>;
 
 /// The reply from the log at `file`. No file is an empty log.
 pub(super) fn read(file: &Path, host_id: HostId, from: u64, to: u64, min_ms: u64, max: usize, project: Project) -> Result<HostSessionLog, Error> {
-    let empty = HostSessionLog { host_id: host_id.clone(), sessions: Vec::new(), transitions: Vec::new(), truncated: false };
+    let empty = HostSessionLog { host_id: host_id.clone(), sessions: Vec::new(), transitions: Vec::new(), truncated: false, log_days: None };
     if to < from {
         return Err(Error::Invalid { message: format!("the window ends before it starts: {from} to {to}") });
     }
@@ -117,7 +118,7 @@ pub(super) fn read(file: &Path, host_id: HostId, from: u64, to: u64, min_ms: u64
     let mut transitions: Vec<LogTransition> = prior.into_values().collect();
     transitions.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.session.cmp(&b.session)));
     transitions.extend(window);
-    Ok(HostSessionLog { host_id, sessions, transitions, truncated })
+    Ok(HostSessionLog { host_id, sessions, transitions, truncated, log_days: None })
 }
 
 fn transition(r: &rusqlite::Row) -> rusqlite::Result<LogTransition> {
