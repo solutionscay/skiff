@@ -2435,6 +2435,14 @@ reads it. `ledger.db` and the agent folder do not change.
   `truncated`. A Host with no log answers an empty one.
 - Read-only: it grants no write and no path. A Host without it gives no
   log; the app draws lanes from live sessions only.
+- **Desktop:** `hostCaps.ts` names `session_log@1`; the Tauri command
+  `session_log { from, to, minMs }` reads it through the Host's data plane
+  (`skiff_client::host::data::session_log()`), and the command
+  classification test places it with the Host commands. Mission control's
+  Recorder (`workspace/missionControl/recorder.ts`) reads it for each Host:
+  the first read covers 30 days, and it reads again when the window starts
+  before the rows it holds, is much finer than their merge, or the Host
+  connects again. Live changes come from the session list.
 
 ## M0 demo and handoff
 
