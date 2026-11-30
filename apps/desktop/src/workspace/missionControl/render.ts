@@ -72,15 +72,12 @@ export function createRenderer(missionState: BoardState, dom: { items: HTMLEleme
     return [head, body];
   }
 
-  /** A cluster's head: the badge, the name and the counts. */
+  /** A cluster's head: the badge, the name and how many sessions wait. The cards show the other states. */
   function clusterHeadParts(key: string, fleet: boolean): HTMLElement[] {
     const list = fleet ? (missionState.m.g.fleets.find((f) => f.key === key)?.projects ?? []).flatMap((p) => missionState.m.members.get(p.key) ?? []) : (missionState.m.members.get(key) ?? []);
     const waits = list.filter((s) => s.state === "waiting").length;
-    const works = list.filter((s) => s.state === "working").length;
     const roll = h("span", "mission-roll");
     if (waits) roll.appendChild(h("span", "w", tn("mission.wait", waits)));
-    if (works) roll.appendChild(h("span", "g", tn("mission.working", works)));
-    roll.appendChild(h("span", "", fleet ? tn("palette.sessions", list.length) : String(list.length)));
     if (fleet) return [h("span", "name", key.slice("fleet:".length)), roll];
     const p = missionState.m.projects.get(key) ?? null;
     return [p ? projectBadge(p) : h("span", "name", "…"), h("span", "name", p?.name ?? t("sidebar.other")), roll];

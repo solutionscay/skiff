@@ -1,26 +1,40 @@
 /**
- * The Recorder (#306): Mission control's second view. The ledger's work on a
- * time axis, in one lane for each coordinator, with the link tree in the name
- * column. It reads the Ledger's units and the sessions, the same model as the
- * Ledger panel, and draws only what they hold. recorderModel.ts does the sums.
+ * The Recorder (#306): Mission control's second view. One lane for each
+ * session on a time axis, with the session's states over time: Admiral, each
+ * Skipper scope (a restarted Skipper keeps its lane) and each worker agent
+ * session, one block per Host, in the tree's order. The states come from
+ * the Host's session state log (`session_log@1`) and from the live sessions,
+ * so past waits show at their true length. A Host without the log shows its
+ * live sessions from the time the view opened. recorderModel.ts does the sums.
  *
  * The name column stays in place; the timeline shows the window. The
  * navigator at the foot shows the whole reach with the window as a box. A
- * window that ends at now follows, as "the last N", and its scale stays fixed.
- * Rows draw only in the scroll view plus one screen above and below, and keep
- * their node by key. A window change is instant.
+ * window that ends at now follows, and 15m, 1h and 4h keep their scale.
+ *
+ * The set of lanes changes only when the person moves the window, when a
+ * session starts (its lane appends at the end of its group) and in the
+ * once-a-minute sweep while the window follows. Lanes keep their node by
+ * key, and draw only in the scroll view plus one screen above and below.
+ * Nothing folds. A window change is instant.
+ *
+ * Tasks come from the Ledger's rows and model (`taskLook`, `taskTargets`). A
+ * task is a bracket under its worker's bar, from its send to its end, with a
+ * send tick from its owner's lane; a hand-off is a bracket on its target
+ * Skipper's lane. Enter and Shift+Enter on a lit bracket do what the Ledger
+ * row's click and icon do.
  */
 import type { SessionInfo } from "../../platform/types";
-import { agentIcon } from "../../appearance/agentIcon";
-import { skiffAgentName } from "../../app/skiffAgent";
+import { agentIcon, agentKind, agentProgram, programIcon } from "../../appearance/agentIcon";
+import { skiffAgentName, skipperWord } from "../../app/skiffAgent";
 import { S, sessions } from "../../app/state";
 import { h, setAttr, setText } from "../../ui/dom";
+import { move, still } from "../../ui/motion";
 import { t, tn } from "../../i18n";
 import { axisTime, clockTime, localMidnight, zoneOffset } from "../../i18n/time";
+import { generation as ledgerGen, ledgerRows, titleOf, type Entry } from "../ledgerStore";
+import { needWord, taskLook, taskTargets, type Look, type Target } from "../ledgerModel";
 import { openLedgerResult } from "../../terminal/peek";
-import { ledgerRows, titleOf, type Entry } from "../ledgerStore";
-import { needWord, taskTargets, units, type Target } from "../ledgerModel";
-import { fuzzy, taskTitle } from "../model";
+import { fuzzy, locate, scopeName, taskTitle } from "../model";
 import { skipperFace } from "../skipperFace";
 import { skipperStateWord } from "../skippersView";
 import { treeSections } from "../tree";
@@ -28,26 +42,81 @@ import { closeMission } from "../missionMotion";
 import type { BoardCommand } from "../missionLayout";
 import * as M from "./recorderModel";
 
+/** One Host the Recorder draws: a block of lanes, framed when there is more than one. */
+export interface RecHost {
+  /** Its connection entry, as a string. */
+  key: string;
+  up: boolean;
+  /** Changes when the Host connects again, so its log is read again. */
+  gen: number;
+  /** Runs `fn` with this Host's sessions, rows and settings. */
+  within<T>(fn: () => T): T;
+  /** Its frame head: icon, name, and counts or the connection state. */
+  head(): Node[];
+  /** Puts this Host on the page, so a pane of it can open. */
+  focus(): void;
+  /** Reads its session log for `[from, to]`. `null`: the Host has no log. */
+  log(from: number, to: number, minMs: number): Promise<M.SessionLog> | null;
+}
+
+/** A Host's log as read: the range, the scale, and when. */
+interface LogCache {
+  gen: number;
+  from: number;
+  minMs: number;
+  asOf: number;
+  log: M.SessionLog | null;
+  pending: boolean;
+  /** A failed read waits before the next. */
+  failedAt: number;
+}
+
+const DAY = 24 * 3600_000;
+/** The first read covers the default log days. */
+const FIRST_READ = 30 * DAY;
+/** The sweep runs at most once a minute. */
+const SWEEP = 60_000;
+const MSG_MAX = 120;
+
+type Line = { kind: "host"; key: string; host: string } | { kind: "lane"; key: string; lane: M.Lane };
+
+/** A bracket's row as the Ledger sees it, and its Host. */
+interface MarkInfo {
+  mark: M.TaskMark;
+  /** The RecHost's key. */
+  hst: string;
+  r: Entry;
+  look: Look;
+  planTitle: string | null;
+  /** A hand-off's tasks: reported, and in all. */
+  reported: { count: number; total: number } | null;
+}
+
+/** The result icon, as on a Ledger row. */
 const RESULT_ICON = '<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M2 .65h4L8.35 3v6.35H2z"/><path d="M5.8.65V3.2h2.55"/></svg>';
-const CHEVRON = '<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M2 3.5 5 6.5 8 3.5"/></svg>';
 
-/** The window a first open shows: the last hour. */
-const FIRST_LEN = 60 * 60 * 1000;
-
-export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElement; appZoom: () => number; focusBoard: () => void }) {
+export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElement; appZoom: () => number; focusBoard: () => void; hosts: () => RecHost[] }) {
   const { parent, search, appZoom } = dom;
   const root = h("div", "rec");
   root.hidden = true;
+  const main = h("div", "rec-main");
   const scroll = h("div", "rec-scroll");
   const head = h("div", "rec-head");
   const headName = h("div", "rec-head-name");
   const axis = h("div", "rec-axis");
+  // The tick labels, in a track a navigator drag moves as one transform.
+  const axisTrack = h("div", "rec-axis-track");
+  axis.append(axisTrack);
   head.append(headName, axis);
   const body = h("div", "rec-body");
   body.setAttribute("role", "tree");
   body.setAttribute("aria-label", t("recorder.lanesAria"));
   const nowLine = h("div", "rec-now");
-  body.append(nowLine);
+  // The send ticks: over the lanes, under the labels; a navigator drag moves them as one transform.
+  const sendsClip = h("div", "rec-sends");
+  const sendsEl = h("div", "rec-sends-track");
+  sendsClip.append(sendsEl);
+  body.append(nowLine, sendsClip);
   scroll.append(head, body);
   const foot = h("div", "rec-foot");
   const footName = h("div", "rec-foot-name");
@@ -66,7 +135,8 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   box.append(h("span", "rec-handle l"), h("span", "rec-handle r"));
   strip.append(stripTicks, stripNow, box);
   foot.append(footName, strip);
-  root.append(scroll, foot);
+  main.append(scroll, foot);
+  root.append(main);
   parent.append(root);
 
   const presetBtns = new Map<M.Preset, HTMLButtonElement>();
@@ -75,31 +145,57 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     b.type = "button";
     b.tabIndex = -1;
     b.addEventListener("mousedown", (e) => e.preventDefault());
-    b.addEventListener("click", () => setWin(M.preset(p, win, Date.now(), reachStart, localMidnight(Date.now()))));
+    b.addEventListener("click", () => setWin(M.preset(p, win, Date.now(), reachStart)));
     presets.append(b);
     presetBtns.set(p, b);
   }
 
   // ---- State ----
 
-  let win: M.Win = M.lastN(FIRST_LEN, Date.now());
-  let folds: M.Folds = { lanes: new Map(), runs: new Set() };
+  let win: M.Win = M.growing("today");
+  /** Every lane the data can show, in Host order, then the tree's order. */
   let lanes: M.Lane[] = [];
-  let lines: M.Line[] = [];
+  /** The lanes that show: the set changes only at a window move, a session start and the sweep. */
+  let set = new Set<string>();
+  let lines: Line[] = [];
+  let thin = false;
+  let lastRoom = -1;
+  /** The Hosts of the last rebuild, by key; `framed`: each block has its head. */
+  let hostsNow = new Map<string, RecHost>();
+  let framed = false;
+  /** Per Host: the states this view saw, by run key, and the sessions it saw, by run key. */
+  const seen = new Map<string, Map<string, M.Point[]>>();
+  const held = new Map<string, Map<string, SessionInfo>>();
+  const logs = new Map<string, LogCache>();
+  let opened = Date.now();
   let tops: number[] = [];
   let heights: number[] = [];
-  let reachStart = Date.now() - FIRST_LEN;
+  let reachStart = Date.now();
+  /** Where today's work starts: the first session today, else midnight while a session ran over it. Now when there is none. */
+  let todayStart = Date.now();
+  let noRows = true;
+  /** The lit lane, or the lit bracket's key. */
   let lit: string | null = null;
+  /** The lit bracket's lane, so the light falls back to it when the row goes. */
+  let litLane: string | null = null;
   let dataSig = "";
   let lastTimeDraw = 0;
+  let lastSweep = 0;
+  /** The next rebuild works the lane set out again, not only adds to it. */
+  let full = true;
   let dragging = false;
+  let hover = false;
   let shown = false;
-  const nodes = new Map<string, { el: HTMLElement; sig: string; bar: HTMLElement; end: HTMLElement; endSig?: string }>();
+  /** The brackets, by key, and by the lane they draw on, in send order. */
+  const marks = new Map<string, MarkInfo>();
+  let marksByLane = new Map<string, M.TaskMark[]>();
+  type LaneNode = { el: HTMLElement; sig: string; track: HTMLElement; segs: HTMLElement[]; labels: HTMLElement[]; marks: HTMLElement[]; tasks: HTMLElement[]; tlabels: HTMLElement[] };
+  const nodes = new Map<string, LaneNode>();
   let matched: Set<string> | null = null;
 
   const z = () => appZoom();
   const narrow = () => root.clientWidth > 0 && root.clientWidth < 600 * z();
-  const nameW = () => (narrow() ? 132 : 320) * z();
+  const nameW = () => (narrow() ? 72 : 320) * z();
   const timeW = () => Math.max(1, scroll.clientWidth - nameW());
 
   // ---- Words ----
@@ -112,73 +208,306 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   }
   for (const [p, b] of presetBtns) if (p !== "today" && p !== "all") b.textContent = dur(p === "15m" ? 15 * 60000 : p === "1h" ? 3600000 : 4 * 3600000);
 
-  const chipWord: Record<M.Chip, () => string> = {
-    failed: () => t("recorder.failed"), interrupted: () => t("recorder.interrupted"), unobserved: () => t("recorder.unobserved"),
-    gone: () => t("ledger.needGone"), elsewhere: () => t("ledger.elsewhere"), reported: () => t("recorder.reported"), flushed: () => t("ledger.resultFlushed"),
-  };
+  const KIND: Record<string, () => string> = { permission: () => t("recorder.kindPermission"), question: () => t("recorder.kindQuestion"), auth: () => t("recorder.kindAuth") };
+  const CAUSE: Record<string, () => string> = { prompt: () => t("recorder.waitPrompt"), title: () => t("recorder.waitTitle"), bell: () => t("recorder.waitBell") };
 
-  /** The pane chip's text: the session name while the pane exists, else the first 8 characters of its id. */
-  const paneText = (p: NonNullable<M.Row["pane"]>) => (p.session ? taskTitle(p.session) : p.id.slice(0, 8));
-
-  /** The state word in a row's accessible name and end label. */
-  function stateText(x: M.Row): string {
-    if (x.need && x.r.state !== "done") return needWord(x.need) ?? "";
-    if (x.bar.kind === "working") return t("state.working");
-    if (x.bar.kind === "done" || x.bar.kind === "failed" || x.r.state === "done") return t("state.done");
-    return t("state.idle");
+  /** A wait's words: "permission: Bash …", "question", or the cause of a screen wait. */
+  function waitText(s: { cause: string | null; kind: string | null; msg: string | null }): string {
+    if (s.kind) {
+      const kind = KIND[s.kind]?.() ?? s.kind;
+      const msg = s.msg?.replace(/\s+/g, " ").trim().slice(0, MSG_MAX);
+      return msg ? t("recorder.waitKind", { kind, msg }) : kind;
+    }
+    return (s.cause && CAUSE[s.cause]?.()) || t("state.waiting");
   }
 
-  /** The wait words: the need word, then the session's cause or the program's kind and message. */
-  function waitWords(x: M.Row): string[] {
-    const out = [needWord(x.need!) ?? ""];
-    const w = x.wait;
-    if (w?.kind || w?.msg) out.push([w.kind, w.msg].filter(Boolean).join(": "));
-    else if (w?.cause) out.push(w.cause);
+  /** The lane's state now, in words. */
+  function stateWord(l: M.Lane): string {
+    const p = M.stateNow(l);
+    if (p?.state === "shell") return t("skippers.wordExited");
+    if (l.live && l.live.state !== "done") return t(l.live.state === "working" ? "state.working" : l.live.state === "waiting" ? "state.waiting" : "state.idle");
+    const lastRun = l.runs[l.runs.length - 1];
+    if (lastRun?.lost) return t("recorder.lost");
+    return lastRun ? t("state.done") : "";
+  }
+
+  /** A task's sender: Admiral, or the owning Skipper. */
+  const senderName = (owner: string) => (owner === "grand" ? skiffAgentName() : `${scopeName(owner)} ${skipperWord()}`);
+
+  /** The row is in the Ledger's Finished: its click follows Finished's rules. */
+  const finished = (r: Entry) => r.bucket === "finished";
+
+  /** A bracket's words after its title: the need word now, the outcome, and the chips that are words. Each from its field. */
+  function markWords(x: MarkInfo): [string, string][] {
+    const { r, look } = x;
+    const out: [string, string][] = [];
+    const need = !finished(r) && r.state !== "done" ? needWord(look.st) : null;
+    if (need) out.push(["rec-w", need]);
+    if (r.outcome === "failed") out.push(["rec-w f", t("recorder.failed")]);
+    else if (r.outcome === "interrupted") out.push(["rec-w", t("recorder.interrupted")]);
+    else if (r.outcome === "unobserved") out.push(["rec-w", t("recorder.unobserved")]);
+    if (r.gone_at && !need) out.push(["rec-w", t("ledger.needGone")]);
+    if (!r.result_exists && r.flushed_at) out.push(["rec-w", t("ledger.resultFlushed")]);
+    if (r.elsewhere) out.push(["rec-w", t("ledger.elsewhere")]);
+    if (x.reported) out.push(["rec-w", t("recorder.reportedOf", x.reported)]);
+    else if (r.kind === "handoff" && r.reported_at) out.push(["rec-w", t("recorder.reported")]);
     return out;
   }
 
-  // ---- The model ----
+  /** The words before them: "sent ×N", the plan's title on its first task, then the title. */
+  function markLead(x: MarkInfo): string[] {
+    const n = x.r.sends ?? 0;
+    return [...(n > 1 ? [t("recorder.sentAgain", { count: n })] : []), ...(x.planTitle ? [x.planTitle] : []), titleOf(x.r)];
+  }
 
-  function seeds(): M.LaneSeed[] {
-    const all = [...sessions.values()];
-    const live = (scope: string) => all.find((s) => s.skipper === scope && s.state !== "done") ?? null;
-    const out: M.LaneSeed[] = [{ owner: "grand", kind: "admiral", name: skiffAgentName(), session: all.find((s) => s.coordinator && s.state !== "done") ?? null }];
+  /** A bracket's accessible name and title: the title, the state, its start and end, the outcome, the commit, the sender. */
+  function markSaid(x: MarkInfo, now: number): string[] {
+    const { mark: m, look, r } = x;
+    const state = m.pending ? t("recorder.pending") : needWord(look.st) && !finished(r) && r.state !== "done" ? needWord(look.st)! : m.end !== null ? t("state.done") : t("state.working");
+    const span = t("recorder.span", { start: clockTime(m.start), end: clockTime(m.end ?? now) });
+    const words = markWords(x).map(([, w]) => w).filter((w) => w !== state);
+    return [...markLead(x), state, span, ...words, ...(r.commit_ref ? [r.commit_ref] : []), senderName(r.owner)];
+  }
+
+  /** A task's label after its bracket: the lead, the words, the commit chip and the result chip. Built again only when it changes. */
+  function taskLabel(el: HTMLElement, x: MarkInfo) {
+    const words = markWords(x);
+    const lead = markLead(x);
+    const commit = x.r.commit_ref ?? null;
+    const sig = JSON.stringify([lead, words, commit, x.r.result_exists, x.mark.key]);
+    if (el.dataset.sig === sig) return;
+    el.dataset.sig = sig;
+    const parts: HTMLElement[] = [h("span", "rec-w t", lead.join(" · ")), ...words.map(([cls, w]) => h("span", cls, w))];
+    if (commit) {
+      const c = h("span", "rec-commit", commit.slice(0, 7));
+      c.title = commit;
+      parts.push(c);
+    }
+    if (x.r.result_exists) {
+      const b = h("button", "rec-result");
+      b.type = "button";
+      b.tabIndex = -1;
+      b.innerHTML = RESULT_ICON;
+      b.title = t("ledger.openResult");
+      b.setAttribute("aria-label", t("ledger.openResult"));
+      b.dataset.key = x.mark.key;
+      parts.push(b);
+    }
+    el.replaceChildren(...parts);
+  }
+
+  /** A worker's name: the pane name while it runs, else the log's, else its agent. */
+  const workerName = (l: M.Lane) => (l.live ? taskTitle(l.live) : l.name || l.agent || (l.id ?? "").slice(0, 8));
+  const laneName = (l: M.Lane) => (l.kind === "worker" ? workerName(l) : l.kind === "other" ? t("recorder.other") : l.name);
+
+  // ---- Sessions: what the view sees ----
+
+  /** The agent exited and the shell runs in front. */
+  const shellNow = (s: SessionInfo) => agentKind(s) === "shell" && (s.agent_exit != null || !!s.was);
+  /** The session runs an agent, or ran one. */
+  const liveAgent = (s: SessionInfo) => !["shell", "other"].includes(agentKind(s)) || !!s.was;
+
+  /** Notes each live session's state at `now`, and an exit for each session the view saw that is gone. */
+  function observe(hst: RecHost, now: number) {
+    const sn = seen.get(hst.key) ?? new Map<string, M.Point[]>();
+    const hd = held.get(hst.key) ?? new Map<string, SessionInfo>();
+    seen.set(hst.key, sn);
+    held.set(hst.key, hd);
+    const live = new Set<string>();
+    for (const s of sessions.values()) {
+      if (s.peek) continue;
+      const key = M.runKey(s.id, s.started_at);
+      live.add(key);
+      hd.set(key, s);
+      M.track(sn, key, M.livePoint(s, now, shellNow(s)));
+    }
+    for (const key of hd.keys()) if (!live.has(key)) M.track(sn, key, { at: now, state: "exit" });
+  }
+
+  /** The heads in the tree's order: Admiral, then each section's fleet and projects. */
+  function groups(): M.Group[] {
+    const out: M.Group[] = [{ scope: "grand", kind: "admiral", name: skiffAgentName() }];
     for (const sec of treeSections(false)) {
-      if (sec.fleet) out.push({ owner: `fleet:${sec.fleet}`, kind: "fleet", name: sec.fleet, session: live(`fleet:${sec.fleet}`) });
-      for (const p of sec.projects) out.push({ owner: p.name, kind: "project", name: p.name, session: live(p.name) });
+      if (sec.fleet) out.push({ scope: `fleet:${sec.fleet}`, kind: "fleet", name: sec.fleet });
+      for (const p of sec.projects) out.push({ scope: p.name, kind: "project", name: p.name });
     }
     return out;
   }
 
-  /** What the lanes show, so an unchanged tick does not rebuild them. */
+  /** What the lanes show, in every Host, so an unchanged tick does not rebuild them. */
   function signature(): string {
-    const ss = [...sessions.values()].map((s) => [s.id, s.state, s.started_at, s.title, s.foreground_program, s.waiting_cause, s.program_status?.kind, s.program_status?.msg, s.program_status?.stalled, s.skipper, s.coordinator]);
-    return JSON.stringify([ledgerRows(), ss, search.value, [...folds.lanes], [...folds.runs], S.projects.map((p) => [p.name, p.fleet])]);
+    const per = dom.hosts().map((hst) => [hst.key, hst.up, hst.gen, logs.get(hst.key)?.asOf ?? 0, hst.up && hst.within(() => {
+      const ss = [...sessions.values()].map((s) => [s.id, s.state, s.started_at, s.name, s.title, s.label, s.foreground_program, s.waiting_cause, s.program_status?.kind, s.program_status?.msg, s.program_status?.stalled, s.skipper, s.coordinator, s.agent_exit, s.was?.agent, s.cwd]);
+      return [ss, ledgerRows().length, ledgerGen, S.projects.map((p) => [p.name, p.fleet])];
+    })]);
+    // The zoom and the width change the grid: a change lays it out again.
+    return JSON.stringify([per, search.value, z(), root.clientWidth, scroll.clientHeight]);
+  }
+
+  /** The Host's task and hand-off rows as the model places them. A schedule's run has no bracket. */
+  function taskIns(rows: readonly Entry[]): M.TaskIn[] {
+    const byUid = new Map(rows.map((r) => [r.uid, r]));
+    const out: M.TaskIn[] = [];
+    for (const r of rows) {
+      if (r.kind === "plan" || r.schedule) continue;
+      const sent = Date.parse(r.sent_at);
+      if (Number.isNaN(sent)) continue;
+      // A done task ends at `updated_at` (it can end late); a hand-off at `closed_at`.
+      const stamp = r.kind === "handoff" ? r.closed_at ?? (r.state === "done" ? r.updated_at : null) : r.state === "done" ? r.updated_at : null;
+      const end = stamp ? Date.parse(stamp) : NaN;
+      const parent = r.parent ? byUid.get(r.parent) : undefined;
+      out.push({
+        uid: r.uid, kind: r.kind, owner: r.owner, project: r.project, pane_id: r.pane_id, pane_gen: r.pane_gen, sent,
+        end: Number.isNaN(end) ? null : Math.max(sent, end), pending: r.state === "pending", elsewhere: !!r.elsewhere,
+        plan: parent?.kind === "plan" ? parent.uid : null,
+      });
+    }
+    return out;
   }
 
   function rebuild(now: number) {
-    lanes = M.buildLanes({ units: units(null), seeds: seeds(), session: (id) => sessions.get(id), now });
-    // Lanes with a Skipper that runs, and every lane that owns rows.
-    lanes = lanes.filter((l) => l.session || l.rows.length || l.owner === "grand");
-    lines = M.visibleLines(lanes, folds);
-    const starts = ledgerRows().map((r) => Date.parse(r.sent_at)).filter((x) => !Number.isNaN(x));
-    reachStart = starts.length ? Math.min(...starts) : now - win.len;
-    const q = search.value.trim();
-    matched = q ? new Set(lines.filter((l) => fuzzy(q, matchText(l)) >= 0).map((l) => l.key)) : null;
-    if (lit && !lines.some((l) => l.key === lit)) lit = null;
+    const hosts = dom.hosts();
+    hostsNow = new Map(hosts.map((x) => [x.key, x]));
+    framed = hosts.length > 1 || (hosts.length === 1 && !hosts[0].up);
+    const all: M.Lane[] = [];
+    marks.clear();
+    const starts: number[] = [];
+    const midnight = localMidnight(now);
+    let today = Infinity;
+    for (const hst of hosts) {
+      if (!hst.up) continue;
+      const key = framed ? hst.key : "";
+      const block = hst.within(() => {
+        observe(hst, now);
+        const rows = ledgerRows();
+        for (const r of rows) {
+          const at = Date.parse(r.sent_at);
+          if (Number.isNaN(at)) continue;
+          starts.push(at);
+          if (at >= midnight) today = Math.min(today, at);
+        }
+        const c = logs.get(hst.key);
+        const hd = held.get(hst.key)!;
+        const live = [...sessions.values()].filter((s) => !s.peek);
+        const liveKeys = new Set(live.map((s) => M.runKey(s.id, s.started_at)));
+        const tasks = taskIns(rows);
+        const ls = M.buildLanes({
+          host: key, log: c?.log ?? null, asOf: c?.asOf ?? 0, live, gone: [...hd].filter(([k]) => !liveKeys.has(k)).map(([, s]) => s),
+          seen: seen.get(hst.key)!, opened, groups: groups(),
+          projectOf: (cwd, known) => known ?? locate(S.projects, cwd)?.project.name ?? null,
+          isAgent: (p) => !!agentProgram(p), liveAgent,
+          tasked: new Set(rows.map((r) => r.pane_id).filter((x): x is string => !!x)), admiral: skiffAgentName(), tasks,
+        });
+        const byUid = new Map(rows.map((r) => [r.uid, r]));
+        for (const m of M.placeTasks(ls, tasks, key)) {
+          const r = byUid.get(m.uid)!;
+          const kids = r.kind === "handoff" ? rows.filter((k) => k.parent === r.uid && k.kind === "task") : [];
+          const reported = kids.length > 1 ? { count: kids.filter((k) => k.reported_at).length, total: kids.length } : null;
+          const plan = m.plan ? byUid.get(m.plan) : undefined;
+          marks.set(m.key, { mark: m, hst: hst.key, r, look: taskLook(r), planTitle: m.planFirst && plan ? titleOf(plan) : null, reported });
+        }
+        return ls;
+      });
+      all.push(...block);
+    }
+    lanes = all;
+    marksByLane = new Map();
+    for (const x of marks.values()) marksByLane.set(x.mark.lane, [...(marksByLane.get(x.mark.lane) ?? []), x.mark]);
+    for (const l of all) {
+      for (const r of l.runs) {
+        starts.push(r.start);
+        if (r.start >= midnight) today = Math.min(today, r.start);
+        else if (M.runEnd(r, now) >= midnight) today = Math.min(today, midnight);
+      }
+    }
+    noRows = !starts.length;
+    reachStart = Math.min(reachStart, ...starts);
+    todayStart = Number.isFinite(today) ? today : now;
   }
 
-  function matchText(l: M.Line): string {
-    if (l.kind === "lane") return l.lane.name;
-    const x = l.row;
-    return [titleOf(x.r), x.kind === "request" ? x.r.task : "", x.pane ? paneText(x.pane) : "", x.pane?.id ?? "", l.lane.name].join(" ");
+  /** The set of lanes for the window now: worked out again, or with the lanes that joined. Lays the lines out when it changed. */
+  function updateSet(now: number) {
+    const { start, end } = M.range(grown(now), now);
+    const known = new Set(lanes.map((l) => l.key));
+    const next = full ? M.laneSet(lanes, start, end, now) : M.joinSet(new Set([...set].filter((k) => known.has(k))), lanes, start, end, now);
+    if (full) lastSweep = now;
+    full = false;
+    applySet(next);
+  }
+
+  function linesFor(next: Set<string>): Line[] {
+    const out: Line[] = [];
+    const shownLanes = M.shownLanes(lanes, next);
+    for (const hst of hostsNow.values()) {
+      const key = framed ? hst.key : "";
+      const own = shownLanes.filter((l) => l.host === key);
+      // A Host shows its head when one of its lanes shows, or while it is not up.
+      if (framed && (own.length || !hst.up)) out.push({ kind: "host", key: `host:${hst.key}`, host: hst.key });
+      for (const l of own) out.push({ kind: "lane", key: l.key, lane: l });
+    }
+    return out;
+  }
+
+  /**
+   * Shows a new set of lanes. The lanes on screen stay where they are (the
+   * scroll anchor), the lanes under one that enters or leaves move in one
+   * move, the lit lane passes its light on when it leaves, and the workers go
+   * thin or back.
+   */
+  function applySet(next: Set<string>) {
+    const before = lines;
+    const oldTops = new Map(before.map((l, i) => [l.key, tops[i] ?? 0]));
+    const top0 = scroll.scrollTop;
+    const anchorAt = before.findIndex((_, i) => tops[i] + heights[i] > top0);
+    const anchor = anchorAt >= 0 ? before[anchorAt].key : null;
+    const anchorOff = anchorAt >= 0 ? top0 - tops[anchorAt] : 0;
+    set = next;
+    lines = linesFor(next);
+    const changed = before.map((l) => l.key).join("\n") !== lines.map((l) => l.key).join("\n");
+    // A lit bracket whose row went passes the light to its lane; one whose lane leaves passes it as the lane would.
+    const litMark = lit ? marks.get(lit) : undefined;
+    if (lit && !litMark && litLane && !lines.some((l) => l.key === lit)) lit = litLane;
+    const litOn = litMark ? litMark.mark.lane : lit;
+    if (litOn && !lines.some((l) => l.key === litOn)) {
+      const old = before.flatMap((l) => (l.kind === "lane" ? [l.lane] : []));
+      lit = M.passLight(old, next, litOn);
+    }
+    if (!lit || !marks.has(lit)) litLane = null;
+    const workers = lines.filter((l) => l.kind === "lane" && l.lane.kind === "worker").length;
+    const others = lines.reduce((a, l) => a + (l.kind === "lane" && l.lane.kind === "worker" ? 0 : heightOf(l)), 0);
+    const room = Math.floor(((scroll.clientHeight || 800) - (head.offsetHeight || 20 * z()) - others) / (M.LANE_H * z()));
+    // Thin or back only when the set changes, or the view's room does.
+    if (changed || room !== lastRoom) thin = M.thinNext(thin, workers, room);
+    lastRoom = room;
+    layout();
+    if (!changed) return;
+    // The scroll anchor: the first lane in view keeps its place.
+    const ai = anchor ? lines.findIndex((l) => l.key === anchor) : -1;
+    if (ai >= 0) scroll.scrollTop = tops[ai] + anchorOff;
+    const top1 = scroll.scrollTop;
+    if (still()) return;
+    lines.forEach((l, i) => {
+      const was = oldTops.get(l.key);
+      const n = nodes.get(l.key);
+      if (was === undefined || !n) return;
+      const dy = was - top0 - (tops[i] - top1);
+      if (Math.abs(dy) >= 1) n.el.animate([{ transform: `translateY(${dy}px)` }, { transform: "none" }], move());
+    });
+  }
+
+  function matchText(l: Line): string {
+    if (l.kind === "host") return "";
+    const x = l.lane;
+    return [laneName(x), x.agent ?? "", x.id ?? "", x.live?.id ?? ""].join(" ");
   }
 
   // ---- Layout ----
 
-  function heightOf(l: M.Line): number {
-    if (l.kind === "lane") return (l.lane.kind === "admiral" ? 60 : l.lane.kind === "fleet" ? 40 : 30) * z();
-    return (narrow() && l.row.kind !== "fold" ? 40 : 20) * z();
+  function heightOf(l: Line): number {
+    if (l.kind === "host") return 30 * z();
+    const k = l.lane.kind;
+    if (k === "worker") return (thin ? M.THIN_H : M.LANE_H) * z();
+    return (k === "admiral" ? 60 : k === "fleet" ? 40 : 30) * z();
   }
 
   function layout() {
@@ -192,162 +521,169 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       y += hgt;
     }
     body.style.height = `${y}px`;
+    const q = search.value.trim();
+    matched = q ? new Set(lines.filter((l) => fuzzy(q, matchText(l)) >= 0).map((l) => l.key)) : null;
   }
 
   // ---- Lines ----
 
-  const face = (scope: string | null, px: number, still: boolean) => {
-    const f = skipperFace(scope, px);
-    if (still) f.classList.add("still");
-    return f;
-  };
+  const FACE: Record<string, number> = { admiral: 40, fleet: 28, project: 20 };
 
-  function laneSig(l: Extract<M.Line, { kind: "lane" }>): string {
-    const w = l.lane.session ? skipperStateWord(l.lane.owner) : null;
-    return JSON.stringify(["lane", l.lane.owner, l.lane.name, l.lane.session?.id, l.lane.session?.state, w, l.folded, l.lane.rows.length, l.lane.waiting, l.lane.working, z(), narrow()]);
+  function laneSig(l: M.Lane): string {
+    const s = l.live;
+    return JSON.stringify([l.kind, laneName(l), l.agent, l.face, s?.id, s?.state, s?.foreground_program, s?.title, s?.label, l.scope && s ? skipperStateWord(l.scope) : null, thin, z(), narrow()]);
   }
 
-  function drawLane(el: HTMLElement, l: Extract<M.Line, { kind: "lane" }>) {
-    const lane = l.lane;
-    const px = lane.kind === "admiral" ? 40 : lane.kind === "fleet" ? 28 : 20;
-    const still = !lane.session || lane.session.state === "done";
-    el.className = `rec-line rec-lane k-${lane.kind}`;
-    el.style.setProperty("--face", String(px));
-    el.setAttribute("aria-level", "1");
-    if (lane.rows.length) el.setAttribute("aria-expanded", String(!l.folded));
-    else el.removeAttribute("aria-expanded");
+  function drawLane(el: HTMLElement, l: M.Lane) {
+    const worker = l.kind === "worker";
+    el.className = `rec-line rec-lane k-${l.kind}` + (worker && thin ? " thin" : "");
+    el.setAttribute("aria-level", String((framed ? 2 : 1) + (worker ? 1 : 0)));
     const name = h("div", "rec-name");
-    const word = lane.session ? skipperStateWord(lane.owner) : null;
-    name.append(face(lane.kind === "admiral" ? null : lane.owner, px, still), h("span", "rec-lane-name", lane.kind === "admiral" ? skiffAgentName() : lane.name));
-    if (l.folded && (lane.waiting || lane.working)) {
-      const roll = h("span", "mission-roll");
-      if (lane.waiting) roll.append(h("span", "w", tn("mission.wait", lane.waiting)));
-      if (lane.working) roll.append(h("span", "g", tn("mission.working", lane.working)));
-      name.append(roll);
+    if (worker) {
+      name.append(l.live ? agentIcon(l.live, thin ? 8 : 12) : programIcon(l.agent, thin ? 8 : 12));
+      if (!thin) name.append(h("span", "rec-lane-name", workerName(l)), h("span", "rec-id", (l.id ?? "").slice(0, 8)));
+    } else {
+      const px = FACE[l.kind];
+      if (l.face && px) {
+        const f = skipperFace(l.kind === "admiral" ? null : l.scope, px);
+        // A face with no running Skipper, or a done one, does not move.
+        if (!l.live || l.live.state === "done") f.classList.add("still");
+        name.append(f);
+      }
+      name.append(h("span", "rec-lane-name", laneName(l)));
+      const word = l.scope && l.live ? skipperStateWord(l.scope) : null;
+      if (word) name.append(h("span", `sk-state w-${word.key}`, word.text));
     }
-    if (word) name.append(h("span", `sk-state w-${word.key}`, word.text));
-    if (lane.rows.length) {
-      const chev = h("span", "rec-chev" + (l.folded ? " closed" : ""));
-      chev.innerHTML = CHEVRON;
-      name.append(chev);
-    }
-    el.setAttribute("aria-label", [lane.kind === "admiral" ? skiffAgentName() : lane.name, word?.text ?? ""].filter(Boolean).join(", "));
+    if (worker && (thin || narrow())) el.title = [workerName(l), l.agent ?? "", (l.id ?? "").slice(0, 8)].filter(Boolean).join(" · ");
+    else el.removeAttribute("title");
+    const time = h("div", "rec-time");
+    const track = h("div", "rec-track");
+    time.append(track);
+    el.replaceChildren(name, time);
+    return track;
+  }
+
+  /** A Host block's head, framed as Crew frames a Host. */
+  function drawHost(el: HTMLElement, l: Extract<Line, { kind: "host" }>) {
+    el.className = "rec-line rec-host";
+    el.setAttribute("aria-level", "1");
+    const name = h("div", "rec-name mission-host-head");
+    name.append(...(hostsNow.get(l.host)?.head() ?? []));
+    el.setAttribute("aria-label", name.textContent ?? "");
     el.replaceChildren(name, h("div", "rec-time"));
   }
 
-  function rowSig(l: Extract<M.Line, { kind: "row" }>, i: number): string {
-    const x = l.row;
-    return JSON.stringify(["row", x.key, x.kind, x.depth, x.st, x.r, x.pane ? [paneText(x.pane), x.pane.session ? agentIconKey(x.pane.session) : null] : null, x.samePane, x.band, x.link, x.rail, rails(i), x.need, x.stalled, x.chips, x.reported, x.result, x.count, x.face, x.wait, x.bar.kind, z(), narrow()]);
+  /** A pool of children of one class: the first `n` stay, the rest go. */
+  function pool(list: HTMLElement[], n: number, parentEl: HTMLElement, cls: string) {
+    while (list.length > n) list.pop()!.remove();
+    while (list.length < n) {
+      const el = h("span", cls);
+      parentEl.append(el);
+      list.push(el);
+    }
   }
-  const agentIconKey = (s: SessionInfo) => [s.foreground_program, s.title, s.label, s.command];
 
-  /** The rails through line `i`: the lane's rail (depth 1) and the run's (depth 2), each with its kind; `last`: it ends here. */
-  function rails(i: number): { v1: M.LinkKind | null; last1: boolean; v2: M.LinkKind | null; last2: boolean } {
-    const l = lines[i] as Extract<M.Line, { kind: "row" }>;
-    const x = l.row;
-    let more1 = false;
-    let v2: M.LinkKind | null = null;
-    let more2 = false;
-    for (let j = i + 1; j < lines.length; j++) {
-      const n = lines[j];
-      if (n.kind !== "row" || n.lane !== l.lane) break;
-      if (n.row.depth === 1) {
-        more1 = true;
-        break;
+  /**
+   * A lane's bars at the window's scale: each session's spans, the wait
+   * labels, "stalled", and a dotted end for a lost session. It writes
+   * positions, and words only where they change.
+   */
+  function paint(n: LaneNode, l: M.Lane, start: number, end: number, now: number, tw: number, least: number, margin: number, words = true) {
+    const bars: M.Bar[] = [];
+    for (const r of l.runs) {
+      const b = M.barOf(r, start, end, now, tw, least, margin);
+      if (b) bars.push(b);
+    }
+    const segs = bars.flatMap((b) => b.segs);
+    pool(n.segs, segs.length, n.track, "rec-seg");
+    segs.forEach((s, i) => {
+      const el = n.segs[i];
+      const cls = `rec-seg s-${s.state}`;
+      if (el.className !== cls) el.className = cls;
+      el.style.left = `${s.x0}px`;
+      el.style.width = `${Math.max(1, s.x1 - s.x0)}px`;
+      if (!words) return;
+      if (s.state === "waiting") {
+        const text = waitText(s);
+        setAttr(el, "role", "img");
+        setAttr(el, "title", `${text} · ${clockTime(s.from)} · ${dur(s.to - s.from)}`);
+        setAttr(el, "aria-label", t("recorder.waitLabel", { wait: text, start: clockTime(s.from), time: dur(s.to - s.from) }));
+      } else if (el.hasAttribute("title")) {
+        el.removeAttribute("title");
+        el.removeAttribute("aria-label");
+        el.removeAttribute("role");
       }
-      if (x.depth === 2 && n.row.run === x.run) {
-        more2 = true;
-        v2 = M.strongest(v2 ?? "quiet", n.row.link);
+    });
+    // The brackets: under the bar, from the send to the end, at least the bar's least width.
+    const own = marksByLane.get(l.key) ?? [];
+    const level = (framed ? 2 : 1) + (l.kind === "worker" ? 1 : 0) + 1;
+    const placed: { m: M.TaskMark; x: M.BracketX }[] = [];
+    for (const m of own) {
+      const x = M.bracketOf(m, start, end, now, tw, least, margin);
+      if (x) placed.push({ m, x });
+    }
+    pool(n.tasks, placed.length, n.track, "rec-task");
+    if (words) setAttr(n.track, "role", placed.length ? "group" : "none");
+    placed.forEach(({ m, x }, i) => {
+      const el = n.tasks[i];
+      const cls = `rec-task lv-${m.level}` + (m.pending ? " pending" : "") + (x.open0 ? " open0" : "") + (x.open1 ? " open1" : "") + (m.key === lit ? " lit" : "");
+      if (el.className !== cls) el.className = cls;
+      el.style.left = `${x.x0}px`;
+      el.style.width = `${Math.max(1, x.x1 - x.x0)}px`;
+      if (!words) return;
+      el.dataset.key = m.key;
+      setAttr(el, "role", "treeitem");
+      setAttr(el, "aria-level", String(level));
+      setAttr(el, "aria-selected", String(m.key === lit));
+      const info = marks.get(m.key);
+      if (!info) return;
+      const said = markSaid(info, now);
+      setAttr(el, "aria-label", said.join(", "));
+      setAttr(el, "title", said.join(" · "));
+    });
+    // Labels: none on a thin lane. A wait's kind after its span; a task's words after its bracket; "stalled" after a working bar, now only.
+    type Cand = { x: number; text?: string; cls?: string; mark?: MarkInfo };
+    const cands: Cand[] = [];
+    if (!(l.kind === "worker" && thin) && !margin) {
+      const liveBar = l.live ? bars.find((b) => b.run.end === null && b.run.id === l.live!.id) : null;
+      const lastSeg = liveBar?.segs[liveBar.segs.length - 1];
+      if (liveBar && lastSeg?.state === "working" && l.live?.program_status?.stalled) cands.push({ x: liveBar.x1, text: t("recorder.stalled"), cls: "rec-label" });
+      for (const b of bars) for (const sg of b.segs) if (sg.state === "waiting") cands.push({ x: sg.x1, text: waitText(sg), cls: "rec-label w" });
+      for (const { m, x } of placed) {
+        const info = marks.get(m.key);
+        if (info && !x.open1) cands.push({ x: x.x1, mark: info });
       }
     }
-    return { v1: x.rail, last1: !more1 && x.depth === 1, v2: x.depth === 2 ? M.strongest(v2 ?? "quiet", x.link) : null, last2: !more2 };
-  }
-
-  function drawRow(el: HTMLElement, l: Extract<M.Line, { kind: "row" }>, i: number) {
-    const x = l.row;
-    const r = x.r;
-    el.className = `rec-line rec-row k-${x.kind}` + (x.band ? " band" : "");
-    el.style.setProperty("--x1", String(laneRailX(l.lane)));
-    el.setAttribute("aria-level", String(x.depth + 1));
-    if (x.kind === "fold") el.setAttribute("aria-expanded", "false");
-    else if (x.finished && x.kind === "request") el.setAttribute("aria-expanded", "true");
-    else el.removeAttribute("aria-expanded");
-    const name = h("div", "rec-name");
-    const rs = rails(i);
-    const v1 = h("span", `rec-v v1 l-${rs.v1}` + (rs.last1 ? " last" : ""));
-    name.append(v1);
-    if (rs.v2) name.append(h("span", `rec-v v2 l-${rs.v2}` + (rs.last2 ? " last" : "")));
-    name.append(h("span", `rec-stub d${x.depth} l-${x.link}`));
-    const cell = h("span", "rec-cell");
-    const title = titleOf(r);
-    if (x.kind === "request") {
-      cell.append(h("span", "rec-req", t("recorder.request")));
-      if (x.face !== undefined) cell.append(face(x.face, 16, false));
-      cell.append(h("span", "rec-title", title), h("span", "rec-task", r.task.replace(/\s+/g, " ")));
-      el.title = `${title}\n${r.task}`;
-    } else if (x.kind === "handoff") {
-      cell.append(h("span", "rec-arrow", "→"), face(x.face ?? null, 16, false), h("span", "rec-title", title));
-      el.removeAttribute("title");
-    } else if (x.kind === "inbound") {
-      cell.append(face(x.face ?? null, 20, false), h("span", "rec-title", title));
-      el.removeAttribute("title");
-    } else if (x.kind === "fold") {
-      cell.append(h("span", "rec-title", title));
-      el.removeAttribute("title");
-    } else {
-      if (x.samePane) cell.append(h("span", "rec-same", t("recorder.samePane")));
-      else if (x.pane) {
-        const chip = h("span", "rec-chip");
-        if (x.pane.session) chip.append(agentIcon(x.pane.session, 12));
-        chip.append(h("span", "", paneText(x.pane)));
-        cell.append(chip);
-      } else if (r.elsewhere) cell.append(h("span", "rec-chip", t("ledger.elsewhere")));
-      cell.append(h("span", "rec-title", title));
-      el.removeAttribute("title");
-    }
-    name.append(cell);
-    const time = h("div", "rec-time");
-    const bar = h("div", `rec-bar b-${x.bar.kind}`);
-    const end = h("div", "rec-end");
-    time.append(bar, end);
-    const pane = x.pane ? paneText(x.pane) : r.elsewhere ? t("ledger.elsewhere") : "";
-    el.setAttribute("aria-label", x.kind === "fold" ? `${title}, ${tn("recorder.done", x.count ?? 0, { time: dur(x.bar.end - x.bar.start) })}` : t("recorder.rowLabel", { title, pane, state: stateText(x), start: clockTime(x.bar.start), end: clockTime(x.bar.end) }));
-    el.replaceChildren(name, time);
-    return { bar, end };
-  }
-
-  /** The x of a lane's rail: under its face's middle. */
-  const laneRailX = (lane: M.Lane) => 16 + (lane.kind === "admiral" ? 40 : lane.kind === "fleet" ? 28 : 20) / 2;
-
-  /** The end label: the duration and the words, the chips, and the result chip. */
-  function drawEnd(n: { end: HTMLElement; endSig?: string }, x: M.Row, now: number) {
-    const end = n.end;
-    const parts: HTMLElement[] = [];
-    const span = x.bar.end - x.bar.start;
-    if (x.kind === "fold") parts.push(h("span", "rec-words", tn("recorder.done", x.count ?? 0, { time: dur(span) })));
-    else if (x.kind === "request" || x.kind === "handoff" || x.kind === "inbound") {
-      const words = [dur(span)];
-      if (x.reported) words.unshift(t("recorder.reportedOf", { count: x.reported.count, total: x.reported.total }));
-      parts.push(h("span", "rec-words", words.join(" · ")));
-    } else if (x.band) parts.push(h("span", "rec-words w", [...waitWords(x), dur(now - x.bar.start)].join(" · ")));
-    else if (x.bar.kind === "working") parts.push(h("span", "rec-words g", [t("state.working"), dur(span), ...(x.stalled ? [t("recorder.stalled")] : [])].join(" · ")));
-    else parts.push(h("span", "rec-words", dur(span)));
-    for (const c of x.chips) parts.push(h("span", `rec-tag c-${c}`, chipWord[c]()));
-    if (x.result && x.kind !== "fold") {
-      const b = h("button", "rec-result");
-      b.type = "button";
-      b.tabIndex = -1;
-      b.innerHTML = RESULT_ICON;
-      b.title = t("ledger.openResult");
-      b.setAttribute("aria-label", t("ledger.openResult"));
-      b.dataset.result = x.r.uid;
-      parts.push(b);
-    }
-    // Only a changed label is built again: an unchanged tick keeps the nodes.
-    const sig = parts.map((p) => p.outerHTML).join("");
-    if (sig === n.endSig) return;
-    n.endSig = sig;
-    end.replaceChildren(...parts);
+    const fit = M.fitLabels(cands, tw);
+    const places = fit.filter((p) => !p.mark) as (Cand & { room: number; text: string; cls: string })[];
+    const tplaces = fit.filter((p) => p.mark) as (Cand & { room: number; mark: MarkInfo })[];
+    pool(n.tlabels, tplaces.length, n.track, "rec-label t");
+    tplaces.forEach((p, i) => {
+      const el = n.tlabels[i];
+      el.style.left = `${p.x}px`;
+      el.style.maxWidth = `${p.room}px`;
+      if (words) taskLabel(el, p.mark);
+    });
+    pool(n.labels, places.length, n.track, "rec-label");
+    places.forEach((p, i) => {
+      const el = n.labels[i];
+      if (el.className !== p.cls) el.className = p.cls;
+      setText(el, p.text);
+      el.style.left = `${p.x}px`;
+      el.style.maxWidth = `${p.room}px`;
+    });
+    const lost = bars.filter((b) => b.lost);
+    pool(n.marks, lost.length, n.track, "rec-lost");
+    lost.forEach((b, i) => {
+      n.marks[i].style.left = `${b.x1}px`;
+      setAttr(n.marks[i], "title", t("recorder.lost"));
+    });
+    if (!words) return;
+    // The lane's accessible name: the name, the agent, the state now, and its start and end.
+    const r0 = l.runs[0];
+    const rl = l.runs[l.runs.length - 1];
+    const span = r0 ? t("recorder.span", { start: clockTime(r0.start), end: clockTime(M.runEnd(rl, now)) }) : "";
+    setAttr(n.el, "aria-label", [laneName(l), l.kind === "worker" ? l.agent ?? "" : "", stateWord(l), span].filter(Boolean).join(", "));
   }
 
   // ---- Drawing ----
@@ -357,18 +693,31 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     if (!shown || dragging) return;
     const now = Date.now();
     const sig = signature();
-    if (force || sig !== dataSig) {
+    const sweep = win.follow && now - lastSweep >= SWEEP && !hover;
+    if (force || sweep || sig !== dataSig) {
       dataSig = sig;
+      if (sweep) full = true;
       rebuild(now);
-      layout();
-      nodes.forEach((n) => (n.sig = ""));
+      updateSet(now);
       drawLines(now);
+      readLogs(now);
     } else if (win.follow && now - lastTimeDraw >= M.tickEvery(win.len)) drawLines(now);
   }
 
-  /** Draws the lines in view and the timeline at `now`. */
-  function drawLines(now: number) {
+  /** The person moved the window: the set is worked out again at once. */
+  function moved() {
+    full = true;
+    draw(true);
+  }
+
+  /**
+   * Draws the lines in view and the timeline at `now`. `margin`: px past each
+   * edge of the timeline that bars still draw to, so a navigator drag can move
+   * them as one transform.
+   */
+  function drawLines(now: number, margin = 0) {
     lastTimeDraw = now;
+    grown(now);
     root.classList.toggle("narrow", narrow());
     root.style.setProperty("--name-w", `${nameW()}px`);
     const top = scroll.scrollTop;
@@ -376,8 +725,12 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     const keep = new Set<string>();
     const { start, end } = M.range(win, now);
     const tw = timeW();
-    const x = (ms: number) => ((ms - start) / (end - start)) * tw;
     const least = M.minBar(end - start);
+    if (!margin) {
+      flowLanes = [];
+      flowTw = tw;
+      flowStrip = strip.clientWidth || 1;
+    }
     for (let i = 0; i < lines.length; i++) {
       if (tops[i] + heights[i] < top - vh || tops[i] > top + 2 * vh) continue;
       const l = lines[i];
@@ -388,85 +741,190 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
         el.dataset.key = l.key;
         el.setAttribute("role", "treeitem");
         el.tabIndex = -1;
-        n = { el, sig: "", bar: h("div"), end: h("div") };
+        n = { el, sig: "", track: h("div"), segs: [], labels: [], marks: [], tasks: [], tlabels: [] };
         nodes.set(l.key, n);
         body.append(el);
       }
-      const sig = l.kind === "lane" ? laneSig(l) : rowSig(l, i);
+      const sig = l.kind === "host" ? JSON.stringify(["host", l.key, z(), framed]) : laneSig(l.lane);
       if (sig !== n.sig) {
         n.sig = sig;
-        if (l.kind === "lane") drawLane(n.el, l);
-        else Object.assign(n, drawRow(n.el, l, i), { endSig: undefined });
+        if (l.kind === "host") drawHost(n.el, l);
+        else Object.assign(n, { track: drawLane(n.el, l.lane), segs: [], labels: [], marks: [], tasks: [], tlabels: [] });
       }
       n.el.style.top = `${tops[i]}px`;
       n.el.style.height = `${heights[i]}px`;
       n.el.classList.toggle("lit", l.key === lit);
       n.el.classList.toggle("dim", !!matched && !matched.has(l.key));
+      // Waiting now: the name cell's amber band, as a waiting row in the tree.
+      n.el.classList.toggle("band", l.kind === "lane" && l.lane.live?.state === "waiting");
       setAttr(n.el, "aria-selected", String(l.key === lit));
-      if (l.kind === "row") placeBar(n, l.row, x, least, tw, now);
+      if (l.kind === "lane") {
+        paint(n, l.lane, start, end, now, tw, least, margin);
+        if (!margin) flowLanes.push({ n, lane: l.lane });
+      }
     }
     for (const [k, n] of nodes) {
       if (keep.has(k)) continue;
       n.el.remove();
       nodes.delete(k);
     }
-    drawAxis(start, end, tw, now, x);
+    drawSends(start, end, now, tw, least, margin);
+    drawAxis(start, end, tw, now, margin);
     drawNav(now);
   }
 
-  /** A bar and its end label at the window's scale. A bar clips at the window's edges; its label stays at the visible end. */
-  function placeBar(n: { bar: HTMLElement; end: HTMLElement; endSig?: string }, row: M.Row, x: (ms: number) => number, least: number, tw: number, now: number) {
-    const b = row.bar;
-    const endAt = row.r.state === "done" || row.kind === "fold" || row.r.closed_at ? b.end : now;
-    let x0 = x(b.start);
-    let x1 = Math.max(x(endAt), x0 + (row.kind === "request" || row.kind === "handoff" || row.kind === "inbound" ? 1 : least));
-    const off = x1 < 0 || x0 > tw;
-    n.bar.hidden = off;
-    n.end.hidden = off;
-    if (off) return;
-    x0 = Math.max(0, x0);
-    x1 = Math.min(tw, x1);
-    n.bar.style.left = `${x0}px`;
-    n.bar.style.width = `${Math.max(1, x1 - x0)}px`;
-    n.end.style.left = `${x1}px`;
-    drawEnd(n, { ...row, bar: { ...b, end: endAt } }, now);
-    // A label that would run past the window's edge sits inside it, at the visible end.
-    n.end.classList.toggle("inside", x1 + n.end.offsetWidth > tw);
+  // ---- Send ticks ----
+
+  /** A lane's bar height in px: 14 on Admiral, 10 on a Skipper, 8 on a worker, 4 on a thin one. */
+  const barH = (l: M.Lane) => (l.kind === "admiral" ? 14 : l.kind === "worker" ? (thin ? 4 : 8) : 10) * z();
+  const sendEls: HTMLElement[] = [];
+
+  /**
+   * Each send tick: a 1px line at the send, from the sender's bar to the
+   * bar of the lane the task draws on. Only where both lanes show. It never
+   * runs along the time axis.
+   */
+  function drawSends(start: number, end: number, now: number, tw: number, least: number, margin = 0) {
+    const at = new Map<string, number>();
+    lines.forEach((l, i) => l.kind === "lane" && at.set(l.key, i));
+    const out: { x: number; y0: number; y1: number; pending: boolean }[] = [];
+    for (const { mark: m } of marks.values()) {
+      if (!m.from) continue;
+      const a = at.get(m.from);
+      const b = at.get(m.lane);
+      if (a === undefined || b === undefined) continue;
+      const x = M.bracketOf(m, start, end, now, tw, least, margin);
+      if (!x || x.open0) continue;
+      const mid = (i: number) => tops[i] + heights[i] / 2;
+      const la = (lines[a] as Extract<Line, { kind: "lane" }>).lane;
+      const lb = (lines[b] as Extract<Line, { kind: "lane" }>).lane;
+      const [y0, y1] = a < b ? [mid(a) + barH(la) / 2, mid(b) - barH(lb) / 2] : [mid(b) + barH(lb) / 2, mid(a) - barH(la) / 2];
+      out.push({ x: x.at, y0, y1, pending: m.pending });
+    }
+    pool(sendEls, out.length, sendsEl, "rec-send");
+    out.forEach((p, i) => {
+      const el = sendEls[i];
+      const cls = p.pending ? "rec-send pending" : "rec-send";
+      if (el.className !== cls) el.className = cls;
+      el.style.left = `${p.x}px`;
+      el.style.top = `${p.y0}px`;
+      el.style.height = `${Math.max(0, p.y1 - p.y0)}px`;
+    });
   }
 
+  // ---- The flow: each frame between draws ----
+
+  /** The lanes of the last draw, with the timeline's and the strip's width then. */
+  let flowLanes: { n: LaneNode; lane: M.Lane }[] = [];
+  let flowTw = 1;
+  let flowStrip = 1;
+
+  /**
+   * A following window moves on every frame by position from time: only the
+   * positions of the drawn spans, labels, ticks, the now line and the
+   * navigator box change. No lane is built again and no layout is read.
+   */
+  function flow(now: number) {
+    grown(now);
+    const { start, end } = M.range(win, now);
+    const least = M.minBar(end - start);
+    for (const { n, lane } of flowLanes) paint(n, lane, start, end, now, flowTw, least, 0, false);
+    drawSends(start, end, now, flowTw, least);
+    drawAxis(start, end, flowTw, now);
+    drawNav(now, flowStrip);
+  }
+  let flowing = 0;
+  let lastFlow = 0;
+  const frame = () => {
+    flowing = 0;
+    if (!shown) return;
+    const now = Date.now();
+    // With reduced motion, the window moves once a second.
+    if (win.follow && !dragging && flowLanes.length + lines.length && (!still() || now - lastFlow >= 1000)) {
+      lastFlow = now;
+      flow(now);
+    }
+    flowing = requestAnimationFrame(frame);
+  };
+
   const axisLabels = new Map<number, HTMLElement>();
-  function drawAxis(start: number, end: number, tw: number, now: number, x: (ms: number) => number) {
+  function drawAxis(start: number, end: number, tw: number, now: number, margin = 0) {
     const step = M.tickStep(end - start);
-    const at = M.ticks(start, end, step, zoneOffset(start));
-    const nx = x(now);
-    const seen = new Set<number>();
+    const span = end - start;
+    const x = (ms: number) => ((ms - start) / span) * tw;
+    const pad = (margin / tw) * span;
+    const at = M.ticks(start - pad, end + pad, step, zoneOffset(start));
+    const seenTicks = new Set<number>();
     for (const ms of at) {
       const px = x(ms);
-      if (px < 0 || px > tw) continue;
-      seen.add(ms);
+      if (px < -margin || px > tw + margin) continue;
+      seenTicks.add(ms);
       let el = axisLabels.get(ms);
       if (!el) {
         el = h("span", "rec-tick");
         axisLabels.set(ms, el);
-        axis.append(el);
+        axisTrack.append(el);
       }
       setText(el, axisTime(ms, step < 60000));
       el.style.left = `${px}px`;
-      // A label next to the now line hides.
-      el.hidden = Math.abs(px - nx) < 44 * z();
     }
     for (const [ms, el] of axisLabels) {
-      if (seen.has(ms)) continue;
+      if (seenTicks.has(ms)) continue;
       el.remove();
       axisLabels.delete(ms);
     }
-    const nowShown = nx >= 0 && nx <= tw;
-    nowLine.hidden = !nowShown;
+    const nx = x(now);
+    nowLine.hidden = !(nx >= 0 && nx <= tw);
     nowLine.style.left = `${nameW() + nx}px`;
-    const nowLabel = axis.querySelector<HTMLElement>(".rec-tick.now") ?? axis.appendChild(h("span", "rec-tick now"));
-    nowLabel.hidden = !nowShown;
-    setText(nowLabel, clockTime(now));
-    nowLabel.style.left = `${nx}px`;
+  }
+
+  /** A growing window takes its start and length from now: from the first work today, or from the reach. A new start shows at once. */
+  function grown(now: number): M.Win {
+    if (!win.grow) return win;
+    const target = noRows ? now : win.grow === "all" ? reachStart : todayStart;
+    win = M.regrow(win, now, target);
+    return win;
+  }
+
+  // ---- The log ----
+
+  /**
+   * Reads each Host's log when the window needs rows it lacks: on the first
+   * show, when the window starts before the rows read, when it is much finer
+   * than their merge, and after the Host connects again. Live changes come
+   * from the sessions, so the open window needs no poll.
+   */
+  function readLogs(now: number) {
+    const { start, end } = M.range(win, now);
+    const minMs = Math.max(250, Math.floor((end - start) / timeW()));
+    for (const hst of hostsNow.values()) {
+      if (!hst.up) continue;
+      const c = logs.get(hst.key);
+      if (c?.pending) continue;
+      const fresh = c && c.gen === hst.gen;
+      if (fresh && start >= c.from && c.minMs <= 2 * minMs) continue;
+      if (c && now - c.failedAt < 30_000) continue;
+      const from = fresh ? start - win.len : Math.min(start, now - FIRST_READ);
+      const ask = hst.within(() => hst.log(from, now, minMs));
+      if (!ask) {
+        logs.set(hst.key, { gen: hst.gen, from: -Infinity, minMs: 0, asOf: 0, log: null, pending: false, failedAt: 0 });
+        continue;
+      }
+      const entry: LogCache = { gen: hst.gen, from, minMs, asOf: now, log: c?.log ?? null, pending: true, failedAt: 0 };
+      if (c) entry.asOf = c.asOf;
+      logs.set(hst.key, entry);
+      ask.then((log) => {
+        if (logs.get(hst.key) !== entry) return;
+        Object.assign(entry, { log, asOf: now, pending: false });
+        // A read follows a window move, the first show or a new connection: the lanes are exactly those that overlap the window.
+        full = true;
+        draw(true);
+      }, () => {
+        if (logs.get(hst.key) !== entry) return;
+        // The range stays unread, so the next read tries again after a wait.
+        Object.assign(entry, { pending: false, failedAt: Date.now(), from: c?.from ?? Infinity, minMs: c?.minMs ?? Infinity });
+      });
+    }
   }
 
   // ---- The navigator ----
@@ -478,14 +936,17 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     return { s, e: Math.max(now + M.pad(win.len), end) };
   }
   let tickSig = "";
-  function drawNav(now: number) {
-    const w = strip.clientWidth || 1;
+  /** The navigator at `now`. `width`: the strip's width when the caller knows it, so a drag reads no layout. */
+  function drawNav(now: number, width?: number) {
+    const w = width ?? (strip.clientWidth || 1);
+    grown(now);
     const { s, e } = navSpan(now);
     const px = (ms: number) => ((ms - s) / (e - s)) * w;
-    const sig = JSON.stringify([dataSig.length, ledgerRows().length, Math.round(s / 1000), Math.round(e / 10000), w]);
+    const sig = JSON.stringify([dataSig.length, lanes.length, Math.round(s / 1000), Math.round(e / 10000), w]);
     if (sig !== tickSig) {
       tickSig = sig;
-      const xs = new Set(ledgerRows().map((r) => Math.round(px(Date.parse(r.sent_at)))).filter((v) => !Number.isNaN(v)));
+      // A tick at each session's start.
+      const xs = new Set(lanes.flatMap((l) => l.runs.map((r) => Math.round(px(r.start)))));
       stripTicks.replaceChildren(...[...xs].map((v) => {
         const tk = h("span", "rec-strip-tick");
         tk.style.left = `${v}px`;
@@ -497,29 +958,23 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     box.style.left = `${px(start)}px`;
     box.style.width = `${Math.max(6, px(end) - px(start))}px`;
     const at = win.follow ? now : win.at;
-    const text = t("recorder.window", { start: clockTime(start), end: clockTime(at), span: dur(win.len) });
+    const text = t("recorder.window", { start: clockTime(start), end: clockTime(at), span: dur(win.grow ? now - start : win.len) });
     setText(label, text);
     setAttr(box, "aria-valuetext", win.follow ? t("recorder.following", { window: text }) : text);
     setAttr(box, "aria-valuemin", String(Math.round(s / 1000)));
     setAttr(box, "aria-valuemax", String(Math.round(now / 1000)));
     setAttr(box, "aria-valuenow", String(Math.round(at / 1000)));
-    const on = M.presetOf(win, now, reachStart, localMidnight(now));
+    const on = M.presetOf(win);
     for (const [p, b] of presetBtns) {
       b.classList.toggle("on", p === on);
       setAttr(b, "aria-pressed", String(p === on));
     }
   }
 
-  /** A new window. A window that follows again puts the person's run folds back to the live rule. */
+  /** A new window, chosen by the person: the set of lanes is worked out again. */
   function setWin(next: M.Win) {
-    const refollow = next.follow && !win.follow;
     win = next;
-    if (refollow && folds.runs.size) {
-      folds.runs.clear();
-      draw(true);
-      return;
-    }
-    drawLines(Date.now());
+    moved();
   }
 
   /** The pointer on the strip: drag the box to pan, a handle to move that end, elsewhere to pick a range; a click centers there. */
@@ -527,6 +982,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     if (e.button !== 0) return;
     e.preventDefault();
     const now = Date.now();
+    grown(now);
     const { s, e: en } = navSpan(now);
     const w = strip.clientWidth || 1;
     const rect = strip.getBoundingClientRect();
@@ -538,59 +994,104 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     const p0 = M.pad(win.len);
     const x0 = e.clientX;
     const t0 = msAt(x0);
-    let moved = false;
+    let moved_ = false;
     dragging = true;
     strip.setPointerCapture(e.pointerId);
-    const move = (ev: PointerEvent) => {
-      if (!moved && Math.abs(ev.clientX - x0) < 3) return;
-      moved = true;
+    const tw = timeW();
+    const move_ = (ev: PointerEvent) => {
+      if (!moved_ && Math.abs(ev.clientX - x0) < 3) return;
+      if (!moved_) {
+        // The drag's first move: one draw with room past both edges, then only a transform until the drag ends.
+        // The set of lanes stays as the drag began.
+        drawLines(now, 2 * tw);
+        root.classList.add("dragging");
+      }
+      moved_ = true;
       const t1 = msAt(ev.clientX);
       if (handle?.classList.contains("l")) win = M.between(Math.min(t1, from.end - p0 - M.MIN_LEN), from.end - p0, now, reachStart);
       else if (handle) win = M.between(from.start, Math.max(t1, from.start + M.MIN_LEN), now, reachStart);
       else if (onBox) win = M.pan({ ...win, follow: false, at: from.end - p0 }, t1 - t0, now, reachStart);
       else win = M.between(Math.min(t0, t1), Math.max(t0, t1), now, reachStart);
-      drawLines(now);
+      // The old range to the new: x' = k·x + dx, on each drawn track and the axis. The labels keep their width.
+      const to = M.range(win, now);
+      const k = (from.end - from.start) / (to.end - to.start);
+      const dx = ((from.start - to.start) / (to.end - to.start)) * tw;
+      const nowAt = (r: { start: number; end: number }) => ((now - r.start) / (r.end - r.start)) * tw;
+      const tf = `translateX(${dx}px) scaleX(${k})`;
+      const un = k === 1 ? "" : `${1 / k} 1`;
+      for (const n of nodes.values()) {
+        n.track.style.transform = tf;
+        for (const el of n.labels) el.style.scale = un;
+      }
+      axisTrack.style.transform = tf;
+      sendsEl.style.transform = tf;
+      for (const el of axisTrack.children) (el as HTMLElement).style.scale = un;
+      nowLine.style.translate = `${nowAt(to) - nowAt(from)}px 0`;
+      drawNav(now, w);
     };
     const up = (ev: PointerEvent) => {
-      strip.removeEventListener("pointermove", move);
+      strip.removeEventListener("pointermove", move_);
       strip.removeEventListener("pointerup", up);
       strip.removeEventListener("pointercancel", up);
       dragging = false;
-      if (!moved && !onBox && ev.type === "pointerup") {
+      root.classList.remove("dragging");
+      for (const n of nodes.values()) {
+        n.track.style.transform = "";
+        for (const el of n.labels) el.style.scale = "";
+      }
+      axisTrack.style.transform = "";
+      sendsEl.style.transform = "";
+      for (const el of axisTrack.children) (el as HTMLElement).style.scale = "";
+      nowLine.style.translate = "";
+      if (!moved_ && !onBox && ev.type === "pointerup") {
         // A click outside the box: the window centers there, with the same length.
         win = M.settle({ len: win.len, at: t0 + win.len / 2, follow: false }, now, reachStart);
       }
-      const refollow = win.follow && folds.runs.size;
-      if (refollow) folds.runs.clear();
-      draw(true);
+      // The move ends: the set of lanes is worked out again.
+      moved();
     };
-    strip.addEventListener("pointermove", move);
+    strip.addEventListener("pointermove", move_);
     strip.addEventListener("pointerup", up);
     strip.addEventListener("pointercancel", up);
   });
-  strip.addEventListener("dblclick", () => setWin(M.preset("all", win, Date.now(), reachStart, localMidnight(Date.now()))));
+  strip.addEventListener("dblclick", () => setWin(M.preset("all", win, Date.now(), reachStart)));
 
-  // ---- Rows: the pointer ----
+  // ---- Lanes: the pointer ----
 
   scroll.addEventListener("scroll", () => requestAnimationFrame(() => shown && drawLines(Date.now())));
+  // The sweep waits while the pointer is over the lanes.
+  body.addEventListener("pointerenter", () => (hover = true));
+  body.addEventListener("pointerleave", () => (hover = false));
   body.addEventListener("click", (e) => {
-    const el = (e.target as HTMLElement).closest<HTMLElement>(".rec-line");
+    const target = e.target as HTMLElement;
+    // The result chip opens the result; a bracket lights and does its row's click.
+    const chip = target.closest<HTMLElement>(".rec-result");
+    const task = chip ?? target.closest<HTMLElement>(".rec-task");
+    if (task?.dataset.key && marks.has(task.dataset.key)) {
+      e.stopPropagation();
+      dom.focusBoard();
+      lightKey(task.dataset.key, false);
+      if (chip) runTarget(marks.get(task.dataset.key)!, { result: marks.get(task.dataset.key)!.r }, false);
+      else act(false);
+      return;
+    }
+    const el = target.closest<HTMLElement>(".rec-line");
     if (!el?.dataset.key) return;
-    dom.focusBoard();
-    lightKey(el.dataset.key, false);
-    const res = (e.target as HTMLElement).closest<HTMLElement>(".rec-result");
-    if (res) return act(true, false, "result");
-    if ((e.target as HTMLElement).closest(".rec-chip")) return act(true, false, "pane");
     const l = lines.find((x) => x.key === el.dataset.key);
-    if (l && (l.kind === "lane" || l.row.kind === "fold")) return toggleFold(l);
-    act(false, false);
+    if (!l || l.kind === "host") return;
+    dom.focusBoard();
+    lightKey(l.key, false);
+    act(false);
   });
 
-  // ---- The light, folds and acts ----
+  // ---- The light and the acts ----
 
   function lightKey(key: string | null, scrollTo = true) {
     lit = key;
-    const i = lines.findIndex((l) => l.key === key);
+    const m = key ? marks.get(key) : undefined;
+    litLane = m ? m.mark.lane : null;
+    const laneKey = m ? m.mark.lane : key;
+    const i = lines.findIndex((l) => l.key === laneKey);
     if (i >= 0 && scrollTo) {
       const top = scroll.scrollTop;
       const vh = scroll.clientHeight - (head.offsetHeight || 0);
@@ -600,85 +1101,87 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     drawLines(Date.now());
   }
 
+  /**
+   * The stops, in order: each lane, and after it its brackets in the window,
+   * in send order. A Host block's head is not a stop.
+   */
+  function stops(now: number): string[] {
+    const { start, end } = M.range(win, now);
+    const out: string[] = [];
+    for (const l of lines) {
+      if (l.kind === "host") continue;
+      out.push(l.key);
+      for (const m of marksByLane.get(l.key) ?? []) if (m.start <= end && (m.end ?? now) >= start) out.push(m.key);
+    }
+    return out;
+  }
+
+  /** Lights the stop above or below. */
   function step(dir: 1 | -1) {
-    if (!lines.length) return;
-    const i = lines.findIndex((l) => l.key === lit);
-    const n = i < 0 ? (dir > 0 ? 0 : lines.length - 1) : Math.min(lines.length - 1, Math.max(0, i + dir));
-    lightKey(lines[n].key);
+    const list = stops(Date.now());
+    if (!list.length) return;
+    const i = list.indexOf(lit ?? "");
+    const n = i < 0 ? (dir > 0 ? 0 : list.length - 1) : Math.min(list.length - 1, Math.max(0, i + dir));
+    lightKey(list[n]);
   }
 
-  function toggleFold(l: M.Line) {
-    if (l.kind === "lane") {
-      if (!l.lane.rows.length) return;
-      folds.lanes.set(l.lane.owner, l.folded);
-    } else if (l.row.kind === "fold") folds.runs.add(l.row.run);
-    else if (l.row.finished && folds.runs.has(l.row.run)) {
-      folds.runs.delete(l.row.run);
-      lit = `fold:${l.lane.owner}:${l.row.run}`;
-    } else return;
-    draw(true);
-  }
-
-  /** The Ledger's act for the lit line: its click, or with `alt` its icon. `prefer`: the pointer's part. */
-  function act(alt: boolean, max: boolean, prefer?: "pane" | "result") {
-    const l = lines.find((x) => x.key === lit);
-    if (!l) return;
-    if (l.kind === "lane") {
-      const s = l.lane.session;
-      if (s && s.state !== "done") closeMission(s.id, max);
-      return;
-    }
-    const x = l.row;
-    if (prefer === "result" && x.result) return run({ result: x.r }, max);
-    if (prefer === "pane" && x.look?.pane && x.look.st !== "gone") return run({ pane: x.look.pane }, max);
-    if (x.kind === "request" || x.kind === "fold") {
-      // A plan row's click opens plan.md, as in the Ledger; a lone hand-off's acts as its row.
-      if (x.look && x.r.kind === "handoff") return run(pick(taskTargets(x.look, x.finished), alt, max), max);
-      return run(x.result ? { result: x.r } : null, max);
-    }
-    if (!x.look) return;
-    run(pick(taskTargets(x.look, x.finished), alt, max), max);
-  }
-
-  /** Maximize goes to the pane when the row has one. */
-  function pick(tg: { click: Target | null; icon: Target | null }, alt: boolean, max: boolean): Target | null {
-    if (max) return [tg.click, tg.icon].find((x) => x && "pane" in x) ?? null;
-    return alt ? tg.icon : tg.click;
-  }
-
-  function run(tg: Target | null, max: boolean) {
-    if (!tg) return;
+  /** Runs a bracket's target in its Host: the pane (maximized with `max`), the owning Skipper, or the result. */
+  function runTarget(x: MarkInfo, tg: Target, max: boolean) {
+    const hst = hostsNow.get(x.hst);
+    if (!hst?.up) return;
+    if (framed) hst.focus();
     if ("result" in tg) {
-      const r: Entry = tg.result;
       closeMission();
-      openLedgerResult(r.uid, titleOf(r), r.hostId);
+      openLedgerResult(tg.result.uid, titleOf(tg.result), tg.result.hostId);
       return;
     }
     closeMission("pane" in tg ? tg.pane.id : tg.skipper.id, max);
   }
 
-  /** The next row whose state needs the person, in the Ledger's order: most urgent first, then send order. */
+  /**
+   * A bracket's act, as its Ledger row: Enter its click, Shift+Enter (`alt`)
+   * its icon, the maximize key whichever of the two is the pane. From the
+   * row and the sessions now.
+   */
+  function actMark(x: MarkInfo, alt: boolean, max: boolean) {
+    const hst = hostsNow.get(x.hst);
+    if (!hst?.up) return;
+    const tg = hst.within(() => {
+      const r = ledgerRows().find((e) => e.uid === x.r.uid);
+      return r ? taskTargets(taskLook(r), finished(r)) : null;
+    });
+    if (!tg) return;
+    const pick = max ? [tg.click, tg.icon].find((c) => c && !("result" in c)) ?? null : alt ? tg.icon : tg.click;
+    if (pick) runTarget(x, pick, max);
+  }
+
+  /** On a lane: goes to its session when it runs. On a bracket: its row's act. `max`: maximized. `alt`: Shift+Enter. */
+  function act(max: boolean, alt = false) {
+    const x = lit ? marks.get(lit) : undefined;
+    if (x) return actMark(x, alt, max);
+    const l = lines.find((y) => y.key === lit);
+    if (!l || l.kind === "host") return;
+    const s = l.lane.live;
+    if (!s || s.state === "done") return;
+    const hst = framed ? hostsNow.get(l.lane.host) : undefined;
+    if (hst && !hst.up) return;
+    if (hst) hst.focus();
+    closeMission(s.id, max);
+  }
+
+  /** The next lane that waits now, the oldest wait first. */
   function nextWaiting() {
-    const order = ["approval", "blocked", "interrupted", "gone", "exited"];
-    const waits = lanes.flatMap((l) => l.rows).filter((x) => x.kind === "task" && x.band)
-      .sort((a, b) => order.indexOf(a.st) - order.indexOf(b.st) || a.r.id - b.r.id);
+    const waits = lines.flatMap((l) => (l.kind === "lane" && l.lane.live?.state === "waiting" ? [l.lane] : []))
+      .sort((a, b) => (M.stateNow(a)?.at ?? 0) - (M.stateNow(b)?.at ?? 0));
     if (!waits.length) return;
-    const i = waits.findIndex((x) => x.key === lit);
-    const next = waits[(i + 1) % waits.length];
-    // Open its lane and run when a fold hides it.
-    if (!lines.some((l) => l.key === next.key)) {
-      folds.lanes.set(next.lane, true);
-      folds.runs.add(next.run);
-      rebuild(Date.now());
-      layout();
-    }
-    lightKey(next.key);
+    const i = waits.findIndex((l) => l.key === lit);
+    lightKey(waits[(i + 1) % waits.length].key);
   }
 
   /** Runs a board command on the Recorder. `false`: not the Recorder's command. */
   function runCommand(cmd: BoardCommand): boolean {
     const now = Date.now();
-    const len = win.len;
+    const len = grown(now).len;
     switch (cmd) {
       case "up": step(-1); return true;
       case "down": step(1); return true;
@@ -689,15 +1192,11 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       case "zoom-in": setWin(M.zoom(win, 1 / 1.25, now, reachStart)); return true;
       case "zoom-out": setWin(M.zoom(win, 1.25, now, reachStart)); return true;
       case "fit": setWin(M.settle({ len, at: reachStart + len, follow: false }, now, reachStart)); return true;
-      case "end": setWin(M.lastN(len, now)); return true;
-      case "go": act(false, false); return true;
-      case "go-alt": act(true, false); return true;
-      case "go-max": act(false, true); return true;
-      case "space": {
-        const l = lines.find((x) => x.key === lit);
-        if (l) toggleFold(l);
-        return true;
-      }
+      // End: to now, following, which grows from the start again.
+      case "end": setWin(M.growing(win.grow ?? "today")); return true;
+      case "go": act(false); return true;
+      case "go-alt": act(false, true); return true;
+      case "go-max": act(true); return true;
       case "next-waiting": nextWaiting(); return true;
       // The panel and the board menu belong to Crew.
       case "panel":
@@ -710,30 +1209,44 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     root,
     draw,
     run: runCommand,
-    /** Shows the Recorder, following, with the folds of the live rule. `focus`: the session to light. */
+    /** Shows the Recorder, following. `focus`: the session to light. */
     show(focus: string | null) {
       shown = true;
       root.hidden = false;
-      win = M.lastN(win.len, Date.now());
+      if (!win.grow) win = M.lastN(win.len, Date.now());
+      if (!flowing) flowing = requestAnimationFrame(frame);
       dataSig = "";
+      full = true;
       draw(true);
       if (focus) {
-        const l = lines.find((x) => x.kind === "row" && x.row.pane?.id === focus);
+        const l = lines.find((x) => x.kind === "lane" && (x.lane.live?.id === focus || x.lane.id === focus));
         if (l) lightKey(l.key);
       }
-      if (!lit && lines.length) lightKey(lines[0].key);
+      const firstLane = lines.find((l) => l.kind !== "host");
+      if (!lit && firstLane) lightKey(firstLane.key);
     },
     hide() {
       shown = false;
       root.hidden = true;
+      cancelAnimationFrame(flowing);
+      flowing = 0;
     },
-    /** The board closed: the person's folds go. */
+    /** The board closed: the light, the lines and what the view saw go. The logs are read again on the next open. */
     reset() {
-      folds = { lanes: new Map(), runs: new Set() };
       lit = null;
+      litLane = null;
+      marks.clear();
+      marksByLane = new Map();
+      flowLanes = [];
       for (const n of nodes.values()) n.el.remove();
       nodes.clear();
+      lines = [];
+      set = new Set();
       dataSig = "";
+      seen.clear();
+      held.clear();
+      logs.clear();
+      opened = Date.now();
     },
   };
 }

@@ -1,14 +1,14 @@
 /* The side panel's two views: the tree and the Skippers list. The toggle sits
    over both, one row high like the pane heads and the Tasks | Schedules bar.
-   The view on is lit, the other plain. */
+   The view on is lit, the other plain. Each tab draws the bar's bottom rule,
+   so the lit tab's 2px bar takes its place and meets the row below. */
 #sidebar-view {
   height: var(--row); flex-shrink: 0;
   display: grid; grid-template-columns: 1fr 1fr;
-  border-bottom: 1px solid var(--rule);
 }
 .sv-tab {
   display: flex; align-items: center; justify-content: center; gap: calc(6 * var(--u));
-  border: 0; color: var(--text-3);
+  border: 0; color: var(--text-3); box-shadow: inset 0 -1px 0 var(--rule);
 }
 .sv-tab + .sv-tab { border-left: 1px solid var(--rule); }
 .sv-tab:hover { color: var(--text); }

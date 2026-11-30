@@ -1,0 +1,140 @@
+use super::*;
+use skiff_host_api::{Capability, Request};
+
+/// skiffd's schema (`skiffd/src/session_log/db.rs`), as a log on disk has it.
+const SCHEMA: &str = "
+PRAGMA auto_vacuum = INCREMENTAL;
+PRAGMA journal_mode = WAL;
+CREATE TABLE sessions (id TEXT NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, actor TEXT, agent TEXT, name TEXT, cwd TEXT NOT NULL, PRIMARY KEY (id, started_at));
+CREATE TABLE transitions (session TEXT NOT NULL, at INTEGER NOT NULL, state TEXT NOT NULL, cause TEXT, kind TEXT, msg TEXT, code INTEGER);
+CREATE INDEX transitions_at ON transitions(at);
+CREATE INDEX transitions_session ON transitions(session, at);
+PRAGMA user_version = 1;
+";
+
+struct Log(PathBuf);
+
+impl Log {
+    fn new(name: &str) -> Self {
+        let d = std::env::temp_dir().join(format!("skiff-host-session-log-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let file = d.join("session-log.db");
+        Connection::open(&file).unwrap().execute_batch(SCHEMA).unwrap();
+        Self(file)
+    }
+    fn session(&self, id: &str, started_at: u64, ended_at: Option<u64>, cwd: &str) {
+        let c = Connection::open(&self.0).unwrap();
+        c.execute(
+            "INSERT INTO sessions (id, started_at, ended_at, actor, agent, name, cwd) VALUES (?1, ?2, ?3, NULL, 'claude', 'pane', ?4)",
+            params![id, started_at as i64, ended_at.map(|t| t as i64), cwd],
+        )
+        .unwrap();
+    }
+    fn rows(&self, rows: &[(&str, u64, &str)]) {
+        let mut c = Connection::open(&self.0).unwrap();
+        let tx = c.transaction().unwrap();
+        for (id, at, state) in rows {
+            let cause = (*state == "waiting").then_some("report");
+            tx.execute("INSERT INTO transitions (session, at, state, cause) VALUES (?1, ?2, ?3, ?4)", params![id, *at as i64, state, cause]).unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    fn read(&self, from: u64, to: u64, min_ms: u64, max: usize) -> HostSessionLog {
+        read(&self.0, host(), from, to, min_ms, max, &|cwd: &str| cwd.strip_prefix("/w/").map(str::to_owned)).unwrap()
+    }
+}
+
+impl Drop for Log {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(self.0.parent().unwrap());
+    }
+}
+
+fn host() -> HostId {
+    HostId::try_from("host-1".to_string()).unwrap()
+}
+
+fn shape(log: &HostSessionLog) -> Vec<(String, u64, String)> {
+    log.transitions.iter().map(|t| (t.session.clone(), t.at, t.state.clone())).collect()
+}
+
+fn row(id: &str, at: u64, state: &str) -> (String, u64, String) {
+    (id.into(), at, state.into())
+}
+
+/// #306: the window's sessions with their project, their rows in it, and
+/// each one's state at `from` from its last row before it.
+#[test]
+fn session_log_range_and_the_state_at_from() {
+    let log = Log::new("range");
+    log.session("a", 1000, None, "/w/pier");
+    log.session("b", 2000, Some(3000), "/w/dock");
+    log.session("c", 9000, None, "/elsewhere");
+    log.rows(&[("a", 1000, "start"), ("a", 1500, "working"), ("a", 4000, "waiting"), ("a", 6000, "idle")]);
+    log.rows(&[("b", 2000, "start"), ("b", 2500, "idle"), ("b", 3000, "exit"), ("c", 9000, "start")]);
+    let out = log.read(3500, 8000, 0, SESSION_LOG_MAX);
+    assert_eq!(out.host_id, host());
+    assert_eq!(out.sessions.iter().map(|s| (s.id.as_str(), s.project.as_deref())).collect::<Vec<_>>(), [("a", Some("pier"))], "b ended before, c starts after");
+    assert_eq!(shape(&out), [row("a", 1500, "working"), row("a", 4000, "waiting"), row("a", 6000, "idle")]);
+    assert!(!out.truncated);
+    // A missing log is an empty one.
+    let none = read(Path::new("/nonexistent/session-log.db"), host(), 0, 10, 0, 10, &|_: &str| None).unwrap();
+    assert!(none.sessions.is_empty() && none.transitions.is_empty());
+}
+
+/// #306: at most the bound, the newest kept and `truncated` said; a cut
+/// row becomes its session's state at the start of what stays.
+#[test]
+fn session_log_bound_keeps_the_newest() {
+    let log = Log::new("bound");
+    log.session("a", 0, None, "/w/pier");
+    let rows: Vec<(&str, u64, &str)> = (0..50u64).map(|n| ("a", n * 1000, if n % 2 == 0 { "working" } else { "idle" })).collect();
+    log.rows(&rows);
+    let out = log.read(0, 100_000, 0, 10);
+    assert!(out.truncated);
+    assert_eq!(out.transitions.len(), 10);
+    assert_eq!(out.transitions.last().unwrap().at, 49_000, "the newest stay");
+    assert_eq!(out.transitions[0].at, 40_000, "the last cut row gives the state where the rows start");
+    let full = log.read(0, 100_000, 0, SESSION_LOG_MAX);
+    assert!(!full.truncated);
+    assert_eq!(full.transitions.len(), 50);
+}
+
+/// #306: working and idle spans shorter than `min_ms` merge into the
+/// stronger neighbor; a wait, a start and an exit always stay.
+#[test]
+fn session_log_min_ms_merge_keeps_waits() {
+    let log = Log::new("merge");
+    log.session("a", 0, Some(20_000), "/w/pier");
+    log.rows(&[
+        ("a", 0, "start"),
+        ("a", 100, "idle"),
+        ("a", 200, "working"),
+        ("a", 5000, "waiting"),
+        ("a", 5050, "working"),
+        ("a", 5100, "idle"),
+        ("a", 10_000, "working"),
+        ("a", 10_100, "waiting"),
+        ("a", 10_150, "idle"),
+        ("a", 20_000, "exit"),
+    ]);
+    let out = log.read(0, 30_000, 500, SESSION_LOG_MAX);
+    assert_eq!(
+        shape(&out),
+        [row("a", 0, "start"), row("a", 100, "working"), row("a", 5000, "waiting"), row("a", 5050, "idle"), row("a", 10_100, "waiting"), row("a", 10_150, "idle"), row("a", 20_000, "exit")],
+    );
+}
+
+/// #306: a Host without `session_log@1` refuses the request by its Hello,
+/// and the reply of a newer Host reads without the optional fields.
+#[test]
+fn session_log_an_older_host() {
+    let request = Request::SessionLog { from: 0, to: 1, min_ms: 0 };
+    assert_eq!(request.capability(), Some(Capability::session_log()));
+    let old: serde_json::Value = serde_json::json!({ "cmd": "session_log", "from": 5, "to": 9 });
+    assert_eq!(serde_json::from_value::<Request>(old).unwrap(), Request::SessionLog { from: 5, to: 9, min_ms: 0 });
+    let reply = serde_json::json!({ "host_id": "h", "sessions": [{ "id": "a", "started_at": 1, "cwd": "/" }], "transitions": [{ "session": "a", "at": 1, "state": "start" }] });
+    let log: HostSessionLog = serde_json::from_value(reply).unwrap();
+    assert!(!log.truncated && log.sessions[0].ended_at.is_none());
+}

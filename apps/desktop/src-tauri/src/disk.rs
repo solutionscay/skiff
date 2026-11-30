@@ -22,6 +22,30 @@ pub struct Usage {
     /// The folder with `~` for home.
     shown: String,
     cache_days: u32,
+    session_log: SessionLog,
+}
+
+/// The session state log that this computer's skiffd writes (#306): its
+/// size on disk with its write-ahead log, and `[sessions] log_days`.
+#[derive(Serialize)]
+pub struct SessionLog {
+    bytes: u64,
+    days: u32,
+}
+
+/// The log's size on disk: the file and its `-wal` and `-shm` files.
+fn session_log() -> SessionLog {
+    let file = skiff_core::state::session_log_path();
+    let bytes = ["", "-wal", "-shm"]
+        .iter()
+        .filter_map(|x| {
+            let mut p = file.clone().into_os_string();
+            p.push(x);
+            std::fs::metadata(p).ok()
+        })
+        .map(|m| m.len())
+        .sum();
+    SessionLog { bytes, days: config::load().map(|c| c.sessions.log_days()).unwrap_or(config::LOG_DAYS) }
 }
 
 /// This computer's sessions, on the open connection. `None` when the daemon
@@ -58,7 +82,7 @@ fn count(sessions: Option<Vec<SessionInfo>>, places: Places, progress: &disk::Pr
     let (folder, cache, ledger, cache_days) = places;
     let usage = disk::usage(&folder, &cache, &ledger, sessions.as_deref(), &skiff_core::state::socket(), progress);
     let shown = shown(&usage.folder);
-    Usage { usage, shown, cache_days }
+    Usage { usage, shown, cache_days, session_log: session_log() }
 }
 
 /// The count's running totals, sent while it runs.
@@ -127,6 +151,14 @@ pub async fn disk_usage(app: Routed, on_progress: Channel<Counting>) -> Result<s
 pub async fn set_cache_days(days: u32) -> Result<(), String> {
     let _own = crate::projects_watch::OwnEdit::quiet();
     blocking(move || config::set_skiff_agent(config::SkiffAgentKey::CacheDays(days))).await
+}
+
+/// The session log's age limit in days, in this computer's projects.toml.
+/// `0`: all rows stay.
+#[tauri::command]
+pub async fn set_log_days(days: u32) -> Result<(), String> {
+    let _own = crate::projects_watch::OwnEdit::quiet();
+    blocking(move || config::set_log_days(days)).await
 }
 
 /// The size limit, in MB, of one file the cache copies on this computer.

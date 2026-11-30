@@ -314,6 +314,18 @@ pub enum Request {
     LedgerRows,
     /// Answers `ledger_stamp`: a value that changes when the ledger does.
     LedgerStamp,
+    /// Answers `session_log`: the sessions that overlap `[from, to]` (Unix
+    /// ms), their transitions in it, and each one's last transition before
+    /// `from`. `min_ms` is one pixel of the client's window: shorter
+    /// `working` and `idle` spans merge into their neighbor. At most
+    /// [`SESSION_LOG_MAX`](crate::SESSION_LOG_MAX) transitions; a cut
+    /// keeps the newest and says `truncated`. No log on the Host is no rows.
+    SessionLog {
+        from: u64,
+        to: u64,
+        #[serde(default)]
+        min_ms: u64,
+    },
     /// Answers `projects_stamp`: a value that changes with any change to
     /// the Host's `projects.toml` (`projects@2`).
     ProjectsStamp,

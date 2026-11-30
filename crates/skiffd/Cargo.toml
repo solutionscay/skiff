@@ -31,6 +31,7 @@ dirs.workspace = true
 alacritty_terminal = "0.26"
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 polling = "3"
+rusqlite = { version = "0.40.2", default-features = false, features = ["bundled"] }
 
 [dev-dependencies]
 skiff-client.workspace = true

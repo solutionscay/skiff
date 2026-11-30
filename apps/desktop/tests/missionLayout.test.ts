@@ -106,9 +106,9 @@ test("the key map: plain keys on the board, the caret's keys in the search, acti
   assert.equal(on("ArrowRight"), "right");
   assert.equal(on("ArrowLeft"), "left");
   assert.equal(on("Enter"), "go");
-  // The Recorder's keys: Shift+Enter, Space, Page Up, Page Down and End.
+  // The Recorder's keys: Shift+Enter, Page Up, Page Down and End. Space is not the board's key: nothing folds.
   assert.equal(G.boardCommand("Enter", null, false, false, { ...none, shift: true }), "go-alt");
-  assert.deepEqual([" ", "PageUp", "PageDown", "End"].map((k) => on(k)), ["space", "page-back", "page-fwd", "end"]);
+  assert.deepEqual([" ", "PageUp", "PageDown", "End"].map((k) => on(k)), [null, "page-back", "page-fwd", "end"]);
   assert.equal(on("Home"), "fit");
   assert.equal(on("="), "zoom-in");
   assert.equal(on("-"), "zoom-out");

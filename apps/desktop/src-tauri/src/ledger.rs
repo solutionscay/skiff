@@ -6,7 +6,7 @@
 
 use std::{sync::atomic::Ordering, time::Duration};
 
-use skiff_host_api::{HostFile, HostLedgerRow};
+use skiff_host_api::{HostFile, HostLedgerRow, HostSessionLog};
 use tauri::{AppHandle, Emitter};
 use crate::routes::Routed;
 
@@ -25,6 +25,14 @@ const REMOTE_TICK: Duration = Duration::from_secs(3);
 #[tauri::command]
 pub async fn ledger_rows(app: Routed) -> Result<Vec<HostLedgerRow>, String> {
     data_read(&app, |c| async move { skiff_client::host::data::ledger_rows(&c).await }).await
+}
+
+/// The Host's session state log for `[from, to]` (Unix ms), with spans
+/// shorter than `min_ms` merged (`session_log@1`, #306). The Recorder draws
+/// its lanes from it. A Host with no log gives an empty one.
+#[tauri::command]
+pub async fn session_log(app: Routed, from: u64, to: u64, min_ms: u64) -> Result<HostSessionLog, String> {
+    data_read(&app, |c| async move { skiff_client::host::data::session_log(&c, from, to, min_ms).await }).await
 }
 
 /// A row's result, read by the Host from the path its row records, for the

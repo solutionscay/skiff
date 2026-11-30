@@ -232,7 +232,7 @@ export type BoardCommand =
   | "settings" | "usage"
   | "skipper"
   | "view"
-  | "page-back" | "page-fwd" | "end" | "space";
+  | "page-back" | "page-fwd" | "end";
 
 const ACTIONS: Record<string, BoardCommand> = {
   palette: "search",
@@ -254,9 +254,9 @@ const ACTIONS: Record<string, BoardCommand> = {
 /**
  * What a key does on the board. `action`: the app action the key maps to,
  * when it maps to one. `inSearch`: the keys are in the search field, where
- * Left, Right, Home, End and Space move the caret. `searchText`: the search
- * has text, so the first Esc clears it. Shift+Enter, Page Up, Page Down,
- * End and Space mean something on the Recorder only. `null`: not the board's key.
+ * Left, Right, Home and End move the caret. `searchText`: the search
+ * has text, so the first Esc clears it. Shift+Enter, Page Up, Page Down
+ * and End mean something on the Recorder only. `null`: not the board's key.
  */
 export function boardCommand(key: string, action: string | null, inSearch: boolean, searchText: boolean, mods: { ctrl: boolean; shift: boolean; alt: boolean; meta: boolean }): BoardCommand | null {
   if (action && ACTIONS[action]) return ACTIONS[action];
@@ -274,7 +274,6 @@ export function boardCommand(key: string, action: string | null, inSearch: boole
   if (key === "PageUp") return "page-back";
   if (key === "PageDown") return "page-fwd";
   if (key === "End") return "end";
-  if (key === " ") return "space";
   return null;
 }
 

@@ -238,6 +238,8 @@ impl SessionPool {
             s.screen.lock().unwrap().flush(&s.output);
         }
         self.save_now();
+        // The log writes what it holds and closes; the new image opens it.
+        crate::session_log::close(Duration::from_secs(2));
         let path = handover_path();
         let listener = self.listener.load(Ordering::Relaxed);
         let fds = match self.write_handover(&path, listener, sessions, dying) {

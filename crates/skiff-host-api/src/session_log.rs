@@ -1,0 +1,74 @@
+//! `session_log@1` (#306): the Host's session state log, as skiffd wrote it,
+//! for one window of time.
+use serde::{Deserialize, Serialize};
+
+use crate::HostId;
+
+/// The most transitions one reply holds.
+pub const SESSION_LOG_MAX: usize = 20_000;
+
+/// The reply to `session_log`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostSessionLog {
+    /// The Host whose skiffd wrote the log.
+    pub host_id: HostId,
+    /// Each session that overlaps the window, oldest start first.
+    pub sessions: Vec<LogSession>,
+    /// Each transition in the window, oldest first, and before them each
+    /// session's last transition before `from`: its state at the window's
+    /// start.
+    pub transitions: Vec<LogTransition>,
+    /// The bound cut rows: the newest stay.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+}
+
+/// One session of the log. A restored session keeps its id and has a new
+/// `started_at`: the two together name it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogSession {
+    pub id: String,
+    /// Unix ms; equal to the session's `started_at` and a ledger `pane_gen`.
+    pub started_at: u64,
+    /// Unix ms of its exit row; absent while it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<u64>,
+    /// `admiral`, `skipper:<scope>`, or absent for a worker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<String>,
+    /// The agent it ran, such as `claude`, or the program it started with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub cwd: String,
+    /// The Host project that holds `cwd`, read from its config now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+/// One change of a session's state. Strings, so a client reads a value a
+/// newer Host adds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogTransition {
+    /// The session id. The session is the one with this id and the newest
+    /// `started_at` at or before `at`.
+    pub session: String,
+    /// Unix ms.
+    pub at: u64,
+    /// `start`, `working`, `waiting`, `idle`, `shell` or `exit`.
+    pub state: String,
+    /// A wait's cause (`prompt`, `title`, `bell`, `report`) or an exit's
+    /// (`exit`, `kill`, `lost`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<String>,
+    /// A reported block's kind: `permission`, `question`, `auth`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// A reported block's message, cleaned and cut to 120 characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub msg: Option<String>,
+    /// An exit's code, or on `shell` the agent's exit code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<i32>,
+}

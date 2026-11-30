@@ -90,6 +90,8 @@ export function projectionKey(): number {
 
 /** Where a task stands, for a surface outside the panel. */
 export const taskState = (r: Entry): State => look(r).st;
+/** A task as the panel shows it, for the Recorder's brackets: the same state and pane as its Ledger row. */
+export const taskLook = (r: Entry): Look => look(r);
 /** The word for a state that needs the person, else `null`. */
 export const needWord = (st: State): string | null => (NEED[st] ? t(NEED[st]!) : null);
 

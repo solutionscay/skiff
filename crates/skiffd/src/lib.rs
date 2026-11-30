@@ -11,6 +11,7 @@ pub mod schedule;
 pub mod screen;
 pub mod server;
 pub mod session;
+pub mod session_log;
 pub mod shellenv;
 pub mod stop;
 pub mod workspace;

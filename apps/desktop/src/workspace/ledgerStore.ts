@@ -49,6 +49,10 @@ export interface Entry {
   outcome?: string | null;
   /** A schedule's run: the schedule's uid. */
   schedule?: string | null;
+  /** The commit the task names as its evidence. Missing from an older Host. */
+  commit_ref?: string | null;
+  /** How many times the ledger sent the task's text into a pane. Missing from an older Host, and with no send. */
+  sends?: number | null;
 }
 
 export let rows: Entry[] = [];

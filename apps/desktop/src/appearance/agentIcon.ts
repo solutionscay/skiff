@@ -75,6 +75,18 @@ export function agentIcon(s: SessionInfo, size = 14): HTMLSpanElement {
   return iconOf(agentKind(s), size, t ? ink(signatureColor(t)) : undefined);
 }
 
+/** The known agent a program names, as the log keeps it ("claude", "/usr/bin/codex --x"). `null`: none. */
+export function agentProgram(program: string | null | undefined): AgentKind | null {
+  const prog = basename((program ?? "").trim().split(/\s+/)[0] ?? "").toLowerCase();
+  return BY_PROGRAM[prog] ?? null;
+}
+
+/** The icon of a program the log names, for a session that is gone. */
+export function programIcon(program: string | null | undefined, size = 14): HTMLSpanElement {
+  const prog = basename((program ?? "").trim().split(/\s+/)[0] ?? "").toLowerCase();
+  return iconOf(BY_PROGRAM[prog] ?? (SHELLS.has(prog) ? "shell" : "other"), size);
+}
+
 /** The icon a new session of this agent gets. `null` is a plain shell. */
 export function launchIcon(a: AgentInfo | null, size = 14): HTMLSpanElement {
   if (!a) return iconOf("shell", size);

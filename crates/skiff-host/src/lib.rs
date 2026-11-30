@@ -18,6 +18,7 @@ mod events;
 mod images;
 mod ledger;
 mod schedules;
+mod session_log;
 pub mod skipper;
 mod transport;
 mod usage;
@@ -53,6 +54,7 @@ pub fn capabilities() -> Vec<Capability> {
         Capability::project_assets(),
         Capability::folders(),
         Capability::ledger_read(),
+        Capability::session_log(),
         Capability::schedules(),
         Capability::skipper_settings(),
         Capability::skipper_config(),
@@ -147,7 +149,11 @@ pub async fn answer(request: Request, hello: &Hello) -> Result<Response, Error> 
     ) {
         return skipper::answer(request).await;
     }
+    let host_id = hello.host.host_id.clone();
     blocking(move || match request {
+        Request::SessionLog { from, to, min_ms } => {
+            Ok(Response::SessionLog { log: Box::new(session_log::session_log(host_id, from, to, min_ms)?) })
+        }
         Request::ProjectList => {
             let (rows, revision) = project::list_with_revision().map_err(failed)?;
             Ok(Response::Projects { projects: rows.into_iter().map(host_project).collect(), revision: Some(revision) })
