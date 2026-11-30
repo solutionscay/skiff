@@ -293,7 +293,7 @@ export function createSettings(onAgents: (a: AgentInfo[]) => void, onClose: () =
         local: !isRemote(),
         peek: (script: string, cwd: string, name: string) => peekOver(script, cwd, `${cwd}/${name}`, () => countDisk(disk, renderOn("disk"))),
       };
-      main.append(...diskUseSection(disk, render, (days) => void setCacheDays(days), opener, agentSet && !(isRemote() && !hostCan("skipper_config")) ? folderRows(agentSet, hostCan("skipper_folder_move") ? moveFolder : null) : []));
+      main.append(...diskUseSection(disk, render, (days) => void setCacheDays(days), opener, agentSet && !(isRemote() && !hostCan("skipper_config")) ? folderRows(agentSet, hostCan("skipper_folder_move") ? moveFolder : null) : [], (days) => void setLogDays(days)));
       root.replaceChildren(nav, pinClose(main));
       return;
     }
@@ -545,6 +545,18 @@ export function createSettings(onAgents: (a: AgentInfo[]) => void, onClose: () =
     try {
       await invoke("set_cache_days", { days });
       if (disk.usage) disk.usage.cache_days = days;
+      disk.error = null;
+    } catch (e) {
+      disk.error = String(e);
+    }
+    render();
+  }
+
+  /** Settings › Disk use › Session log: `[sessions] log_days`. */
+  async function setLogDays(days: number) {
+    try {
+      await invoke("set_log_days", { days });
+      if (disk.usage?.session_log) disk.usage.session_log.days = days;
       disk.error = null;
     } catch (e) {
       disk.error = String(e);

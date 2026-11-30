@@ -23,6 +23,8 @@ interface DiskUsage {
   unreadable: number;
   /** Auto flush's age in days. 0: off. */
   cache_days: number;
+  /** skiffd's session state log: its size on disk, and `[sessions] log_days` (0: all rows stay). Absent from a remote Host. */
+  session_log?: { bytes: number; days: number };
 }
 
 /** `disk_usage`'s running totals, sent while it counts. */
@@ -251,9 +253,10 @@ const CHEVRON = '<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="tr
  * STATE and Flush… on each row; CAN FLUSH shows the size, so the button has
  * none. The rule is in `skiff_client::disk`.
  * A click on a file row opens the file. A folder row has Show in file
- * manager. `setDays` saves `[skiff_agent] cache_days`.
+ * manager. `setDays` saves `[skiff_agent] cache_days`, `setLogDays`
+ * `[sessions] log_days`.
  */
-export function diskUseSection(s: DiskState, redraw: () => void, setDays: (days: number) => void, opener: DiskOpen, folder: HTMLElement[] = []): HTMLElement[] {
+export function diskUseSection(s: DiskState, redraw: () => void, setDays: (days: number) => void, opener: DiskOpen, folder: HTMLElement[] = [], setLogDays: (days: number) => void = () => {}): HTMLElement[] {
   const u = s.usage;
   const head = h("div", "set-head");
   const title = h("div", "set-h", t("settings.tab.disk"));
@@ -419,9 +422,19 @@ export function diskUseSection(s: DiskState, redraw: () => void, setDays: (days:
     u ? switchButton({ label: t(on ? "disk.autoOn" : "disk.autoOff"), on, toggle: () => setDays(on ? 0 : 30) }) : h("span"),
   );
 
+  // The session log: its size, and its days on the switch Auto flush uses.
+  const log = u?.session_log;
+  const logOn = (log?.days ?? 0) > 0;
+  const logRow = h("div", "set-row set-open set-agent set-disk-auto set-disk-log" + (logOn ? " on" : ""));
+  logRow.append(
+    h("span", "c-name", t("disk.sessionLog")),
+    h("span", "c-cmd", log ? `${size(log.bytes)} · ${logOn ? count("disk.days", log.days) : t("disk.keepAll")}` : ""),
+    log ? switchButton({ label: t("disk.sessionLog"), on: logOn, toggle: () => setLogDays(logOn ? 0 : 30) }) : h("span"),
+  );
+
   // The status and the errors stay at the bottom as the tree scrolls.
   const foot = h("div", "set-disk-foot");
   foot.append(status, ...errors);
   // Auto flush is this computer's setting: a remote Host's page has no such row.
-  return [head, ...folder, ...(isRemote() ? [] : [auto]), table, foot];
+  return [head, ...folder, ...(isRemote() ? [] : [auto, logRow]), table, foot];
 }

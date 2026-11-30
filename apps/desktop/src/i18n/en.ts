@@ -894,6 +894,8 @@ export const en = {
   "disk.auto": "Auto flush",
   "disk.autoOn": "Auto flush on",
   "disk.autoOff": "Auto flush off",
+  "disk.sessionLog": "Session log",
+  "disk.keepAll": "Keep all",
   "disk.kept": "Kept {items} that changed since the count.",
   "disk.rowsFlushed#one": "{count} ledger row now shows “Result flushed”.",
   "disk.rowsFlushed#other": "{count} ledger rows now show “Result flushed”.",

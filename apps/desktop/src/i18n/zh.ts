@@ -981,6 +981,8 @@ export const zh = {
   "disk.auto": "自动清理",
   "disk.autoOn": "自动清理：开",
   "disk.autoOff": "自动清理：关",
+  "disk.sessionLog": "会话日志",
+  "disk.keepAll": "全部保留",
   "disk.kept": "保留了自统计以来已更改的 {items}。",
   "disk.rowsFlushed#other": "{count} 行 ledger 现在显示“结果已清理”。",
   "disk.more": "另外 {count} 个",

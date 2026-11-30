@@ -1017,6 +1017,8 @@ export const es = {
   "disk.auto": "Vaciado automático",
   "disk.autoOn": "Vaciado automático activado",
   "disk.autoOff": "Vaciado automático desactivado",
+  "disk.sessionLog": "Registro de sesiones",
+  "disk.keepAll": "Conservar todo",
   "disk.kept": "Se conservaron {items} que cambiaron desde el recuento.",
   "disk.rowsFlushed#one": "{count} fila del ledger muestra ahora «Resultado vaciado».",
   "disk.rowsFlushed#other": "{count} filas del ledger muestran ahora «Resultado vaciado».",
