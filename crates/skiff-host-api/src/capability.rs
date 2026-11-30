@@ -31,6 +31,7 @@ pub const IMAGE_CACHE: &str = "image_cache";
 pub const PROGRAM_STATUS: &str = "program_status";
 pub const DATA_EVENTS: &str = "data_events";
 pub const SCHEDULES: &str = "schedules";
+pub const SESSION_LOG: &str = "session_log";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Capability {
@@ -130,6 +131,12 @@ impl Capability {
     /// file outside the ledger's folder.
     pub fn ledger_read() -> Self {
         Self::new(LEDGER, 1)
+    }
+    /// Read the Host's session state log, which its skiffd writes: each
+    /// session's states over a window of time, bounded. Data plane; grants
+    /// no write and no path.
+    pub fn session_log() -> Self {
+        Self::new(SESSION_LOG, 1)
     }
     /// Read the Host's schedules with their newest runs, check a cron line,
     /// and change schedules through `skiff schedule` on the Host, its only

@@ -1,7 +1,7 @@
 use skiff_host_api::{
     AgentEdit, Error, FolderListing, FolderPlaces, HostBranches, HostCacheImage,
     HostCacheUse, HostAgent, HostChanges, HostDiff, HostFile, HostFolder,
-    HostImage, HostLedgerRow, HostFileScope, HostListing, HostProject, HostCronPreview,
+    HostImage, HostLedgerRow, HostSessionLog, HostFileScope, HostListing, HostProject, HostCronPreview,
     HostSchedule, HostSkipper, HostSkipperFile, HostWorktree, ProjectEdit, ProjectFleet,
     ReadPurpose, Request, Response, SkipperEdit, SkipperFolderMoved, SkipperOpened, InventorySession, TakenSkipper, AgentUsage, UsageRefresh,
 };
@@ -139,6 +139,15 @@ pub async fn cache_use(c: &HostConnection) -> Result<HostCacheUse, Error> {
 pub async fn ledger_rows(c: &HostConnection) -> Result<Vec<HostLedgerRow>, Error> {
     match c.request(Request::LedgerRows).await? {
         Response::Ledger { rows } => Ok(rows),
+        _ => unreachable!("checked by Request::accepts"),
+    }
+}
+
+/// The Host's session state log for `[from, to]` (Unix ms), with spans
+/// shorter than `min_ms` merged (`session_log@1`).
+pub async fn session_log(c: &HostConnection, from: u64, to: u64, min_ms: u64) -> Result<HostSessionLog, Error> {
+    match c.request(Request::SessionLog { from, to, min_ms }).await? {
+        Response::SessionLog { log } => Ok(*log),
         _ => unreachable!("checked by Request::accepts"),
     }
 }

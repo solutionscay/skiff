@@ -32,6 +32,7 @@ impl Request {
             Self::ImageRead { offset: Some(_), .. } | Self::ImageTouch { .. } => Some(Capability::image_cache_ranges()),
             Self::ImageList | Self::ImageRead { .. } | Self::ImageDelete { .. } | Self::ImagePin { .. } | Self::CacheUse => Some(Capability::image_cache()),
             Self::LedgerRows | Self::LedgerStamp | Self::LedgerResult { .. } => Some(Capability::ledger_read()),
+            Self::SessionLog { .. } => Some(Capability::session_log()),
             Self::ScheduleList | Self::CronPreview { .. } | Self::ScheduleCall { .. } => Some(Capability::schedules()),
             Self::SkipperSettings => Some(Capability::skipper_settings()),
             Self::SkipperEdit { .. } => Some(Capability::skipper_config()),
@@ -100,6 +101,7 @@ impl Request {
                 | (Self::FolderPlaces, Response::Places { .. })
                 | (Self::LedgerRows, Response::Ledger { .. })
                 | (Self::LedgerStamp, Response::LedgerStamp { .. })
+                | (Self::SessionLog { .. }, Response::SessionLog { .. })
                 | (Self::ScheduleList, Response::Schedules { .. })
                 | (Self::CronPreview { .. }, Response::CronPreview { .. })
                 | (Self::ProjectsStamp, Response::ProjectsStamp { .. })
@@ -153,6 +155,7 @@ impl Request {
                 | Self::CacheUse
                 | Self::LedgerRows
                 | Self::LedgerStamp
+                | Self::SessionLog { .. }
                 | Self::ScheduleList
                 | Self::CronPreview { .. }
                 | Self::ProjectsStamp

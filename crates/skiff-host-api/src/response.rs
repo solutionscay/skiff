@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    FolderListing, FolderPlaces, Group, Hello, HostAgent, HostBranches, HostCacheImage, HostCacheUse, HostChange, HostDiff, HostFile, HostFolder, HostImage, HostLedgerRow, HostListing, HostSchedule, HostCronPreview, HostProject, HostSkipper, HostSkipperFile,
+    FolderListing, FolderPlaces, Group, Hello, HostAgent, HostBranches, HostCacheImage, HostCacheUse, HostChange, HostDiff, HostFile, HostFolder, HostImage, HostLedgerRow, HostListing, HostSessionLog, HostSchedule, HostCronPreview, HostProject, HostSkipper, HostSkipperFile,
     HostWorktree, InventorySession, AgentUsage, SkipperFolderMoved, SkipperOpened, TakenSkipper,
 };
 
@@ -52,6 +52,8 @@ pub enum Response {
     Places { places: FolderPlaces },
     Ledger { rows: Vec<HostLedgerRow> },
     LedgerStamp { stamp: String },
+    /// Boxed, as `Project`. Same JSON.
+    SessionLog { log: Box<HostSessionLog> },
     Schedules { schedules: Vec<HostSchedule> },
     CronPreview { preview: HostCronPreview },
     ProjectsStamp { stamp: String },

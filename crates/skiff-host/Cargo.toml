@@ -28,8 +28,9 @@ walkdir = "2"
 jiff = "0.2"
 # Scales Images thumbnails on the Host, so a remote picker gets kilobytes.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# Reads skiffd's session state log read-only (`session_log@1`), and writes
+# private fixture ledgers in tests, as `skiff ledger` would.
+rusqlite = { version = "0.40.2", default-features = false, features = ["bundled"] }
 
 [dev-dependencies]
 libc = "0.2"
-# Writes private fixture ledgers, as `skiff ledger` would.
-rusqlite = { version = "0.40.2", default-features = false, features = ["bundled"] }

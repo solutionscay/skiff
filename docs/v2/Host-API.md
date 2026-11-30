@@ -2385,6 +2385,57 @@ them for the person, not as a state:
   tmux. tmux 3.3+ with `allow-passthrough` unwraps reports to plain OSC
   7501, and skiffd reads those as the tmux client's.
 
+## Session state log (#306): `session_log@1`
+
+skiffd writes each session's states over time to `session-log.db` beside its
+`workspace.json` (`~/.local/state/skiff/session-log.db`, or the socket's
+private state folder). skiffd is its only writer; `skiff-host` opens it
+read-only and serves one window of it. The Recorder view of Mission control
+reads it. `ledger.db` and the agent folder do not change.
+
+### The log
+
+- Two tables. `sessions`: one row per session, keyed by `(id, started_at)`
+  because a restore brings a session back under its old id with a new
+  `started_at`; with `ended_at`, `actor` (`admiral`, `skipper:<scope>` or
+  none), `agent`, `name` and `cwd`. `transitions`: `session`, `at`, `state`
+  (`start`, `working`, `waiting`, `idle`, `shell`, `exit`), `cause` (a wait's
+  `prompt`, `title`, `bell`, `report`; an exit's `exit`, `kill`, `lost`),
+  `kind` and `msg` (a reported block only; the message cleaned as the daemon
+  log cleans it and cut to 120 characters) and `code`. A transition belongs
+  to the session with its id and the newest `started_at` at or before `at`.
+- One row for each change of state, cause or kind; a message, title or
+  progress change and output write none. A change waits 2 s: a change back
+  in that time drops it, and another change takes its place with the first
+  change's time. A start, an exit and a `shell` row (the agent exited and
+  the shell runs in front) are written as they come. Writes go in one
+  transaction a second or at 50 rows, on the writer's own thread, a
+  subscriber to the pool's events; a missed event reads the session list.
+- A reload writes what the writer holds and closes the file at the hand-over
+  step; the new image opens it again and writes no start row for a session
+  it adopts. A start after a stop ends each open session that does not run
+  with an exit row, cause `lost`, at the newest row's time.
+- `[sessions] log_days` in the Host's `projects.toml`: rows older than it
+  go, and sessions that ended before it. Default 30; `0` keeps all. skiffd
+  prunes at start, every 6 hours and when the setting changes, then runs an
+  incremental vacuum (the file is made with `auto_vacuum = INCREMENTAL`).
+  Settings › Disk use shows the log's size and sets the days for This Mac.
+
+### Contract (additive, API major 1)
+
+- **`session_log@1`**: `session_log { from, to, min_ms }` answers
+  `session_log { log }`, a `HostSessionLog`: the Host id; each session that
+  overlaps `[from, to]` (Unix ms) with its project, mapped from `cwd` to the
+  Host's projects and worktrees now; each transition in the window, after
+  each session's last transition before `from` (its state at the window's
+  start). `working` and `idle` spans shorter than `min_ms` merge into the
+  stronger `working` or `idle` neighbor; waits, starts, exits and `shell`
+  rows keep their times. At most 20,000 transitions: a cut keeps the newest,
+  turns the last cut row of a session into its state at the start, and says
+  `truncated`. A Host with no log answers an empty one.
+- Read-only: it grants no write and no path. A Host without it gives no
+  log; the app draws lanes from live sessions only.
+
 ## M0 demo and handoff
 
 M0 has zero visible behavior changes: desktop source, daemon source, protocol,
