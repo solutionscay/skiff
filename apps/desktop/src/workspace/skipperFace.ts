@@ -2,17 +2,19 @@
  * A Skipper's face: the generated avatar chosen in its own folder
  * (`avatar.toml` in the Skiff agent's folder, `fleets/<fleet>/` or
  * `projects/<project>/`). Skiff writes a random one there the first time it
- * reads a Skipper's folder, so each face stays. Until then, and on a remote
- * Host, the face is generated from the name, and the Admiral's is the
- * bicorne. The same file keeps the color picked in Avatar… (`color`). With
+ * reads a Skipper's folder, so each face stays. Until then the face is
+ * generated from the name, and the Admiral's is the bicorne. The same file keeps the color picked in Avatar… (`color`). With
  * none, the face takes a swatch near the color of the theme its Skipper's
  * pane wears (`avatarColor`), so the body follows a theme change.
  *
- * The choices are this Mac's, as project icons are: a remote Host shows the
- * generated faces.
+ * The choices are this computer's, as project icons are, and are read on its
+ * own route whichever Host is selected. A remote Host's Skippers have a face
+ * generated from the Host and the scope. A face is the Host's that draws it:
+ * the bound route (`withinHost`) gives the Host, its session and its theme.
+ * So a Host switch changes no face.
  */
-import { invoke } from "../platform/invoke";
-import { admiralAvatar, AVATAR_SWATCHES, avatarColor, avatarStyle, DEFAULT_FINISH, FINISH_DEFS_ID, finishDefs, parseFinish, skipperAvatar, type Finish } from "../appearance/skipperAvatar";
+import { allRoutes, invoke, invokeAt, pageRoute } from "../platform/invoke";
+import { admiralAvatar, AVATAR_SWATCHES, avatarColor, hash, avatarStyle, DEFAULT_FINISH, FINISH_DEFS_ID, finishDefs, parseFinish, skipperAvatar, type Finish } from "../appearance/skipperAvatar";
 import { place } from "../app/stateQueries";
 import { S } from "../app/state";
 import { projectSkipperOf, skiffAgentSession } from "../app/skiffAgent";
@@ -25,7 +27,20 @@ import { button, h } from "../ui/dom";
 import { t } from "../i18n";
 
 type Choice = { seed: number; color: string | null };
+/** Choices by Host and scope (`faceKey`). Only this computer's are read. */
 let chosen = new Map<string, Choice>();
+
+/** The Host of the face being drawn: the bound route's endpoint. `null`: this computer. */
+const faceHost = () => pageRoute()?.endpoint ?? null;
+const faceKey = (host: string | null, scope: string) => JSON.stringify([host, scope]);
+
+/** The face of `scope` on the drawing Host: its choice, else on a remote Host a seed from the Host and the scope. */
+function choiceOf(scope: string | null): Choice | undefined {
+  const host = faceHost();
+  const own = chosen.get(faceKey(host, scope ?? ""));
+  if (own || host === null || scope === null) return own;
+  return { seed: 1 + (hash(`${host}\0${scope}`) % 9999), color: null };
+}
 
 /** Face geometry and static finish images. Bound the cache for Avatar… shuffles. */
 const faces = new Map<string, SVGElement>();
@@ -122,13 +137,21 @@ function faceDrawing(scope: string | null, seed: number, color: string, sample =
 const asked = new Set<string>();
 let reading = false;
 
-/** Every Skipper with a folder on this Mac: "" for the Admiral, then fleets and projects. */
-export const avatarScopes = () => [...chosen.keys()];
+/** Every Skipper with a folder on this computer: "" for the Admiral, then fleets and projects. */
+export const avatarScopes = () => [...chosen.keys()].map((k) => JSON.parse(k) as [string | null, string]).filter(([host]) => host === null).map(([, scope]) => scope);
 
-/** Reads the choices again, then draws. Called with every projects read. */
+type Avatar = { scope: string; seed: number; color?: string | null };
+
+/**
+ * Reads this computer's choices again on its own route, then draws. Called
+ * with every projects read. A failed read keeps the choices it has.
+ */
 export async function loadSkipperAvatars() {
-  const list = await invoke<{ scope: string; seed: number; color?: string | null }[]>("skipper_avatars").catch(() => []);
-  const next = new Map(list.map((a): [string, Choice] => [a.scope, { seed: a.seed, color: a.color ?? null }]));
+  const local = allRoutes().find((r) => r.endpoint === null);
+  const read = local ? invokeAt<Avatar[]>(local, "skipper_avatars") : pageRoute() ? null : invoke<Avatar[]>("skipper_avatars");
+  const list = await read?.catch(() => null);
+  if (!list) return;
+  const next = new Map(list.map((a): [string, Choice] => [faceKey(null, a.scope), { seed: a.seed, color: a.color ?? null }]));
   if (JSON.stringify([...next]) === JSON.stringify([...chosen])) return;
   chosen = next;
   render("skipper-avatars");
@@ -153,7 +176,7 @@ function faceColor(scope: string | null): string {
   const t = s && (s.theme || place(s)) ? S.themes.find((x) => x.id === themeIdFor(s)) : appThemeOf(scope === null ? null : projectOf(scope));
   const own = t ?? S.themes.find((x) => x.id === DEFAULT_THEME);
   // A literal, never var(--accent): an ancestor (a Mission control lane, the app in a pane's theme) may set that.
-  return avatarColor(scope ?? "Admiral", chosen.get(scope ?? "")?.color ?? null, own ? signatureColor(own) : STYLESHEET_ACCENT);
+  return avatarColor(scope ?? "Admiral", choiceOf(scope)?.color ?? null, own ? signatureColor(own) : STYLESHEET_ACCENT);
 }
 
 /** The stylesheet's accent, before any theme loads. */
@@ -195,7 +218,7 @@ function ensureDefs() {
 }
 
 /** What a face shows, for the row signatures. */
-export const faceSig = (scope: string | null) => [chosen.get(scope ?? "")?.seed ?? null, faceColor(scope), finish];
+export const faceSig = (scope: string | null) => [choiceOf(scope)?.seed ?? null, faceColor(scope), finish];
 
 /**
  * `scope`: a project's name, `fleet:<name>`, or null for the Admiral. `px` at zoom 1.
@@ -207,9 +230,9 @@ export function skipperFace(scope: string | null, px: number, seed?: number, pai
   const color = paint ?? faceColor(scope);
   face.style.setProperty("--pc", color);
   const key = scope ?? "";
-  const n = seed ?? chosen.get(key)?.seed;
-  // A new Skipper's folder gets its random face on the next read.
-  if (seed === undefined && n === undefined && !asked.has(key)) {
+  const n = seed ?? choiceOf(scope)?.seed;
+  // A new Skipper's folder on this computer gets its random face on the next read.
+  if (seed === undefined && n === undefined && faceHost() === null && !asked.has(key)) {
     asked.add(key);
     if (!reading) {
       reading = true;
@@ -236,7 +259,7 @@ export function setAvatarDialog(scope: string | null, name: string, done: () => 
     overlay.remove();
     back?.focus?.();
   };
-  const now = chosen.get(scope ?? "")?.seed ?? 1;
+  const now = choiceOf(scope)?.seed ?? 1;
   let base = Math.floor((now - 1) / 12) * 12;
   const grid = h("div", "av-grid");
   const error = h("div", "prompt-error");
@@ -279,7 +302,7 @@ export function setAvatarDialog(scope: string | null, name: string, done: () => 
     done();
   };
   const paintColors = () => {
-    const own = chosen.get(scope ?? "")?.color ?? null;
+    const own = choiceOf(scope)?.color ?? null;
     reset.disabled = !own;
     swatches.replaceChildren(
       ...AVATAR_SWATCHES.map((c) => {
