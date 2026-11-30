@@ -109,7 +109,7 @@ test("past waits come from the log at their true length, with their kind; a lane
   assert.ok(Math.abs(wait.x1 - wait.x0 - (7 * MIN / (end - start)) * tw) < 0.01);
   assert.equal(bar.lost, true);
   assert.ok(Math.abs(bar.x1 - (1.5 * HOUR / (end - start)) * tw) < 0.01, "the bar ends at the exit");
-  assert.deepEqual(M.waitLabels([bar], tw).map((p) => p.seg), [wait]);
+  assert.deepEqual(M.fitLabels(bar.segs.filter((x) => x.state === "waiting").map((x) => ({ x: x.x1, seg: x })), tw).map((p) => p.seg), [wait]);
 });
 
 test("minimum widths: a 5-second session shows in a Today window, a short wait keeps 2 px, a short span merges into the stronger neighbor", () => {
@@ -239,4 +239,126 @@ test("ticks take the round step that gives eight labels or fewer", () => {
   assert.equal(M.tickStep(24 * 60 * MIN), 3 * 60 * MIN);
   assert.deepEqual(M.ticks(5 * MIN + 1, 20 * MIN, 5 * MIN), [10 * MIN, 15 * MIN, 20 * MIN]);
   assert.deepEqual([M.minBar(60 * MIN), M.minBar(4 * 60 * MIN), M.minBar(8 * 60 * MIN)], [4, 8, 8]);
+});
+
+// ---- Slice C: tasks and send ticks ----
+
+const task = (uid: string, extra: Partial<M.TaskIn> = {}): M.TaskIn => ({
+  uid, kind: "task", owner: "web", project: "web", pane_id: null, pane_gen: null, sent: NOW - HOUR, end: null, pending: false, elsewhere: false, plan: null, ...extra,
+});
+const skippers = () => [live("adm", NOW - 8 * HOUR, { coordinator: true, cwd: "/" }), live("skweb", NOW - 6 * HOUR, { skipper: "web" }), live("skapi", NOW - 6 * HOUR, { skipper: "api", cwd: "/src/api" })];
+
+test("ownership: a worker sits under the owner of its newest task, before the workers with none; with none, under its project by folder", () => {
+  const w1 = live("w1", NOW - 3 * HOUR, { cwd: "/src/api" });
+  const w2 = live("w2", NOW - 2 * HOUR, { cwd: "/src/api" });
+  const w3 = live("w3", NOW - 4 * HOUR, { cwd: "/src/api" });
+  const tasks = [
+    task("a", { owner: "api", pane_id: "w1", pane_gen: w1.started_at, sent: NOW - 3 * HOUR }),
+    // The newest task on w1 is web's: w1 sits under web.
+    task("b", { owner: "web", pane_id: "w1", pane_gen: w1.started_at, sent: NOW - 2 * HOUR }),
+    task("c", { owner: "grand", pane_id: "w2", pane_gen: w2.started_at, sent: NOW - 2 * HOUR }),
+    task("d", { owner: "api", pane_id: "w3", pane_gen: w3.started_at + 1, sent: NOW - HOUR }),
+  ];
+  const ls = lanes({ live: [...skippers(), w1, w2, w3], tasks });
+  const at = (id: string) => ls.find((l) => l.id === id)!;
+  assert.equal(at("w1").group, "scope:web");
+  assert.equal(at("w2").group, "scope:grand", "Admiral's task: under Admiral");
+  assert.equal(at("w3").group, "scope:api", "no task joins (another pane_gen): its folder's project");
+  assert.equal(at("w3").tasked, false);
+  // In api, a tasked worker sorts before w3, which has none, though w3 is older.
+  const w4 = live("w4", NOW - HOUR, { cwd: "/src/api" });
+  const ls2 = lanes({ live: [...skippers(), w3, w4], tasks: [task("e", { owner: "api", pane_id: "w4", pane_gen: w4.started_at })] });
+  assert.deepEqual(ls2.filter((l) => l.group === "scope:api").map((l) => l.id ?? l.key), ["scope:api", "w4", "w3"]);
+});
+
+test("brackets draw at their true times on the lane of the session they join, with a tick from the owner's lane", () => {
+  const w = live("w", NOW - 2 * HOUR);
+  const tasks = [task("t", { pane_id: "w", pane_gen: w.started_at, sent: NOW - 50 * MIN, end: NOW - 20 * MIN })];
+  const ls = lanes({ live: [...skippers(), w], tasks });
+  const [m] = M.placeTasks(ls, tasks);
+  assert.equal(m.lane, `w:w@${w.started_at}`);
+  assert.equal(m.from, "scope:web", "the tick runs from the owning Skipper's lane");
+  const start = NOW - HOUR;
+  const tw = 1200;
+  const x = M.bracketOf(m, start, NOW, NOW, tw, M.minBar(HOUR))!;
+  assert.ok(Math.abs(x.x0 - (10 * MIN / HOUR) * tw) < 1e-9, "from the send");
+  assert.ok(Math.abs(x.x1 - (40 * MIN / HOUR) * tw) < 1e-9, "to the end");
+  assert.equal(x.at, x.x0);
+  // Open: it ends at now.
+  const open = M.bracketOf({ ...m, end: null }, start, NOW, NOW, tw, 4)!;
+  assert.ok(Math.abs(open.x1 - tw) < 1e-9);
+  // Out of the window: none.
+  assert.equal(M.bracketOf(m, NOW - 10 * MIN, NOW, NOW, tw, 4), null);
+  // Admiral's task: the tick runs from Admiral's lane.
+  assert.equal(M.placeTasks(ls, [{ ...tasks[0], owner: "grand" }])[0].from, "scope:grand");
+});
+
+test("a few-second task shows at Today; a task sent before its session started ticks at the session's start", () => {
+  const w = live("w", NOW - 5 * HOUR);
+  const tasks = [task("t", { pane_id: "w", pane_gen: w.started_at, sent: NOW - 5 * HOUR - 4000, end: NOW - 5 * HOUR + 5000 })];
+  const ls = lanes({ live: [...skippers(), w], tasks });
+  const [m] = M.placeTasks(ls, tasks);
+  assert.equal(m.start, w.started_at, "the session started for it");
+  const today = M.range(M.regrow(M.growing("today"), NOW, NOW - 10 * HOUR), NOW);
+  const x = M.bracketOf(m, today.start, today.end, NOW, 1000, M.minBar(today.end - today.start))!;
+  assert.ok(x.x1 - x.x0 >= 8, `the bracket is ${x.x1 - x.x0} px`);
+});
+
+test("a task sent twice into one session is one bracket; sent again to a new session, a bracket on the new lane; older ledgers join by time", () => {
+  const old = sess("w", NOW - 4 * HOUR, { ended_at: NOW - 3 * HOUR });
+  const neu = sess("w", NOW - 2 * HOUR);
+  const log: M.SessionLog = { sessions: [old, neu], transitions: [] };
+  const ls = lanes({ log, asOf: NOW, live: [...skippers(), live("w", neu.started_at)] });
+  const marks = M.placeTasks(ls, [
+    task("twice", { pane_id: "w", pane_gen: old.started_at, sent: NOW - 3.5 * HOUR, end: NOW - 3.2 * HOUR }),
+    task("again", { pane_id: "w", pane_gen: neu.started_at, sent: NOW - HOUR }),
+    task("legacy", { pane_id: "w", pane_gen: null, sent: NOW - 3.9 * HOUR, end: NOW - 3.8 * HOUR }),
+  ]);
+  const on = (uid: string) => marks.find((m) => m.uid === uid)!.lane;
+  assert.equal(marks.filter((m) => m.uid === "twice").length, 1);
+  assert.equal(on("twice"), `w:w@${old.started_at}`);
+  assert.equal(on("again"), `w:w@${neu.started_at}`);
+  assert.equal(on("legacy"), `w:w@${old.started_at}`, "no pane_gen: the run that started before the send");
+  // No session in the data: no bracket.
+  assert.equal(M.placeTasks(ls, [task("none", { pane_id: "zz" })]).length, 0);
+});
+
+test("hand-offs draw on the target Skipper's lane with a tick from Admiral's or the fleet Skipper's lane; elsewhere and pending draw on the owner's lane", () => {
+  const gs: M.Group[] = [{ scope: "grand", kind: "admiral", name: "Admiral" }, { scope: "fleet:Harbor", kind: "fleet", name: "Harbor" }, ...groups.slice(1)];
+  const ls = lanes({ groups: gs, live: skippers() });
+  const marks = M.placeTasks(ls, [
+    task("h1", { kind: "handoff", owner: "grand", project: "api", sent: NOW - 2 * HOUR, end: NOW - HOUR }),
+    task("h2", { kind: "handoff", owner: "fleet:Harbor", project: "web", sent: NOW - 30 * MIN }),
+    task("far", { owner: "web", pane_id: "x", elsewhere: true }),
+    task("wait", { owner: "api", pending: true }),
+  ]);
+  const by = (uid: string) => marks.find((m) => m.uid === uid)!;
+  assert.deepEqual([by("h1").lane, by("h1").from, by("h1").end], ["scope:api", "scope:grand", NOW - HOUR]);
+  assert.deepEqual([by("h2").lane, by("h2").from, by("h2").end], ["scope:web", "scope:fleet:Harbor", null]);
+  assert.deepEqual([by("far").lane, by("far").from, by("far").elsewhere], ["scope:web", null, true]);
+  assert.deepEqual([by("wait").lane, by("wait").from, by("wait").pending], ["scope:api", null, true]);
+});
+
+test("overlapping brackets on one lane stack on two lines; a plan's title leads its first task", () => {
+  const w = live("w", NOW - 3 * HOUR);
+  const g = w.started_at;
+  const ls = lanes({ live: [...skippers(), w] });
+  const marks = M.placeTasks(ls, [
+    task("a", { pane_id: "w", pane_gen: g, sent: NOW - 2 * HOUR, end: NOW - HOUR, plan: "p" }),
+    task("b", { pane_id: "w", pane_gen: g, sent: NOW - 90 * MIN, end: NOW - 80 * MIN, plan: "p" }),
+    task("c", { pane_id: "w", pane_gen: g, sent: NOW - 30 * MIN }),
+  ]);
+  assert.deepEqual(marks.map((m) => [m.uid, m.level, m.planFirst]), [["a", 0, true], ["b", 1, false], ["c", 0, false]]);
+});
+
+test("a task's end changes no lane, no group and no order", () => {
+  const w = live("w", NOW - 2 * HOUR, { cwd: "/src/api" });
+  const v = live("v", NOW - HOUR, { cwd: "/src/api" });
+  const sent = task("t", { owner: "web", pane_id: "w", pane_gen: w.started_at, sent: NOW - 90 * MIN });
+  const open = lanes({ live: [...skippers(), w, v], tasks: [sent] });
+  const done = lanes({ live: [...skippers(), w, v], tasks: [{ ...sent, end: NOW - 10 * MIN }] });
+  const shape = (ls: M.Lane[]) => ls.map((l) => [l.key, l.group]);
+  assert.deepEqual(shape(done), shape(open));
+  const set = M.laneSet(open, NOW - 15 * MIN, NOW, NOW);
+  assert.deepEqual(keys(done, M.joinSet(set, done, NOW - 15 * MIN, NOW, NOW)), keys(open, set));
 });

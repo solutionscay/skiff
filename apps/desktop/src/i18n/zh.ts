@@ -461,6 +461,7 @@ export const zh = {
   "recorder.failed": "失败",
   "recorder.interrupted": "已中断",
   "recorder.unobserved": "未观察",
+  "recorder.pending": "未发送",
   "recorder.waitPrompt": "提示",
   "recorder.waitTitle": "标题",
   "recorder.waitBell": "响铃",

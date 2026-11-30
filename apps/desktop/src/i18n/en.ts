@@ -494,6 +494,7 @@ export const en = {
   "recorder.failed": "failed",
   "recorder.interrupted": "interrupted",
   "recorder.unobserved": "unobserved",
+  "recorder.pending": "not sent",
   "recorder.waitPrompt": "prompt",
   "recorder.waitTitle": "title",
   "recorder.waitBell": "bell",

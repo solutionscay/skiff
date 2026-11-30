@@ -311,6 +311,8 @@ export interface Lane {
   live: SessionInfo | null;
   /** The scope has a Skipper in the data, so the head shows a face. */
   face: boolean;
+  /** A worker that a ledger task joins: it sits before the workers with none. */
+  tasked: boolean;
 }
 
 /** A head in the tree's order: Admiral, each fleet with its projects, the other projects. */
@@ -343,6 +345,8 @@ export interface LaneInput {
   liveAgent: (s: SessionInfo) => boolean;
   /** Session ids a ledger task joins. */
   tasked: ReadonlySet<string>;
+  /** The Host's ledger tasks: a worker sits under the owner of the newest task joined to it. */
+  tasks?: readonly TaskIn[];
   /** Admiral's name. */
   admiral: string;
 }
@@ -353,9 +357,12 @@ const hk = (host: string) => (host ? `${host}|` : "");
 const isHead = (l: Lane) => l.kind !== "worker";
 const first = (l: Lane) => l.runs[0]?.start ?? 0;
 
-/** The tree's order: the groups in order, each head first, then its workers oldest first. Never by state or name. */
+/**
+ * The tree's order: the groups in order, each head first, then its workers
+ * with a task, then those with none, each oldest first. Never by state or name.
+ */
 export function byTree(a: Lane, b: Lane): number {
-  return a.order - b.order || Number(isHead(b)) - Number(isHead(a)) || first(a) - first(b) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+  return a.order - b.order || Number(isHead(b)) - Number(isHead(a)) || Number(b.tasked) - Number(a.tasked) || first(a) - first(b) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
 }
 
 /**
@@ -431,7 +438,7 @@ export function buildLanes(inp: LaneInput): Lane[] {
     const key = `${pre}scope:${scope}`;
     let l = lanes.get(key);
     if (!l) {
-      l = { key, host, kind, group: key, order: order.get(scope) ?? extra++, scope, name, agent: null, id: null, runs: [], live: null, face: kind !== "project" };
+      l = { key, host, kind, group: key, order: order.get(scope) ?? extra++, scope, name, agent: null, id: null, runs: [], live: null, face: kind !== "project", tasked: false };
       lanes.set(key, l);
     }
     return l;
@@ -441,11 +448,20 @@ export function buildLanes(inp: LaneInput): Lane[] {
     const key = `${pre}other`;
     let l = lanes.get(key);
     if (!l) {
-      l = { key, host, kind: "other", group: key, order: Number.MAX_SAFE_INTEGER, scope: null, name: "", agent: null, id: null, runs: [], live: null, face: false };
+      l = { key, host, kind: "other", group: key, order: Number.MAX_SAFE_INTEGER, scope: null, name: "", agent: null, id: null, runs: [], live: null, face: false, tasked: false };
       lanes.set(key, l);
     }
     return l;
   };
+  // Ownership: the owner of the newest task joined to each run.
+  const owner = new Map<string, { scope: string; sent: number }>();
+  for (const tk of inp.tasks ?? []) {
+    if (tk.kind !== "task" || !tk.pane_id) continue;
+    const run = joinRun((byId.get(tk.pane_id) ?? []).map((x) => x.run), tk.pane_gen, tk.sent);
+    if (!run) continue;
+    const was = owner.get(run.key);
+    if (!was || tk.sent >= was.sent) owner.set(run.key, { scope: tk.owner, sent: tk.sent });
+  }
   const sorted = [...infos.values()].sort((a, b) => a.run.start - b.run.start);
   for (const info of sorted) {
     const { run, actor, live } = info;
@@ -458,12 +474,14 @@ export function buildLanes(inp: LaneInput): Lane[] {
       if (live && live.state !== "done") l.live = live;
       continue;
     }
-    const agentic = inp.isAgent(info.agent) || inp.tasked.has(run.id) || (!!live && inp.liveAgent(live));
+    const own = owner.get(run.key);
+    const agentic = inp.isAgent(info.agent) || inp.tasked.has(run.id) || !!own || (!!live && inp.liveAgent(live));
     if (!agentic) continue;
+    // Under the Skipper that owns its newest task; with none, under its project's Skipper by folder.
     const project = inp.projectOf(info.cwd, info.project);
-    const g = (project && lanes.get(`${pre}scope:${project}`)) || other();
+    const g = (own && lanes.get(`${pre}scope:${own.scope}`)) || (project && lanes.get(`${pre}scope:${project}`)) || other();
     const key = `${pre}w:${run.key}`;
-    lanes.set(key, { key, host, kind: "worker", group: g.key, order: g.order, scope: null, name: info.name ?? "", agent: info.agent, id: run.id, runs: [run], live, face: false });
+    lanes.set(key, { key, host, kind: "worker", group: g.key, order: g.order, scope: null, name: info.name ?? "", agent: info.agent, id: run.id, runs: [run], live, face: false, tasked: !!own });
   }
   return [...lanes.values()].sort(byTree);
 }
@@ -626,27 +644,8 @@ export function barOf(r: Run, start: number, end: number, now: number, tw: numbe
   return { run: r, x0: clip(bx0), x1: clip(bx1), segs, ended: r.end !== null, lost: r.lost };
 }
 
-/** A label after a mark: where it starts, and the px it may take. */
-export interface Place {
-  seg: Seg;
-  x: number;
-  room: number;
-}
-
 /** A label is not drawn when less than this many px of it fit. */
 export const MIN_LABEL = 24;
-
-/** Each wait's label: after its span, up to the next wait or the window's end. None where less than 24 px fit. */
-export function waitLabels(bars: Bar[], tw: number): Place[] {
-  const waits = bars.flatMap((b) => b.segs.filter((s) => s.state === "waiting"));
-  const out: Place[] = [];
-  for (let i = 0; i < waits.length; i++) {
-    const x = waits[i].x1;
-    const room = Math.min(waits[i + 1]?.x0 ?? tw, tw) - x;
-    if (x >= 0 && room >= MIN_LABEL) out.push({ seg: waits[i], x, room });
-  }
-  return out;
-}
 
 /** The lane's state now: its live session's last point. `null`: nothing runs on it. */
 export function stateNow(l: Lane): Point | null {
@@ -654,4 +653,170 @@ export function stateNow(l: Lane): Point | null {
   const key = runKey(l.live.id, l.live.started_at);
   const r = l.runs.find((x) => x.key === key);
   return r?.points[r.points.length - 1] ?? null;
+}
+
+// ---- Tasks ----
+
+/**
+ * A ledger row as the Recorder places it: the fields of the join and of its
+ * span. The caller reads them from the Host's rows (`Entry`); the words and
+ * the chips stay with the caller.
+ */
+export interface TaskIn {
+  uid: string;
+  kind: "task" | "handoff";
+  /** Who sent it: "grand", a project, or "fleet:<name>". */
+  owner: string;
+  /** A hand-off's target scope. */
+  project: string;
+  pane_id: string | null;
+  /** The session's `started_at` when it was sent. `null`: an older ledger. */
+  pane_gen: number | null;
+  sent: number;
+  /** Its end: `updated_at` for a done task, `closed_at` for a hand-off. `null`: open, it ends at now. */
+  end: number | null;
+  /** Not delivered yet: a dotted bracket and tick. */
+  pending: boolean;
+  /** Its pane is on another daemon. */
+  elsewhere: boolean;
+  /** The plan it belongs to. */
+  plan: string | null;
+}
+
+/**
+ * The run a task joins: the session with its `pane_gen` as its start. With no
+ * `pane_gen` (an older ledger), the newest run that started at or before the
+ * send, else the first run, which started for it. `runs`: one id's runs.
+ */
+export function joinRun(runs: readonly Run[], gen: number | null, sent: number): Run | null {
+  if (!runs.length) return null;
+  if (gen !== null) return runs.find((r) => r.start === gen) ?? null;
+  let out: Run | null = null;
+  for (const r of runs) if (r.start <= sent && (!out || r.start > out.start)) out = r;
+  return out ?? runs.reduce((a, b) => (b.start < a.start ? b : a));
+}
+
+/** A task's bracket: on a lane, with the lane its send tick comes from. */
+export interface TaskMark {
+  /** The Host block and the row: unique over every Host. */
+  key: string;
+  uid: string;
+  kind: "task" | "handoff";
+  /** The lane it draws on. */
+  lane: string;
+  /** The sender's lane: the send tick runs from it. `null`: no tick. */
+  from: string | null;
+  start: number;
+  /** `null`: open, it ends at now. */
+  end: number | null;
+  pending: boolean;
+  elsewhere: boolean;
+  /** Its bracket line under the bar: 0, or 1 when it overlaps an earlier bracket. */
+  level: number;
+  plan: string | null;
+  /** The first task of its plan: the plan's title leads its words. */
+  planFirst: boolean;
+}
+
+/** A bracket's key: the Host block, then the row. */
+export const markKey = (host: string, uid: string) => `${hk(host)}t:${uid}`;
+
+/** The lane of a Skipper scope: "grand" is Admiral's. */
+const scopeLane = (host: string, scope: string) => `${hk(host)}scope:${scope}`;
+
+/**
+ * Each task's bracket and its tick, from the same rows as the Ledger. A task
+ * draws on the lane of the session it joins (`pane_id`, `pane_gen`), from
+ * its send, or from the session's start when the session started for it. Its
+ * tick comes from its owner's lane. A hand-off draws on its target Skipper's
+ * lane, with a tick from Admiral's or the fleet Skipper's lane. An
+ * `elsewhere` task, and a pending one with no session, draw on the owner's
+ * lane with no tick. A task with no lane draws nothing. Two brackets that
+ * overlap on one lane stack on two lines.
+ */
+export function placeTasks(lanes: readonly Lane[], tasks: readonly TaskIn[], host = ""): TaskMark[] {
+  const keys = new Set(lanes.filter((l) => l.host === host).map((l) => l.key));
+  const runsOf = new Map<string, { lane: string; run: Run }[]>();
+  for (const l of lanes) {
+    if (l.host !== host) continue;
+    for (const r of l.runs) {
+      const list = runsOf.get(r.id) ?? [];
+      list.push({ lane: l.key, run: r });
+      runsOf.set(r.id, list);
+    }
+  }
+  const lane = (scope: string) => (keys.has(scopeLane(host, scope)) ? scopeLane(host, scope) : null);
+  const out: TaskMark[] = [];
+  for (const tk of tasks) {
+    const base = { key: markKey(host, tk.uid), uid: tk.uid, kind: tk.kind, end: tk.end, pending: tk.pending, elsewhere: tk.elsewhere, level: 0, plan: tk.plan, planFirst: false };
+    if (tk.kind === "handoff") {
+      const on = lane(tk.project);
+      if (on) out.push({ ...base, lane: on, from: lane(tk.owner), start: tk.sent });
+      continue;
+    }
+    const list = tk.pane_id && !tk.elsewhere ? runsOf.get(tk.pane_id) ?? [] : [];
+    const run = joinRun(list.map((x) => x.run), tk.pane_gen, tk.sent);
+    const at = run ? list.find((x) => x.run === run)! : null;
+    if (at) {
+      const from = lane(tk.owner);
+      out.push({ ...base, lane: at.lane, from: from === at.lane ? null : from, start: Math.max(tk.sent, run!.start) });
+    } else if (tk.elsewhere || (tk.pending && !tk.pane_id)) {
+      const on = lane(tk.owner);
+      if (on) out.push({ ...base, lane: on, from: null, start: tk.sent });
+    }
+  }
+  // The stack: in send order, a bracket that starts before the last one on line 0 ends takes line 1.
+  const byLane = new Map<string, TaskMark[]>();
+  for (const m of out) byLane.set(m.lane, [...(byLane.get(m.lane) ?? []), m]);
+  for (const list of byLane.values()) {
+    list.sort((a, b) => a.start - b.start || (a.uid < b.uid ? -1 : 1));
+    let end0 = -Infinity;
+    for (const m of list) {
+      if (m.start >= end0) {
+        m.level = 0;
+        end0 = m.end ?? Infinity;
+      } else m.level = 1;
+    }
+  }
+  const firsts = new Map<string, TaskMark>();
+  for (const m of out) if (m.plan && (!firsts.has(m.plan) || m.start < firsts.get(m.plan)!.start)) firsts.set(m.plan, m);
+  for (const m of firsts.values()) m.planFirst = true;
+  return out.sort((a, b) => a.start - b.start || (a.uid < b.uid ? -1 : 1));
+}
+
+/** A bracket at the window's scale, in px from the window's start. `open0`/`open1`: it runs past that edge. */
+export interface BracketX {
+  x0: number;
+  x1: number;
+  /** The send's x, for the tick. */
+  at: number;
+  open0: boolean;
+  open1: boolean;
+}
+
+/**
+ * A bracket's place: from its start to its end, else now, at least `least`
+ * px wide (`minBar`), so a task of a few seconds shows. `null`: not in the
+ * window. `margin`: px past each edge that still draw.
+ */
+export function bracketOf(m: Pick<TaskMark, "start" | "end">, start: number, end: number, now: number, tw: number, least: number, margin = 0): BracketX | null {
+  const k = tw / Math.max(1, end - start);
+  const a = (m.start - start) * k;
+  const b = Math.max(((m.end ?? now) - start) * k, a + least);
+  const lo = -margin;
+  const hi = tw + margin;
+  if (b < lo || a > hi) return null;
+  return { x0: Math.max(lo, a), x1: Math.min(hi, b), at: a, open0: a < lo, open1: b > hi };
+}
+
+/** Labels on one lane, by x: each takes the room up to the next one or the window's end. None where less than 24 px fit. */
+export function fitLabels<T extends { x: number }>(items: readonly T[], tw: number): (T & { room: number })[] {
+  const sorted = [...items].sort((a, b) => a.x - b.x);
+  const out: (T & { room: number })[] = [];
+  for (let i = 0; i < sorted.length; i++) {
+    const x = sorted[i].x;
+    const room = Math.min(sorted[i + 1]?.x ?? tw, tw) - x;
+    if (x >= 0 && room >= MIN_LABEL) out.push({ ...sorted[i], room });
+  }
+  return out;
 }
