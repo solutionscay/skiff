@@ -1,8 +1,8 @@
 /**
  * Mission control's windows: Admiral and each Skipper show as a small
- * terminal, in the pane's look. The pane header (the agent icon, the name,
- * the state mark and what the program reports, as paneHeader.ts builds it),
- * then the body: the face's column, a 1px rule, and the state's column
+ * terminal, in the pane's look. The header (the agent icon, the name and
+ * what the program reports; no state mark: the state column says it), then
+ * the body: the face's column, a 1px rule, and the state's column
  * (state.ts): its state, its task and its counts.
  *
  * The faces live in a layer of their own over the strings, so a string ends
@@ -14,7 +14,6 @@
  */
 import type { SessionInfo } from "../../platform/types";
 import { agentIcon } from "../../appearance/agentIcon";
-import { stateIcon } from "../../appearance/stateIcon";
 import { h } from "../../ui/dom";
 import { faceSig, skipperFace } from "../skipperFace";
 import { statusNote } from "../programStatus";
@@ -43,11 +42,11 @@ export function windowOf(card: HTMLElement, rung: G.Rung, s: SessionInfo): { hea
   return { head, state };
 }
 
-/** The header's inside: the number key, the agent icon, the name, the state mark and the program's note. */
+/** The header's inside: the number key, the agent icon, the name and the program's note. The state column says the state. */
 export function windowHead(s: SessionInfo, name: string, num: number): HTMLElement[] {
   const parts: HTMLElement[] = [];
   if (num) parts.push(h("span", "num", String(num)));
-  parts.push(agentIcon(s), h("span", "title", name), stateIcon(s));
+  parts.push(agentIcon(s), h("span", "title", name));
   const note = statusNote(s);
   if (note) parts.push(h("span", "status-note", note));
   return parts;

@@ -379,10 +379,8 @@ function hostHeadParts(c: Connection): Node[] {
   const name = titleOfHost(c);
   const status = h("span", "mission-roll");
   if (c.phase === "up") {
-    const { waiting, working } = hostCounts();
+    const { waiting } = hostCounts();
     if (waiting) status.append(h("span", "w", tn("mission.wait", waiting)));
-    if (waiting && working) status.append(" · ");
-    if (working) status.append(h("span", "g", tn("mission.working", working)));
   } else {
     status.textContent = t(c.phase === "failed" ? "hosts.needsAttention" : "connect.connecting", { host: name });
   }
