@@ -4132,6 +4132,7 @@ dependencies = [
  "polling",
  "portable-pty",
  "postcard",
+ "rusqlite",
  "serde",
  "serde_json",
  "skiff-client",

@@ -62,6 +62,37 @@ pub fn private_dir() -> Option<PathBuf> {
     (!is_live(&s)).then(|| dir_for(&s))
 }
 
+/// skiffd's workspace file. `SKIFF_STATE` overrides. A socket with private
+/// state keeps it there. Otherwise `<state dir>/skiff/workspace.json`, the
+/// same in every build.
+pub fn workspace_path() -> PathBuf {
+    if let Ok(p) = std::env::var("SKIFF_STATE") {
+        return PathBuf::from(p);
+    }
+    if let Some(d) = private_dir() {
+        return d.join("workspace.json");
+    }
+    dirs::state_dir()
+        .or_else(dirs::data_local_dir)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("skiff")
+        .join("workspace.json")
+}
+
+/// The session state log's name, beside the workspace file.
+pub const SESSION_LOG: &str = "session-log.db";
+
+/// The session state log beside the workspace file `workspace`.
+pub fn session_log_beside(workspace: &Path) -> PathBuf {
+    workspace.parent().map_or_else(|| PathBuf::from(SESSION_LOG), |d| d.join(SESSION_LOG))
+}
+
+/// The session state log of this process's daemon: skiffd writes it,
+/// skiff-host and Settings › Disk use read it.
+pub fn session_log_path() -> PathBuf {
+    session_log_beside(&workspace_path())
+}
+
 /// The person's `projects.toml`, whatever this process uses.
 pub fn real_config_path() -> PathBuf {
     dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("skiff").join("projects.toml")

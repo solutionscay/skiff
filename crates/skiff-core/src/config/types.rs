@@ -13,6 +13,8 @@ pub struct Config {
     pub open: Open,
     #[serde(default)]
     pub skiff_agent: SkiffAgent,
+    #[serde(default)]
+    pub sessions: Sessions,
     #[serde(default, rename = "project")]
     pub projects: Vec<ProjectConfig>,
 }
@@ -214,6 +216,26 @@ pub struct SkiffAgent {
     /// keeps its own path. Absent: [`CACHE_MAX_MB`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_max_mb: Option<u32>,
+}
+
+/// `[sessions]`: this Host's session state log, which skiffd writes.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+pub struct Sessions {
+    /// `log_days`: rows of the session log older than this many days go.
+    /// `0`: all stay. Absent: [`LOG_DAYS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_days: Option<u32>,
+}
+
+/// Session log rows older than this many days go, unless `[sessions]
+/// log_days` says otherwise.
+pub const LOG_DAYS: u32 = 30;
+
+impl Sessions {
+    /// The age in days at which the session log drops a row. `0`: never.
+    pub fn log_days(&self) -> u32 {
+        self.log_days.unwrap_or(LOG_DAYS)
+    }
 }
 
 /// The size limit, in MB, of one file the cache copies, unless

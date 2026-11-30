@@ -99,6 +99,7 @@ async fn run(start: Start) -> Result<()> {
     pool.spawn_idle_watcher();
     pool.spawn_away_watcher();
     pool.spawn_foreground_watcher();
+    skiffd::session_log::spawn(pool.clone());
     skiffd::schedule::spawn();
     let path = paths::socket();
     tracing::info!("skiffd {} listening on {}", skiff_core::VERSION, path.display());
@@ -127,6 +128,7 @@ async fn run(start: Start) -> Result<()> {
 
     tracing::info!("skiffd shutting down");
     pool.save_now();
+    skiffd::session_log::close(std::time::Duration::from_secs(2));
     let _ = std::fs::remove_file(&path);
     Ok(())
 }

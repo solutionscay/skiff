@@ -447,6 +447,22 @@ pub fn set_skiff_agent(key: SkiffAgentKey) -> Result<()> {
     })
 }
 
+/// Sets `[sessions] log_days`, the session log's age limit in days. `0`
+/// keeps every row. The default removes the key.
+pub fn set_log_days(days: u32) -> Result<()> {
+    edit_table("sessions", |t| write_log_days(t, days))
+}
+
+fn write_log_days(t: &mut toml_edit::Table, days: u32) -> Result<()> {
+    match days {
+        crate::config::LOG_DAYS => {
+            t.remove("log_days");
+        }
+        n => t["log_days"] = toml_edit::value(i64::from(n)),
+    }
+    Ok(())
+}
+
 /// Adds `[skiff_agent.tasks] <name> = { agent, model }` at the end of the
 /// table. Refuses a name that is there.
 pub fn add_task_type(name: &str, agent: &str, model: Option<&str>) -> Result<()> {
@@ -595,6 +611,31 @@ fn drop_empty(t: &mut toml_edit::Table, key: &str) {
 
 fn edit_agents(f: impl FnOnce(&mut toml_edit::Table) -> Result<()>) -> Result<()> {
     edit_table("agents", f)
+}
+
+#[cfg(test)]
+mod log_days_tests {
+    /// #306: `[sessions] log_days` reads 30 when absent and 0 as keep all,
+    /// and the default writes no key.
+    #[test]
+    fn settings_log_days_round_trip() {
+        let read = |text: &str| crate::config::parse(text).unwrap().sessions.log_days();
+        assert_eq!(read(""), 30);
+        assert_eq!(read("[sessions]\nlog_days = 0\n"), 0);
+        assert_eq!(read("[sessions]\nlog_days = 90\n"), 90);
+        let dir = std::env::temp_dir().join(format!("skiff-log-days-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join("projects.toml");
+        let set = |days: u32| {
+            super::super::persistence::edit_table_in(&file, "sessions", |t| super::write_log_days(t, days)).unwrap();
+            crate::config::load_from(&file).unwrap().sessions.log_days()
+        };
+        assert_eq!(set(7), 7);
+        assert_eq!(set(0), 0);
+        assert_eq!(set(30), 30);
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("log_days"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
 
 #[cfg(test)]

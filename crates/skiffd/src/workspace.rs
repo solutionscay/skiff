@@ -79,17 +79,7 @@ impl From<&SessionInfo> for SavedSession {
 /// [`skiff_core::state`]) keeps it there. Otherwise
 /// `<state dir>/skiff/workspace.json`, the same in every build.
 pub fn path() -> PathBuf {
-    if let Ok(p) = std::env::var("SKIFF_STATE") {
-        return PathBuf::from(p);
-    }
-    if let Some(d) = skiff_core::state::private_dir() {
-        return d.join("workspace.json");
-    }
-    dirs::state_dir()
-        .or_else(dirs::data_local_dir)
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("skiff")
-        .join("workspace.json")
+    skiff_core::state::workspace_path()
 }
 
 /// A missing file is an empty workspace, not an error. Only the read says it
