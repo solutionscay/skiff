@@ -12,8 +12,8 @@
  * Nothing moves.
  *
  * Crew | Recorder at the right of the search (#306): Crew is this graph; the
- * Recorder (missionControl/recorder.ts) puts the ledger's work on a time
- * axis. The choice is stored in `[appearance] mission_view`, so the board
+ * Recorder (missionControl/recorder.ts) puts one lane for each session, with
+ * its states from the Host's session log, on a time axis. The choice is stored in `[appearance] mission_view`, so the board
  * opens on the last one, also after a restart. With none stored: Crew. The
  * focus mode key switches them. While one view shows, the other does no work.
  * Ctrl+Shift+P searches the cards and dims the rest. The search stays until
@@ -39,7 +39,7 @@
  * opens and closes it.
  */
 
-import { invoke, pageRoute, routeOf, withinHost } from "../platform/invoke";
+import { invoke, invokeAt, pageRoute, routeOf, withinHost } from "../platform/invoke";
 
 import type { Project, SessionInfo } from "../platform/types";
 import { keyLabel } from "../app/keys";
@@ -66,6 +66,7 @@ import { createPersistence } from "./missionControl/persistence";
 import { createRenderer } from "./missionControl/render";
 import { createPanel } from "./missionControl/panel";
 import { createRecorder, type RecHost } from "./missionControl/recorder";
+import type { SessionLog } from "./missionControl/recorderModel";
 import { attachPointer, createNavigation, createKeyboard, type Pan } from "./missionControl/interact";
 
 /** How often the open board reads the graph and the lit screen again. */
@@ -393,7 +394,12 @@ function recorderHosts(): RecHost[] {
     const route = routeOf(c.entry);
     const within = <T,>(fn: () => T): T => (route ? withinHost(route, fn) : fn());
     return {
-      key: String(c.entry), up: c.phase === "up", within,
+      key: String(c.entry), up: c.phase === "up", gen: route?.generation ?? 0, within,
+      log(from: number, to: number, minMs: number) {
+        if (!within(() => hostCan("session_log"))) return null;
+        const args = { from: Math.max(0, Math.floor(from)), to: Math.ceil(to), minMs: Math.max(0, Math.floor(minMs)) };
+        return route ? invokeAt<SessionLog>(route, "session_log", args) : invoke<SessionLog>("session_log", args);
+      },
       head: () => within(() => hostHeadParts(c)),
       focus() {
         c.folded = false;

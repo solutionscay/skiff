@@ -248,8 +248,7 @@ export function attachPointer(missionState: BoardState, canvas: HTMLElement, roo
       case "view": hooks.toggleView(); break;
       case "page-back":
       case "page-fwd":
-      case "end":
-      case "space": return false;
+      case "end": return false;
       case "go-max": go(true); break;
       case "fit": fit(); break;
       case "zoom-in": zoomBy(1.2); break;

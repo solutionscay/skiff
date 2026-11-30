@@ -29,6 +29,7 @@ type HostCap =
   | "project_assets"
   | "drops"
   | "ledger"
+  | "session_log"
   | "schedules"
   | "skipper"
   | "skipper_config"
@@ -64,6 +65,7 @@ const MAJOR: Record<HostCap, number> = {
   project_assets: 1,
   drops: 1,
   ledger: 1,
+  session_log: 1,
   schedules: 2,
   skipper: 1,
   skipper_config: 1,
@@ -103,6 +105,7 @@ const OFFERS: Record<HostCap, MessageKey> = {
   project_assets: "hostCaps.project_assets",
   drops: "hostCaps.project_assets",
   ledger: "hostCaps.ledger",
+  session_log: "hostCaps.session_log",
   schedules: "hostCaps.schedules",
   skipper: "hostCaps.skipper",
   skipper_config: "hostCaps.skipper_config",

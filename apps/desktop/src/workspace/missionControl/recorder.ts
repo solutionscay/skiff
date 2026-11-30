@@ -1,26 +1,32 @@
 /**
- * The Recorder (#306): Mission control's second view. The ledger's work on a
- * time axis, in one lane for each coordinator, with the link tree in the name
- * column. It reads the Ledger's units and the sessions, the same model as the
- * Ledger panel, and draws only what they hold. recorderModel.ts does the sums.
+ * The Recorder (#306): Mission control's second view. One lane for each
+ * session on a time axis, with the session's states over time: Admiral, each
+ * Skipper scope (a restarted Skipper keeps its lane) and each worker agent
+ * session, one block per Host, in the tree's order. The states come from
+ * the Host's session state log (`session_log@1`) and from the live sessions,
+ * so past waits show at their true length. A Host without the log shows its
+ * live sessions from the time the view opened. recorderModel.ts does the sums.
  *
  * The name column stays in place; the timeline shows the window. The
  * navigator at the foot shows the whole reach with the window as a box. A
- * window that ends at now follows, as "the last N", and its scale stays fixed.
- * Rows draw only in the scroll view plus one screen above and below, and keep
- * their node by key. A window change is instant.
+ * window that ends at now follows, and 15m, 1h and 4h keep their scale.
+ *
+ * The set of lanes changes only when the person moves the window, when a
+ * session starts (its lane appends at the end of its group) and in the
+ * once-a-minute sweep while the window follows. Lanes keep their node by
+ * key, and draw only in the scroll view plus one screen above and below.
+ * Nothing folds. A window change is instant.
  */
 import type { SessionInfo } from "../../platform/types";
-import { agentIcon } from "../../appearance/agentIcon";
+import { agentIcon, agentKind, agentProgram, programIcon } from "../../appearance/agentIcon";
 import { skiffAgentName } from "../../app/skiffAgent";
 import { S, sessions } from "../../app/state";
 import { h, setAttr, setText } from "../../ui/dom";
+import { move, still } from "../../ui/motion";
 import { t, tn } from "../../i18n";
 import { axisTime, clockTime, localMidnight, zoneOffset } from "../../i18n/time";
-import { openLedgerResult } from "../../terminal/peek";
-import { ledgerRows, titleOf, type Entry } from "../ledgerStore";
-import { needWord, taskTargets, units, type Target } from "../ledgerModel";
-import { fuzzy, taskTitle } from "../model";
+import { ledgerRows } from "../ledgerStore";
+import { fuzzy, locate, taskTitle } from "../model";
 import { skipperFace } from "../skipperFace";
 import { skipperStateWord } from "../skippersView";
 import { treeSections } from "../tree";
@@ -28,21 +34,43 @@ import { closeMission } from "../missionMotion";
 import type { BoardCommand } from "../missionLayout";
 import * as M from "./recorderModel";
 
-const RESULT_ICON = '<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M2 .65h4L8.35 3v6.35H2z"/><path d="M5.8.65V3.2h2.55"/></svg>';
-const CHEVRON = '<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M2 3.5 5 6.5 8 3.5"/></svg>';
-
 /** One Host the Recorder draws: a block of lanes, framed when there is more than one. */
 export interface RecHost {
   /** Its connection entry, as a string. */
   key: string;
   up: boolean;
+  /** Changes when the Host connects again, so its log is read again. */
+  gen: number;
   /** Runs `fn` with this Host's sessions, rows and settings. */
   within<T>(fn: () => T): T;
   /** Its frame head: icon, name, and counts or the connection state. */
   head(): Node[];
   /** Puts this Host on the page, so a pane of it can open. */
   focus(): void;
+  /** Reads its session log for `[from, to]`. `null`: the Host has no log. */
+  log(from: number, to: number, minMs: number): Promise<M.SessionLog> | null;
 }
+
+/** A Host's log as read: the range, the scale, and when. */
+interface LogCache {
+  gen: number;
+  from: number;
+  minMs: number;
+  asOf: number;
+  log: M.SessionLog | null;
+  pending: boolean;
+  /** A failed read waits before the next. */
+  failedAt: number;
+}
+
+const DAY = 24 * 3600_000;
+/** The first read covers the default log days. */
+const FIRST_READ = 30 * DAY;
+/** The sweep runs at most once a minute. */
+const SWEEP = 60_000;
+const MSG_MAX = 120;
+
+type Line = { kind: "host"; key: string; host: string } | { kind: "lane"; key: string; lane: M.Lane };
 
 export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElement; appZoom: () => number; focusBoard: () => void; hosts: () => RecHost[] }) {
   const { parent, search, appZoom } = dom;
@@ -98,40 +126,43 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   // ---- State ----
 
   let win: M.Win = M.growing("today");
-  let folds: M.Folds = { lanes: new Map(), runs: new Set() };
+  /** Every lane the data can show, in Host order, then the tree's order. */
   let lanes: M.Lane[] = [];
-  let lines: M.Line[] = [];
+  /** The lanes that show: the set changes only at a window move, a session start and the sweep. */
+  let set = new Set<string>();
+  let lines: Line[] = [];
+  let thin = false;
+  let lastRoom = -1;
   /** The Hosts of the last rebuild, by key; `framed`: each block has its head. */
   let hostsNow = new Map<string, RecHost>();
   let framed = false;
-  /** Each task's states since this view opened, in memory only (Decision 4). `opening`: the next look is the first. */
-  let states = new Map<string, M.Seg[]>();
-  let opening = true;
-  let needs: M.Row[] = [];
+  /** Per Host: the states this view saw, by run key, and the sessions it saw, by run key. */
+  const seen = new Map<string, Map<string, M.Point[]>>();
+  const held = new Map<string, Map<string, SessionInfo>>();
+  const logs = new Map<string, LogCache>();
+  let opened = Date.now();
   let tops: number[] = [];
   let heights: number[] = [];
   let reachStart = Date.now();
-  /** Where today's work starts: the first send today, or open work from before. Now when there is none. */
+  /** Where today's work starts: the first session today, else midnight while a session ran over it. Now when there is none. */
   let todayStart = Date.now();
   let noRows = true;
-  /** The growing window's start as drawn: it eases toward a new start. */
-  let easedStart: number | null = null;
-  let easedAt = 0;
   let lit: string | null = null;
   let dataSig = "";
   let lastTimeDraw = 0;
+  let lastSweep = 0;
+  /** The next rebuild works the lane set out again, not only adds to it. */
+  let full = true;
   let dragging = false;
+  let hover = false;
   let shown = false;
-  /** A line's node. `endW`: the end label's width, read once after it changes; `x1`: where its bar ends now. */
-  type Node = { el: HTMLElement; sig: string; bar: HTMLElement; end: HTMLElement; start: HTMLElement; track?: HTMLElement; endSig?: string; endW?: number; startW?: number; x0?: number; x1?: number };
-  const nodes = new Map<string, Node>();
-  /** Each line's signature since the last rebuild. */
-  const sigs = new Map<string, string>();
+  type LaneNode = { el: HTMLElement; sig: string; track: HTMLElement; segs: HTMLElement[]; labels: HTMLElement[]; marks: HTMLElement[] };
+  const nodes = new Map<string, LaneNode>();
   let matched: Set<string> | null = null;
 
   const z = () => appZoom();
   const narrow = () => root.clientWidth > 0 && root.clientWidth < 600 * z();
-  const nameW = () => (narrow() ? 132 : 320) * z();
+  const nameW = () => (narrow() ? 72 : 320) * z();
   const timeW = () => Math.max(1, scroll.clientWidth - nameW());
 
   // ---- Words ----
@@ -144,108 +175,202 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   }
   for (const [p, b] of presetBtns) if (p !== "today" && p !== "all") b.textContent = dur(p === "15m" ? 15 * 60000 : p === "1h" ? 3600000 : 4 * 3600000);
 
-  const chipWord: Record<M.Chip, () => string> = {
-    failed: () => t("recorder.failed"), interrupted: () => t("recorder.interrupted"), unobserved: () => t("recorder.unobserved"),
-    gone: () => t("ledger.needGone"), elsewhere: () => t("ledger.elsewhere"), reported: () => t("recorder.reported"), flushed: () => t("ledger.resultFlushed"),
-  };
+  const KIND: Record<string, () => string> = { permission: () => t("recorder.kindPermission"), question: () => t("recorder.kindQuestion"), auth: () => t("recorder.kindAuth") };
+  const CAUSE: Record<string, () => string> = { prompt: () => t("recorder.waitPrompt"), title: () => t("recorder.waitTitle"), bell: () => t("recorder.waitBell") };
 
-  /** The pane chip's text: the session name while the pane exists, else the first 8 characters of its id. */
-  const paneText = (p: NonNullable<M.Row["pane"]>) => (p.session ? taskTitle(p.session) : p.id.slice(0, 8));
-
-  /** The state word in a row's accessible name and end label. */
-  function stateText(x: M.Row): string {
-    if (x.need && x.r.state !== "done") return needWord(x.need) ?? "";
-    if (x.bar.kind === "working") return t("state.working");
-    if (x.bar.kind === "done" || x.bar.kind === "failed" || x.r.state === "done") return t("state.done");
-    return t("state.idle");
-  }
-
-  /** The wait words: the need word, then the session's cause or the program's kind and message. */
-  function waitWords(x: M.Row): string[] {
-    const out = [needWord(x.need!) ?? ""];
-    const w = x.wait;
-    if (w?.kind || w?.msg) out.push([w.kind, w.msg].filter(Boolean).join(": "));
-    else if (w?.cause) out.push(w.cause);
-    return out;
-  }
-
-  // ---- The model ----
-
-  /** The lanes' Skippers in tree order, read inside one Host, with the Skippers list's word. */
-  function seeds(): M.LaneSeed[] {
-    const all = [...sessions.values()];
-    const live = (scope: string) => all.find((s) => s.skipper === scope && s.state !== "done") ?? null;
-    const out: M.LaneSeed[] = [{ owner: "grand", kind: "admiral", name: skiffAgentName(), session: all.find((s) => s.coordinator && s.state !== "done") ?? null }];
-    for (const sec of treeSections(false)) {
-      if (sec.fleet) out.push({ owner: `fleet:${sec.fleet}`, kind: "fleet", name: sec.fleet, session: live(`fleet:${sec.fleet}`) });
-      for (const p of sec.projects) out.push({ owner: p.name, kind: "project", name: p.name, session: live(p.name) });
+  /** A wait's words: "permission: Bash …", "question", or the cause of a screen wait. */
+  function waitText(s: { cause: string | null; kind: string | null; msg: string | null }): string {
+    if (s.kind) {
+      const kind = KIND[s.kind]?.() ?? s.kind;
+      const msg = s.msg?.replace(/\s+/g, " ").trim().slice(0, MSG_MAX);
+      return msg ? t("recorder.waitKind", { kind, msg }) : kind;
     }
-    for (const x of out) x.word = x.session ? skipperStateWord(x.owner) : null;
+    return (s.cause && CAUSE[s.cause]?.()) || t("state.waiting");
+  }
+
+  /** The lane's state now, in words. */
+  function stateWord(l: M.Lane): string {
+    const p = M.stateNow(l);
+    if (p?.state === "shell") return t("skippers.wordExited");
+    if (l.live && l.live.state !== "done") return t(l.live.state === "working" ? "state.working" : l.live.state === "waiting" ? "state.waiting" : "state.idle");
+    const lastRun = l.runs[l.runs.length - 1];
+    if (lastRun?.lost) return t("recorder.lost");
+    return lastRun ? t("state.done") : "";
+  }
+
+  /** A worker's name: the pane name while it runs, else the log's, else its agent. */
+  const workerName = (l: M.Lane) => (l.live ? taskTitle(l.live) : l.name || l.agent || (l.id ?? "").slice(0, 8));
+  const laneName = (l: M.Lane) => (l.kind === "worker" ? workerName(l) : l.kind === "other" ? t("recorder.other") : l.name);
+
+  // ---- Sessions: what the view sees ----
+
+  /** The agent exited and the shell runs in front. */
+  const shellNow = (s: SessionInfo) => agentKind(s) === "shell" && (s.agent_exit != null || !!s.was);
+  /** The session runs an agent, or ran one. */
+  const liveAgent = (s: SessionInfo) => !["shell", "other"].includes(agentKind(s)) || !!s.was;
+
+  /** Notes each live session's state at `now`, and an exit for each session the view saw that is gone. */
+  function observe(hst: RecHost, now: number) {
+    const sn = seen.get(hst.key) ?? new Map<string, M.Point[]>();
+    const hd = held.get(hst.key) ?? new Map<string, SessionInfo>();
+    seen.set(hst.key, sn);
+    held.set(hst.key, hd);
+    const live = new Set<string>();
+    for (const s of sessions.values()) {
+      if (s.peek) continue;
+      const key = M.runKey(s.id, s.started_at);
+      live.add(key);
+      hd.set(key, s);
+      M.track(sn, key, M.livePoint(s, now, shellNow(s)));
+    }
+    for (const key of hd.keys()) if (!live.has(key)) M.track(sn, key, { at: now, state: "exit" });
+  }
+
+  /** The heads in the tree's order: Admiral, then each section's fleet and projects. */
+  function groups(): M.Group[] {
+    const out: M.Group[] = [{ scope: "grand", kind: "admiral", name: skiffAgentName() }];
+    for (const sec of treeSections(false)) {
+      if (sec.fleet) out.push({ scope: `fleet:${sec.fleet}`, kind: "fleet", name: sec.fleet });
+      for (const p of sec.projects) out.push({ scope: p.name, kind: "project", name: p.name });
+    }
     return out;
   }
 
   /** What the lanes show, in every Host, so an unchanged tick does not rebuild them. */
   function signature(): string {
-    const per = dom.hosts().map((hst) => [hst.key, hst.up, hst.up && hst.within(() => {
-      const ss = [...sessions.values()].map((s) => [s.id, s.state, s.started_at, s.title, s.foreground_program, s.waiting_cause, s.program_status?.kind, s.program_status?.msg, s.program_status?.stalled, s.skipper, s.coordinator]);
-      return [ledgerRows(), ss, S.projects.map((p) => [p.name, p.fleet])];
+    const per = dom.hosts().map((hst) => [hst.key, hst.up, hst.gen, logs.get(hst.key)?.asOf ?? 0, hst.up && hst.within(() => {
+      const ss = [...sessions.values()].map((s) => [s.id, s.state, s.started_at, s.name, s.title, s.label, s.foreground_program, s.waiting_cause, s.program_status?.kind, s.program_status?.msg, s.program_status?.stalled, s.skipper, s.coordinator, s.agent_exit, s.was?.agent, s.cwd]);
+      return [ss, ledgerRows().length, S.projects.map((p) => [p.name, p.fleet])];
     })]);
     // The zoom and the width change the grid: a change lays it out again.
-    return JSON.stringify([per, search.value, [...folds.lanes], [...folds.runs], z(), root.clientWidth]);
+    return JSON.stringify([per, search.value, z(), root.clientWidth, scroll.clientHeight]);
   }
 
   function rebuild(now: number) {
     const hosts = dom.hosts();
     hostsNow = new Map(hosts.map((x) => [x.key, x]));
     framed = hosts.length > 1 || (hosts.length === 1 && !hosts[0].up);
-    lanes = [];
-    lines = [];
+    const all: M.Lane[] = [];
     const starts: number[] = [];
-    const todays: number[] = [];
     const midnight = localMidnight(now);
+    let today = Infinity;
     for (const hst of hosts) {
-      const key = framed ? hst.key : "";
-      if (framed) lines.push({ kind: "host", key: `host:${hst.key}`, host: hst.key });
       if (!hst.up) continue;
+      const key = framed ? hst.key : "";
       const block = hst.within(() => {
-        for (const r of ledgerRows()) {
+        observe(hst, now);
+        const rows = ledgerRows();
+        for (const r of rows) {
           const at = Date.parse(r.sent_at);
+          if (Number.isNaN(at)) continue;
           starts.push(at);
-          if (at >= midnight || r.state !== "done") todays.push(at);
+          if (at >= midnight) today = Math.min(today, at);
         }
-        return M.buildLanes({ units: units(null), seeds: seeds(), session: (id) => sessions.get(id), now, host: key });
+        const c = logs.get(hst.key);
+        const hd = held.get(hst.key)!;
+        const live = [...sessions.values()].filter((s) => !s.peek);
+        const liveKeys = new Set(live.map((s) => M.runKey(s.id, s.started_at)));
+        return M.buildLanes({
+          host: key, log: c?.log ?? null, asOf: c?.asOf ?? 0, live, gone: [...hd].filter(([k]) => !liveKeys.has(k)).map(([, s]) => s),
+          seen: seen.get(hst.key)!, opened, groups: groups(),
+          projectOf: (cwd, known) => known ?? locate(S.projects, cwd)?.project.name ?? null,
+          isAgent: (p) => !!agentProgram(p), liveAgent,
+          tasked: new Set(rows.map((r) => r.pane_id).filter((x): x is string => !!x)), admiral: skiffAgentName(),
+        });
       });
-      // Lanes with a Skipper that runs, and every lane that owns rows.
-      const shown = block.filter((l) => l.session || l.rows.length || l.owner === "grand");
-      lanes.push(...shown);
-      lines.push(...M.visibleLines(shown, folds));
+      all.push(...block);
     }
-    const valid = starts.filter((x) => !Number.isNaN(x));
-    reachStart = valid.length ? Math.min(...valid) : now;
-    noRows = !valid.length;
-    const today = todays.filter((x) => !Number.isNaN(x));
-    todayStart = today.length ? Math.min(...today) : now;
-    const q = search.value.trim();
-    matched = q ? new Set(lines.filter((l) => fuzzy(q, matchText(l)) >= 0).map((l) => l.key)) : null;
-    needs = M.needRows(lanes);
-    states = M.trackStates(states, lanes.flatMap((l) => l.rows), now, opening);
-    opening = false;
-    if (lit && !lines.some((l) => l.key === lit)) lit = null;
+    lanes = all;
+    for (const l of all) {
+      for (const r of l.runs) {
+        starts.push(r.start);
+        if (r.start >= midnight) today = Math.min(today, r.start);
+        else if (M.runEnd(r, now) >= midnight) today = Math.min(today, midnight);
+      }
+    }
+    noRows = !starts.length;
+    reachStart = Math.min(reachStart, ...starts);
+    todayStart = Number.isFinite(today) ? today : now;
   }
 
-  function matchText(l: M.Line): string {
+  /** The set of lanes for the window now: worked out again, or with the lanes that joined. Lays the lines out when it changed. */
+  function updateSet(now: number) {
+    const { start, end } = M.range(grown(now), now);
+    const known = new Set(lanes.map((l) => l.key));
+    const next = full ? M.laneSet(lanes, start, end, now) : M.joinSet(new Set([...set].filter((k) => known.has(k))), lanes, start, end, now);
+    if (full) lastSweep = now;
+    full = false;
+    applySet(next);
+  }
+
+  function linesFor(next: Set<string>): Line[] {
+    const out: Line[] = [];
+    const shownLanes = M.shownLanes(lanes, next);
+    for (const hst of hostsNow.values()) {
+      const key = framed ? hst.key : "";
+      const own = shownLanes.filter((l) => l.host === key);
+      // A Host shows its head when one of its lanes shows, or while it is not up.
+      if (framed && (own.length || !hst.up)) out.push({ kind: "host", key: `host:${hst.key}`, host: hst.key });
+      for (const l of own) out.push({ kind: "lane", key: l.key, lane: l });
+    }
+    return out;
+  }
+
+  /**
+   * Shows a new set of lanes. The lanes on screen stay where they are (the
+   * scroll anchor), the lanes under one that enters or leaves move in one
+   * move, the lit lane passes its light on when it leaves, and the workers go
+   * thin or back.
+   */
+  function applySet(next: Set<string>) {
+    const before = lines;
+    const oldTops = new Map(before.map((l, i) => [l.key, tops[i] ?? 0]));
+    const top0 = scroll.scrollTop;
+    const anchorAt = before.findIndex((_, i) => tops[i] + heights[i] > top0);
+    const anchor = anchorAt >= 0 ? before[anchorAt].key : null;
+    const anchorOff = anchorAt >= 0 ? top0 - tops[anchorAt] : 0;
+    set = next;
+    lines = linesFor(next);
+    const changed = before.map((l) => l.key).join("\n") !== lines.map((l) => l.key).join("\n");
+    if (lit && !lines.some((l) => l.key === lit)) {
+      const old = before.flatMap((l) => (l.kind === "lane" ? [l.lane] : []));
+      lit = M.passLight(old, next, lit);
+    }
+    const workers = lines.filter((l) => l.kind === "lane" && l.lane.kind === "worker").length;
+    const others = lines.reduce((a, l) => a + (l.kind === "lane" && l.lane.kind === "worker" ? 0 : heightOf(l)), 0);
+    const room = Math.floor(((scroll.clientHeight || 800) - (head.offsetHeight || 20 * z()) - others) / (M.LANE_H * z()));
+    // Thin or back only when the set changes, or the view's room does.
+    if (changed || room !== lastRoom) thin = M.thinNext(thin, workers, room);
+    lastRoom = room;
+    layout();
+    if (!changed) return;
+    // The scroll anchor: the first lane in view keeps its place.
+    const ai = anchor ? lines.findIndex((l) => l.key === anchor) : -1;
+    if (ai >= 0) scroll.scrollTop = tops[ai] + anchorOff;
+    const top1 = scroll.scrollTop;
+    if (still()) return;
+    lines.forEach((l, i) => {
+      const was = oldTops.get(l.key);
+      const n = nodes.get(l.key);
+      if (was === undefined || !n) return;
+      const dy = was - top0 - (tops[i] - top1);
+      if (Math.abs(dy) >= 1) n.el.animate([{ transform: `translateY(${dy}px)` }, { transform: "none" }], move());
+    });
+  }
+
+  function matchText(l: Line): string {
     if (l.kind === "host") return "";
-    if (l.kind === "lane") return l.lane.name;
-    const x = l.row;
-    return [titleOf(x.r), x.kind === "request" ? x.r.task : "", x.pane ? paneText(x.pane) : "", x.pane?.id ?? "", l.lane.name].join(" ");
+    const x = l.lane;
+    return [laneName(x), x.agent ?? "", x.id ?? "", x.live?.id ?? ""].join(" ");
   }
 
   // ---- Layout ----
 
-  function heightOf(l: M.Line): number {
+  function heightOf(l: Line): number {
     if (l.kind === "host") return 30 * z();
-    if (l.kind === "lane") return (l.lane.kind === "admiral" ? 60 : l.lane.kind === "fleet" ? 40 : 30) * z();
-    return (narrow() && l.row.kind !== "fold" ? 40 : 20) * z();
+    const k = l.lane.kind;
+    if (k === "worker") return (thin ? M.THIN_H : M.LANE_H) * z();
+    return (k === "admiral" ? 60 : k === "fleet" ? 40 : 30) * z();
   }
 
   function layout() {
@@ -259,192 +384,130 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       y += hgt;
     }
     body.style.height = `${y}px`;
+    const q = search.value.trim();
+    matched = q ? new Set(lines.filter((l) => fuzzy(q, matchText(l)) >= 0).map((l) => l.key)) : null;
   }
 
   // ---- Lines ----
 
-  const face = (scope: string | null, px: number, still: boolean) => {
-    const f = skipperFace(scope, px);
-    if (still) f.classList.add("still");
-    return f;
-  };
+  const FACE: Record<string, number> = { admiral: 40, fleet: 28, project: 20 };
 
-  function laneSig(l: Extract<M.Line, { kind: "lane" }>): string {
-    return JSON.stringify(["lane", l.lane.owner, l.lane.name, l.lane.session?.id, l.lane.session?.state, l.lane.word, l.folded, l.lane.rows.length, l.lane.waiting, l.lane.working, z(), narrow()]);
+  function laneSig(l: M.Lane): string {
+    const s = l.live;
+    return JSON.stringify([l.kind, laneName(l), l.agent, l.face, s?.id, s?.state, s?.foreground_program, s?.title, s?.label, l.scope && s ? skipperStateWord(l.scope) : null, thin, z(), narrow()]);
   }
 
-  function drawLane(el: HTMLElement, l: Extract<M.Line, { kind: "lane" }>) {
-    const lane = l.lane;
-    const px = lane.kind === "admiral" ? 40 : lane.kind === "fleet" ? 28 : 20;
-    const still = !lane.session || lane.session.state === "done";
-    el.className = `rec-line rec-lane k-${lane.kind}` + (M.quietLane(lane) ? " quiet" : "");
-    el.style.setProperty("--face", String(px));
-    el.setAttribute("aria-level", "1");
-    if (lane.rows.length) el.setAttribute("aria-expanded", String(!l.folded));
-    else el.removeAttribute("aria-expanded");
+  function drawLane(el: HTMLElement, l: M.Lane) {
+    const worker = l.kind === "worker";
+    el.className = `rec-line rec-lane k-${l.kind}` + (worker && thin ? " thin" : "");
+    el.setAttribute("aria-level", String((framed ? 2 : 1) + (worker ? 1 : 0)));
     const name = h("div", "rec-name");
-    const word = lane.word ?? null;
-    name.append(face(lane.kind === "admiral" ? null : lane.owner, px, still), h("span", "rec-lane-name", lane.name));
-    if (l.folded && (lane.waiting || lane.working)) {
-      const roll = h("span", "mission-roll");
-      if (lane.waiting) roll.append(h("span", "w", tn("mission.wait", lane.waiting)));
-      if (lane.working) roll.append(h("span", "g", tn("mission.working", lane.working)));
-      name.append(roll);
+    if (worker) {
+      name.append(l.live ? agentIcon(l.live, thin ? 8 : 12) : programIcon(l.agent, thin ? 8 : 12));
+      if (!thin) name.append(h("span", "rec-lane-name", workerName(l)), h("span", "rec-id", (l.id ?? "").slice(0, 8)));
+    } else {
+      const px = FACE[l.kind];
+      if (l.face && px) {
+        const f = skipperFace(l.kind === "admiral" ? null : l.scope, px);
+        // A face with no running Skipper, or a done one, does not move.
+        if (!l.live || l.live.state === "done") f.classList.add("still");
+        name.append(f);
+      }
+      name.append(h("span", "rec-lane-name", laneName(l)));
+      const word = l.scope && l.live ? skipperStateWord(l.scope) : null;
+      if (word) name.append(h("span", `sk-state w-${word.key}`, word.text));
     }
-    if (word) name.append(h("span", `sk-state w-${word.key}`, word.text));
-    if (lane.rows.length) {
-      const chev = h("span", "rec-chev" + (l.folded ? " closed" : ""));
-      chev.innerHTML = CHEVRON;
-      name.append(chev);
-    }
-    el.setAttribute("aria-label", [lane.name, word?.text ?? ""].filter(Boolean).join(", "));
-    el.replaceChildren(name, h("div", "rec-time"));
+    if (worker && (thin || narrow())) el.title = [workerName(l), l.agent ?? "", (l.id ?? "").slice(0, 8)].filter(Boolean).join(" · ");
+    else el.removeAttribute("title");
+    const time = h("div", "rec-time");
+    const track = h("div", "rec-track");
+    time.append(track);
+    el.replaceChildren(name, time);
+    return track;
   }
 
   /** A Host block's head, framed as Crew frames a Host. */
-  function drawHost(el: HTMLElement, l: Extract<M.Line, { kind: "host" }>) {
+  function drawHost(el: HTMLElement, l: Extract<Line, { kind: "host" }>) {
     el.className = "rec-line rec-host";
     el.setAttribute("aria-level", "1");
-    el.removeAttribute("aria-expanded");
     const name = h("div", "rec-name mission-host-head");
     name.append(...(hostsNow.get(l.host)?.head() ?? []));
     el.setAttribute("aria-label", name.textContent ?? "");
     el.replaceChildren(name, h("div", "rec-time"));
   }
 
-  function rowSig(l: Extract<M.Line, { kind: "row" }>, i: number): string {
-    const x = l.row;
-    return JSON.stringify(["row", x.key, x.kind, x.depth, x.st, x.r, x.pane ? [paneText(x.pane), x.pane.session ? agentIconKey(x.pane.session) : null] : null, x.samePane, x.band, x.link, x.rail, rails(i), x.need, x.stalled, x.chips, x.reported, x.result, x.count, x.wait, x.bar.kind, x.finished, x.sends, x.commit, z(), narrow()]);
+  /** A pool of children of one class: the first `n` stay, the rest go. */
+  function pool(list: HTMLElement[], n: number, parentEl: HTMLElement, cls: string) {
+    while (list.length > n) list.pop()!.remove();
+    while (list.length < n) {
+      const el = h("span", cls);
+      parentEl.append(el);
+      list.push(el);
+    }
   }
-  const agentIconKey = (s: SessionInfo) => [s.foreground_program, s.title, s.label, s.command];
 
-  /** The rails through line `i`: the lane's rail (depth 1) and the run's (depth 2), each with its kind; `last`: it ends here. */
-  function rails(i: number): { v1: M.LinkKind | null; last1: boolean; v2: M.LinkKind | null; last2: boolean } {
-    const l = lines[i] as Extract<M.Line, { kind: "row" }>;
-    const x = l.row;
-    let more1 = false;
-    let v2: M.LinkKind | null = null;
-    let more2 = false;
-    for (let j = i + 1; j < lines.length; j++) {
-      const n = lines[j];
-      if (n.kind !== "row" || n.lane !== l.lane) break;
-      if (n.row.depth === 1) {
-        more1 = true;
-        break;
+  /**
+   * A lane's bars at the window's scale: each session's spans, the wait
+   * labels, "stalled", and a dotted end for a lost session. It writes
+   * positions, and words only where they change.
+   */
+  function paint(n: LaneNode, l: M.Lane, start: number, end: number, now: number, tw: number, least: number, margin: number, words = true) {
+    const bars: M.Bar[] = [];
+    for (const r of l.runs) {
+      const b = M.barOf(r, start, end, now, tw, least, margin);
+      if (b) bars.push(b);
+    }
+    const segs = bars.flatMap((b) => b.segs);
+    pool(n.segs, segs.length, n.track, "rec-seg");
+    segs.forEach((s, i) => {
+      const el = n.segs[i];
+      const cls = `rec-seg s-${s.state}`;
+      if (el.className !== cls) el.className = cls;
+      el.style.left = `${s.x0}px`;
+      el.style.width = `${Math.max(1, s.x1 - s.x0)}px`;
+      if (!words) return;
+      if (s.state === "waiting") {
+        const text = waitText(s);
+        setAttr(el, "role", "img");
+        setAttr(el, "title", `${text} · ${clockTime(s.from)} · ${dur(s.to - s.from)}`);
+        setAttr(el, "aria-label", t("recorder.waitLabel", { wait: text, start: clockTime(s.from), time: dur(s.to - s.from) }));
+      } else if (el.hasAttribute("title")) {
+        el.removeAttribute("title");
+        el.removeAttribute("aria-label");
+        el.removeAttribute("role");
       }
-      if (x.depth === 2 && n.row.run === x.run) {
-        more2 = true;
-        v2 = M.strongest(v2 ?? "quiet", n.row.link);
+    });
+    // Labels: none on a thin lane. A wait's kind after its span; "stalled" after a working bar, now only.
+    const places: { x: number; room: number; text: string; cls: string }[] = [];
+    if (!(l.kind === "worker" && thin) && !margin) {
+      for (const p of M.waitLabels(bars, tw)) places.push({ x: p.x, room: p.room, text: waitText(p.seg), cls: "rec-label w" });
+      const liveBar = l.live ? bars.find((b) => b.run.end === null && b.run.id === l.live!.id) : null;
+      const lastSeg = liveBar?.segs[liveBar.segs.length - 1];
+      if (liveBar && lastSeg?.state === "working" && l.live?.program_status?.stalled) {
+        const room = tw - liveBar.x1;
+        if (room >= M.MIN_LABEL) places.push({ x: liveBar.x1, room, text: t("recorder.stalled"), cls: "rec-label" });
       }
     }
-    return { v1: x.rail, last1: !more1 && x.depth === 1, v2: x.depth === 2 ? M.strongest(v2 ?? "quiet", x.link) : null, last2: !more2 };
-  }
-
-  function drawRow(el: HTMLElement, l: Extract<M.Line, { kind: "row" }>, i: number) {
-    const x = l.row;
-    const r = x.r;
-    el.className = `rec-line rec-row k-${x.kind}` + (x.band ? " band" : "") + (M.quiet(x) ? " quiet" : "");
-    el.style.setProperty("--x1", String(laneRailX(l.lane)));
-    el.setAttribute("aria-level", String(x.depth + 1));
-    if (x.kind === "fold") el.setAttribute("aria-expanded", "false");
-    else if (x.finished && x.kind === "request") el.setAttribute("aria-expanded", "true");
-    else el.removeAttribute("aria-expanded");
-    const name = h("div", "rec-name");
-    const rs = rails(i);
-    const v1 = h("span", `rec-v v1 l-${rs.v1}` + (rs.last1 ? " last" : ""));
-    name.append(v1);
-    if (rs.v2) name.append(h("span", `rec-v v2 l-${rs.v2}` + (rs.last2 ? " last" : "")));
-    name.append(h("span", `rec-stub d${x.depth} l-${x.link}`));
-    const cell = h("span", "rec-cell");
-    const title = titleOf(r);
-    if (x.kind === "request") {
-      cell.append(h("span", "rec-req", t("recorder.request")));
-      cell.append(h("span", "rec-title", title), h("span", "rec-task", r.task.replace(/\s+/g, " ")));
-      el.title = `${title}\n${r.task}`;
-    } else if (x.kind === "handoff") {
-      cell.append(h("span", "rec-arrow", "→"), h("span", "rec-title", title));
-      el.removeAttribute("title");
-    } else if (x.kind === "inbound") {
-      cell.append(h("span", "rec-title", title));
-      el.removeAttribute("title");
-    } else if (x.kind === "fold") {
-      cell.append(h("span", "rec-title", title));
-      el.removeAttribute("title");
-    } else {
-      if (x.samePane) cell.append(h("span", "rec-same", t("recorder.samePane")));
-      else if (x.pane) {
-        const chip = h("span", "rec-chip");
-        if (x.pane.session) chip.append(agentIcon(x.pane.session, 12));
-        chip.append(h("span", "", paneText(x.pane)));
-        cell.append(chip);
-      } else if (r.elsewhere) cell.append(h("span", "rec-chip", t("ledger.elsewhere")));
-      cell.append(h("span", "rec-title", title));
-      el.removeAttribute("title");
-    }
-    name.append(cell);
-    const time = h("div", "rec-time");
-    const track = h("div", "rec-track");
-    const bar = h("div", `rec-bar b-${x.bar.kind}`);
-    const end = h("div", "rec-end");
-    const start = h("div", "rec-start");
-    // Sent again to the same pane: one bar, "sent ×N" at its left end.
-    if (x.kind === "task" && x.sends > 1) start.append(h("span", "rec-tag", t("recorder.sentAgain", { count: x.sends })));
-    else start.hidden = true;
-    track.append(bar, start, end);
-    time.append(track);
-    const pane = x.pane ? paneText(x.pane) : r.elsewhere ? t("ledger.elsewhere") : "";
-    el.setAttribute("aria-label", x.kind === "fold" ? `${title}, ${tn("recorder.done", x.count ?? 0, { time: dur(x.bar.end - x.bar.start) })}` : t("recorder.rowLabel", { title, pane, state: stateText(x), start: clockTime(x.bar.start), end: clockTime(x.bar.end) }));
-    el.replaceChildren(name, time);
-    return { bar, end, start, track };
-  }
-
-  /** The x of a lane's rail: under its face's middle. */
-  const laneRailX = (lane: M.Lane) => 16 + (lane.kind === "admiral" ? 40 : lane.kind === "fleet" ? 28 : 20) / 2;
-
-  /** The end label: the duration and the words, the chips, and the result chip. */
-  function drawEnd(n: Node, x: M.Row, now: number) {
-    const words: [string, string][] = [];
-    const span = x.bar.end - x.bar.start;
-    if (x.kind === "fold") words.push(["rec-words", tn("recorder.done", x.count ?? 0, { time: dur(span) })]);
-    else if (x.kind === "request" || x.kind === "handoff" || x.kind === "inbound") {
-      const w = [dur(span)];
-      if (x.reported) w.unshift(t("recorder.reportedOf", { count: x.reported.count, total: x.reported.total }));
-      words.push(["rec-words", w.join(" · ")]);
-    } else if (x.band) {
-      // The wait's age, when this view saw it start.
-      const age = M.waitAge(states.get(x.key), now);
-      words.push(["rec-words w", [...waitWords(x), ...(age === null ? [] : [dur(age)])].join(" · ")]);
-    }
-    else if (x.bar.kind === "working") words.push(["rec-words g", [t("state.working"), dur(span), ...(x.stalled ? [t("recorder.stalled")] : [])].join(" · ")]);
-    else words.push(["rec-words", dur(span)]);
-    for (const c of x.chips) words.push([`rec-tag c-${c}`, chipWord[c]()]);
-    const commit = x.commit && x.kind !== "fold" ? x.commit : null;
-    const result = x.result && x.kind !== "fold";
-    // Only a changed label is built again: an unchanged tick keeps the nodes and their width.
-    const sig = JSON.stringify([words, commit, result]);
-    if (sig === n.endSig) return;
-    n.endSig = sig;
-    n.endW = undefined;
-    const parts: HTMLElement[] = words.map(([cls, text]) => h("span", cls, text));
-    if (commit) parts.push(commitChip(commit));
-    if (result) {
-      const b = h("button", "rec-result");
-      b.type = "button";
-      b.tabIndex = -1;
-      b.innerHTML = RESULT_ICON;
-      b.title = t("ledger.openResult");
-      b.setAttribute("aria-label", t("ledger.openResult"));
-      b.dataset.result = x.r.uid;
-      parts.push(b);
-    }
-    n.end.replaceChildren(...parts);
-  }
-
-  /** The commit chip: the first 7 characters of the ref, the whole ref as its title. */
-  function commitChip(ref: string): HTMLElement {
-    const c = h("span", "rec-tag rec-commit", ref.slice(0, 7));
-    c.title = ref;
-    return c;
+    pool(n.labels, places.length, n.track, "rec-label");
+    places.forEach((p, i) => {
+      const el = n.labels[i];
+      if (el.className !== p.cls) el.className = p.cls;
+      setText(el, p.text);
+      el.style.left = `${p.x}px`;
+      el.style.maxWidth = `${p.room}px`;
+    });
+    const lost = bars.filter((b) => b.lost);
+    pool(n.marks, lost.length, n.track, "rec-lost");
+    lost.forEach((b, i) => {
+      n.marks[i].style.left = `${b.x1}px`;
+      setAttr(n.marks[i], "title", t("recorder.lost"));
+    });
+    if (!words) return;
+    // The lane's accessible name: the name, the agent, the state now, and its start and end.
+    const r0 = l.runs[0];
+    const rl = l.runs[l.runs.length - 1];
+    const span = r0 ? t("recorder.span", { start: clockTime(r0.start), end: clockTime(M.runEnd(rl, now)) }) : "";
+    setAttr(n.el, "aria-label", [laneName(l), l.kind === "worker" ? l.agent ?? "" : "", stateWord(l), span].filter(Boolean).join(", "));
   }
 
   // ---- Drawing ----
@@ -454,14 +517,21 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     if (!shown || dragging) return;
     const now = Date.now();
     const sig = signature();
-    if (force || sig !== dataSig) {
+    const sweep = win.follow && now - lastSweep >= SWEEP && !hover;
+    if (force || sweep || sig !== dataSig) {
       dataSig = sig;
+      if (sweep) full = true;
       rebuild(now);
-      layout();
-      nodes.forEach((n) => (n.sig = ""));
-      sigs.clear();
+      updateSet(now);
       drawLines(now);
+      readLogs(now);
     } else if (win.follow && now - lastTimeDraw >= M.tickEvery(win.len)) drawLines(now);
+  }
+
+  /** The person moved the window: the set is worked out again at once. */
+  function moved() {
+    full = true;
+    draw(true);
   }
 
   /**
@@ -479,11 +549,9 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     const keep = new Set<string>();
     const { start, end } = M.range(win, now);
     const tw = timeW();
-    const x = (ms: number) => ((ms - start) / (end - start)) * tw;
     const least = M.minBar(end - start);
-    const placed: Node[] = [];
     if (!margin) {
-      flowRows = [];
+      flowLanes = [];
       flowTw = tw;
       flowStrip = strip.clientWidth || 1;
     }
@@ -497,161 +565,83 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
         el.dataset.key = l.key;
         el.setAttribute("role", "treeitem");
         el.tabIndex = -1;
-        n = { el, sig: "", bar: h("div"), end: h("div"), start: h("div") };
+        n = { el, sig: "", track: h("div"), segs: [], labels: [], marks: [] };
         nodes.set(l.key, n);
         body.append(el);
       }
-      // A line's signature changes only with the data, the zoom or the width: it is worked out once per rebuild.
-      let sig = sigs.get(l.key);
-      if (sig === undefined) {
-        sig = l.kind === "host" ? JSON.stringify(["host", l.key, z()]) : l.kind === "lane" ? laneSig(l) : rowSig(l, i);
-        sigs.set(l.key, sig);
-      }
+      const sig = l.kind === "host" ? JSON.stringify(["host", l.key, z(), framed]) : laneSig(l.lane);
       if (sig !== n.sig) {
         n.sig = sig;
         if (l.kind === "host") drawHost(n.el, l);
-        else if (l.kind === "lane") drawLane(n.el, l);
-        else Object.assign(n, drawRow(n.el, l, i), { endSig: undefined, startW: undefined });
+        else Object.assign(n, { track: drawLane(n.el, l.lane), segs: [], labels: [], marks: [] });
       }
       n.el.style.top = `${tops[i]}px`;
       n.el.style.height = `${heights[i]}px`;
       n.el.classList.toggle("lit", l.key === lit);
       n.el.classList.toggle("dim", !!matched && !matched.has(l.key));
+      // Waiting now: the name cell's amber band, as a waiting row in the tree.
+      n.el.classList.toggle("band", l.kind === "lane" && l.lane.live?.state === "waiting");
       setAttr(n.el, "aria-selected", String(l.key === lit));
-      if (l.kind === "row" && placeBar(n, l.row, x, least, tw, now, margin)) placed.push(n);
-      if (l.kind === "row" && !margin) flowRows.push({ n, row: l.row });
-    }
-    // An end label that would run past the window's edge goes before the bar; with no room there, after it, cut at
-    // the edge; with no room at all, inside it. Its width is read once after it changes, in one pass, so the rows
-    // cost one layout and not one each. scrollWidth: a cut label keeps its full width.
-    if (!margin) {
-      for (const n of placed) {
-        if (n.endW === undefined) n.endW = n.end.scrollWidth - (n.end.classList.contains("inside") ? 6 * z() : 0);
-        if (n.startW === undefined) n.startW = n.start.hidden ? 0 : n.start.offsetWidth;
+      if (l.kind === "lane") {
+        paint(n, l.lane, start, end, now, tw, least, margin);
+        if (!margin) flowLanes.push({ n, lane: l.lane });
       }
-      placeLabels(placed, tw);
-    } else for (const n of placed) n.end.classList.remove("before");
+    }
     for (const [k, n] of nodes) {
       if (keep.has(k)) continue;
       n.el.remove();
       nodes.delete(k);
     }
-    drawAxis(start, end, tw, now, x, margin);
+    drawAxis(start, end, tw, now, margin);
     drawNav(now);
-  }
-
-  /** Where each end label and "sent ×N" go, from the widths read before: it reads no layout. */
-  function placeLabels(placed: Node[], tw: number) {
-      for (const n of placed) {
-        if (n.endW === undefined || n.startW === undefined) continue;
-        const fits = n.x1! + n.endW! <= tw;
-        // Before the bar, so the label does not cover it, and before "sent ×N" when that shows.
-        const at = n.x0! - n.startW!;
-        const before = !fits && at - n.endW! >= 0;
-        const room = tw - n.x1!;
-        const cut = !fits && !before && room >= 80 * z();
-        n.end.classList.toggle("before", before);
-        n.end.classList.toggle("cut", cut);
-        n.end.classList.toggle("inside", !fits && !before && !cut);
-        n.end.style.maxWidth = cut ? `${room}px` : "";
-        n.end.style.left = `${before ? at : n.x1}px`;
-        // "sent ×N" stays in the window: at its left edge, over the bar's start, when the bar starts closer.
-        const over = !n.start.hidden && at < 0;
-        n.start.classList.toggle("over", over);
-        if (!n.start.hidden) n.start.style.left = `${over ? n.startW! : n.x0}px`;
-      }
   }
 
   // ---- The flow: each frame between draws ----
 
-  /** The rows of the last draw, with the timeline's and the strip's width then. */
-  let flowRows: { n: Node; row: M.Row }[] = [];
+  /** The lanes of the last draw, with the timeline's and the strip's width then. */
+  let flowLanes: { n: LaneNode; lane: M.Lane }[] = [];
   let flowTw = 1;
   let flowStrip = 1;
 
   /**
-   * A following window moves on every frame: the scale eases and now walks
-   * right. Only the positions of the drawn bars, labels, ticks and the now
-   * line change: no row is built again and no layout is read. The words and
-   * the rows change on the draw each second.
+   * A following window moves on every frame by position from time: only the
+   * positions of the drawn spans, labels, ticks, the now line and the
+   * navigator box change. No lane is built again and no layout is read.
    */
   function flow(now: number) {
     grown(now);
     const { start, end } = M.range(win, now);
-    const tw = flowTw;
-    const x = (ms: number) => ((ms - start) / (end - start)) * tw;
     const least = M.minBar(end - start);
-    const placed: Node[] = [];
-    for (const { n, row } of flowRows) if (positionBar(n, row, x, least, tw, now, 0)) placed.push(n);
-    placeLabels(placed, tw);
-    drawAxis(start, end, tw, now, x);
+    for (const { n, lane } of flowLanes) paint(n, lane, start, end, now, flowTw, least, 0, false);
+    drawAxis(start, end, flowTw, now);
     drawNav(now, flowStrip);
   }
   let flowing = 0;
+  let lastFlow = 0;
   const frame = () => {
     flowing = 0;
     if (!shown) return;
-    if (win.follow && !dragging && flowRows.length + lines.length) flow(Date.now());
+    const now = Date.now();
+    // With reduced motion, the window moves once a second.
+    if (win.follow && !dragging && flowLanes.length + lines.length && (!still() || now - lastFlow >= 1000)) {
+      lastFlow = now;
+      flow(now);
+    }
     flowing = requestAnimationFrame(frame);
   };
 
-  /** A bar and its end label at the window's scale. A bar clips at the window's edges; its label stays at the visible end. */
-  function placeBar(n: Node, row: M.Row, x: (ms: number) => number, least: number, tw: number, now: number, margin: number): boolean {
-    if (!positionBar(n, row, x, least, tw, now, margin)) return false;
-    const b = row.bar;
-    const endAt = row.r.state === "done" || row.kind === "fold" || row.r.closed_at ? b.end : now;
-    drawEnd(n, { ...row, bar: { ...b, end: endAt } }, now);
-    return true;
-  }
-
-  /** A bar's place and width, and where its labels start: it writes positions only. */
-  function positionBar(n: Node, row: M.Row, x: (ms: number) => number, least: number, tw: number, now: number, margin: number): boolean {
-    const b = row.bar;
-    const endAt = row.r.state === "done" || row.kind === "fold" || row.r.closed_at ? b.end : now;
-    let x0 = x(b.start);
-    let x1 = Math.max(x(endAt), x0 + (row.kind === "request" || row.kind === "handoff" || row.kind === "inbound" ? 1 : least));
-    const off = x1 < -margin || x0 > tw + margin;
-    n.bar.hidden = off;
-    n.end.hidden = off;
-    if (off) return false;
-    x0 = Math.max(-margin, x0);
-    x1 = Math.min(tw + margin, x1);
-    n.x0 = x0;
-    n.x1 = x1;
-    n.bar.style.left = `${x0}px`;
-    n.bar.style.width = `${Math.max(1, x1 - x0)}px`;
-    n.end.style.left = `${x1}px`;
-    if (!n.start.hidden) n.start.style.left = `${x0}px`;
-    // The states this view saw, each at its true length over the bar's own color: positions only, except when
-    // the number of spans changes.
-    const spans = row.kind === "task" ? M.spansOf(states.get(row.key), row, endAt) : [];
-    const kids = n.bar.children;
-    while (kids.length > spans.length) kids[kids.length - 1].remove();
-    while (kids.length < spans.length) n.bar.append(h("span", "rec-seg"));
-    for (let i = 0; i < spans.length; i++) {
-      const k = kids[i] as HTMLElement;
-      const a = Math.max(x(spans[i].from), x0);
-      const e = Math.min(x(spans[i].to), x1);
-      const cls = `rec-seg s-${spans[i].kind}`;
-      if (k.className !== cls) k.className = cls;
-      k.style.left = `${a - x0}px`;
-      k.style.width = `${Math.max(0, e - a)}px`;
-    }
-    return true;
-  }
-
   const axisLabels = new Map<number, HTMLElement>();
-  function drawAxis(start: number, end: number, tw: number, now: number, x: (ms: number) => number, margin = 0) {
+  function drawAxis(start: number, end: number, tw: number, now: number, margin = 0) {
     const step = M.tickStep(end - start);
     const span = end - start;
+    const x = (ms: number) => ((ms - start) / span) * tw;
     const pad = (margin / tw) * span;
     const at = M.ticks(start - pad, end + pad, step, zoneOffset(start));
-    const nx = x(now);
-    const seen = new Set<number>();
+    const seenTicks = new Set<number>();
     for (const ms of at) {
       const px = x(ms);
       if (px < -margin || px > tw + margin) continue;
-      seen.add(ms);
+      seenTicks.add(ms);
       let el = axisLabels.get(ms);
       if (!el) {
         el = h("span", "rec-tick");
@@ -662,29 +652,62 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       el.style.left = `${px}px`;
     }
     for (const [ms, el] of axisLabels) {
-      if (seen.has(ms)) continue;
+      if (seenTicks.has(ms)) continue;
       el.remove();
       axisLabels.delete(ms);
     }
-    const nowShown = nx >= 0 && nx <= tw;
-    nowLine.hidden = !nowShown;
+    const nx = x(now);
+    nowLine.hidden = !(nx >= 0 && nx <= tw);
     nowLine.style.left = `${nameW() + nx}px`;
   }
 
-  /** A growing window takes its start and length from now: from the first work today, or from the reach. */
+  /** A growing window takes its start and length from now: from the first work today, or from the reach. A new start shows at once. */
   function grown(now: number): M.Win {
-    if (!win.grow) {
-      easedStart = null;
-      return win;
-    }
-    // With no rows yet, it starts at now. A new start (the first row comes a moment after its send) is eased
-    // in over about 300 ms, so the now line glides there and does not jump.
+    if (!win.grow) return win;
     const target = noRows ? now : win.grow === "all" ? reachStart : todayStart;
-    if (easedStart === null || noRows) easedStart = target;
-    else easedStart += (target - easedStart) * Math.min(1, (now - easedAt) / 300);
-    easedAt = now;
-    win = M.regrow(win, now, easedStart);
+    win = M.regrow(win, now, target);
     return win;
+  }
+
+  // ---- The log ----
+
+  /**
+   * Reads each Host's log when the window needs rows it lacks: on the first
+   * show, when the window starts before the rows read, when it is much finer
+   * than their merge, and after the Host connects again. Live changes come
+   * from the sessions, so the open window needs no poll.
+   */
+  function readLogs(now: number) {
+    const { start, end } = M.range(win, now);
+    const minMs = Math.max(250, Math.floor((end - start) / timeW()));
+    for (const hst of hostsNow.values()) {
+      if (!hst.up) continue;
+      const c = logs.get(hst.key);
+      if (c?.pending) continue;
+      const fresh = c && c.gen === hst.gen;
+      if (fresh && start >= c.from && c.minMs <= 2 * minMs) continue;
+      if (c && now - c.failedAt < 30_000) continue;
+      const from = fresh ? start - win.len : Math.min(start, now - FIRST_READ);
+      const ask = hst.within(() => hst.log(from, now, minMs));
+      if (!ask) {
+        logs.set(hst.key, { gen: hst.gen, from: -Infinity, minMs: 0, asOf: 0, log: null, pending: false, failedAt: 0 });
+        continue;
+      }
+      const entry: LogCache = { gen: hst.gen, from, minMs, asOf: now, log: c?.log ?? null, pending: true, failedAt: 0 };
+      if (c) entry.asOf = c.asOf;
+      logs.set(hst.key, entry);
+      ask.then((log) => {
+        if (logs.get(hst.key) !== entry) return;
+        Object.assign(entry, { log, asOf: now, pending: false });
+        // A read follows a window move, the first show or a new connection: the lanes are exactly those that overlap the window.
+        full = true;
+        draw(true);
+      }, () => {
+        if (logs.get(hst.key) !== entry) return;
+        // The range stays unread, so the next read tries again after a wait.
+        Object.assign(entry, { pending: false, failedAt: Date.now(), from: c?.from ?? Infinity, minMs: c?.minMs ?? Infinity });
+      });
+    }
   }
 
   // ---- The navigator ----
@@ -702,10 +725,11 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     grown(now);
     const { s, e } = navSpan(now);
     const px = (ms: number) => ((ms - s) / (e - s)) * w;
-    const sig = JSON.stringify([dataSig.length, ledgerRows().length, Math.round(s / 1000), Math.round(e / 10000), w]);
+    const sig = JSON.stringify([dataSig.length, lanes.length, Math.round(s / 1000), Math.round(e / 10000), w]);
     if (sig !== tickSig) {
       tickSig = sig;
-      const xs = new Set(ledgerRows().map((r) => Math.round(px(Date.parse(r.sent_at)))).filter((v) => !Number.isNaN(v)));
+      // A tick at each session's start.
+      const xs = new Set(lanes.flatMap((l) => l.runs.map((r) => Math.round(px(r.start)))));
       stripTicks.replaceChildren(...[...xs].map((v) => {
         const tk = h("span", "rec-strip-tick");
         tk.style.left = `${v}px`;
@@ -730,16 +754,10 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     }
   }
 
-  /** A new window. A window that follows again puts the person's run folds back to the live rule. */
+  /** A new window, chosen by the person: the set of lanes is worked out again. */
   function setWin(next: M.Win) {
-    const refollow = next.follow && !win.follow;
     win = next;
-    if (refollow && folds.runs.size) {
-      folds.runs.clear();
-      draw(true);
-      return;
-    }
-    drawLines(Date.now());
+    moved();
   }
 
   /** The pointer on the strip: drag the box to pan, a handle to move that end, elsewhere to pick a range; a click centers there. */
@@ -759,18 +777,19 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     const p0 = M.pad(win.len);
     const x0 = e.clientX;
     const t0 = msAt(x0);
-    let moved = false;
+    let moved_ = false;
     dragging = true;
     strip.setPointerCapture(e.pointerId);
     const tw = timeW();
-    const move = (ev: PointerEvent) => {
-      if (!moved && Math.abs(ev.clientX - x0) < 3) return;
-      if (!moved) {
+    const move_ = (ev: PointerEvent) => {
+      if (!moved_ && Math.abs(ev.clientX - x0) < 3) return;
+      if (!moved_) {
         // The drag's first move: one draw with room past both edges, then only a transform until the drag ends.
+        // The set of lanes stays as the drag began.
         drawLines(now, 2 * tw);
         root.classList.add("dragging");
       }
-      moved = true;
+      moved_ = true;
       const t1 = msAt(ev.clientX);
       if (handle?.classList.contains("l")) win = M.between(Math.min(t1, from.end - p0 - M.MIN_LEN), from.end - p0, now, reachStart);
       else if (handle) win = M.between(from.start, Math.max(t1, from.start + M.MIN_LEN), now, reachStart);
@@ -784,10 +803,8 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       const tf = `translateX(${dx}px) scaleX(${k})`;
       const un = k === 1 ? "" : `${1 / k} 1`;
       for (const n of nodes.values()) {
-        if (!n.track) continue;
         n.track.style.transform = tf;
-        n.end.style.scale = un;
-        n.start.style.scale = un;
+        for (const el of n.labels) el.style.scale = un;
       }
       axisTrack.style.transform = tf;
       for (const el of axisTrack.children) (el as HTMLElement).style.scale = un;
@@ -795,52 +812,48 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       drawNav(now, w);
     };
     const up = (ev: PointerEvent) => {
-      strip.removeEventListener("pointermove", move);
+      strip.removeEventListener("pointermove", move_);
       strip.removeEventListener("pointerup", up);
       strip.removeEventListener("pointercancel", up);
       dragging = false;
       root.classList.remove("dragging");
       for (const n of nodes.values()) {
-        if (!n.track) continue;
         n.track.style.transform = "";
-        n.end.style.scale = "";
-        n.start.style.scale = "";
+        for (const el of n.labels) el.style.scale = "";
       }
       axisTrack.style.transform = "";
       for (const el of axisTrack.children) (el as HTMLElement).style.scale = "";
       nowLine.style.translate = "";
-      if (!moved && !onBox && ev.type === "pointerup") {
+      if (!moved_ && !onBox && ev.type === "pointerup") {
         // A click outside the box: the window centers there, with the same length.
         win = M.settle({ len: win.len, at: t0 + win.len / 2, follow: false }, now, reachStart);
       }
-      const refollow = win.follow && folds.runs.size;
-      if (refollow) folds.runs.clear();
-      draw(true);
+      // The move ends: the set of lanes is worked out again.
+      moved();
     };
-    strip.addEventListener("pointermove", move);
+    strip.addEventListener("pointermove", move_);
     strip.addEventListener("pointerup", up);
     strip.addEventListener("pointercancel", up);
   });
   strip.addEventListener("dblclick", () => setWin(M.preset("all", win, Date.now(), reachStart)));
 
-  // ---- Rows: the pointer ----
+  // ---- Lanes: the pointer ----
 
   scroll.addEventListener("scroll", () => requestAnimationFrame(() => shown && drawLines(Date.now())));
+  // The sweep waits while the pointer is over the lanes.
+  body.addEventListener("pointerenter", () => (hover = true));
+  body.addEventListener("pointerleave", () => (hover = false));
   body.addEventListener("click", (e) => {
     const el = (e.target as HTMLElement).closest<HTMLElement>(".rec-line");
     if (!el?.dataset.key) return;
-    dom.focusBoard();
-    lightKey(el.dataset.key, false);
-    const res = (e.target as HTMLElement).closest<HTMLElement>(".rec-result");
-    if (res) return act(true, false, "result");
-    if ((e.target as HTMLElement).closest(".rec-chip")) return act(true, false, "pane");
     const l = lines.find((x) => x.key === el.dataset.key);
-    if (l?.kind === "host") return;
-    if (l && (l.kind === "lane" || l.row.kind === "fold")) return toggleFold(l);
-    act(false, false);
+    if (!l || l.kind === "host") return;
+    dom.focusBoard();
+    lightKey(l.key, false);
+    act(false);
   });
 
-  // ---- The light, folds and acts ----
+  // ---- The light and the acts ----
 
   function lightKey(key: string | null, scrollTo = true) {
     lit = key;
@@ -854,7 +867,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     drawLines(Date.now());
   }
 
-  /** Lights the line above or below. A Host block's head is not a stop. */
+  /** Lights the lane above or below. A Host block's head is not a stop. */
   function step(dir: 1 | -1) {
     const stops = lines.filter((l) => l.kind !== "host");
     if (!stops.length) return;
@@ -863,92 +876,25 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     lightKey(stops[n].key);
   }
 
-  function toggleFold(l: M.Line) {
-    if (l.kind === "host") return;
-    if (l.kind === "lane") {
-      if (!l.lane.rows.length) return;
-      folds.lanes.set(M.laneKey(l.lane), l.folded);
-    } else if (l.row.kind === "fold") folds.runs.add(l.row.run);
-    else if (l.row.finished && folds.runs.has(l.row.run)) {
-      folds.runs.delete(l.row.run);
-      lit = `fold:${M.laneKey(l.lane)}:${l.row.run}`;
-    } else return;
-    draw(true);
-  }
-
-  /** The Ledger's act for the lit line: its click, or with `alt` its icon. `prefer`: the pointer's part. */
-  function act(alt: boolean, max: boolean, prefer?: "pane" | "result") {
+  /** Goes to the lit lane's session when it runs. `max`: maximized. */
+  function act(max: boolean) {
     const l = lines.find((x) => x.key === lit);
     if (!l || l.kind === "host") return;
-    const hst = framed ? hostsNow.get(l.kind === "lane" ? l.lane.host : l.row.host) : undefined;
-    if (!hst) return actIn(l, alt, max, prefer);
-    if (!hst.up) return;
-    // A pane of another Host opens once its Host is on the page.
-    const go = hst.within(() => actIn(l, alt, max, prefer, true));
-    if (go) {
-      hst.focus();
-      go();
-    }
+    const s = l.lane.live;
+    if (!s || s.state === "done") return;
+    const hst = framed ? hostsNow.get(l.lane.host) : undefined;
+    if (hst && !hst.up) return;
+    if (hst) hst.focus();
+    closeMission(s.id, max);
   }
 
-  /** The act for line `l` in its Host. `later`: answer it as a function to run once the Host is on the page. */
-  function actIn(l: Exclude<M.Line, { kind: "host" }>, alt: boolean, max: boolean, prefer?: "pane" | "result", later = false): (() => void) | void {
-    const run = (tg: Target | null, mx: boolean) => {
-      if (!tg) return;
-      if (!later) return runTarget(tg, mx);
-      return () => runTarget(tg, mx);
-    };
-    if (l.kind === "lane") {
-      const s = l.lane.session;
-      return run(s && s.state !== "done" ? { skipper: s } as Target : null, max);
-    }
-    const x = l.row;
-    if (prefer === "result" && x.result) return run({ result: x.r }, max);
-    if (prefer === "pane" && x.look?.pane && x.look.st !== "gone") return run({ pane: x.look.pane }, max);
-    if (x.kind === "request" || x.kind === "fold") {
-      // A plan row's click opens plan.md, as in the Ledger; a lone hand-off's acts as its row.
-      if (x.look && x.r.kind === "handoff") return run(pick(taskTargets(x.look, x.finished), alt, max), max);
-      return run(x.result ? { result: x.r } : null, max);
-    }
-    if (!x.look) return;
-    return run(pick(taskTargets(x.look, x.finished), alt, max), max);
-  }
-
-  /** Maximize goes to the pane when the row has one. */
-  function pick(tg: { click: Target | null; icon: Target | null }, alt: boolean, max: boolean): Target | null {
-    if (max) return [tg.click, tg.icon].find((x) => x && "pane" in x) ?? null;
-    return alt ? tg.icon : tg.click;
-  }
-
-  function runTarget(tg: Target, max: boolean) {
-    if ("result" in tg) {
-      const r: Entry = tg.result;
-      closeMission();
-      openLedgerResult(r.uid, titleOf(r), r.hostId);
-      return;
-    }
-    closeMission("pane" in tg ? tg.pane.id : tg.skipper.id, max);
-  }
-
-  /** The next row whose state needs the person, in the Ledger's order: most urgent first, then send order. */
+  /** The next lane that waits now, the oldest wait first. */
   function nextWaiting() {
-    if (!needs.length) return;
-    const i = needs.findIndex((x) => x.key === lit);
-    lightRow(needs[(i + 1) % needs.length]);
-  }
-
-  /** Lights a row of the lanes, and opens its lane and run when a fold hides it. */
-  function lightRow(x: M.Row) {
-    if (!lines.some((l) => l.key === x.key)) {
-      folds.lanes.set(M.laneKey({ host: x.host, owner: x.lane }), true);
-      folds.runs.add(x.run);
-      dataSig = signature();
-      rebuild(Date.now());
-      layout();
-      nodes.forEach((n) => (n.sig = ""));
-      sigs.clear();
-    }
-    lightKey(x.key);
+    const waits = lines.flatMap((l) => (l.kind === "lane" && l.lane.live?.state === "waiting" ? [l.lane] : []))
+      .sort((a, b) => (M.stateNow(a)?.at ?? 0) - (M.stateNow(b)?.at ?? 0));
+    if (!waits.length) return;
+    const i = waits.findIndex((l) => l.key === lit);
+    lightKey(waits[(i + 1) % waits.length].key);
   }
 
   /** Runs a board command on the Recorder. `false`: not the Recorder's command. */
@@ -967,14 +913,9 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       case "fit": setWin(M.settle({ len, at: reachStart + len, follow: false }, now, reachStart)); return true;
       // End: to now, following, which grows from the start again.
       case "end": setWin(M.growing(win.grow ?? "today")); return true;
-      case "go": act(false, false); return true;
-      case "go-alt": act(true, false); return true;
-      case "go-max": act(false, true); return true;
-      case "space": {
-        const l = lines.find((x) => x.key === lit);
-        if (l) toggleFold(l);
-        return true;
-      }
+      case "go":
+      case "go-alt": act(false); return true;
+      case "go-max": act(true); return true;
       case "next-waiting": nextWaiting(); return true;
       // The panel and the board menu belong to Crew.
       case "panel":
@@ -987,23 +928,21 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     root,
     draw,
     run: runCommand,
-    /** Shows the Recorder, following, with the folds of the live rule. `focus`: the session to light. */
+    /** Shows the Recorder, following. `focus`: the session to light. */
     show(focus: string | null) {
       shown = true;
       root.hidden = false;
       if (!win.grow) win = M.lastN(win.len, Date.now());
       if (!flowing) flowing = requestAnimationFrame(frame);
       dataSig = "";
-      // Each open starts its wait ages again: a wait found on open shows no age.
-      states = new Map();
-      opening = true;
+      full = true;
       draw(true);
       if (focus) {
-        const l = lines.find((x) => x.kind === "row" && x.row.pane?.id === focus);
+        const l = lines.find((x) => x.kind === "lane" && (x.lane.live?.id === focus || x.lane.id === focus));
         if (l) lightKey(l.key);
       }
-      const first = lines.find((l) => l.kind !== "host");
-      if (!lit && first) lightKey(first.key);
+      const firstLane = lines.find((l) => l.kind !== "host");
+      if (!lit && firstLane) lightKey(firstLane.key);
     },
     hide() {
       shown = false;
@@ -1011,16 +950,19 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       cancelAnimationFrame(flowing);
       flowing = 0;
     },
-    /** The board closed: the person's folds go. */
+    /** The board closed: the light, the lines and what the view saw go. The logs are read again on the next open. */
     reset() {
-      folds = { lanes: new Map(), runs: new Set() };
       lit = null;
-      flowRows = [];
+      flowLanes = [];
       for (const n of nodes.values()) n.el.remove();
       nodes.clear();
+      lines = [];
+      set = new Set();
       dataSig = "";
-      states = new Map();
-      opening = true;
+      seen.clear();
+      held.clear();
+      logs.clear();
+      opened = Date.now();
     },
   };
 }

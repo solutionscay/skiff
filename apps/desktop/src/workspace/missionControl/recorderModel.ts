@@ -1,19 +1,26 @@
 /**
- * The Recorder's model (#306): the Ledger's units, the sessions, a window
- * and now, to lanes, rows, bars and links. It draws nothing and reads no
- * state: the caller passes it all, so the page test runs it alone. Words stay
- * out: rows carry ids, and recorder.ts picks the catalog lines.
+ * The Recorder's model (#306): the Host's session state log, the live
+ * sessions, a window and now, to lanes and their state bars. One lane for
+ * each session: Admiral's and each Skipper scope's lane holds each of its
+ * sessions one after the other, and each worker agent session has its own.
+ * It draws nothing and reads no state: the caller passes it all, so the page
+ * test runs it alone. Words stay out: lanes carry ids and states, and
+ * recorder.ts picks the catalog lines.
  *
  * The window follows the FM Flight Recorder model. Its day view starts at the
  * first work and grows to the right, so early work stays in place. The
- * Recorder grows it continuously: now walks right and slows, and the scale
- * eases a little on each frame, with no steps. That is how the Recorder
- * follows now ("grow"). 15m, 1h and 4h stay "the last N", with N fixed while
- * time passes.
+ * Recorder grows it continuously: now walks right and slows, with no steps.
+ * That is how the Recorder follows now ("grow"). 15m, 1h and 4h stay "the
+ * last N", with N fixed while time passes.
+ *
+ * The lanes do not jump while the person reads them. The set of lanes is the
+ * sessions that overlap the window (`laneSet`), worked out again only when
+ * the person moves the window and in the once-a-minute sweep while it
+ * follows. A session that starts joins the set (`joinSet`) and no lane
+ * leaves then. Lanes keep the tree's order, and workers their start order,
+ * so a new session appends at the end of its group.
  */
 import type { SessionInfo } from "../../platform/types";
-import type { Entry } from "../ledgerStore";
-import type { Look, State, Unit } from "../ledgerModel";
 
 // ---- The window ----
 
@@ -178,445 +185,473 @@ export function durParts(ms: number): { h: number; m: number; s: number } {
 /** How often a following window redraws: max(1 s, N / 600). */
 export const tickEvery = (len: number) => Math.max(SEC, len / 600);
 
-// ---- Lanes and rows ----
 
-/** How a bar fills. */
-export type BarKind = "pending" | "working" | "idle" | "waiting" | "need" | "done" | "failed" | "span";
-/** How the link from the rail to the row draws, weakest first after "quiet". */
-export type LinkKind = "quiet" | "held" | "dotted" | "solid" | "waiting";
-const LINK_RANK: Record<LinkKind, number> = { quiet: 0, held: 1, dotted: 2, solid: 3, waiting: 4 };
-/** The strongest of two links: waiting over working over idle and done. */
-export const strongest = (a: LinkKind, b: LinkKind) => (LINK_RANK[b] > LINK_RANK[a] ? b : a);
+// ---- The log ----
 
-/** A chip after the bar. Words come from recorder.ts by id. */
-export type Chip = "failed" | "interrupted" | "unobserved" | "gone" | "elsewhere" | "reported" | "flushed";
+/** A session of the Host's log (`session_log@1`): an id and its `started_at` name it. */
+export interface LogSession {
+  id: string;
+  started_at: number;
+  ended_at?: number | null;
+  /** `admiral`, `skipper:<scope>`, or absent for a worker. */
+  actor?: string | null;
+  agent?: string | null;
+  name?: string | null;
+  cwd: string;
+  project?: string | null;
+}
 
-export type RowKind = "request" | "handoff" | "inbound" | "task" | "fold";
+/** One change of a session's state in the log. */
+export interface LogTransition {
+  session: string;
+  at: number;
+  /** `start`, `working`, `waiting`, `idle`, `shell` or `exit`; a newer Host can add others. */
+  state: string;
+  cause?: string | null;
+  kind?: string | null;
+  msg?: string | null;
+  code?: number | null;
+}
 
-export interface Row {
+/** The `session_log` reply. */
+export interface SessionLog {
+  host_id?: string;
+  sessions: LogSession[];
+  transitions: LogTransition[];
+  truncated?: boolean;
+}
+
+// ---- States ----
+
+/** A state a bar draws. */
+export type LaneState = "working" | "waiting" | "idle" | "shell";
+const STATES = new Set<string>(["working", "waiting", "idle", "shell"]);
+
+/** A state from `at` on. `exit` ends the session. A wait carries its cause, and a reported one its kind and message. */
+export interface Point {
+  at: number;
+  state: LaneState | "exit";
+  cause?: string | null;
+  kind?: string | null;
+  msg?: string | null;
+}
+
+/** Which state wins a merge: waiting over working over idle over shell. */
+const RANK: Record<LaneState, number> = { shell: 0, idle: 1, working: 2, waiting: 3 };
+
+/** The same state, cause and kind: a new message alone is no change, as in the log. */
+const same = (a: Point, b: Point) => a.state === b.state && (a.cause ?? null) === (b.cause ?? null) && (a.kind ?? null) === (b.kind ?? null);
+
+/** A run's key: a restored session keeps its id and has a new start. */
+export const runKey = (id: string, started: number) => `${id}@${started}`;
+
+/**
+ * A live session's state as a point at `at`. `shell`: the agent exited and
+ * the shell runs in front (the caller reads it from the session).
+ */
+export function livePoint(s: SessionInfo, at: number, shell: boolean): Point {
+  if (s.state === "done") return { at, state: "exit" };
+  if (shell) return { at, state: "shell" };
+  if (s.state === "waiting") {
+    const cause = s.waiting_cause ?? null;
+    const report = cause === "report";
+    return { at, state: "waiting", cause, kind: report ? s.program_status?.kind ?? null : null, msg: report ? s.program_status?.msg ?? null : null };
+  }
+  return { at, state: s.state === "working" ? "working" : "idle" };
+}
+
+/** Adds a state the open view saw to a run's list, when it differs from the last one. Nothing follows an exit. */
+export function track(seen: Map<string, Point[]>, key: string, p: Point): void {
+  const list = seen.get(key);
+  if (!list) {
+    seen.set(key, [p]);
+    return;
+  }
+  const last = list[list.length - 1];
+  if (last.state !== "exit" && !same(last, p)) list.push(p);
+}
+
+// ---- Lanes ----
+
+/** One session on a lane: from its start to its exit, or to now while it runs. */
+export interface Run {
   key: string;
-  kind: RowKind;
-  /** The Host block the row is in: its key, "" with one Host. */
-  host: string;
-  lane: string;
-  /** The tree step under the lane head: 1 for a run's head or a lone task, 2 for its rows. */
-  depth: number;
-  r: Entry;
-  /** The Ledger's look of a task or a hand-off: its state and pane. */
-  look: Look | null;
-  st: State;
-  /** The run this row belongs to: its head's uid, or a lone task's own. */
-  run: string;
-  /** The pane chip: the session while the pane exists, else the short id. `null`: no chip. */
-  pane: { session: SessionInfo | null; id: string } | null;
-  samePane: boolean;
-  bar: { start: number; end: number; kind: BarKind };
-  /** The amber band, now only: a state in NEED on open work. */
-  band: boolean;
-  link: LinkKind;
-  /** The rail above this row, shared by every row under it in the lane. */
-  rail: LinkKind;
-  /** The need state whose word ends the bar, while open. */
-  need: State | null;
-  stalled: boolean;
-  chips: Chip[];
-  /** "N of M reported" on a head with hand-offs. */
-  reported: { count: number; total: number } | null;
-  result: boolean;
-  /** A folded run: its task count. */
-  count?: number;
-  /** The run is finished, so it can fold to one line. */
-  finished: boolean;
-  /** A wait, for the session's words: the program's kind and message. */
-  wait: { cause: string | null; kind: string | null; msg: string | null } | null;
-  /** The commit the task names, from `commit_ref`. `null`: none, or an older Host. */
-  commit: string | null;
-  /** The sends into its pane, from the ledger's deliveries. 0: unknown, from an older Host. */
-  sends: number;
+  id: string;
+  start: number;
+  /** Its exit; `null` while it runs. */
+  end: number | null;
+  /** It ended with the daemon (`lost`): a dotted end. */
+  lost: boolean;
+  /** Its states, oldest first. */
+  points: Point[];
 }
 
-export type LaneKind = "admiral" | "fleet" | "project";
+export type LaneKind = "admiral" | "fleet" | "project" | "other" | "worker";
 
-export interface LaneSeed {
-  /** The ledger owner: "grand", a project, or "fleet:<name>". */
-  owner: string;
-  /** The Skippers list's word for the live Skipper, read in its Host. */
-  word?: { key: string; text: string } | null;
-  kind: LaneKind;
-  name: string;
-  /** The live Skipper, if one runs. */
-  session: SessionInfo | null;
-}
-
-export interface Lane extends LaneSeed {
+export interface Lane {
+  /** Unique over every Host: the Host block, then the scope or the worker's run. */
+  key: string;
   /** The Host block: its key, "" with one Host. */
   host: string;
-  rows: Row[];
-  /** It has open work, so the live rule shows it open. */
-  open: boolean;
-  /** The rollup a folded head shows. */
-  waiting: number;
-  working: number;
+  kind: LaneKind;
+  /** Its group: the key of the head lane over it. A head is its own group. */
+  group: string;
+  /** The group's place in the tree's order. */
+  order: number;
+  /** A head's Skipper scope: "grand", a project, or "fleet:<name>". `null`: a worker or Other. */
+  scope: string | null;
+  /** A head's name; a worker's name as the log keeps it. */
+  name: string;
+  /** The program a worker ran, from the log. */
+  agent: string | null;
+  /** A worker's session id. */
+  id: string | null;
+  runs: Run[];
+  /** The session that runs on the lane now. */
+  live: SessionInfo | null;
+  /** The scope has a Skipper in the data, so the head shows a face. */
+  face: boolean;
 }
 
-export interface RecorderInput {
-  units: Unit[];
-  /** The Skippers in tree order: Admiral, each fleet Skipper with its projects', then the other projects'. */
-  seeds: LaneSeed[];
-  session: (id: string) => SessionInfo | undefined;
-  now: number;
-  /** The Host block's key: it starts each key, so two Hosts' rows never meet. "" with one Host. */
+/** A head in the tree's order: Admiral, each fleet with its projects, the other projects. */
+export interface Group {
+  scope: string;
+  kind: "admiral" | "fleet" | "project";
+  name: string;
+}
+
+export interface LaneInput {
+  /** The Host block's key: it starts each lane key. "" with one Host. */
   host?: string;
+  /** The log for the window, and when it was read. `null`: the Host has none. */
+  log: SessionLog | null;
+  asOf: number;
+  /** The live sessions. */
+  live: SessionInfo[];
+  /** Sessions the open view saw that are gone from the list now. */
+  gone?: SessionInfo[];
+  /** The states the open view saw, by run key. */
+  seen: ReadonlyMap<string, Point[]>;
+  /** When the view opened: with no log, a lane starts there. */
+  opened: number;
+  groups: Group[];
+  /** The project of a folder. `known`: the Host's mapping in the log. */
+  projectOf: (cwd: string, known: string | null) => string | null;
+  /** The program is a known agent. */
+  isAgent: (program: string | null | undefined) => boolean;
+  /** The live session runs or ran an agent. */
+  liveAgent: (s: SessionInfo) => boolean;
+  /** Session ids a ledger task joins. */
+  tasked: ReadonlySet<string>;
+  /** Admiral's name. */
+  admiral: string;
 }
-
-const ms = (s: string | null | undefined) => (s ? Date.parse(s) : NaN);
-
-/** Where a bar ends: a done row at `updated_at` (Decision 3), open work at now. */
-export function barEnd(r: Entry, now: number): number {
-  return r.state === "done" ? ms(r.updated_at) : now;
-}
-
-/** A task's bar, link, band and chips by the state table. */
-export function taskMarks(l: Look, now: number): Pick<Row, "bar" | "band" | "link" | "need" | "stalled" | "chips" | "wait"> {
-  const r = l.r;
-  const s = l.pane;
-  const start = ms(r.sent_at);
-  const end = barEnd(r, now);
-  const chips: Chip[] = [];
-  const out = (kind: BarKind, link: LinkKind, band = false, need: State | null = null) => ({
-    bar: { start, end, kind }, band, link, need, chips,
-    stalled: kind === "working" && !!s?.program_status?.stalled,
-    wait: band && s ? { cause: s.waiting_cause ?? null, kind: s.program_status?.kind ?? null, msg: s.program_status?.msg ?? null } : null,
-  });
-  if (r.elsewhere) {
-    chips.push("elsewhere");
-    return r.state === "done" ? out("done", held(r)) : out(r.state === "pending" ? "pending" : "idle", "dotted");
-  }
-  if (r.state === "done") {
-    // Failed wins; a pane that went says so before the outcome it left.
-    if (r.outcome === "failed") chips.push("failed");
-    else if (r.gone_at) chips.push("gone");
-    else if (r.outcome === "interrupted" || r.outcome === "unobserved") chips.push(r.outcome);
-    if (!r.result_exists && r.flushed_at) chips.push("flushed");
-    return out(r.outcome === "failed" ? "failed" : "done", held(r));
-  }
-  switch (l.st) {
-    case "pending": return out("pending", "dotted");
-    case "approval":
-    case "blocked": return out("waiting", "waiting", true, l.st);
-    case "interrupted":
-    case "gone":
-    case "exited": return out("need", "waiting", true, l.st);
-    default: return s?.state === "working" ? out("working", "solid") : out("idle", "dotted");
-  }
-}
-
-/** A done row's link: dotted grey while its result waits to be reported, else quiet. */
-const held = (r: Entry): LinkKind => (r.reported_at ? "quiet" : "held");
-
-/** A head's span: its `sent_at` to its `closed_at`, a done hand-off's `updated_at`, else now. */
-function spanOf(r: Entry, now: number): { start: number; end: number; kind: BarKind } {
-  const end = r.closed_at ? ms(r.closed_at) : r.state === "done" ? ms(r.updated_at) : now;
-  return { start: ms(r.sent_at), end, kind: "span" };
-}
-
-/** A hand-off's link from its own row: out (sent) dotted, in work solid, done held or quiet; waiting when a task under it waits. */
-function handoffLink(l: Look): LinkKind {
-  const r = l.r;
-  if ((l.kids ?? []).some((k) => k.st !== "done" && k.r.state !== "done" && WAITS_ON_YOU.has(k.st))) return "waiting";
-  if (r.state === "done") return held(r);
-  return r.state === "sent" ? "dotted" : "solid";
-}
-
-const WAITS_ON_YOU = new Set<State>(["approval", "blocked", "interrupted", "gone", "exited"]);
 
 /** The key prefix of a Host block. */
 const hk = (host: string) => (host ? `${host}|` : "");
 
-function blank(kind: RowKind, host: string, lane: string, r: Entry, run: string, depth: number): Row {
-  return {
-    key: `${hk(host)}${kind}:${r.uid}`, kind, host, lane, depth, r, look: null, st: "sent", run: hk(host) + run, pane: null, samePane: false,
-    bar: { start: ms(r.sent_at), end: ms(r.sent_at), kind: "span" }, band: false, link: "quiet", rail: "quiet",
-    need: null, stalled: false, chips: [], reported: null, result: r.result_exists, finished: r.bucket === "finished", wait: null,
-    commit: r.commit_ref?.trim() || null, sends: r.sends ?? 0,
+const isHead = (l: Lane) => l.kind !== "worker";
+const first = (l: Lane) => l.runs[0]?.start ?? 0;
+
+/** The tree's order: the groups in order, each head first, then its workers oldest first. Never by state or name. */
+export function byTree(a: Lane, b: Lane): number {
+  return a.order - b.order || Number(isHead(b)) - Number(isHead(a)) || first(a) - first(b) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+}
+
+/**
+ * Every lane the data can show, in the tree's order: a head for each group,
+ * a lane for each Skipper scope with its sessions one after the other, and
+ * one for each worker agent session. A plain shell gets none.
+ */
+export function buildLanes(inp: LaneInput): Lane[] {
+  const host = inp.host ?? "";
+  const pre = hk(host);
+  type Info = { run: Run; actor: string | null; agent: string | null; name: string | null; cwd: string; project: string | null; live: SessionInfo | null };
+  const infos = new Map<string, Info>();
+  const byId = new Map<string, Info[]>();
+  const add = (info: Info) => {
+    infos.set(info.run.key, info);
+    const list = byId.get(info.run.id) ?? [];
+    list.push(info);
+    byId.set(info.run.id, list);
   };
-}
+  for (const s of inp.log?.sessions ?? []) {
+    add({
+      run: { key: runKey(s.id, s.started_at), id: s.id, start: s.started_at, end: s.ended_at ?? null, lost: false, points: [] },
+      actor: s.actor ?? null, agent: s.agent ?? null, name: s.name ?? null, cwd: s.cwd, project: s.project ?? null, live: null,
+    });
+  }
+  for (const list of byId.values()) list.sort((a, b) => a.run.start - b.run.start);
+  // A transition belongs to the session with its id and the newest start at or before it.
+  for (const tr of inp.log?.transitions ?? []) {
+    const list = byId.get(tr.session);
+    if (!list) continue;
+    let info: Info | null = null;
+    for (const x of list) if (x.run.start <= tr.at) info = x;
+    if (!info) continue;
+    if (tr.state === "exit") {
+      info.run.end ??= tr.at;
+      info.run.lost = tr.cause === "lost";
+    } else if (STATES.has(tr.state)) {
+      info.run.points.push({ at: tr.at, state: tr.state as LaneState, cause: tr.cause ?? null, kind: tr.kind ?? null, msg: tr.msg ?? null });
+    }
+  }
+  const gone = new Set((inp.gone ?? []).map((s) => runKey(s.id, s.started_at)));
+  for (const s of [...inp.live, ...(inp.gone ?? [])]) {
+    const key = runKey(s.id, s.started_at);
+    let info = infos.get(key);
+    if (!info) {
+      // With no log, the view knows a session's states from the time it opened.
+      const start = inp.log ? s.started_at : Math.max(s.started_at, inp.opened);
+      info = { run: { key, id: s.id, start, end: null, lost: false, points: [] }, actor: null, agent: null, name: null, cwd: s.cwd, project: null, live: null };
+      add(info);
+    }
+    if (!gone.has(key)) info.live = s;
+    if (s.coordinator) info.actor = "admiral";
+    else if (s.skipper) info.actor ??= `skipper:${s.skipper}`;
+  }
+  // The states the open view saw after the log was read.
+  for (const info of infos.values()) {
+    const points = info.run.points;
+    for (const p of inp.seen.get(info.run.key) ?? []) {
+      if (inp.log && p.at <= inp.asOf) continue;
+      if (p.state === "exit") {
+        info.run.end ??= p.at;
+        break;
+      }
+      const last = points[points.length - 1];
+      if (!last || (p.at >= last.at && !same(last, p))) points.push(p);
+    }
+  }
 
-function taskRow(l: Look, host: string, lane: string, run: string, depth: number, prev: Entry | null, now: number, finished: boolean): Row {
-  const r = l.r;
-  const row = blank("task", host, lane, r, run, depth);
-  Object.assign(row, taskMarks(l, now));
-  row.look = l;
-  row.st = l.st;
-  row.finished = finished;
-  row.pane = r.elsewhere || !r.pane_id ? null : { session: l.pane, id: r.pane_id };
-  row.samePane = !!r.pane_id && !r.elsewhere && prev?.pane_id === r.pane_id;
-  row.band = row.band && r.state !== "done";
-  return row;
-}
-
-/** "N of M reported" over a head's hand-offs. `null`: it has none. */
-function reportCount(kids: Look[]): Row["reported"] {
-  const hs = kids.filter((k) => k.r.kind === "handoff");
-  return hs.length ? { count: hs.filter((k) => !!k.r.reported_at).length, total: hs.length } : null;
-}
-
-/** The lanes and their rows, before folds. Rows in a lane keep the ledger's order. */
-export function buildLanes(input: RecorderInput): Lane[] {
-  const { units, seeds, now } = input;
-  const host = input.host ?? "";
   const lanes = new Map<string, Lane>();
-  const lane = (owner: string): Lane => {
-    let l = lanes.get(owner);
+  const order = new Map(inp.groups.map((g, i) => [g.scope, i]));
+  let extra = inp.groups.length;
+  const head = (scope: string, kind: Group["kind"], name: string): Lane => {
+    const key = `${pre}scope:${scope}`;
+    let l = lanes.get(key);
     if (!l) {
-      const kind: LaneKind = owner === "grand" ? "admiral" : owner.startsWith("fleet:") ? "fleet" : "project";
-      l = { owner, kind, host, name: owner.startsWith("fleet:") ? owner.slice(6) : owner, session: null, rows: [], open: false, waiting: 0, working: 0 };
-      lanes.set(owner, l);
+      l = { key, host, kind, group: key, order: order.get(scope) ?? extra++, scope, name, agent: null, id: null, runs: [], live: null, face: kind !== "project" };
+      lanes.set(key, l);
     }
     return l;
   };
-  for (const s of seeds) Object.assign(lane(s.owner), s);
-
-  /** A hand-off's tasks, in the target's lane under a row with the hand-off's title. */
-  const inbound = (h: Look, finished: boolean) => {
-    const target = lane(h.r.project);
-    const head = blank("inbound", host, target.owner, h.r, h.r.uid, 1);
-    head.look = h;
-    head.st = h.st;
-    head.bar = spanOf(h.r, now);
-    head.link = handoffLink(h);
-    head.finished = finished;
-    target.rows.push(head);
-    let prev: Entry | null = null;
-    for (const k of h.kids ?? []) {
-      target.rows.push(taskRow(k, host, target.owner, h.r.uid, 2, prev, now, finished));
-      prev = k.r;
+  for (const g of inp.groups) head(g.scope, g.kind, g.name);
+  const other = (): Lane => {
+    const key = `${pre}other`;
+    let l = lanes.get(key);
+    if (!l) {
+      l = { key, host, kind: "other", group: key, order: Number.MAX_SAFE_INTEGER, scope: null, name: "", agent: null, id: null, runs: [], live: null, face: false };
+      lanes.set(key, l);
     }
+    return l;
   };
-
-  for (const u of units) {
-    const finished = !!u.closed;
-    const owner = lane(u.r.owner);
-    if (u.look && u.r.kind === "task") {
-      owner.rows.push(taskRow(u.look, host, owner.owner, u.r.uid, 1, null, now, finished));
+  const sorted = [...infos.values()].sort((a, b) => a.run.start - b.run.start);
+  for (const info of sorted) {
+    const { run, actor, live } = info;
+    const scoped = actor === "admiral" ? "grand" : actor?.startsWith("skipper:") ? actor.slice("skipper:".length) : null;
+    if (scoped) {
+      const fleet = scoped.startsWith("fleet:");
+      const l = head(scoped, scoped === "grand" ? "admiral" : fleet ? "fleet" : "project", scoped === "grand" ? inp.admiral : fleet ? scoped.slice("fleet:".length) : scoped);
+      l.runs.push(run);
+      l.face = true;
+      if (live && live.state !== "done") l.live = live;
       continue;
     }
-    // A run with a head: the request line, then its rows.
-    const kids = u.look ? [] : u.kids ?? [];
-    const req = blank("request", host, owner.owner, u.r, u.r.uid, 1);
-    req.look = u.look ?? null;
-    req.st = u.st;
-    req.bar = spanOf(u.r, now);
-    req.finished = finished;
-    req.reported = reportCount(kids);
-    if (u.look) {
-      // A lone hand-off: its request line, and its tasks in the target's lane.
-      req.link = handoffLink(u.look);
-      if (u.r.reported_at) req.chips.push("reported");
-      owner.rows.push(req);
-      inbound(u.look, finished);
-      continue;
-    }
-    owner.rows.push(req);
-    let prev: Entry | null = null;
-    for (const k of kids) {
-      if (k.r.kind === "handoff") {
-        const row = blank("handoff", host, owner.owner, k.r, u.r.uid, 2);
-        row.look = k;
-        row.st = k.st;
-        row.bar = spanOf(k.r, now);
-        row.link = handoffLink(k);
-        row.finished = finished;
-        if (k.r.reported_at) row.chips.push("reported");
-        owner.rows.push(row);
-        inbound(k, finished);
-        prev = null;
-        continue;
-      }
-      owner.rows.push(taskRow(k, host, owner.owner, u.r.uid, 2, prev, now, finished));
-      prev = k.r;
-    }
-    req.link = owner.rows.filter((x) => x.run === req.run && x !== req).reduce<LinkKind>((a, x) => strongest(a, x.link), "quiet");
-    // A plan whose tasks are all done, not yet closed: its line ends where its last task ended, not at its own stamp.
-    if (!u.r.closed_at && u.r.state === "done" && kids.length) {
-      req.bar.end = Math.max(req.bar.start, ...owner.rows.filter((x) => x.run === req.run && x !== req).map((x) => x.bar.end));
-    }
+    const agentic = inp.isAgent(info.agent) || inp.tasked.has(run.id) || (!!live && inp.liveAgent(live));
+    if (!agentic) continue;
+    const project = inp.projectOf(info.cwd, info.project);
+    const g = (project && lanes.get(`${pre}scope:${project}`)) || other();
+    const key = `${pre}w:${run.key}`;
+    lanes.set(key, { key, host, kind: "worker", group: g.key, order: g.order, scope: null, name: info.name ?? "", agent: info.agent, id: run.id, runs: [run], live, face: false });
   }
-
-  // Lane order: the seeds' order, then owners with no Skipper the tree knows, Admiral first.
-  const order = seeds.map((s) => s.owner);
-  const rest = [...lanes.keys()].filter((o) => !order.includes(o)).sort((a, b) => (a === "grand" ? -1 : b === "grand" ? 1 : a.localeCompare(b)));
-  const out = [...order, ...rest].map((o) => lanes.get(o)!);
-  for (const l of out) {
-    // The rail above a row carries the strongest link of the rows under it.
-    let rail: LinkKind = "quiet";
-    for (let i = l.rows.length - 1; i >= 0; i--) {
-      rail = strongest(rail, l.rows[i].link);
-      l.rows[i].rail = rail;
-    }
-    // A lane stays open while its Skipper runs, or while it has open work or an open pane.
-    l.open = (!!l.session && l.session.state !== "done") || l.rows.some((x) => !x.finished || livePane(x));
-    l.waiting = l.rows.filter((x) => x.kind === "task" && x.band).length;
-    l.working = l.rows.filter((x) => x.kind === "task" && x.bar.kind === "working").length;
-  }
-  // A hand-off into a lane with a wait: amber up through the sender's lane to Admiral.
-  for (const l of out) {
-    for (const x of l.rows) {
-      if (x.kind !== "inbound" || x.link !== "waiting") continue;
-      const from = lanes.get(x.r.owner);
-      if (!from) continue;
-      for (const y of from.rows) if (y.r.uid === x.r.uid || y.run === hk(host) + x.r.parent) y.rail = "waiting";
-    }
-  }
-  return out;
+  return [...lanes.values()].sort(byTree);
 }
 
-/** The row's pane is still an open session: it has not exited. */
-export const livePane = (x: Row) => !!x.pane?.session && x.pane.session.state !== "done";
+// ---- The lane set ----
+
+export const runEnd = (r: Run, now: number) => r.end ?? now;
+
+/** The lane has a session whose interval overlaps `[start, end]`. A live session overlaps every window that holds now. */
+export const overlaps = (l: Lane, start: number, end: number, now: number) => l.runs.some((r) => r.start <= end && runEnd(r, now) >= start);
 
 /**
- * The row is at rest, so it draws dimmed in place: a done or idle task, a
- * finished head, a folded run. A wait, work, a failure and pending work draw
- * at full strength.
+ * The lanes for a window: each lane with a session that overlaps it, and the
+ * head of each group with a worker that does, so its workers keep their
+ * place. No other.
  */
-export function quiet(x: Row): boolean {
-  if (x.kind === "fold") return true;
-  if (x.kind === "task") return x.bar.kind === "idle" || x.bar.kind === "done";
-  return x.finished || x.st === "done";
-}
-
-/** The lane head is at rest: its Skipper is idle or gone, and no row of the lane works or waits. */
-export const quietLane = (l: Lane) =>
-  (!l.session || l.session.state === "idle" || l.session.state === "done") && !l.working && !l.waiting;
-
-/** A lane's key in the folds and the lines: its Host block and owner. */
-export const laneKey = (l: { host: string; owner: string }) => `${hk(l.host)}${l.owner}`;
-
-/** The folds the person made, until the view closes. `runs` clears when the window follows again. */
-export interface Folds {
-  /** Lanes the person folded (false) or opened (true), by `laneKey`. */
-  lanes: Map<string, boolean>;
-  /** Finished runs the person opened. */
-  runs: Set<string>;
-}
-
-/** A visible line: a Host block's head, a lane head or a row. */
-export type Line =
-  | { kind: "host"; key: string; host: string }
-  | { kind: "lane"; key: string; lane: Lane; folded: boolean }
-  | { kind: "row"; key: string; lane: Lane; row: Row };
-
-/**
- * The lines on screen. Only closed work folds: a lane folds to its head when
- * its Skipper does not run and it has no open work and no run with an open pane; a
- * finished run folds to one line at its time when none of its panes is still
- * open. An open row stays in place, dimmed when at rest. The person's folds win.
- */
-export function visibleLines(lanes: Lane[], folds: Folds): Line[] {
-  const out: Line[] = [];
-  // A run with an open pane in any lane stays unfolded: its sessions are still there.
-  const live = new Set(lanes.flatMap((l) => l.rows).filter((x) => x.kind === "task" && livePane(x)).map((x) => x.run));
+export function laneSet(lanes: Lane[], start: number, end: number, now: number): Set<string> {
+  const out = new Set<string>();
   for (const l of lanes) {
-    const folded = !(folds.lanes.get(laneKey(l)) ?? (l.open || l.rows.some((x) => live.has(x.run))));
-    out.push({ kind: "lane", key: `lane:${laneKey(l)}`, lane: l, folded: folded && l.rows.length > 0 });
-    if (folded) continue;
-    const done = new Set<string>();
-    for (const x of l.rows) {
-      if (!x.finished || live.has(x.run) || folds.runs.has(x.run) || (x.kind === "task" && x.depth === 1)) {
-        out.push({ kind: "row", key: x.key, lane: l, row: x });
-        continue;
-      }
-      if (done.has(x.run)) continue;
-      done.add(x.run);
-      const run = l.rows.filter((y) => y.run === x.run);
-      const head = run[0];
-      const fold: Row = {
-        ...head, key: `fold:${laneKey(l)}:${x.run}`, kind: "fold", depth: 1, pane: null, samePane: false, band: false,
-        bar: { start: head.bar.start, end: Math.max(...run.map((y) => y.bar.end)), kind: "span" },
-        // A hand-off's tasks are in the target's lane: the count reads the run in every lane.
-        count: lanes.flatMap((y) => y.rows).filter((y) => y.run === x.run && y.kind === "task").length, chips: [], need: null, stalled: false,
-      };
-      out.push({ kind: "row", key: fold.key, lane: l, row: fold });
-    }
+    if (!overlaps(l, start, end, now)) continue;
+    out.add(l.key);
+    if (l.kind === "worker") out.add(l.group);
   }
   return out;
 }
 
-// ---- The next wait ----
-
-/** The needs, most urgent first: the Ledger's order. */
-export const URGENT: State[] = ["approval", "blocked", "interrupted", "gone", "exited"];
-
-/** The task rows that need the person now, most urgent first, then in send order. */
-export function needRows(lanes: Lane[]): Row[] {
-  return lanes.flatMap((l) => l.rows).filter((x) => x.kind === "task" && x.band)
-    .sort((a, b) => URGENT.indexOf(a.st) - URGENT.indexOf(b.st) || a.r.id - b.r.id);
+/** The set after a session starts: each lane that shows stays, and each lane that overlaps the window joins. None leaves. */
+export function joinSet(prev: ReadonlySet<string>, lanes: Lane[], start: number, end: number, now: number): Set<string> {
+  const out = new Set(prev);
+  for (const k of laneSet(lanes, start, end, now)) out.add(k);
+  return out;
 }
 
-// ---- State spans: what the open view saw ----
+/** The lanes of a set, in the tree's order. */
+export const shownLanes = (lanes: Lane[], set: ReadonlySet<string>) => lanes.filter((l) => set.has(l.key));
 
-/** The state a task's bar shows, as its history counts it: work, a wait, or rest. */
-export type SegKind = "working" | "waiting" | "idle";
+/**
+ * The lane that takes the light when the lit lane leaves: the lane above it
+ * in its group that still shows, else its group's head. `null`: none shows.
+ */
+export function passLight(before: Lane[], set: ReadonlySet<string>, lit: string): string | null {
+  const i = before.findIndex((l) => l.key === lit);
+  if (i < 0) return null;
+  const group = before[i].group;
+  for (let j = i - 1; j >= 0; j--) if (before[j].group === group && set.has(before[j].key)) return before[j].key;
+  return set.has(group) ? group : null;
+}
 
-/** One state of a task from `from` on. `known`: the open view saw it start; else it was there when the view opened. */
+// ---- Thin lanes ----
+
+/** A worker lane's height, and a thin one's, in px at zoom 1. */
+export const LANE_H = 20;
+export const THIN_H = 10;
+/** The workers go back to 20 px only with this many lanes to spare. */
+const SPARE = 4;
+
+/**
+ * All workers go thin when more of them show than fit in the scroll view at
+ * 20 px (`room`), and back only when they fit with four lanes to spare, so it
+ * does not flip. The caller asks only when the set of lanes changes.
+ */
+export const thinNext = (prev: boolean, workers: number, room: number) => (prev ? workers + SPARE > room : workers > room);
+
+// ---- Bars ----
+
+/** A state span on a bar, in px from the window's start. */
 export interface Seg {
-  kind: SegKind;
+  x0: number;
+  x1: number;
+  state: LaneState;
   from: number;
-  known: boolean;
+  to: number;
+  cause: string | null;
+  kind: string | null;
+  msg: string | null;
 }
 
-/** A task's state for its history. `null`: not one the history counts (pending, done, failed). */
-export function segKind(x: Row): SegKind | null {
-  if (x.kind !== "task") return null;
-  if (x.band || x.bar.kind === "waiting") return "waiting";
-  if (x.bar.kind === "working") return "working";
-  if (x.bar.kind === "idle" || x.bar.kind === "need") return "idle";
-  return null;
+/** A session's bar in the window: its place, its spans, and how it ends. */
+export interface Bar {
+  run: Run;
+  x0: number;
+  x1: number;
+  segs: Seg[];
+  /** It exited in the data. */
+  ended: boolean;
+  lost: boolean;
 }
+
+/** The first point after `at`, by binary search. */
+function after(points: Point[], at: number): number {
+  let lo = 0;
+  let hi = points.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (points[mid].at <= at) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/** A wait keeps at least this width in px. */
+export const MIN_WAIT = 2;
 
 /**
- * Each task's states since the view opened, by row key (Decision 4: in
- * memory only). A task the view first sees gets one state from its send: it
- * was there when the view opened (`opening`), so its start is not known, or
- * it came while the view was open. A change adds a state from `now`. A task
- * that ends keeps its history. Nothing is stored past the view.
+ * A session's bar at the window's scale. `tw`: the timeline's width in px.
+ * `least`: a bar's least width (`minBar`). `margin`: px past each edge that
+ * still draw, for a navigator drag. The bar starts at the session's start and
+ * ends at its exit, else at now. A span narrower than 1 px merges into the
+ * stronger neighbor; a wait is never merged away and keeps 2 px. `null`: the
+ * session is not in the window.
  */
-export function trackStates(prev: ReadonlyMap<string, Seg[]>, rows: Row[], now: number, opening: boolean): Map<string, Seg[]> {
-  const out = new Map<string, Seg[]>();
-  for (const x of rows) {
-    if (x.kind !== "task") continue;
-    const k = segKind(x);
-    const h = prev.get(x.key);
-    if (!h) {
-      if (k) out.set(x.key, [{ kind: k, from: x.bar.start, known: !opening }]);
-    } else out.set(x.key, k && h[h.length - 1].kind !== k ? [...h, { kind: k, from: now, known: true }] : h);
+export function barOf(r: Run, start: number, end: number, now: number, tw: number, least: number, margin = 0): Bar | null {
+  const stop = runEnd(r, now);
+  const k = tw / Math.max(1, end - start);
+  const x = (ms: number) => (ms - start) * k;
+  const bx0 = x(r.start);
+  const bx1 = Math.max(x(stop), bx0 + least);
+  const lo = -margin;
+  const hi = tw + margin;
+  if (bx1 < lo || bx0 > hi) return null;
+  const clip = (v: number) => Math.min(hi, Math.max(lo, v));
+  const from = start - margin / k;
+  const to = end + margin / k;
+  const raw: Seg[] = [];
+  const push = (p: Point | null, a: number, b: number) => {
+    if (b < from || a > to) return;
+    const state: LaneState = p && p.state !== "exit" ? p.state : "idle";
+    raw.push({ x0: clip(x(a)), x1: clip(x(b)), state, from: a, to: b, cause: p?.cause ?? null, kind: p?.kind ?? null, msg: p?.msg ?? null });
+  };
+  const pts = r.points;
+  // Before the first state the log holds: idle.
+  if (!pts.length || pts[0].at > r.start) push(null, r.start, Math.min(stop, pts[0]?.at ?? stop));
+  for (let i = Math.max(0, after(pts, Math.max(from, r.start)) - 1); i < pts.length; i++) {
+    const a = Math.max(pts[i].at, r.start);
+    if (a > to || a > stop) break;
+    push(pts[i], a, Math.min(pts[i + 1]?.at ?? stop, stop));
+  }
+  const segs: Seg[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const s = raw[i];
+    const prev = segs[segs.length - 1];
+    if (s.state !== "waiting" && s.x1 - s.x0 < 1) {
+      const next = raw[i + 1];
+      if (prev && (!next || RANK[prev.state] >= RANK[next.state])) prev.x1 = Math.max(prev.x1, s.x1);
+      else if (next) next.x0 = Math.min(next.x0, s.x0);
+      else segs.push(s);
+      continue;
+    }
+    if (prev && prev.state === s.state && prev.state !== "waiting" && prev.x1 >= s.x0 - 0.01) {
+      prev.x1 = s.x1;
+      prev.to = s.to;
+      continue;
+    }
+    segs.push(s);
+  }
+  if (!segs.length) segs.push({ x0: clip(bx0), x1: clip(bx1), state: "idle", from: r.start, to: stop, cause: null, kind: null, msg: null });
+  const last = segs[segs.length - 1];
+  last.x1 = Math.max(last.x1, clip(bx1));
+  for (const s of segs) if (s.state === "waiting") s.x1 = Math.max(s.x1, s.x0 + MIN_WAIT);
+  return { run: r, x0: clip(bx0), x1: clip(bx1), segs, ended: r.end !== null, lost: r.lost };
+}
+
+/** A label after a mark: where it starts, and the px it may take. */
+export interface Place {
+  seg: Seg;
+  x: number;
+  room: number;
+}
+
+/** A label is not drawn when less than this many px of it fit. */
+export const MIN_LABEL = 24;
+
+/** Each wait's label: after its span, up to the next wait or the window's end. None where less than 24 px fit. */
+export function waitLabels(bars: Bar[], tw: number): Place[] {
+  const waits = bars.flatMap((b) => b.segs.filter((s) => s.state === "waiting"));
+  const out: Place[] = [];
+  for (let i = 0; i < waits.length; i++) {
+    const x = waits[i].x1;
+    const room = Math.min(waits[i + 1]?.x0 ?? tw, tw) - x;
+    if (x >= 0 && room >= MIN_LABEL) out.push({ seg: waits[i], x, room });
   }
   return out;
 }
 
-/**
- * The spans a bar draws over its own color, up to `end`. An open task: each
- * past state that differs from the state now, so the bar reads work, the
- * wait, then work again, each at its true length. An ended task: only its
- * waits. With no history the bar keeps one color.
- */
-export function spansOf(h: Seg[] | undefined, x: Row, end: number): { kind: SegKind; from: number; to: number }[] {
-  if (!h) return [];
-  const now = segKind(x);
-  const out: { kind: SegKind; from: number; to: number }[] = [];
-  for (let i = 0; i < h.length; i++) {
-    const s = h[i];
-    const last = i === h.length - 1;
-    if (now ? last || s.kind === now : s.kind !== "waiting") continue;
-    const from = Math.max(s.from, x.bar.start);
-    const to = Math.min(last ? end : h[i + 1].from, end);
-    if (to > from) out.push({ kind: s.kind, from, to });
-  }
-  return out;
-}
-
-/** How long the task has waited, when the open view saw the wait start. `null`: not waiting, or it waited before the view opened. */
-export function waitAge(h: Seg[] | undefined, now: number): number | null {
-  const s = h?.[h.length - 1];
-  return s && s.kind === "waiting" && s.known ? now - s.from : null;
+/** The lane's state now: its live session's last point. `null`: nothing runs on it. */
+export function stateNow(l: Lane): Point | null {
+  if (!l.live) return null;
+  const key = runKey(l.live.id, l.live.started_at);
+  const r = l.runs.find((x) => x.key === key);
+  return r?.points[r.points.length - 1] ?? null;
 }

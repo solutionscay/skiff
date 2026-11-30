@@ -1,77 +1,176 @@
-// The Recorder's model (#306): bar ends, the state table, "same pane", the window, the tick steps and the state spans.
+// The Recorder's model (#306): session lanes from the log and the live sessions, the lane set over time, bars, thin lanes and the window.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as M from "../src/workspace/missionControl/recorderModel.ts";
 
 const NOW = Date.parse("2026-11-29T10:00:00Z");
 const MIN = 60_000;
-const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d+Z$/, "Z");
+const HOUR = 60 * MIN;
 
-let id = 0;
-function row(extra: Record<string, unknown> = {}): any {
-  id++;
-  return {
-    id, uid: `u${id}`, kind: "task", owner: "web", parent: null, pane_id: `pane${id}xxxxxxxx`, pane_gen: null, project: "web",
-    task: "Do it", sent_at: iso(NOW - 30 * MIN), title: null, state: "sent", updated_at: iso(NOW - 10 * MIN), reported_at: null,
-    closed_at: null, bucket: "working", gone_at: null, elsewhere: false, result_exists: false, flushed_at: null, outcome: null, ...extra,
-  };
+const live = (id: string, started: number, extra: Record<string, unknown> = {}): any => ({ id, started_at: started, state: "working", cwd: "/src/web", ...extra });
+const groups: M.Group[] = [{ scope: "grand", kind: "admiral", name: "Admiral" }, { scope: "web", kind: "project", name: "web" }, { scope: "api", kind: "project", name: "api" }];
+
+function lanes(extra: Partial<M.LaneInput> = {}): M.Lane[] {
+  return M.buildLanes({
+    log: null, asOf: 0, live: [], seen: new Map(), opened: NOW - 10 * HOUR, groups,
+    projectOf: (cwd, known) => known ?? (cwd.startsWith("/src/web") ? "web" : cwd.startsWith("/src/api") ? "api" : null),
+    isAgent: (p) => ["claude", "codex"].includes(p ?? ""), liveAgent: () => true, tasked: new Set(), admiral: "Admiral", ...extra,
+  });
 }
-const session = (state: string, extra: Record<string, unknown> = {}): any => ({ id: "s", state, started_at: 1, ...extra });
-const look = (r: any, st: string, pane: any = null): any => ({ r, st, pane, where: "" });
+const sess = (id: string, started: number, extra: Partial<M.LogSession> = {}): M.LogSession => ({ id, started_at: started, cwd: "/src/web", agent: "claude", ...extra });
+const tr = (session: string, at: number, state: string, extra: Partial<M.LogTransition> = {}): M.LogTransition => ({ session, at, state, ...extra });
+const keys = (ls: M.Lane[], set: Set<string>) => M.shownLanes(ls, set).map((l) => l.key);
 
-test("a done bar ends at updated_at, an open one at now", () => {
-  const done = row({ state: "done" });
-  assert.equal(M.barEnd(done, NOW), NOW - 10 * MIN);
-  assert.equal(M.barEnd(row(), NOW), NOW);
-  assert.equal(M.taskMarks(look(done, "done"), NOW).bar.end, NOW - 10 * MIN);
+test("the lanes are exactly the sessions that overlap the window; a head shows for its workers; a restarted Skipper keeps its lane", () => {
+  const log: M.SessionLog = {
+    sessions: [
+      sess("adm", NOW - 8 * HOUR, { actor: "admiral" }),
+      sess("skweb", NOW - 6 * HOUR, { actor: "skipper:web", ended_at: NOW - 5 * HOUR }),
+      sess("skweb", NOW - 4 * HOUR, { actor: "skipper:web" }),
+      sess("old", NOW - 7 * HOUR, { ended_at: NOW - 6.5 * HOUR }),
+      sess("w1", NOW - 3 * HOUR, { ended_at: NOW - 2 * HOUR, cwd: "/src/api", project: "api" }),
+      sess("sh", NOW - 3 * HOUR, { agent: "bash" }),
+      sess("far", NOW - 2 * HOUR, { cwd: "/elsewhere" }),
+    ],
+    transitions: [],
+  };
+  const ls = lanes({ log, asOf: NOW, live: [live("adm", NOW - 8 * HOUR, { coordinator: true }), live("skweb", NOW - 4 * HOUR, { skipper: "web" }), live("sh", NOW - 3 * HOUR)], liveAgent: () => false });
+  const web = ls.find((l) => l.key === "scope:web")!;
+  assert.equal(web.runs.length, 2, "one lane for the scope, a bar for each session");
+  assert.equal(ls.some((l) => l.id === "sh"), false, "a plain shell gets no lane");
+  // The last hour: the live sessions and their heads; the ended ones are gone; a worker in no project sits under Other.
+  assert.deepEqual(keys(ls, M.laneSet(ls, NOW - HOUR, NOW, NOW)), ["scope:grand", "scope:web", "other", `w:far@${NOW - 2 * HOUR}`]);
+  // 3 h back: the api worker shows, with its project head that has no Skipper (no face); `old` does not overlap.
+  const back = M.shownLanes(ls, M.laneSet(ls, NOW - 3.5 * HOUR, NOW - 2.5 * HOUR, NOW));
+  assert.deepEqual(back.map((l) => l.key), ["scope:grand", "scope:web", "scope:api", `w:w1@${NOW - 3 * HOUR}`]);
+  assert.equal(back[2].face, false);
+  assert.equal(back[1].face, true);
+  // Between the two web Skippers, the scope's lane still shows: its first session ended in the window.
+  assert.ok(M.laneSet(ls, NOW - 5.5 * HOUR, NOW - 4.5 * HOUR, NOW).has("scope:web"));
+  assert.ok(!M.laneSet(ls, NOW - 4.9 * HOUR, NOW - 4.5 * HOUR, NOW).has("scope:web"));
 });
 
-test("each state draws its row of the state table", () => {
-  const marks = (r: any, st: string, s: any = null) => M.taskMarks(look(r, st, s), NOW);
-  const m = (r: any, st: string, s: any = null) => { const x = marks(r, st, s); return [x.bar.kind, x.link, x.band]; };
-  assert.deepEqual(m(row({ state: "pending" }), "pending"), ["pending", "dotted", false]);
-  assert.deepEqual(m(row(), "sent", session("working")), ["working", "solid", false]);
-  assert.deepEqual(m(row(), "sent", session("idle")), ["idle", "dotted", false]);
-  assert.deepEqual(m(row(), "approval", session("waiting")), ["waiting", "waiting", true]);
-  assert.deepEqual(m(row({ state: "blocked" }), "blocked", session("idle")), ["waiting", "waiting", true]);
-  for (const st of ["interrupted", "gone", "exited"]) assert.deepEqual(m(row(), st), ["need", "waiting", true], st);
-  assert.deepEqual(m(row({ state: "done" }), "done"), ["done", "held", false]);
-  assert.deepEqual(m(row({ state: "done", reported_at: iso(NOW) }), "done"), ["done", "quiet", false]);
-  const failed = marks(row({ state: "done", outcome: "failed" }), "done");
-  assert.deepEqual([failed.bar.kind, failed.chips], ["failed", ["failed"]]);
-  assert.deepEqual(marks(row({ state: "done", outcome: "unobserved" }), "done").chips, ["unobserved"]);
-  const gone = marks(row({ state: "done", gone_at: iso(NOW) }), "gone");
-  assert.deepEqual([gone.bar.kind, gone.chips, gone.band], ["done", ["gone"], false]);
-  const away = marks(row({ elsewhere: true }), "sent");
-  assert.deepEqual([away.bar.kind, away.chips, away.link], ["idle", ["elsewhere"], "dotted"]);
-  // "stalled" only on a working bar, from the program's status now.
-  assert.equal(marks(row(), "sent", session("working", { program_status: { state: "working", stalled: true } })).stalled, true);
-  // The wait words come from the session while it waits; nothing stays once it ends.
-  const wait = marks(row(), "approval", session("waiting", { program_status: { state: "blocked", kind: "permission", msg: "Bash" } }));
-  assert.deepEqual(wait.wait, { cause: null, kind: "permission", msg: "Bash" });
-  assert.equal(marks(row(), "sent", session("working")).wait, null);
+test("a new session appends at the end of its group, and no lane leaves or moves when it starts", () => {
+  const a = live("a", NOW - 2 * HOUR);
+  const b = live("b", NOW - HOUR, { state: "done" });
+  const sk = live("sk", NOW - 3 * HOUR, { skipper: "api", cwd: "/src/api" });
+  const seen = new Map<string, M.Point[]>([[M.runKey("b", b.started_at), [{ at: NOW - HOUR, state: "working" }, { at: NOW - 30 * MIN, state: "exit" }]]]);
+  const before = lanes({ live: [a, b, sk], seen });
+  const set = M.laneSet(before, NOW - 15 * MIN, NOW, NOW);
+  assert.ok(!set.has(`w:b@${b.started_at}`), "b ended before the window");
+  const shown = keys(before, set);
+  // A worker starts in web; b's lane would be gone anyway; the api group keeps its place.
+  const c = live("c", NOW - 10);
+  const after = lanes({ live: [a, b, sk, c], seen });
+  const joined = M.joinSet(set, after, NOW - 15 * MIN, NOW, NOW);
+  const order = keys(after, joined);
+  assert.deepEqual(order, ["scope:web", `w:a@${a.started_at}`, `w:c@${c.started_at}`, "scope:api"]);
+  assert.deepEqual(order.filter((k) => shown.includes(k)), shown, "the other lanes keep their order");
 });
 
-test("a row after one on the same pane reads same pane; a hand-off's tasks go to the target's lane", () => {
-  const plan = row({ kind: "plan", owner: "grand", pane_id: null });
-  const a = row({ parent: plan.uid, owner: "grand", pane_id: "same-pane-1" });
-  const b = row({ parent: plan.uid, owner: "grand", pane_id: "same-pane-1" });
-  const ho = row({ kind: "handoff", owner: "grand", project: "web", pane_id: "skipper" });
-  const k = row({ parent: ho.uid, owner: "web", pane_id: "p9" });
-  const units: any[] = [
-    { r: plan, st: "sent", kids: [look(a, "sent"), look(b, "sent")], closed: null, working: true },
-    { r: ho, st: "sent", look: { ...look(ho, "sent"), kids: [look(k, "approval", session("waiting"))] }, closed: null, working: false },
-  ];
-  const seeds: M.LaneSeed[] = [{ owner: "grand", kind: "admiral", name: "Admiral", session: null }, { owner: "web", kind: "project", name: "web", session: null }];
-  const lanes = M.buildLanes({ units, seeds, session: () => undefined, now: NOW });
-  const grand = lanes[0].rows;
-  assert.deepEqual(grand.map((x) => [x.kind, x.samePane]), [["request", false], ["task", false], ["task", true], ["request", false]]);
-  // The wait under the hand-off: amber up the sender's rail to Admiral.
-  assert.equal(grand[3].rail, "waiting");
-  const web = lanes[1].rows;
-  assert.deepEqual(web.map((x) => [x.kind, x.band]), [["inbound", false], ["task", true]]);
-  // The request line spans the head's sent_at to now while open.
-  assert.deepEqual([grand[0].bar.start, grand[0].bar.end], [Date.parse(plan.sent_at), NOW]);
+test("a task's end changes no lane; an ended session keeps its lane until the sweep passes its exit", () => {
+  const w = live("w", NOW - 2 * HOUR, { cwd: "/src/web" });
+  const withTask = lanes({ live: [w], tasked: new Set(["w"]), liveAgent: () => false });
+  const set = M.laneSet(withTask, NOW - 15 * MIN, NOW, NOW);
+  // The task ends: the ledger no longer joins the open session's task now, but it ran an agent (the log says so).
+  const log: M.SessionLog = { sessions: [sess("w", w.started_at)], transitions: [tr("w", w.started_at, "start"), tr("w", w.started_at + 1000, "working")] };
+  const done = lanes({ log, asOf: NOW, live: [w], liveAgent: () => false });
+  assert.deepEqual(keys(done, M.joinSet(set, done, NOW - 15 * MIN, NOW, NOW)), keys(withTask, set));
+  // The session exits now: the join keeps its lane; a later sweep (15 min on) drops it.
+  const exited = lanes({ log: { ...log, sessions: [sess("w", w.started_at, { ended_at: NOW })], transitions: [...log.transitions, tr("w", NOW, "exit", { cause: "exit" })] }, asOf: NOW, live: [] });
+  const kept = M.joinSet(set, exited, NOW - 14 * MIN, NOW + MIN, NOW + MIN);
+  assert.ok(kept.has(`w:w@${w.started_at}`));
+  assert.ok(!M.laneSet(exited, NOW + MIN, NOW + 16 * MIN, NOW + 16 * MIN).has(`w:w@${w.started_at}`));
+});
+
+test("past waits come from the log at their true length, with their kind; a lane enters the window in its state at the window's start", () => {
+  const s0 = NOW - 3 * HOUR;
+  const log: M.SessionLog = {
+    sessions: [sess("w", s0, { ended_at: NOW - HOUR })],
+    transitions: [
+      tr("w", s0 + 10 * MIN, "working"),
+      tr("w", NOW - 2 * HOUR, "waiting", { cause: "report", kind: "permission", msg: "Bash" }),
+      tr("w", NOW - 2 * HOUR + 7 * MIN, "working"),
+      tr("w", NOW - 90 * MIN, "shell", { code: 0 }),
+      tr("w", NOW - HOUR, "exit", { cause: "lost" }),
+    ],
+  };
+  // The view opened after the session ended: the log alone draws it.
+  const [lane] = lanes({ log, asOf: NOW, opened: NOW }).filter((l) => l.kind === "worker");
+  const start = NOW - 2.5 * HOUR;
+  const end = NOW - 0.5 * HOUR;
+  const tw = 1200;
+  const bar = M.barOf(lane.runs[0], start, end, NOW, tw, M.minBar(end - start))!;
+  assert.deepEqual(bar.segs.map((s) => s.state), ["working", "waiting", "working", "shell"]);
+  assert.equal(bar.segs[0].x0 + 0, 0, "it enters at the left edge, working as its last row before the window says");
+  const wait = bar.segs[1];
+  assert.equal(wait.to - wait.from, 7 * MIN, "the wait keeps its true length");
+  assert.deepEqual([wait.kind, wait.msg, wait.cause], ["permission", "Bash", "report"]);
+  assert.ok(Math.abs(wait.x1 - wait.x0 - (7 * MIN / (end - start)) * tw) < 0.01);
+  assert.equal(bar.lost, true);
+  assert.ok(Math.abs(bar.x1 - (1.5 * HOUR / (end - start)) * tw) < 0.01, "the bar ends at the exit");
+  assert.deepEqual(M.waitLabels([bar], tw).map((p) => p.seg), [wait]);
+});
+
+test("minimum widths: a 5-second session shows in a Today window, a short wait keeps 2 px, a short span merges into the stronger neighbor", () => {
+  const start = NOW - 10 * HOUR;
+  const tw = 1000;
+  const least = M.minBar(10 * HOUR);
+  assert.equal(least, 8);
+  const brief: M.Run = { key: "b", id: "b", start: NOW - 5 * HOUR, end: NOW - 5 * HOUR + 5000, lost: false, points: [{ at: NOW - 5 * HOUR, state: "working" }] };
+  const b = M.barOf(brief, start, NOW, NOW, tw, least)!;
+  assert.ok(b.x1 - b.x0 >= 8);
+  assert.ok(b.segs[b.segs.length - 1].x1 - b.x0 >= 8);
+  // 36 s is 1 px here: a 10 s wait keeps 2 px; a 10 s idle between work merges into work.
+  const p0 = NOW - 6 * HOUR;
+  const run: M.Run = {
+    key: "r", id: "r", start: p0, end: null, lost: false, points: [
+      { at: p0, state: "working" }, { at: p0 + HOUR, state: "idle" }, { at: p0 + HOUR + 10_000, state: "working" },
+      { at: p0 + 2 * HOUR, state: "waiting", cause: "bell" }, { at: p0 + 2 * HOUR + 10_000, state: "idle" },
+    ],
+  };
+  const r = M.barOf(run, start, NOW, NOW, tw, least)!;
+  assert.deepEqual(r.segs.map((s) => s.state), ["working", "waiting", "idle"]);
+  assert.ok(Math.abs(r.segs[1].x1 - r.segs[1].x0 - M.MIN_WAIT) < 1e-9);
+  assert.equal(r.segs[1].to - r.segs[1].from, 10_000);
+  // Out of the window: no bar.
+  assert.equal(M.barOf(brief, NOW - HOUR, NOW, NOW, tw, 4), null);
+});
+
+test("thin lanes: all workers go thin when they do not fit, and back only with four lanes to spare", () => {
+  assert.equal(M.thinNext(false, 30, 30), false);
+  assert.equal(M.thinNext(false, 31, 30), true);
+  assert.equal(M.thinNext(true, 28, 30), true, "fits, but not with four to spare: stays thin");
+  assert.equal(M.thinNext(true, 26, 30), false);
+  // 40 workers in a 30-lane view: each one a thin lane, none folded away.
+  const ws = Array.from({ length: 40 }, (_, i) => live(`w${i}`, NOW - HOUR + i * 1000));
+  const ls = lanes({ live: ws });
+  const shown = M.shownLanes(ls, M.laneSet(ls, NOW - 15 * MIN, NOW, NOW)).filter((l) => l.kind === "worker");
+  assert.equal(shown.length, 40);
+  assert.equal(M.thinNext(false, shown.length, 30), true);
+});
+
+test("the states the open view saw: a change adds a point, a message alone does not, nothing follows an exit; a lit lane that leaves passes its light up", () => {
+  const seen = new Map<string, M.Point[]>();
+  const s = live("w", NOW - HOUR, { state: "waiting", waiting_cause: "report", program_status: { state: "blocked", kind: "question", msg: "Which?" } });
+  M.track(seen, "k", M.livePoint(s, NOW - 3 * MIN, false));
+  M.track(seen, "k", M.livePoint({ ...s, program_status: { ...s.program_status, msg: "Other text" } }, NOW - 2 * MIN, false));
+  M.track(seen, "k", M.livePoint({ ...s, state: "working", waiting_cause: null }, NOW - MIN, false));
+  M.track(seen, "k", M.livePoint({ ...s, state: "done" }, NOW, false));
+  M.track(seen, "k", M.livePoint({ ...s, state: "working" }, NOW + 1, false));
+  assert.deepEqual(seen.get("k")!.map((p) => [p.state, p.kind ?? null]), [["waiting", "question"], ["working", null], ["exit", null]]);
+  assert.equal(M.livePoint(s, NOW, true).state, "shell");
+  // With no log, a lane draws what the view saw from when it opened.
+  const [lane] = lanes({ live: [{ ...s, state: "done" }], seen: new Map([[M.runKey("w", s.started_at), seen.get("k")!]]), opened: NOW - 3 * MIN }).filter((l) => l.kind === "worker");
+  assert.equal(lane.runs[0].start, NOW - 3 * MIN);
+  assert.equal(lane.runs[0].end, NOW);
+  const ws = [live("a", NOW - 3 * HOUR), live("b", NOW - 2 * HOUR), live("c", NOW - HOUR)];
+  const ls = lanes({ live: ws });
+  const all = M.shownLanes(ls, M.laneSet(ls, NOW - MIN, NOW, NOW));
+  const without = new Set(all.map((l) => l.key).filter((k) => !k.startsWith("w:b@")));
+  assert.equal(M.passLight(all, without, `w:b@${NOW - 2 * HOUR}`), `w:a@${NOW - 3 * HOUR}`);
+  without.delete(`w:a@${NOW - 3 * HOUR}`);
+  assert.equal(M.passLight(all, without, `w:b@${NOW - 2 * HOUR}`), "scope:web");
 });
 
 test("a following window keeps its length and pad as time passes; back stops it, near now follows again", () => {
@@ -101,27 +200,6 @@ test("a following window keeps its length and pad as time passes; back stops it,
   assert.equal(M.range(home, NOW).start, reach);
 });
 
-test("closed work folds only when its panes are gone; an open pane stays in place, dimmed", () => {
-  const closedAt = iso(NOW - 5 * MIN);
-  const ho = row({ kind: "handoff", owner: "grand", project: "web", pane_id: "skipper", state: "done", closed_at: closedAt, bucket: "finished" });
-  const k = row({ parent: ho.uid, owner: "web", state: "done", outcome: "succeeded", closed_at: null, bucket: "finished" });
-  const unit = (pane: any): any => ({ r: ho, st: "done", look: { ...look(ho, "done"), kids: [look(k, "done", pane)] }, closed: closedAt, working: false });
-  const lanesOf = (pane: any, skipper: any) => M.buildLanes({
-    units: [unit(pane)], session: () => undefined, now: NOW,
-    seeds: [{ owner: "grand", kind: "admiral", name: "Admiral", session: null }, { owner: "web", kind: "project", name: "web", session: skipper }],
-  });
-  const kinds = (lanes: M.Lane[]) => M.visibleLines(lanes, { lanes: new Map(), runs: new Set() })
-    .map((l) => (l.kind === "row" ? l.row.kind : l.kind === "lane" ? `lane${l.folded ? "-folded" : ""}` : l.kind));
-  // The task's pane is still an open session: nothing folds, and the done row draws dimmed.
-  const open = lanesOf(session("idle"), session("idle"));
-  assert.deepEqual(kinds(open), ["lane", "request", "lane", "inbound", "task"]);
-  assert.equal(M.quiet(open[1].rows[1]), true);
-  assert.equal(M.quietLane(open[1]), true);
-  // The pane exited: the run folds. The Skipper still runs, so its lane stays open; Admiral's, with no session, folds.
-  assert.deepEqual(kinds(lanesOf(session("done"), session("idle"))), ["lane-folded", "lane", "fold"]);
-  // No Skipper, no open pane, closed work: the lane folds to its head.
-  assert.deepEqual(kinds(lanesOf(session("done"), null)), ["lane-folded", "lane-folded"]);
-});
 
 test("a growing window stays on its start and widens smoothly: now walks right, with no jumps", () => {
   const start = NOW;
@@ -161,35 +239,4 @@ test("ticks take the round step that gives eight labels or fewer", () => {
   assert.equal(M.tickStep(24 * 60 * MIN), 3 * 60 * MIN);
   assert.deepEqual(M.ticks(5 * MIN + 1, 20 * MIN, 5 * MIN), [10 * MIN, 15 * MIN, 20 * MIN]);
   assert.deepEqual([M.minBar(60 * MIN), M.minBar(4 * 60 * MIN), M.minBar(8 * 60 * MIN)], [4, 8, 8]);
-});
-
-test("the next wait takes the Ledger's order; a bar shows the states the open view saw, each at its true length", () => {
-  const units: any[] = [
-    { r: row({ id: 900 }), st: "exited", look: look(row({ id: 900 }), "exited"), closed: null },
-    { r: row({ id: 901 }), st: "approval", look: look(row({ id: 901 }), "approval", session("waiting")), closed: null },
-    { r: row({ id: 902, state: "blocked" }), st: "blocked", look: look(row({ id: 902, state: "blocked" }), "blocked", session("idle")), closed: null },
-    { r: row({ id: 903 }), st: "approval", look: look(row({ id: 903 }), "approval", session("waiting")), closed: null },
-  ];
-  const lanes = M.buildLanes({ units, seeds: [], session: () => undefined, now: NOW });
-  assert.deepEqual(M.needRows(lanes).map((x) => [x.st, x.r.id]), [["approval", 901], ["approval", 903], ["blocked", 902], ["exited", 900]]);
-  // A task the view saw at work, then asking approval, then at work again.
-  const t = row({ id: 950 });
-  const at = (st: string, ses: any, now: number) =>
-    M.buildLanes({ units: [{ r: t, st, look: look(t, st, ses), closed: null }], seeds: [], session: () => undefined, now })[0].rows[0];
-  let h = M.trackStates(new Map(), [at("sent", session("working"), NOW)], NOW, true);
-  assert.deepEqual(h.get(at("sent", session("working"), NOW).key), [{ kind: "working", from: Date.parse(t.sent_at), known: false }]);
-  h = M.trackStates(h, [at("approval", session("waiting"), NOW + MIN)], NOW + MIN, false);
-  const k = at("approval", session("waiting"), NOW + MIN).key;
-  assert.equal(M.waitAge(h.get(k), NOW + 2 * MIN), MIN);
-  h = M.trackStates(h, [at("sent", session("working"), NOW + 3 * MIN)], NOW + 3 * MIN, false);
-  // Work, the wait for its 2 min, then work: the bar's own color is work, the wait draws over it.
-  assert.deepEqual(M.spansOf(h.get(k), at("sent", session("working"), NOW + 4 * MIN), NOW + 4 * MIN), [{ kind: "waiting", from: NOW + MIN, to: NOW + 3 * MIN }]);
-  // Done: the bar is grey, and keeps its wait.
-  const done = { ...at("sent", session("idle"), NOW + 5 * MIN), bar: { start: Date.parse(t.sent_at), end: NOW + 5 * MIN, kind: "done" as const } };
-  assert.deepEqual(M.spansOf(h.get(k), done, NOW + 5 * MIN), [{ kind: "waiting", from: NOW + MIN, to: NOW + 3 * MIN }]);
-  // A wait already there when the view opened: no age, and one color. A task the view never saw: one color.
-  const open = M.trackStates(new Map(), [at("approval", session("waiting"), NOW)], NOW, true);
-  assert.equal(M.waitAge(open.get(k), NOW + MIN), null);
-  assert.deepEqual(M.spansOf(open.get(k), at("approval", session("waiting"), NOW + MIN), NOW + MIN), []);
-  assert.deepEqual(M.spansOf(undefined, at("sent", session("working"), NOW), NOW), []);
 });
