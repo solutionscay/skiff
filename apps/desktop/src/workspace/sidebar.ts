@@ -4,6 +4,7 @@ import { ctxMenu } from "../ui/contextMenu";
 import type { MenuEntry } from "../ui/menu";
 import { showError } from "../ui/alerts";
 import { canDisconnect, connection, disconnect, focusConnection, orderedConnections, titleOfHost } from "../app/connections";
+import { keepPressedClick } from "./pressClick";
 import { clipboardAllowed, loadHosts, manageHost, toggleClipboard } from "../app/hosts";
 import { hostIcon } from "../app/hostsPanel";
 import { pageRoute, routeOf, withinHost } from "../platform/invoke";
@@ -71,6 +72,7 @@ export function renderSidebar() {
       for (const event of ["pointerdown","focusin","contextmenu","click"]) {
         tree.addEventListener(event,() => focusConnection(c,false),true);
       }
+      keepPressedClick(tree);
       section.append(head,tree);
       sections.set(c.entry,section);
     }
