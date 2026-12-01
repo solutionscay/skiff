@@ -232,8 +232,7 @@ export type BoardCommand =
   | "settings" | "usage"
   | "skipper"
   | "view"
-  | "page-back" | "page-fwd" | "end"
-  | "region" | "region-back";
+  | "page-back" | "page-fwd" | "end";
 
 const ACTIONS: Record<string, BoardCommand> = {
   palette: "search",
@@ -258,7 +257,7 @@ const ACTIONS: Record<string, BoardCommand> = {
  * Left, Right, Home and End move the caret. `searchText`: the search
  * has text. Esc in the search, or with text in it, clears the search and
  * gives the keys back to the board; else it closes. Shift+Enter, Page Up,
- * Page Down, End, Tab and Shift+Tab mean something on the Recorder only. `+` takes Shift on
+ * Page Down and End mean something on the Recorder only. `+` takes Shift on
  * most layouts, so Shift does not stop it. `null`: not the board's key.
  */
 export function boardCommand(key: string, action: string | null, inSearch: boolean, searchText: boolean, mods: { ctrl: boolean; shift: boolean; alt: boolean; meta: boolean }): BoardCommand | null {
@@ -266,8 +265,6 @@ export function boardCommand(key: string, action: string | null, inSearch: boole
   if (key === "Escape") return searchText || inSearch ? "clear-search" : "close";
   if (key === "Enter") return mods.shift && !mods.ctrl && !mods.alt && !mods.meta ? "go-alt" : "go";
   if (key === "+" && !inSearch && !mods.ctrl && !mods.alt && !mods.meta) return "zoom-in";
-  // Tab and Shift+Tab: the next or the last region of the view. Only the Recorder has more than one.
-  if (key === "Tab" && !inSearch && !mods.ctrl && !mods.alt && !mods.meta) return mods.shift ? "region-back" : "region";
   if (mods.ctrl || mods.shift || mods.alt || mods.meta) return null;
   if (key === "ArrowDown") return "down";
   if (key === "ArrowUp") return "up";

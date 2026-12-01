@@ -20,10 +20,6 @@
  * key, and draw only in the scroll view plus one screen above and below.
  * Nothing folds. A window change is instant.
  *
- * Needs you and Results sit in a column at the right of the lanes, above
- * the navigator, from the same rows and model as the Ledger. Tab and
- * Shift+Tab step the keys through the lanes, the column and the navigator.
- *
  * Tasks come from the Ledger's rows and model (`taskLook`, `taskTargets`). A
  * task is a bracket under its worker's bar, from its send to its end, with a
  * send tick from its owner's lane; a hand-off is a bracket on its target
@@ -37,9 +33,9 @@ import { S, sessions } from "../../app/state";
 import { h, setAttr, setText } from "../../ui/dom";
 import { move, still } from "../../ui/motion";
 import { t, tn } from "../../i18n";
-import { axisTime, clockTime, dateTime, daysAgo, zoneOffset } from "../../i18n/time";
+import { axisTime, clockTime, zoneOffset } from "../../i18n/time";
 import { generation as ledgerGen, ledgerRows, titleOf, type Entry } from "../ledgerStore";
-import { NEED, needWord, sections, taskLook, taskTargets, units, type Look, type Target } from "../ledgerModel";
+import { needWord, taskLook, taskTargets, type Look, type Target } from "../ledgerModel";
 import { openLedgerResult } from "../../terminal/peek";
 import { fuzzy, locate, scopeName, taskTitle } from "../model";
 import { skipperFace } from "../skipperFace";
@@ -105,20 +101,6 @@ interface MarkInfo {
   reported: { count: number; total: number } | null;
 }
 
-/** A row of Needs you or Results. `hst`: the RecHost's key. `light`: the lane or bracket it lights. */
-interface SideRow {
-  key: string;
-  kind: "need" | "wait" | "result";
-  hst: string;
-  light: string | null;
-  /** The task's row and look; none on a lane that waits. */
-  r?: Entry;
-  look?: Look;
-  /** The lane that waits, on a "wait" row; the task's lane on a "need" row. */
-  lane?: M.Lane;
-  since?: number | null;
-}
-
 /** The result icon, as on a Ledger row. */
 const RESULT_ICON = '<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M2 .65h4L8.35 3v6.35H2z"/><path d="M5.8.65V3.2h2.55"/></svg>';
 
@@ -159,21 +141,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   box.append(h("span", "rec-handle l"), h("span", "rec-handle r"));
   strip.append(stripTicks, stripNow, box);
   foot.append(footName, strip);
-  // Needs you and Results: a column at the right of the lanes, above the navigator.
-  const side = h("div", "rec-side");
-  side.tabIndex = -1;
-  const needsHead = h("div", "rec-side-head");
-  const needsList = h("div", "rec-side-list rec-needs");
-  const resultsHead = h("div", "rec-side-head");
-  const resultsList = h("div", "rec-side-list rec-results");
-  needsList.setAttribute("role", "list");
-  resultsList.setAttribute("role", "list");
-  needsList.setAttribute("aria-label", t("skippers.wordNeeds"));
-  resultsList.setAttribute("aria-label", t("recorder.results"));
-  side.append(needsHead, needsList, resultsHead, resultsList);
-  const upper = h("div", "rec-upper");
-  upper.append(scroll, side);
-  main.append(upper, foot);
+  main.append(scroll, foot);
   root.append(main);
   parent.append(root);
 
@@ -211,11 +179,6 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   let dragging = false;
   let hover = false;
   let shown = false;
-  /** Needs you and Results, and the column's lit row. */
-  let needRows: SideRow[] = [];
-  let resultRows: SideRow[] = [];
-  let sideLit: string | null = null;
-  let sideSig = "";
   /** The brackets, by key, and by the lane they draw on, in send order. */
   const marks = new Map<string, MarkInfo>();
   let marksByLane = new Map<string, M.TaskMark[]>();
@@ -402,9 +365,6 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     marks.clear();
     const starts: number[] = [];
     const days: (number | undefined)[] = [];
-    const needTasks: M.NeedTask[] = [];
-    const needInfo = new Map<string, SideRow>();
-    const results: (M.ResultIn & { row: SideRow })[] = [];
     for (const hst of hosts) {
       if (!hst.up) continue;
       const key = framed ? hst.key : "";
@@ -437,24 +397,6 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
           const plan = m.plan ? byUid.get(m.plan) : undefined;
           marks.set(m.key, { mark: m, hst: hst.key, r, look: taskLook(r), planTitle: m.planFirst && plan ? titleOf(plan) : null, reported });
         }
-        // Needs you: the tasks in NEED, as the Ledger counts them (work not closed), at their place in the Ledger's list.
-        const order = new Map<string, number>();
-        const sec = sections(units(null));
-        for (const u of [...sec.working, ...sec.open]) for (const l of u.kids ?? (u.look ? [u.look] : [])) for (const k of [l, ...(l.kids ?? [])]) if (!order.has(k.r.uid)) order.set(k.r.uid, order.size);
-        for (const r of rows) {
-          if (r.kind === "plan" || r.schedule) continue;
-          const mk = M.markKey(key, r.uid);
-          const lane = marks.has(mk) ? ls.find((l) => l.key === marks.get(mk)!.mark.lane) ?? null : null;
-          if (r.bucket !== "finished") {
-            const look = taskLook(r);
-            if (NEED[look.st]) {
-              const since = M.needSince(look.st, lane, r, now);
-              needTasks.push({ key: `need:${mk}`, host: key, id: r.id, order: order.get(r.uid) ?? null, lane: lane?.key ?? null, since });
-              needInfo.set(`need:${mk}`, { key: `need:${mk}`, kind: "need", hst: hst.key, light: marks.has(mk) ? mk : lane?.key ?? null, r, look, lane: lane ?? undefined, since });
-            }
-          }
-          results.push({ key: `res:${mk}`, id: r.id, kind: r.kind, state: r.state, result_exists: r.result_exists, updated_at: r.updated_at, row: { key: `res:${mk}`, kind: "result", hst: hst.key, light: marks.has(mk) ? mk : lane?.key ?? null, r, look: taskLook(r) } });
-        }
         return ls;
       });
       all.push(...block);
@@ -468,15 +410,6 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       }
     }
     reachStart = M.reachOf(days, now, Math.min(now, ...starts));
-    const blockOf = (hk: string) => (framed ? hk : "");
-    const hstOf = new Map(hosts.map((x) => [blockOf(x.key), x.key]));
-    needRows = M.needsList(needTasks, all, hosts.map((x) => blockOf(x.key))).map((n) => {
-      if (n.kind === "task") return needInfo.get(n.key)!;
-      const lane = all.find((l) => l.key === n.lane)!;
-      return { key: n.key, kind: "wait", hst: hstOf.get(n.host) ?? "", light: lane.key, lane, since: n.since };
-    });
-    resultRows = M.resultsList(results).map((x) => x.row);
-    if (sideLit && ![...needRows, ...resultRows].some((x) => x.key === sideLit)) sideLit = null;
   }
 
   /** The set of lanes for the window now: worked out again, or with the lanes that joined. Lays the lines out when it changed. */
@@ -771,7 +704,6 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
    */
   function drawLines(now: number, margin = 0) {
     lastTimeDraw = now;
-    if (!margin) drawSide(now);
     root.classList.toggle("narrow", narrow());
     root.style.setProperty("--name-w", `${nameW()}px`);
     const top = scroll.scrollTop;
@@ -1111,7 +1043,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       e.stopPropagation();
       dom.focusBoard();
       lightKey(task.dataset.key, false);
-      if (chip) runTarget(marks.get(task.dataset.key)!.hst, { result: marks.get(task.dataset.key)!.r }, false);
+      if (chip) runTarget(marks.get(task.dataset.key)!, { result: marks.get(task.dataset.key)!.r }, false);
       else act(false);
       return;
     }
@@ -1122,150 +1054,6 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     dom.focusBoard();
     lightKey(l.key, false);
     act(false);
-  });
-
-  // ---- Needs you and Results ----
-
-  /** Today's time, else the date and time. */
-  const when = (ms: number) => (daysAgo(ms) === 0 ? clockTime(ms) : dateTime(ms));
-
-  /** The outcome's word on a Results row. */
-  const OUTCOME: Record<string, () => string> = { failed: () => t("recorder.failed"), interrupted: () => t("recorder.interrupted"), unobserved: () => t("recorder.unobserved") };
-  const outcomeWord = (o: string) => OUTCOME[o]?.() ?? t("state.done");
-
-  /** A row's words: a need's word, the wait's words and its age; a lane's wait and its age. */
-  function needWords(x: SideRow, now: number): string[] {
-    const out: string[] = [];
-    if (x.look) out.push(needWord(x.look.st) ?? "");
-    const p = x.lane ? M.stateNow(x.lane) : null;
-    if (p?.state === "waiting" && (x.kind === "wait" || x.look?.st === "approval")) out.push(waitText({ cause: p.cause ?? null, kind: p.kind ?? null, msg: p.msg ?? null }));
-    if (x.since != null) out.push(dur(now - x.since));
-    return out.filter(Boolean);
-  }
-
-  /** The row's title: the task's, or the lane's name. */
-  const rowTitle = (x: SideRow) => (x.r ? titleOf(x.r) : x.lane ? laneName(x.lane) : "");
-
-  /** The face or mark at the row's start: the task owner's face, a Skipper lane's face, a worker's agent mark. */
-  function rowMark(x: SideRow): Node {
-    const hst = hostsNow.get(x.hst);
-    const run = <T,>(fn: () => T) => (hst ? hst.within(fn) : fn());
-    if (x.r) return run(() => skipperFace(x.r!.owner === "grand" ? null : x.r!.owner, 20));
-    const l = x.lane!;
-    if (l.kind === "worker") return l.live ? agentIcon(l.live, 12) : programIcon(l.agent, 12);
-    return run(() => skipperFace(l.kind === "admiral" ? null : l.scope, 20));
-  }
-
-  function sideItem(x: SideRow, cls: string, words: string[], low: Node[] = []): HTMLElement {
-    const el = h("div", `rec-item ${cls}` + (x.key === sideLit ? " lit" : ""));
-    el.dataset.key = x.key;
-    el.id = `rec-side-${CSS.escape(x.key)}`;
-    el.setAttribute("role", "listitem");
-    const top = h("div", "rec-item-line");
-    top.append(h("span", "rec-item-title", rowTitle(x)));
-    if (x.r && x.look?.pane) top.append(agentIcon(x.look.pane, 12));
-    if (x.kind === "result") {
-      const b = h("button", "rec-result");
-      b.type = "button";
-      b.tabIndex = -1;
-      b.innerHTML = RESULT_ICON;
-      b.title = t("ledger.openResult");
-      b.setAttribute("aria-label", t("ledger.openResult"));
-      top.append(b);
-    }
-    const line = h("div", "rec-item-line rec-item-words");
-    line.append(...(words.length ? [h("span", "rec-item-said", words.join(" · "))] : []), ...low);
-    el.append(rowMark(x), top, line);
-    el.setAttribute("aria-label", [rowTitle(x), ...words, ...low.map((n) => n.textContent ?? "")].filter(Boolean).join(", "));
-    return el;
-  }
-
-  /** A Needs you row. Amber only while its session waits now: live state, not the ledger. */
-  function needItem(x: SideRow, now: number): HTMLElement {
-    const live = x.lane?.live?.state === "waiting" && (x.kind === "wait" || x.look?.st === "approval");
-    return sideItem(x, "rec-need" + (live ? " band" : ""), needWords(x, now));
-  }
-
-  /** A Results row: the outcome, the commit chip and the time; the result chip at the end of the title line. */
-  function resultItem(x: SideRow): HTMLElement {
-    const r = x.r!;
-    const c = M.resultChips(r);
-    const low: HTMLElement[] = [h("span", "rec-item-outcome" + (c.outcome === "failed" ? " f" : ""), outcomeWord(c.outcome))];
-    if (c.commit) {
-      const el = h("span", "rec-commit", c.commit);
-      el.title = r.commit_ref!;
-      low.push(el);
-    }
-    if (c.at !== null) low.push(h("span", "rec-item-at", when(c.at)));
-    return sideItem(x, "rec-res", [], low);
-  }
-
-  /** Draws the column when what it shows changed. */
-  function drawSide(now: number) {
-    const ages = needRows.map((x) => (x.since != null ? dur(now - x.since) : null));
-    const sig = JSON.stringify([
-      needRows.map((x) => [x.key, x.look?.st, x.r ? titleOf(x.r) : x.lane ? laneName(x.lane) : "", x.lane?.live?.state, x.lane ? M.stateNow(x.lane) : null, x.look?.pane?.id]),
-      ages, resultRows.map((x) => [x.key, x.r!.updated_at, x.r!.outcome, x.r!.commit_ref, titleOf(x.r!)]), sideLit, z(), clockTime(0), daysAgo(0, now),
-    ]);
-    root.classList.toggle("stacked", root.clientWidth > 0 && root.clientWidth < 900 * z());
-    if (sig === sideSig) return;
-    sideSig = sig;
-    needsHead.replaceChildren(h("span", "", t("skippers.wordNeeds")), ...(needRows.length ? [h("span", "rec-side-count", String(needRows.length))] : []));
-    needsList.replaceChildren(...needRows.map((x) => needItem(x, now)));
-    resultsHead.replaceChildren(h("span", "", t("recorder.results")), ...(resultRows.length ? [h("span", "rec-side-count", String(resultRows.length))] : []));
-    resultsList.replaceChildren(...resultRows.map(resultItem));
-    if (sideLit) side.setAttribute("aria-activedescendant", `rec-side-${CSS.escape(sideLit)}`);
-    else side.removeAttribute("aria-activedescendant");
-  }
-
-  const sideRows = () => [...needRows, ...resultRows];
-  const inSide = () => document.activeElement === side;
-
-  /** Lights a row of the column, and its lane or bracket in the lanes. */
-  function lightSide(key: string | null) {
-    sideLit = key;
-    const x = sideRows().find((y) => y.key === key);
-    if (x?.light) lightKey(x.light);
-    else drawSide(Date.now());
-    const el = key ? side.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`) : null;
-    el?.scrollIntoView({ block: "nearest" });
-  }
-
-  /** A row's act, as the Ledger's: Enter its click, Shift+Enter its icon, maximize the pane. A lane that waits: its session. */
-  function actSide(x: SideRow, alt: boolean, max: boolean) {
-    if (x.r) return actRow(x.hst, x.r.uid, alt, max);
-    const s = x.lane?.live;
-    if (!s || s.state === "done") return;
-    const hst = hostsNow.get(x.hst);
-    if (hst && !hst.up) return;
-    if (framed && hst) hst.focus();
-    closeMission(s.id, max);
-  }
-
-  /** The keys' regions, in Tab order: the lanes, the column, the navigator. */
-  function region(dir: 1 | -1) {
-    const at = inSide() ? 1 : document.activeElement === box ? 2 : 0;
-    const next = (at + dir + 3) % 3;
-    if (next === 0) dom.focusBoard();
-    else if (next === 2) box.focus();
-    else {
-      side.focus();
-      if (!sideLit && sideRows().length) lightSide(sideRows()[0].key);
-    }
-  }
-
-  side.addEventListener("mousedown", (e) => {
-    e.preventDefault();
-    side.focus();
-  });
-  side.addEventListener("click", (e) => {
-    const target = e.target as HTMLElement;
-    const el = target.closest<HTMLElement>(".rec-item");
-    const x = el?.dataset.key ? sideRows().find((y) => y.key === el.dataset.key) : undefined;
-    if (!x) return;
-    lightSide(x.key);
-    if (target.closest(".rec-result") && x.r) runTarget(x.hst, { result: x.r }, false);
-    else actSide(x, false, false);
   });
 
   // ---- The light and the acts ----
@@ -1310,8 +1098,8 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   }
 
   /** Runs a bracket's target in its Host: the pane (maximized with `max`), the owning Skipper, or the result. */
-  function runTarget(hstKey: string, tg: Target, max: boolean) {
-    const hst = hostsNow.get(hstKey);
+  function runTarget(x: MarkInfo, tg: Target, max: boolean) {
+    const hst = hostsNow.get(x.hst);
     if (!hst?.up) return;
     if (framed) hst.focus();
     if ("result" in tg) {
@@ -1327,22 +1115,22 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
    * its icon, the maximize key whichever of the two is the pane. From the
    * row and the sessions now.
    */
-  function actRow(hstKey: string, uid: string, alt: boolean, max: boolean) {
-    const hst = hostsNow.get(hstKey);
+  function actMark(x: MarkInfo, alt: boolean, max: boolean) {
+    const hst = hostsNow.get(x.hst);
     if (!hst?.up) return;
     const tg = hst.within(() => {
-      const r = ledgerRows().find((e) => e.uid === uid);
+      const r = ledgerRows().find((e) => e.uid === x.r.uid);
       return r ? taskTargets(taskLook(r), finished(r)) : null;
     });
     if (!tg) return;
-    const pick = M.pickTarget(tg, alt, max);
-    if (pick) runTarget(hstKey, pick, max);
+    const pick = max ? [tg.click, tg.icon].find((c) => c && !("result" in c)) ?? null : alt ? tg.icon : tg.click;
+    if (pick) runTarget(x, pick, max);
   }
 
   /** On a lane: goes to its session when it runs. On a bracket: its row's act. `max`: maximized. `alt`: Shift+Enter. */
   function act(max: boolean, alt = false) {
     const x = lit ? marks.get(lit) : undefined;
-    if (x) return actRow(x.hst, x.r.uid, alt, max);
+    if (x) return actMark(x, alt, max);
     const l = lines.find((y) => y.key === lit);
     if (!l || l.kind === "host") return;
     const s = l.lane.live;
@@ -1366,31 +1154,6 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   function runCommand(cmd: BoardCommand): boolean {
     const now = Date.now();
     const len = win.len;
-    if (cmd === "region" || cmd === "region-back") {
-      region(cmd === "region" ? 1 : -1);
-      return true;
-    }
-    // Esc in the column or on the navigator: the keys go back to the lanes.
-    if (cmd === "close" && (inSide() || document.activeElement === box)) {
-      dom.focusBoard();
-      return true;
-    }
-    if (inSide()) {
-      const x = sideRows().find((y) => y.key === sideLit);
-      switch (cmd) {
-        case "up":
-        case "down": {
-          const next = M.stepIn(sideRows().map((y) => y.key), sideLit, cmd === "down" ? 1 : -1);
-          if (next) lightSide(next);
-          return true;
-        }
-        case "go":
-        case "go-alt":
-        case "go-max":
-          if (x) actSide(x, cmd === "go-alt", cmd === "go-max");
-          return true;
-      }
-    }
     switch (cmd) {
       case "up": step(-1); return true;
       case "down": step(1); return true;
@@ -1443,8 +1206,6 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     /** The board closed: the light, the lines and what the view saw go. The logs are read again on the next open. */
     reset() {
       lit = null;
-      sideLit = null;
-      sideSig = "";
       litLane = null;
       marks.clear();
       marksByLane = new Map();

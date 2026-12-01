@@ -76,7 +76,6 @@ const FIXED_SHORTCUTS: FixedShortcut[] = [
   ["section.missionControl", "fixed.mission.zoom", "Home / = / -"],
   ["section.missionControl", "fixed.mission.pan", { words: isMac ? "fixed.key.dragWheelMac" : "fixed.key.dragWheel" }],
   ["section.missionControl", "fixed.mission.search", { words: "fixed.key.type" }],
-  ["section.missionControl", "fixed.mission.region", "Tab / Shift+Tab"],
   ["section.missionControl", "fixed.mission.close", "Esc"],
   ["section.images", "fixed.images.search", { words: "fixed.key.type" }],
   ["section.images", "fixed.images.toList", "↓ / ↑"],

@@ -352,7 +352,6 @@ export const zh = {
   "fixed.mission.go": "转到高亮的会话",
   "fixed.mission.zoom": "适应图表、放大、缩小",
   "fixed.mission.pan": "平移画板，或在指针处缩放",
-  "fixed.mission.region": "在记录中：泳道、需要你和结果、时间窗口",
   "fixed.mission.search": "搜索画板。= 和 - 在画板上缩放，在搜索框中输入",
   "fixed.mission.close": "关闭。在搜索框中或搜索框有文字时，Esc 清空搜索并回到画板",
 
@@ -447,7 +446,6 @@ export const zh = {
   "mission.viewAria": "Mission control 视图",
   "recorder.lanesAria": "船员泳道",
   "recorder.reported": "已汇报",
-  "recorder.results": "结果",
   "recorder.reportedOf": "已汇报 {count}/{total}",
   "recorder.window": "{start} 至 {end} · {span}",
   "recorder.navAria": "时间窗口",

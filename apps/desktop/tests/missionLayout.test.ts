@@ -287,13 +287,3 @@ test("no connector crosses a window, a card or a nested project at any level: Ad
   }
   assert.ok(lines.length > 150, `the repro layout has connectors to check: ${lines.length}`);
 });
-
-test("keyboard reach on the Recorder: Tab and Shift+Tab step the regions; in the search Tab stays the field's; Up and Down step a list", () => {
-  const none = { ctrl: false, shift: false, alt: false, meta: false };
-  assert.equal(G.boardCommand("Tab", null, false, false, none), "region");
-  assert.equal(G.boardCommand("Tab", null, false, false, { ...none, shift: true }), "region-back");
-  assert.equal(G.boardCommand("Tab", null, true, false, none), null);
-  assert.equal(G.boardCommand("Tab", null, false, false, { ...none, ctrl: true }), null);
-  // Tab never types into the search.
-  assert.equal(G.typesIntoSearch("Tab", none), false);
-});
