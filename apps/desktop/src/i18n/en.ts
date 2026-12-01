@@ -373,10 +373,13 @@ export const en = {
   "fixed.key.dragShiftWheelMac": "Drag / Shift+wheel / ⌘+wheel",
   "fixed.mission.move": "The nearest card that way",
   "fixed.mission.go": "Go to the lit session",
+  "fixed.mission.goAlt": "In the Recorder, on a task: do what the icon of its Ledger row does",
+  "fixed.mission.page": "In the Recorder: move the time window back or forward by its length",
+  "fixed.mission.live": "In the Recorder: go back to now and follow it",
   "fixed.mission.zoom": "Fit the graph, zoom in, zoom out",
   "fixed.mission.pan": "Pan the board, or zoom at the pointer",
   "fixed.mission.time": "In the Recorder: move the time window, or zoom it at the pointer",
-  "fixed.mission.search": "Search the board. = and - zoom on the board and type in the search",
+  "fixed.mission.search": "Search the board",
   "fixed.mission.close": "Close. In the search, or with text in it, Esc clears the search and goes back to the board",
 
   // Row, pane and group menus (workspace/menus.ts). Menu heads are written in
