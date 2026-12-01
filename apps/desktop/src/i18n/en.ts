@@ -373,6 +373,7 @@ export const en = {
   "fixed.mission.go": "Go to the lit session",
   "fixed.mission.zoom": "Fit the graph, zoom in, zoom out",
   "fixed.mission.pan": "Pan the board, or zoom at the pointer",
+  "fixed.mission.region": "In the Recorder: the lanes, Needs you and Results, the navigator",
   "fixed.mission.search": "Search the board. = and - zoom on the board and type in the search",
   "fixed.mission.close": "Close. In the search, or with text in it, Esc clears the search and goes back to the board",
 
@@ -476,6 +477,7 @@ export const en = {
   "mission.viewAria": "Mission control view",
   "recorder.lanesAria": "Crew lanes",
   "recorder.reported": "reported",
+  "recorder.results": "Results",
   "recorder.reportedOf": "{count} of {total} reported",
   "recorder.window": "{start} to {end} · {span}",
   "recorder.navAria": "Time window",

@@ -16,8 +16,10 @@
 .rec[hidden] { display: none; }
 /* The name column, the timeline and the navigator. */
 .rec-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+/* The lanes and the Needs you and Results column, side by side above the navigator; the navigator takes the full width. */
+.rec-upper { flex: 1; min-height: 0; display: flex; }
 /* The name column and the timeline scroll up and down together. The axis head stays. No scrollbar: the wheel and the keys scroll. */
-.rec-scroll { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; scrollbar-width: none; position: relative; }
+.rec-scroll { flex: 1; min-width: 0; min-height: 0; overflow-x: hidden; overflow-y: auto; scrollbar-width: none; position: relative; }
 .rec-scroll::-webkit-scrollbar { display: none; }
 .rec-head { position: sticky; top: 0; z-index: 3; height: calc(20 * var(--u)); display: flex; background: var(--head); border-bottom: 1px solid var(--rule); }
 .rec-head-name { width: var(--name-w); flex-shrink: 0; border-right: 1px solid var(--rule); }
@@ -131,3 +133,36 @@ body.kbd .rec-box:focus { outline: 1px solid var(--text); outline-offset: 1px; }
 .rec-track { position: absolute; inset: 0; transform-origin: 0 0; }
 .rec-axis-track > .rec-tick { transform-origin: 0 50%; }
 .rec-axis-track { position: absolute; inset: 0; transform-origin: 0 0; }
+
+/* Needs you and Results: 280px at zoom 1, at the right of the lanes. Needs you on top, Results under it. */
+.rec-side { width: calc(280 * var(--u)); flex-shrink: 0; display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--rule-strong); background: var(--item); outline: none; }
+.rec-side-head { flex-shrink: 0; height: calc(20 * var(--u)); display: flex; align-items: center; gap: calc(8 * var(--u)); padding: 0 calc(16 * var(--u)); background: var(--head); border-bottom: 1px solid var(--rule); font-size: calc(11px * var(--zoom, 1)); font-weight: 600; color: var(--text-3); }
+.rec-side-list + .rec-side-head { border-top: 1px solid var(--rule); }
+.rec-side-count { margin-left: auto; font: 400 calc(11px * var(--zoom, 1)) var(--mono); color: var(--text-3); }
+.rec-side-list { overflow-y: auto; scrollbar-width: none; }
+.rec-side-list::-webkit-scrollbar { display: none; }
+.rec-needs { flex-shrink: 0; max-height: 50%; }
+.rec-results { flex: 1; min-height: 0; }
+/* A row: 40px, the face or agent mark beside two 20px lines. */
+.rec-item { height: calc(40 * var(--u)); display: grid; grid-template-columns: calc(20 * var(--u)) minmax(0, 1fr); grid-template-rows: calc(20 * var(--u)) calc(20 * var(--u)); column-gap: calc(8 * var(--u)); align-items: center; padding: 0 calc(16 * var(--u)); border-bottom: 1px solid var(--rule); box-sizing: border-box; cursor: pointer; }
+.rec-item:hover { background-image: linear-gradient(var(--hover), var(--hover)); }
+.rec-item > :first-child { grid-row: 1 / 3; justify-self: center; }
+/* Waiting now is the one lit band: a row whose session waits now, from the live state. */
+.rec-item.band { background: var(--state-waiting-bg); }
+/* The lit row shows while the column has the keys; its lane or bracket is lit in the lanes. */
+.rec-side:focus .rec-item.lit { background: var(--sel); box-shadow: inset 2px 0 0 var(--sel-bar); }
+.rec-side:focus .rec-item.band.lit { background: color-mix(in srgb, var(--state-waiting-bg) 80%, var(--sel-bar)); }
+body.kbd .rec-side:focus .rec-item.lit { outline: 1px solid var(--text-3); outline-offset: -1px; }
+.rec-item-line { display: flex; align-items: center; gap: calc(6 * var(--u)); min-width: 0; white-space: nowrap; overflow: hidden; }
+.rec-item-title { color: var(--text); overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; }
+.rec-item.band .rec-item-title, .rec-item.band .rec-item-words { color: var(--state-waiting-text); }
+.rec-item-line .agent-icon, .rec-item-line .rec-result { flex-shrink: 0; }
+.rec-item-line .rec-result { margin-left: auto; }
+.rec-item-words { font: calc(11px * var(--zoom, 1)) var(--mono); color: var(--text-3); }
+.rec-item-said { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.rec-item-outcome.f { color: var(--error); }
+.rec-item-at { margin-left: auto; flex-shrink: 0; }
+
+/* Below 900px at zoom 1: the column goes under the lanes, still above the navigator. */
+.rec.stacked .rec-upper { flex-direction: column; }
+.rec.stacked .rec-side { width: auto; max-height: 40%; border-left: 0; border-top: 1px solid var(--rule-strong); }

@@ -780,3 +780,98 @@ export function fitLabels<T extends { x: number }>(items: readonly T[], tw: numb
   }
   return out;
 }
+
+// ---- Needs you and Results ----
+
+/** A task in `NEED` as Needs you lists it. `order`: its place in the Ledger's list; `null` when the Ledger's view leaves it out. */
+export interface NeedTask {
+  key: string;
+  /** The Host block. */
+  host: string;
+  id: number;
+  order: number | null;
+  /** The lane of the session it joins. `null`: none shows. */
+  lane: string | null;
+  /** When the need began, from the log or the row. */
+  since: number | null;
+}
+
+/** A row of Needs you: a task in `NEED`, or a lane that waits now with no such task. */
+export type Need = { kind: "task"; key: string; host: string; lane: string | null; since: number | null } | { kind: "lane"; key: string; host: string; lane: string; since: number | null };
+
+/**
+ * Needs you: in Host order, each Host's tasks in `NEED` in the Ledger's
+ * order (send order where the Ledger's view leaves a task out), then its
+ * lanes that wait now and no listed task stands for, the oldest wait first.
+ * A task that waits on its session is one row: the task.
+ */
+export function needsList(tasks: NeedTask[], lanes: Lane[], hosts: string[]): Need[] {
+  const out: Need[] = [];
+  const at = (h: string) => { const i = hosts.indexOf(h); return i < 0 ? hosts.length : i; };
+  const byHost = [...new Set([...tasks.map((x) => x.host), ...lanes.map((l) => l.host)])].sort((a, b) => at(a) - at(b));
+  for (const h of byHost) {
+    const ts = tasks.filter((x) => x.host === h).sort((a, b) => (a.order ?? Infinity) - (b.order ?? Infinity) || a.id - b.id);
+    const told = new Set(ts.map((x) => x.lane));
+    for (const x of ts) out.push({ kind: "task", key: x.key, host: h, lane: x.lane, since: x.since });
+    const waits = lanes
+      .filter((l) => l.host === h && l.live?.state === "waiting" && !told.has(l.key))
+      .map((l) => { const p = stateNow(l); return { l, since: p?.state === "waiting" ? p.at : null }; })
+      .sort((a, b) => (a.since ?? Infinity) - (b.since ?? Infinity));
+    for (const { l, since } of waits) out.push({ kind: "lane", key: `need:${l.key}`, host: h, lane: l.key, since });
+  }
+  return out;
+}
+
+/**
+ * When a need began. Approval: the start of the session's wait now, from the
+ * log. Exited: the session's exit. Restarted: the new run's start. Pane
+ * gone: `gone_at`. Else, and with no log row, the row's `updated_at`.
+ */
+export function needSince(st: string, lane: Lane | null, r: { gone_at?: string | null; updated_at: string }, now: number): number | null {
+  const stamp = (s: string | null | undefined) => { const v = s ? Date.parse(s) : NaN; return Number.isNaN(v) ? null : v; };
+  const last = lane?.runs[lane.runs.length - 1];
+  if (st === "approval" && lane) {
+    const p = stateNow(lane);
+    if (p?.state === "waiting") return p.at;
+  }
+  if (st === "exited" && last && last.end !== null) return runEnd(last, now);
+  if (st === "interrupted" && last) return last.start;
+  if (st === "gone") return stamp(r.gone_at) ?? stamp(r.updated_at);
+  return stamp(r.updated_at);
+}
+
+/** A done row as Results lists it. */
+export interface ResultIn {
+  key: string;
+  id: number;
+  kind: string;
+  state: string;
+  result_exists: boolean;
+  updated_at: string;
+}
+
+/** Results: done tasks and hand-offs with a result, newest first by `updated_at`, then the newest row. */
+export function resultsList<T extends ResultIn>(rows: T[]): T[] {
+  const at = (r: ResultIn) => { const v = Date.parse(r.updated_at); return Number.isNaN(v) ? 0 : v; };
+  return rows.filter((r) => r.kind !== "plan" && r.state === "done" && r.result_exists).sort((a, b) => at(b) - at(a) || b.id - a.id);
+}
+
+/** The next row of a list from `cur` by `dir`: the first or the last when none is lit; it stays at an end. */
+export function stepIn(list: string[], cur: string | null, dir: 1 | -1): string | null {
+  if (!list.length) return null;
+  const i = cur ? list.indexOf(cur) : -1;
+  if (i < 0) return dir > 0 ? list[0] : list[list.length - 1];
+  return list[Math.min(list.length - 1, Math.max(0, i + dir))];
+}
+
+/** The target of a key on a task, as the Ledger's: Enter the click, Shift+Enter (`alt`) the icon, maximize whichever of the two is not a result. */
+export function pickTarget<T extends object>(tg: { click: T | null; icon: T | null }, alt: boolean, max: boolean): T | null {
+  if (max) return [tg.click, tg.icon].find((c) => c && !("result" in c)) ?? null;
+  return alt ? tg.icon : tg.click;
+}
+
+/** A Results row's chips, each from its field: the outcome (`done` when none is set), the commit's first 7 characters, the result, the time. */
+export function resultChips(r: { outcome?: string | null; commit_ref?: string | null; result_exists: boolean; updated_at: string }): { outcome: string; commit: string | null; result: boolean; at: number | null } {
+  const at = Date.parse(r.updated_at);
+  return { outcome: r.outcome || "done", commit: r.commit_ref ? r.commit_ref.slice(0, 7) : null, result: r.result_exists, at: Number.isNaN(at) ? null : at };
+}

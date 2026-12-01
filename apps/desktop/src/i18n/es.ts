@@ -353,6 +353,7 @@ export const es = {
   "fixed.mission.go": "Ir a la sesión resaltada",
   "fixed.mission.zoom": "Ajustar el gráfico, acercar, alejar",
   "fixed.mission.pan": "Desplazar el tablero, o hacer zoom en el puntero",
+  "fixed.mission.region": "En Registro: los carriles, Te necesita y Resultados, la ventana de tiempo",
   "fixed.mission.search": "Buscar en el tablero. = y - hacen zoom en el tablero y se escriben en la búsqueda",
   "fixed.mission.close": "Cerrar. En la búsqueda, o con texto en ella, Esc la borra y vuelve al tablero",
 
@@ -454,6 +455,7 @@ export const es = {
   "mission.viewAria": "Vista de Mission control",
   "recorder.lanesAria": "Carriles de la tripulación",
   "recorder.reported": "informado",
+  "recorder.results": "Resultados",
   "recorder.reportedOf": "{count} de {total} informados",
   "recorder.window": "{start} a {end} · {span}",
   "recorder.navAria": "Ventana de tiempo",
