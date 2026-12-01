@@ -254,9 +254,11 @@ export function attachPointer(missionState: BoardState, canvas: HTMLElement, roo
       case "zoom-in": zoomBy(1.2); break;
       case "zoom-out": zoomBy(1 / 1.2); break;
       case "close": closeMission(); break;
+      // Esc: the search clears, and the keys go back to the board's lit card, lane or bracket.
       case "clear-search":
         search.value = "";
         draw();
+        if (document.activeElement === search) root.focus();
         break;
       case "search": toggleSearch(); break;
       case "next-waiting": light(nextWaitingCard()); break;
@@ -311,14 +313,33 @@ export function attachPointer(missionState: BoardState, canvas: HTMLElement, roo
   }
 
   search.addEventListener("input", () => draw());
+
+  /** A field that takes text: the search, or another input on the board. */
+  const typing = (el: EventTarget | null) => el instanceof HTMLElement && (el.isContentEditable || el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement && !["button", "checkbox", "radio", "range"].includes(el.type)));
+
+  /** Type to search: the character goes at the end of the search, which takes the keys, and the board filters at once. */
+  function typeIntoSearch(ch: string) {
+    search.focus();
+    const end = search.value.length;
+    search.setRangeText(ch, end, end, "end");
+    draw();
+  }
+
   /** The board's keys, on the board and in its search. */
   function onKey(e: KeyboardEvent) {
     const a = actionFor(e);
     if (a === "quit") return;
-    const cmd = G.boardCommand(e.key, a, e.target === search, !!search.value, { ctrl: e.ctrlKey, shift: e.shiftKey, alt: e.altKey, meta: e.metaKey });
-    if (!run(cmd)) return;
+    const mods = { ctrl: e.ctrlKey, shift: e.shiftKey, alt: e.altKey, meta: e.metaKey };
+    const cmd = G.boardCommand(e.key, a, e.target === search, !!search.value, mods);
+    if (run(cmd)) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    if (cmd || e.isComposing || typing(e.target) || !G.typesIntoSearch(e.key, mods)) return;
     e.preventDefault();
     e.stopPropagation();
+    typeIntoSearch(e.key);
   }
   root.addEventListener("keydown", onKey);
   find.addEventListener("keydown", onKey);

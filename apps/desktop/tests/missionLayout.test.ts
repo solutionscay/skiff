@@ -130,6 +130,29 @@ test("the key map: plain keys on the board, the caret's keys in the search, acti
   assert.equal(on("a"), null);
 });
 
+test("type to search: a typed character goes into the search; the board's keys keep their meaning; Esc clears and goes back to the board", () => {
+  const none = { ctrl: false, shift: false, alt: false, meta: false };
+  const types = (key: string, mods = none) => G.boardCommand(key, null, false, false, mods) === null && G.typesIntoSearch(key, mods);
+  // Letters, capitals, digits and punctuation type, on Crew and the Recorder alike.
+  for (const k of ["a", "Z", "7", "é", "/", "?", "."]) assert.equal(types(k, k === "Z" || k === "?" ? { ...none, shift: true } : none), true, k);
+  // The board's own keys keep their meaning: arrows, Enter, Shift+Enter, =, +, -, Home, End, Page Up and Down, Esc.
+  const own: [string, Partial<typeof none>, G.BoardCommand][] = [["ArrowUp", {}, "up"], ["ArrowDown", {}, "down"], ["ArrowLeft", {}, "left"], ["ArrowRight", {}, "right"], ["Enter", {}, "go"], ["Enter", { shift: true }, "go-alt"], ["=", {}, "zoom-in"], ["+", { shift: true }, "zoom-in"], ["-", {}, "zoom-out"], ["Home", {}, "fit"], ["End", {}, "end"], ["PageUp", {}, "page-back"], ["Escape", {}, "close"]];
+  for (const [k, m, cmd] of own) {
+    assert.equal(G.boardCommand(k, null, false, false, { ...none, ...m }), cmd, k);
+    assert.equal(G.typesIntoSearch(k, { ...none, ...m }), false, `${k} does not type into the search`);
+  }
+  // Space, keys that name no character, and Ctrl, Alt or ⌘ chords stay out of the search.
+  for (const k of [" ", "Tab", "Backspace", "F1", "Shift", "Dead"]) assert.equal(G.typesIntoSearch(k, none), false, k);
+  for (const m of [{ ctrl: true }, { alt: true }, { meta: true }]) assert.equal(G.typesIntoSearch("a", { ...none, ...m }), false);
+  // An action key keeps its meaning before any typing.
+  assert.equal(G.boardCommand("p", "palette", false, false, { ...none, ctrl: true, shift: true }), "search");
+  // In the search, = and - type; Esc clears it, with text or without, and does not close the board.
+  assert.equal(G.boardCommand("-", null, true, true, none), null);
+  assert.equal(G.boardCommand("+", null, true, true, { ...none, shift: true }), null);
+  assert.equal(G.boardCommand("Escape", null, true, false, none), "clear-search");
+  assert.equal(G.boardCommand("Escape", null, true, true, none), "clear-search");
+});
+
 test("the view: fit, zoom at a point, center, the edge tick", () => {
   const box = { x: 100, y: 50, w: 2000, h: 500 };
   const v = G.fitView(box, 1000, 600, 0);

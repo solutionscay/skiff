@@ -353,7 +353,8 @@ export const es = {
   "fixed.mission.go": "Ir a la sesión resaltada",
   "fixed.mission.zoom": "Ajustar el gráfico, acercar, alejar",
   "fixed.mission.pan": "Desplazar el tablero, o hacer zoom en el puntero",
-  "fixed.mission.close": "Cerrar. Con texto en la búsqueda, el primer Esc lo borra",
+  "fixed.mission.search": "Buscar en el tablero. = y - hacen zoom en el tablero y se escriben en la búsqueda",
+  "fixed.mission.close": "Cerrar. En la búsqueda, o con texto en ella, Esc la borra y vuelve al tablero",
 
   "menu.chooseImage": "Elegir imagen…",
   "menu.opacity": "Opacidad…",

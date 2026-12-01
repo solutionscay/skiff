@@ -255,13 +255,16 @@ const ACTIONS: Record<string, BoardCommand> = {
  * What a key does on the board. `action`: the app action the key maps to,
  * when it maps to one. `inSearch`: the keys are in the search field, where
  * Left, Right, Home and End move the caret. `searchText`: the search
- * has text, so the first Esc clears it. Shift+Enter, Page Up, Page Down
- * and End mean something on the Recorder only. `null`: not the board's key.
+ * has text. Esc in the search, or with text in it, clears the search and
+ * gives the keys back to the board; else it closes. Shift+Enter, Page Up,
+ * Page Down and End mean something on the Recorder only. `+` takes Shift on
+ * most layouts, so Shift does not stop it. `null`: not the board's key.
  */
 export function boardCommand(key: string, action: string | null, inSearch: boolean, searchText: boolean, mods: { ctrl: boolean; shift: boolean; alt: boolean; meta: boolean }): BoardCommand | null {
   if (action && ACTIONS[action]) return ACTIONS[action];
-  if (key === "Escape") return searchText ? "clear-search" : "close";
+  if (key === "Escape") return searchText || inSearch ? "clear-search" : "close";
   if (key === "Enter") return mods.shift && !mods.ctrl && !mods.alt && !mods.meta ? "go-alt" : "go";
+  if (key === "+" && !inSearch && !mods.ctrl && !mods.alt && !mods.meta) return "zoom-in";
   if (mods.ctrl || mods.shift || mods.alt || mods.meta) return null;
   if (key === "ArrowDown") return "down";
   if (key === "ArrowUp") return "up";
@@ -275,6 +278,18 @@ export function boardCommand(key: string, action: string | null, inSearch: boole
   if (key === "PageDown") return "page-fwd";
   if (key === "End") return "end";
   return null;
+}
+
+/**
+ * Type to search: a key that is not the board's own and types one character
+ * goes into the search. Ctrl, Alt and ⌘ chords stay the app's and the
+ * terminal's. Space types nothing worth a search, and `=`, `+` and `-` keep
+ * their zoom on the board; in the search they type.
+ */
+export function typesIntoSearch(key: string, mods: { ctrl: boolean; alt: boolean; meta: boolean }): boolean {
+  if (mods.ctrl || mods.alt || mods.meta) return false;
+  if ([...key].length !== 1) return false;
+  return !/^[\s=+-]$/.test(key);
 }
 
 /** Frame origins and graph offsets in Host order. A lone graph keeps its original coordinates. */

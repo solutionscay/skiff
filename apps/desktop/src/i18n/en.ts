@@ -373,7 +373,8 @@ export const en = {
   "fixed.mission.go": "Go to the lit session",
   "fixed.mission.zoom": "Fit the graph, zoom in, zoom out",
   "fixed.mission.pan": "Pan the board, or zoom at the pointer",
-  "fixed.mission.close": "Close. With text in the search, the first Esc clears it",
+  "fixed.mission.search": "Search the board. = and - zoom on the board and type in the search",
+  "fixed.mission.close": "Close. In the search, or with text in it, Esc clears the search and goes back to the board",
 
   // Row, pane and group menus (workspace/menus.ts). Menu heads are written in
   // sentence case; the code puts them in capitals.
