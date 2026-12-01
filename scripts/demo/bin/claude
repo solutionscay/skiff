@@ -1,0 +1,450 @@
+#!/usr/bin/python3
+"""A stand-in for Claude Code, for the simulated demo (scripts/demo).
+
+It draws a Claude-like screen, reports its state with OSC 7501 and its
+title, and runs the role script in scenario.py that matches each prompt it
+gets. The scripts run real `skiff` commands in this pane, so the ledger rows
+are real. Its process is named `claude`, so skiffd reads it as Claude Code.
+"""
+import base64
+import os
+import re
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import termios
+import threading
+import time
+import tty
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+import scenario  # noqa: E402
+
+# Script seconds run this much longer at --speed 1.
+PACE = 1.6
+SPEED = float(os.environ.get("SKIFF_DEMO_SPEED", "1") or 1) / PACE
+SPIN = "·✢✳✶✻✽"
+TITLE_SPIN = "◐◓◑◒"
+
+DIM = "\033[2m"
+BOLD = "\033[1m"
+RESET = "\033[0m"
+GRAY = "\033[38;5;245m"
+ORANGE = "\033[38;2;215;119;87m"
+GREEN = "\033[38;5;71m"
+RED = "\033[38;5;167m"
+BLUE = "\033[38;5;111m"
+AMBER = "\033[38;5;179m"
+
+
+def visible_len(s):
+    return len(re.sub(r"\033\[[0-9;]*m", "", s))
+
+
+def wrap(text, width, first="", rest=""):
+    """Wraps plain text into lines of `width`, with prefixes."""
+    out = []
+    room = max(8, width - visible_len(rest))
+    for para in text.split("\n"):
+        cur, empty = (first if not out else rest), True
+        words = []
+        for w in para.split(" "):
+            while len(w) > room:
+                words.append(w[:room])
+                w = w[room:]
+            words.append(w)
+        for w in words:
+            if not empty and visible_len(cur) + 1 + len(w) > width:
+                out.append(cur)
+                cur = rest + w
+            else:
+                cur = cur + ("" if empty else " ") + w
+            empty = False
+        out.append(cur)
+    return out
+
+
+class Agent:
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.log = []  # (kind, text) items of the transcript
+        self.input = ""
+        self.busy = None  # (verb, started, tokens)
+        self.approval = None  # dict while an approval prompt shows
+        self.answer = None
+        self.prompts = []
+        self.wake = threading.Condition(self.lock)
+        self.title = "Claude Code"
+        self.dirty = True
+        self.cwd = os.getcwd()
+        self.name = ""
+        self.out = sys.stdout.buffer
+        self.pasted = 0
+
+    # ---- terminal ----
+    def write(self, s):
+        self.out.write(s.encode())
+        self.out.flush()
+
+    def osc(self, body):
+        self.write(f"\033]7501;{body}:app=claude-code\033\\")
+
+    def set_title(self, t):
+        self.write(f"\033]0;{t}\007")
+
+    def report(self, state, msg=None):
+        if msg:
+            b = base64.b64encode(msg.encode()).decode()
+            self.osc(f"state={state}:kind=permission:msg={b}")
+        else:
+            self.osc(f"state={state}")
+
+    # ---- transcript ----
+    def add(self, kind, text):
+        with self.lock:
+            self.log.append((kind, text))
+            self.dirty = True
+
+    def render(self):
+        cols, rows = shutil.get_terminal_size((100, 30))
+        cols = max(cols, 30)
+        w = cols - 2
+        with self.lock:
+            body = []
+            home = self.cwd.replace(os.environ.get("HOME", "~"), "~")
+            body += [
+                f"{ORANGE} ▐▛███▜▌{RESET}   {BOLD}Claude Code{RESET} v2.1.316",
+                f"{ORANGE}▝▜█████▛▘{RESET}  Opus 4.7 · Claude Max",
+                f"{ORANGE}  ▘▘ ▝▝{RESET}    {GRAY}{home}{RESET}",
+                "",
+            ]
+            for kind, text in self.log:
+                if kind == "user":
+                    body += [f"{GRAY}{l}{RESET}" for l in wrap(text, w, "> ", "  ")]
+                elif kind == "say":
+                    body += wrap(text, w, "● ", "  ")
+                elif kind == "tool":
+                    name, arg = text
+                    head = f"{GREEN}●{RESET} {BOLD}{name}{RESET}({arg})"
+                    lines = wrap(f"{name}({arg})", w, "● ", "  ")
+                    lines[0] = head if visible_len(head) <= w else lines[0]
+                    body += lines
+                elif kind == "out":
+                    for i, l in enumerate(text.split("\n")[:6]):
+                        pre = "  ⎿  " if i == 0 else "     "
+                        body.append(f"{GRAY}{(pre + l)[:w]}{RESET}")
+                    extra = len(text.split("\n")) - 6
+                    if extra > 0:
+                        body.append(f"{GRAY}     … +{extra} lines{RESET}")
+                elif kind == "note":
+                    body.append(f"{GRAY}  ⎿  {text[:w - 5]}{RESET}")
+                elif kind == "deny":
+                    body.append(f"{RED}  ⎿  {text[:w - 5]}{RESET}")
+                body.append("")
+            foot = []
+            if self.busy:
+                verb, started, tokens = self.busy
+                secs = int((time.time() - started))
+                spin = SPIN[int(time.time() * 6) % len(SPIN)]
+                tk = f"{tokens / 1000:.1f}k" if tokens >= 1000 else str(tokens)
+                foot.append(f"{ORANGE}{spin} {verb}…{RESET} {GRAY}({secs}s · ↓ {tk} tokens · esc to interrupt){RESET}")
+                foot.append("")
+            rule = GRAY + "─" * (cols - 1) + RESET
+            if self.approval:
+                a = self.approval
+                foot.append(rule)
+                foot.append(f" {BOLD}Bash command{RESET}")
+                foot.append("")
+                for l in wrap(a["command"], w - 4, "   ", "   "):
+                    foot.append(l)
+                foot.append(f"   {GRAY}{a['why']}{RESET}")
+                foot.append("")
+                foot.append(" Do you want to proceed?")
+                foot.append(f" {BLUE}❯ 1. Yes{RESET}")
+                foot.append(f"   2. Yes, and don't ask again for {a['tool']} commands in {os.path.basename(self.cwd)}")
+                foot.append("   3. No, and tell Claude what to do differently (esc)")
+                foot.append("")
+                foot.append(f" {GRAY}Esc to cancel · Tab to amend{RESET}")
+            else:
+                foot.append(rule)
+                text = self.input
+                if self.pasted:
+                    text = f"[Pasted text #{self.pasted} +{self.input.count(chr(10))} lines]"
+                box = wrap(text, w - 2, "❯ ", "  ") if text else ["❯ "]
+                foot += box[:8] + ([f"  {GRAY}… +{len(box) - 8} lines{RESET}"] if len(box) > 8 else [])
+                foot.append(rule)
+                foot.append(f"  {GRAY}? for shortcuts{RESET}")
+            room = rows - len(foot)
+            shown = body[-room:] if room > 0 else []
+            lines = [""] * max(0, room - len(shown)) + shown + foot
+            lines = lines[-rows:]
+            out = "\033[?2026h\033[H"
+            for i, l in enumerate(lines):
+                out += l + "\033[K" + ("\r\n" if i < len(lines) - 1 else "")
+            out += "\033[J\033[?2026l"
+            self.dirty = False
+        self.write(out)
+
+    # ---- the role API (called from the script thread) ----
+    def wait(self, secs):
+        time.sleep(secs / SPEED)
+
+    def think(self, secs, verb="Thinking"):
+        with self.lock:
+            tokens = self.busy[2] if self.busy else 0
+            self.busy = (verb, self.busy[1] if self.busy else time.time(), tokens)
+        end = time.time() + secs / SPEED
+        while time.time() < end:
+            time.sleep(0.25)
+            with self.lock:
+                v, s, t = self.busy
+                self.busy = (v, s, t + int(40 + 60 * (hash(time.time()) % 7) / 7))
+
+    def say(self, text):
+        self.add("say", text)
+        self.wait(0.6)
+
+    def tool(self, name, arg, out=None, secs=0.8):
+        self.add("tool", (name, arg))
+        self.think(secs, self.busy[0] if self.busy else "Working")
+        if out is not None:
+            self.add("out", out)
+
+    def bash(self, cmd, show=None, secs=0.4, check=False):
+        """Runs `cmd` in this pane's environment and shows it as a Bash call."""
+        self.add("tool", ("Bash", show or cmd))
+        t0 = time.time()
+        p = subprocess.run(["/bin/sh", "-c", cmd], capture_output=True, text=True, cwd=self.cwd)
+        left = secs / SPEED - (time.time() - t0)
+        if left > 0:
+            time.sleep(left)
+        text = (p.stdout + p.stderr).strip() or "(no output)"
+        self.add("out", text)
+        if check and p.returncode != 0:
+            raise RuntimeError(f"{cmd}: exit {p.returncode}: {text}")
+        return p
+
+    def write_file(self, path, content):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(content)
+        shown = path.replace(os.environ.get("HOME", "~"), "~")
+        self.add("tool", ("Write", shown))
+        self.add("out", f"Wrote {content.count(chr(10))} lines to {os.path.basename(path)}")
+        self.wait(0.5)
+
+    def approve(self, command, why, tool="psql"):
+        """Shows an approval prompt and waits for the person. True: allowed."""
+        with self.lock:
+            self.add("tool", ("Bash", command))
+            self.approval = {"command": command, "why": why, "tool": tool}
+            self.answer = None
+            busy, self.busy = self.busy, None
+            self.dirty = True
+        self.report("blocked", f"approve Bash: {command}")
+        self.set_title(f"✳ {self.title}")
+        with self.wake:
+            while self.answer is None:
+                self.wake.wait(0.5)
+            ok = self.answer
+            self.approval = None
+            self.busy = busy or ("Working", time.time(), 0)
+            self.dirty = True
+        self.report("working")
+        if not ok:
+            self.add("deny", "User rejected the command")
+        return ok
+
+    def next_prompt(self):
+        """Ends the turn, if one runs, and waits for the next prompt."""
+        with self.lock:
+            was = self.busy is not None
+            self.busy = None
+            self.dirty = True
+        if was:
+            self.report("done")
+        self.set_title(f"✳ {self.title}")
+        with self.wake:
+            while not self.prompts:
+                self.wake.wait(0.5)
+            p = self.prompts.pop(0)
+        self.start_turn(p)
+        return p
+
+    def inject(self, text):
+        """A prompt that comes from outside the input box."""
+        with self.wake:
+            self.prompts.append(text)
+            self.wake.notify_all()
+
+    def start_turn(self, text):
+        self.add("user", text)
+        with self.lock:
+            self.busy = ("Thinking", time.time(), 0)
+            self.dirty = True
+        self.report("working")
+
+    # ---- input ----
+    def key(self, data):
+        i = 0
+        paste = None
+        while i < len(data):
+            if paste is not None:
+                end = data.find(b"\033[201~", i)
+                if end < 0:
+                    paste += data[i:]
+                    break
+                paste += data[i:end]
+                self.paste(paste.decode(errors="replace"))
+                paste = None
+                i = end + 6
+                continue
+            if data.startswith(b"\033[200~", i):
+                paste = b""
+                i += 6
+                continue
+            c = data[i:i + 1]
+            if c == b"\033":
+                m = re.match(rb"\033(\[[0-9;?]*[ -/]*[@-~]|\][^\007\033]*(\007|\033\\)|O.)", data[i:])
+                if m:
+                    i += len(m.group(0))
+                    continue
+                self.escape()
+                i += 1
+                continue
+            i += 1
+            if self.approval is not None:
+                if c in (b"1", b"2", b"\r", b"y"):
+                    self.answer_prompt(True)
+                elif c in (b"3", b"n"):
+                    self.answer_prompt(False)
+                continue
+            if c == b"\r":
+                self.submit()
+            elif c in (b"\x7f", b"\x08"):
+                with self.lock:
+                    self.pasted = 0
+                    self.input = self.input[:-1]
+                    self.dirty = True
+            elif c == b"\x03":
+                with self.lock:
+                    self.input, self.pasted = "", 0
+                    self.dirty = True
+            elif c >= b" ":
+                # Gather the rest of the printable run in one step.
+                j = i
+                while j < len(data) and data[j:j + 1] >= b" " and data[j:j + 1] != b"\x7f":
+                    j += 1
+                with self.lock:
+                    self.input += (c + data[i:j]).decode(errors="replace")
+                    self.dirty = True
+                i = j
+        if paste is not None:
+            self.paste(paste.decode(errors="replace"))
+
+    def paste(self, text):
+        with self.lock:
+            self.input += text.replace("\r\n", "\n").replace("\r", "\n")
+            if "\n" in self.input.strip("\n"):
+                self.pasted += 1
+            self.dirty = True
+
+    def escape(self):
+        if self.approval is not None:
+            self.answer_prompt(False)
+
+    def answer_prompt(self, ok):
+        with self.wake:
+            self.answer = ok
+            self.wake.notify_all()
+
+    def submit(self):
+        with self.wake:
+            text = self.input.strip()
+            self.input, self.pasted = "", 0
+            self.dirty = True
+            if not text:
+                return
+            if self.busy is not None:
+                # Claude queues a message typed during a turn; so does this.
+                self.prompts.append(text)
+                return
+            self.prompts.append(text)
+            self.wake.notify_all()
+
+
+def flags_and_prompt(argv):
+    """The prompt among Claude's arguments, if one was given."""
+    takes_value = {"--settings", "--model", "--append-system-prompt", "--system-prompt", "--add-dir",
+                   "--permission-mode", "--resume", "-r", "--session-id", "--mcp-config", "--allowedTools",
+                   "--disallowedTools", "--agents", "--fallback-model", "--plugin-dir"}
+    out, skip = [], False
+    for a in argv:
+        if skip:
+            skip = False
+            continue
+        if a in takes_value:
+            skip = True
+            continue
+        if a.startswith("-"):
+            continue
+        out.append(a)
+    return " ".join(out).strip()
+
+
+def main():
+    agent = Agent()
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    tty.setraw(fd)
+    agent.write("\033[?2004h\033[?25l\033[2J\033[H")
+    agent.set_title(f"✳ {agent.title}")
+    agent.report("idle")
+
+    def resize(*_):
+        agent.dirty = True
+    signal.signal(signal.SIGWINCH, resize)
+
+    first = flags_and_prompt(sys.argv[1:])
+    if first:
+        agent.inject(first)
+
+    def drive():
+        try:
+            scenario.run(agent)
+        except Exception as e:  # keep the pane alive: a demo must not crash
+            agent.add("deny", f"demo script error: {e}")
+            with agent.lock:
+                agent.busy = None
+            agent.report("done")
+            while True:
+                time.sleep(60)
+    threading.Thread(target=drive, daemon=True).start()
+
+    try:
+        last_title = 0
+        while True:
+            r, _, _ = select.select([fd], [], [], 0.12)
+            if r:
+                data = os.read(fd, 65536)
+                if not data:
+                    break
+                agent.key(data)
+                agent.dirty = True
+            if agent.busy:
+                agent.dirty = True
+                if time.time() - last_title > 0.5:
+                    last_title = time.time()
+                    agent.set_title(f"{TITLE_SPIN[int(time.time() * 2) % 4]} {agent.title}")
+            if agent.dirty:
+                agent.render()
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+        agent.write("\033[?2004l\033[?25h")
+
+
+if __name__ == "__main__":
+    main()
