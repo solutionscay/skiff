@@ -674,3 +674,35 @@ test("#308: at a seam between reads, the newer read's state at its start counts 
   const both = M.addPiece(M.addPiece([], { from: 0, to: 100, minMs: 1, log: a2 }), { from: 100, to: 200, minMs: 1, log: b });
   assert.deepEqual(M.joinPieces(both)!.transitions.map((t) => [t.at, t.state]), [[10, "idle"], [90, "waiting"], [150, "working"]]);
 });
+
+test("#308: at a seam, a real row at the boundary wins over the state rebuilt there", () => {
+  const a: M.SessionLog = { sessions: [sess("w", 0)], transitions: [tr("w", 10, "idle")] };
+  const b: M.SessionLog = { sessions: [sess("w", 0)], transitions: [tr("w", 90, "waiting", { cause: "bell" }), tr("w", 100, "working")] };
+  const pieces = M.addPiece(M.addPiece([], { from: 0, to: 100, minMs: 1, log: a }), { from: 100, to: 200, minMs: 1, log: b });
+  const log = M.joinPieces(pieces)!;
+  assert.deepEqual(log.transitions.map((t) => [t.at, t.state]), [[10, "idle"], [100, "working"]]);
+  const run = lanes({ log }).find((l) => l.id === "w")!.runs[0];
+  assert.equal(run.points[run.points.length - 1].state, "working");
+});
+
+test("#308: a late observation of a wait the log already ended adds no second wait", () => {
+  const w = live("w", NOW - 2 * HOUR, { state: "working" });
+  const s0 = NOW - 10 * MIN;
+  // The log: working, a wait from s0 + 100 s to s0 + 110 s, then working.
+  const log: M.SessionLog = {
+    sessions: [sess("w", w.started_at)],
+    transitions: [tr("w", w.started_at, "working"), tr("w", s0 + 100_000, "waiting", { cause: "bell" }), tr("w", s0 + 110_000, "working")],
+  };
+  // The view saw working at open, then the wait late at 112 s, then working at 120 s.
+  const seen = new Map([[M.runKey("w", w.started_at), [
+    M.livePoint(w, s0, false),
+    M.livePoint({ ...w, state: "waiting", waiting_cause: "bell" }, s0 + 112_000, false),
+    M.livePoint(w, s0 + 120_000, false),
+  ]]]);
+  const run = lanes({ log, live: [w], seen }).find((l) => l.id === "w")!.runs[0];
+  assert.deepEqual(run.points.map((p) => [p.at - s0, p.state]), [[w.started_at - s0, "working"], [100_000, "waiting"], [110_000, "working"]]);
+  // A new wait after the read, which the log does not hold yet, still shows.
+  const seen2 = new Map([[M.runKey("w", w.started_at), [M.livePoint(w, s0 + 200_000, false), M.livePoint({ ...w, state: "waiting", waiting_cause: "bell" }, s0 + 300_000, false)]]]);
+  const run2 = lanes({ log, live: [w], seen: seen2 }).find((l) => l.id === "w")!.runs[0];
+  assert.deepEqual(run2.points.slice(-1).map((p) => [p.at - s0, p.state]), [[300_000, "waiting"]]);
+});

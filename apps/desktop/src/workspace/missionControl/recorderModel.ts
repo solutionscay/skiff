@@ -305,6 +305,8 @@ export function joinPieces(pieces: readonly Piece[]): SessionLog | null {
   rows.sort((a, b) => a.at - b.at);
   // At a seam, the newer state counts from the piece's start when the rows before it say another.
   for (const { at, r } of seams) {
+    // A real row of the session at the seam's time says its state there.
+    if (rows.some((x) => x.at === at && x.session === r.session)) continue;
     let was: LogTransition | null = null;
     for (const x of rows) {
       if (x.at >= at) break;
@@ -355,6 +357,9 @@ const RANK: Record<LaneState, number> = { shell: 0, idle: 1, working: 2, waiting
 
 /** The same state, cause and kind: a new message alone is no change, as in the log. */
 const same = (a: Point, b: Point) => a.state === b.state && (a.cause ?? null) === (b.cause ?? null) && (a.kind ?? null) === (b.kind ?? null);
+
+/** How far a Host's clock may run ahead of this computer's, for matching what the view saw to the log. */
+const SKEW = 5 * SEC;
 
 /** A run's key: a restored session keeps its id and has a new start. */
 export const runKey = (id: string, started: number) => `${id}@${started}`;
@@ -533,21 +538,34 @@ export function buildLanes(inp: LaneInput): Lane[] {
     if (s.coordinator) info.actor = "admiral";
     else if (s.skipper) info.actor ??= `skipper:${s.skipper}`;
   }
-  // The states the open view saw. One the log already holds (its state at
-  // that time is the same) adds nothing; any other stays, with the one after
-  // it, which ends it. A read's end time is no proof that a change is in it:
-  // skiffd holds and batches its writes.
+  // The states the open view saw, matched in order against the log's: an
+  // observation is the log's next change to the same state at or before it
+  // (SKEW for the two clocks), from the state the log holds where the view
+  // first saw the session. A matched one adds nothing, so a late observation
+  // of a wait the log already ended adds no second wait. Any other stays,
+  // with the one after it, which ends it. A read's end time is no proof
+  // that a change is in it: skiffd holds and batches its writes.
   for (const info of infos.values()) {
     const log = info.run.points;
     const extra: Point[] = [];
     let kept = false;
-    for (const p of inp.seen.get(info.run.key) ?? []) {
+    const obs = inp.seen.get(info.run.key) ?? [];
+    let j = obs.length ? Math.max(0, after(log, obs[0].at) - 1) : 0;
+    for (const p of obs) {
       if (p.state === "exit") {
         info.run.end ??= p.at;
         break;
       }
-      const at = log[after(log, p.at) - 1];
-      const known = !!inp.log && !!at && same(at, p);
+      let known = false;
+      if (inp.log) {
+        for (let i = j; i < log.length && log[i].at <= p.at + SKEW; i++) {
+          if (same(log[i], p)) {
+            known = true;
+            j = i + 1;
+            break;
+          }
+        }
+      }
       if (!known || kept) extra.push(p);
       kept = !known;
     }
