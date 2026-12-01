@@ -33,7 +33,7 @@ import { S, sessions } from "../../app/state";
 import { h, setAttr, setText } from "../../ui/dom";
 import { move, still } from "../../ui/motion";
 import { t, tn } from "../../i18n";
-import { axisTime, clockTime, zoneOffset } from "../../i18n/time";
+import { axisTime, clockTime, shortDate, zoneOffset } from "../../i18n/time";
 import { generation as ledgerGen, ledgerRows, titleOf, type Entry } from "../ledgerStore";
 import { needWord, taskLook, taskTargets, type Look, type Target } from "../ledgerModel";
 import { openLedgerResult } from "../../terminal/peek";
@@ -132,14 +132,18 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   const label = h("div", "rec-window");
   footName.append(label);
   const strip = h("div", "rec-strip");
+  // The time scale (hour or day ticks with their labels), the session starts, the dimmed reach outside the window, now, and the window.
+  const stripScale = h("div", "rec-strip-scale");
   const stripTicks = h("div", "rec-strip-ticks");
+  const shadeL = h("div", "rec-strip-shade");
+  const shadeR = h("div", "rec-strip-shade");
   const stripNow = h("div", "rec-strip-now");
   const box = h("div", "rec-box");
   box.tabIndex = 0;
   box.setAttribute("role", "slider");
   box.setAttribute("aria-label", t("recorder.navAria"));
   box.append(h("span", "rec-handle l"), h("span", "rec-handle r"));
-  strip.append(stripTicks, stripNow, box);
+  strip.append(stripScale, stripTicks, shadeL, shadeR, stripNow, box);
   foot.append(footName, strip);
   main.append(scroll, foot);
   root.append(main);
@@ -913,27 +917,49 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     const s = Math.min(reachStart, start);
     return { s, e: Math.max(now + M.pad(win.len), end) };
   }
+  /** The room at each end of the strip for an edge handle, and the least width of the window box, in px at zoom 1. */
+  const NAV_ROOM = 16;
+  const NAV_LEAST = 12;
+  /** The navigator's scale for a strip `w` px wide. */
+  function navMap(now: number, w: number) {
+    const { s, e } = navSpan(now);
+    return { s, e, ...M.navScale(s, e, w, NAV_ROOM * z(), NAV_ROOM * z()) };
+  }
   let tickSig = "";
   /** The navigator at `now`. `width`: the strip's width when the caller knows it, so a drag reads no layout. */
   function drawNav(now: number, width?: number) {
     const w = width ?? (strip.clientWidth || 1);
-    const { s, e } = navSpan(now);
-    const px = (ms: number) => ((ms - s) / (e - s)) * w;
-    const sig = JSON.stringify([dataSig.length, lanes.length, Math.round(s / 1000), Math.round(e / 10000), w]);
+    const { s, e, x: px } = navMap(now, w);
+    const sig = JSON.stringify([dataSig.length, lanes.length, Math.round(s / 1000), Math.round(e / 10000), w, z(), axisTime(0, false)]);
     if (sig !== tickSig) {
       tickSig = sig;
-      // A tick at each session's start.
+      // A mark at each session's start.
       const xs = new Set(lanes.flatMap((l) => l.runs.map((r) => Math.round(px(r.start)))));
       stripTicks.replaceChildren(...[...xs].map((v) => {
         const tk = h("span", "rec-strip-tick");
         tk.style.left = `${v}px`;
         return tk;
       }));
+      // The time scale: hour ticks with their times, day ticks with their dates.
+      const inner = w - 2 * NAV_ROOM * z();
+      stripScale.replaceChildren(...M.navTicks(s, e, inner, 56 * z(), zoneOffset(s)).map(({ at, day }) => {
+        const tk = h("span", "rec-strip-mark" + (day ? " day" : ""), day ? shortDate(at) : axisTime(at, false));
+        tk.style.left = `${Math.round(px(at))}px`;
+        return tk;
+      }));
     }
     stripNow.style.left = `${px(now)}px`;
     const { start, end } = M.range(win, now);
-    box.style.left = `${px(start)}px`;
-    box.style.width = `${Math.max(6, px(end) - px(start))}px`;
+    const least = NAV_LEAST * z();
+    const bw = Math.max(least, px(end) - px(start));
+    // A box held at its least width keeps its right end, so a following window stays on now.
+    const bx = Math.min(px(start), px(end) - bw);
+    box.style.left = `${bx}px`;
+    box.style.width = `${bw}px`;
+    shadeL.style.left = "0px";
+    shadeL.style.width = `${Math.max(0, bx)}px`;
+    shadeR.style.left = `${bx + bw}px`;
+    shadeR.style.width = `${Math.max(0, w - bx - bw)}px`;
     const at = win.follow ? now : win.at;
     const text = t("recorder.window", { start: clockTime(start), end: clockTime(at), span: dur(win.len) });
     setText(label, text);
@@ -955,10 +981,10 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     if (e.button !== 0) return;
     e.preventDefault();
     const now = Date.now();
-    const { s, e: en } = navSpan(now);
     const w = strip.clientWidth || 1;
+    const map = navMap(now, w);
     const rect = strip.getBoundingClientRect();
-    const msAt = (cx: number) => s + ((cx - rect.left) / w) * (en - s);
+    const msAt = (cx: number) => map.ms(cx - rect.left);
     const target = e.target as HTMLElement;
     const handle = target.closest(".rec-handle");
     const onBox = target.closest(".rec-box");

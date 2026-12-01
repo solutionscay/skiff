@@ -780,3 +780,34 @@ export function fitLabels<T extends { x: number }>(items: readonly T[], tw: numb
   }
   return out;
 }
+
+// ---- The navigator ----
+
+/**
+ * The navigator's scale: times in `[s, e]` across a strip `w` px wide, with
+ * `padL` and `padR` px of room at the ends so both edge handles stay on the
+ * strip at the reach's start and at now.
+ */
+export function navScale(s: number, e: number, w: number, padL: number, padR: number) {
+  const span = Math.max(1, e - s);
+  const inner = Math.max(1, w - padL - padR);
+  return {
+    x: (ms: number) => padL + ((ms - s) / span) * inner,
+    ms: (x: number) => s + ((x - padL) / inner) * span,
+  };
+}
+
+/** The navigator's tick steps, shortest first: hours, then days. */
+const NAV_STEPS = [15 * MIN, 30 * MIN, HOUR, 2 * HOUR, 3 * HOUR, 6 * HOUR, 12 * HOUR, DAY, 2 * DAY, 7 * DAY, 14 * DAY];
+
+/**
+ * The navigator's labelled ticks over `[s, e]` on `inner` px: the shortest
+ * step that leaves `gap` px between labels. Hour steps fall on the local
+ * hour and day steps on local midnight (`offset`: the zone's offset in ms).
+ * `day`: the tick is a local midnight, so it takes the date.
+ */
+export function navTicks(s: number, e: number, inner: number, gap: number, offset = 0): { at: number; day: boolean }[] {
+  const span = Math.max(1, e - s);
+  const step = NAV_STEPS.find((st) => (st / span) * inner >= gap) ?? NAV_STEPS[NAV_STEPS.length - 1];
+  return ticks(s, e, step, offset).map((at) => ({ at, day: (at + offset) % DAY === 0 }));
+}

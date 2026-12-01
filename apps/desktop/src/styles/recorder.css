@@ -98,25 +98,43 @@ body.kbd .rec-line.lit:focus-within, body.kbd .mission:focus .rec-line.lit { out
 .rec-send { position: absolute; width: 0; border-left: 1px solid var(--rule-strong); }
 .rec-send.pending { border-left-style: dotted; }
 
-/* The navigator: the whole reach, with the window as a box. The window's label sits under the name column. */
-.rec-foot { flex-shrink: 0; height: var(--row); display: flex; background: var(--head); border-top: 1px solid var(--rule-strong); }
+/* The navigator: the whole reach, with the window as a box to grab. 60px: a 20px scale of hour or day ticks over a 40px track. The window's label sits under the name column. */
+.rec-foot { flex-shrink: 0; height: calc(60 * var(--u)); display: flex; background: var(--head); border-top: 1px solid var(--rule-strong); }
 .rec-foot-name { width: var(--name-w); flex-shrink: 0; display: flex; flex-direction: column; border-right: 1px solid var(--rule); box-sizing: border-box; }
 .rec-window { flex: 1; display: flex; align-items: center; padding: 0 calc(16 * var(--u)); font: calc(11px * var(--zoom, 1)) var(--mono); color: var(--text-2); white-space: nowrap; overflow: hidden; }
-.rec-strip { position: relative; flex: 1; min-width: 0; overflow: hidden; cursor: crosshair; touch-action: none; }
+.rec-strip { position: relative; flex: 1; min-width: 0; overflow: hidden; cursor: crosshair; touch-action: none; background: var(--item); }
+/* The scale: a 1px line down the strip at each tick, its time or date in the top 20px. A day tick is stronger. */
+.rec-strip-scale { position: absolute; inset: 0; pointer-events: none; }
+.rec-strip-mark { position: absolute; top: 0; bottom: 0; display: flex; align-items: flex-start; padding: calc(3 * var(--u)) 0 0 calc(4 * var(--u)); border-left: 1px solid var(--rule); font: calc(11px * var(--zoom, 1)) var(--mono); line-height: calc(14 * var(--u)); color: var(--text-3); white-space: nowrap; box-sizing: border-box; }
+.rec-strip-mark.day { border-left-color: var(--rule-strong); color: var(--text-2); }
+/* A mark at each session's start, at the foot of the track. */
 .rec-strip-ticks { position: absolute; inset: 0; pointer-events: none; }
-.rec-strip-tick { position: absolute; top: calc(12 * var(--u)); bottom: calc(12 * var(--u)); width: 1px; background: var(--text-dim); opacity: 0.6; }
-.rec-strip-now { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--text); pointer-events: none; }
-.rec-box { position: absolute; top: calc(4 * var(--u)); bottom: calc(4 * var(--u)); box-sizing: border-box; border: 1px solid var(--text-3); background: color-mix(in srgb, var(--text) 8%, transparent); cursor: grab; outline: none; }
-body.kbd .rec-box:focus { outline: 1px solid var(--text); outline-offset: 1px; }
-/* The edges: drag one to widen or narrow the window. They sit outside the box, so a short window still pans from its middle. */
-.rec-handle { position: absolute; top: 0; bottom: 0; width: calc(6 * var(--u)); cursor: ew-resize; }
-.rec-handle.l { left: calc(-6 * var(--u)); }
-.rec-handle.r { right: calc(-6 * var(--u)); }
+.rec-strip-tick { position: absolute; bottom: calc(6 * var(--u)); height: calc(10 * var(--u)); width: 1px; background: var(--text-dim); }
+/* Outside the window, the reach is dimmed, so the window stands out. */
+.rec-strip-shade { position: absolute; top: calc(20 * var(--u)); bottom: 0; background: color-mix(in srgb, var(--frame) 55%, transparent); pointer-events: none; }
+/* Now: a 2px line of the text color down the track, with a 8px cap at its top. */
+.rec-strip-now { position: absolute; top: calc(16 * var(--u)); bottom: 0; width: 2px; margin-left: -1px; background: var(--text); pointer-events: none; z-index: 2; }
+.rec-strip-now::before { content: ""; position: absolute; top: 0; left: calc(-3 * var(--u) + 1px); width: calc(8 * var(--u)); height: calc(8 * var(--u)); border-radius: 50%; background: var(--text); }
+/* The window: a filled box in the selection's color with 2px edges, over the 40px track. */
+.rec-box { position: absolute; top: calc(22 * var(--u)); bottom: calc(2 * var(--u)); box-sizing: border-box; border: 2px solid var(--sel-bar); background: color-mix(in srgb, var(--sel-bar) 22%, transparent); cursor: grab; outline: none; z-index: 1; }
+.rec.dragging .rec-box { cursor: grabbing; }
+body.kbd .rec-box:focus { outline: 1px solid var(--text); outline-offset: 2px; }
+/* The edges: a 6px solid bar with two grip lines outside each side, in a 14px target. Drag one to widen or narrow the window. They sit outside the box, so a short window still moves from its middle. */
+.rec-handle { position: absolute; top: -2px; bottom: -2px; width: calc(14 * var(--u)); cursor: ew-resize; }
+.rec-handle::before { content: ""; position: absolute; top: 0; bottom: 0; width: calc(6 * var(--u)); background: var(--sel-bar); }
+.rec-handle::after { content: ""; position: absolute; top: 50%; height: calc(12 * var(--u)); margin-top: calc(-6 * var(--u)); width: calc(4 * var(--u)); border-left: 1px solid var(--sel); border-right: 1px solid var(--sel); box-sizing: border-box; }
+.rec-handle.l { left: calc(-14 * var(--u)); }
+.rec-handle.l::before { right: 0; }
+.rec-handle.l::after { right: calc(1 * var(--u)); }
+.rec-handle.r { right: calc(-14 * var(--u)); }
+.rec-handle.r::before { left: 0; }
+.rec-handle.r::after { left: calc(1 * var(--u)); }
 
 /* Narrow: the name column keeps the face or the agent mark. The foot puts the label over the strip. */
 .rec.narrow :is(.rec-lane-name, .rec-id, .sk-state) { display: none; }
 .rec.narrow .rec-lane.k-worker .rec-name { padding-left: calc(16 * var(--u)); }
-.rec.narrow .rec-foot { height: calc(80 * var(--u)); flex-direction: column; }
+.rec.narrow .rec-foot { height: calc(100 * var(--u)); flex-direction: column; }
+.rec.narrow .rec-foot-name { flex: 0 0 calc(40 * var(--u)); }
 .rec.narrow .rec-foot-name { width: 100%; border-right: 0; border-bottom: 1px solid var(--rule); }
 
 /* A Host block's head, as Crew frames a Host: on --head, a rule above it. */
