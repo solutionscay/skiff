@@ -706,3 +706,17 @@ test("#308: a late observation of a wait the log already ended adds no second wa
   const run2 = lanes({ log, live: [w], seen: seen2 }).find((l) => l.id === "w")!.runs[0];
   assert.deepEqual(run2.points.slice(-1).map((p) => [p.at - s0, p.state]), [[300_000, "waiting"]]);
 });
+
+test("#306: the live shell mark follows skiffd's log: a restored shell that offers to resume its agent is idle", () => {
+  const was = { agent: "claude", title: null };
+  // Restored: the agent ran before the restore, bash in front, the pane offers to resume. The log has it idle.
+  assert.equal(M.shellNow(live("s", NOW, { state: "idle", foreground_program: "bash", was, resume: was })), false);
+  // A restored agent_exit is no hand-over either.
+  assert.equal(M.shellNow(live("s", NOW, { state: "idle", foreground_program: "bash", was, resume: was, agent_exit: 0 })), false);
+  // The agent ran in this session and exited: shell, as the log writes it.
+  assert.equal(M.shellNow(live("s", NOW, { state: "idle", foreground_program: "bash", was, resume: null })), true);
+  assert.equal(M.shellNow(live("s", NOW, { state: "idle", foreground_program: "bash", was, agent_exit: 0 })), true);
+  // The agent in front, or a plain shell that never ran one: no shell mark.
+  assert.equal(M.shellNow(live("s", NOW, { state: "idle", foreground_program: "claude", was })), false);
+  assert.equal(M.shellNow(live("s", NOW, { state: "idle", foreground_program: "bash" })), false);
+});

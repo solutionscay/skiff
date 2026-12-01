@@ -347,8 +347,6 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
 
   // ---- Sessions: what the view sees ----
 
-  /** The agent exited and the shell runs in front. */
-  const shellNow = (s: SessionInfo) => agentKind(s) === "shell" && (s.agent_exit != null || !!s.was);
   /** The session runs an agent, or ran one. */
   const liveAgent = (s: SessionInfo) => !["shell", "other"].includes(agentKind(s)) || !!s.was;
 
@@ -364,7 +362,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       const key = M.runKey(s.id, s.started_at);
       live.add(key);
       hd.set(key, s);
-      M.track(sn, key, M.livePoint(s, now, shellNow(s)));
+      M.track(sn, key, M.livePoint(s, now, M.shellNow(s)));
     }
     for (const key of hd.keys()) if (!live.has(key)) M.track(sn, key, { at: now, state: "exit" });
   }

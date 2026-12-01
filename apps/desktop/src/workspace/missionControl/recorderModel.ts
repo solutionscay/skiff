@@ -379,6 +379,18 @@ export function livePoint(s: SessionInfo, at: number, shell: boolean): Point {
   return { at, state: s.state === "working" ? "working" : "idle" };
 }
 
+/**
+ * The agent this session ran exited and the shell (or another program) is
+ * in front, as skiffd's log says it (`session_log/rows.rs`): the launch
+ * wrapper handed it over, or the agent seen in front is gone from there. A
+ * restored session that still offers to resume its agent is a plain shell:
+ * its agent ran before the restore, so the log has it idle.
+ */
+export function shellNow(s: SessionInfo): boolean {
+  if (s.state === "done" || s.resume) return false;
+  return s.agent_exit != null || (!!s.was && s.foreground_program !== s.was.agent);
+}
+
 /** Adds a state the open view saw to a run's list, when it differs from the last one. Nothing follows an exit. */
 export function track(seen: Map<string, Point[]>, key: string, p: Point): void {
   const list = seen.get(key);
