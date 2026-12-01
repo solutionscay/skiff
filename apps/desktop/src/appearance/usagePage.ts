@@ -8,12 +8,9 @@ import { smallButton } from "../ui/controls";
 import { locale, t } from "../i18n";
 import type { AgentInfo } from "../platform/types";
 import { launchIcon } from "./agentIcon";
-import { readUsage, usage, usageError } from "../app/usage";
+import { readUsage, usage, usageAnswered, usageError } from "../app/usage";
 import { hostCan } from "../app/hostCaps";
 import { type AgentUsage, type UsageWindow, countdown, level, live, pace, productName, readClock, resetClock, usedLeft, windowName } from "../app/usageModel";
-
-/** The agents the Host has a reader for. */
-const READERS = new Set(["claude", "codex", "gemini", "grok"]);
 
 /** The program of an agent's command line, as the band shows it: "claude". */
 const program = (a: AgentInfo) => (a.command.trim().split(/\s+/)[0] ?? a.id).split("/").pop() || a.id;
@@ -60,8 +57,8 @@ function agentRows(a: AgentInfo, u: AgentUsage | undefined, now: number): HTMLEl
   const title = h("span", "set-band-title");
   title.append(launchIcon(a), h("span", "u-name", name), h("span", "u-cmd", program(a)));
   band.append(title);
-  // A reader whose first answer has not come: the band alone. No reader: the note.
-  if (!u) return READERS.has(a.id) ? [band] : [band, note(t("usage.noSource", { name }))];
+  // The Host's answer lists the agents it has a reader for. No answer yet: the band alone. Not listed: the note.
+  if (!u) return usageAnswered ? [band, note(t("usage.noSource", { name }))] : [band];
   const right = [u.plan, u.read_at ? t("usage.readAt", { time: readClock(u.read_at) }) : ""].filter(Boolean).join(" · ");
   band.append(h("span", "set-band-count", right));
   const rows: HTMLElement[] = [band];

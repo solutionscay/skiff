@@ -11,6 +11,8 @@ type Refresh = "none" | "stale" | "all";
 
 /** Each agent with a reader, in Settings › Agents order. Empty until the first answer. */
 export let usage: AgentUsage[] = [];
+/** The Host answered: an agent missing from `usage` has no reader there. */
+export let usageAnswered = false;
 /** The last ask failed: its error. */
 export let usageError: string | null = null;
 
@@ -30,12 +32,14 @@ let pageOpen = false;
 export async function readUsage(refresh: Refresh = "none"): Promise<void> {
   if (!hostCan("agent_usage")) {
     usage = [];
+    usageAnswered = false;
     usageError = null;
     tell();
     return;
   }
   try {
     usage = await hostInvoke<AgentUsage[]>("agent_usage", "usage_read", { refresh });
+    usageAnswered = true;
     usageError = null;
   } catch (e) {
     usageError = String(e);
