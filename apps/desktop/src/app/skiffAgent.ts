@@ -645,15 +645,22 @@ export function syncSkiffAgent() {
   const word = skipperWord();
   // Its name lives in Settings and its pane has no rename. A session with
   // another name (a change in Settings, or an old "Skipper" kept by a
-  // restore) takes the Settings name, once for each session and name.
-  if (s && s.name !== name && renamed !== `${s.id}\n${name}`) {
-    renamed = `${s.id}\n${name}`;
-    rename(s.id, name);
+  // restore) takes the Settings name: once for each session and name while
+  // the rename runs, and again after RENAME_RETRY while the names differ.
+  const key = s ? `${s.id}\n${name}` : "";
+  const now = Date.now();
+  if (s && s.name !== name && (renamed.key !== key || (!renamed.busy && now - renamed.at >= RENAME_RETRY))) {
+    const ask = { key, at: now, busy: true };
+    renamed = ask;
+    rename(s.id, name).then(() => (ask.busy = false), (e) => {
+      ask.busy = false;
+      console.error(e);
+    });
   }
   // Each project Skipper takes its own word ("gesher Skipper") after a change in Settings.
   if (shownWord !== null && shownWord !== word) {
     for (const p of projectSkippers()) {
-      if (p.name !== projectSkipperName(p)) rename(p.id, projectSkipperName(p));
+      if (p.name !== projectSkipperName(p)) rename(p.id, projectSkipperName(p)).catch(console.error);
     }
   }
   shownWord = word;
@@ -669,18 +676,18 @@ export function syncSkiffAgent() {
 
 /** The word the last render saw, so a change from Settings shows. */
 let shownWord: string | null = null;
-/** The Skiff agent session and name of the last rename, so a failed rename does not go again on each render. */
-let renamed = "";
+/** The Skiff agent session and name of the last rename, when it was asked, and whether it runs: a rename does not go again on each render. */
+let renamed = { key: "", at: 0, busy: false };
+/** A rename that did not take goes again after this many ms. */
+const RENAME_RETRY = 30_000;
 
-hostFields(() => ({ renamed: "", shownWord: null as string | null, awaited: null as string | null, continued: new Set<string>(), retries: new Map<string,{tries:number;next:number}>(), handedTo: new Map<string,string>(), startError: null as string | null, remoteSeen: {id:"",at:0}, watchAsked: {id:"",at:0}, daemon: {protocol:null as number | null,at:0} }), () => ({ renamed, shownWord, awaited, continued, retries, handedTo, startError, remoteSeen, watchAsked, daemon }),
+hostFields(() => ({ renamed: { key: "", at: 0, busy: false }, shownWord: null as string | null, awaited: null as string | null, continued: new Set<string>(), retries: new Map<string,{tries:number;next:number}>(), handedTo: new Map<string,string>(), startError: null as string | null, remoteSeen: {id:"",at:0}, watchAsked: {id:"",at:0}, daemon: {protocol:null as number | null,at:0} }), () => ({ renamed, shownWord, awaited, continued, retries, handedTo, startError, remoteSeen, watchAsked, daemon }),
   (f) => { ({ renamed, shownWord, awaited, continued, retries, handedTo, startError, remoteSeen, watchAsked, daemon } = f); });
 
-function rename(id: string, name: string) {
-  hostInvoke<SessionInfo>("session_lifecycle", "rename_session", { session: id, name })
-    .then((info) => {
-      const s = sessions.get(id);
-      if (s) s.name = info.name;
-      render();
-    })
-    .catch(console.error);
+function rename(id: string, name: string): Promise<void> {
+  return hostInvoke<SessionInfo>("session_lifecycle", "rename_session", { session: id, name }).then((info) => {
+    const s = sessions.get(id);
+    if (s) s.name = info.name;
+    render();
+  });
 }
