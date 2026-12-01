@@ -12,7 +12,7 @@ const groups: M.Group[] = [{ scope: "grand", kind: "admiral", name: "Admiral" },
 
 function lanes(extra: Partial<M.LaneInput> = {}): M.Lane[] {
   return M.buildLanes({
-    log: null, asOf: 0, live: [], seen: new Map(), opened: NOW - 10 * HOUR, groups,
+    log: null, live: [], seen: new Map(), opened: NOW - 10 * HOUR, groups,
     projectOf: (cwd, known) => known ?? (cwd.startsWith("/src/web") ? "web" : cwd.startsWith("/src/api") ? "api" : null),
     isAgent: (p) => ["claude", "codex"].includes(p ?? ""), liveAgent: () => true, tasked: new Set(), admiral: "Admiral", ...extra,
   });
@@ -597,7 +597,7 @@ test("#308: a cut reply covers only its newest rows; the range before stays unre
   assert.deepEqual(M.unread(pieces, from, NOW, 1000), [[from, NOW - HOUR]]);
   // Until then the bar draws it hatched, not idle.
   const log = M.joinPieces(pieces)!;
-  const ls = lanes({ log, asOf: M.watermark(pieces) });
+  const ls = lanes({ log });
   const run = ls.find((l) => l.id === "w")!.runs[0];
   const gaps = M.unread(pieces, from, NOW);
   const bar = M.barOf(run, from, NOW, NOW, 400, 4, 0, gaps)!;
@@ -607,7 +607,7 @@ test("#308: a cut reply covers only its newest rows; the range before stays unre
   const rest: M.SessionLog = { sessions: [sess("w", NOW - 5 * HOUR)], transitions: [tr("w", NOW - 5 * HOUR, "idle"), tr("w", NOW - 3 * HOUR, "waiting", { cause: "bell" })] };
   pieces = M.addPiece(pieces, { from, to: NOW - HOUR, minMs: 1000, log: rest });
   assert.deepEqual(M.unread(pieces, from, NOW, 1000), []);
-  const run2 = lanes({ log: M.joinPieces(pieces)!, asOf: M.watermark(pieces) }).find((l) => l.id === "w")!.runs[0];
+  const run2 = lanes({ log: M.joinPieces(pieces)! }).find((l) => l.id === "w")!.runs[0];
   const bar2 = M.barOf(run2, from, NOW, NOW, 400, 4, 0, M.unread(pieces, from, NOW))!;
   assert.deepEqual(bar2.segs.map((x) => x.state), ["idle", "waiting", "working"]);
   assert.equal(bar2.segs[1].from, NOW - 3 * HOUR);
@@ -617,15 +617,60 @@ test("#308: a cut reply covers only its newest rows; the range before stays unre
   assert.equal(M.coveredFrom({ ...cutLog, truncated: false }, from, NOW), from);
 });
 
-test("#308: a coarse read counts as unread for a much finer window; the live states stay over the last 5 s of a read", () => {
+test("#308: a coarse read counts as unread for a much finer window; a live state stays until the log holds it", () => {
   const pieces = M.addPiece([], { from: NOW - 10 * HOUR, to: NOW, minMs: 60_000, log: { sessions: [], transitions: [] } });
   assert.deepEqual(M.unread(pieces, NOW - HOUR, NOW, 60_000), []);
   assert.deepEqual(M.unread(pieces, NOW - HOUR, NOW, 1000), [[NOW - HOUR, NOW]]);
-  assert.equal(M.watermark(pieces), NOW - M.LAG);
-  // A wait the view saw at the read's end shows, though the read lacks it.
+  // The view saw a wait a minute ago; skiffd has not written it yet, so a read since lacks it.
   const w = live("w", NOW - 2 * HOUR, { state: "waiting", waiting_cause: "bell" });
-  const seen = new Map([[M.runKey("w", w.started_at), [M.livePoint(w, NOW, false)]]]);
+  const seen = new Map([[M.runKey("w", w.started_at), [M.livePoint(w, NOW - MIN, false)]]]);
   const log: M.SessionLog = { sessions: [sess("w", w.started_at)], transitions: [tr("w", w.started_at, "working")] };
-  const lane = lanes({ log, asOf: M.watermark(pieces), live: [w], seen }).find((l) => l.id === "w")!;
+  const lane = lanes({ log, live: [w], seen }).find((l) => l.id === "w")!;
   assert.equal(M.stateNow(lane)?.state, "waiting");
+  assert.equal(M.stateNow(lane)?.at, NOW - MIN);
+  // Once a read holds it, the log's time counts and the live point adds nothing.
+  const later: M.SessionLog = { ...log, transitions: [...log.transitions, tr("w", NOW - MIN - 3000, "waiting", { cause: "bell" })] };
+  const lane2 = lanes({ log: later, live: [w], seen }).find((l) => l.id === "w")!;
+  assert.deepEqual(lane2.runs[0].points.map((p) => [p.at, p.state]), [[w.started_at, "working"], [NOW - MIN - 3000, "waiting"]]);
+  // A short wait the view saw, which a coarse read merged away, keeps its end.
+  const seen3 = new Map([[M.runKey("w", w.started_at), [M.livePoint({ ...w, state: "waiting" }, NOW - 30 * MIN, false), M.livePoint({ ...w, state: "working" }, NOW - 29 * MIN, false)]]]);
+  const lane3 = lanes({ log, live: [w], seen: seen3 }).find((l) => l.id === "w")!;
+  assert.deepEqual(lane3.runs[0].points.map((p) => p.state), ["working", "waiting", "working"]);
+});
+
+test("#308: at the piece limit, a read is never evicted with the window it covers; the window's gaps fill and stop", () => {
+  const empty: M.SessionLog = { sessions: [], transitions: [] };
+  const H = HOUR;
+  // 33 hour-long reads across a 33-hour window, read one at a time, as a zoomed-out Recorder does.
+  const w = { start: NOW - 33 * H, end: NOW };
+  let pieces: M.Piece[] = [];
+  let reads = 0;
+  for (; reads < 200; reads++) {
+    const gap = M.unread(pieces, w.start, w.end, 1000).pop();
+    if (!gap) break;
+    const before = M.unreadLen(pieces, w.start, w.end, 1000);
+    const piece = { from: Math.max(gap[0], gap[1] - H), to: gap[1], minMs: 1000, log: { ...empty } };
+    pieces = M.keepNear(M.addPiece(pieces, piece), w, piece);
+    assert.ok(M.unreadLen(pieces, w.start, w.end, 1000) < before, "each read makes progress");
+  }
+  assert.equal(reads, 33, "33 reads fill it, and then no read is asked");
+  assert.ok(pieces.length > M.MAX_PIECES, "the window keeps all it needs");
+  // Outside the window, the farthest reads go first; the newest stays.
+  const off = M.keepNear([...pieces, { from: NOW - 100 * H, to: NOW - 99 * H, minMs: 1000, log: { ...empty } }], w);
+  assert.equal(off.length, pieces.length);
+  assert.ok(off.every((p) => p.from >= w.start));
+});
+
+test("#308: at a seam between reads, the newer read's state at its start counts there when the older read lacks it", () => {
+  // The first read holds [0, 100] with idle at 10; the wait at 90 was written after it.
+  const a: M.SessionLog = { sessions: [sess("w", 0)], transitions: [tr("w", 10, "idle")] };
+  const b: M.SessionLog = { sessions: [sess("w", 0)], transitions: [tr("w", 90, "waiting", { cause: "bell" }), tr("w", 150, "working")] };
+  let pieces = M.addPiece([], { from: 0, to: 100, minMs: 1, log: a });
+  pieces = M.addPiece(pieces, { from: 100, to: 200, minMs: 1, log: b });
+  const rows = M.joinPieces(pieces)!.transitions.map((t) => [t.at, t.state]);
+  assert.deepEqual(rows, [[10, "idle"], [100, "waiting"], [150, "working"]]);
+  // When the older read has it, nothing is added.
+  const a2: M.SessionLog = { ...a, transitions: [tr("w", 10, "idle"), tr("w", 90, "waiting", { cause: "bell" })] };
+  const both = M.addPiece(M.addPiece([], { from: 0, to: 100, minMs: 1, log: a2 }), { from: 100, to: 200, minMs: 1, log: b });
+  assert.deepEqual(M.joinPieces(both)!.transitions.map((t) => [t.at, t.state]), [[10, "idle"], [90, "waiting"], [150, "working"]]);
 });

@@ -477,6 +477,7 @@ export const zh = {
   "recorder.kindQuestion": "提问",
   "recorder.kindAuth": "登录",
   "recorder.lost": "丢失",
+  "recorder.unread": "部分历史未读取",
   "recorder.other": "其他",
   "recorder.span": "{start} 至 {end}",
   "recorder.waitLabel": "{wait}，{start}，{time}",

@@ -512,6 +512,7 @@ export const en = {
   "recorder.kindQuestion": "question",
   "recorder.kindAuth": "auth",
   "recorder.lost": "lost",
+  "recorder.unread": "some history not read",
   "recorder.other": "Other",
   "recorder.span": "{start} to {end}",
   "recorder.waitLabel": "{wait}, {start}, {time}",

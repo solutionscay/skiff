@@ -20,6 +20,7 @@
  * so a new session appends at the end of its group.
  */
 import type { SessionInfo } from "../../platform/types";
+import type { Entry } from "../ledgerStore";
 
 // ---- The window ----
 
@@ -182,14 +183,13 @@ export interface SessionLog {
   covered_from?: number;
   /** The Host's `[sessions] log_days`: `0` keeps all rows. Absent from an older Host. */
   log_days?: number;
-  /** Asked with `tasks`: the ledger's rows of the work in the covered window. Absent from an older Host. */
-  tasks?: { uid: string }[];
+  /** Asked with `tasks`: the ledger's rows of the work in the covered window, as `ledger_rows` gives them. Absent from an older Host, or when its ledger could not be read. */
+  tasks?: Entry[];
+  /** `tasks` holds only the newest work of the window. */
+  tasks_truncated?: boolean;
 }
 
 // ---- What the reads cover ----
-
-/** skiffd holds a change 2 s and commits each second: a read's last 5 s can still lack rows, so the live states the view saw stay over them. */
-export const LAG = 5 * SEC;
 
 /** One read of a Host's log: it holds every row of `[from, to]`, merged at `minMs`, and each session's state at `from`. */
 export interface Piece {
@@ -238,14 +238,25 @@ export function addPiece(pieces: readonly Piece[], p: Piece): Piece[] {
 /** The most reads a Host's cache keeps. */
 export const MAX_PIECES = 32;
 
-/** The pieces a cache keeps: the newest read, and the others nearest the window. The rest go, and read again when the window comes back to them. */
-export function keepNear(pieces: readonly Piece[], w: { start: number; end: number }, max = MAX_PIECES): Piece[] {
+/**
+ * The pieces a cache keeps. Each piece that overlaps the window `w` stays,
+ * however many, and so do `keep` (the read just made) and the newest read.
+ * Past `max`, the others nearest the window stay; the rest go, and read
+ * again when the window comes back to them.
+ */
+export function keepNear(pieces: readonly Piece[], w: { start: number; end: number }, keep: Piece | null = null, max = MAX_PIECES): Piece[] {
   if (pieces.length <= max) return [...pieces];
   const newest = pieces.reduce((a, b) => (b.to > a.to ? b : a));
   const far = (p: Piece) => (p.to < w.start ? w.start - p.to : p.from > w.end ? p.from - w.end : 0);
-  const rest = pieces.filter((p) => p !== newest).sort((a, b) => far(a) - far(b)).slice(0, max - 1);
-  return [newest, ...rest].sort((a, b) => a.from - b.from);
+  // `keep` may have been trimmed into parts: each part of it is the same read.
+  const pinned = pieces.filter((p) => p === newest || far(p) === 0 || (keep !== null && p.log === keep.log));
+  const rest = pieces.filter((p) => !pinned.includes(p)).sort((a, b) => far(a) - far(b)).slice(0, Math.max(0, max - pinned.length));
+  return [...pinned, ...rest].sort((a, b) => a.from - b.from);
 }
+
+/** How many ms of `[start, end]` no piece holds at `minMs` (`unread`): a read that does not lower it made no progress. */
+export const unreadLen = (pieces: readonly Piece[], start: number, end: number, minMs = Infinity) =>
+  unread(pieces, start, end, minMs).reduce((n, [a, b]) => n + (b - a), 0);
 
 /**
  * The ranges of `[start, end]` that no piece holds, oldest first. `minMs`:
@@ -267,7 +278,7 @@ export function unread(pieces: readonly Piece[], start: number, end: number, min
 export function joinPieces(pieces: readonly Piece[]): SessionLog | null {
   if (!pieces.length) return null;
   const sessions = new Map<string, LogSession>();
-  const tasks = new Map<string, { uid: string }>();
+  const tasks = new Map<string, Entry>();
   let newest: Piece = pieces[0];
   for (const p of pieces) if (p.to >= newest.to) newest = p;
   // Older reads first, so a newer one's fields win.
@@ -278,20 +289,35 @@ export function joinPieces(pieces: readonly Piece[]): SessionLog | null {
   }
   const held = (at: number, self: Piece) => pieces.some((q) => q !== self && at >= q.from && at <= q.to);
   const rows: LogTransition[] = [];
+  /** A piece's state at its start whose time another piece holds: it counts at the piece's start, where the other piece may not have it. */
+  const seams: { at: number; r: LogTransition }[] = [];
   for (const p of pieces) {
     const before = new Map<string, LogTransition>();
     for (const r of p.log.transitions) {
       if (r.at < p.from) before.set(r.session, r);
       else if (r.at <= p.to) rows.push(r);
     }
-    for (const r of before.values()) if (!held(r.at, p)) rows.push(r);
+    for (const r of before.values()) {
+      if (held(r.at, p)) seams.push({ at: p.from, r });
+      else rows.push(r);
+    }
+  }
+  rows.sort((a, b) => a.at - b.at);
+  // At a seam, the newer state counts from the piece's start when the rows before it say another.
+  for (const { at, r } of seams) {
+    let was: LogTransition | null = null;
+    for (const x of rows) {
+      if (x.at >= at) break;
+      if (x.session === r.session) was = x;
+    }
+    if (!was || !sameRow(was, r)) rows.push({ ...r, at });
   }
   rows.sort((a, b) => a.at - b.at);
   const last = new Map<string, LogTransition>();
   const out: LogTransition[] = [];
   for (const r of rows) {
     const was = last.get(r.session);
-    if (was && was.state === r.state && (was.cause ?? null) === (r.cause ?? null) && (was.kind ?? null) === (r.kind ?? null)) continue;
+    if (was && sameRow(was, r)) continue;
     last.set(r.session, r);
     out.push(r);
   }
@@ -302,11 +328,12 @@ export function joinPieces(pieces: readonly Piece[]): SessionLog | null {
     transitions: out,
     log_days: newest.log.log_days,
     ...(anyTasks ? { tasks: [...tasks.values()] } : {}),
+    ...(pieces.some((p) => p.log.tasks_truncated) ? { tasks_truncated: true } : {}),
   };
 }
 
-/** The time up to which the reads hold the log: the newest read's end less `LAG`. After it, the live states the view saw. */
-export const watermark = (pieces: readonly Piece[]) => pieces.reduce((m, p) => Math.max(m, p.to - LAG), 0);
+/** The same state, cause and kind: no change, as in the log. */
+const sameRow = (a: LogTransition, b: LogTransition) => a.state === b.state && (a.cause ?? null) === (b.cause ?? null) && (a.kind ?? null) === (b.kind ?? null);
 
 // ---- States ----
 
@@ -415,9 +442,8 @@ export interface Group {
 export interface LaneInput {
   /** The Host block's key: it starts each lane key. "" with one Host. */
   host?: string;
-  /** The log for the window, and when it was read. `null`: the Host has none. */
+  /** The log for the window. `null`: the Host has none, or none is read yet. */
   log: SessionLog | null;
-  asOf: number;
   /** The live sessions. */
   live: SessionInfo[];
   /** Sessions the open view saw that are gone from the list now. */
@@ -507,18 +533,27 @@ export function buildLanes(inp: LaneInput): Lane[] {
     if (s.coordinator) info.actor = "admiral";
     else if (s.skipper) info.actor ??= `skipper:${s.skipper}`;
   }
-  // The states the open view saw after the log was read.
+  // The states the open view saw. One the log already holds (its state at
+  // that time is the same) adds nothing; any other stays, with the one after
+  // it, which ends it. A read's end time is no proof that a change is in it:
+  // skiffd holds and batches its writes.
   for (const info of infos.values()) {
-    const points = info.run.points;
+    const log = info.run.points;
+    const extra: Point[] = [];
+    let kept = false;
     for (const p of inp.seen.get(info.run.key) ?? []) {
-      if (inp.log && p.at <= inp.asOf) continue;
       if (p.state === "exit") {
         info.run.end ??= p.at;
         break;
       }
-      const last = points[points.length - 1];
-      if (!last || (p.at >= last.at && !same(last, p))) points.push(p);
+      const at = log[after(log, p.at) - 1];
+      const known = !!inp.log && !!at && same(at, p);
+      if (!known || kept) extra.push(p);
+      kept = !known;
     }
+    if (!extra.length) continue;
+    const all = [...log, ...extra].sort((a, b) => a.at - b.at);
+    info.run.points = all.filter((p, i) => i === 0 || !same(all[i - 1], p));
   }
 
   const lanes = new Map<string, Lane>();

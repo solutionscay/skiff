@@ -73,9 +73,17 @@ interface LogCache {
   /** Changes with each read, so the lanes build again. */
   version: number;
   pending: boolean;
-  /** A failed read waits before the next. */
-  failedAt: number;
+  /** A read that failed or added nothing waits this long before the next, twice as long each time. 0: no wait. */
+  backoff: number;
+  /** No read before this time. */
+  retryAt: number;
+  /** The draw that comes at `retryAt`, so a still window reads again on its own. */
+  timer: ReturnType<typeof setTimeout> | null;
 }
+
+/** The first wait after a read that failed or added nothing, and the longest. */
+const FIRST_BACKOFF = 30_000;
+const MAX_BACKOFF = 10 * 60_000;
 
 const DAY = 24 * 3600_000;
 /** Where the window's length is kept between opens. */
@@ -405,7 +413,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   /** The Host's rows for the brackets: the Ledger panel's, and the work of the windows read that the panel no longer keeps. */
   function workRows(c: LogCache | undefined): readonly Entry[] {
     const panel = ledgerRows();
-    const read = c?.log?.tasks as Entry[] | undefined;
+    const read = c?.log?.tasks;
     if (!read?.length) return panel;
     const have = new Set(panel.map((r) => r.uid));
     const hostId = panel[0]?.hostId;
@@ -439,7 +447,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
         const liveKeys = new Set(live.map((s) => M.runKey(s.id, s.started_at)));
         const tasks = taskIns(rows);
         const ls = M.buildLanes({
-          host: key, log: c?.log ?? null, asOf: M.watermark(c?.pieces ?? []), live, gone: [...hd].filter(([k]) => !liveKeys.has(k)).map(([, s]) => s),
+          host: key, log: c?.log ?? null, live, gone: [...hd].filter(([k]) => !liveKeys.has(k)).map(([, s]) => s),
           seen: seen.get(hst.key)!, opened, groups: groups(),
           projectOf: (cwd, known) => known ?? locate(S.projects, cwd)?.project.name ?? null,
           isAgent: (p) => !!agentProgram(p), liveAgent,
@@ -731,7 +739,9 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     const r0 = l.runs[0];
     const rl = l.runs[l.runs.length - 1];
     const span = r0 ? t("recorder.span", { start: clockTime(r0.start), end: clockTime(M.runEnd(rl, now)) }) : "";
-    setAttr(n.el, "aria-label", [laneName(l), l.kind === "worker" ? l.agent ?? "" : "", stateWord(l), span].filter(Boolean).join(", "));
+    // The hatch in words: part of the time it shows is not read yet.
+    const unread = segs.some((x) => x.state === "unread") ? t("recorder.unread") : "";
+    setAttr(n.el, "aria-label", [laneName(l), l.kind === "worker" ? l.agent ?? "" : "", stateWord(l), span, unread].filter(Boolean).join(", "));
   }
 
   // ---- Drawing ----
@@ -955,22 +965,27 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     for (const hst of hostsNow.values()) {
       if (!hst.up) continue;
       let c = logs.get(hst.key);
-      if (c?.pending) continue;
-      if (c && now - c.failedAt < 30_000) continue;
       if (!c || c.gen !== hst.gen) {
+        if (c?.timer) clearTimeout(c.timer);
         // A new connection reads all again; the old rows show until the first read comes.
-        c = { gen: hst.gen, pieces: [], log: c?.log ?? null, none: false, version: (c?.version ?? 0) + 1, pending: false, failedAt: 0 };
+        c = { gen: hst.gen, pieces: [], log: c?.log ?? null, none: false, version: (c?.version ?? 0) + 1, pending: false, backoff: 0, retryAt: 0, timer: null };
         logs.set(hst.key, c);
       }
+      if (c.pending || now < c.retryAt) continue;
       if (c.none) continue;
       // After the first read, the time since its end is the live states the view saw.
       const last = c.pieces.reduce((m, p) => Math.max(m, p.to), 0);
       const top = c.pieces.length ? last : now;
       // The newest part first: what the window shows, then what the navigator shows.
-      const near = M.unread(c.pieces, Math.max(reachStart, start - win.len), Math.min(end, top), minMs).pop();
-      const want = near ?? M.unread(c.pieces, Math.max(reachStart, nav.s), Math.min(nav.e, top), minMs * M.NAV_FACTOR).pop();
+      const nearSpan: [number, number] = [Math.max(reachStart, start - win.len), Math.min(end, top)];
+      const navRange: [number, number] = [Math.max(reachStart, nav.s), Math.min(nav.e, top)];
+      const near = M.unread(c.pieces, nearSpan[0], nearSpan[1], minMs).pop();
+      const want = near ?? M.unread(c.pieces, navRange[0], navRange[1], minMs * M.NAV_FACTOR).pop();
       if (!want) continue;
       const scale = near ? minMs : minMs * M.NAV_FACTOR;
+      // What the read must lower, or it made no progress.
+      const span = near ? nearSpan : navRange;
+      const before = M.unreadLen(c.pieces, span[0], span[1], scale);
       // A range that ends at the newest read's end reads on to now.
       const [from, to] = [want[0], want[1] >= top ? now : want[1]];
       const ask = hst.within(() => hst.log(from, to, scale));
@@ -984,23 +999,36 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
         if (logs.get(hst.key) !== entry) return;
         entry.pending = false;
         const covered = M.coveredFrom(log, from, to);
-        if (covered >= to) {
-          // Nothing of the range fits one reply: wait before the next read.
-          entry.failedAt = Date.now();
-          return;
+        if (covered < to) {
+          const piece = { from: covered, to, minMs: scale, log };
+          entry.pieces = M.keepNear(M.addPiece(entry.pieces, piece), M.range(win, Date.now()), piece);
+          entry.log = M.joinPieces(entry.pieces);
+          entry.version++;
         }
-        entry.pieces = M.keepNear(M.addPiece(entry.pieces, { from: covered, to, minMs: scale, log }), M.range(win, Date.now()));
-        entry.log = M.joinPieces(entry.pieces);
-        entry.version++;
+        // A read that left the range as unread as before stops: the range stays hatched, and the next read waits.
+        if (M.unreadLen(entry.pieces, span[0], span[1], scale) >= before) backOff(hst, entry);
+        else entry.backoff = 0;
         // A read follows a window move, the first show or a new connection: the lanes are exactly those that overlap the window.
         full = true;
         draw(true);
       }, () => {
         if (logs.get(hst.key) !== entry) return;
-        // The range stays unread, so the next read tries again after a wait.
-        Object.assign(entry, { pending: false, failedAt: Date.now() });
+        // The range stays unread: the next read tries again after a wait.
+        entry.pending = false;
+        backOff(hst, entry);
       });
     }
+  }
+
+  /** A read failed or added nothing: the next waits, twice as long each time up to 10 min, and a draw comes then on its own. */
+  function backOff(hst: RecHost, c: LogCache) {
+    c.backoff = Math.min(MAX_BACKOFF, Math.max(FIRST_BACKOFF, c.backoff * 2));
+    c.retryAt = Date.now() + c.backoff;
+    if (c.timer) clearTimeout(c.timer);
+    c.timer = setTimeout(() => {
+      c.timer = null;
+      if (logs.get(hst.key) === c) draw(true);
+    }, c.backoff);
   }
 
   /** The ranges of the window a Host's reads do not hold yet, up to the newest read's end. After it, the live states. */
@@ -1462,6 +1490,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       dataSig = "";
       seen.clear();
       held.clear();
+      for (const c of logs.values()) if (c.timer) clearTimeout(c.timer);
       logs.clear();
       opened = Date.now();
     },

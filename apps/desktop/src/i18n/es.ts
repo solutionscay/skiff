@@ -490,6 +490,7 @@ export const es = {
   "recorder.kindQuestion": "pregunta",
   "recorder.kindAuth": "inicio de sesión",
   "recorder.lost": "perdida",
+  "recorder.unread": "parte del historial sin leer",
   "recorder.other": "Otros",
   "recorder.span": "de {start} a {end}",
   "recorder.waitLabel": "{wait}, {start}, {time}",
