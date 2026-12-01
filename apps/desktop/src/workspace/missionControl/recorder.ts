@@ -958,7 +958,8 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       if (c?.pending) continue;
       if (c && now - c.failedAt < 30_000) continue;
       if (!c || c.gen !== hst.gen) {
-        c = { gen: hst.gen, pieces: [], log: null, none: false, version: (c?.version ?? 0) + 1, pending: false, failedAt: 0 };
+        // A new connection reads all again; the old rows show until the first read comes.
+        c = { gen: hst.gen, pieces: [], log: c?.log ?? null, none: false, version: (c?.version ?? 0) + 1, pending: false, failedAt: 0 };
         logs.set(hst.key, c);
       }
       if (c.none) continue;
@@ -988,7 +989,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
           entry.failedAt = Date.now();
           return;
         }
-        entry.pieces = M.addPiece(entry.pieces, { from: covered, to, minMs: scale, log });
+        entry.pieces = M.keepNear(M.addPiece(entry.pieces, { from: covered, to, minMs: scale, log }), M.range(win, Date.now()));
         entry.log = M.joinPieces(entry.pieces);
         entry.version++;
         // A read follows a window move, the first show or a new connection: the lanes are exactly those that overlap the window.

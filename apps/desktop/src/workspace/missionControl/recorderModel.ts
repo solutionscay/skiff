@@ -235,6 +235,18 @@ export function addPiece(pieces: readonly Piece[], p: Piece): Piece[] {
   return out.sort((a, b) => a.from - b.from);
 }
 
+/** The most reads a Host's cache keeps. */
+export const MAX_PIECES = 32;
+
+/** The pieces a cache keeps: the newest read, and the others nearest the window. The rest go, and read again when the window comes back to them. */
+export function keepNear(pieces: readonly Piece[], w: { start: number; end: number }, max = MAX_PIECES): Piece[] {
+  if (pieces.length <= max) return [...pieces];
+  const newest = pieces.reduce((a, b) => (b.to > a.to ? b : a));
+  const far = (p: Piece) => (p.to < w.start ? w.start - p.to : p.from > w.end ? p.from - w.end : 0);
+  const rest = pieces.filter((p) => p !== newest).sort((a, b) => far(a) - far(b)).slice(0, max - 1);
+  return [newest, ...rest].sort((a, b) => a.from - b.from);
+}
+
 /**
  * The ranges of `[start, end]` that no piece holds, oldest first. `minMs`:
  * a piece merged at more than twice it counts as not read, so a finer
