@@ -24,7 +24,7 @@ interface DiskUsage {
   /** Auto flush's age in days. 0: off. */
   cache_days: number;
   /** skiffd's session state log: its size on disk, and `[sessions] log_days` (0: all rows stay). Absent from a remote Host. */
-  session_log?: { bytes: number; days: number };
+  session_log?: { bytes: number; days: number; default_days: number };
 }
 
 /** `disk_usage`'s running totals, sent while it counts. */
@@ -429,7 +429,7 @@ export function diskUseSection(s: DiskState, redraw: () => void, setDays: (days:
   logRow.append(
     h("span", "c-name", t("disk.sessionLog")),
     h("span", "c-cmd", log ? `${size(log.bytes)} · ${logOn ? count("disk.days", log.days) : t("disk.keepAll")}` : ""),
-    log ? switchButton({ label: t("disk.sessionLog"), on: logOn, toggle: () => setLogDays(logOn ? 0 : 30) }) : h("span"),
+    log ? switchButton({ label: t("disk.sessionLog"), on: logOn, toggle: () => setLogDays(logOn ? 0 : log.default_days) }) : h("span"),
   );
 
   // The status and the errors stay at the bottom as the tree scrolls.

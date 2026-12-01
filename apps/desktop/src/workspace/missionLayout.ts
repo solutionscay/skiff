@@ -272,7 +272,7 @@ export function boardCommand(key: string, action: string | null, inSearch: boole
   if (key === "ArrowRight") return "right";
   if (key === "ArrowLeft") return "left";
   if (key === "Home") return "fit";
-  if (key === "=" || key === "+") return "zoom-in";
+  if (key === "=") return "zoom-in";
   if (key === "-") return "zoom-out";
   if (key === "PageUp") return "page-back";
   if (key === "PageDown") return "page-fwd";

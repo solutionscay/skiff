@@ -26,11 +26,13 @@ pub struct Usage {
 }
 
 /// The session state log that this computer's skiffd writes (#306): its
-/// size on disk with its write-ahead log, and `[sessions] log_days`.
+/// size on disk with its write-ahead log, `[sessions] log_days`, and its
+/// default, which the switch turns back on.
 #[derive(Serialize)]
 pub struct SessionLog {
     bytes: u64,
     days: u32,
+    default_days: u32,
 }
 
 /// The log's size on disk: the file and its `-wal` and `-shm` files.
@@ -45,7 +47,7 @@ fn session_log() -> SessionLog {
         })
         .map(|m| m.len())
         .sum();
-    SessionLog { bytes, days: config::load().map(|c| c.sessions.log_days()).unwrap_or(config::LOG_DAYS) }
+    SessionLog { bytes, days: config::load().map(|c| c.sessions.log_days()).unwrap_or(config::LOG_DAYS), default_days: config::LOG_DAYS }
 }
 
 /// This computer's sessions, on the open connection. `None` when the daemon

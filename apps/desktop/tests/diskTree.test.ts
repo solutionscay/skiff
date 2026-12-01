@@ -348,11 +348,11 @@ test("a flush shows Removing… with Flush off, then what went, then counts agai
   assert.equal(p.calls.at(-1)![0], "disk_usage", "the numbers come again after a failed flush too");
 });
 
-test("#306: the Session log row shows the log's size and days, and its switch sets keep all or 30 days", () => {
+test("#306: the Session log row shows the log's size and days, and its switch sets keep all or the default (#308)", () => {
   const p = page(() => null);
   const set: number[] = [];
-  const logRow = (days: number) => {
-    p.s.usage.session_log = { bytes: 4096, days };
+  const logRow = (days: number, default_days = 30) => {
+    p.s.usage.session_log = { bytes: 4096, days, default_days };
     return p.P.diskUseSection(p.s, () => {}, () => {}, { local: true, peek: () => {} }, [], (d: number) => set.push(d)).find((e: El) => e.className.includes("set-disk-log"))!;
   };
   const on = logRow(30);
@@ -363,4 +363,7 @@ test("#306: the Session log row shows the log's size and days, and its switch se
   assert.equal(off.all().find((e) => e.attrs.role === "switch")!.attrs["aria-checked"], "false");
   off.all().find((e) => e.attrs.role === "switch")!.fire("click");
   assert.deepEqual(set, [0, 30]);
+  // #308: on again is the default this build has, not a number of the page's own.
+  logRow(0, 14).all().find((e) => e.attrs.role === "switch")!.fire("click");
+  assert.deepEqual(set, [0, 30, 14]);
 });
