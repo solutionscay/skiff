@@ -245,3 +245,47 @@ fn session_log_work_never_costs_the_state_log() {
     attach_work(&mut small, Ok(Some(vec![work_row("p1", None, "2026-11-29T00:00:00Z", 10)])), 1024 * 1024);
     assert!(!small.tasks_truncated && small.tasks.as_ref().unwrap().len() == 1);
 }
+
+/// #308: the bytes count each session with its project, as it goes out: a
+/// long project name on many sessions still fits the state bound, and the
+/// reply's start is where the rows it holds start.
+#[test]
+fn session_log_bound_counts_project_names() {
+    let log = Log::new("projects");
+    let n = 2_400u64;
+    {
+        let mut c = Connection::open(&log.0).unwrap();
+        let tx = c.transaction().unwrap();
+        for i in 0..n {
+            let id = format!("s{i:05}");
+            tx.execute("INSERT INTO sessions (id, started_at, ended_at, agent, cwd) VALUES (?1, ?2, ?3, 'claude', '/w/pier')", params![id, (i * 1000) as i64, (i * 1000 + 500) as i64]).unwrap();
+            tx.execute("INSERT INTO transitions (session, at, state) VALUES (?1, ?2, 'working')", params![id, (i * 1000) as i64]).unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    let name = "p".repeat(3_500);
+    let out = read(&log.0, host(), 0, n * 1000, 0, SESSION_LOG_MAX, STATE_BYTES, &|_: &str| Some(name.clone())).unwrap();
+    let bytes = serde_json::to_vec(&out).unwrap().len();
+    assert!(bytes <= STATE_BYTES, "{bytes} bytes");
+    assert!(out.truncated);
+    let start = out.covered_from.unwrap();
+    assert!(out.sessions.iter().all(|s| s.project.as_deref() == Some(name.as_str()) && s.ended_at.unwrap() >= start));
+    assert!(out.transitions.iter().all(|t| t.at >= start || out.sessions.iter().any(|s| s.id == t.session)));
+    assert_eq!(out.sessions.last().unwrap().id, format!("s{:05}", n - 1), "the newest stay");
+}
+
+/// #308: a byte cut counts every row of a group at one time, so a burst at
+/// the oldest time goes and the newer rows that fit stay.
+#[test]
+fn session_log_byte_cut_counts_a_whole_burst() {
+    let log = Log::new("burst");
+    log.session("a", 0, None, "/w/pier");
+    let burst: Vec<(&str, u64, &str)> = (0..50).map(|n| ("a", 0, if n % 2 == 0 { "working" } else { "waiting" })).collect();
+    log.rows(&burst);
+    log.rows(&[("a", 1000, "working"), ("a", 2000, "waiting"), ("a", 3000, "working"), ("a", 4000, "waiting"), ("a", 5000, "working")]);
+    // What the rows after the burst take, with the state at their start.
+    let fits = serde_json::to_vec(&log.read(1, 10_000, 0, SESSION_LOG_MAX)).unwrap().len() + 64;
+    let out = log.read_bytes(0, 10_000, 0, SESSION_LOG_MAX, fits);
+    assert_eq!(out.covered_from, Some(1));
+    assert_eq!(out.transitions.iter().filter(|t| t.at > 0).count(), 5, "the newer rows stay");
+}

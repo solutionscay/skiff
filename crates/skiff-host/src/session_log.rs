@@ -159,16 +159,21 @@ fn priors(tx: &Transaction, sessions: &[LogSession], covered: u64) -> Result<Vec
     Ok(out)
 }
 
-/// Drops the oldest rows of `window` (sorted by time) until `fits` says the
-/// rest fits, and returns the new start past the newest row dropped. Rows
-/// at one time go together.
-fn cut_oldest(window: &mut Vec<LogTransition>, covered: u64, mut over: impl FnMut(usize) -> bool) -> u64 {
+/// Drops the oldest rows of `window` (sorted by time), one group of rows at
+/// one time after another, while `drop` takes the group (its index range),
+/// and returns the new start past the newest row dropped.
+fn cut_oldest(window: &mut Vec<LogTransition>, covered: u64, mut drop: impl FnMut(std::ops::Range<usize>) -> bool) -> u64 {
     let mut k = 0;
-    while k < window.len() && over(k) {
+    while k < window.len() {
         let at = window[k].at;
-        while k < window.len() && window[k].at == at {
-            k += 1;
+        let mut j = k;
+        while j < window.len() && window[j].at == at {
+            j += 1;
         }
+        if !drop(k..j) {
+            break;
+        }
+        k = j;
     }
     if k == 0 {
         return covered;
@@ -237,6 +242,10 @@ pub(super) fn read(file: &Path, host_id: HostId, from: u64, to: u64, min_ms: u64
         .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
         .map_err(failed)?;
     drop(stmt);
+    // Each session with its project now, so the bytes count what goes out.
+    for s in &mut sessions {
+        s.project = project(&s.cwd);
+    }
     let mut used = 0;
     let fit = sessions.iter().take(session_max).take_while(|s| {
         used += size(s) + 1;
@@ -275,23 +284,24 @@ pub(super) fn read(file: &Path, host_id: HostId, from: u64, to: u64, min_ms: u64
     // the start, so the window has the room the sessions leave.
     let room = max.saturating_sub(2 * sessions.len());
     let len = window.len();
-    covered = cut_oldest(&mut window, covered, |k| len - k > room);
+    covered = cut_oldest(&mut window, covered, |g| len - g.start > room);
     sessions.retain(|s| s.ended_at.is_none_or(|e| e >= covered));
 
-    // Then the bytes: the window gives up its oldest rows until the
-    // sessions, their states at the start and the window fit.
+    // Then the bytes of the reply as it goes out: the window gives up its
+    // oldest rows until the sessions, their states at the start and the
+    // window fit. Each pass drops at least one group, so it ends.
     let mut prior = priors(&tx, &sessions, covered)?;
-    for _ in 0..4 {
+    loop {
         let fixed = size(&sessions) + size(&prior);
         let sizes: Vec<usize> = window.iter().map(|t| size(t) + 1).collect();
         let mut total: usize = sizes.iter().sum::<usize>() + fixed;
         if total <= bytes || window.is_empty() {
             break;
         }
-        covered = cut_oldest(&mut window, covered, |k| {
+        covered = cut_oldest(&mut window, covered, |g| {
             let over = total > bytes;
             if over {
-                total -= sizes[k];
+                total -= sizes[g].iter().sum::<usize>();
             }
             over
         });
@@ -300,7 +310,6 @@ pub(super) fn read(file: &Path, host_id: HostId, from: u64, to: u64, min_ms: u64
     }
     drop(tx);
     sessions.sort_by(|a, b| a.started_at.cmp(&b.started_at).then_with(|| a.id.cmp(&b.id)));
-    let sessions: Vec<LogSession> = sessions.into_iter().map(|s| LogSession { project: project(&s.cwd), ..s }).collect();
     prior.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.session.cmp(&b.session)));
     let truncated = covered > from;
     let mut transitions = prior;
