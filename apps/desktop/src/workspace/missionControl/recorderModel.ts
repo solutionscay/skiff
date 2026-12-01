@@ -132,12 +132,13 @@ export function minBar(span: number): number {
   return 4 + Math.round((4 * (span - HOUR)) / (3 * HOUR));
 }
 
-/** A duration as its parts: seconds under a minute, minutes under an hour, else hours and minutes. */
-export function durParts(ms: number): { h: number; m: number; s: number } {
+/** A duration as its parts: seconds under a minute, minutes under an hour, hours and minutes up to 48 h, else days and hours. */
+export function durParts(ms: number): { d: number; h: number; m: number; s: number } {
   const secs = Math.max(0, Math.round(ms / SEC));
-  if (secs < 60) return { h: 0, m: 0, s: secs };
+  if (secs < 60) return { d: 0, h: 0, m: 0, s: secs };
   const mins = Math.floor(secs / 60);
-  return { h: Math.floor(mins / 60), m: mins % 60, s: 0 };
+  if (mins > 48 * 60) return { d: Math.floor(mins / (24 * 60)), h: Math.floor((mins % (24 * 60)) / 60), m: 0, s: 0 };
+  return { d: 0, h: Math.floor(mins / 60), m: mins % 60, s: 0 };
 }
 
 /** How often a following window redraws: max(1 s, N / 600). */
@@ -604,8 +605,6 @@ export function barOf(r: Run, start: number, end: number, now: number, tw: numbe
   return { run: r, x0: clip(bx0), x1: clip(bx1), segs, ended: r.end !== null, lost: r.lost };
 }
 
-/** A label is not drawn when less than this many px of it fit. */
-export const MIN_LABEL = 24;
 
 /** The lane's state now: its live session's last point. `null`: nothing runs on it. */
 export function stateNow(l: Lane): Point | null {
@@ -769,17 +768,138 @@ export function bracketOf(m: Pick<TaskMark, "start" | "end">, start: number, end
   return { x0: Math.max(lo, a), x1: Math.min(hi, b), at: a, open0: a < lo, open1: b > hi };
 }
 
-/** Labels on one lane, by x: each takes the room up to the next one or the window's end. None where less than 24 px fit. */
-export function fitLabels<T extends { x: number }>(items: readonly T[], tw: number): (T & { room: number })[] {
-  const sorted = [...items].sort((a, b) => a.x - b.x);
-  const out: (T & { room: number })[] = [];
-  for (let i = 0; i < sorted.length; i++) {
-    const x = sorted[i].x;
-    const room = Math.min(sorted[i + 1]?.x ?? tw, tw) - x;
-    if (x >= 0 && room >= MIN_LABEL) out.push({ ...sorted[i], room });
-  }
-  return out;
+/**
+ * A word of a label, with its width in px. Tier 0 is the title: a label
+ * draws only with it. Tier 1 (the need word, the outcome, "pane gone",
+ * "elsewhere", the result chip) drops after tier 2 (the plan's title,
+ * "sent ×N", "Result flushed", "reported", "N of M reported", the commit
+ * chip), which drops first.
+ */
+export interface LabelPart {
+  id: string;
+  text: string;
+  tier: 0 | 1 | 2;
+  w: number;
 }
+
+/** A label that wants to draw at `x` (a span's end). `prio`: the lit one first, then waits, then tasks; `order`: newer first among equals. */
+export interface LabelCand {
+  key: string;
+  x: number;
+  prio: number;
+  order: number;
+  /** The title first, then the other words in the order they show. */
+  parts: LabelPart[];
+}
+
+/** A label as it draws: its room, the words that fit, and whether the title is cut with an ellipsis. */
+export interface LabelPlan {
+  key: string;
+  x: number;
+  room: number;
+  parts: LabelPart[];
+  cut: boolean;
+}
+
+/** The label's sizes in px: its side padding in all, the gap between words, the least room for a cut title, the space between labels. */
+export interface LabelSizes {
+  pad: number;
+  gap: number;
+  cutMin: number;
+  space: number;
+}
+
+/**
+ * The labels of one lane. All or nothing: a label draws only where its title
+ * fits whole, or, for a long title, with at least `cutMin` px of it before
+ * the ellipsis. One label for each span of room: the labels claim their room
+ * the lit one first, then waits and "stalled", then tasks newest first, and
+ * a label that would touch one already placed does not draw. Its bracket
+ * stays. Each placed label then takes the room up to the next one, and the
+ * other words fill it, tier 1 before tier 2, each whole or not at all.
+ */
+export function planLabels(cands: readonly LabelCand[], tw: number, sz: LabelSizes): LabelPlan[] {
+  const need = (c: LabelCand) => sz.pad + (c.parts[0].w <= sz.cutMin ? c.parts[0].w : sz.cutMin);
+  const order = [...cands].filter((c) => c.parts.length && c.parts[0].tier === 0).sort((a, b) => b.prio - a.prio || b.order - a.order || b.x - a.x);
+  const taken: { c: LabelCand; x0: number; x1: number }[] = [];
+  for (const c of order) {
+    const x0 = c.x;
+    const x1 = c.x + need(c);
+    if (x0 < 0 || x1 > tw) continue;
+    if (taken.some((t) => x0 < t.x1 + sz.space && t.x0 < x1 + sz.space)) continue;
+    taken.push({ c, x0, x1 });
+  }
+  taken.sort((a, b) => a.x0 - b.x0);
+  return taken.map(({ c }, i) => {
+    const next = taken[i + 1];
+    const room = Math.min(next ? next.x0 - sz.space : tw, tw) - c.x;
+    const avail = room - sz.pad;
+    const title = c.parts[0];
+    if (title.w > avail) return { key: c.key, x: c.x, room, parts: [title], cut: true };
+    let used = title.w;
+    const keep = new Set<LabelPart>([title]);
+    for (const tier of [1, 2] as const) {
+      for (const p of c.parts) {
+        if (p.tier !== tier) continue;
+        if (used + sz.gap + p.w > avail) continue;
+        used += sz.gap + p.w;
+        keep.add(p);
+      }
+    }
+    return { key: c.key, x: c.x, room, parts: c.parts.filter((p) => keep.has(p)), cut: false };
+  });
+}
+
+/** A send tick on screen: at `x`, from lane line `from`, between `y0` and `y1`. */
+export interface Tick {
+  x: number;
+  from: string;
+  y0: number;
+  y1: number;
+  pending: boolean;
+}
+
+/**
+ * Send ticks closer than `gap` px merge: ticks from one sender lane that fall
+ * within `gap` of the one before them draw as one tick at the newest send,
+ * from the highest to the lowest of their ends, with their count. A merged
+ * tick is pending only when all its sends are.
+ */
+export function mergeTicks(ticks: readonly Tick[], gap: number): (Tick & { count: number })[] {
+  const out: (Tick & { count: number })[] = [];
+  const byFrom = new Map<string, Tick[]>();
+  for (const t of ticks) byFrom.set(t.from, [...(byFrom.get(t.from) ?? []), t]);
+  for (const list of byFrom.values()) {
+    list.sort((a, b) => a.x - b.x);
+    let cur: (Tick & { count: number }) | null = null;
+    for (const t of list) {
+      if (cur && t.x - cur.x < gap) {
+        cur.x = t.x;
+        cur.y0 = Math.min(cur.y0, t.y0);
+        cur.y1 = Math.max(cur.y1, t.y1);
+        cur.pending = cur.pending && t.pending;
+        cur.count++;
+      } else {
+        cur = { ...t, count: 1 };
+        out.push(cur);
+      }
+    }
+  }
+  return out.sort((a, b) => a.x - b.x);
+}
+
+/**
+ * What an axis tick says: the date at a day step and at each local midnight,
+ * the date and the time on the first tick of an hour step, else the time.
+ * `offset`: the zone's offset in ms east of UTC.
+ */
+export function axisKind(at: number, step: number, first: boolean, offset = 0): "date" | "datetime" | "time" {
+  if (step >= DAY || (at + offset) % DAY === 0) return "date";
+  return first ? "datetime" : "time";
+}
+
+/** The window crosses a local midnight, so its readout takes dates. */
+export const crossesDay = (a: number, b: number, offset = 0) => Math.floor((a + offset) / DAY) !== Math.floor((b + offset) / DAY);
 
 // ---- The navigator ----
 

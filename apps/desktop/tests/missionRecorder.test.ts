@@ -109,7 +109,8 @@ test("past waits come from the log at their true length, with their kind; a lane
   assert.ok(Math.abs(wait.x1 - wait.x0 - (7 * MIN / (end - start)) * tw) < 0.01);
   assert.equal(bar.lost, true);
   assert.ok(Math.abs(bar.x1 - (1.5 * HOUR / (end - start)) * tw) < 0.01, "the bar ends at the exit");
-  assert.deepEqual(M.fitLabels(bar.segs.filter((x) => x.state === "waiting").map((x) => ({ x: x.x1, seg: x })), tw).map((p) => p.seg), [wait]);
+  const waitCands = bar.segs.filter((x) => x.state === "waiting").map((x) => ({ key: "w", x: x.x1, prio: 2, order: x.from, parts: [{ id: "text", text: "permission: Bash", tier: 0 as const, w: 112 }] }));
+  assert.deepEqual(M.planLabels(waitCands, tw, { pad: 12, gap: 6, cutMin: 80, space: 8 }).map((p) => p.key), ["w"]);
 });
 
 test("minimum widths: a 5-second session shows in a 10-hour window, a short wait keeps 2 px, a short span merges into the stronger neighbor", () => {
@@ -375,4 +376,95 @@ test("the navigator: a scale with room for both handles; hour ticks on the local
   assert.ok(hours.every((d) => (d.at + offset) % HOUR === 0));
   assert.deepEqual(hours.filter((d) => d.day).map((d) => d.at), hours.filter((d) => (d.at + offset) % DAY === 0).map((d) => d.at));
   assert.ok((hours[1].at - hours[0].at) / (12 * HOUR) * 900 >= 56);
+});
+
+// ---- Density at a wide window ----
+
+const SZ: M.LabelSizes = { pad: 12, gap: 6, cutMin: 80, space: 8 };
+/** 11px mono at zoom 1: about 6.6 px a character. */
+const part = (id: string, text: string, tier: 0 | 1 | 2): M.LabelPart => ({ id, text, tier, w: Math.ceil(text.length * 6.6) + 1 });
+const used = (p: M.LabelPlan) => SZ.pad + (p.cut ? p.room - SZ.pad : p.parts.reduce((a, x) => a + x.w, 0) + SZ.gap * (p.parts.length - 1));
+
+test("an 11-day window with dense tasks: no two labels overlap on a lane, and no label is a fragment of a word", () => {
+  const DAY = 24 * HOUR;
+  const w = live("w", NOW - 11 * DAY);
+  // 60 tasks over 11 days, many a few minutes apart, as on the Mac-Mini lanes.
+  const titles = ["Deploy API 3.0", "repo", "Result check", "Fix paste confirm, add unblock", "Rooftop ring-out check, close the loop on the vendor", "Redo X shots: real views"];
+  const tasks = Array.from({ length: 60 }, (_, i) => task(`t${i}`, { pane_id: "w", pane_gen: w.started_at, sent: NOW - 11 * DAY + (i % 3 === 0 ? i * 4 * HOUR : i * 4 * HOUR + 7 * MIN), end: NOW - 11 * DAY + i * 4 * HOUR + 30 * MIN }));
+  const log: M.SessionLog = { sessions: [sess("w", w.started_at)], transitions: [tr("w", w.started_at, "working")] };
+  const ls = lanes({ log, asOf: NOW, live: [...skippers(), w], tasks });
+  const start = NOW - 11 * DAY, end = NOW + M.pad(11 * DAY), tw = 1500;
+  const cands: M.LabelCand[] = M.placeTasks(ls, tasks).map((m, i) => {
+    const x = M.bracketOf(m, start, end, NOW, tw, M.minBar(end - start))!;
+    return { key: m.key, x: x.x1, prio: 1, order: m.start, parts: [part("title", titles[i % titles.length], 0), part("w0", "failed", 1), part("w1", "Result flushed", 2), part("w2", "3 of 3 reported", 2), part("commit", "3a9e15c", 2)] };
+  });
+  // A wait on the same lane takes its room first.
+  cands.push({ key: "wait", x: 700, prio: 2, order: NOW - 5 * DAY, parts: [part("text", "permission: Bash", 0)] });
+  const plan = M.planLabels(cands, tw, SZ);
+  assert.ok(plan.length > 1 && plan.length < cands.length, `${plan.length} of ${cands.length} labels draw`);
+  assert.ok(plan.some((p) => p.key === "wait"), "the wait keeps its label");
+  for (let i = 1; i < plan.length; i++) assert.ok(plan[i - 1].x + used(plan[i - 1]) + SZ.space <= plan[i].x + 1e-9, `labels ${i - 1} and ${i} overlap`);
+  for (const p of plan) {
+    assert.ok(p.x + used(p) <= tw + 1e-9);
+    const c = cands.find((x) => x.key === p.key)!;
+    // The title whole, or cut only when it is long and at least 80 px of it show; a cut title takes no other words.
+    if (p.cut) assert.ok(c.parts[0].w > SZ.cutMin && p.room - SZ.pad >= SZ.cutMin && p.parts.length === 1, `${c.parts[0].text} cut to ${p.room - SZ.pad}px`);
+    else assert.equal(p.parts[0], c.parts[0]);
+    for (const x of p.parts) assert.ok(c.parts.includes(x), "each word whole");
+  }
+});
+
+test("labels: a short title fits whole or does not draw; tier 2 words drop before tier 1; the lit label claims its room first", () => {
+  const c = (key: string, x: number, parts: M.LabelPart[], prio = 1, order = x): M.LabelCand => ({ key, x, prio, order, parts });
+  // "repo" needs 12 + 28 px: with 30 px before the next label, it does not draw.
+  const repo = c("a", 0, [part("title", "repo", 0)]);
+  const next = c("b", 38, [part("title", "Finish work", 0)], 1, 0);
+  assert.deepEqual(M.planLabels([repo, next], 400, SZ).map((p) => p.key), ["b"], "the newer label wins; the older one has no fragment");
+  assert.deepEqual(M.planLabels([{ ...repo, prio: 3 }, next], 400, SZ).map((p) => p.key), ["a"], "the lit one wins");
+  // Room for the title and "failed" but not "Result flushed": the tier 2 word drops.
+  const words = [part("title", "Deploy", 0), part("flushed", "Result flushed", 2), part("failed", "failed", 1)];
+  const room = SZ.pad + words[0].w + SZ.gap + words[2].w + 10;
+  const [p] = M.planLabels([c("d", 0, words)], room, SZ);
+  assert.deepEqual(p.parts.map((x) => x.id), ["title", "failed"]);
+  // Too little room for a short title: nothing.
+  assert.deepEqual(M.planLabels([c("e", 0, [part("title", "Deploy API 3.0", 0)])], 60, SZ), []);
+  // A long title with 80 px or more: cut, with no other words.
+  const long = M.planLabels([c("f", 0, [part("title", "Rooftop ring-out check, close the loop", 0), part("x", "failed", 1)])], 120, SZ);
+  assert.equal(long[0].cut, true);
+  assert.deepEqual(long[0].parts.map((x) => x.id), ["title"]);
+  assert.deepEqual(M.planLabels([c("g", 0, [part("title", "Rooftop ring-out check, close the loop", 0)])], 80, SZ), [], "less than 80 px of a long title: nothing");
+});
+
+test("send ticks closer than 6 px from one sender merge into one tick with their count; ticks from two senders stay apart", () => {
+  const tk = (x: number, from = "scope:web", y0 = 10, y1 = 50, pending = false): M.Tick => ({ x, from, y0, y1, pending });
+  const fence = Array.from({ length: 30 }, (_, i) => tk(400 + i * 2, "scope:web", 10, 50 + i));
+  const out = M.mergeTicks([...fence, tk(500), tk(503, "scope:grand", 0, 20), tk(800, "scope:web", 10, 50, true)], 6);
+  assert.deepEqual(out.map((t) => [t.x, t.from, t.count]), [[458, "scope:web", 30], [500, "scope:web", 1], [503, "scope:grand", 1], [800, "scope:web", 1]]);
+  assert.deepEqual([out[0].y0, out[0].y1], [10, 79], "the merged tick spans all its ends");
+  assert.equal(out[3].pending, true);
+  for (const from of ["scope:web", "scope:grand"]) {
+    const xs = out.filter((t) => t.from === from).map((t) => t.x);
+    for (let i = 1; i < xs.length; i++) assert.ok(xs[i] - xs[i - 1] >= 6);
+  }
+});
+
+test("the axis and the readout show dates across days; durations over 48 h in days and hours", () => {
+  const DAY = 24 * HOUR;
+  const off = -6 * HOUR;
+  const midnight = Date.parse("2026-11-29T06:00:00Z");
+  // An 11-day window takes a day step: every tick is a date.
+  const step = M.tickStep(11 * DAY);
+  assert.ok(step >= DAY);
+  assert.equal(M.axisKind(midnight + 2 * DAY, step, false, off), "date");
+  // An hour step: the date at midnight and on the first tick, else the time.
+  assert.equal(M.axisKind(midnight, HOUR, false, off), "date");
+  assert.equal(M.axisKind(midnight + 3 * HOUR, HOUR, true, off), "datetime");
+  assert.equal(M.axisKind(midnight + 3 * HOUR, HOUR, false, off), "time");
+  // The readout: dates when the window crosses a local midnight.
+  assert.equal(M.crossesDay(midnight + HOUR, midnight + 5 * HOUR, off), false);
+  assert.equal(M.crossesDay(midnight - HOUR, midnight + HOUR, off), true);
+  assert.equal(M.crossesDay(NOW - (269 * HOUR + 29 * MIN), NOW, off), true);
+  assert.deepEqual(M.durParts(269 * HOUR + 29 * MIN), { d: 11, h: 5, m: 0, s: 0 });
+  assert.deepEqual(M.durParts(48 * HOUR), { d: 0, h: 48, m: 0, s: 0 });
+  assert.deepEqual(M.durParts(4 * HOUR + 4 * MIN), { d: 0, h: 4, m: 4, s: 0 });
 });

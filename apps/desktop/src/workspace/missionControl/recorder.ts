@@ -33,7 +33,7 @@ import { S, sessions } from "../../app/state";
 import { h, setAttr, setText } from "../../ui/dom";
 import { move, still } from "../../ui/motion";
 import { t, tn } from "../../i18n";
-import { axisTime, clockTime, shortDate, zoneOffset } from "../../i18n/time";
+import { axisTime, clockTime, dateTime, shortDate, zoneOffset } from "../../i18n/time";
 import { generation as ledgerGen, ledgerRows, titleOf, type Entry } from "../ledgerStore";
 import { needWord, taskLook, taskTargets, type Look, type Target } from "../ledgerModel";
 import { openLedgerResult } from "../../terminal/peek";
@@ -199,6 +199,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
 
   function dur(ms: number): string {
     const d = M.durParts(ms);
+    if (d.d) return d.h ? t("recorder.dur.dh", { d: d.d, h: d.h }) : tn("recorder.dur.d", d.d);
     if (!d.h && !d.m) return tn("recorder.dur.s", d.s);
     if (!d.h) return tn("recorder.dur.m", d.m);
     return d.m ? t("recorder.dur.hm", { h: d.h, m: d.m }) : tn("recorder.dur.h", d.h);
@@ -234,19 +235,19 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   const finished = (r: Entry) => r.bucket === "finished";
 
   /** A bracket's words after its title: the need word now, the outcome, and the chips that are words. Each from its field. */
-  function markWords(x: MarkInfo): [string, string][] {
+  function markWords(x: MarkInfo): [string, string, 1 | 2][] {
     const { r, look } = x;
-    const out: [string, string][] = [];
+    const out: [string, string, 1 | 2][] = [];
     const need = !finished(r) && r.state !== "done" ? needWord(look.st) : null;
-    if (need) out.push(["rec-w", need]);
-    if (r.outcome === "failed") out.push(["rec-w f", t("recorder.failed")]);
-    else if (r.outcome === "interrupted") out.push(["rec-w", t("recorder.interrupted")]);
-    else if (r.outcome === "unobserved") out.push(["rec-w", t("recorder.unobserved")]);
-    if (r.gone_at && !need) out.push(["rec-w", t("ledger.needGone")]);
-    if (!r.result_exists && r.flushed_at) out.push(["rec-w", t("ledger.resultFlushed")]);
-    if (r.elsewhere) out.push(["rec-w", t("ledger.elsewhere")]);
-    if (x.reported) out.push(["rec-w", t("recorder.reportedOf", x.reported)]);
-    else if (r.kind === "handoff" && r.reported_at) out.push(["rec-w", t("recorder.reported")]);
+    if (need) out.push(["rec-w", need, 1]);
+    if (r.outcome === "failed") out.push(["rec-w f", t("recorder.failed"), 1]);
+    else if (r.outcome === "interrupted") out.push(["rec-w", t("recorder.interrupted"), 1]);
+    else if (r.outcome === "unobserved") out.push(["rec-w", t("recorder.unobserved"), 1]);
+    if (r.gone_at && !need) out.push(["rec-w", t("ledger.needGone"), 1]);
+    if (!r.result_exists && r.flushed_at) out.push(["rec-w", t("ledger.resultFlushed"), 2]);
+    if (r.elsewhere) out.push(["rec-w", t("ledger.elsewhere"), 1]);
+    if (x.reported) out.push(["rec-w", t("recorder.reportedOf", x.reported), 2]);
+    else if (r.kind === "handoff" && r.reported_at) out.push(["rec-w", t("recorder.reported"), 2]);
     return out;
   }
 
@@ -265,31 +266,68 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     return [...markLead(x), state, span, ...words, ...(r.commit_ref ? [r.commit_ref] : []), senderName(r.owner)];
   }
 
-  /** A task's label after its bracket: the lead, the words, the commit chip and the result chip. Built again only when it changes. */
-  function taskLabel(el: HTMLElement, x: MarkInfo) {
-    const words = markWords(x);
-    const lead = markLead(x);
+  /** A label's word, with the class it draws with. */
+  type Part = M.LabelPart & { cls: string };
+
+  // Label widths: the label font (11px mono, at the zoom), measured once for each text.
+  const measureCtx = document.createElement("canvas").getContext("2d");
+  const widths = new Map<string, number>();
+  let measureFont = "";
+  function textW(text: string): number {
+    const font = `${11 * z()}px ${getComputedStyle(document.documentElement).getPropertyValue("--mono").trim() || "monospace"}`;
+    if (font !== measureFont) {
+      measureFont = font;
+      widths.clear();
+    }
+    let w = widths.get(text);
+    if (w === undefined) {
+      if (measureCtx) measureCtx.font = font;
+      // One px of slack, so a measured fit is never cut by rounding.
+      w = Math.ceil((measureCtx?.measureText(text).width ?? text.length * 6.6 * z()) + 1);
+      widths.set(text, w);
+    }
+    return w;
+  }
+  const labelSizes = (): M.LabelSizes => ({ pad: 12 * z(), gap: 6 * z(), cutMin: 80 * z(), space: 8 * z() });
+
+  /** A task's words: the title, the tier 1 words and the result chip, then the tier 2 words and the commit chip. */
+  function markParts(x: MarkInfo): Part[] {
+    const n = x.r.sends ?? 0;
+    const title = titleOf(x.r);
+    const out: Part[] = [{ id: "title", text: title, tier: 0, w: textW(title), cls: "rec-w t" }];
+    if (x.planTitle) out.push({ id: "plan", text: x.planTitle, tier: 2, w: textW(x.planTitle), cls: "rec-w" });
+    if (n > 1) {
+      const sent = t("recorder.sentAgain", { count: n });
+      out.push({ id: "sent", text: sent, tier: 2, w: textW(sent), cls: "rec-w" });
+    }
+    markWords(x).forEach(([cls, text, tier], i) => out.push({ id: `w${i}`, text, tier, w: textW(text), cls }));
     const commit = x.r.commit_ref ?? null;
-    const sig = JSON.stringify([lead, words, commit, x.r.result_exists, x.mark.key]);
+    if (commit) out.push({ id: "commit", text: commit.slice(0, 7), tier: 2, w: textW(commit.slice(0, 7)), cls: "rec-commit" });
+    if (x.r.result_exists) out.push({ id: "result", text: "", tier: 1, w: 10 * z(), cls: "rec-result" });
+    return out;
+  }
+
+  /** A task's label after its bracket: the words its plan keeps. Built again only when they change. */
+  function taskLabel(el: HTMLElement, x: MarkInfo, plan: M.LabelPlan) {
+    const parts = plan.parts as Part[];
+    const sig = JSON.stringify([parts.map((p) => [p.id, p.text]), plan.cut, x.r.commit_ref, x.mark.key]);
     if (el.dataset.sig === sig) return;
     el.dataset.sig = sig;
-    const parts: HTMLElement[] = [h("span", "rec-w t", lead.join(" · ")), ...words.map(([cls, w]) => h("span", cls, w))];
-    if (commit) {
-      const c = h("span", "rec-commit", commit.slice(0, 7));
-      c.title = commit;
-      parts.push(c);
-    }
-    if (x.r.result_exists) {
-      const b = h("button", "rec-result");
-      b.type = "button";
-      b.tabIndex = -1;
-      b.innerHTML = RESULT_ICON;
-      b.title = t("ledger.openResult");
-      b.setAttribute("aria-label", t("ledger.openResult"));
-      b.dataset.key = x.mark.key;
-      parts.push(b);
-    }
-    el.replaceChildren(...parts);
+    el.replaceChildren(...parts.map((p) => {
+      if (p.id === "result") {
+        const b = h("button", "rec-result");
+        b.type = "button";
+        b.tabIndex = -1;
+        b.innerHTML = RESULT_ICON;
+        b.title = t("ledger.openResult");
+        b.setAttribute("aria-label", t("ledger.openResult"));
+        b.dataset.key = x.mark.key;
+        return b;
+      }
+      const sp = h("span", p.cls, p.text);
+      if (p.id === "commit") sp.title = x.r.commit_ref!;
+      return sp;
+    }));
   }
 
   /** A worker's name: the pane name while it runs, else the log's, else its agent. */
@@ -633,33 +671,36 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       setAttr(el, "title", said.join(" · "));
     });
     // Labels: none on a thin lane. A wait's kind after its span; a task's words after its bracket; "stalled" after a working bar, now only.
-    type Cand = { x: number; text?: string; cls?: string; mark?: MarkInfo };
-    const cands: Cand[] = [];
+    // All or nothing, and one label for each span of room (`planLabels`).
+    const cands: (M.LabelCand & { cls: string; mark?: MarkInfo })[] = [];
+    const one = (text: string, cls: string): Part[] => [{ id: "text", text, tier: 0, w: textW(text), cls }];
     if (!(l.kind === "worker" && thin) && !margin) {
       const liveBar = l.live ? bars.find((b) => b.run.end === null && b.run.id === l.live!.id) : null;
       const lastSeg = liveBar?.segs[liveBar.segs.length - 1];
-      if (liveBar && lastSeg?.state === "working" && l.live?.program_status?.stalled) cands.push({ x: liveBar.x1, text: t("recorder.stalled"), cls: "rec-label" });
-      for (const b of bars) for (const sg of b.segs) if (sg.state === "waiting") cands.push({ x: sg.x1, text: waitText(sg), cls: "rec-label w" });
+      if (liveBar && lastSeg?.state === "working" && l.live?.program_status?.stalled) cands.push({ key: "stalled", x: liveBar.x1, prio: 2, order: now, parts: one(t("recorder.stalled"), "rec-label"), cls: "rec-label" });
+      for (const b of bars) for (const sg of b.segs) if (sg.state === "waiting") cands.push({ key: `w:${sg.from}`, x: sg.x1, prio: 2, order: sg.from, parts: one(waitText(sg), "rec-label w"), cls: "rec-label w" });
       for (const { m, x } of placed) {
         const info = marks.get(m.key);
-        if (info && !x.open1) cands.push({ x: x.x1, mark: info });
+        if (info && !x.open1) cands.push({ key: m.key, x: x.x1, prio: m.key === lit ? 3 : 1, order: m.start, parts: markParts(info), cls: "rec-label t", mark: info });
       }
     }
-    const fit = M.fitLabels(cands, tw);
-    const places = fit.filter((p) => !p.mark) as (Cand & { room: number; text: string; cls: string })[];
-    const tplaces = fit.filter((p) => p.mark) as (Cand & { room: number; mark: MarkInfo })[];
+    const byKey = new Map(cands.map((c) => [c.key, c]));
+    const fit = M.planLabels(cands, tw, labelSizes());
+    const tplaces = fit.filter((p) => byKey.get(p.key)!.mark);
+    const places = fit.filter((p) => !byKey.get(p.key)!.mark);
     pool(n.tlabels, tplaces.length, n.track, "rec-label t");
     tplaces.forEach((p, i) => {
       const el = n.tlabels[i];
       el.style.left = `${p.x}px`;
       el.style.maxWidth = `${p.room}px`;
-      if (words) taskLabel(el, p.mark);
+      taskLabel(el, byKey.get(p.key)!.mark!, p);
     });
     pool(n.labels, places.length, n.track, "rec-label");
     places.forEach((p, i) => {
       const el = n.labels[i];
-      if (el.className !== p.cls) el.className = p.cls;
-      setText(el, p.text);
+      const c = byKey.get(p.key)!;
+      if (el.className !== c.cls) el.className = c.cls;
+      setText(el, c.parts[0].text);
       el.style.left = `${p.x}px`;
       el.style.maxWidth = `${p.room}px`;
     });
@@ -777,7 +818,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   function drawSends(start: number, end: number, now: number, tw: number, least: number, margin = 0) {
     const at = new Map<string, number>();
     lines.forEach((l, i) => l.kind === "lane" && at.set(l.key, i));
-    const out: { x: number; y0: number; y1: number; pending: boolean }[] = [];
+    const out: M.Tick[] = [];
     for (const { mark: m } of marks.values()) {
       if (!m.from) continue;
       const a = at.get(m.from);
@@ -789,13 +830,22 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       const la = (lines[a] as Extract<Line, { kind: "lane" }>).lane;
       const lb = (lines[b] as Extract<Line, { kind: "lane" }>).lane;
       const [y0, y1] = a < b ? [mid(a) + barH(la) / 2, mid(b) - barH(lb) / 2] : [mid(b) + barH(lb) / 2, mid(a) - barH(la) / 2];
-      out.push({ x: x.at, y0, y1, pending: m.pending });
+      out.push({ x: x.at, from: m.from, y0, y1, pending: m.pending });
     }
-    pool(sendEls, out.length, sendsEl, "rec-send");
-    out.forEach((p, i) => {
+    // Sends closer than 6 px from one sender merge into one tick, which keeps their count.
+    const merged = M.mergeTicks(out, 6 * z());
+    pool(sendEls, merged.length, sendsEl, "rec-send");
+    merged.forEach((p, i) => {
       const el = sendEls[i];
       const cls = p.pending ? "rec-send pending" : "rec-send";
       if (el.className !== cls) el.className = cls;
+      if (p.count > 1) {
+        setAttr(el, "role", "img");
+        setAttr(el, "aria-label", tn("recorder.sends", p.count));
+      } else if (el.hasAttribute("role")) {
+        el.removeAttribute("role");
+        el.removeAttribute("aria-label");
+      }
       el.style.left = `${p.x}px`;
       el.style.top = `${p.y0}px`;
       el.style.height = `${Math.max(0, p.y1 - p.y0)}px`;
@@ -844,6 +894,8 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     const pad = (margin / tw) * span;
     const at = M.ticks(start - pad, end + pad, step, zoneOffset(start));
     const seenTicks = new Set<number>();
+    const off = zoneOffset(start);
+    const firstShown = at.find((ms) => x(ms) >= 0);
     for (const ms of at) {
       const px = x(ms);
       if (px < -margin || px > tw + margin) continue;
@@ -854,7 +906,9 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
         axisLabels.set(ms, el);
         axisTrack.append(el);
       }
-      setText(el, axisTime(ms, step < 60000));
+      // Days at a day step and at each midnight; the first tick of an hour step takes its date too.
+      const kind = M.axisKind(ms, step, ms === firstShown, off);
+      setText(el, kind === "date" ? shortDate(ms) : kind === "datetime" ? `${shortDate(ms)} ${axisTime(ms, step < 60000)}` : axisTime(ms, step < 60000));
       el.style.left = `${px}px`;
     }
     for (const [ms, el] of axisLabels) {
@@ -961,7 +1015,10 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     shadeR.style.left = `${bx + bw}px`;
     shadeR.style.width = `${Math.max(0, w - bx - bw)}px`;
     const at = win.follow ? now : win.at;
-    const text = t("recorder.window", { start: clockTime(start), end: clockTime(at), span: dur(win.len) });
+    // Across a midnight, the readout takes the dates.
+    const days = M.crossesDay(start, at, zoneOffset(at));
+    const stamp = days ? dateTime : clockTime;
+    const text = t("recorder.window", { start: stamp(start), end: stamp(at), span: dur(win.len) });
     setText(label, text);
     setAttr(box, "aria-valuetext", win.follow ? t("recorder.following", { window: text }) : text);
     setAttr(box, "aria-valuemin", String(Math.round(s / 1000)));
