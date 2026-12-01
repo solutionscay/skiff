@@ -318,10 +318,14 @@ pub enum Request {
     /// ms), their transitions in it, and each one's last transition before
     /// `from`. `min_ms` is one pixel of the client's window: shorter
     /// `working` and `idle` spans merge into their neighbor. At most
-    /// [`SESSION_LOG_MAX`](crate::SESSION_LOG_MAX) transitions; a cut
-    /// keeps the newest and says `truncated` and `covered_from`. No log on
-    /// the Host is no rows. `tasks`: the reply also holds the ledger's work
-    /// in the covered window (`ledger@1`); an older Host leaves it out.
+    /// [`SESSION_LOG_MAX`](crate::SESSION_LOG_MAX) sessions and
+    /// transitions together, within a byte bound; a cut keeps the newest,
+    /// says `truncated`, and gives `covered_from`: the reply holds
+    /// `[covered_from, to]` only, with each session's state there. No log
+    /// on the Host is no rows. `tasks` (ask only with `ledger@1`): the reply
+    /// also holds the ledger's work in the covered window, cut first
+    /// (`tasks_truncated`) and left out when the ledger cannot be read. An
+    /// older Host ignores `tasks` and sends neither `covered_from` nor work.
     SessionLog {
         from: u64,
         to: u64,

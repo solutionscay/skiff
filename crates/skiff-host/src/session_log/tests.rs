@@ -41,7 +41,10 @@ impl Log {
         tx.commit().unwrap();
     }
     fn read(&self, from: u64, to: u64, min_ms: u64, max: usize) -> HostSessionLog {
-        read(&self.0, host(), from, to, min_ms, max, &|cwd: &str| cwd.strip_prefix("/w/").map(str::to_owned)).unwrap()
+        self.read_bytes(from, to, min_ms, max, STATE_BYTES)
+    }
+    fn read_bytes(&self, from: u64, to: u64, min_ms: u64, max: usize, bytes: usize) -> HostSessionLog {
+        read(&self.0, host(), from, to, min_ms, max, bytes, &|cwd: &str| cwd.strip_prefix("/w/").map(str::to_owned)).unwrap()
     }
 }
 
@@ -79,7 +82,7 @@ fn session_log_range_and_the_state_at_from() {
     assert_eq!(shape(&out), [row("a", 1500, "working"), row("a", 4000, "waiting"), row("a", 6000, "idle")]);
     assert!(!out.truncated);
     // A missing log is an empty one.
-    let none = read(Path::new("/nonexistent/session-log.db"), host(), 0, 10, 0, 10, &|_: &str| None).unwrap();
+    let none = read(Path::new("/nonexistent/session-log.db"), host(), 0, 10, 0, 10, STATE_BYTES, &|_: &str| None).unwrap();
     assert!(none.sessions.is_empty() && none.transitions.is_empty());
 }
 
@@ -179,5 +182,66 @@ fn session_log_an_older_host() {
     let reply = serde_json::json!({ "host_id": "h", "sessions": [{ "id": "a", "started_at": 1, "cwd": "/" }], "transitions": [{ "session": "a", "at": 1, "state": "start" }] });
     let log: HostSessionLog = serde_json::from_value(reply).unwrap();
     assert!(!log.truncated && log.sessions[0].ended_at.is_none());
-    assert!(log.covered_from.is_none() && log.tasks.is_none());
+    assert!(log.covered_from.is_none() && log.tasks.is_none() && !log.tasks_truncated);
+}
+
+/// A ledger row of work `head` (its own head when `None`), sent at `sent`, with a task text of `len` bytes.
+fn work_row(uid: &str, head: Option<&str>, sent: &str, len: usize) -> skiff_host_api::HostLedgerRow {
+    serde_json::from_value(serde_json::json!({
+        "id": 1, "uid": uid, "kind": if head.is_some() { "task" } else { "plan" }, "owner": "grand", "parent": head,
+        "pane_id": null, "pane_gen": null, "project": "", "task": "x".repeat(len), "sent_at": sent, "title": null,
+        "state": "done", "updated_at": sent, "closed_at": null, "gone_at": null, "bucket": "finished", "result_exists": false,
+    }))
+    .unwrap()
+}
+
+/// #308: the encoded state log stays within its bytes: a cut keeps the
+/// newest rows and says where they start.
+#[test]
+fn session_log_bound_counts_bytes() {
+    let log = Log::new("bytes");
+    log.session("a", 0, None, "/w/pier");
+    let rows: Vec<(&str, u64, &str)> = (0..400u64).map(|n| ("a", n * 1000, if n % 2 == 0 { "working" } else { "waiting" })).collect();
+    log.rows(&rows);
+    let out = log.read_bytes(0, 1_000_000, 0, SESSION_LOG_MAX, 8 * 1024);
+    assert!(out.truncated);
+    assert!(serde_json::to_vec(&out).unwrap().len() <= 8 * 1024 + 200, "within the bytes, less the envelope");
+    let start = out.covered_from.unwrap();
+    assert!(out.transitions[1..].iter().all(|t| t.at >= start));
+    assert_eq!(out.transitions.last().unwrap().at, 399_000, "the newest stay");
+}
+
+/// #308: work too large for the reply is cut to whole work heads, the newest
+/// first, and says so; the state log is whole. A ledger that cannot be read
+/// leaves the work out and the state log still comes.
+#[test]
+fn session_log_work_never_costs_the_state_log() {
+    let log = Log::new("work");
+    log.session("a", 0, None, "/w/pier");
+    log.rows(&[("a", 0, "start"), ("a", 500, "working"), ("a", 900, "waiting")]);
+    let state = log.read(0, 1000, 0, SESSION_LOG_MAX);
+    // 20 plans of 2 rows, each about 100 KiB: 4 MiB, over a 1 MiB reply.
+    let mut rows = Vec::new();
+    for n in 0..20 {
+        let sent = format!("2026-11-29T00:{n:02}:00Z");
+        rows.push(work_row(&format!("p{n:02}"), None, &sent, 10));
+        rows.push(work_row(&format!("t{n:02}a"), Some(&format!("p{n:02}")), &sent, 50 * 1024));
+        rows.push(work_row(&format!("t{n:02}b"), Some(&format!("p{n:02}")), &sent, 50 * 1024));
+    }
+    let mut big = state.clone();
+    attach_work(&mut big, Ok(Some(rows)), 1024 * 1024);
+    assert_eq!(big.transitions, state.transitions, "the state log is whole");
+    assert!(big.tasks_truncated);
+    assert!(serde_json::to_vec(&big).unwrap().len() <= 1024 * 1024);
+    let kept: Vec<&str> = big.tasks.as_ref().unwrap().iter().map(|r| r.uid.as_str()).collect();
+    assert!(kept.len() >= 3 && kept.len() % 3 == 0, "whole heads: {kept:?}");
+    assert!(kept.contains(&"p19") && !kept.contains(&"p00"), "the newest work first");
+    // An unreadable ledger: no work, the same state log.
+    let mut bad = state.clone();
+    attach_work(&mut bad, Err(skiff_host_api::Error::Invalid { message: "old ledger".into() }), 1024 * 1024);
+    assert_eq!(bad, state);
+    // Small work fits whole.
+    let mut small = state.clone();
+    attach_work(&mut small, Ok(Some(vec![work_row("p1", None, "2026-11-29T00:00:00Z", 10)])), 1024 * 1024);
+    assert!(!small.tasks_truncated && small.tasks.as_ref().unwrap().len() == 1);
 }

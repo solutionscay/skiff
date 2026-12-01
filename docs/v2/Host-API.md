@@ -2415,33 +2415,55 @@ reads it. `ledger.db` and the agent folder do not change.
   it adopts. A start after a stop ends each open session that does not run
   with an exit row, cause `lost`, at the newest row's time.
 - `[sessions] log_days` in the Host's `projects.toml`: rows older than it
-  go, and sessions that ended before it. Default 30; `0` keeps all. skiffd
-  prunes at start, every 6 hours and when the setting changes, then runs an
-  incremental vacuum (the file is made with `auto_vacuum = INCREMENTAL`).
-  Settings › Disk use shows the log's size and sets the days for This Mac.
+  go, and sessions that ended before it. A session that runs across the
+  cutoff keeps its last row before it, so its state where the kept rows
+  start stays (a wait that began before the cutoff). Default 30; `0` keeps
+  all. skiffd prunes at start, every 6 hours and when the setting changes,
+  then runs an incremental vacuum (the file is made with
+  `auto_vacuum = INCREMENTAL`). Settings › Disk use shows the log's size and
+  sets the days for This Mac.
 
 ### Contract (additive, API major 1)
 
-- **`session_log@1`**: `session_log { from, to, min_ms }` answers
+- **`session_log@1`**: `session_log { from, to, min_ms, tasks? }` answers
   `session_log { log }`, a `HostSessionLog`: the Host id; each session that
-  overlaps `[from, to]` (Unix ms) with its project, mapped from `cwd` to the
+  overlaps the covered window with its project, mapped from `cwd` to the
   Host's projects and worktrees now; each transition in the window, after
-  each session's last transition before `from` (its state at the window's
-  start). `working` and `idle` spans shorter than `min_ms` merge into the
+  each session's last transition before the window's start (its state
+  there). `working` and `idle` spans shorter than `min_ms` merge into the
   stronger `working` or `idle` neighbor; waits, starts, exits and `shell`
-  rows keep their times. At most 20,000 transitions: a cut keeps the newest,
-  turns the last cut row of a session into its state at the start, and says
-  `truncated`. A Host with no log answers an empty one.
+  rows keep their times. The Host reads one snapshot.
+- **Bounds.** At most 20,000 sessions and transitions together, at most a
+  quarter of them sessions, and at most 4 MiB of them encoded. A cut keeps
+  the newest, says `truncated`, and gives `covered_from`: the reply holds
+  all of `[covered_from, to]` and each session's state at `covered_from`,
+  nothing before it. A client reads the rest with another request. A reply
+  that is not cut holds all of `[from, to]`.
+- **`tasks`** (optional, default false; ask only when the Host also has
+  `ledger@1`): the reply's `tasks` holds the ledger's work that overlaps
+  the covered window, as `ledger_rows` gives rows: whole work heads with
+  their tasks, the newest send first, at most 2,000 heads, in the room the
+  state log leaves under 6 MiB. Work that does not fit is cut and the reply
+  says `tasks_truncated`. A ledger that cannot be read leaves `tasks` out;
+  the state log comes all the same.
+- **Older peers.** An older Host ignores `tasks` and sends neither
+  `covered_from` nor work: a client takes a cut reply's start as the row
+  after each session's state at the start, and uses `ledger_rows` for the
+  work. An older client sends no `tasks` and ignores the new fields.
 - Read-only: it grants no write and no path. A Host without it gives no
-  log; the app draws lanes from live sessions only.
+  log; the app draws lanes from live sessions only. A Host with no log
+  answers an empty one.
 - **Desktop:** `hostCaps.ts` names `session_log@1`; the Tauri command
-  `session_log { from, to, minMs }` reads it through the Host's data plane
-  (`skiff_client::host::data::session_log()`), and the command
+  `session_log { from, to, minMs, tasks? }` reads it through the Host's data
+  plane (`skiff_client::host::data::session_log()`), and the command
   classification test places it with the Host commands. Mission control's
-  Recorder (`workspace/missionControl/recorder.ts`) reads it for each Host:
-  the first read covers 30 days, and it reads again when the window starts
-  before the rows it holds, is much finer than their merge, or the Host
-  connects again. Live changes come from the session list.
+  Recorder (`workspace/missionControl/recorder.ts`) reads each Host in
+  bounded windows, one read at a time: the window and one length before it,
+  then the navigator's span at a coarser scale. It keeps the range each
+  reply covers. A range no reply holds draws hatched until a read holds it;
+  a read that adds no coverage backs off and leaves the range hatched. It
+  reads all again when the Host connects again. Live changes come from the
+  session list, and stay until a read holds them.
 
 ## M0 demo and handoff
 

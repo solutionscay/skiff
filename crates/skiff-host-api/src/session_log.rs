@@ -31,10 +31,15 @@ pub struct HostSessionLog {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log_days: Option<u32>,
     /// Asked with `tasks`: the ledger's work that overlaps the covered
-    /// window, with its tasks, at most [`SESSION_LOG_WORK`] heads. Absent
-    /// from an older Host, or with no ledger.
+    /// window, whole work heads with their rows, the newest first, at most
+    /// [`SESSION_LOG_WORK`] heads in the room the state log leaves. Absent
+    /// from an older Host, with no ledger, or when the ledger could not be
+    /// read: the state log comes all the same.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tasks: Option<Vec<HostLedgerRow>>,
+    /// `tasks` holds only the newest work of the window: older work was cut.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tasks_truncated: bool,
 }
 
 /// The most work heads, with their tasks, that one reply's `tasks` holds.

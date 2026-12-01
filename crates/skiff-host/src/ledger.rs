@@ -24,13 +24,16 @@ pub fn set_this_mac(on: bool) {
 /// and its count of sends.
 pub(super) fn ledger_rows(all: Option<&[SessionInfo]>) -> Result<Vec<HostLedgerRow>, Error> {
     let file = skiff_client::ledger::path().map_err(failed)?;
-    let mut rows = skiff_client::ledger::panel(&file).map_err(ledger_unread)?;
+    let rows = skiff_client::ledger::panel(&file).map_err(ledger_unread)?;
+    host_rows(&file, rows, all)
+}
+
+/// Ledger rows as the app takes them, for the Ledger panel and the Recorder
+/// alike: each marked live from the sessions `all`, with its count of sends.
+pub(super) fn host_rows(file: &Path, mut rows: Vec<skiff_client::ledger::Row>, all: Option<&[SessionInfo]>) -> Result<Vec<HostLedgerRow>, Error> {
     skiff_client::ledger::mark_live(&skiff_core::state::socket(), all, &mut rows);
-    let sends = skiff_client::ledger::send_counts(&file).map_err(ledger_unread)?;
-    Ok(rows
-        .into_iter()
-        .map(|r| HostLedgerRow { sends: sends.get(&r.uid).copied(), ..host_row(&file, r) })
-        .collect())
+    let sends = skiff_client::ledger::send_counts(file).map_err(ledger_unread)?;
+    Ok(rows.into_iter().map(|r| HostLedgerRow { sends: sends.get(&r.uid).copied(), ..host_row(file, r) }).collect())
 }
 
 /// A ledger row as the app takes it. `file`: the ledger, for the result check.
