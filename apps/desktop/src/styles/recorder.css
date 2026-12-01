@@ -61,11 +61,13 @@ body.kbd .rec-line.lit:focus-within, body.kbd .mission:focus .rec-line.lit { out
 .rec-lane .agent-icon { flex-shrink: 0; display: flex; }
 .rec-lane.k-worker.thin { --bar: calc(4 * var(--u)); }
 
-/* The states: spans on one bar, centered in the lane. Shell (the agent exited, the shell runs) at half the bar's height. */
+/* The states: spans on one bar, centered in the lane. Working and waiting fill the bar. Idle is a 2px line in the rule
+   color (1px on a thin lane), so it stays quiet in every theme. Shell (the agent exited, the shell runs) at half the bar's height. */
 .rec-seg { position: absolute; top: calc(50% - var(--bar) / 2); height: var(--bar); }
 .rec-seg.s-working { background: var(--state-working); }
 .rec-seg.s-waiting { background: var(--state-waiting); z-index: 1; }
-.rec-seg.s-idle { background: var(--state-idle); }
+.rec-seg.s-idle { top: calc(50% - 1px); height: 2px; background: var(--rule-strong); }
+.rec-lane.k-worker.thin .rec-seg.s-idle { top: calc(50% - 0.5px); height: 1px; }
 .rec-seg.s-shell { top: calc(50% - var(--bar) / 4); height: calc(var(--bar) / 2); background: var(--state-done); }
 /* A session lost with the daemon: a 1px dotted end. */
 .rec-lost { position: absolute; top: calc(50% - var(--bar)); height: calc(var(--bar) * 2); width: 0; border-left: 1px dotted var(--text-3); }
