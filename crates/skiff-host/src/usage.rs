@@ -65,6 +65,8 @@ struct State {
     /// The installed agents with a reader, as skiffd last listed them, in
     /// Settings › Agents order.
     programs: Vec<(String, Program)>,
+    /// skiffd listed the agents at least once: `programs` says which have a reader.
+    listed: bool,
     /// The agent in front of each live session.
     fronts: HashMap<String, String>,
 }
@@ -96,13 +98,19 @@ fn programs_of(list: Vec<AgentInfo>) -> Vec<(String, Program)> {
 }
 
 /// A `usage_read`: starts the reads `refresh` asks for and answers the last
-/// values at once.
-pub async fn answer(refresh: UsageRefresh) -> Vec<AgentUsage> {
+/// values at once. Until skiffd has listed the agents, the answer is an
+/// error: an empty list would say that no agent has a reader.
+pub async fn answer(refresh: UsageRefresh) -> Result<Vec<AgentUsage>, skiff_host_api::Error> {
     // The agent list again, so an agent installed since shows.
     if let Ok(c) = crate::skipper::connect().await {
         if let Ok(Ok(list)) = tokio::time::timeout(SESSIONS_TIMEOUT, c.list_agents()).await {
-            state().lock().unwrap().programs = programs_of(list);
+            let mut s = state().lock().unwrap();
+            s.programs = programs_of(list);
+            s.listed = true;
         }
+    }
+    if !state().lock().unwrap().listed {
+        return Err(crate::failed("skiffd did not list the agents"));
     }
     let trigger = match refresh {
         UsageRefresh::None => None,
@@ -115,7 +123,7 @@ pub async fn answer(refresh: UsageRefresh) -> Vec<AgentUsage> {
             start(&id, trigger);
         }
     }
-    snapshot()
+    Ok(snapshot())
 }
 
 /// Each agent with a reader, as its last read left it.
@@ -217,6 +225,7 @@ async fn follow() -> anyhow::Result<()> {
     {
         let mut s = state().lock().unwrap();
         s.programs = programs_of(agents);
+        s.listed = true;
         s.fronts = sessions.iter().filter_map(|x| front(x).map(|a| (x.id.clone(), a))).collect();
     }
     let mut tick = tokio::time::interval(TICK);

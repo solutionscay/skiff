@@ -124,7 +124,7 @@ pub async fn answer(request: Request, hello: &Hello) -> Result<Response, Error> 
         _ => None,
     };
     if let Request::UsageRead { refresh } = request {
-        return Ok(Response::Usage { agents: usage::answer(refresh).await });
+        return Ok(Response::Usage { agents: usage::answer(refresh).await? });
     }
     if matches!(request, Request::FolderPlaces) {
         note_in_use().await;
