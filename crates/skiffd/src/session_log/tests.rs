@@ -285,3 +285,31 @@ fn session_log_prune_drops_old_rows_and_shrinks() {
     assert_eq!(n, 1);
     assert!(small < big, "the file shrinks: {big} -> {small}");
 }
+
+/// #308: a session that runs across the cutoff keeps its last row before
+/// it, so a wait that began before the cutoff still reads as its state
+/// where the kept rows start. Its older rows go.
+#[test]
+fn session_log_prune_keeps_the_state_at_the_cutoff() {
+    let d = Dir::new("prune-baseline");
+    let mut w = Writer::open(&d.db(), &[], T0).unwrap();
+    let i = info("aaaa00000001", "idle");
+    w.created(&i, T0);
+    w.tick(T0 + 3000);
+    w.changed(&with(i.clone(), SessionState::Working, None), T0 + 4000);
+    w.tick(T0 + 7000);
+    w.changed(&with(i.clone(), SessionState::Waiting, Some(report("blocked", Some("permission"), "Bash"))), T0 + 8000);
+    w.tick(T0 + 11_000);
+    w.flush(T0 + 12_000);
+    // 31 days later, still waiting: the cutoff falls inside the wait.
+    w.prune(30, T0 + 31 * DAY_MS);
+    assert_eq!(states(&d.db()), [(8000, "waiting".into())], "the wait stays; the rows before it go");
+    // The session ends after the cutoff: at the next prune, its wait still stays.
+    w.exited(&i.id, Some(0), T0 + 31 * DAY_MS + 1000);
+    w.flush(T0 + 31 * DAY_MS + 2000);
+    w.prune(30, T0 + 31 * DAY_MS + 3000);
+    assert_eq!(states(&d.db()).first(), Some(&(8000, "waiting".into())));
+    // Once it ended before the cutoff, it goes with its rows.
+    w.prune(30, T0 + 62 * DAY_MS);
+    assert!(stored(&d.db()).is_empty());
+}

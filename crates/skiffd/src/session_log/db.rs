@@ -163,11 +163,20 @@ impl Db {
     }
 
     /// Drops rows older than `cutoff` (Unix ms) and sessions that ended
-    /// before it, then gives the freed pages back to the file system.
+    /// before it, then gives the freed pages back to the file system. Each
+    /// session that runs across the cutoff keeps its last row before it: its
+    /// state where the kept rows start, as a wait that began before it.
     pub fn prune(&mut self, cutoff: u64) -> Result<usize> {
         let cutoff = cutoff as i64;
         let tx = self.conn.transaction()?;
-        let rows = tx.execute("DELETE FROM transitions WHERE at < ?1", params![cutoff])?;
+        let rows = tx.execute(
+            "DELETE FROM transitions WHERE at < ?1 AND rowid NOT IN (\
+               SELECT b FROM (SELECT (SELECT t.rowid FROM transitions t WHERE t.session = s.id AND t.at >= s.started_at AND t.at < ?1 \
+                                      ORDER BY t.at DESC, t.rowid DESC LIMIT 1) AS b \
+                              FROM sessions s WHERE s.started_at < ?1 AND (s.ended_at IS NULL OR s.ended_at >= ?1)) \
+               WHERE b IS NOT NULL)",
+            params![cutoff],
+        )?;
         tx.execute("DELETE FROM sessions WHERE ended_at IS NOT NULL AND ended_at < ?1", params![cutoff])?;
         tx.commit()?;
         self.conn.execute_batch("PRAGMA incremental_vacuum; PRAGMA wal_checkpoint(TRUNCATE);")?;
