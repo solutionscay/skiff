@@ -348,10 +348,13 @@ export const zh = {
   "fixed.key.arrows": "方向键 / Shift+方向键",
   "fixed.key.dragWheel": "拖动 / 滚轮 / Ctrl+滚轮",
   "fixed.key.dragWheelMac": "拖动 / 滚轮 / ⌘+滚轮",
+  "fixed.key.dragShiftWheel": "拖动 / Shift+滚轮 / Ctrl+滚轮",
+  "fixed.key.dragShiftWheelMac": "拖动 / Shift+滚轮 / ⌘+滚轮",
   "fixed.mission.move": "该方向最近的卡片",
   "fixed.mission.go": "转到高亮的会话",
   "fixed.mission.zoom": "适应图表、放大、缩小",
   "fixed.mission.pan": "平移画板，或在指针处缩放",
+  "fixed.mission.time": "在记录中：移动时间窗口，或在指针处缩放",
   "fixed.mission.search": "搜索画板。= 和 - 在画板上缩放，在搜索框中输入",
   "fixed.mission.close": "关闭。在搜索框中或搜索框有文字时，Esc 清空搜索并回到画板",
 

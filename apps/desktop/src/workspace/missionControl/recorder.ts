@@ -965,11 +965,11 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
 
   // ---- The navigator ----
 
-  /** The navigator's span: the reach, and the window when it reaches past it. */
+  /** The navigator's span: about 8 windows, ending at now while following, within the reach (`navContext`). */
+  let ctx: { s: number; e: number } | null = null;
   function navSpan(now: number) {
-    const { start, end } = M.range(win, now);
-    const s = Math.min(reachStart, start);
-    return { s, e: Math.max(now + M.pad(win.len), end) };
+    ctx = M.navContext(ctx, M.range(win, now), win.follow, { s: reachStart, e: now + M.pad(win.len) });
+    return ctx;
   }
   /** The room at each end of the strip for an edge handle, and the least width of the window box, in px at zoom 1. */
   const NAV_ROOM = 16;
@@ -1033,83 +1033,196 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     moved();
   }
 
-  /** The pointer on the strip: drag the box to pan, a handle to move that end, elsewhere to pick a range; a click centers there. */
+  // ---- A live move: a drag on the strip or the lanes ----
+
+  /**
+   * While a drag runs, the lanes and the axis move by one transform from the
+   * range drawn at its start (with room past both edges), and the set of
+   * lanes stays. Past that room, or at more than twice or half the scale,
+   * they draw once again and the transform starts from there.
+   */
+  let liveBase: { start: number; end: number; now: number; tw: number } | null = null;
+  function liveBegin(now: number) {
+    const tw = timeW();
+    drawLines(now, 2 * tw);
+    root.classList.add("dragging");
+    dragging = true;
+    liveBase = { ...M.range(win, now), now, tw };
+  }
+  function clearTransforms() {
+    for (const n of nodes.values()) {
+      n.track.style.transform = "";
+      for (const el of n.labels) el.style.scale = "";
+    }
+    axisTrack.style.transform = "";
+    sendsEl.style.transform = "";
+    for (const el of axisTrack.children) (el as HTMLElement).style.scale = "";
+    nowLine.style.translate = "";
+  }
+  function liveShow() {
+    const b = liveBase;
+    if (!b) return;
+    const { now, tw } = b;
+    let to = M.range(win, now);
+    let k = (b.end - b.start) / (to.end - to.start);
+    let dx = ((b.start - to.start) / (to.end - to.start)) * tw;
+    if (Math.abs(dx) > 1.5 * tw || k < 0.5 || k > 2) {
+      clearTransforms();
+      drawLines(now, 2 * tw);
+      liveBase = { ...to, now, tw };
+      to = M.range(win, now);
+      k = 1;
+      dx = 0;
+    }
+    // The old range to the new: x' = k·x + dx, on each drawn track and the axis. The labels keep their width.
+    const base = liveBase!;
+    const nowAt = (r: { start: number; end: number }) => ((now - r.start) / (r.end - r.start)) * tw;
+    const tf = `translateX(${dx}px) scaleX(${k})`;
+    const un = k === 1 ? "" : `${1 / k} 1`;
+    for (const n of nodes.values()) {
+      n.track.style.transform = tf;
+      for (const el of n.labels) el.style.scale = un;
+    }
+    axisTrack.style.transform = tf;
+    sendsEl.style.transform = tf;
+    for (const el of axisTrack.children) (el as HTMLElement).style.scale = un;
+    nowLine.style.translate = `${nowAt(to) - nowAt(base)}px 0`;
+    drawNav(now, strip.clientWidth || 1);
+  }
+  /** The drag ends: the set of lanes is worked out again, and the length is kept. */
+  function liveEnd() {
+    liveBase = null;
+    dragging = false;
+    root.classList.remove("dragging");
+    clearTransforms();
+    keepLen(win.len);
+    moved();
+  }
+
+  /**
+   * The pointer on the strip. Drag the box (or the strip) to move the window;
+   * drag a handle to move that end. Each move goes by the strip's scale at
+   * that moment, so a box held against an end pans the strip with it and a
+   * wider window widens the strip in step. A click outside the box centers
+   * the window there.
+   */
   strip.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
     e.preventDefault();
     const now = Date.now();
     const w = strip.clientWidth || 1;
-    const map = navMap(now, w);
     const rect = strip.getBoundingClientRect();
-    const msAt = (cx: number) => map.ms(cx - rect.left);
     const target = e.target as HTMLElement;
     const handle = target.closest(".rec-handle");
     const onBox = target.closest(".rec-box");
-    const from = M.range(win, now);
-    const p0 = M.pad(win.len);
     const x0 = e.clientX;
-    const t0 = msAt(x0);
+    let last = x0;
     let moved_ = false;
-    dragging = true;
     strip.setPointerCapture(e.pointerId);
-    const tw = timeW();
     const move_ = (ev: PointerEvent) => {
       if (!moved_ && Math.abs(ev.clientX - x0) < 3) return;
-      if (!moved_) {
-        // The drag's first move: one draw with room past both edges, then only a transform until the drag ends.
-        // The set of lanes stays as the drag began.
-        drawLines(now, 2 * tw);
-        root.classList.add("dragging");
-      }
+      if (!moved_) liveBegin(now);
       moved_ = true;
-      const t1 = msAt(ev.clientX);
-      if (handle?.classList.contains("l")) win = M.between(Math.min(t1, from.end - p0 - M.MIN_LEN), from.end - p0, now, reachStart);
-      else if (handle) win = M.between(from.start, Math.max(t1, from.start + M.MIN_LEN), now, reachStart);
-      else if (onBox) win = M.pan({ ...win, follow: false, at: from.end - p0 }, t1 - t0, now, reachStart);
-      else win = M.between(Math.min(t0, t1), Math.max(t0, t1), now, reachStart);
-      // The old range to the new: x' = k·x + dx, on each drawn track and the axis. The labels keep their width.
-      const to = M.range(win, now);
-      const k = (from.end - from.start) / (to.end - to.start);
-      const dx = ((from.start - to.start) / (to.end - to.start)) * tw;
-      const nowAt = (r: { start: number; end: number }) => ((now - r.start) / (r.end - r.start)) * tw;
-      const tf = `translateX(${dx}px) scaleX(${k})`;
-      const un = k === 1 ? "" : `${1 / k} 1`;
-      for (const n of nodes.values()) {
-        n.track.style.transform = tf;
-        for (const el of n.labels) el.style.scale = un;
-      }
-      axisTrack.style.transform = tf;
-      sendsEl.style.transform = tf;
-      for (const el of axisTrack.children) (el as HTMLElement).style.scale = un;
-      nowLine.style.translate = `${nowAt(to) - nowAt(from)}px 0`;
-      drawNav(now, w);
+      const d = ev.clientX - last;
+      last = ev.clientX;
+      const c = navSpan(now);
+      const dms = (d / Math.max(1, w - 2 * NAV_ROOM * z())) * (c.e - c.s);
+      const r = M.range(win, now);
+      const at = r.end - M.pad(win.len);
+      if (handle?.classList.contains("l")) win = M.between(Math.min(r.start + dms, at - M.MIN_LEN), at, now, reachStart);
+      else if (handle) win = M.between(r.start, Math.max(at + dms, r.start + M.MIN_LEN), now, reachStart);
+      else win = M.pan(win, dms, now, reachStart);
+      liveShow();
     };
     const up = (ev: PointerEvent) => {
       strip.removeEventListener("pointermove", move_);
       strip.removeEventListener("pointerup", up);
       strip.removeEventListener("pointercancel", up);
-      dragging = false;
-      root.classList.remove("dragging");
-      for (const n of nodes.values()) {
-        n.track.style.transform = "";
-        for (const el of n.labels) el.style.scale = "";
-      }
-      axisTrack.style.transform = "";
-      sendsEl.style.transform = "";
-      for (const el of axisTrack.children) (el as HTMLElement).style.scale = "";
-      nowLine.style.translate = "";
-      if (!moved_ && !onBox && ev.type === "pointerup") {
+      if (moved_) return liveEnd();
+      if (!onBox && ev.type === "pointerup") {
         // A click outside the box: the window centers there, with the same length.
+        const t0 = navMap(now, w).ms(x0 - rect.left);
         win = M.settle({ len: win.len, at: t0 + win.len / 2, follow: false }, now, reachStart);
+        keepLen(win.len);
+        moved();
       }
-      // The move ends: the set of lanes is worked out again.
-      keepLen(win.len);
-      moved();
     };
     strip.addEventListener("pointermove", move_);
     strip.addEventListener("pointerup", up);
     strip.addEventListener("pointercancel", up);
   });
+
+  // ---- Lanes: drag to move the window; Ctrl+wheel or a pinch zooms at the pointer; Shift+wheel moves it ----
+
+  /** A drag on the lanes just ended: the click it makes does not select. */
+  let dragClick = false;
+  body.addEventListener("pointerdown", (e) => {
+    dragClick = false;
+    if (e.button !== 0 || !(e.target as HTMLElement).closest(".rec-time")) return;
+    const now = Date.now();
+    const x0 = e.clientX;
+    const y0 = e.clientY;
+    let last = x0;
+    let on = false;
+    const move_ = (ev: PointerEvent) => {
+      if (!on) {
+        if (!M.laneDrag(ev.clientX - x0, ev.clientY - y0)) return;
+        on = true;
+        body.setPointerCapture(ev.pointerId);
+        liveBegin(now);
+        last = x0;
+      }
+      const d = ev.clientX - last;
+      last = ev.clientX;
+      win = M.panPx(win, d, liveBase?.tw ?? timeW(), now, reachStart, true);
+      liveShow();
+    };
+    const up = () => {
+      body.removeEventListener("pointermove", move_);
+      body.removeEventListener("pointerup", up);
+      body.removeEventListener("pointercancel", up);
+      if (!on) return;
+      dragClick = true;
+      liveEnd();
+    };
+    body.addEventListener("pointermove", move_);
+    body.addEventListener("pointerup", up);
+    body.addEventListener("pointercancel", up);
+  });
+  // The click that ends a drag selects nothing.
+  body.addEventListener("click", (e) => {
+    if (!dragClick) return;
+    dragClick = false;
+    e.stopImmediatePropagation();
+  }, true);
+
+  /** Wheel moves: applied to the window at once, drawn once a frame. */
+  let wheelFrame = 0;
+  function wheelTo(next: M.Win) {
+    win = next;
+    if (wheelFrame) return;
+    wheelFrame = requestAnimationFrame(() => {
+      wheelFrame = 0;
+      keepLen(win.len);
+      moved();
+    });
+  }
+  scroll.addEventListener("wheel", (e) => {
+    const zoom = e.ctrlKey || e.metaKey;
+    const side = e.shiftKey ? e.deltaY || e.deltaX : Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : 0;
+    // A plain wheel scrolls the lanes up and down.
+    if (!zoom && !side) return;
+    e.preventDefault();
+    if (dragging) return;
+    const now = Date.now();
+    const tw = timeW();
+    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? tw : 1;
+    if (zoom) {
+      const r = M.range(win, now);
+      const px = e.clientX - scroll.getBoundingClientRect().left - nameW();
+      wheelTo(M.zoomAt(win, Math.exp(e.deltaY * unit * 0.0015), r.start + (px / tw) * (r.end - r.start), now, reachStart));
+    } else wheelTo(M.panPx(win, side * unit, tw, now, reachStart, false));
+  }, { passive: false });
 
   // ---- Lanes: the pointer ----
 
@@ -1267,6 +1380,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     /** Shows the Recorder, following. `focus`: the session to light. */
     show(focus: string | null) {
       shown = true;
+      ctx = null;
       root.hidden = false;
       win = M.lastN(keptLen(), Date.now(), reachStart);
       if (!flowing) flowing = requestAnimationFrame(frame);

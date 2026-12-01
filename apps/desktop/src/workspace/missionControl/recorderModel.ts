@@ -931,3 +931,63 @@ export function navTicks(s: number, e: number, inner: number, gap: number, offse
   const step = NAV_STEPS.find((st) => (st / span) * inner >= gap) ?? NAV_STEPS[NAV_STEPS.length - 1];
   return ticks(s, e, step, offset).map((at) => ({ at, day: (at + offset) % DAY === 0 }));
 }
+
+// ---- The navigator's context and direct moves ----
+
+/** The navigator shows this many windows' worth of time, and at least `NAV_FLOOR`. */
+export const NAV_FACTOR = 8;
+export const NAV_FLOOR = 2 * HOUR;
+
+/**
+ * The span the navigator shows: about 8 windows (at least 2 h), so the box
+ * stays about an eighth of the strip. While following, it ends where the
+ * window ends (just past now). Else it keeps its middle from `prev` and moves
+ * only as far as it must to hold the window, so a box dragged against an end
+ * pans the strip with it. Always within the reach: `reach.s` to `reach.e`
+ * (now plus the window's pad); at the whole reach it stops growing.
+ */
+export function navContext(prev: { s: number; e: number } | null, r: { start: number; end: number }, follow: boolean, reach: { s: number; e: number }): { s: number; e: number } {
+  const len = r.end - r.start;
+  const reachLen = Math.max(len, reach.e - reach.s);
+  const span = Math.min(reachLen, Math.max(NAV_FACTOR * len, NAV_FLOOR));
+  let s: number;
+  if (follow) s = r.end - span;
+  else {
+    s = prev ? (prev.s + prev.e) / 2 - span / 2 : (r.start + r.end) / 2 - span / 2;
+    if (r.start < s) s = r.start;
+    if (r.end > s + span) s = r.end - span;
+  }
+  const lo = Math.min(reach.s, r.start);
+  const hi = Math.max(reach.e, r.end);
+  s = Math.max(lo, Math.min(s, hi - span));
+  return { s, e: s + span };
+}
+
+/**
+ * The window `f` times as long around the time `anchor` (the pointer's): the
+ * anchor keeps its place on the timeline. A window that ends near now after
+ * it follows again, as `settle` says.
+ */
+export function zoomAt(w: Win, f: number, anchor: number, now: number, reachStart: number): Win {
+  const r = range(w, now);
+  const p = Math.min(1, Math.max(0, (anchor - r.start) / Math.max(1, r.end - r.start)));
+  const len = Math.max(MIN_LEN, Math.min(Math.max(MIN_LEN, now - reachStart), w.len * f));
+  const total = len + pad(len);
+  const start = anchor - p * total;
+  return settle({ len, at: start + len, follow: false }, now, reachStart, start + len < (w.follow ? now : w.at));
+}
+
+/**
+ * The window moved by `dx` px on a timeline `tw` px wide: a drag of the
+ * lanes to the right goes back in time, as the content follows the pointer.
+ * `content`: true for a lane drag, false for a move of the navigator's box
+ * or a sideways wheel, which goes the way of `dx`.
+ */
+export function panPx(w: Win, dx: number, tw: number, now: number, reachStart: number, content: boolean): Win {
+  const r = range(w, now);
+  const ms = (dx / Math.max(1, tw)) * (r.end - r.start);
+  return pan(w, content ? -ms : ms, now, reachStart);
+}
+
+/** A press on the lanes becomes a sideways drag past 4 px, when it goes more sideways than up or down. Less is a click. */
+export const laneDrag = (dx: number, dy: number, least = 4) => Math.abs(dx) >= least && Math.abs(dx) >= Math.abs(dy);

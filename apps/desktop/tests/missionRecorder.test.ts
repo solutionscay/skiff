@@ -468,3 +468,89 @@ test("the axis and the readout show dates across days; durations over 48 h in da
   assert.deepEqual(M.durParts(48 * HOUR), { d: 0, h: 48, m: 0, s: 0 });
   assert.deepEqual(M.durParts(4 * HOUR + 4 * MIN), { d: 0, h: 4, m: 4, s: 0 });
 });
+
+// ---- The navigator's context scale and direct moves ----
+
+test("the navigator shows about 8 windows: the box stays near an eighth of the strip at 15m, 1h and 1d", () => {
+  const DAY = 24 * HOUR;
+  const reach = { s: NOW - 30 * DAY, e: NOW };
+  for (const len of [15 * MIN, HOUR, DAY]) {
+    const w = M.lastN(len, NOW, reach.s);
+    const r = M.range(w, NOW);
+    const c = M.navContext(null, r, true, { ...reach, e: r.end });
+    const share = (r.end - r.start) / (c.e - c.s);
+    assert.ok(Math.abs(share - 1 / 8) < 0.01, `${len / MIN} min: the box is ${share.toFixed(3)} of the strip`);
+    assert.equal(c.e, r.end, "following, the strip ends where the window ends");
+  }
+  // A short window keeps the 2 h floor; a window near the reach shows the whole reach and no more.
+  const tiny = M.range(M.lastN(MIN, NOW, reach.s), NOW);
+  assert.equal((({ s, e }) => e - s)(M.navContext(null, tiny, true, { ...reach, e: tiny.end })), M.NAV_FLOOR);
+  const wide = M.range(M.lastN(10 * DAY, NOW, reach.s), NOW);
+  const all = M.navContext(null, wide, true, { ...reach, e: wide.end });
+  assert.deepEqual([all.s, all.e], [reach.s, wide.end]);
+});
+
+test("a box dragged against an end of the strip pans the strip with it; a wider window widens the strip in step", () => {
+  const DAY = 24 * HOUR;
+  const reach = { s: NOW - 30 * DAY, e: NOW + 30_000 };
+  let w: M.Win = { len: HOUR, at: NOW - 3 * HOUR, follow: false };
+  let c = M.navContext(null, M.range(w, NOW), false, reach);
+  const span = c.e - c.s;
+  // A small move inside the strip: the strip holds still.
+  w = M.pan(w, -30 * MIN, NOW, reach.s);
+  const still = M.navContext(c, M.range(w, NOW), false, reach);
+  assert.deepEqual(still, c);
+  // Dragged past the left end: the strip pans so the box sits at its start.
+  for (let i = 0; i < 40; i++) {
+    w = M.pan(w, -30 * MIN, NOW, reach.s);
+    c = M.navContext(c, M.range(w, NOW), false, reach);
+  }
+  assert.equal(c.s, M.range(w, NOW).start, "the box is at the strip's start");
+  assert.equal(c.e - c.s, span, "the scale stays");
+  assert.ok(M.range(w, NOW).start < NOW - 20 * HOUR, "the box went back most of a day");
+  // At the reach's start, the strip stops there.
+  w = M.pan(w, -60 * DAY, NOW, reach.s);
+  c = M.navContext(c, M.range(w, NOW), false, reach);
+  assert.equal(c.s, reach.s);
+  // Twice the window, twice the strip.
+  const r = M.range(w, NOW);
+  const w2 = M.between(r.start, r.start + 2 * HOUR, NOW, reach.s);
+  const c2 = M.navContext(c, M.range(w2, NOW), false, reach);
+  assert.ok(Math.abs((c2.e - c2.s) / span - (M.range(w2, NOW).end - M.range(w2, NOW).start) / (r.end - r.start)) < 1e-9);
+});
+
+test("Ctrl+wheel or a pinch zooms around the pointer: the time under it keeps its place", () => {
+  const reach = NOW - 30 * 24 * HOUR;
+  const w: M.Win = { len: HOUR, at: NOW - 5 * HOUR, follow: false };
+  const r = M.range(w, NOW);
+  const anchor = r.start + 0.25 * (r.end - r.start);
+  const share = (x: M.Win) => { const q = M.range(x, NOW); return (anchor - q.start) / (q.end - q.start); };
+  const out = M.zoomAt(w, 2, anchor, NOW, reach);
+  assert.equal(out.len, 2 * HOUR);
+  assert.ok(Math.abs(share(out) - 0.25) < 1e-9);
+  const inn = M.zoomAt(w, 0.5, anchor, NOW, reach);
+  assert.equal(inn.len, 30 * MIN);
+  assert.ok(Math.abs(share(inn) - 0.25) < 1e-9);
+  // Zoomed in at now on a following window: it still follows.
+  const f = M.lastN(HOUR, NOW, reach);
+  assert.equal(M.zoomAt(f, 0.5, NOW, NOW, reach).follow, true);
+});
+
+test("a sideways drag on the lanes moves the window with the content; a press without movement stays a click", () => {
+  const reach = NOW - 30 * 24 * HOUR;
+  const w: M.Win = { len: HOUR, at: NOW - 5 * HOUR, follow: false };
+  const tw = 1000;
+  const r = M.range(w, NOW);
+  // Dragging the lanes 100 px to the right shows earlier time: a tenth of the range back.
+  const back = M.panPx(w, 100, tw, NOW, reach, true);
+  assert.ok(Math.abs((w.at - back.at) - 0.1 * (r.end - r.start)) < 1e-6);
+  assert.equal(back.len, w.len);
+  // Shift+wheel and a sideways trackpad scroll go the way of the delta: forward.
+  assert.ok(M.panPx(w, 100, tw, NOW, reach, false).at > w.at);
+  // Under 4 px, or more up and down than sideways: a click, which still selects.
+  assert.equal(M.laneDrag(3, 0), false);
+  assert.equal(M.laneDrag(2, 1), false);
+  assert.equal(M.laneDrag(10, 30), false);
+  assert.equal(M.laneDrag(6, 2), true);
+  assert.equal(M.laneDrag(-6, 0), true);
+});

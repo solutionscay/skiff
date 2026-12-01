@@ -369,10 +369,13 @@ export const en = {
   "fixed.key.arrows": "Arrows / Shift+Arrows",
   "fixed.key.dragWheel": "Drag / wheel / Ctrl+wheel",
   "fixed.key.dragWheelMac": "Drag / wheel / ⌘+wheel",
+  "fixed.key.dragShiftWheel": "Drag / Shift+wheel / Ctrl+wheel",
+  "fixed.key.dragShiftWheelMac": "Drag / Shift+wheel / ⌘+wheel",
   "fixed.mission.move": "The nearest card that way",
   "fixed.mission.go": "Go to the lit session",
   "fixed.mission.zoom": "Fit the graph, zoom in, zoom out",
   "fixed.mission.pan": "Pan the board, or zoom at the pointer",
+  "fixed.mission.time": "In the Recorder: move the time window, or zoom it at the pointer",
   "fixed.mission.search": "Search the board. = and - zoom on the board and type in the search",
   "fixed.mission.close": "Close. In the search, or with text in it, Esc clears the search and goes back to the board",
 

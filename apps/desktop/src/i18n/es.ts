@@ -349,10 +349,13 @@ export const es = {
   "fixed.key.arrows": "Flechas / Shift+flechas",
   "fixed.key.dragWheel": "Arrastrar / rueda / Ctrl+rueda",
   "fixed.key.dragWheelMac": "Arrastrar / rueda / ⌘+rueda",
+  "fixed.key.dragShiftWheel": "Arrastrar / Shift+rueda / Ctrl+rueda",
+  "fixed.key.dragShiftWheelMac": "Arrastrar / Shift+rueda / ⌘+rueda",
   "fixed.mission.move": "La tarjeta más cercana en esa dirección",
   "fixed.mission.go": "Ir a la sesión resaltada",
   "fixed.mission.zoom": "Ajustar el gráfico, acercar, alejar",
   "fixed.mission.pan": "Desplazar el tablero, o hacer zoom en el puntero",
+  "fixed.mission.time": "En Registro: mover la ventana de tiempo, o hacer zoom en el puntero",
   "fixed.mission.search": "Buscar en el tablero. = y - hacen zoom en el tablero y se escriben en la búsqueda",
   "fixed.mission.close": "Cerrar. En la búsqueda, o con texto en ella, Esc la borra y vuelve al tablero",
 
