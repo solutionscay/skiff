@@ -746,3 +746,9 @@ test("#308: a Recorder that opens on a late look at a wait the log ended draws n
   assert.deepEqual(liveRun([[0, "working"], [100, "waiting"], [110, "working"]], [[1, "working"], [112, "waiting"], [120, "working"]]),
     [[0, "working"], [100, "waiting"], [110, "working"]]);
 });
+
+test("#308: the latest state the view saw stands when the log's last state differs, even near an old wait", () => {
+  // The log: working, a wait from 10 s to 20 s, working. The view saw working at 1 s and a new wait at 23 s; it still waits.
+  assert.deepEqual(liveRun([[1, "working"], [10, "waiting"], [20, "working"]], [[1, "working"], [23, "waiting"]]),
+    [[1, "working"], [10, "waiting"], [20, "working"], [23, "waiting"]]);
+});

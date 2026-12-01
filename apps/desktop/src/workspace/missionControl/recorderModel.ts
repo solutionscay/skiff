@@ -556,21 +556,26 @@ export function buildLanes(inp: LaneInput): Lane[] {
   // at the next row; the log's last row is a span of its own instant, so
   // past the log's end what the view saw stands. A log's own state adds
   // nothing, so a late look at a wait the log already ended adds no second
-  // wait; an older span of the state confirms nothing. Any other stays, with
-  // the one after it, which ends it. A read's end time is no proof that a
-  // change is in it: skiffd holds and batches its writes.
+  // wait; an older span of the state confirms nothing. The latest state the
+  // view saw is the session's now: it always stands when it differs from the
+  // log's last state. Any other stays, with the one after it, which ends it.
+  // A read's end time is no proof that a change is in it: skiffd holds and
+  // batches its writes.
   for (const info of infos.values()) {
     const log = info.run.points;
     const extra: Point[] = [];
     let kept = false;
-    for (const p of inp.seen.get(info.run.key) ?? []) {
+    const obs = inp.seen.get(info.run.key) ?? [];
+    const lastLog = log[log.length - 1];
+    for (const [n, p] of obs.entries()) {
       if (p.state === "exit") {
         info.run.end ??= p.at;
         break;
       }
       const [lo, hi] = [p.at - COMMIT_WINDOW, p.at + COMMIT_WINDOW];
       let known = false;
-      if (inp.log) {
+      const now = n === obs.length - 1 && !(lastLog && same(lastLog, p));
+      if (inp.log && !now) {
         for (let i = Math.max(0, after(log, lo) - 1); i < log.length && log[i].at <= hi; i++) {
           const end = log[i + 1]?.at ?? log[i].at;
           if (end >= lo && same(log[i], p)) {
