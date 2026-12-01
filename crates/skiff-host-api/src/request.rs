@@ -319,12 +319,16 @@ pub enum Request {
     /// `from`. `min_ms` is one pixel of the client's window: shorter
     /// `working` and `idle` spans merge into their neighbor. At most
     /// [`SESSION_LOG_MAX`](crate::SESSION_LOG_MAX) transitions; a cut
-    /// keeps the newest and says `truncated`. No log on the Host is no rows.
+    /// keeps the newest and says `truncated` and `covered_from`. No log on
+    /// the Host is no rows. `tasks`: the reply also holds the ledger's work
+    /// in the covered window (`ledger@1`); an older Host leaves it out.
     SessionLog {
         from: u64,
         to: u64,
         #[serde(default)]
         min_ms: u64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        tasks: bool,
     },
     /// Answers `projects_stamp`: a value that changes with any change to
     /// the Host's `projects.toml` (`projects@2`).

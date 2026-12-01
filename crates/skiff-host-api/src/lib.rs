@@ -31,7 +31,7 @@ pub use coordinator::{
     SkipperAgent, SkipperAgentEdit, SkipperOpened, TakenSkipper, TakenTask, TaskEdit,
 };
 pub use lifecycle::SessionSpec;
-pub use session_log::{HostSessionLog, LogSession, LogTransition, SESSION_LOG_MAX};
+pub use session_log::{HostSessionLog, LogSession, LogTransition, SESSION_LOG_MAX, SESSION_LOG_WORK};
 pub use projects::{ChangeStatus, HostBranch, HostBranches, HostChange, HostChanges, HostDiff, HostFolder, HostProject, HostWorktree, ProjectEdit, ProjectFleet};
 pub use terminal::{EchoTimes, TerminalFrame};
 pub use updates::SessionUpdate;

@@ -120,7 +120,7 @@ pub async fn answer(request: Request, hello: &Hello) -> Result<Response, Error> 
     // The ledger's buckets need them too. Without them, a sent task counts as
     // worked on, as in `skiff ledger ls`.
     let ledger_sessions = match &request {
-        Request::LedgerRows | Request::ScheduleList => live_sessions().await.ok(),
+        Request::LedgerRows | Request::ScheduleList | Request::SessionLog { tasks: true, .. } => live_sessions().await.ok(),
         _ => None,
     };
     if let Request::UsageRead { refresh } = request {
@@ -151,8 +151,8 @@ pub async fn answer(request: Request, hello: &Hello) -> Result<Response, Error> 
     }
     let host_id = hello.host.host_id.clone();
     blocking(move || match request {
-        Request::SessionLog { from, to, min_ms } => {
-            Ok(Response::SessionLog { log: Box::new(session_log::session_log(host_id, from, to, min_ms)?) })
+        Request::SessionLog { from, to, min_ms, tasks } => {
+            Ok(Response::SessionLog { log: Box::new(session_log::session_log(host_id, from, to, min_ms, tasks, ledger_sessions.as_deref())?) })
         }
         Request::ProjectList => {
             let (rows, revision) = project::list_with_revision().map_err(failed)?;

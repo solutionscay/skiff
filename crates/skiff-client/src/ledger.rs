@@ -583,6 +583,32 @@ pub fn panel(file: &Path) -> Result<Vec<Row>> {
     Ok(rows)
 }
 
+/// The work heads whose time overlaps a window: sent at or before its end
+/// (`?2`) and not closed before its start (`?1`), the newest `?3`.
+const SPAN: &str = "WHERE coalesce((SELECT h.parent FROM tasks h WHERE h.uid = tasks.parent), parent, uid) IN (SELECT uid FROM tasks WHERE parent IS NULL \
+     AND sent_at <= strftime('%Y-%m-%dT%H:%M:%SZ', ?2 / 1000, 'unixepoch') AND (closed_at IS NULL OR closed_at >= strftime('%Y-%m-%dT%H:%M:%SZ', ?1 / 1000, 'unixepoch')) \
+     ORDER BY sent_at DESC, id DESC LIMIT ?3)";
+
+/// The rows of the work whose time overlaps `[from, to]` (Unix ms), as the
+/// Recorder draws it: at most `heads` work heads, the newest, each with its
+/// tasks, a hand-off's tasks included, oldest first, plans rolled up. A
+/// schedule's runs are left out, as in [`panel`]. No file gives none.
+pub fn span(file: &Path, from: u64, to: u64, heads: i64) -> Result<Vec<Row>> {
+    if !file.exists() {
+        return Ok(Vec::new());
+    }
+    let db = open_read(file)?;
+    let filter = if columns_14(&db)? == "schedule" {
+        SPAN.replacen("WHERE ", "WHERE schedule IS NULL AND (", 1).replace("WHERE parent IS NULL", "WHERE parent IS NULL AND schedule IS NULL") + ")"
+    } else {
+        SPAN.to_string()
+    };
+    let (from, to) = (from.min(i64::MAX as u64) as i64, to.min(i64::MAX as u64) as i64);
+    let mut rows = rows_with(&db, &filter, &[&from, &to, &heads])?;
+    roll_up(&mut rows);
+    Ok(rows)
+}
+
 /// How many times the ledger sent each task's text into a pane: the
 /// `deliveries` rows of kind `send`, by task uid, read-only. A file with no
 /// `deliveries` table (older than version 13) gives none.

@@ -145,8 +145,8 @@ pub async fn ledger_rows(c: &HostConnection) -> Result<Vec<HostLedgerRow>, Error
 
 /// The Host's session state log for `[from, to]` (Unix ms), with spans
 /// shorter than `min_ms` merged (`session_log@1`).
-pub async fn session_log(c: &HostConnection, from: u64, to: u64, min_ms: u64) -> Result<HostSessionLog, Error> {
-    match c.request(Request::SessionLog { from, to, min_ms }).await? {
+pub async fn session_log(c: &HostConnection, from: u64, to: u64, min_ms: u64, tasks: bool) -> Result<HostSessionLog, Error> {
+    match c.request(Request::SessionLog { from, to, min_ms, tasks }).await? {
         Response::SessionLog { log } => Ok(*log),
         _ => unreachable!("checked by Request::accepts"),
     }

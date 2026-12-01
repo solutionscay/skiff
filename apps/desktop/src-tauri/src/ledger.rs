@@ -29,10 +29,12 @@ pub async fn ledger_rows(app: Routed) -> Result<Vec<HostLedgerRow>, String> {
 
 /// The Host's session state log for `[from, to]` (Unix ms), with spans
 /// shorter than `min_ms` merged (`session_log@1`, #306). The Recorder draws
-/// its lanes from it. A Host with no log gives an empty one.
+/// its lanes from it. A Host with no log gives an empty one. `tasks`: with
+/// the ledger's work in the window.
 #[tauri::command]
-pub async fn session_log(app: Routed, from: u64, to: u64, min_ms: u64) -> Result<HostSessionLog, String> {
-    data_read(&app, |c| async move { skiff_client::host::data::session_log(&c, from, to, min_ms).await }).await
+pub async fn session_log(app: Routed, from: u64, to: u64, min_ms: u64, tasks: Option<bool>) -> Result<HostSessionLog, String> {
+    let tasks = tasks.unwrap_or(false);
+    data_read(&app, |c| async move { skiff_client::host::data::session_log(&c, from, to, min_ms, tasks).await }).await
 }
 
 /// A row's result, read by the Host from the path its row records, for the

@@ -2,9 +2,9 @@
 //! for one window of time.
 use serde::{Deserialize, Serialize};
 
-use crate::HostId;
+use crate::{HostId, HostLedgerRow};
 
-/// The most transitions one reply holds.
+/// The most transitions and sessions one reply holds, together.
 pub const SESSION_LOG_MAX: usize = 20_000;
 
 /// The reply to `session_log`.
@@ -21,11 +21,24 @@ pub struct HostSessionLog {
     /// The bound cut rows: the newest stay.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub truncated: bool,
+    /// With `truncated`: the reply holds all of `[covered_from, to]`, and
+    /// each session's state at `covered_from`. Nothing before it. Absent
+    /// from an older Host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub covered_from: Option<u64>,
     /// The Host's `[sessions] log_days`: the log's retention, so the
     /// Recorder's reach. `0`: all rows stay. Absent from an older Host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log_days: Option<u32>,
+    /// Asked with `tasks`: the ledger's work that overlaps the covered
+    /// window, with its tasks, at most [`SESSION_LOG_WORK`] heads. Absent
+    /// from an older Host, or with no ledger.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tasks: Option<Vec<HostLedgerRow>>,
 }
+
+/// The most work heads, with their tasks, that one reply's `tasks` holds.
+pub const SESSION_LOG_WORK: i64 = 2_000;
 
 /// One session of the log. A restored session keeps its id and has a new
 /// `started_at`: the two together name it.

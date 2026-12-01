@@ -1,17 +1,26 @@
 //! `session_log@1` (#306): the session state log that this Host's skiffd
-//! writes beside its workspace file, read here read-only. One query for the
-//! window by the `transitions_at` index, one for each session's state at the
-//! window's start, bounded at [`SESSION_LOG_MAX`] transitions.
+//! writes beside its workspace file, read here read-only. One reply reads
+//! one snapshot: the sessions, the window by the `transitions_at` index, and
+//! each session's state at the window's start. Each query is bounded, and
+//! so is the reply: [`SESSION_LOG_MAX`] sessions and transitions together.
+//! A cut keeps the newest and says where the rows it holds start.
 
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
 };
 
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
-use skiff_host_api::{Error, HostId, HostSessionLog, LogSession, LogTransition, SESSION_LOG_MAX};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use skiff_core::session::SessionInfo;
+use skiff_host_api::{Error, HostId, HostSessionLog, LogSession, LogTransition, SESSION_LOG_MAX, SESSION_LOG_WORK};
 
-use super::failed;
+use super::{failed, ledger::{host_row, ledger_unread}};
+
+/// The most sessions one reply holds: the rest of the bound is transitions.
+const SESSIONS_MAX: usize = SESSION_LOG_MAX / 4;
+/// The most rows the window query reads before the merge: four for each that
+/// a reply holds.
+const RAW_PER_ROW: usize = 4;
 
 /// The log of this Host's skiffd.
 pub(super) fn path() -> PathBuf {
@@ -19,15 +28,34 @@ pub(super) fn path() -> PathBuf {
 }
 
 /// The reply for `[from, to]`, with the project of each session from the
-/// Host's projects now, and the log's retention.
-pub(super) fn session_log(host_id: HostId, from: u64, to: u64, min_ms: u64) -> Result<HostSessionLog, Error> {
+/// Host's projects now, and the log's retention. `tasks`: with the ledger's
+/// work in the covered window; `all`: the live sessions, for its buckets.
+pub(super) fn session_log(host_id: HostId, from: u64, to: u64, min_ms: u64, tasks: bool, all: Option<&[SessionInfo]>) -> Result<HostSessionLog, Error> {
     let projects = skiff_core::project::list().unwrap_or_default();
     let places: Vec<(PathBuf, String)> = projects
         .iter()
         .flat_map(|p| std::iter::once(p.path.clone()).chain(p.worktrees.iter().map(|w| w.path.clone())).map(|path| (path, p.name.clone())))
         .collect();
     let days = skiff_core::config::load().map(|c| c.sessions.log_days()).unwrap_or(skiff_core::config::LOG_DAYS);
-    read(&path(), host_id, from, to, min_ms, SESSION_LOG_MAX, &|cwd| project_of(&places, cwd)).map(|log| HostSessionLog { log_days: Some(days), ..log })
+    let mut log = read(&path(), host_id, from, to, min_ms, SESSION_LOG_MAX, &|cwd| project_of(&places, cwd))?;
+    log.log_days = Some(days);
+    if tasks {
+        log.tasks = work(log.covered_from.unwrap_or(from), to, all)?;
+    }
+    Ok(log)
+}
+
+/// The ledger's work that overlaps `[from, to]`, as the panel's rows are
+/// made. No ledger is none.
+fn work(from: u64, to: u64, all: Option<&[SessionInfo]>) -> Result<Option<Vec<skiff_host_api::HostLedgerRow>>, Error> {
+    let file = skiff_client::ledger::path().map_err(failed)?;
+    if !file.exists() {
+        return Ok(None);
+    }
+    let mut rows = skiff_client::ledger::span(&file, from, to, SESSION_LOG_WORK).map_err(ledger_unread)?;
+    skiff_client::ledger::mark_live(&skiff_core::state::socket(), all, &mut rows);
+    let sends = skiff_client::ledger::send_counts(&file).map_err(ledger_unread)?;
+    Ok(Some(rows.into_iter().map(|r| skiff_host_api::HostLedgerRow { sends: sends.get(&r.uid).copied(), ..host_row(&file, r) }).collect()))
 }
 
 /// The project whose folder or worktree holds `cwd`, the deepest one first.
@@ -42,28 +70,44 @@ fn project_of(places: &[(PathBuf, String)], cwd: &str) -> Option<String> {
 
 type Project<'a> = &'a dyn Fn(&str) -> Option<String>;
 
-/// The reply from the log at `file`. No file is an empty log.
+/// Unix ms as SQLite stores it.
+fn sql(t: u64) -> i64 {
+    t.min(i64::MAX as u64) as i64
+}
+
+/// The reply from the log at `file`. No file is an empty log. At most `max`
+/// sessions and transitions together. A cut keeps the newest: the reply then
+/// says `truncated`, and `covered_from` is where the rows it holds start.
 pub(super) fn read(file: &Path, host_id: HostId, from: u64, to: u64, min_ms: u64, max: usize, project: Project) -> Result<HostSessionLog, Error> {
-    let empty = HostSessionLog { host_id: host_id.clone(), sessions: Vec::new(), transitions: Vec::new(), truncated: false, log_days: None };
+    let empty = HostSessionLog { host_id: host_id.clone(), sessions: Vec::new(), transitions: Vec::new(), truncated: false, covered_from: None, log_days: None, tasks: None };
     if to < from {
         return Err(Error::Invalid { message: format!("the window ends before it starts: {from} to {to}") });
     }
     if !file.is_file() {
         return Ok(empty);
     }
-    let conn = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(failed)?;
+    let mut conn = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(failed)?;
     conn.busy_timeout(std::time::Duration::from_secs(2)).map_err(failed)?;
-    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(failed)?;
+    // One snapshot for every query, so the sessions and the rows agree.
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Deferred).map_err(failed)?;
+    let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(failed)?;
     if version == 0 {
         return Ok(empty);
     }
-    let (from_i, to_i) = (from.min(i64::MAX as u64) as i64, to.min(i64::MAX as u64) as i64);
-    let mut stmt = conn
-        .prepare("SELECT id, started_at, ended_at, actor, agent, name, cwd FROM sessions WHERE started_at <= ?2 AND (ended_at IS NULL OR ended_at >= ?1) ORDER BY started_at, id")
+    let session_max = (max / 4).clamp(1, SESSIONS_MAX);
+    // Where the rows the reply holds start: `from`, or later after a cut.
+    let mut covered = from;
+
+    // The sessions that overlap the window, the newest end first (open ones
+    // before all). Past the bound, the window starts after the first one cut.
+    let mut stmt = tx
+        .prepare(
+            "SELECT id, started_at, ended_at, actor, agent, name, cwd FROM sessions WHERE started_at <= ?2 AND (ended_at IS NULL OR ended_at >= ?1) \
+             ORDER BY ended_at IS NULL DESC, ended_at DESC, started_at DESC LIMIT ?3",
+        )
         .map_err(failed)?;
-    let sessions = stmt
-        .query_map(params![from_i, to_i], |r| {
-            let cwd: String = r.get(6)?;
+    let mut sessions = stmt
+        .query_map(params![sql(from), sql(to), (session_max + 1) as i64], |r| {
             Ok(LogSession {
                 id: r.get(0)?,
                 started_at: r.get::<_, i64>(1)?.max(0) as u64,
@@ -71,54 +115,71 @@ pub(super) fn read(file: &Path, host_id: HostId, from: u64, to: u64, min_ms: u64
                 actor: r.get(3)?,
                 agent: r.get(4)?,
                 name: r.get(5)?,
+                cwd: r.get(6)?,
                 project: None,
-                cwd,
             })
         })
         .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
         .map_err(failed)?;
-    let sessions: Vec<LogSession> = sessions.into_iter().map(|s| LogSession { project: project(&s.cwd), ..s }).collect();
+    drop(stmt);
+    if sessions.len() > session_max {
+        let cut = sessions.split_off(session_max);
+        // More open sessions than the bound: nothing of the window fits.
+        covered = covered.max(cut[0].ended_at.map_or(to.saturating_add(1), |e| e.saturating_add(1)));
+    }
 
-    let mut prior_stmt = conn
+    // The window, the newest first, at most RAW_PER_ROW rows for each the
+    // reply holds. Past it, the window starts after the oldest row read.
+    let raw_max = max.saturating_mul(RAW_PER_ROW).max(1);
+    let mut stmt = tx
+        .prepare("SELECT session, at, state, cause, kind, msg, code FROM transitions WHERE at >= ?1 AND at <= ?2 ORDER BY at DESC, rowid DESC LIMIT ?3")
+        .map_err(failed)?;
+    let mut window = if covered <= to {
+        stmt.query_map(params![sql(covered), sql(to), (raw_max + 1) as i64], transition)
+            .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
+            .map_err(failed)?
+    } else {
+        Vec::new()
+    };
+    drop(stmt);
+    if window.len() > raw_max {
+        covered = covered.max(window[raw_max].at.saturating_add(1));
+    }
+    window.retain(|t| t.at >= covered);
+    window.reverse();
+    let mut window = merge(window, min_ms, to);
+    window.sort_by_key(|t| t.at);
+
+    // Each session is one item and takes at most one row for its state at
+    // the start, so the window has the room the sessions leave. A cut moves
+    // the start past the newest row it drops.
+    let room = max.saturating_sub(2 * sessions.len());
+    if window.len() > room {
+        let cut = window.len() - room;
+        covered = covered.max(window[cut - 1].at.saturating_add(1));
+        window.retain(|t| t.at >= covered);
+    }
+    sessions.retain(|s| s.ended_at.is_none_or(|e| e >= covered));
+    sessions.sort_by(|a, b| a.started_at.cmp(&b.started_at).then_with(|| a.id.cmp(&b.id)));
+
+    // Each session's state where the rows start: its last row before.
+    let mut prior_stmt = tx
         .prepare("SELECT session, at, state, cause, kind, msg, code FROM transitions WHERE session = ?1 AND at >= ?2 AND at < ?3 ORDER BY at DESC, rowid DESC LIMIT 1")
         .map_err(failed)?;
-    let mut prior: HashMap<String, LogTransition> = HashMap::new();
-    for s in sessions.iter().filter(|s| s.started_at < from) {
-        if let Some(t) = prior_stmt.query_row(params![s.id, s.started_at as i64, from_i], transition).optional().map_err(failed)? {
-            prior.insert(s.id.clone(), t);
+    let mut prior: Vec<LogTransition> = Vec::new();
+    for s in sessions.iter().filter(|s| s.started_at < covered) {
+        if let Some(t) = prior_stmt.query_row(params![s.id, sql(s.started_at), sql(covered)], transition).optional().map_err(failed)? {
+            prior.push(t);
         }
     }
-
-    let mut stmt = conn
-        .prepare("SELECT session, at, state, cause, kind, msg, code FROM transitions WHERE at >= ?1 AND at <= ?2 ORDER BY at, rowid")
-        .map_err(failed)?;
-    let window = stmt
-        .query_map(params![from_i, to_i], transition)
-        .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
-        .map_err(failed)?;
-    let mut window = merge(window, min_ms, to);
-
-    // The bound keeps the newest rows. A cut row becomes its session's
-    // state at the start of what stays.
-    let mut truncated = false;
-    let room = max.saturating_sub(prior.len().min(max));
-    if window.len() > room {
-        truncated = true;
-        let cut = window.len() - room;
-        for t in window.drain(..cut) {
-            prior.insert(t.session.clone(), t);
-        }
-        if prior.len() + window.len() > max {
-            let mut p: Vec<LogTransition> = prior.into_values().collect();
-            p.sort_by_key(|t| std::cmp::Reverse(t.at));
-            p.truncate(max.saturating_sub(window.len()));
-            prior = p.into_iter().map(|t| (t.session.clone(), t)).collect();
-        }
-    }
-    let mut transitions: Vec<LogTransition> = prior.into_values().collect();
-    transitions.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.session.cmp(&b.session)));
+    drop(prior_stmt);
+    drop(tx);
+    let sessions: Vec<LogSession> = sessions.into_iter().map(|s| LogSession { project: project(&s.cwd), ..s }).collect();
+    prior.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.session.cmp(&b.session)));
+    let truncated = covered > from;
+    let mut transitions = prior;
     transitions.extend(window);
-    Ok(HostSessionLog { host_id, sessions, transitions, truncated, log_days: None })
+    Ok(HostSessionLog { host_id, sessions, transitions, truncated, covered_from: truncated.then_some(covered), log_days: None, tasks: None })
 }
 
 fn transition(r: &rusqlite::Row) -> rusqlite::Result<LogTransition> {

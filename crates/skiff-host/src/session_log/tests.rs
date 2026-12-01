@@ -93,12 +93,52 @@ fn session_log_bound_keeps_the_newest() {
     log.rows(&rows);
     let out = log.read(0, 100_000, 0, 10);
     assert!(out.truncated);
-    assert_eq!(out.transitions.len(), 10);
+    assert_eq!(out.transitions.len() + out.sessions.len(), 10, "sessions and transitions share the bound");
     assert_eq!(out.transitions.last().unwrap().at, 49_000, "the newest stay");
-    assert_eq!(out.transitions[0].at, 40_000, "the last cut row gives the state where the rows start");
+    assert_eq!(out.transitions[0].at, 41_000, "the last cut row gives the state where the rows start");
+    // #308: the reply says where the rows it holds start, so the client reads the rest.
+    assert_eq!(out.covered_from, Some(41_001));
+    assert!(out.transitions[1..].iter().all(|t| t.at >= 41_001));
+    // The range before it reads whole on its own.
+    let rest = log.read(0, 41_000, 0, 50);
+    assert!(!rest.truncated && rest.covered_from.is_none());
     let full = log.read(0, 100_000, 0, SESSION_LOG_MAX);
     assert!(!full.truncated);
+    assert_eq!(full.covered_from, None);
     assert_eq!(full.transitions.len(), 50);
+}
+
+/// #308: many short sessions bound the reply too. The newest ends stay, and
+/// the reply starts after the first one cut.
+#[test]
+fn session_log_bound_counts_sessions() {
+    let log = Log::new("sessions");
+    let ids: Vec<String> = (0..20u64).map(|n| format!("s{n:02}")).collect();
+    for (n, id) in ids.iter().enumerate() {
+        let n = n as u64;
+        log.session(id, n * 1000, Some(n * 1000 + 500), "/w/pier");
+        log.rows(&[(id, n * 1000, "start"), (id, n * 1000 + 500, "exit")]);
+    }
+    let out = log.read(0, 100_000, 0, 16);
+    assert!(out.truncated);
+    assert_eq!(out.sessions.len(), 4, "a quarter of the bound");
+    assert_eq!(out.sessions[0].id, "s16");
+    assert_eq!(out.covered_from, Some(15_501), "after the end of the first session cut");
+    assert!(out.transitions.iter().all(|t| t.at >= 15_501));
+}
+
+/// #308: after a prune, a session that runs across the cutoff keeps its last
+/// row before it (skiffd's `Db::prune`). A wait that began before the cutoff
+/// is its state at the window's start.
+#[test]
+fn session_log_wait_across_the_cutoff() {
+    let log = Log::new("cutoff");
+    log.session("a", 1000, Some(500_000), "/w/pier");
+    // What the prune left: the wait, then the rows after the cutoff.
+    log.rows(&[("a", 5000, "waiting"), ("a", 400_000, "working"), ("a", 500_000, "exit")]);
+    let out = log.read(100_000, 450_000, 0, SESSION_LOG_MAX);
+    assert_eq!(shape(&out), [row("a", 5000, "waiting"), row("a", 400_000, "working")]);
+    assert_eq!(out.transitions[0].cause.as_deref(), Some("report"));
 }
 
 /// #306: working and idle spans shorter than `min_ms` merge into the
@@ -130,11 +170,14 @@ fn session_log_min_ms_merge_keeps_waits() {
 /// and the reply of a newer Host reads without the optional fields.
 #[test]
 fn session_log_an_older_host() {
-    let request = Request::SessionLog { from: 0, to: 1, min_ms: 0 };
+    let request = Request::SessionLog { from: 0, to: 1, min_ms: 0, tasks: false };
     assert_eq!(request.capability(), Some(Capability::session_log()));
     let old: serde_json::Value = serde_json::json!({ "cmd": "session_log", "from": 5, "to": 9 });
-    assert_eq!(serde_json::from_value::<Request>(old).unwrap(), Request::SessionLog { from: 5, to: 9, min_ms: 0 });
+    assert_eq!(serde_json::from_value::<Request>(old).unwrap(), Request::SessionLog { from: 5, to: 9, min_ms: 0, tasks: false });
+    // #308: an older app's request has no `tasks`, and a request without it says nothing new.
+    assert_eq!(serde_json::to_value(&request).unwrap(), serde_json::json!({ "cmd": "session_log", "from": 0, "to": 1, "min_ms": 0 }));
     let reply = serde_json::json!({ "host_id": "h", "sessions": [{ "id": "a", "started_at": 1, "cwd": "/" }], "transitions": [{ "session": "a", "at": 1, "state": "start" }] });
     let log: HostSessionLog = serde_json::from_value(reply).unwrap();
     assert!(!log.truncated && log.sessions[0].ended_at.is_none());
+    assert!(log.covered_from.is_none() && log.tasks.is_none());
 }
