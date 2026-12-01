@@ -178,27 +178,141 @@ export interface SessionLog {
   sessions: LogSession[];
   transitions: LogTransition[];
   truncated?: boolean;
+  /** With `truncated`: the reply holds all of `[covered_from, to]`. Absent from an older Host. */
+  covered_from?: number;
   /** The Host's `[sessions] log_days`: `0` keeps all rows. Absent from an older Host. */
   log_days?: number;
+  /** Asked with `tasks`: the ledger's rows of the work in the covered window. Absent from an older Host. */
+  tasks?: { uid: string }[];
 }
+
+// ---- What the reads cover ----
+
+/** skiffd holds a change 2 s and commits each second: a read's last 5 s can still lack rows, so the live states the view saw stay over them. */
+export const LAG = 5 * SEC;
+
+/** One read of a Host's log: it holds every row of `[from, to]`, merged at `minMs`, and each session's state at `from`. */
+export interface Piece {
+  from: number;
+  to: number;
+  minMs: number;
+  log: SessionLog;
+}
+
+/**
+ * Where a reply's rows start. A reply that is not cut holds all of `[from,
+ * to]`. A cut one says `covered_from`; an older Host does not, so the start
+ * is a row that is surely in the window: each session's state at the start
+ * takes one row at most, and the rows come oldest first.
+ */
+export function coveredFrom(log: SessionLog, from: number, to: number): number {
+  if (!log.truncated) return from;
+  if (log.covered_from != null) return Math.max(from, log.covered_from);
+  const rows = log.transitions;
+  if (!rows.length) return to;
+  const n = new Set(rows.map((r) => r.session)).size;
+  return Math.max(from, rows[Math.min(n, rows.length - 1)].at + 1);
+}
+
+/** A sorted list of ranges, less `[a, b]`. */
+function cut(ranges: readonly [number, number][], a: number, b: number): [number, number][] {
+  const out: [number, number][] = [];
+  for (const [x, y] of ranges) {
+    if (y < a || x > b) out.push([x, y]);
+    else {
+      if (x < a) out.push([x, a]);
+      if (y > b) out.push([b, y]);
+    }
+  }
+  return out;
+}
+
+/** The pieces after a new read: the older ones give up the range it holds. An empty read adds nothing. */
+export function addPiece(pieces: readonly Piece[], p: Piece): Piece[] {
+  const out: Piece[] = [];
+  for (const q of pieces) for (const [from, to] of cut([[q.from, q.to]], p.from, p.to)) if (to > from) out.push({ ...q, from, to });
+  if (p.to > p.from) out.push(p);
+  return out.sort((a, b) => a.from - b.from);
+}
+
+/**
+ * The ranges of `[start, end]` that no piece holds, oldest first. `minMs`:
+ * a piece merged at more than twice it counts as not read, so a finer
+ * window reads it again.
+ */
+export function unread(pieces: readonly Piece[], start: number, end: number, minMs = Infinity): [number, number][] {
+  let out: [number, number][] = end > start ? [[start, end]] : [];
+  for (const p of pieces) if (p.minMs <= 2 * minMs) out = cut(out, p.from, p.to);
+  return out.filter(([a, b]) => b > a);
+}
+
+/**
+ * The pieces as one log. A session takes its newest piece's fields. A
+ * piece gives its rows in its range, and each session's state at its start
+ * unless another piece holds that time. A state that repeats the one
+ * before it is no change, as in the log.
+ */
+export function joinPieces(pieces: readonly Piece[]): SessionLog | null {
+  if (!pieces.length) return null;
+  const sessions = new Map<string, LogSession>();
+  const tasks = new Map<string, { uid: string }>();
+  let newest: Piece = pieces[0];
+  for (const p of pieces) if (p.to >= newest.to) newest = p;
+  // Older reads first, so a newer one's fields win.
+  const byAge = [...pieces].sort((a, b) => a.to - b.to);
+  for (const p of byAge) {
+    for (const x of p.log.sessions) sessions.set(runKey(x.id, x.started_at), x);
+    for (const x of p.log.tasks ?? []) tasks.set(x.uid, x);
+  }
+  const held = (at: number, self: Piece) => pieces.some((q) => q !== self && at >= q.from && at <= q.to);
+  const rows: LogTransition[] = [];
+  for (const p of pieces) {
+    const before = new Map<string, LogTransition>();
+    for (const r of p.log.transitions) {
+      if (r.at < p.from) before.set(r.session, r);
+      else if (r.at <= p.to) rows.push(r);
+    }
+    for (const r of before.values()) if (!held(r.at, p)) rows.push(r);
+  }
+  rows.sort((a, b) => a.at - b.at);
+  const last = new Map<string, LogTransition>();
+  const out: LogTransition[] = [];
+  for (const r of rows) {
+    const was = last.get(r.session);
+    if (was && was.state === r.state && (was.cause ?? null) === (r.cause ?? null) && (was.kind ?? null) === (r.kind ?? null)) continue;
+    last.set(r.session, r);
+    out.push(r);
+  }
+  const anyTasks = pieces.some((p) => p.log.tasks);
+  return {
+    host_id: newest.log.host_id,
+    sessions: [...sessions.values()].sort((a, b) => a.started_at - b.started_at),
+    transitions: out,
+    log_days: newest.log.log_days,
+    ...(anyTasks ? { tasks: [...tasks.values()] } : {}),
+  };
+}
+
+/** The time up to which the reads hold the log: the newest read's end less `LAG`. After it, the live states the view saw. */
+export const watermark = (pieces: readonly Piece[]) => pieces.reduce((m, p) => Math.max(m, p.to - LAG), 0);
 
 // ---- States ----
 
-/** A state a bar draws. */
-export type LaneState = "working" | "waiting" | "idle" | "shell";
+/** A state a bar draws. `unread`: a range of the log not read yet, or cut from a reply. */
+export type LaneState = "working" | "waiting" | "idle" | "shell" | "unread";
 const STATES = new Set<string>(["working", "waiting", "idle", "shell"]);
 
 /** A state from `at` on. `exit` ends the session. A wait carries its cause, and a reported one its kind and message. */
 export interface Point {
   at: number;
-  state: LaneState | "exit";
+  state: Exclude<LaneState, "unread"> | "exit";
   cause?: string | null;
   kind?: string | null;
   msg?: string | null;
 }
 
 /** Which state wins a merge: waiting over working over idle over shell. */
-const RANK: Record<LaneState, number> = { shell: 0, idle: 1, working: 2, waiting: 3 };
+const RANK: Record<LaneState, number> = { shell: 0, idle: 1, working: 2, waiting: 3, unread: 4 };
 
 /** The same state, cause and kind: a new message alone is no change, as in the log. */
 const same = (a: Point, b: Point) => a.state === b.state && (a.cause ?? null) === (b.cause ?? null) && (a.kind ?? null) === (b.kind ?? null);
@@ -238,6 +352,9 @@ export function track(seen: Map<string, Point[]>, key: string, p: Point): void {
 export interface Run {
   key: string;
   id: string;
+  /** The session's `started_at`: a ledger `pane_gen` names it. */
+  gen: number;
+  /** Where its bar starts: `gen`, or with no log, when the view opened. */
   start: number;
   /** Its exit; `null` while it runs. */
   end: number | null;
@@ -345,7 +462,7 @@ export function buildLanes(inp: LaneInput): Lane[] {
   };
   for (const s of inp.log?.sessions ?? []) {
     add({
-      run: { key: runKey(s.id, s.started_at), id: s.id, start: s.started_at, end: s.ended_at ?? null, lost: false, points: [] },
+      run: { key: runKey(s.id, s.started_at), id: s.id, gen: s.started_at, start: s.started_at, end: s.ended_at ?? null, lost: false, points: [] },
       actor: s.actor ?? null, agent: s.agent ?? null, name: s.name ?? null, cwd: s.cwd, project: s.project ?? null, live: null,
     });
   }
@@ -361,7 +478,7 @@ export function buildLanes(inp: LaneInput): Lane[] {
       info.run.end ??= tr.at;
       info.run.lost = tr.cause === "lost";
     } else if (STATES.has(tr.state)) {
-      info.run.points.push({ at: tr.at, state: tr.state as LaneState, cause: tr.cause ?? null, kind: tr.kind ?? null, msg: tr.msg ?? null });
+      info.run.points.push({ at: tr.at, state: tr.state as Point["state"], cause: tr.cause ?? null, kind: tr.kind ?? null, msg: tr.msg ?? null });
     }
   }
   const gone = new Set((inp.gone ?? []).map((s) => runKey(s.id, s.started_at)));
@@ -371,7 +488,7 @@ export function buildLanes(inp: LaneInput): Lane[] {
     if (!info) {
       // With no log, the view knows a session's states from the time it opened.
       const start = inp.log ? s.started_at : Math.max(s.started_at, inp.opened);
-      info = { run: { key, id: s.id, start, end: null, lost: false, points: [] }, actor: null, agent: null, name: null, cwd: s.cwd, project: null, live: null };
+      info = { run: { key, id: s.id, gen: s.started_at, start, end: null, lost: false, points: [] }, actor: null, agent: null, name: null, cwd: s.cwd, project: null, live: null };
       add(info);
     }
     if (!gone.has(key)) info.live = s;
@@ -551,10 +668,11 @@ export const MIN_WAIT = 2;
  * `least`: a bar's least width (`minBar`). `margin`: px past each edge that
  * still draw, for a navigator drag. The bar starts at the session's start and
  * ends at its exit, else at now. A span narrower than 1 px merges into the
- * stronger neighbor; a wait is never merged away and keeps 2 px. `null`: the
- * session is not in the window.
+ * stronger neighbor; a wait is never merged away and keeps 2 px. `gaps`: the
+ * ranges of the log not read, oldest first, which draw as `unread` until a
+ * read holds them. `null`: the session is not in the window.
  */
-export function barOf(r: Run, start: number, end: number, now: number, tw: number, least: number, margin = 0): Bar | null {
+export function barOf(r: Run, start: number, end: number, now: number, tw: number, least: number, margin = 0, gaps: readonly [number, number][] = []): Bar | null {
   const stop = runEnd(r, now);
   const k = tw / Math.max(1, end - start);
   const x = (ms: number) => (ms - start) * k;
@@ -567,10 +685,19 @@ export function barOf(r: Run, start: number, end: number, now: number, tw: numbe
   const from = start - margin / k;
   const to = end + margin / k;
   const raw: Seg[] = [];
+  const put = (p: Point | null, state: LaneState, a: number, b: number) =>
+    raw.push({ x0: clip(x(a)), x1: clip(x(b)), state, from: a, to: b, cause: p?.cause ?? null, kind: p?.kind ?? null, msg: p?.msg ?? null });
   const push = (p: Point | null, a: number, b: number) => {
     if (b < from || a > to) return;
     const state: LaneState = p && p.state !== "exit" ? p.state : "idle";
-    raw.push({ x0: clip(x(a)), x1: clip(x(b)), state, from: a, to: b, cause: p?.cause ?? null, kind: p?.kind ?? null, msg: p?.msg ?? null });
+    let at = a;
+    for (const [g0, g1] of gaps) {
+      if (g1 <= at || g0 >= b) continue;
+      if (g0 > at) put(p, state, at, g0);
+      put(null, "unread", Math.max(at, g0), Math.min(b, g1));
+      at = Math.min(b, g1);
+    }
+    if (at < b || at === a) put(p, state, at, b);
   };
   const pts = r.points;
   // Before the first state the log holds: idle.
@@ -649,10 +776,10 @@ export interface TaskIn {
  */
 export function joinRun(runs: readonly Run[], gen: number | null, sent: number): Run | null {
   if (!runs.length) return null;
-  if (gen !== null) return runs.find((r) => r.start === gen) ?? null;
+  if (gen !== null) return runs.find((r) => r.gen === gen) ?? null;
   let out: Run | null = null;
-  for (const r of runs) if (r.start <= sent && (!out || r.start > out.start)) out = r;
-  return out ?? runs.reduce((a, b) => (b.start < a.start ? b : a));
+  for (const r of runs) if (r.gen <= sent && (!out || r.gen > out.gen)) out = r;
+  return out ?? runs.reduce((a, b) => (b.gen < a.gen ? b : a));
 }
 
 /** A task's bracket: on a lane, with the lane its send tick comes from. */
@@ -670,12 +797,15 @@ export interface TaskMark {
   end: number | null;
   pending: boolean;
   elsewhere: boolean;
-  /** Its bracket line under the bar: 0, or 1 when it overlaps an earlier bracket. */
+  /** Its bracket line under the bar: the first of 0, 1 and 2 free at its start. */
   level: number;
   plan: string | null;
   /** The first task of its plan: the plan's title leads its words. */
   planFirst: boolean;
 }
+
+/** The bracket lines under a bar. */
+export const LINES = 3;
 
 /** A bracket's key: the Host block, then the row. */
 export const markKey = (host: string, uid: string) => `${hk(host)}t:${uid}`;
@@ -691,7 +821,7 @@ const scopeLane = (host: string, scope: string) => `${hk(host)}scope:${scope}`;
  * lane, with a tick from Admiral's or the fleet Skipper's lane. An
  * `elsewhere` task, and a pending one with no session, draw on the owner's
  * lane with no tick. A task with no lane draws nothing. Two brackets that
- * overlap on one lane stack on two lines.
+ * overlap on one lane stack on up to three lines.
  */
 export function placeTasks(lanes: readonly Lane[], tasks: readonly TaskIn[], host = ""): TaskMark[] {
   const keys = new Set(lanes.filter((l) => l.host === host).map((l) => l.key));
@@ -724,17 +854,17 @@ export function placeTasks(lanes: readonly Lane[], tasks: readonly TaskIn[], hos
       if (on) out.push({ ...base, lane: on, from: null, start: tk.sent });
     }
   }
-  // The stack: in send order, a bracket that starts before the last one on line 0 ends takes line 1.
+  // The stack: in send order, each bracket takes the first line free at its start. With all three taken, the one that frees first.
   const byLane = new Map<string, TaskMark[]>();
   for (const m of out) byLane.set(m.lane, [...(byLane.get(m.lane) ?? []), m]);
   for (const list of byLane.values()) {
     list.sort((a, b) => a.start - b.start || (a.uid < b.uid ? -1 : 1));
-    let end0 = -Infinity;
+    const ends = Array<number>(LINES).fill(-Infinity);
     for (const m of list) {
-      if (m.start >= end0) {
-        m.level = 0;
-        end0 = m.end ?? Infinity;
-      } else m.level = 1;
+      let line = ends.findIndex((e) => m.start >= e);
+      if (line < 0) line = ends.indexOf(Math.min(...ends));
+      m.level = line;
+      ends[line] = m.end ?? Infinity;
     }
   }
   const firsts = new Map<string, TaskMark>();

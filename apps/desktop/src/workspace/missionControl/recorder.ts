@@ -58,17 +58,20 @@ export interface RecHost {
   head(): Node[];
   /** Puts this Host on the page, so a pane of it can open. */
   focus(): void;
-  /** Reads its session log for `[from, to]`. `null`: the Host has no log. */
+  /** Reads its session log for `[from, to]`, with the ledger's work in it where the Host has the ledger. `null`: the Host has no log. */
   log(from: number, to: number, minMs: number): Promise<M.SessionLog> | null;
 }
 
-/** A Host's log as read: the range, the scale, and when. */
+/** A Host's log as read: the ranges each read holds, and the reads as one log. */
 interface LogCache {
   gen: number;
-  from: number;
-  minMs: number;
-  asOf: number;
+  pieces: M.Piece[];
+  /** The pieces as one log; `null`: none read yet, or the Host has none. */
   log: M.SessionLog | null;
+  /** The Host has no log: its lanes show the live sessions from the time the view opened. */
+  none: boolean;
+  /** Changes with each read, so the lanes build again. */
+  version: number;
   pending: boolean;
   /** A failed read waits before the next. */
   failedAt: number;
@@ -370,7 +373,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
 
   /** What the lanes show, in every Host, so an unchanged tick does not rebuild them. */
   function signature(): string {
-    const per = dom.hosts().map((hst) => [hst.key, hst.up, hst.gen, logs.get(hst.key)?.asOf ?? 0, hst.up && hst.within(() => {
+    const per = dom.hosts().map((hst) => [hst.key, hst.up, hst.gen, logs.get(hst.key)?.version ?? 0, hst.up && hst.within(() => {
       const ss = [...sessions.values()].map((s) => [s.id, s.state, s.started_at, s.name, s.title, s.label, s.foreground_program, s.waiting_cause, s.program_status?.kind, s.program_status?.msg, s.program_status?.stalled, s.skipper, s.coordinator, s.agent_exit, s.was?.agent, s.cwd]);
       return [ss, ledgerRows().length, ledgerGen, S.projects.map((p) => [p.name, p.fleet])];
     })]);
@@ -399,6 +402,17 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     return out;
   }
 
+  /** The Host's rows for the brackets: the Ledger panel's, and the work of the windows read that the panel no longer keeps. */
+  function workRows(c: LogCache | undefined): readonly Entry[] {
+    const panel = ledgerRows();
+    const read = c?.log?.tasks as Entry[] | undefined;
+    if (!read?.length) return panel;
+    const have = new Set(panel.map((r) => r.uid));
+    const hostId = panel[0]?.hostId;
+    const more = read.filter((r) => !have.has(r.uid)).map((r) => ({ ...r, hostId }));
+    return more.length ? [...panel, ...more] : panel;
+  }
+
   function rebuild(now: number) {
     const hosts = dom.hosts();
     hostsNow = new Map(hosts.map((x) => [x.key, x]));
@@ -412,20 +426,20 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       const key = framed ? hst.key : "";
       const block = hst.within(() => {
         observe(hst, now);
-        const rows = ledgerRows();
+        const c = logs.get(hst.key);
+        const rows = workRows(c);
         for (const r of rows) {
           const at = Date.parse(r.sent_at);
           if (Number.isNaN(at)) continue;
           starts.push(at);
         }
-        const c = logs.get(hst.key);
         days.push(c?.log?.log_days ?? undefined);
         const hd = held.get(hst.key)!;
         const live = [...sessions.values()].filter((s) => !s.peek);
         const liveKeys = new Set(live.map((s) => M.runKey(s.id, s.started_at)));
         const tasks = taskIns(rows);
         const ls = M.buildLanes({
-          host: key, log: c?.log ?? null, asOf: c?.asOf ?? 0, live, gone: [...hd].filter(([k]) => !liveKeys.has(k)).map(([, s]) => s),
+          host: key, log: c?.log ?? null, asOf: M.watermark(c?.pieces ?? []), live, gone: [...hd].filter(([k]) => !liveKeys.has(k)).map(([, s]) => s),
           seen: seen.get(hst.key)!, opened, groups: groups(),
           projectOf: (cwd, known) => known ?? locate(S.projects, cwd)?.project.name ?? null,
           isAgent: (p) => !!agentProgram(p), liveAgent,
@@ -619,8 +633,10 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
    */
   function paint(n: LaneNode, l: M.Lane, start: number, end: number, now: number, tw: number, least: number, margin: number, words = true) {
     const bars: M.Bar[] = [];
+    const k = (end - start) / Math.max(1, tw);
+    const gaps = gapsOf(l.host, start - margin * k, end + margin * k);
     for (const r of l.runs) {
-      const b = M.barOf(r, start, end, now, tw, least, margin);
+      const b = M.barOf(r, start, end, now, tw, least, margin, gaps);
       if (b) bars.push(b);
     }
     const segs = bars.flatMap((b) => b.segs);
@@ -924,43 +940,74 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   // ---- The log ----
 
   /**
-   * Reads each Host's log when the window needs rows it lacks: on the first
-   * show, when the window starts before the rows read, when it is much finer
-   * than their merge, and after the Host connects again. Live changes come
-   * from the sessions, so the open window needs no poll.
+   * Reads each Host's log in bounded windows, one read at a time: first the
+   * window and one length before it, at the window's scale, then the rest of
+   * the navigator's span at its scale. A range is read again when the window
+   * is much finer than its merge, and all of it after the Host connects
+   * again. A cut reply holds only its newest rows: the rest stays unread,
+   * draws hatched, and is read next. Live changes come from the sessions, so
+   * the open window needs no poll.
    */
   function readLogs(now: number) {
     const { start, end } = M.range(win, now);
     const minMs = Math.max(250, Math.floor((end - start) / timeW()));
+    const nav = M.navContext(ctx, M.range(win, now), win.follow, { s: reachStart, e: now + M.pad(win.len) });
     for (const hst of hostsNow.values()) {
       if (!hst.up) continue;
-      const c = logs.get(hst.key);
+      let c = logs.get(hst.key);
       if (c?.pending) continue;
-      const fresh = c && c.gen === hst.gen;
-      if (fresh && start >= c.from && c.minMs <= 2 * minMs) continue;
       if (c && now - c.failedAt < 30_000) continue;
-      // The first read covers the reach.
-      const from = fresh ? start - win.len : Math.min(start, reachStart);
-      const ask = hst.within(() => hst.log(from, now, minMs));
+      if (!c || c.gen !== hst.gen) {
+        c = { gen: hst.gen, pieces: [], log: null, none: false, version: (c?.version ?? 0) + 1, pending: false, failedAt: 0 };
+        logs.set(hst.key, c);
+      }
+      if (c.none) continue;
+      // After the first read, the time since its end is the live states the view saw.
+      const last = c.pieces.reduce((m, p) => Math.max(m, p.to), 0);
+      const top = c.pieces.length ? last : now;
+      // The newest part first: what the window shows, then what the navigator shows.
+      const near = M.unread(c.pieces, Math.max(reachStart, start - win.len), Math.min(end, top), minMs).pop();
+      const want = near ?? M.unread(c.pieces, Math.max(reachStart, nav.s), Math.min(nav.e, top), minMs * M.NAV_FACTOR).pop();
+      if (!want) continue;
+      const scale = near ? minMs : minMs * M.NAV_FACTOR;
+      // A range that ends at the newest read's end reads on to now.
+      const [from, to] = [want[0], want[1] >= top ? now : want[1]];
+      const ask = hst.within(() => hst.log(from, to, scale));
       if (!ask) {
-        logs.set(hst.key, { gen: hst.gen, from: -Infinity, minMs: 0, asOf: 0, log: null, pending: false, failedAt: 0 });
+        Object.assign(c, { none: true, version: c.version + 1 });
         continue;
       }
-      const entry: LogCache = { gen: hst.gen, from, minMs, asOf: now, log: c?.log ?? null, pending: true, failedAt: 0 };
-      if (c) entry.asOf = c.asOf;
-      logs.set(hst.key, entry);
+      const entry = c;
+      entry.pending = true;
       ask.then((log) => {
         if (logs.get(hst.key) !== entry) return;
-        Object.assign(entry, { log, asOf: now, pending: false });
+        entry.pending = false;
+        const covered = M.coveredFrom(log, from, to);
+        if (covered >= to) {
+          // Nothing of the range fits one reply: wait before the next read.
+          entry.failedAt = Date.now();
+          return;
+        }
+        entry.pieces = M.addPiece(entry.pieces, { from: covered, to, minMs: scale, log });
+        entry.log = M.joinPieces(entry.pieces);
+        entry.version++;
         // A read follows a window move, the first show or a new connection: the lanes are exactly those that overlap the window.
         full = true;
         draw(true);
       }, () => {
         if (logs.get(hst.key) !== entry) return;
         // The range stays unread, so the next read tries again after a wait.
-        Object.assign(entry, { pending: false, failedAt: Date.now(), from: c?.from ?? Infinity, minMs: c?.minMs ?? Infinity });
+        Object.assign(entry, { pending: false, failedAt: Date.now() });
       });
     }
+  }
+
+  /** The ranges of the window a Host's reads do not hold yet, up to the newest read's end. After it, the live states. */
+  function gapsOf(laneHost: string, a: number, b: number): [number, number][] {
+    const c = logs.get(laneHost || (hostsNow.keys().next().value ?? ""));
+    if (!c?.pieces.length) return [];
+    const last = c.pieces.reduce((m, p) => Math.max(m, p.to), 0);
+    return M.unread(c.pieces, a, Math.min(b, last));
   }
 
   // ---- The navigator ----
@@ -1315,8 +1362,8 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     const hst = hostsNow.get(x.hst);
     if (!hst?.up) return;
     const tg = hst.within(() => {
-      const r = ledgerRows().find((e) => e.uid === x.r.uid);
-      return r ? taskTargets(taskLook(r), finished(r)) : null;
+      const r = ledgerRows().find((e) => e.uid === x.r.uid) ?? x.r;
+      return taskTargets(taskLook(r), finished(r));
     });
     if (!tg) return;
     const pick = max ? [tg.click, tg.icon].find((c) => c && !("result" in c)) ?? null : alt ? tg.icon : tg.click;

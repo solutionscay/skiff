@@ -118,14 +118,14 @@ test("minimum widths: a 5-second session shows in a 10-hour window, a short wait
   const tw = 1000;
   const least = M.minBar(10 * HOUR);
   assert.equal(least, 8);
-  const brief: M.Run = { key: "b", id: "b", start: NOW - 5 * HOUR, end: NOW - 5 * HOUR + 5000, lost: false, points: [{ at: NOW - 5 * HOUR, state: "working" }] };
+  const brief: M.Run = { key: "b", id: "b", gen: NOW - 5 * HOUR, start: NOW - 5 * HOUR, end: NOW - 5 * HOUR + 5000, lost: false, points: [{ at: NOW - 5 * HOUR, state: "working" }] };
   const b = M.barOf(brief, start, NOW, NOW, tw, least)!;
   assert.ok(b.x1 - b.x0 >= 8);
   assert.ok(b.segs[b.segs.length - 1].x1 - b.x0 >= 8);
   // 36 s is 1 px here: a 10 s wait keeps 2 px; a 10 s idle between work merges into work.
   const p0 = NOW - 6 * HOUR;
   const run: M.Run = {
-    key: "r", id: "r", start: p0, end: null, lost: false, points: [
+    key: "r", id: "r", gen: p0, start: p0, end: null, lost: false, points: [
       { at: p0, state: "working" }, { at: p0 + HOUR, state: "idle" }, { at: p0 + HOUR + 10_000, state: "working" },
       { at: p0 + 2 * HOUR, state: "waiting", cause: "bell" }, { at: p0 + 2 * HOUR + 10_000, state: "idle" },
     ],
@@ -334,7 +334,7 @@ test("hand-offs draw on the target Skipper's lane with a tick from Admiral's or 
   assert.deepEqual([by("wait").lane, by("wait").from, by("wait").pending], ["scope:api", null, true]);
 });
 
-test("overlapping brackets on one lane stack on two lines; a plan's title leads its first task", () => {
+test("overlapping brackets on one lane stack on their lines; a plan's title leads its first task", () => {
   const w = live("w", NOW - 3 * HOUR);
   const g = w.started_at;
   const ls = lanes({ live: [...skippers(), w] });
@@ -553,4 +553,79 @@ test("a sideways drag on the lanes moves the window with the content; a press wi
   assert.equal(M.laneDrag(10, 30), false);
   assert.equal(M.laneDrag(6, 2), true);
   assert.equal(M.laneDrag(-6, 0), true);
+});
+
+test("#308: three overlapping brackets take three lines; a bracket takes the first line free at its send", () => {
+  const w = live("w", NOW - 3 * HOUR);
+  const g = w.started_at;
+  const ls = lanes({ live: [...skippers(), w] });
+  const marks = M.placeTasks(ls, [
+    task("a", { pane_id: "w", pane_gen: g, sent: NOW - 2 * HOUR }),
+    task("b", { pane_id: "w", pane_gen: g, sent: NOW - 100 * MIN, end: NOW - 50 * MIN }),
+    task("c", { pane_id: "w", pane_gen: g, sent: NOW - 90 * MIN }),
+    // Line 1 is free again after b ends: d takes it, not line 2 or 0.
+    task("d", { pane_id: "w", pane_gen: g, sent: NOW - 40 * MIN }),
+  ]);
+  assert.deepEqual(marks.map((m) => [m.uid, m.level]), [["a", 0], ["b", 1], ["c", 2], ["d", 1]]);
+});
+
+test("#308: with no session log, a task sent before the view opened keeps its bracket on its running session", () => {
+  const w = live("w", NOW - 3 * HOUR);
+  // The view opened an hour ago: the lane starts there, and the run keeps its generation.
+  const ls = lanes({ live: [...skippers(), w], opened: NOW - HOUR });
+  const lane = ls.find((l) => l.id === "w")!;
+  assert.equal(lane.runs[0].start, NOW - HOUR);
+  assert.equal(lane.runs[0].gen, w.started_at);
+  const marks = M.placeTasks(ls, [task("a", { pane_id: "w", pane_gen: w.started_at, sent: NOW - 2 * HOUR, owner: "web" })]);
+  assert.equal(marks.length, 1);
+  assert.equal(marks[0].lane, lane.key);
+  assert.equal(marks[0].start, NOW - HOUR, "it draws from where the lane starts");
+});
+
+test("#308: a cut reply covers only its newest rows; the range before stays unread, draws hatched, and is read next", () => {
+  const from = NOW - 4 * HOUR;
+  // The Host cut the reply: it holds the last hour and the state at its start.
+  const cutLog: M.SessionLog = {
+    sessions: [sess("w", NOW - 5 * HOUR)],
+    transitions: [tr("w", NOW - 3 * HOUR, "waiting", { cause: "bell" }), tr("w", NOW - 30 * MIN, "working")],
+    truncated: true, covered_from: NOW - HOUR,
+  };
+  const covered = M.coveredFrom(cutLog, from, NOW);
+  assert.equal(covered, NOW - HOUR);
+  let pieces = M.addPiece([], { from: covered, to: NOW, minMs: 1000, log: cutLog });
+  // The uncovered range is what the next read asks for.
+  assert.deepEqual(M.unread(pieces, from, NOW, 1000), [[from, NOW - HOUR]]);
+  // Until then the bar draws it hatched, not idle.
+  const log = M.joinPieces(pieces)!;
+  const ls = lanes({ log, asOf: M.watermark(pieces) });
+  const run = ls.find((l) => l.id === "w")!.runs[0];
+  const gaps = M.unread(pieces, from, NOW);
+  const bar = M.barOf(run, from, NOW, NOW, 400, 4, 0, gaps)!;
+  assert.deepEqual(bar.segs.map((x) => x.state), ["unread", "waiting", "working"]);
+  assert.equal(bar.segs[0].to, NOW - HOUR);
+  // The read of the rest fills it: the wait shows from its start, and nothing is unread.
+  const rest: M.SessionLog = { sessions: [sess("w", NOW - 5 * HOUR)], transitions: [tr("w", NOW - 5 * HOUR, "idle"), tr("w", NOW - 3 * HOUR, "waiting", { cause: "bell" })] };
+  pieces = M.addPiece(pieces, { from, to: NOW - HOUR, minMs: 1000, log: rest });
+  assert.deepEqual(M.unread(pieces, from, NOW, 1000), []);
+  const run2 = lanes({ log: M.joinPieces(pieces)!, asOf: M.watermark(pieces) }).find((l) => l.id === "w")!.runs[0];
+  const bar2 = M.barOf(run2, from, NOW, NOW, 400, 4, 0, M.unread(pieces, from, NOW))!;
+  assert.deepEqual(bar2.segs.map((x) => x.state), ["idle", "waiting", "working"]);
+  assert.equal(bar2.segs[1].from, NOW - 3 * HOUR);
+  // An older Host says no covered_from: the start is a row surely in the window.
+  const old: M.SessionLog = { ...cutLog, covered_from: undefined };
+  assert.equal(M.coveredFrom(old, from, NOW), NOW - 30 * MIN + 1);
+  assert.equal(M.coveredFrom({ ...cutLog, truncated: false }, from, NOW), from);
+});
+
+test("#308: a coarse read counts as unread for a much finer window; the live states stay over the last 5 s of a read", () => {
+  const pieces = M.addPiece([], { from: NOW - 10 * HOUR, to: NOW, minMs: 60_000, log: { sessions: [], transitions: [] } });
+  assert.deepEqual(M.unread(pieces, NOW - HOUR, NOW, 60_000), []);
+  assert.deepEqual(M.unread(pieces, NOW - HOUR, NOW, 1000), [[NOW - HOUR, NOW]]);
+  assert.equal(M.watermark(pieces), NOW - M.LAG);
+  // A wait the view saw at the read's end shows, though the read lacks it.
+  const w = live("w", NOW - 2 * HOUR, { state: "waiting", waiting_cause: "bell" });
+  const seen = new Map([[M.runKey("w", w.started_at), [M.livePoint(w, NOW, false)]]]);
+  const log: M.SessionLog = { sessions: [sess("w", w.started_at)], transitions: [tr("w", w.started_at, "working")] };
+  const lane = lanes({ log, asOf: M.watermark(pieces), live: [w], seen }).find((l) => l.id === "w")!;
+  assert.equal(M.stateNow(lane)?.state, "waiting");
 });

@@ -397,7 +397,8 @@ function recorderHosts(): RecHost[] {
       key: String(c.entry), up: c.phase === "up", gen: route?.generation ?? 0, within,
       log(from: number, to: number, minMs: number) {
         if (!within(() => hostCan("session_log"))) return null;
-        const args = { from: Math.max(0, Math.floor(from)), to: Math.ceil(to), minMs: Math.max(0, Math.floor(minMs)) };
+        const tasks = within(() => hostCan("ledger"));
+        const args = { from: Math.max(0, Math.floor(from)), to: Math.ceil(to), minMs: Math.max(0, Math.floor(minMs)), tasks };
         return route ? invokeAt<SessionLog>(route, "session_log", args) : invoke<SessionLog>("session_log", args);
       },
       head: () => within(() => hostHeadParts(c)),

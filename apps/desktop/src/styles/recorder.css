@@ -69,6 +69,8 @@ body.kbd .rec-line.lit:focus-within, body.kbd .mission:focus .rec-line.lit { out
 .rec-seg.s-idle { top: calc(50% - 1px); height: 2px; background: var(--rule-strong); }
 .rec-lane.k-worker.thin .rec-seg.s-idle { top: calc(50% - 0.5px); height: 1px; }
 .rec-seg.s-shell { top: calc(50% - var(--bar) / 4); height: calc(var(--bar) / 2); background: var(--state-done); }
+/* A range of the log not read yet: a faint diagonal hatch over the bar's height, until a read holds it. */
+.rec-seg.s-unread { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--text-3) 35%, transparent) 0 1px, transparent 1px 4px); }
 /* A session lost with the daemon: a 1px dotted end. */
 .rec-lost { position: absolute; top: calc(50% - var(--bar)); height: calc(var(--bar) * 2); width: 0; border-left: 1px dotted var(--text-3); }
 /* A wait's kind after its span, and "stalled" after a working bar: on the lane's ground, cut with an ellipsis. */
@@ -76,11 +78,12 @@ body.kbd .rec-line.lit:focus-within, body.kbd .mission:focus .rec-line.lit { out
 .rec-label.w { color: var(--state-waiting-text); }
 .rec-line.lit .rec-label { background: var(--sel); }
 
-/* A task: a 1px bracket under the bar, from its send to its end. A bracket that overlaps an earlier one takes the second line. Pending: dotted. */
+/* A task: a 1px bracket under the bar, from its send to its end. Each bracket takes the first of three lines free at its send. Pending: dotted. */
 .rec-lane { --gap: calc(2 * var(--u)); }
 .rec-lane.k-worker.thin { --gap: calc(1 * var(--u)); }
 .rec-task { position: absolute; top: calc(50% + var(--bar) / 2); height: var(--gap); box-sizing: border-box; border: 1px solid var(--rule-strong); border-top: 0; }
 .rec-task.lv-1 { height: calc(var(--gap) * 2); }
+.rec-task.lv-2 { height: calc(var(--gap) * 3); }
 .rec-task.pending { border-style: dotted; border-top: 0; }
 .rec-task.open0 { border-left: 0; }
 .rec-task.open1 { border-right: 0; }
