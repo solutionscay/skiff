@@ -785,4 +785,43 @@ mod tests {
         assert!(r.execute("DELETE FROM tasks", []).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    /// #308: the Recorder reads the work of its window, not the panel's last
+    /// 100 closed heads. The first of 101 plans closed in one day stays.
+    #[test]
+    fn the_span_holds_work_the_panel_no_longer_keeps() {
+        let dir = std::env::temp_dir().join(format!("skiff-ledger-span-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("ledger.db");
+        let db = Connection::open(&file).unwrap();
+        db.execute_batch(
+            "CREATE TABLE tasks (id INTEGER PRIMARY KEY, uid TEXT, kind TEXT, parent TEXT, pane_id TEXT, pane_gen INTEGER, project TEXT,
+               task TEXT, sent_at TEXT, state TEXT, result_path TEXT, ref TEXT, updated_at TEXT, type TEXT, socket TEXT, reported_at TEXT, title TEXT, closed_at TEXT, gone_at TEXT, owner TEXT NOT NULL DEFAULT 'grand', reopened_at TEXT);",
+        )
+        .unwrap();
+        // 2026-11-29: plan n is sent n minutes after midnight UTC and closed 30 s later, with one task.
+        for n in 0..101 {
+            let (sent, closed) = (format!("2026-11-29T{:02}:{:02}:00Z", n / 60, n % 60), format!("2026-11-29T{:02}:{:02}:30Z", n / 60, n % 60));
+            db.execute(
+                "INSERT INTO tasks (uid, kind, project, task, sent_at, state, updated_at, closed_at) VALUES (?1, 'plan', '', 'p', ?2, 'done', ?3, ?3)",
+                params![format!("p{n:03}"), sent, closed],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO tasks (uid, kind, parent, project, task, sent_at, state, updated_at) VALUES (?1, 'task', ?2, '', 't', ?3, 'done', ?4)",
+                params![format!("t{n:03}"), format!("p{n:03}"), sent, closed],
+            )
+            .unwrap();
+        }
+        drop(db);
+        let uids = |rows: &[Row]| rows.iter().map(|r| r.uid.clone()).collect::<Vec<_>>();
+        assert!(!uids(&panel(&file).unwrap()).contains(&"t000".to_string()), "the panel keeps the last 100");
+        // 00:00 to 00:01 UTC on that day.
+        let from = 1_795_910_400_000u64;
+        let got = uids(&span(&file, from, from + 60_000, 2_000).unwrap());
+        assert_eq!(got, ["p000", "t000", "p001", "t001"]);
+        assert_eq!(span(&file, from, from + 3 * 3600_000, 5).unwrap().iter().filter(|r| r.is_plan()).count(), 5, "at most `heads`");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
