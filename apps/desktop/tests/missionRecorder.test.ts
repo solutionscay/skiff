@@ -720,3 +720,29 @@ test("#306: the live shell mark follows skiffd's log: a restored shell that offe
   assert.equal(M.shellNow(live("s", NOW, { state: "idle", foreground_program: "claude", was })), false);
   assert.equal(M.shellNow(live("s", NOW, { state: "idle", foreground_program: "bash" })), false);
 });
+
+/** #308: a lane from the log's rows and what the view saw, as [s from s0, state]. */
+function liveRun(rows: [number, string][], seenAt: [number, string][]) {
+  const s0 = NOW - 10 * MIN;
+  const w = live("w", s0, { state: "working" });
+  const log: M.SessionLog = { sessions: [sess("w", s0)], transitions: rows.map(([at, st]) => tr("w", s0 + at * 1000, st, st === "waiting" ? { cause: "bell" } : {})) };
+  const pt = (at: number, st: string) => M.livePoint({ ...w, state: st, waiting_cause: st === "waiting" ? "bell" : null }, s0 + at * 1000, false);
+  const seen = new Map([[M.runKey("w", s0), seenAt.map(([at, st]) => pt(at, st))]]);
+  const run = lanes({ log, live: [w], seen }).find((l) => l.id === "w")!.runs[0];
+  return run.points.map((p) => [(p.at - s0) / 1000, p.state]);
+}
+
+test("#308: an old wait the log already ended does not hide a new wait the view saw", () => {
+  // The log: working, a wait from 10 s to 20 s, working. The view saw working at 1 s, then a new wait at 100 s.
+  assert.deepEqual(liveRun([[0, "working"], [10, "waiting"], [20, "working"]], [[1, "working"], [100, "waiting"]]),
+    [[0, "working"], [10, "waiting"], [20, "working"], [100, "waiting"]]);
+});
+
+test("#308: a Recorder that opens on a late look at a wait the log ended draws no second wait", () => {
+  // The log: a wait from 10 s, working from 20 s. The view first saw the wait at 22 s, then working at 25 s.
+  assert.deepEqual(liveRun([[0, "working"], [10, "waiting"], [20, "working"]], [[22, "waiting"], [25, "working"]]),
+    [[0, "working"], [10, "waiting"], [20, "working"]]);
+  // The earlier case: the log's wait from 100 s to 110 s, seen late at 112 s, then working at 120 s.
+  assert.deepEqual(liveRun([[0, "working"], [100, "waiting"], [110, "working"]], [[1, "working"], [112, "waiting"], [120, "working"]]),
+    [[0, "working"], [100, "waiting"], [110, "working"]]);
+});
