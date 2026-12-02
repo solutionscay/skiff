@@ -27,7 +27,7 @@ function harness() {
   const storage = { getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, val: string) => stored.set(key, val) };
   const persistence = moduleFromSource("../src/workspace/missionControl/persistence.ts", {}, { localStorage: storage }, "");
   const render = moduleFromSource("../src/workspace/missionControl/render.ts", {}, {}, "");
-  const interact = moduleFromSource("../src/workspace/missionControl/interact.ts", { "../missionLayout": G }, {}, "");
+  const interact = moduleFromSource("../src/workspace/missionControl/interact.ts", { "../missionLayout": G }, { window: new EventTarget() }, "");
   const routes = [0, 1].map(entry => ({entry, endpoint: entry ? "remote" : null, host: String(entry), generation: 1}));
   const connections = routes.map(r => ({...r, phase: "up"}));
   const session = { id: "same", state: "waiting", title: "shared" };
@@ -88,6 +88,44 @@ function harness() {
   const kept = persistence.createPersistence(state, () => host);
   return { mod, render, dims, stored, kept, state, opened, routes, connections, setHost: (next: string | null) => { host = next; }, El };
 }
+
+test("Escape clears search then closes Mission control after focus falls to the body", () => {
+  const window = new EventTarget();
+  const body = {};
+  const document = { activeElement: body };
+  const root = Object.assign(new EventTarget(), {
+    focus() { document.activeElement = root; },
+  });
+  const search = Object.assign(new EventTarget(), { value: "shared" });
+  let draws = 0;
+  let closes = 0;
+  const { createKeyboard } = moduleFromSource("../src/workspace/missionControl/interact.ts", {
+    "../missionLayout": G,
+    "../missionMotion": { closeMission: () => closes++ },
+    "../../app/keys": { actionFor: () => null },
+  }, { window, document }, "");
+  createKeyboard({}, { root, find: new EventTarget(), search }, {
+    missionOpen: () => true,
+    recorder: () => false,
+    draw: () => draws++,
+  });
+
+  const escapeFromBody = () => {
+    const e = Object.assign(new Event("keydown", { cancelable: true }), { key: "Escape" });
+    Object.defineProperty(e, "target", { value: body });
+    window.dispatchEvent(e);
+    assert.equal(e.defaultPrevented, true);
+  };
+  escapeFromBody();
+  assert.equal(search.value, "");
+  assert.equal(draws, 1);
+  assert.equal(closes, 0);
+  assert.equal(document.activeElement, root);
+
+  document.activeElement = body;
+  escapeFromBody();
+  assert.equal(closes, 1);
+});
 
 test("loading old persistence removes obsolete layout fields", () => {
   const h = harness();

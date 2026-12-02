@@ -20,6 +20,7 @@ The rules:
 | Ledger row flash, when the count is pressed | `--motion-move` | `styles/ledger.css` |
 | Mission control result dot: one dot runs once from the child up its dotted line to the parent | 5 × `--motion-move` | `workspace/missionControl/connectors.ts` |
 | Recorder lanes under a lane that enters or leaves move to their new place, by transform | `--motion-move` | `workspace/missionControl/recorder.ts` |
+| Recorder navigator strip zooms to a new span: the box, the shades and the now mark move, the ticks and the scale by one transform | `--motion-move` | `workspace/missionControl/recorder.ts` |
 
 The Recorder's following window is no animation: on each frame it sets the positions of the drawn spans, labels, ticks, the now line and the navigator box from the time, and with reduced motion once a second. Its scale stays fixed while it follows. A window change by the person shows at once.
 

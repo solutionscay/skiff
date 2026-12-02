@@ -475,48 +475,93 @@ const DAY = 24 * HOUR;
 const REACH = { s: NOW - 30 * DAY, e: NOW + 30_000 };
 const len = (c: { s: number; e: number }) => c.e - c.s;
 
-test("the strip takes a fixed span on release: 15m → 6 h, 3 h → 1 d, 2 d → 7 d, 10 d → the reach", () => {
+test("with no kept span the strip opens on the shortest the window half fills: 15m → 6 h, 3 h → 1 d, 2 d → 7 d, 10 d → the reach", () => {
   for (const [w, want] of [[15 * MIN, 6 * HOUR], [3 * HOUR, DAY], [2 * DAY, 7 * DAY], [10 * DAY, 30 * DAY]] as const) {
     const r = M.range(M.lastN(w, NOW, REACH.s), NOW);
     const c = M.navContext(null, r, true, { ...REACH, e: r.end }, M.navPick(r.end - r.start));
     assert.ok(Math.abs(len(c) - want) <= M.pad(w), `${w / MIN} min: the strip spans ${len(c) / HOUR} h`);
-    assert.equal(c.e, r.end, "following, the strip ends where the window ends");
+    assert.equal(c.e, r.end, "the strip ends where the window ends");
   }
 });
 
-test("the strip does not change during an edge drag: the edge moves against steady ticks", () => {
+test("a drag on the strip never moves the strip: an edge stops at the strip's end, the other edge holds", () => {
   const w0: M.Win = { len: HOUR, at: NOW - 3 * HOUR, follow: false };
-  const span = M.navPick(HOUR);
-  const c0 = M.navContext(null, M.range(w0, NOW), false, REACH, span);
-  let c = c0;
   const r0 = M.range(w0, NOW);
-  const at = r0.end - M.pad(w0.len);
-  // The left edge goes 2 h back in 10-minute steps; each step moves it by its own length on the strip.
-  for (let i = 1; i <= 12; i++) {
-    const w = M.between(r0.start - i * 10 * MIN, at, NOW, REACH.s);
-    c = M.navContext(c, M.range(w, NOW), false, REACH, span);
-    assert.deepEqual(c, c0, "the strip holds still");
+  const c = M.navContext(null, r0, false, REACH, 6 * HOUR);
+  // The left edge goes back 10 h on a 6 h strip: it stops at the strip's start, and the right edge stays.
+  for (let i = 1; i <= 60; i++) {
+    const r = M.range(M.navDrag(w0, "l", -i * 10 * MIN, c, false, NOW), NOW);
+    assert.ok(r.start >= c.s - 1, "inside the strip");
+    assert.ok(Math.abs(r.end - r0.end) < 1, "the right edge holds");
+    assert.ok(Math.abs(r.start - Math.max(c.s, r0.start - i * 10 * MIN)) < 1, "the left edge is at the pointer");
   }
-  // On release the window (3 h) no longer fits half of 6 h: the strip takes 1 d once.
-  assert.equal(M.navPick(3 * HOUR + M.pad(3 * HOUR)), DAY);
+  // The right edge the same way; no snap to now.
+  for (let i = 1; i <= 60; i++) {
+    const w = M.navDrag(w0, "r", i * 10 * MIN, c, false, NOW);
+    const r = M.range(w, NOW);
+    assert.ok(r.end <= c.e + 1 && Math.abs(r.start - r0.start) < 1);
+    assert.equal(w.follow, false);
+  }
+  // A short window resized in small steps moves by those steps.
+  const small: M.Win = { len: 5 * MIN, at: NOW - 20 * MIN, follow: false };
+  const cs = M.navContext(null, M.range(small, NOW), true, { ...REACH, e: NOW + M.pad(small.len) }, 6 * HOUR);
+  const rs = M.range(small, NOW);
+  for (let i = 1; i <= 10; i++) {
+    const r = M.range(M.navDrag(small, "r", i * MIN, cs, true, NOW), NOW);
+    assert.ok(Math.abs(r.end - (rs.end + i * MIN)) < 1 && Math.abs(r.start - rs.start) < 1, "no jump");
+  }
 });
 
-test("a box moved against an end of the strip pans the strip; its span stays", () => {
-  let w: M.Win = { len: HOUR, at: NOW - 3 * HOUR, follow: false };
-  const span = M.navPick(HOUR);
-  let c = M.navContext(null, M.range(w, NOW), false, REACH, span);
-  for (let i = 0; i < 40; i++) {
-    w = M.pan(w, -30 * MIN, NOW, REACH.s);
-    c = M.navContext(c, M.range(w, NOW), false, REACH, span);
-  }
-  assert.equal(c.s, M.range(w, NOW).start, "the box is at the strip's start");
-  assert.equal(len(c), span, "the span stays");
-  assert.ok(M.range(w, NOW).start < NOW - 20 * HOUR, "the box went back most of a day");
-  // At the reach's start, the strip stops there.
-  w = M.pan(w, -60 * DAY, NOW, REACH.s);
-  c = M.navContext(c, M.range(w, NOW), false, REACH, span);
+test("the box moves inside the strip and stops at its ends; at the end of a strip that ends at now it follows", () => {
+  const w0: M.Win = { len: HOUR, at: NOW - 3 * HOUR, follow: false };
+  const tailC = M.navContext(null, M.range(w0, NOW), true, REACH, 6 * HOUR);
+  assert.equal(tailC.e, REACH.e);
+  const back = M.range(M.navDrag(w0, "box", -DAY, tailC, true, NOW), NOW);
+  assert.ok(Math.abs(back.start - tailC.s) < 1, "the box stops at the strip's start");
+  const fwd = M.navDrag(w0, "box", DAY, tailC, true, NOW);
+  assert.equal(fwd.follow, true);
+  assert.ok(Math.abs(fwd.len - HOUR) < MIN);
+});
+
+test("the arrows move the strip half its span inside the reach, and the window stays in it", () => {
+  const w0 = M.lastN(HOUR, NOW, REACH.s);
+  const reach = { ...REACH, e: M.range(w0, NOW).end };
+  const c0 = M.navContext(null, M.range(w0, NOW), true, reach, 6 * HOUR);
+  const c1 = M.navShift(c0, -1, reach);
+  assert.equal(c1.s, c0.s - 3 * HOUR);
+  assert.equal(len(c1), 6 * HOUR);
+  const w1 = M.navKeep(w0, c1, false, NOW);
+  const r1 = M.range(w1, NOW);
+  assert.equal(w1.follow, false);
+  assert.ok(Math.abs(r1.end - c1.e) < 1 && Math.abs(w1.len - HOUR) < MIN, "the window keeps its length at the strip's end");
+  assert.deepEqual(M.navContext(c1, r1, false, reach, 6 * HOUR), c1, "the strip stays where the arrow put it");
+  // Later again: back at now, the strip stops and the window follows.
+  const c2 = M.navShift(c1, 1, reach);
+  assert.deepEqual(c2, c0);
+  assert.deepEqual(M.navShift(c2, 1, reach), c2);
+  assert.equal(M.navKeep(M.navDrag(w1, "box", DAY, c1, false, NOW), c2, true, NOW).follow, false);
+  // At the reach's start the strip stops.
+  let c = c1;
+  for (let i = 0; i < 400; i++) c = M.navShift(c, -1, reach);
   assert.equal(c.s, REACH.s);
-  assert.equal(len(c), span);
+});
+
+test("a shorter span takes a longer window down to its length; a window moved from the lanes takes the strip with it", () => {
+  const w0: M.Win = { len: 2 * DAY, at: NOW - 3 * DAY, follow: false };
+  const r0 = M.range(w0, NOW);
+  const c = M.navContext(null, { start: r0.end - 6 * HOUR, end: r0.end }, false, REACH, 6 * HOUR);
+  const r = M.range(M.navKeep(w0, c, false, NOW), NOW);
+  assert.ok(Math.abs(r.end - r0.end) < 1 && Math.abs(r.end - r.start - 6 * HOUR) < 1);
+  assert.equal(M.navGrow(6 * HOUR, r.end - r.start), 6 * HOUR, "the span stays");
+  // A lane move back by a day: the strip goes as far as it must.
+  const w1 = M.pan(M.navKeep(w0, c, false, NOW), -DAY, NOW, REACH.s);
+  const c1 = M.navContext(c, M.range(w1, NOW), false, REACH, 6 * HOUR);
+  assert.equal(c1.s, M.range(w1, NOW).start);
+  assert.equal(len(c1), 6 * HOUR);
+  // A window zoomed past the span takes the next span that holds it.
+  assert.equal(M.navGrow(6 * HOUR, 7 * HOUR), DAY);
+  assert.equal(M.navGrow(DAY, 7 * HOUR), DAY);
+  assert.equal(M.navGrow(7 * DAY, 8 * DAY), Infinity);
 });
 
 test("the box shows the window's length when it is at least as wide as the text", () => {

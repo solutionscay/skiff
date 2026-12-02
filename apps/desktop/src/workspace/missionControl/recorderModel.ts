@@ -7,10 +7,11 @@
  * test runs it alone. Words stay out: lanes carry ids and states, and
  * recorder.ts picks the catalog lines.
  *
- * One view, as the FM Flight Recorder has it: no presets and no filters.
- * The window is a length and an end. It opens at the live edge and follows
- * now at a fixed scale. The navigator moves it back through the reach, the
- * session log's retention, and widens or narrows it.
+ * One view, as the FM Flight Recorder has it. The window is a length and an
+ * end. It opens at the live edge and follows now at a fixed scale. The
+ * navigator's strip shows a span of the reach, the session log's retention,
+ * that the range control sets; the window moves, widens and narrows inside
+ * it.
  *
  * The lanes do not jump while the person reads them. The set of lanes is the
  * sessions that overlap the window (`laneSet`), worked out again only when
@@ -1147,39 +1148,99 @@ export function navTicks(s: number, e: number, inner: number, gap: number, offse
 
 // ---- The navigator's strip and direct moves ----
 
-/** The navigator's fixed spans, shortest first. Past the last, the strip spans the whole reach. */
-export const NAV_SPANS = [6 * HOUR, DAY, 7 * DAY];
+/** The spans the range control offers, shortest first. `Infinity`: the whole reach. */
+export const NAV_SPANS = [6 * HOUR, DAY, 7 * DAY, Infinity];
 
 /**
- * The span for a window `len` long: the shortest in which the window fills
- * less than half the strip, else the whole reach (`Infinity`). The strip
- * takes it once, when the view opens, on a drag's release, after a key zoom
- * and when the wheel stops; never during a move.
+ * The span the strip opens with when none is kept: the shortest in which a
+ * window `len` long fills less than half the strip, else the whole reach.
  */
 export const navPick = (len: number): number => NAV_SPANS.find((s) => len < s / 2) ?? Infinity;
 
+/** The span for a range `total` long (window and pad): `span` when it holds it, else the next that does. Only a move from outside the strip asks. */
+export const navGrow = (span: number, total: number): number => NAV_SPANS.find((s) => s >= span && s + 1 >= total) ?? Infinity;
+
 /**
- * Where the navigator's strip lies: `span` long (a `navPick` span), at most
- * the reach (`reach.s` to `reach.e`, now plus the window's pad). While
- * following, it ends where the window ends. Else it keeps its place from
- * `prev` and moves only as far as it must to hold the window, so a box or an
- * edge moved against an end pans the strip. The span does not change here.
+ * Where the navigator's strip lies: `span` long (the range control's), at
+ * most the reach (`reach.s` to `reach.e`, now plus the window's pad).
+ * `tail`: the strip ends at the reach's end and goes with now. Else it keeps
+ * its place from `prev` (its middle, when the span is new). Then it moves
+ * only as far as it must to hold the window, so a window moved from the
+ * lanes or the keys takes the strip with it. The span does not change here.
  */
-export function navContext(prev: { s: number; e: number } | null, r: { start: number; end: number }, follow: boolean, reach: { s: number; e: number }, span: number): { s: number; e: number } {
+export function navContext(prev: { s: number; e: number } | null, r: { start: number; end: number }, tail: boolean, reach: { s: number; e: number }, span: number): { s: number; e: number } {
   const lo = Math.min(reach.s, r.start);
   const hi = Math.max(reach.e, r.end);
   const len = Math.max(1, Math.min(span, hi - lo));
   let s: number;
-  if (follow) s = r.end - len;
-  else {
-    s = prev ? (prev.s + prev.e) / 2 - len / 2 : (r.start + r.end) / 2 - len / 2;
-    // A window longer than the strip (during an edge drag) keeps the end nearer the strip's place: the end that moved.
-    if (r.end - r.start > len) s = Math.abs(r.start - s) <= Math.abs(r.end - len - s) ? r.start : r.end - len;
-    else if (r.start < s) s = r.start;
-    else if (r.end > s + len) s = r.end - len;
-  }
+  if (tail) s = hi - len;
+  else if (!prev) s = (r.start + r.end) / 2 - len / 2;
+  else s = Math.abs(prev.e - prev.s - len) < 1 ? prev.s : (prev.s + prev.e) / 2 - len / 2;
+  if (r.start < s || r.end - r.start > len + 1) s = r.start;
+  else if (r.end > s + len) s = r.end - len;
   s = Math.max(lo, Math.min(s, hi - len));
   return { s, e: s + len };
+}
+
+/** The strip one step earlier (`dir` -1) or later (1): half its span, inside the reach. */
+export function navShift(c: { s: number; e: number }, dir: -1 | 1, reach: { s: number; e: number }): { s: number; e: number } {
+  const len = c.e - c.s;
+  const s = Math.max(reach.s, Math.min(c.s + (dir * len) / 2, reach.e - len));
+  return { s, e: s + len };
+}
+
+/** The window that covers `start` to `end`, its pad included: the inverse of `range`. */
+export function winOf(start: number, end: number): { len: number; at: number } {
+  let at = (end + 0.06 * start) / 1.06;
+  if (0.06 * (at - start) < 30 * SEC) at = end - 30 * SEC;
+  const len = Math.max(MIN_LEN, at - start);
+  return { len, at: start + len };
+}
+
+/**
+ * The window inside the strip `c`, after the strip took a new span or
+ * place: it keeps its length and moves as little as it must; a window
+ * longer than the strip takes the strip's length and keeps its end. A
+ * window at the end of a strip that ends at now (`tail`) follows.
+ */
+export function navKeep(w: Win, c: { s: number; e: number }, tail: boolean, now: number): Win {
+  const r = range(w, now);
+  let { start, end } = r;
+  const cut = end - start > c.e - c.s + 1;
+  if (cut) start = end - (c.e - c.s);
+  const d = start < c.s ? c.s - start : end > c.e ? c.e - end : 0;
+  if (d === 0 && !cut) return w;
+  return place(start + d, end + d, c, tail, now, cut ? undefined : w.len);
+}
+
+/** The window over `start` to `end` on the strip `c`. An end at the end of a strip that ends at now follows. `keep`: the length of a window that only moved. */
+function place(start: number, end: number, c: { s: number; e: number }, tail: boolean, now: number, keep?: number): Win {
+  const { len, at } = winOf(start, end);
+  if (at >= now || (tail && end >= c.e - 1)) return { len: keep ?? Math.max(MIN_LEN, now - start), at: now, follow: true };
+  return { len, at, follow: false };
+}
+
+/**
+ * A drag on the strip, `dms` from where it began on the window `w0`: the
+ * box (`"box"`) or one edge (`"l"`, `"r"`). The window stays inside the
+ * strip `c`, and the strip does not move. The edge that is not held keeps
+ * its place. No snap: the window follows only at the end of a strip that
+ * ends at now (`tail`).
+ */
+export function navDrag(w0: Win, part: "box" | "l" | "r", dms: number, c: { s: number; e: number }, tail: boolean, now: number): Win {
+  const r = range(w0, now);
+  // The shortest range a window covers: its least length and that pad.
+  const least = MIN_LEN + pad(MIN_LEN);
+  let { start, end } = r;
+  if (part === "l") start = Math.max(c.s, Math.min(start + dms, end - least));
+  else if (part === "r") end = Math.min(c.e, Math.max(end + dms, start + least));
+  else {
+    const d = Math.max(c.s - start, Math.min(dms, c.e - end));
+    start += d;
+    end += d;
+  }
+  if (start === r.start && end === r.end) return w0;
+  return place(start, end, c, tail, now, part === "box" ? w0.len : undefined);
 }
 
 /** The window's length shows inside the box when the box is at least as wide as the text: `chars` monospace characters at `font` px. */

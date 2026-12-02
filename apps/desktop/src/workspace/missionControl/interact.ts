@@ -258,7 +258,7 @@ export function attachPointer(missionState: BoardState, canvas: HTMLElement, roo
       case "clear-search":
         search.value = "";
         draw();
-        if (document.activeElement === search) root.focus();
+        root.focus();
         break;
       case "search": toggleSearch(); break;
       case "next-waiting": light(nextWaitingCard()); break;
@@ -344,6 +344,11 @@ export function attachPointer(missionState: BoardState, canvas: HTMLElement, roo
   root.addEventListener("keydown", onKey);
   find.addEventListener("keydown", onKey);
 
+  // A press on the timeline can leave focus on the body. Let menus and
+  // dialogs handle Escape first, then give an unhandled Escape to the board.
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !e.defaultPrevented && missionOpen()) onKey(e);
+  });
 
   return { missionKey, pickSkipper, toggleSearch };
 }
