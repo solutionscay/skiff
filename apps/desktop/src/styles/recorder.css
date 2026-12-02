@@ -53,13 +53,14 @@ body.kbd .rec-line.lit:focus-within, body.kbd .mission:focus .rec-line.lit { out
 /* A face that has no running Skipper, or a done one, does not move. */
 .skipper-face.still :is(.sk-eyes, .sk-look, .sk-front, .sk-cap, .sk-turn) { animation: none; }
 
-/* A worker: one step in, the agent mark, the pane name and the first 8 characters of the session id. Thin: 10px, the mark only. */
+/* A worker: one step in, the agent mark, the pane name and the first 8 characters of the session id. Thin: 14px, the mark and the name at 11px, no id. */
 .rec-lane.k-worker { --bar: calc(8 * var(--u)); }
 .rec-lane.k-worker .rec-name { padding-left: calc(36 * var(--u)); gap: calc(6 * var(--u)); }
 .rec-lane.k-worker .rec-lane-name { font-size: calc(12px * var(--zoom, 1)); color: var(--text-2); flex-shrink: 1; }
 .rec-id { flex-shrink: 0; font: calc(11px * var(--zoom, 1)) var(--mono); color: var(--text-3); }
 .rec-lane .agent-icon { flex-shrink: 0; display: flex; }
 .rec-lane.k-worker.thin { --bar: calc(4 * var(--u)); }
+.rec-lane.k-worker.thin .rec-lane-name { font-size: calc(11px * var(--zoom, 1)); line-height: calc(14 * var(--u)); }
 
 /* The states: spans on one bar, centered in the lane. Working and waiting fill the bar. Idle is a solid 2px line in the rule
    color (1px on a thin lane), so it stays quiet in every theme. Shell (the agent exited, the shell runs) is a dashed 2px line

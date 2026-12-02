@@ -693,9 +693,9 @@ export function passLight(before: Lane[], set: ReadonlySet<string>, lit: string)
 
 // ---- Thin lanes ----
 
-/** A worker lane's height, and a thin one's, in px at zoom 1. */
+/** A worker lane's height, and a thin one's, in px at zoom 1. A thin lane holds one line of its name at 11 px. */
 export const LANE_H = 20;
-export const THIN_H = 10;
+export const THIN_H = 14;
 /** The workers go back to 20 px only with this many lanes to spare. */
 const SPARE = 4;
 

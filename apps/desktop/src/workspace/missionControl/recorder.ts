@@ -589,8 +589,9 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     el.setAttribute("aria-level", String((framed ? 2 : 1) + (worker ? 1 : 0)));
     const name = h("div", "rec-name");
     if (worker) {
-      name.append(l.live ? agentIcon(l.live, thin ? 8 : 12) : programIcon(l.agent, thin ? 8 : 12));
-      if (!thin) name.append(h("span", "rec-lane-name", workerName(l)), h("span", "rec-id", (l.id ?? "").slice(0, 8)));
+      name.append(l.live ? agentIcon(l.live, thin ? 10 : 12) : programIcon(l.agent, thin ? 10 : 12), h("span", "rec-lane-name", workerName(l)));
+      // A thin lane shows the mark and the name; the id drops.
+      if (!thin) name.append(h("span", "rec-id", (l.id ?? "").slice(0, 8)));
     } else {
       const px = FACE[l.kind];
       if (l.face && px) {
