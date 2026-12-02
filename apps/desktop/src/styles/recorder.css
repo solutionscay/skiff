@@ -106,7 +106,7 @@ body.kbd .rec-line.lit:focus-within, body.kbd .mission:focus .rec-line.lit { out
 .rec-send { position: absolute; width: 0; border-left: 1px solid var(--rule-strong); }
 .rec-send.pending { border-left-style: dotted; }
 
-/* The navigator: the whole reach, with the window as a box to grab. 60px: a 20px scale of hour or day ticks over a 40px track. The window's label sits under the name column. */
+/* The navigator: 6 h, 1 d, 7 d or the whole reach, with the window as a box to grab. 60px: a 20px scale of hour or day ticks over a 40px track. The window's label sits under the name column. */
 .rec-foot { flex-shrink: 0; height: calc(60 * var(--u)); display: flex; background: var(--head); border-top: 1px solid var(--rule-strong); }
 .rec-foot-name { width: var(--name-w); flex-shrink: 0; display: flex; flex-direction: column; border-right: 1px solid var(--rule); box-sizing: border-box; }
 .rec-window { flex: 1; display: flex; align-items: center; padding: 0 calc(16 * var(--u)); font: calc(11px * var(--zoom, 1)) var(--mono); color: var(--text-2); white-space: nowrap; overflow: hidden; }
@@ -126,6 +126,9 @@ body.kbd .rec-line.lit:focus-within, body.kbd .mission:focus .rec-line.lit { out
 /* The window: a filled box in the selection's color with 2px edges, over the 40px track. */
 .rec-box { position: absolute; top: calc(22 * var(--u)); bottom: calc(2 * var(--u)); box-sizing: border-box; border: 2px solid var(--sel-bar); background: color-mix(in srgb, var(--sel-bar) 22%, transparent); cursor: grab; outline: none; z-index: 1; }
 .rec.dragging :is(.rec-box, .rec-strip, .rec-body, .rec-line) { cursor: grabbing; }
+/* The window's length, centered in the box. */
+.rec-box-len { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font: calc(11px * var(--zoom, 1)) var(--mono); color: var(--text); white-space: nowrap; overflow: hidden; pointer-events: none; }
+.rec-box-len[hidden] { display: none; }
 body.kbd .rec-box:focus { outline: 1px solid var(--text); outline-offset: 2px; }
 /* The edges: a 6px solid bar with two grip lines outside each side, in a 14px target. Drag one to widen or narrow the window. They sit outside the box, so a short window still moves from its middle. */
 .rec-handle { position: absolute; top: -2px; bottom: -2px; width: calc(14 * var(--u)); cursor: ew-resize; }

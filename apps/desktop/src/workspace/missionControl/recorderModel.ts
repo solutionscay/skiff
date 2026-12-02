@@ -1145,36 +1145,45 @@ export function navTicks(s: number, e: number, inner: number, gap: number, offse
   return ticks(s, e, step, offset).map((at) => ({ at, day: (at + offset) % DAY === 0 }));
 }
 
-// ---- The navigator's context and direct moves ----
+// ---- The navigator's strip and direct moves ----
 
-/** The navigator shows this many windows' worth of time, and at least `NAV_FLOOR`. */
-export const NAV_FACTOR = 8;
-export const NAV_FLOOR = 2 * HOUR;
+/** The navigator's fixed spans, shortest first. Past the last, the strip spans the whole reach. */
+export const NAV_SPANS = [6 * HOUR, DAY, 7 * DAY];
 
 /**
- * The span the navigator shows: about 8 windows (at least 2 h), so the box
- * stays about an eighth of the strip. While following, it ends where the
- * window ends (just past now). Else it keeps its middle from `prev` and moves
- * only as far as it must to hold the window, so a box dragged against an end
- * pans the strip with it. Always within the reach: `reach.s` to `reach.e`
- * (now plus the window's pad); at the whole reach it stops growing.
+ * The span for a window `len` long: the shortest in which the window fills
+ * less than half the strip, else the whole reach (`Infinity`). The strip
+ * takes it once, when the view opens, on a drag's release, after a key zoom
+ * and when the wheel stops; never during a move.
  */
-export function navContext(prev: { s: number; e: number } | null, r: { start: number; end: number }, follow: boolean, reach: { s: number; e: number }): { s: number; e: number } {
-  const len = r.end - r.start;
-  const reachLen = Math.max(len, reach.e - reach.s);
-  const span = Math.min(reachLen, Math.max(NAV_FACTOR * len, NAV_FLOOR));
-  let s: number;
-  if (follow) s = r.end - span;
-  else {
-    s = prev ? (prev.s + prev.e) / 2 - span / 2 : (r.start + r.end) / 2 - span / 2;
-    if (r.start < s) s = r.start;
-    if (r.end > s + span) s = r.end - span;
-  }
+export const navPick = (len: number): number => NAV_SPANS.find((s) => len < s / 2) ?? Infinity;
+
+/**
+ * Where the navigator's strip lies: `span` long (a `navPick` span), at most
+ * the reach (`reach.s` to `reach.e`, now plus the window's pad). While
+ * following, it ends where the window ends. Else it keeps its place from
+ * `prev` and moves only as far as it must to hold the window, so a box or an
+ * edge moved against an end pans the strip. The span does not change here.
+ */
+export function navContext(prev: { s: number; e: number } | null, r: { start: number; end: number }, follow: boolean, reach: { s: number; e: number }, span: number): { s: number; e: number } {
   const lo = Math.min(reach.s, r.start);
   const hi = Math.max(reach.e, r.end);
-  s = Math.max(lo, Math.min(s, hi - span));
-  return { s, e: s + span };
+  const len = Math.max(1, Math.min(span, hi - lo));
+  let s: number;
+  if (follow) s = r.end - len;
+  else {
+    s = prev ? (prev.s + prev.e) / 2 - len / 2 : (r.start + r.end) / 2 - len / 2;
+    // A window longer than the strip (during an edge drag) keeps the end nearer the strip's place: the end that moved.
+    if (r.end - r.start > len) s = Math.abs(r.start - s) <= Math.abs(r.end - len - s) ? r.start : r.end - len;
+    else if (r.start < s) s = r.start;
+    else if (r.end > s + len) s = r.end - len;
+  }
+  s = Math.max(lo, Math.min(s, hi - len));
+  return { s, e: s + len };
 }
+
+/** The window's length shows inside the box when the box is at least as wide as the text: `chars` monospace characters at `font` px. */
+export const lenFits = (boxW: number, chars: number, font: number) => boxW >= chars * 0.6 * font + font;
 
 /**
  * The window `f` times as long around the time `anchor` (the pointer's): the

@@ -153,7 +153,9 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   box.tabIndex = 0;
   box.setAttribute("role", "slider");
   box.setAttribute("aria-label", t("recorder.navAria"));
-  box.append(h("span", "rec-handle l"), h("span", "rec-handle r"));
+  // The window's length, inside the box.
+  const boxLen = h("span", "rec-box-len");
+  box.append(boxLen, h("span", "rec-handle l"), h("span", "rec-handle r"));
   strip.append(stripScale, stripTicks, shadeL, shadeR, stripNow, box);
   foot.append(footName, strip);
   main.append(scroll, foot);
@@ -960,7 +962,9 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   function readLogs(now: number) {
     const { start, end } = M.range(win, now);
     const minMs = Math.max(250, Math.floor((end - start) / timeW()));
-    const nav = M.navContext(ctx, M.range(win, now), win.follow, { s: reachStart, e: now + M.pad(win.len) });
+    const nav = navSpan(now);
+    // The navigator's scale: its span over about the lanes' width.
+    const navMs = Math.max(minMs, Math.floor((nav.e - nav.s) / timeW()));
     for (const hst of hostsNow.values()) {
       if (!hst.up) continue;
       let c = logs.get(hst.key);
@@ -979,9 +983,9 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       const nearSpan: [number, number] = [Math.max(reachStart, start - win.len), Math.min(end, top)];
       const navRange: [number, number] = [Math.max(reachStart, nav.s), Math.min(nav.e, top)];
       const near = M.unread(c.pieces, nearSpan[0], nearSpan[1], minMs).pop();
-      const want = near ?? M.unread(c.pieces, navRange[0], navRange[1], minMs * M.NAV_FACTOR).pop();
+      const want = near ?? M.unread(c.pieces, navRange[0], navRange[1], navMs).pop();
       if (!want) continue;
-      const scale = near ? minMs : minMs * M.NAV_FACTOR;
+      const scale = near ? minMs : navMs;
       // What the read must lower, or it made no progress.
       const span = near ? nearSpan : navRange;
       const before = M.unreadLen(c.pieces, span[0], span[1], scale);
@@ -1040,10 +1044,20 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
 
   // ---- The navigator ----
 
-  /** The navigator's span: about 8 windows, ending at now while following, within the reach (`navContext`). */
+  /**
+   * The navigator's strip: a fixed span (`navPick`), chosen again only when
+   * `span` is null: on open, on a drag's release, after a key zoom and when
+   * the wheel stops. While a drag or a wheel zoom runs (`holding`), the strip
+   * holds its place and pans only to keep the box on it.
+   */
   let ctx: { s: number; e: number } | null = null;
+  let span: number | null = null;
+  let wheelHold = 0;
+  const holding = () => dragging || wheelHold !== 0;
   function navSpan(now: number) {
-    ctx = M.navContext(ctx, M.range(win, now), win.follow, { s: reachStart, e: now + M.pad(win.len) });
+    const r = M.range(win, now);
+    if (span === null) span = M.navPick(r.end - r.start);
+    ctx = M.navContext(ctx, r, win.follow && !holding(), { s: reachStart, e: now + M.pad(win.len) }, span);
     return ctx;
   }
   /** The room at each end of the strip for an edge handle, and the least width of the window box, in px at zoom 1. */
@@ -1085,6 +1099,9 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     const bx = Math.min(px(start), px(end) - bw);
     box.style.left = `${bx}px`;
     box.style.width = `${bw}px`;
+    const lenText = dur(win.len);
+    setText(boxLen, lenText);
+    boxLen.hidden = !M.lenFits(bw, lenText.length, 11 * z());
     shadeL.style.left = "0px";
     shadeL.style.width = `${Math.max(0, bx)}px`;
     shadeR.style.left = `${bx + bw}px`;
@@ -1164,9 +1181,10 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     nowLine.style.translate = `${nowAt(to) - nowAt(base)}px 0`;
     drawNav(now, strip.clientWidth || 1);
   }
-  /** The drag ends: the set of lanes is worked out again, and the length is kept. */
+  /** The drag ends: the set of lanes is worked out again, the length is kept, and the strip takes the span that fits. */
   function liveEnd() {
     liveBase = null;
+    span = null;
     dragging = false;
     root.classList.remove("dragging");
     clearTransforms();
@@ -1176,10 +1194,10 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
 
   /**
    * The pointer on the strip. Drag the box (or the strip) to move the window;
-   * drag a handle to move that end. Each move goes by the strip's scale at
-   * that moment, so a box held against an end pans the strip with it and a
-   * wider window widens the strip in step. A click outside the box centers
-   * the window there.
+   * drag a handle to move that end. The strip keeps its span during the
+   * drag, so an edge follows the pointer against steady ticks, and a box held
+   * against an end pans the strip. On release the strip takes the span that
+   * fits the window. A click outside the box centers the window there.
    */
   strip.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
@@ -1271,8 +1289,9 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     e.stopImmediatePropagation();
   }, true);
 
-  /** Wheel moves: applied to the window at once, drawn once a frame. */
+  /** Wheel moves: applied to the window at once, drawn once a frame. A zoom holds the strip until the wheel is quiet for 200 ms. */
   let wheelFrame = 0;
+  const WHEEL_QUIET = 200;
   function wheelTo(next: M.Win) {
     win = next;
     if (wheelFrame) return;
@@ -1293,6 +1312,12 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     const tw = timeW();
     const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? tw : 1;
     if (zoom) {
+      clearTimeout(wheelHold);
+      wheelHold = window.setTimeout(() => {
+        wheelHold = 0;
+        span = null;
+        if (!dragging) moved();
+      }, WHEEL_QUIET);
       const r = M.range(win, now);
       const px = e.clientX - scroll.getBoundingClientRect().left - nameW();
       wheelTo(M.zoomAt(win, Math.exp(e.deltaY * unit * 0.0015), r.start + (px / tw) * (r.end - r.start), now, reachStart));
@@ -1432,8 +1457,9 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       case "right": setWin(M.pan(win, len / 10, now, reachStart)); return true;
       case "page-back": setWin(M.pan(win, -len, now, reachStart)); return true;
       case "page-fwd": setWin(M.pan(win, len, now, reachStart)); return true;
-      case "zoom-in": setWin(M.zoom(win, 1 / 1.25, now, reachStart)); return true;
-      case "zoom-out": setWin(M.zoom(win, 1.25, now, reachStart)); return true;
+      // A key zoom: the box grows or shrinks, then the strip takes the span that fits.
+      case "zoom-in": span = null; setWin(M.zoom(win, 1 / 1.25, now, reachStart)); return true;
+      case "zoom-out": span = null; setWin(M.zoom(win, 1.25, now, reachStart)); return true;
       case "fit": setWin(M.settle({ len, at: reachStart + len, follow: false }, now, reachStart)); return true;
       // End: to now, following, with the same length.
       case "end": setWin(M.live(win, now, reachStart)); return true;
@@ -1456,6 +1482,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     show(focus: string | null) {
       shown = true;
       ctx = null;
+      span = null;
       root.hidden = false;
       win = M.lastN(keptLen(), Date.now(), reachStart);
       if (!flowing) flowing = requestAnimationFrame(frame);
