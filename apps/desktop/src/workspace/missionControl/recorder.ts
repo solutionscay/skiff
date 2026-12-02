@@ -121,6 +121,8 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   root.hidden = true;
   const main = h("div", "rec-main");
   const scroll = h("div", "rec-scroll");
+  // A Linux pinch zooms here as Ctrl+wheel (platform/pinch.ts).
+  scroll.dataset.pinch = "";
   const head = h("div", "rec-head");
   const headName = h("div", "rec-head-name");
   const axis = h("div", "rec-axis");

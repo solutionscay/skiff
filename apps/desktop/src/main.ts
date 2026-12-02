@@ -42,6 +42,7 @@ import { missionOpen, restoreView } from "./workspace/missionControl";
 import { startLedger } from "./workspace/ledger";
 import { watchNotificationClicks } from "./app/notify";
 import "./terminal/fileDrop";
+import "./platform/pinch";
 import { startImages } from "./terminal/images";
 import { startWorkspaces } from "./workspace/profile";
 import { startUpdates } from "./app/updater";

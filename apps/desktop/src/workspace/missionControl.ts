@@ -85,6 +85,8 @@ document.body.appendChild(root);
 const fault = h("div", "mission-fault");
 fault.hidden = true;
 const canvas = h("div", "mission-canvas");
+// A Linux pinch zooms here as Ctrl+wheel (platform/pinch.ts).
+canvas.dataset.pinch = "";
 const world = h("div", "mission-world");
 const ticks = h("div", "mission-ticks");
 mountEdges(ticks);

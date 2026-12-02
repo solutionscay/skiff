@@ -28,6 +28,8 @@ mod native_menu;
 mod open_apps;
 #[cfg(target_os = "linux")]
 mod header_bar;
+#[cfg(target_os = "linux")]
+mod pinch;
 
 
 use tauri::{Emitter, Manager};
@@ -109,6 +111,8 @@ pub fn run() {
             if header_bar::wanted() {
                 header_bar::install(app.handle(), &window)?;
             }
+            #[cfg(target_os = "linux")]
+            pinch::install(&window)?;
             window.show()?;
             Ok(())
         })
