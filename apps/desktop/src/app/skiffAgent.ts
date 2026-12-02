@@ -568,6 +568,7 @@ export function watchText(state: WatchState, s: SessionInfo, name: string, error
       if (isRemote()) return error ? t("skiffAgent.watchMissingRemoteError", { name, host: hostName(), error }) : t("skiffAgent.watchMissingRemote", { name, host: hostName() });
       return error ? t("skiffAgent.watchMissingError", { name, error }) : t("skiffAgent.watchMissing", { name });
     case "failed":
+      if (f?.kind === "held") return t("skiffAgent.watchHeld", { name, time: clock(f.at), message: f.message });
       return f?.kind === "ledger"
         ? t("skiffAgent.watchLedger", { message: f.message })
         : t("skiffAgent.watchLine", { time: clock(f?.at ?? 0), name });

@@ -1,26 +1,21 @@
-//! The watcher state machine: panes grouped by task, held lines, plans, the failure, and the registration with skiffd.
-use super::model::{wake_line, Fact, Now, Pane, Wake};
-use super::{log, LEDGER_FAILS};
-use crate::{ledger, print, resolve};
+//! The watcher's rules: the facts that are true now, by owner, read from the ledger and the session list; and what one run remembers.
+use super::model::{pane, skipper_line, tasks, Fact, Now};
+use super::{log, HELD_AFTER, LEDGER_FAILS};
+use crate::{ledger, resolve};
 use anyhow::Result;
 use skiff_client::Client;
-use skiff_core::protocol::{Event, Request, Response};
+use skiff_core::protocol::{Request, Response};
 use skiff_core::session::{now_ms, SessionInfo, SessionState, WatchFailure};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::Path;
 
+/// What one run remembers for one Skipper. None of it decides what is
+/// told: the outbox does, in the ledger. A restart loses only the hold's
+/// start, the one-time lines of a run, and a prompt seen before it.
 #[derive(Default)]
 pub(super) struct Watcher {
     /// The agent's full session id, once resolved.
     pub(super) skipper: Option<String>,
-    pub(super) panes: HashMap<String, Pane>,
-    pub(super) held: Vec<Wake>,
-    /// Sessions the daemon marked unread since the last step.
-    pub(super) turned: HashSet<String>,
-    /// Sessions that showed a prompt since the last step.
-    prompted: HashSet<String>,
-    /// Sessions that worked or showed a prompt since the last step.
-    pub(super) busy: HashSet<String>,
     /// The failure to show in the app, sent with `Watching`.
     pub(super) failure: Option<WatchFailure>,
     /// Failed ledger reads in a row.
@@ -36,59 +31,38 @@ pub(super) struct Watcher {
     pub(super) elsewhere: String,
     /// The done tasks not reported were counted in this run.
     pub(super) counted: bool,
-    /// The line that names them, until the agent takes it.
-    pub(super) unreported: Option<String>,
-    /// The tasks closed for a gone pane and not reported, as last read.
-    /// `None` before the first read: those are in the count.
-    pub(super) gone: Option<HashSet<String>>,
-    /// The hand-offs project Skippers set done and not reported, as last
-    /// read. `None` before the first read: those are in the count.
-    pub(super) handed: Option<HashSet<String>>,
     /// A fleet Skipper's projects, as last read. `None` before the first
     /// read, and for any other Skipper.
     pub(super) fleet: Option<Vec<String>>,
-    /// Lines of the watcher's own, such as a fleet change, until the agent
-    /// takes them.
-    pub(super) lines: Vec<String>,
-    /// The coordinator heard once that the session list has a gap.
+    /// The Skipper heard in this run that the session list has a gap.
     pub(super) told_gap: bool,
-    /// The hand-offs whose tasks are all done, as last read, each told once.
-    /// A hand-off leaves it when it is done, reopened or has an open task.
-    pub(super) ready: HashSet<String>,
-    /// The plan of each pane whose open tasks are all `sent` and in one plan,
-    /// by pane key, as last read. Its idle line waits for the plan.
-    plan_of: HashMap<String, String>,
-    /// Each plan in `plan_of`: how many of its sent tasks ended, of how
-    /// many, its pending uids and its waiting uids. A pending or a waiting
-    /// task does not hold the plan.
-    pub(super) plans: HashMap<String, Plan>,
-    /// The first read of this run, or after a lag, is done. That read tells
-    /// an idle pane with a sent task, though seen: a line held before a
-    /// restart is lost, and a lag can lose a turn end.
-    recalled: bool,
+    /// Why the rows that wait cannot go, and since when (Unix ms). `None`:
+    /// nothing waits, or the agent can take a message.
+    pub(super) hold: Option<(String, u64)>,
+    /// The panes this run saw at a prompt and not at work since. A pane
+    /// that goes idle from a prompt is told, though no turn ended.
+    waited: HashSet<String>,
+    /// The panes whose wait the person was notified of, until it ends.
+    pub(super) notified: HashSet<String>,
 }
 
-/// How far a plan is: its tasks that ended, of its tasks neither pending
-/// nor waiting, its pending uids and its waiting uids, oldest first.
-pub(super) type Plan = (usize, usize, Vec<String>, Vec<String>);
-
 impl Watcher {
-    /// Events from skiffd were lost: the next read tells each idle pane with
-    /// a sent task, as the first read of a run does.
-    pub(super) fn lagged(&mut self) {
-        self.recalled = false;
+    /// Notes that the fleet `fleet` has `now` for projects. A change since
+    /// the last read gives the line to tell, and the caller writes
+    /// `SKIPPER.md` again.
+    pub(super) fn fleet_is(&mut self, fleet: &str, now: Vec<String>) -> Option<String> {
+        let old = self.fleet.replace(now.clone())?;
+        (old != now).then(|| fleet_line(fleet, &old, &now))
     }
 
-    /// Notes that the fleet `fleet` has `now` for projects. A change since
-    /// the last read holds one line. True on a change: the caller writes
-    /// `SKIPPER.md` again.
-    pub(super) fn fleet_is(&mut self, fleet: &str, now: Vec<String>) -> bool {
-        let Some(old) = self.fleet.replace(now.clone()) else { return false };
-        if old == now {
-            return false;
+    /// The line for the done tasks not yet reported, once per run. `None`
+    /// when it was given, or with none.
+    pub(super) fn count_unreported(&mut self, n: usize) -> Option<String> {
+        if std::mem::replace(&mut self.counted, true) || n == 0 {
+            return None;
         }
-        self.lines.push(fleet_line(fleet, &old, &now));
-        true
+        let tasks = if n == 1 { "task" } else { "tasks" };
+        Some(format!("{n} done {tasks} not reported: skiff ledger ls --unreported"))
     }
 }
 
@@ -116,7 +90,7 @@ pub(super) fn ended(r: &ledger::Row, all: &[SessionInfo]) -> bool {
         "done" | "blocked" => true,
         "sent" if !r.is_handoff() && !r.elsewhere => {
             let s = r.pane_id.as_deref().and_then(|p| resolve::session(all, p).ok());
-            r.interrupted_in(s) || !matches!(Now::of(s, false), Now::Working | Now::Waiting)
+            r.interrupted_in(s) || !matches!(Now::of(s), Now::Working | Now::Waiting)
         }
         _ => false,
     }
@@ -130,7 +104,7 @@ pub(super) fn waiting(r: &ledger::Row, all: &[SessionInfo]) -> bool {
         return false;
     }
     let s = r.pane_id.as_deref().and_then(|p| resolve::session(all, p).ok());
-    (r.is_handoff() || !r.interrupted_in(s)) && Now::of(s, false) == Now::Waiting
+    (r.is_handoff() || !r.interrupted_in(s)) && Now::of(s) == Now::Waiting
 }
 
 /// The plan of the pane `g`: the one plan that holds all its open tasks,
@@ -143,19 +117,16 @@ fn plan_of(g: &Group, tasks: &[ledger::Row], plans: &HashSet<&str>) -> Option<St
     (first.state == "sent" && rows.all(|t| t.state == "sent" && t.parent.as_deref() == Some(plan))).then(|| plan.to_string())
 }
 
+/// How far a plan is: its tasks that ended, of its tasks neither pending
+/// nor waiting, its pending uids and its waiting uids, oldest first.
+pub(super) type Plan = (usize, usize, Vec<String>, Vec<String>);
+
 /// The line for a plan whose tasks all ended, but the pending and the
-/// waiting ones, with the panes whose idle lines waited for it.
-fn plan_line(plan: &str, (ended, total, pending, waiting): &Plan, wakes: &[&Wake]) -> String {
+/// waiting ones, with the panes whose idle facts it carries.
+fn plan_line(plan: &str, (ended, total, pending, waiting): &Plan, panes: &[String]) -> String {
     // A waiting task was sent: it counts in the sent tasks, not as ended.
     let total = total + waiting.len();
     let tasks = if total == 1 { "task" } else { "tasks" };
-    let panes: Vec<String> = wakes
-        .iter()
-        .map(|w| {
-            let who = if w.name.is_empty() { String::new() } else { format!("{} ", w.name) };
-            format!("pane {who}{}", print::short_id(&w.id))
-        })
-        .collect();
     let seen = if panes.len() == 1 { "mark its pane seen" } else { "mark each pane seen" };
     if pending.is_empty() && waiting.is_empty() {
         return format!(
@@ -163,7 +134,7 @@ fn plan_line(plan: &str, (ended, total, pending, waiting): &Plan, wakes: &[&Wake
             panes.join(", ")
         );
     }
-    // The report waits for the pending and the waiting tasks: the plan line comes again.
+    // The report waits for the pending and the waiting tasks: the plan fact comes again.
     let mut rest = String::new();
     if !waiting.is_empty() {
         rest += &format!("; {} waiting: {}", waiting.len(), waiting.join(", "));
@@ -193,23 +164,30 @@ pub(super) fn on_socket(tasks: Vec<ledger::Row>, here: &Path) -> (Vec<ledger::Ro
     (mine, line)
 }
 
-/// What came of a line typed into the agent's pane.
+/// What came of a message typed into the agent's pane.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Delivery {
     /// A turn started: the agent took it.
     Taken,
-    /// The person typed in the pane after the check. Nothing was typed.
+    /// skiffd typed nothing: the person typed after the check, or the
+    /// agent's state changed. The rows wait.
     Refused,
-    /// Typed and Enter pressed, but no turn started.
+    /// Typed and Enter pressed, but no turn started in time. The message
+    /// can be in the agent's input box, or the agent took it late.
     NoTurn,
+    /// The paste did not show on the agent's screen, and Enter was not
+    /// pressed. The rows wait, and go again when the pane is handled.
+    Unseen,
 }
 
 /// What to log of a delivery.
 pub(super) fn report(d: Delivery, line: &str) -> String {
+    let line = line.replace('\n', " ");
     match d {
-        Delivery::Refused => format!("held: the person typed in the agent's pane: {line}"),
+        Delivery::Refused => format!("held: skiffd refused the message: {line}"),
         Delivery::Taken => format!("woke the agent: {line}"),
-        Delivery::NoTurn => format!("undelivered: no turn started; the line can be in the agent's input box: {line}"),
+        Delivery::NoTurn => format!("undelivered: no turn started; the message can be in the agent's input box: {line}"),
+        Delivery::Unseen => format!("undelivered: the paste did not show; Enter was not pressed, and the rows wait: {line}"),
     }
 }
 
@@ -288,368 +266,232 @@ pub(super) fn follows(groups: &[Group]) -> Vec<String> {
     ids
 }
 
+/// One read of the facts for one Skipper.
+#[derive(Default)]
+pub(super) struct Facts {
+    /// The facts that are true now. One not in the outbox yet is added.
+    pub(super) tell: Vec<Fact>,
+    /// Keys of facts that cannot be read now and may still be true: the
+    /// turn a pane last ended, while it works again or waits. Their rows
+    /// stay, so work with no new turn (a shell left running) tells nothing.
+    pub(super) keep: HashSet<String>,
+    /// The panes that wait for the person: id and name. The person is
+    /// notified; the agent gets nothing.
+    pub(super) waits: Vec<(String, String)>,
+}
+
+/// The key of the last turn of pane `s`: what an idle fact is told once for.
+fn turn_key(s: &SessionInfo) -> String {
+    format!("turn:{}:{}:{}", s.id, s.generation().unwrap_or(0), s.turn.seq)
+}
+
 impl Watcher {
-    /// The app marks a pane seen as soon as the person looks at it, so the
-    /// unread flag can be gone by the next list. The daemon's turn-end event
-    /// keeps it. A rename, a theme or a resize is no turn. A prompt or work
-    /// between two lists shows only in the state events, so they are kept
-    /// too. The list stays the authority for what the pane is now.
-    pub(super) fn note(&mut self, e: &Event) {
-        match e {
-            Event::TurnEnded { session } => {
-                self.turned.insert(session.clone());
-            }
-            Event::State { session, state: SessionState::Waiting } => {
-                self.prompted.insert(session.clone());
-                self.busy.insert(session.clone());
-            }
-            Event::State { session, state: SessionState::Working } => {
-                self.busy.insert(session.clone());
-            }
-            _ => {}
+    /// The facts for `owner`'s Skipper, from one read of the ledger and the
+    /// session list. `tasks`: its open rows on this daemon. `gone`: its
+    /// tasks skiff closed for a gone pane, not reported. `handed`: the
+    /// hand-offs project Skippers reported (the grand Skipper only).
+    /// `plan_rows`: its tasks of the plans not closed. `ready`: its open
+    /// hand-offs whose tasks are all done.
+    ///
+    /// - A pane that is idle after turn N of generation G is told once for
+    ///   that turn. skiffd counts the turns, so no event is needed and none
+    ///   can be lost; a pane the person already looked at is still told.
+    /// - An idle pane with a pending task is told once per turn, with the
+    ///   oldest pending uid, in place of the plain idle fact.
+    /// - A pane whose open tasks are all `sent` in one plan gives no fact
+    ///   of its own: the plan gives one, when every such task ended.
+    /// - A pane that waits is told to the person, not the agent. A pane
+    ///   that goes idle from a prompt is told once, though no turn ended.
+    /// - A Skipper's own pane tells only its exit, its restart and its wait.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn facts(
+        &mut self,
+        tasks_: &[ledger::Row],
+        gone: &[ledger::Row],
+        handed: &[ledger::Row],
+        plan_rows: &[ledger::Row],
+        ready: &[ledger::Ready],
+        all: &[SessionInfo],
+        coordinators: &[&str],
+    ) -> Facts {
+        let mut f = Facts::default();
+        let (groups, interrupted) = group(tasks_, all, coordinators);
+        self.follows = Some(follows(&groups));
+        for (uid, s) in &interrupted {
+            let key = format!("restarted:{uid}:{}", s.generation().unwrap_or(0));
+            let who = pane(&resolve::display_name(s), &s.id);
+            f.tell.push(Fact::new(key, format!("{who} restarted: task {uid} is interrupted. Read it, then mark it seen.")));
         }
-    }
-
-    /// Takes the state of the pane `key` now, with its pending uids, oldest
-    /// first. Returns the fact to tell, if any, and holds a wake for the
-    /// agent unless the pane waits. An idle pane with a pending task is told
-    /// once per idle stretch with the oldest uid, in place of a plain idle.
-    pub(super) fn track(&mut self, key: &str, s: Option<&SessionInfo>, pending: &[String]) -> Option<Wake> {
-        let pane = self.panes.entry(key.to_string()).or_default();
-        if let Some(s) = s {
-            pane.name = resolve::display_name(s).to_string();
-            // A restore runs a new program under the old id. Also across a
-            // reconnect: what this run saw of the old one does not count.
-            let generation = s.generation();
-            if pane.generation.is_some() && pane.generation != generation {
-                pane.waited = false;
-                pane.pending_told = None;
-            }
-            pane.generation = generation;
-        }
-        let seen = |set: &HashSet<String>| s.is_some_and(|s| set.contains(&s.id));
-        let turned = seen(&self.turned);
-        // A new turn ended: tell it, though the last idle was told.
-        if turned && pane.told == Some(Fact::Idle) {
-            pane.told = None;
-        }
-        if seen(&self.prompted) {
-            pane.waited = true;
-        }
-        let now = Now::of(s, turned);
-        // An idle line is old news once the pane works or waits again, and
-        // the next idle stretch tells the pending task again.
-        if seen(&self.busy) || matches!(now, Now::Working | Now::Waiting) {
-            pane.pending_told = None;
-            self.held.retain(|h| !(h.pane == key && matches!(h.fact, Fact::Idle | Fact::Pending)));
-        }
-        // The told task was sent, closed or removed: the next one can go.
-        if pane.pending_told.as_ref().is_some_and(|u| !pending.contains(u)) {
-            pane.pending_told = None;
-        }
-        let mut fact = pane.observe(now);
-        let mut task = None;
-        if let (Now::Idle { .. }, Some(uid)) = (now, pending.first()) {
-            if pane.pending_told.as_ref() != Some(uid) {
-                pane.pending_told = Some(uid.clone());
-                pane.waited = false;
-                // It covers the turn too: no plain idle line after it.
-                pane.told = Some(Fact::Idle);
-                fact = Some(Fact::Pending);
-                task = Some(uid.clone());
-            } else if fact == Some(Fact::Idle) {
-                // A late turn end in the same idle stretch.
-                fact = None;
-            }
-        }
-        let fact = fact?;
-        let id = s.map(|s| s.id.clone()).unwrap_or_else(|| key.to_string());
-        // The program said its turn ended in an error: say so, not idle.
-        let failed = fact == Fact::Idle
-            && s.and_then(|s| s.program_status.as_ref()).is_some_and(|p| p.state == "error");
-        let wake = Wake { fact, pane: key.to_string(), name: pane.name.clone(), id, task, failed, skipper: None };
-        if fact != Fact::Waiting {
-            // The newest fact for a pane replaces an older one still held.
-            self.held.retain(|h| h.pane != key);
-            self.held.push(wake.clone());
-        }
-        Some(wake)
-    }
-
-    /// Takes the live pane of a Skipper with hand-offs at work. Its exit, and
-    /// its restart while it is a bare shell, are told once, with every
-    /// hand-off. A wait for the person (a question, an approval, a bell) is
-    /// told once per waiting stretch, with every hand-off. A Skipper that
-    /// comes back (an agent in front again, the hand-offs moved to a new
-    /// pane, or the wait answered) clears the told fact. Idle is not told;
-    /// a pending hand-off on the same pane keeps its line.
-    fn skipper(&mut self, g: &Group, scope: &str, s: &SessionInfo) -> Option<Wake> {
-        let bare = s.agent_exit.is_some() || s.resume.is_some();
-        let now = match Now::of(Some(s), false) {
-            Now::Exit => Now::Exit,
-            _ if g.restarted && bare => Now::Interrupted,
-            Now::Waiting => Now::Waiting,
-            _ => {
-                if let Some(p) = self.panes.get_mut(&g.key).filter(|p| matches!(p.told, Some(Fact::Exit | Fact::Interrupted | Fact::Waiting))) {
-                    p.told = None;
+        let plan_ids: HashSet<&str> = plan_rows.iter().filter_map(|r| r.parent.as_deref()).collect();
+        // Each plan with the idle panes it carries: the keys and the names.
+        let mut plans: Vec<(String, Vec<String>, Vec<String>)> = Vec::new();
+        let mut live: HashSet<&str> = HashSet::new();
+        for g in &groups {
+            let Some(s) = g.s else {
+                // A gone pane cannot be marked seen: the fact names its open tasks.
+                if !g.open.is_empty() {
+                    let (what, verb) = tasks(&g.open);
+                    f.tell.push(Fact::new(format!("gone:{}", g.key), format!("{} is gone: {what} {verb} open. Reassign each task or mark it done.", pane("", &g.key))));
                 }
-                // The wait was answered: its held line is old news.
-                self.held.retain(|h| !(h.pane == g.key && h.fact == Fact::Waiting));
-                if g.pending.is_empty() {
-                    return None;
+                continue;
+            };
+            live.insert(s.id.as_str());
+            let name = resolve::display_name(s).to_string();
+            let who = pane(&name, &s.id);
+            let gen = s.generation().unwrap_or(0);
+            let now = Now::of(Some(s));
+            let pending = || {
+                let uid = g.pending.first()?;
+                Some(Fact::new(
+                    format!("pending:{}:{gen}:{uid}:{}", s.id, s.turn.seq),
+                    format!("{who} is idle: task {uid} is pending: skiff ledger send {uid} --enter"),
+                ))
+            };
+            if let Some(scope) = &g.skipper {
+                // A Skipper ends many turns while it coordinates: idle is not told.
+                let bare = s.agent_exit.is_some() || s.resume.is_some();
+                let told = match now {
+                    Now::Exit => Some(("exited", "exited", false)),
+                    _ if g.restarted && bare => Some(("restarted", "restarted", false)),
+                    Now::Waiting => Some(("waits", "is waiting", true)),
+                    _ => None,
+                };
+                match told {
+                    Some((word, phrase, waits)) => {
+                        f.tell.push(Fact::new(format!("skipper-{word}:{}:{gen}", s.id), skipper_line(&name, phrase, waits, scope, &g.handoffs)));
+                    }
+                    None if now == Now::Idle => f.tell.extend(pending()),
+                    None => {}
                 }
-                return self.track(&g.key, g.s, &g.pending).filter(|w| w.fact == Fact::Pending);
-            }
-        };
-        let pane = self.panes.entry(g.key.clone()).or_default();
-        pane.name = resolve::display_name(s).to_string();
-        let fact = pane.observe(now)?;
-        let wake = Wake {
-            fact,
-            pane: g.key.clone(),
-            name: pane.name.clone(),
-            id: s.id.clone(),
-            task: Some(g.handoffs.join(", ")),
-            failed: false,
-            skipper: Some(scope.to_string()),
-        };
-        self.held.retain(|h| h.pane != g.key);
-        self.held.push(wake.clone());
-        Some(wake)
-    }
-
-    /// Takes a task whose pane restarted since the send. It is followed by
-    /// its uid, not its pane: the pane's new program is not the task. Told
-    /// once per run.
-    pub(super) fn interrupted(&mut self, uid: &str, s: &SessionInfo) -> Option<Wake> {
-        let key = format!("task:{uid}");
-        let pane = self.panes.entry(key.clone()).or_default();
-        pane.name = resolve::display_name(s).to_string();
-        let fact = pane.observe(Now::Interrupted)?;
-        let wake = Wake { fact, pane: key, name: pane.name.clone(), id: s.id.clone(), task: Some(uid.to_string()), failed: false, skipper: None };
-        self.held.push(wake.clone());
-        Some(wake)
-    }
-
-    /// One step's read of the rows: tracks each pane and each interrupted
-    /// task, then settles the held lines. Returns the facts to log.
-    pub(super) fn take(&mut self, groups: &[Group], interrupted: &[(&str, &SessionInfo)]) -> Vec<Wake> {
-        let mut open = HashSet::new();
-        let mut wakes = Vec::new();
-        for (uid, s) in interrupted {
-            open.insert(format!("task:{uid}"));
-            wakes.extend(self.interrupted(uid, s));
-        }
-        let recall = !std::mem::replace(&mut self.recalled, true);
-        for g in groups {
-            open.insert(g.key.clone());
-            if let (Some(scope), Some(s)) = (&g.skipper, g.s) {
-                wakes.extend(self.skipper(g, scope, s));
                 continue;
             }
-            // The first read, or the first after a lag: a sent task on an
-            // idle pane counts as a turn that ended, so its line comes again.
-            if let Some(s) = g.s.filter(|_| recall && g.sent) {
-                self.turned.insert(s.id.clone());
-            }
-            let mut wake = self.track(&g.key, g.s, &g.pending);
-            // A gone pane cannot be marked seen: the line names its open tasks.
-            if let Some(w) = wake.as_mut().filter(|w| w.fact == Fact::Gone && !g.open.is_empty()) {
-                w.task = Some(g.open.join(", "));
-                if let Some(h) = self.held.iter_mut().find(|h| h.pane == g.key) {
-                    h.task = w.task.clone();
+            match now {
+                Now::Gone => {}
+                Now::Exit => f.tell.push(Fact::new(format!("exited:{}:{gen}", s.id), format!("{who} exited. Read it, then mark it seen."))),
+                Now::Working => {
+                    self.waited.remove(&s.id);
+                    f.keep.insert(turn_key(s));
+                }
+                Now::Waiting => {
+                    self.waited.insert(s.id.clone());
+                    f.keep.insert(turn_key(s));
+                    f.waits.push((s.id.clone(), name));
+                }
+                Now::Idle => {
+                    if let Some(p) = pending() {
+                        f.tell.push(p);
+                        f.keep.insert(turn_key(s));
+                        continue;
+                    }
+                    // Idle from a prompt, answered or turned down: a fact of
+                    // its own, so it is told though the turn's fact was.
+                    let key = if self.waited.contains(&s.id) { format!("after-prompt:{}:{gen}:{}", s.id, s.turn.seq) } else { turn_key(s) };
+                    if let Some(plan) = plan_of(g, tasks_, &plan_ids) {
+                        match plans.iter_mut().find(|p| p.0 == plan) {
+                            Some(p) => {
+                                p.1.push(key);
+                                p.2.push(who);
+                            }
+                            None => plans.push((plan, vec![key], vec![who])),
+                        }
+                        continue;
+                    }
+                    // The program said its turn ended in an error: say so, not idle.
+                    let failed = s.turn.end.as_deref() == Some("error") || s.program_status.as_ref().is_some_and(|p| p.state == "error");
+                    let phrase = if failed { "failed" } else { "is idle" };
+                    f.tell.push(Fact::new(key, format!("{who} {phrase}. Read it, then mark it seen.")));
                 }
             }
-            wakes.extend(wake);
         }
-        self.turned.clear();
-        self.prompted.clear();
-        self.busy.clear();
-        self.panes.retain(|k, _| open.contains(k));
-        // A row the agent closed needs no line. One skiff closed, or a reported hand-off, does.
-        self.held.retain(|h| matches!(h.fact, Fact::Closed | Fact::Reported) || open.contains(&h.pane));
-        self.drop_stale(groups);
-        wakes
-    }
-
-    /// Takes the tasks skiff closed because their panes are gone, not yet
-    /// reported. Each one new since the last read holds one line per pane.
-    /// The first read only notes them: the unreported count names them.
-    pub(super) fn closed(&mut self, rows: &[ledger::Row]) -> Vec<Wake> {
-        let now: HashSet<String> = rows.iter().map(|r| r.uid.clone()).collect();
-        // Reported, or reassigned, since: the held line is old news.
-        self.held.retain(|h| h.fact != Fact::Closed || h.task.as_deref().is_some_and(|t| t.split(", ").all(|u| now.contains(u))));
-        let Some(known) = self.gone.replace(now) else { return Vec::new() };
-        let mut wakes: Vec<Wake> = Vec::new();
-        for r in rows.iter().filter(|r| !known.contains(&r.uid)) {
-            let pane = r.pane_id.clone().unwrap_or_default();
-            match wakes.iter_mut().find(|w| w.id == pane) {
-                Some(w) => w.task = w.task.take().map(|t| format!("{t}, {}", r.uid)),
-                None => wakes.push(Wake {
-                    fact: Fact::Closed,
-                    pane: format!("gone:{pane}"),
-                    name: self.panes.get(&pane).map(|p| p.name.clone()).unwrap_or_default(),
-                    id: pane,
-                    task: Some(r.uid.clone()),
-                    failed: false,
-                    skipper: None,
-                }),
+        self.waited.retain(|id| live.contains(id.as_str()));
+        for (plan, keys, panes) in plans {
+            let (pending, rows): (Vec<&ledger::Row>, Vec<&ledger::Row>) = plan_rows.iter().filter(|r| r.parent.as_deref() == Some(plan.as_str())).partition(|r| r.state == "pending");
+            let (waits, rows): (Vec<&ledger::Row>, Vec<&ledger::Row>) = rows.into_iter().partition(|r| waiting(r, all));
+            let uids = |rs: Vec<&ledger::Row>| rs.iter().map(|r| r.uid.clone()).collect::<Vec<_>>();
+            let p: Plan = (rows.iter().filter(|r| ended(r, all)).count(), rows.len(), uids(pending), uids(waits));
+            // Held until every task of the plan that is neither pending nor waiting ended.
+            if p.0 < p.1 {
+                continue;
+            }
+            let key = format!("plan:{plan}:{}of{}:p{}:w{}:{}", p.0, p.1, p.2.join("+"), p.3.join("+"), keys.join("+"));
+            f.tell.push(Fact::new(key, plan_line(&plan, &p, &panes)));
+        }
+        // The tasks skiff closed for a gone pane, by pane.
+        let mut by_pane: Vec<(String, Vec<String>)> = Vec::new();
+        for r in gone {
+            let p = r.pane_id.clone().unwrap_or_default();
+            match by_pane.iter_mut().find(|x| x.0 == p) {
+                Some(x) => x.1.push(r.uid.clone()),
+                None => by_pane.push((p, vec![r.uid.clone()])),
             }
         }
-        for w in &wakes {
-            self.held.retain(|h| h.pane != w.pane && h.pane != w.id);
-            self.held.push(w.clone());
+        for (p, uids) in by_pane {
+            let (what, verb) = tasks(&uids);
+            f.tell.push(Fact::new(
+                format!("closed:{p}:{}", uids.join("+")),
+                format!("{} is gone: {what} {verb} done with it. Tell the person, then run skiff ledger report {}.", pane("", &p), uids.join(" ")),
+            ));
         }
-        wakes
-    }
-
-    /// Takes the hand-offs project Skippers set done, not yet reported. Each
-    /// one new since the last read holds one line. The first read only notes
-    /// them: the unreported count names them.
-    pub(super) fn handed(&mut self, rows: &[ledger::Row], all: &[SessionInfo]) -> Vec<Wake> {
-        let now: HashSet<String> = rows.iter().map(|r| r.uid.clone()).collect();
-        self.held.retain(|h| h.fact != Fact::Reported || h.task.as_deref().is_some_and(|t| now.contains(t)));
-        let Some(known) = self.handed.replace(now) else { return Vec::new() };
-        let wakes: Vec<Wake> = rows
-            .iter()
-            .filter(|r| !known.contains(&r.uid))
-            .map(|r| Wake {
-                fact: Fact::Reported,
-                pane: format!("handoff:{}", r.uid),
-                // The project Skipper's session name ("gesher Skipper"), as the sidebar shows it.
-                name: all
-                    .iter()
-                    .find(|s| s.skipper.as_deref() == Some(r.project.as_str()) && s.state != SessionState::Done)
-                    .map(|s| resolve::display_name(s).into_owned())
-                    .unwrap_or_else(|| format!("{} Skipper", skiff_client::skipper::scope_fleet(&r.project).unwrap_or(&r.project))),
-                id: r.pane_id.clone().unwrap_or_default(),
-                task: Some(r.uid.clone()),
-                failed: false,
-                skipper: None,
-            })
-            .collect();
-        self.held.extend(wakes.iter().cloned());
-        wakes
-    }
-
-    /// Takes the open hand-offs of this watcher's coordinator whose tasks are
-    /// all done. Each one new since the last read holds one line, which says
-    /// how the tasks ended and tells the Skipper to write its result and set
-    /// the hand-off done. A hand-off that left the list is forgotten with its
-    /// unsent line, so a reopened one is told again.
-    pub(super) fn handoffs_ready(&mut self, ready: &[ledger::Ready]) {
-        let now: HashSet<String> = ready.iter().map(|r| r.row.uid.clone()).collect();
-        self.ready.retain(|u| now.contains(u));
-        self.lines.retain(|l| !l.starts_with("hand-off ") || now.iter().any(|u| l.contains(u.as_str())));
-        for h in ready.iter().filter(|h| self.ready.insert(h.row.uid.clone())) {
+        for r in handed {
+            // The project Skipper's session name ("gesher Skipper"), as the sidebar shows it.
+            let name = all
+                .iter()
+                .find(|s| s.skipper.as_deref() == Some(r.project.as_str()) && s.state != SessionState::Done)
+                .map(|s| resolve::display_name(s).into_owned())
+                .unwrap_or_else(|| format!("{} Skipper", skiff_client::skipper::scope_fleet(&r.project).unwrap_or(&r.project)));
+            f.tell.push(Fact {
+                key: format!("reported:{}", r.uid),
+                text: format!("The {name} reported hand-off {uid}. Read its result. Tell the person, then run skiff ledger report {uid}.", uid = r.uid),
+                report: Some(r.uid.clone()),
+            });
+        }
+        for h in ready {
             let r = &h.row;
             let path = r.result_path.as_deref().unwrap_or("PATH");
             // Not all succeeded: the result says which did not.
             let say = if h.outcomes.iter().all(|(o, _)| *o == ledger::SUCCEEDED) { "" } else { ", and say which did not succeed and why" };
-            self.lines.push(format!(
-                "hand-off {uid}: every task is done ({ended}). Write your result to {path}{say}, then run skiff ledger update {uid} --state done --result {path}",
-                uid = r.uid,
-                ended = h.ended(),
+            f.tell.push(Fact::new(
+                format!("ready:{}", r.uid),
+                format!(
+                    "hand-off {uid}: every task is done ({ended}). Write your result to {path}{say}, then run skiff ledger update {uid} --state done --result {path}",
+                    uid = r.uid,
+                    ended = h.ended(),
+                ),
             ));
         }
+        f
     }
 
-    /// Notes the plan of each pane in `groups`, and how far each such plan
-    /// is, from `plan_rows`: the owner's tasks of the plans not closed.
-    pub(super) fn plans_are(&mut self, groups: &[Group], tasks: &[ledger::Row], plan_rows: &[ledger::Row], all: &[SessionInfo]) {
-        let ids: HashSet<&str> = plan_rows.iter().filter_map(|r| r.parent.as_deref()).collect();
-        self.plan_of = groups.iter().filter_map(|g| plan_of(g, tasks, &ids).map(|p| (g.key.clone(), p))).collect();
-        self.plans = self
-            .plan_of
-            .values()
-            .map(|p| {
-                let (pending, rows): (Vec<&ledger::Row>, Vec<&ledger::Row>) =
-                    plan_rows.iter().filter(|r| r.parent.as_deref() == Some(p.as_str())).partition(|r| r.state == "pending");
-                let (waiting, rows): (Vec<&ledger::Row>, Vec<&ledger::Row>) = rows.into_iter().partition(|r| waiting(r, all));
-                let uids = |rs: Vec<&ledger::Row>| rs.iter().map(|r| r.uid.clone()).collect();
-                (p.clone(), (rows.iter().filter(|r| ended(r, all)).count(), rows.len(), uids(pending), uids(waiting)))
-            })
-            .collect();
-    }
-
-    /// The plan a held line waits for: an idle line of a pane in a plan
-    /// whose tasks neither pending nor waiting have not all ended. `None`:
-    /// the line can go.
-    pub(super) fn waits_for(&self, h: &Wake) -> Option<&str> {
-        let p = self.plan_held(h)?;
-        self.plans.get(p).is_none_or(|(n, total, _, _)| n < total).then_some(p)
-    }
-
-    /// The plan whose line carries the held line `h`: an idle line, not a
-    /// pending one, of a pane in a plan.
-    fn plan_held(&self, h: &Wake) -> Option<&str> {
-        (h.fact == Fact::Idle).then(|| self.plan_of.get(&h.pane).map(String::as_str)).flatten()
-    }
-
-    /// The hand-offs whose report goes in the line [`Self::ready_line`]
-    /// gives now: a child's report to its parent, which the ledger records
-    /// as a delivery.
-    pub(super) fn reports_ready(&self) -> Vec<String> {
-        self.held.iter().filter(|h| h.fact == Fact::Reported && self.waits_for(h).is_none()).filter_map(|h| h.task.clone()).collect()
-    }
-
-    /// The one line for the held lines that can go now. A plan whose tasks
-    /// all ended gives one part for its panes. `None`: every held line waits.
-    pub(super) fn ready_line(&self) -> Option<String> {
-        let mut plans: Vec<(&str, Vec<&Wake>)> = Vec::new();
-        let mut rest: Vec<Wake> = Vec::new();
-        for h in self.held.iter().filter(|h| self.waits_for(h).is_none()) {
-            match self.plan_held(h) {
-                Some(p) => match plans.iter_mut().find(|(k, _)| *k == p) {
-                    Some((_, ws)) => ws.push(h),
-                    None => plans.push((p, vec![h])),
-                },
-                None => rest.push(h.clone()),
+    /// Notes whether the held lines wait, and why. Returns the log line for
+    /// a new reason. A hold of [`HELD_AFTER`] or more sets the failure
+    /// `held`, which the app shows on the Skipper's row; the end of the hold
+    /// clears it. Another failure stays.
+    pub(super) fn holds(&mut self, why: Option<String>, now: u64) -> Option<String> {
+        let held = |f: &Option<WatchFailure>| f.as_ref().is_some_and(|f| f.kind == "held");
+        let Some(why) = why else {
+            self.hold = None;
+            if held(&self.failure) {
+                self.failure = None;
             }
-        }
-        if plans.is_empty() && rest.is_empty() {
             return None;
+        };
+        let since = self.hold.as_ref().map_or(now, |h| h.1);
+        let new = self.hold.as_ref().is_none_or(|h| h.0 != why);
+        self.hold = Some((why.clone(), since));
+        let msg = format!("held: the agent cannot take a line: {why}");
+        if now.saturating_sub(since) >= HELD_AFTER.as_millis() as u64 && (self.failure.is_none() || held(&self.failure)) {
+            // The time is the start of the hold, so the registration stays the same while it lasts.
+            self.failure = Some(WatchFailure { kind: "held".into(), message: why, at: since });
         }
-        let parts: Vec<String> = plans.iter().map(|(p, ws)| plan_line(p, &self.plans[*p], ws)).collect();
-        Some(if rest.is_empty() { format!("[watch] {}", parts.join(" ")) } else if parts.is_empty() { wake_line(&rest) } else { format!("{} {}", wake_line(&rest), parts.join(" ")) })
+        new.then_some(msg)
     }
 
-    /// Drops a held pending line whose task is no longer pending on its pane
-    /// in this ledger read.
-    pub(super) fn drop_stale(&mut self, groups: &[Group]) {
-        self.held.retain(|h| {
-            h.fact != Fact::Pending
-                || groups.iter().any(|g| g.key == h.pane && h.task.as_ref().is_some_and(|t| g.pending.contains(t)))
-        });
-    }
-
-    /// Takes the count of done tasks not yet reported, once per run. Above
-    /// 0 it holds one line that names the count and the command to list them.
-    pub(super) fn count_unreported(&mut self, n: usize) {
-        if std::mem::replace(&mut self.counted, true) || n == 0 {
-            return;
-        }
-        let tasks = if n == 1 { "task" } else { "tasks" };
-        self.unreported = Some(format!("[watch] {n} done {tasks} not reported: skiff ledger ls --unreported"));
-    }
-
-    /// Settles the held lines after a delivery, and says what to log. A line
-    /// that started no turn can sit in the input box: Enter is not pressed
-    /// again, as it could submit twice.
-    pub(super) fn delivered(&mut self, d: Delivery, line: &str) -> String {
-        if d != Delivery::Refused {
-            let waits: Vec<bool> = self.held.iter().map(|h| self.waits_for(h).is_some()).collect();
-            let mut waits = waits.into_iter();
-            self.held.retain(|_| waits.next().unwrap_or(false));
-        }
-        report(d, line)
-    }
-
-    /// The failure after a delivery: an undelivered line sets one, a line
-    /// taken clears it, and a refused line changes nothing.
+    /// The failure after a delivery: a message that started no turn, or
+    /// whose paste did not show, sets one; a message taken clears it; a
+    /// refused one changes nothing.
     pub(super) fn after_delivery(&mut self, d: Delivery, msg: &str) {
         match d {
-            Delivery::NoTurn => self.failure = Some(WatchFailure { kind: "undelivered".into(), message: msg.into(), at: now_ms() }),
+            Delivery::NoTurn | Delivery::Unseen => self.failure = Some(WatchFailure { kind: "undelivered".into(), message: msg.into(), at: now_ms() }),
             Delivery::Taken if self.failure.as_ref().is_some_and(|f| f.kind == "undelivered") => self.failure = None,
             Delivery::Taken | Delivery::Refused => {}
         }

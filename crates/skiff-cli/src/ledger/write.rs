@@ -531,7 +531,7 @@ fn tell_blocked(db: &Connection, row: &Row, s: &SessionInfo, step: sessions::Unc
         id = crate::print::short_id(&s.id),
     );
     let tell = || -> Result<()> {
-        db.execute_batch(skiff_client::ledger::NOTES)?;
+        db.execute_batch(skiff_client::ledger::OUTBOX)?;
         skiff_client::ledger::add_note_for(db, &row.owner, &line)?;
         if row.owner != GRAND {
             skiff_client::ledger::add_note_for(db, GRAND, &line)?;

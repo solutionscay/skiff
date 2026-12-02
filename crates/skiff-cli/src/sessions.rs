@@ -16,7 +16,7 @@ use crate::{callsign::callsign, groups, layout::Side, ledger, print, resolve};
 
 mod send;
 
-pub use send::{agent_send, is_agent, send, send_to, send_to_outcome, waiting_msg, Miss, Outcome, Send, Unconfirmed, NO_TURN, PASTE_UNSEEN};
+pub use send::{agent_send, enter_keys, is_agent, takes_text, send, send_to, send_to_outcome, waiting_msg, Miss, Outcome, Send, Unconfirmed, NO_TURN, PASTE_UNSEEN};
 
 /// Sessions in a stable order: oldest first, then by id. Tools in the app's
 /// peek are not sessions to the user, so they are left out.
@@ -592,6 +592,8 @@ mod tests {
         }))
         .unwrap();
         s.state = state;
+        // As skiffd keeps it: a session at work has a turn open.
+        s.turn.open = state == SessionState::Working;
         s.foreground_program = fg.map(String::from);
         s
     }
@@ -641,6 +643,29 @@ mod tests {
         assert_eq!(code(&idle, Some("other"), false, None), 0);
     }
 
+    /// #311: Claude Code reports `working` for a shell it left running
+    /// after its turn ended. No turn is open, so a send goes in. A prompt
+    /// refuses a send whether or not a turn is open.
+    #[test]
+    fn an_open_turn_refuses_a_send_and_background_work_does_not() {
+        use skiff_core::session::{Gate, Refusal};
+        use SessionState::*;
+        let mut bg = s("agent", Working, Some("claude"));
+        bg.turn.open = false;
+        assert_eq!(code(&bg, None, false, None), 0);
+        let mut turn = s("agent", Idle, Some("claude"));
+        turn.turn.open = true;
+        assert_eq!(code(&turn, None, false, None), 4);
+        let mut asks = s("agent", Waiting, Some("claude"));
+        asks.waiting_cause = Some("report".into());
+        assert_eq!(asks.refuses(Gate::Ready), Some(Refusal::Waiting { cause: Some("report".into()) }));
+        assert_eq!(asks.refuses(Gate::NoPrompt), Some(Refusal::Waiting { cause: Some("report".into()) }));
+        assert_eq!(asks.refuses(Gate::None), None);
+        // The Enter after a paste goes into a turn the paste's echo opened.
+        assert_eq!(turn.refuses(Gate::NoPrompt), None);
+        assert_eq!(s("agent", Done, None).refuses(Gate::None), Some(Refusal::Done));
+    }
+
     #[test]
     fn shell_check() {
         use SessionState::Idle;
@@ -688,13 +713,25 @@ mod tests {
         let before = screen(&["❯ Reply with ok.", "ok", &rule, "❯", &rule, "  ? for shortcuts"]);
         // The same text again: the input row is new, though the transcript has the text.
         let typed = screen(&["❯ Reply with ok.", "ok", &rule, "❯ Reply  with ok.", &rule]);
-        assert_eq!(paste_seen(&before, &typed, "Reply with ok.\n", "claude"), Seen::Shown { rows: screen(&["❯ Reply  with ok."]), exact: true });
+        assert_eq!(paste_seen(&before, &typed, "Reply with ok.\n"), Seen::Shown { rows: screen(&["❯ Reply  with ok."]), exact: true });
         let placeholder = screen(&["ok", &rule, "❯ [Pasted text #1 +12 lines]", &rule]);
-        assert_eq!(exact(&paste_seen(&before, &placeholder, "line one\nline two", "claude")), Some(false));
+        assert_eq!(exact(&paste_seen(&before, &placeholder, "line one\nline two")), Some(false));
         // agy's colored hint, and a screen with no change: not confirmed.
         let hint = screen(&["╭──────────────╮", "│ > Auto mode: edits auto-approved │", "╰──────────────╯"]);
-        assert_eq!(paste_seen(&hint, &hint, "Reply with ok.", "gemini"), Seen::Missed(Miss::NoChange));
-        assert_eq!(paste_seen(&before, &before, "Reply with ok.", "claude"), Seen::Missed(Miss::NoChange));
+        assert_eq!(paste_seen(&hint, &hint, "Reply with ok."), Seen::Missed(Miss::NoChange));
+        assert_eq!(paste_seen(&before, &before, "Reply with ok."), Seen::Missed(Miss::NoChange));
+    }
+
+    /// OpenCode drew a ~170-character paste as `[Pasted ~1 lines]`, and its
+    /// footer dropped the context count and hints at the same time. Its box
+    /// has no rules, so both rows were new: the placeholder row alone counts.
+    #[test]
+    fn an_opencode_placeholder_with_a_changed_footer_is_confirmed() {
+        let foot = "╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀";
+        let before = screen(&["     Done.", "     ▣  Build · Big Pickle · 3.5s", "  ┃", "  ┃", "  ┃", "  ┃  Build · Big Pickle OpenCode", foot, "   /home/u/scratch       27.4K (14%)  ctrl+p commands"]);
+        let after = screen(&["     Done.", "     ▣  Build · Big Pickle · 3.5s", "  ┃", "  ┃  [Pasted ~1 lines]", "  ┃", "  ┃  Build · Big Pickle OpenCode", foot, "   /home/u/scratch"]);
+        let text = "a".repeat(170);
+        assert_eq!(paste_seen(&before, &after, &text), Seen::Shown { rows: screen(&["  ┃  [Pasted ~1 lines]"]), exact: true });
     }
 
     /// #300: Claude Code wrapped a short lead-in and a long path, so no one
@@ -704,7 +741,7 @@ mod tests {
     fn a_paste_wrapped_after_a_short_lead_in_is_confirmed_exactly() {
         let (before, after, text) = capture!("claude-A");
         assert_eq!(text.len(), 658);
-        let Seen::Shown { rows, exact } = paste_seen(&before, &after, text, "claude") else { panic!("not confirmed") };
+        let Seen::Shown { rows, exact } = paste_seen(&before, &after, text) else { panic!("not confirmed") };
         assert!(exact);
         assert_eq!(rows.len(), 8);
         // Claude Code draws a no-break space after its prompt mark.
@@ -733,12 +770,12 @@ mod tests {
             ("M", capture!("claude-M")),
         ];
         for (name, (before, after, text)) in all {
-            assert_eq!(exact(&paste_seen(&before, &after, text, "claude")), Some(true), "case {name}");
+            assert_eq!(exact(&paste_seen(&before, &after, text)), Some(true), "case {name}");
         }
     }
 
     #[test]
-    fn a_paste_is_not_confirmed_by_text_outside_the_box_and_not_exact_beside_other_text() {
+    fn a_paste_is_confirmed_by_its_text_anywhere_and_is_not_exact_beside_other_text() {
         let (empty, after, text) = capture!("claude-B");
         let (_, placeholder, _) = capture!("claude-H");
         let rule = "─".repeat(120);
@@ -750,36 +787,38 @@ mod tests {
         };
         let path = "/Users/jose/skiff-agent/projects/fm-object-clip/results/a6ce6db0-build-the-wiki/efb826cc-build-wiki-and-docs-branch";
         // A placeholder whose line count does not fit: confirmed, not exact.
-        assert_eq!(exact(&paste_seen(&empty, &placeholder, "Line one of two.\nLine two of two.", "claude")), Some(false));
-        // A placeholder or the text in the transcript, the box empty.
-        let mut transcript = screen(&["❯ [Pasted text #1 +29 lines]", &format!("❯ {}", text.trim())]);
+        assert_eq!(exact(&paste_seen(&empty, &placeholder, "Line one of two.\nLine two of two.")), Some(false));
+        // The text higher on the screen, the box empty: the program took the
+        // paste and drew it there. Skiff knows no box, so this is confirmed.
+        // The Enter that follows goes to an empty box, and the turn check decides.
+        let mut transcript = screen(&[&format!("❯ {}", text.trim())]);
         transcript.extend(empty.clone());
-        assert_eq!(paste_seen(&empty, &transcript, text, "claude"), Seen::Missed(Miss::NoChange));
+        assert!(matches!(paste_seen(&empty, &transcript, text), Seen::Shown { .. }));
         // A person's draft, then the text: confirmed by its start, not exact.
         let draft = at_box(&["❯ my draft"]);
         let both = at_box(&["❯ my draft Say ok then stop", &format!("  {path}"), "  and say no more."]);
-        assert_eq!(exact(&paste_seen(&draft, &both, text, "claude")), Some(false));
+        assert_eq!(exact(&paste_seen(&draft, &both, text)), Some(false));
         // The text twice, also when the box held it once already.
         let twice = at_box(&["❯ Say ok then stop", &format!("  {path}"), "  and say no more.Say ok then stop", &format!("  {path}"), "  and say no more."]);
-        assert_eq!(exact(&paste_seen(&empty, &twice, text, "claude")), Some(false));
-        assert_eq!(exact(&paste_seen(&after, &twice, text, "claude")), Some(false));
+        assert_eq!(exact(&paste_seen(&empty, &twice, text)), Some(false));
+        assert_eq!(exact(&paste_seen(&after, &twice, text)), Some(false));
         // A box that already held the text, unchanged: not new.
-        assert_eq!(paste_seen(&after, &after, text, "claude"), Seen::Missed(Miss::NoChange));
+        assert_eq!(paste_seen(&after, &after, text), Seen::Missed(Miss::NoChange));
         // A dim suggestion in the box, before and after.
         let hint = at_box(&["❯ Try \"refactor send.rs\""]);
-        assert_eq!(paste_seen(&hint, &hint, text, "claude"), Seen::Missed(Miss::NoChange));
+        assert_eq!(paste_seen(&hint, &hint, text), Seen::Missed(Miss::NoChange));
         // Other text in the box: it changed, without the text.
-        assert_eq!(paste_seen(&empty, &at_box(&["❯ Say ok"]), text, "claude"), Seen::Missed(Miss::BoxChanged));
+        assert_eq!(paste_seen(&empty, &at_box(&["❯ Say ok"]), text), Seen::Missed(Miss::BoxChanged));
     }
 
     /// One wrapped capture each from Codex and OpenCode (a placeholder, with
     /// no box Skiff knows), and agy's bordered box.
     #[test]
-    fn other_agents_show_a_wrapped_paste_in_their_own_box() {
+    fn other_agents_show_a_wrapped_paste_their_own_way() {
         let (before, after, text) = capture!("codex");
-        assert_eq!(exact(&paste_seen(&before, &after, text, "codex")), Some(true));
+        assert_eq!(exact(&paste_seen(&before, &after, text)), Some(true));
         let (before, after, text) = capture!("opencode");
-        assert_eq!(exact(&paste_seen(&before, &after, text, "opencode")), Some(true));
+        assert_eq!(exact(&paste_seen(&before, &after, text)), Some(true));
         let edge = |l: char, r: char| format!("{l}{}{r}", "─".repeat(78));
         let row = |t: &str| format!("│ {t:<77}│");
         let agy = |rows: &[&str]| {
@@ -791,7 +830,7 @@ mod tests {
         let before = agy(&["> "]);
         let after = agy(&["> Do the task in", "  /Users/jose/skiff-agent/projects/fm-object-clip/results/a6ce6db0-build-the-", "  wiki/brief-build.md."]);
         let text = "Do the task in /Users/jose/skiff-agent/projects/fm-object-clip/results/a6ce6db0-build-the-wiki/brief-build.md.";
-        assert_eq!(exact(&paste_seen(&before, &after, text, "gemini")), Some(true));
+        assert_eq!(exact(&paste_seen(&before, &after, text)), Some(true));
     }
 
     #[test]

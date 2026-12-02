@@ -72,7 +72,7 @@ fn events(sock: &Path, args: &[&str]) -> (Output, Duration) {
 #[test]
 fn until_prints_the_first_match_and_exits_or_times_out_with_1() {
     let working = json!({ "event": "state", "session": "a", "state": "working" });
-    let turn = json!({ "event": "turn_ended", "session": "a" });
+    let turn = json!({ "event": "turn_ended", "session": "a", "seq": 1 });
 
     let (_d, sock) = daemon("match", vec![working.clone(), turn]);
     let (out, took) = events(&sock, &["a", "--until", "exit,turn", "--timeout", "20"]);

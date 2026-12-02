@@ -610,6 +610,7 @@ export const es = {
   "skiffAgent.watchRuns": "skiff watch está en marcha para {name} desde las {time}.",
   "skiffAgent.watchMissing": "No hay ningún vigilante en marcha para {name}. {name} no se entera cuando sus paneles terminan. Skiff intenta iniciarlo cada 30 segundos.",
   "skiffAgent.watchMissingError": "No hay ningún vigilante en marcha para {name}. {name} no se entera cuando sus paneles terminan. Skiff intenta iniciarlo cada 30 segundos. El último inicio falló: {error}.",
+  "skiffAgent.watchHeld": "Hay líneas del vigilante en espera para {name} desde las {time}: {message}.",
   "skiffAgent.watchLedger": "El vigilante no puede leer el Ledger: {message}.",
   "skiffAgent.watchLine": "A las {time} una línea del vigilante no inició un turno. Puede estar en el cuadro de entrada de {name}.",
   "skiffAgent.hostTooOld": "{host} no puede iniciar a {name}. Su Skiff es demasiado antiguo.",

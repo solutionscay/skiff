@@ -1,32 +1,29 @@
 //! `skiff watch`: follows the panes of the open tasks in the Skiff agent's
-//! ledger, for that agent. The app starts it with the agent's session and it
-//! stops when that session ends. A pane that waits notifies the person. A
-//! pane that goes idle after work or after a prompt, exits or is gone wakes
-//! the agent: one line typed into its input box while it is idle and the box
-//! is empty. The daemon types it only if the person typed nothing since that
-//! check. An idle pane with a pending task wakes the agent once per idle
-//! stretch, and the line names the oldest pending uid and the `skiff ledger
-//! send` command for it. A task whose pane
-//! restarted since the send (a restore runs a new shell under the old id)
-//! wakes the agent once as interrupted. Plans have no pane and are not
-//! followed, but a plan holds the idle lines of its tasks' panes: a pane
-//! whose open tasks are all `sent` in one plan wakes the agent only when
-//! every task in that plan ended, in one line for the plan (see [`ended`]).
-//! Its other lines (exited, restarted, gone, pending) go at once. At its start, a run counts the done tasks not yet reported and,
-//! if there are any, tells the agent once, in a line of its own. Each step
-//! sets done the open tasks whose panes are gone (see
-//! [`ledger::close_gone`]), and a task closed that way after the start wakes
-//! the agent once, whichever command closed it.
+//! ledger, for that agent and for each project or fleet Skipper. The app
+//! starts it with the agent's session and it stops when no Skipper runs.
 //!
-//! It keeps no state of its own. The ledger, the session list and each pane's
-//! unread flag are the input, so a new run rebuilds the same view. One lock
-//! file per daemon socket keeps it to one copy. When a build or an update
-//! puts a new `skiff` at its path, the watcher runs the new one in its place.
+//! Each step reads the ledger and the session list and derives the facts
+//! that are true now (see [`state::Watcher::facts`]): a pane idle after a
+//! turn, an idle pane with a pending task, a pane that exited, restarted or
+//! is gone, a plan whose tasks all ended, a hand-off a Skipper reported, a
+//! hand-off ready to report. skiffd counts each pane's turns, so a turn's
+//! end is read from the count, not from an event.
 //!
-//! Best effort: the list, the ledger read and the submit are separate reads,
-//! and the state events can lag. Held pending lines are checked against a
-//! new ledger read just before the submit, and a line whose task left pending
-//! is dropped. A row that changes after that read is not seen.
+//! The facts go into the outbox, a table in the ledger (see
+//! [`skiff_client::ledger::OUTBOX`]). A fact has a key and is told once
+//! while it is true. A row leaves the wait only when a turn started after
+//! the message that carried it. So a watcher restart, a new build, a skiffd
+//! reload and a long hold lose no fact and repeat none. One case can repeat
+//! a message: the watcher ends between the Enter and the mark in the
+//! ledger. A line's uids make acting on it twice harmless.
+//!
+//! The rows that wait for one Skipper go in as one message, one paste and
+//! one Enter, when the Skipper is idle, the person has no draft in its pane
+//! and has not typed there for 5 s (see [`runtime::hold`]). skiffd says all
+//! three; no screen is read. A message that waits is logged with its
+//! reason, and shows in the app after a minute.
+//!
+//! A pane that waits notifies the person. The agent gets nothing for it.
 
 use std::{path::Path, time::Duration};
 
@@ -42,22 +39,19 @@ mod terminal;
 
 #[cfg(test)]
 use crate::ledger;
-pub use model::Options;
 #[cfg(test)]
-use model::{wake_line, Fact, Now, Pane, Wake};
+use model::{message, MAX_BYTES, MAX_LINES};
+pub use model::Options;
+pub use runtime::hold;
 #[cfg(test)]
 use runtime::*;
-#[cfg(test)]
-use skiff_core::protocol::Event;
 #[cfg(test)]
 use skiff_core::session::SessionState;
 #[cfg(test)]
 use state::*;
 #[cfg(test)]
 use std::fs::File;
-#[cfg(test)]
-use terminal::busy_line;
-pub use terminal::{desktop_notify, front, input_box_rows, read_front, read_rows, rows_of, Front};
+pub use terminal::{desktop_notify, input_box_rows, read_rows, rows_of};
 
 /// How often the ledger and the session list are read again without an event.
 const TICK: Duration = Duration::from_secs(2);
@@ -65,6 +59,8 @@ const TICK: Duration = Duration::from_secs(2);
 const RECONNECT_LIMIT: Duration = Duration::from_secs(600);
 /// How long a new watcher waits for the lock, so an old one can finish.
 const LOCK_WAIT: Duration = Duration::from_secs(10);
+/// How long lines may wait for the agent before the app shows it.
+const HELD_AFTER: Duration = Duration::from_secs(60);
 /// Failed ledger reads in a row before the watcher reports a failure.
 const LEDGER_FAILS: u32 = 3;
 /// How old a new `skiff` file must be before the watcher runs it: a build

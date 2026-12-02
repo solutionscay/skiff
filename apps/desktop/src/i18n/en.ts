@@ -638,6 +638,7 @@ export const en = {
   "skiffAgent.watchRuns": "skiff watch runs for {name} since {time}.",
   "skiffAgent.watchMissing": "No watcher runs for {name}. {name} does not hear when its panes finish. Skiff tries to start it every 30 seconds.",
   "skiffAgent.watchMissingError": "No watcher runs for {name}. {name} does not hear when its panes finish. Skiff tries to start it every 30 seconds. Last start failed: {error}.",
+  "skiffAgent.watchHeld": "Watcher lines wait for {name} since {time}: {message}.",
   "skiffAgent.watchLedger": "The watcher cannot read the ledger: {message}.",
   "skiffAgent.watchLine": "At {time} a watcher line did not start a turn. It can be in {name}'s input box.",
   "skiffAgent.hostTooOld": "{host} cannot start {name}. Its Skiff is too old.",

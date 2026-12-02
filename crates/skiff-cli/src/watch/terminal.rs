@@ -1,4 +1,4 @@
-//! Reading an agent's screen: its front, a busy line, the input box rows, and the desktop notification.
+//! Reading an agent's screen: its rows, the input box rows, and the desktop notification.
 
 use std::process::Stdio;
 
@@ -9,53 +9,14 @@ use alacritty_terminal::{
 };
 use anyhow::Result;
 use skiff_client::Client;
-use skiff_core::session::SessionInfo;
-use skiff_core::screen::{box_rule, codex_input, esc_interrupt_hint, interrupt_hint};
+use skiff_core::screen::{box_rule, codex_input};
 
 use crate::peek;
-
-/// What a known agent's screen shows at its input. Skiff does not guess
-/// whether the box holds text: a send confirms its paste on the screen.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Front {
-    /// The input box, and no busy line.
-    Ready,
-    /// The busy line: the agent works, though the pane is quiet.
-    Busy,
-    /// No input box shows.
-    NoBox,
-}
-
-pub fn front(rows: &[String], agent: &str) -> Front {
-    if busy_line(rows) {
-        return Front::Busy;
-    }
-    match input_box_rows(rows, agent) {
-        Some(_) => Front::Ready,
-        None => Front::NoBox,
-    }
-}
-
-/// Reads the screen of session `s`, a known agent, for [`front`].
-pub async fn read_front(c: &Client, s: &SessionInfo) -> Result<Front> {
-    let agent = s.foreground_program.as_deref().unwrap_or("");
-    Ok(front(&read_rows(c, &s.id).await?, agent))
-}
 
 /// The visible rows of session `id` now.
 pub async fn read_rows(c: &Client, id: &str) -> Result<Vec<String>> {
     let (data, cols, rows) = peek::snapshot(c, id).await?;
     Ok(rows_of(&data, cols, rows))
-}
-
-/// The line an agent keeps up while it works: "esc to interrupt" and its
-/// kin. The daemon calls a quiet stretch idle, so this is the second check.
-pub(super) fn busy_line(rows: &[String]) -> bool {
-    let end = rows.iter().rposition(|a| !a.is_empty()).map_or(0, |i| i + 1);
-    rows[end.saturating_sub(8)..end].iter().any(|a| {
-        let t: String = a.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
-        interrupt_hint(&t) || esc_interrupt_hint(&t)
-    })
 }
 
 /// The text of each visible row of a snapshot, trimmed at the end.

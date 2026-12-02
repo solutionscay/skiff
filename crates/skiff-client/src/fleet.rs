@@ -156,7 +156,7 @@ pub fn move_rows(file: &Path, socket: &Path, fleet: &str, fs: &SessionInfo, t: &
         )?;
     }
     if note {
-        tx.execute(&format!("INSERT INTO notes (owner, text, at) VALUES (?1, ?2, {NOW})"), params![scope, line(fleet, t)])?;
+        tx.execute(&format!("INSERT INTO outbox (owner, text, at) VALUES (?1, ?2, {NOW})"), params![scope, line(fleet, t)])?;
     }
     tx.commit()?;
     Ok(())
@@ -186,7 +186,7 @@ pub fn restart_rows(file: &Path, scope: &str, skipper: &SessionInfo, all: &[Sess
     }
     for (owner, uids) in owners {
         let text = format!("The {scope} Skipper restarted. Hand-offs {} moved to pane {} and are pending. Resend them with skiff ledger send <uid> --enter.", uids.join(", "), skipper.id);
-        tx.execute("INSERT INTO notes (owner, text, at) VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))", params![owner, text])?;
+        tx.execute("INSERT INTO outbox (owner, text, at) VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))", params![owner, text])?;
     }
     tx.commit()?;
     Ok(())
@@ -241,7 +241,9 @@ pub async fn rename(c: &Client, old: &str, new: &str) -> Result<()> {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute("UPDATE tasks SET owner = ?2 WHERE owner = ?1", params![a, b])?;
         tx.execute("UPDATE tasks SET project = ?2 WHERE project = ?1", params![a, b])?;
-        tx.execute("UPDATE notes SET owner = ?2 WHERE owner = ?1", params![a, b])?;
+        // The notes go with the Skipper. Its facts are read again under the new name.
+        tx.execute("DELETE FROM outbox WHERE owner = ?1 AND key IS NOT NULL", params![a])?;
+        tx.execute("UPDATE outbox SET owner = ?2 WHERE owner = ?1", params![a, b])?;
         let pb = to.display().to_string();
         // A row stores its paths full (older rows) or relative to the agent's folder.
         let root = file.parent();
@@ -261,7 +263,7 @@ pub async fn rename(c: &Client, old: &str, new: &str) -> Result<()> {
         }
         if fs.is_some() {
             let text = format!("The fleet {old} is {new} now. Your folder is {pb}. Read SKIPPER.md there again.");
-            tx.execute("INSERT INTO notes (owner, text, at) VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))", params![b, text])?;
+            tx.execute("INSERT INTO outbox (owner, text, at) VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))", params![b, text])?;
         }
         tx.commit()?;
     }

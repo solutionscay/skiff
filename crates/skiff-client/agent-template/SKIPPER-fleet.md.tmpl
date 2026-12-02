@@ -45,22 +45,24 @@ get a message that starts with `Hand-off UID`. The hand-off row is
 2. When every task is done, write the result to the hand-off's result path.
    Name each task that did not succeed, and why.
 3. Report it: `skiff ledger update UID --state done --result PATH`. Change
-   nothing else on that row. {{main}} gets one `[watch]` line for it. Its
+   nothing else on that row. {{main}} gets one `[watch]` bullet for it. Its
    report to the person also reports your tasks under it.
 
 A hand-off can name `brief.md`. It is background from the ledger: the
 state of the rows it depends on. Your task is the message.
 
-`[watch]` lines for your tasks come to you, not to {{main}}.
+`[watch]` messages for your tasks come to you, not to {{main}}. One message
+can hold several bullets: read each, mark each pane seen, then give one
+report.
 
 ## Takeover
 
 A project Skipper of a project that joins {{fleet}} stops, and its rows
-become yours. You get one `[watch]` line that names the project, its open
+become yours. You get one `[watch]` bullet that names the project, its open
 tasks and its hand-offs. Then run `skiff ledger ls`, read this file again,
 and carry the work on as the owner. A task you add under a plan you took over
 goes into that plan's folder.
 
-A `[watch] {{fleet}} changed` line means a project joined or left the fleet.
+A `[watch]` bullet `{{fleet}} changed` means a project joined or left the fleet.
 Read this file again. Open tasks in a project that left stay yours: finish
 them. Add no new ones there.

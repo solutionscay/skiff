@@ -1,7 +1,7 @@
 //! `skiff wait`: block until sessions reach a state.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     time::Duration,
 };
 
@@ -16,7 +16,7 @@ use tokio::{
     time::Instant,
 };
 
-use crate::{print, resolve, sessions, watch};
+use crate::{print, resolve, sessions};
 
 #[derive(Clone, Copy, clap::ValueEnum)]
 pub enum Target {
@@ -56,7 +56,7 @@ impl Target {
 fn turned(s: &SessionInfo) -> Option<bool> {
     let reported = s.program_status.as_ref().map(|p| p.state.as_str());
     let ended = matches!(reported, Some("done" | "error")) || s.unread;
-    (s.state == SessionState::Idle && ended).then_some(reported == Some("error"))
+    (s.state == SessionState::Idle && ended).then_some(reported == Some("error") || s.turn.end.as_deref() == Some("error") && s.unread)
 }
 
 /// Says that a person must answer `s`, and why. The exit code for it.
@@ -69,9 +69,6 @@ fn needs_person(name: &str, s: &SessionInfo) -> i32 {
 /// can name: the agent's shell tool stops a call after about a minute.
 const AGENT_DEFAULT: f64 = 45.0;
 const AGENT_CAP: f64 = 60.0;
-/// How often an idle agent that shows its busy line is read again.
-const RECHECK: Duration = Duration::from_secs(2);
-
 /// The timeout to use. `agent`: the caller is an agent, or a script with no
 /// terminal. Then the wait has the agent default and cap.
 pub fn timeout_for(asked: Option<f64>, agent: bool) -> Option<f64> {
@@ -85,17 +82,6 @@ pub fn timeout_for(asked: Option<f64>, agent: bool) -> Option<f64> {
 /// The caller runs in a Skiff pane, or has no terminal on stdout.
 pub fn agent_caller() -> bool {
     std::env::var("SKIFF_SESSION").is_ok_and(|s| !s.is_empty()) || unsafe { libc::isatty(1) } != 1
-}
-
-/// Session `id` is idle, a known agent is in front, and its busy line
-/// shows: it works through a quiet stretch.
-async fn busy(c: &Client, id: &str) -> Result<bool> {
-    let all = c.list_sessions().await?;
-    let Some(s) = all.iter().find(|s| s.id == id) else { return Ok(false) };
-    if s.state != SessionState::Idle || !sessions::is_agent(s) {
-        return Ok(false);
-    }
-    Ok(watch::read_front(c, s).await? == watch::Front::Busy)
 }
 
 /// Where one session stands.
@@ -117,9 +103,6 @@ enum Now {
 /// With `any`, the first session to get there ends the wait with 0, and
 /// only that session prints. 2 then means every session went away or
 /// exited first.
-///
-/// With `--for idle`, an idle known agent that shows its busy line does not
-/// count until the line goes.
 pub async fn wait(c: &Client, args: &[String], target: Target, any: bool, timeout: Option<f64>) -> Result<i32> {
     // Listen before the list, so no change falls between the two.
     let mut events = c.events();
@@ -140,6 +123,10 @@ pub async fn wait(c: &Client, args: &[String], target: Target, any: bool, timeou
         }
     }
     let for_turn = matches!(target, Target::Turn);
+    // Each session's turn count now. A higher count later is a turn that
+    // ended since, whether or not its event came (a lag, a reload).
+    let seq0: HashMap<String, u64> = all.iter().filter(|s| ids.contains(&s.id)).map(|s| (s.id.clone(), s.turn.seq)).collect();
+    let turned_since = |s: &SessionInfo| (s.turn.seq > seq0.get(&s.id).copied().unwrap_or(0)).then(|| s.turn.end.as_deref() == Some("error"));
     let mut now: HashMap<String, Now> = all
         .iter()
         .filter(|s| ids.contains(&s.id))
@@ -155,18 +142,6 @@ pub async fn wait(c: &Client, args: &[String], target: Target, any: bool, timeou
     if stop_on_waiting {
         if let Some(s) = ids.iter().find_map(|id| all.iter().find(|s| &s.id == id && s.state == SessionState::Waiting)) {
             return Ok(needs_person(&names[&s.id], s));
-        }
-    }
-
-    // Idle by state, but the busy line shows: counted as working.
-    let check_busy = matches!(target, Target::Idle);
-    let mut held: HashSet<String> = HashSet::new();
-    if check_busy {
-        for id in &ids {
-            if now[id] == Now::State(SessionState::Idle) && busy(c, id).await? {
-                now.insert(id.clone(), Now::State(SessionState::Working));
-                held.insert(id.clone());
-            }
         }
     }
 
@@ -193,33 +168,7 @@ pub async fn wait(c: &Client, args: &[String], target: Target, any: bool, timeou
                 None => Some(events.recv().await),
             }
         };
-        let e = if held.is_empty() {
-            next.await
-        } else {
-            tokio::select! {
-                e = next => e,
-                _ = tokio::time::sleep(RECHECK) => {
-                    for id in held.clone() {
-                        let all = c.list_sessions().await?;
-                        match all.iter().find(|s| s.id == id) {
-                            // Not idle now: the state events tell the rest.
-                            Some(s) if s.state != SessionState::Idle => {
-                                held.remove(&id);
-                            }
-                            None => {
-                                held.remove(&id);
-                            }
-                            Some(_) if !busy(c, &id).await? => {
-                                held.remove(&id);
-                                now.insert(id, Now::State(SessionState::Idle));
-                            }
-                            Some(_) => {}
-                        }
-                    }
-                    continue;
-                }
-            }
-        };
+        let e = next.await;
         let Some(e) = e else {
             timed_out = true;
             break;
@@ -230,13 +179,9 @@ pub async fn wait(c: &Client, args: &[String], target: Target, any: bool, timeou
             Ok(Event::SessionRemoved { session }) => (session, Now::Gone),
             // The report that ended the turn comes in the update after it:
             // read it from the session.
-            Ok(Event::TurnEnded { session }) if for_turn && ids.contains(&session) => {
+            Ok(Event::TurnEnded { session, .. }) if for_turn && ids.contains(&session) => {
                 let all = c.list_sessions().await?;
-                let failed = all
-                    .iter()
-                    .find(|s| s.id == session)
-                    .and_then(|s| s.program_status.as_ref())
-                    .is_some_and(|p| p.state == "error");
+                let failed = all.iter().find(|s| s.id == session).is_some_and(|s| s.turn.end.as_deref() == Some("error"));
                 (session, Now::Turned { failed })
             }
             Ok(_) => continue,
@@ -251,15 +196,10 @@ pub async fn wait(c: &Client, args: &[String], target: Target, any: bool, timeou
                 for id in &ids {
                     let cur = now.get_mut(id).expect("listed");
                     if !settled(cur) {
-                        *cur = all.iter().find(|s| &s.id == id).map_or(Now::Gone, |s| match turned(s) {
+                        *cur = all.iter().find(|s| &s.id == id).map_or(Now::Gone, |s| match turned_since(s).or_else(|| turned(s)) {
                             Some(failed) if for_turn => Now::Turned { failed },
                             _ => Now::State(s.state),
                         });
-                        held.remove(id);
-                        if check_busy && *cur == Now::State(SessionState::Idle) && busy(c, id).await? {
-                            *cur = Now::State(SessionState::Working);
-                            held.insert(id.clone());
-                        }
                     }
                 }
                 continue;
@@ -277,11 +217,6 @@ pub async fn wait(c: &Client, args: &[String], target: Target, any: bool, timeou
         if let Some(cur) = now.get_mut(&id) {
             if !settled(cur) {
                 *cur = n;
-                held.remove(&id);
-                if check_busy && n == Now::State(SessionState::Idle) && busy(c, &id).await? {
-                    *cur = Now::State(SessionState::Working);
-                    held.insert(id);
-                }
             }
         }
     }

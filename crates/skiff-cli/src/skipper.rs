@@ -225,11 +225,11 @@ pub async fn ready(c: &Client, id: &str) -> Result<skiff_core::session::SessionI
         if s.state == SessionState::Done {
             bail!("session {id} exited before its agent was ready");
         }
-        if s.state == SessionState::Idle && crate::sessions::is_agent(&s) && crate::watch::read_front(c, &s).await.ok() == Some(crate::watch::Front::Ready) {
+        if crate::watch::hold(&s, skiff_core::session::now_ms()).is_none() {
             return Ok(s);
         }
         if since.elapsed() > READY {
-            bail!("the agent in session {id} did not show its input box within {}s", READY.as_secs());
+            bail!("the agent in session {id} was not ready for input within {}s", READY.as_secs());
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }

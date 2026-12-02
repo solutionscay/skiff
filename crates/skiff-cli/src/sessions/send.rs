@@ -2,7 +2,7 @@ use std::{io::Read, time::Duration};
 
 use anyhow::{bail, Context, Result};
 use skiff_client::Client;
-use skiff_core::session::{Role, SessionInfo, SessionState};
+use skiff_core::session::{Gate, Refusal, Role, SessionInfo, SessionState};
 
 use crate::{print, resolve, watch};
 
@@ -14,13 +14,10 @@ pub(super) fn refusal(s: &SessionInfo, here: Option<&str>, shell_ok: bool, calle
     if here.is_some_and(|h| h == s.id) {
         return Some((7, format!("{who} is your own session. Send to another session.")));
     }
-    match s.state {
-        SessionState::Waiting => return Some((3, waiting_msg(&resolve::display_name(s), &s.id, s.waiting_cause.as_deref()))),
-        SessionState::Working => {
-            return Some((4, format!("{who} is busy. Skiff does not type into a working session.")))
-        }
-        SessionState::Done => return Some((6, format!("{who} is done. Its program exited."))),
-        SessionState::Idle => {}
+    // The daemon's own rule, read here to say why before anything is typed.
+    // The submit applies it again, at the moment it types.
+    if let Some(why) = s.refuses(Gate::Ready) {
+        return Some(refused(s, &why));
     }
     if shell_ok {
         return None;
@@ -45,6 +42,17 @@ pub(super) fn refusal(s: &SessionInfo, here: Option<&str>, shell_ok: bool, calle
         return Some((5, format!("{who} has a shell ({prog}) in front. Use --shell to type a command into it.")));
     }
     None
+}
+
+/// `send`'s exit code and message for a submit skiffd refused, or would.
+pub(super) fn refused(s: &SessionInfo, why: &Refusal) -> (i32, String) {
+    let who = format!("{} ({})", resolve::display_name(s), print::short_id(&s.id));
+    match why {
+        Refusal::Waiting { cause } => (3, waiting_msg(&resolve::display_name(s), &s.id, cause.as_deref())),
+        Refusal::Working => (4, format!("{who} is busy. Skiff does not type into a working session.")),
+        Refusal::Done => (6, format!("{who} is done. Its program exited.")),
+        Refusal::Input => (9, format!("{who} took input after the check. Nothing was typed.")),
+    }
 }
 
 /// The message for a session that needs a person: `send` and `wait` share it.
@@ -101,8 +109,9 @@ pub enum Unconfirmed {
 /// What the screen showed when a paste was not confirmed in time.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Miss {
-    /// The input box changed (with no known box, the screen), but it does
-    /// not show the text.
+    /// The screen changed, but it does not show the text. The name and the
+    /// cause text ("the input box changed") are the ledger's, from when
+    /// Skiff looked for a box.
     BoxChanged,
     /// Nothing changed.
     NoChange,
@@ -138,9 +147,10 @@ impl Outcome {
     }
 }
 
-/// Exit codes: 0 when sent and confirmed; 3 waiting, 4 working (its state or
-/// its busy line), 5 a shell or unknown program in front, 6 done, 7 own
-/// session, 9 input after the check. A refusal types nothing.
+/// Exit codes: 0 when sent and confirmed; 3 waiting, 4 a turn is open, 5 a
+/// shell or unknown program in front, 6 done, 7 own session, 9 input after
+/// the check. A refusal types nothing. skiffd decides 3, 4, 6 and 9 at the
+/// moment it would type ([`Gate`]); Skiff reads no screen for them.
 /// 11 ([`PASTE_UNSEEN`]): the paste did not show on the agent's screen, and
 /// Enter was not pressed. 8 ([`NO_TURN`]): Enter went in, but no turn started.
 /// After 11 or 8 the pane waits for the person.
@@ -168,7 +178,6 @@ pub async fn send_to_outcome(c: &Client, s: &SessionInfo, o: Send<'_>) -> Result
         eprintln!("skiff: {msg}");
         return Ok(Outcome::code(code));
     }
-    let who = format!("{} ({})", resolve::display_name(s), print::short_id(&s.id));
     let (enter, raw) = (o.enter, o.raw);
     // Only a known agent proves a turn by its state, and only its screen
     // shows the paste. A shell command can finish with no output.
@@ -196,9 +205,10 @@ pub async fn send_to_outcome(c: &Client, s: &SessionInfo, o: Send<'_>) -> Result
     }
     // A paste, so the program keeps the text's newlines as text. skiffd
     // types it only if the session took no input since the list.
-    if !c.submit(&s.id, data, !raw, enter, s.input_gen).await? {
-        eprintln!("skiff: {who} took input after the check. Nothing was typed.");
-        return Ok(Outcome::code(9));
+    if let Some(why) = c.submit_gated(&s.id, data, !raw, enter, s.input_gen, Gate::Ready).await? {
+        let (code, msg) = refused(s, &why);
+        eprintln!("skiff: {msg}");
+        return Ok(Outcome::code(code));
     }
     Ok(Outcome::code(0))
 }
@@ -206,9 +216,9 @@ pub async fn send_to_outcome(c: &Client, s: &SessionInfo, o: Send<'_>) -> Result
 /// Types `data` (the text `text` as keys) into the known agent `s`, from a
 /// list read just now, in two confirmed steps: the paste shows on the
 /// screen, then with `enter` a turn starts. The watcher's lines take the
-/// same path. Returns `send`'s exit code: 0, 4 (busy line), 9 (input after
-/// the check), [`PASTE_UNSEEN`] or [`NO_TURN`]. The last two set the pane to
-/// need the person.
+/// same path. Returns `send`'s exit code: 0, a refusal by skiffd (3, 4, 6
+/// or 9: see [`refused`]), [`PASTE_UNSEEN`] or [`NO_TURN`]. The last two set
+/// the pane to need the person.
 pub async fn agent_send(c: &Client, s: &SessionInfo, data: Vec<u8>, text: &str, enter: bool) -> Result<i32> {
     Ok(agent_send_outcome(c, s, data, text, enter).await?.code)
 }
@@ -216,24 +226,23 @@ pub async fn agent_send(c: &Client, s: &SessionInfo, data: Vec<u8>, text: &str, 
 /// [`agent_send`], with what its screen checks found.
 pub async fn agent_send_outcome(c: &Client, s: &SessionInfo, data: Vec<u8>, text: &str, enter: bool) -> Result<Outcome> {
     let who = format!("{} ({})", resolve::display_name(s), print::short_id(&s.id));
-    let agent = s.foreground_program.as_deref().unwrap_or("");
     let before = watch::read_rows(c, &s.id).await?;
-    if watch::front(&before, agent) == watch::Front::Busy {
-        eprintln!("skiff: {who} shows its busy line. Skiff does not type into a working agent.");
-        return Ok(Outcome::code(4));
-    }
-    // 1. The paste, alone. Enter waits for the screen to show it.
+    // 1. The paste, alone. Enter waits for the screen to show it. skiffd
+    // types it only into a session that can take a task now.
     let typed = !data.is_empty();
-    if typed && !c.submit(&s.id, data, true, false, s.input_gen).await? {
-        eprintln!("skiff: {who} took input after the check. Nothing was typed.");
-        return Ok(Outcome::code(9));
+    if typed {
+        if let Some(why) = c.submit_gated(&s.id, data, true, false, s.input_gen, Gate::Ready).await? {
+            let (code, msg) = refused(s, &why);
+            eprintln!("skiff: {msg}");
+            return Ok(Outcome::code(code));
+        }
     }
     let (pasted, after, exact) = if typed {
-        match paste_shows(c, &s.id, agent, &before, text).await? {
+        match paste_shows(c, &s.id, &before, text).await? {
             (Seen::Shown { rows, exact }, after) => (rows, after, Some(exact)),
             (Seen::Missed(miss), _) => {
                 let what = match miss {
-                    Miss::BoxChanged => "its input box changed, but it does not show the pasted text",
+                    Miss::BoxChanged => "its screen changed, but it does not show the pasted text",
                     Miss::NoChange => "the pasted text did not show on its screen",
                 };
                 eprintln!("skiff: {who}: {what}. Enter was not pressed. Check its pane.");
@@ -250,12 +259,32 @@ pub async fn agent_send_outcome(c: &Client, s: &SessionInfo, data: Vec<u8>, text
         return Ok(sent(0, None));
     }
     // 2. Enter. Listen before it, so no change falls before the listener.
+    // After a paste, the paste's echo may read as work: only a prompt, or
+    // input, stops the Enter. With no paste, the Enter is the whole send.
     let events = c.events();
     let gen = s.input_gen + u64::from(typed);
-    if !c.submit(&s.id, b"\r".to_vec(), false, false, gen).await? {
-        eprintln!("skiff: {who} took input after the paste. Enter was not pressed. The text can be in its input box. Check its pane.");
-        not_delivered(c, s, &who, Unconfirmed::Enter).await;
-        return Ok(sent(NO_TURN, Some(Unconfirmed::Enter)));
+    let gate = if typed { Gate::NoPrompt } else { Gate::Ready };
+    match c.submit_gated(&s.id, b"\r".to_vec(), false, false, gen, gate).await? {
+        None => {}
+        Some(why) if !typed => {
+            let (code, msg) = refused(s, &why);
+            eprintln!("skiff: {msg}");
+            return Ok(Outcome::code(code));
+        }
+        Some(Refusal::Input) => {
+            eprintln!("skiff: {who} took input after the paste. Enter was not pressed. The text can be in its input box. Check its pane.");
+            not_delivered(c, s, &who, Unconfirmed::Enter).await;
+            return Ok(sent(NO_TURN, Some(Unconfirmed::Enter)));
+        }
+        // The pane's own wait or exit says why: a send's cause does not replace it.
+        Some(why) => {
+            let what = match why {
+                Refusal::Waiting { .. } => "a prompt came up after the paste",
+                _ => "its program exited after the paste",
+            };
+            eprintln!("skiff: {who}: {what}. Enter was not pressed. The text can be in its input box. Check its pane.");
+            return Ok(sent(NO_TURN, Some(Unconfirmed::Enter)));
+        }
     }
     if enter_took(c, &s.id, events, &pasted, &after).await? {
         return Ok(sent(0, None));
@@ -274,14 +303,14 @@ const ENTER_WAIT: Duration = Duration::from_secs(10);
 /// How often a send reads the screen while it waits.
 const SCREEN_POLL: Duration = Duration::from_millis(250);
 
-/// Reads the screen of `agent` until the paste of `text` shows, or
-/// [`PASTE_WAIT`] ends. Returns what the last read showed, and that screen.
-async fn paste_shows(c: &Client, id: &str, agent: &str, before: &[String], text: &str) -> Result<(Seen, Vec<String>)> {
+/// Reads the screen until the paste of `text` shows, or [`PASTE_WAIT`]
+/// ends. Returns what the last read showed, and that screen.
+async fn paste_shows(c: &Client, id: &str, before: &[String], text: &str) -> Result<(Seen, Vec<String>)> {
     let deadline = tokio::time::Instant::now() + PASTE_WAIT;
     loop {
         tokio::time::sleep(SCREEN_POLL).await;
         let now = watch::read_rows(c, id).await?;
-        let seen = paste_seen(before, &now, text, agent);
+        let seen = paste_seen(before, &now, text);
         if matches!(seen, Seen::Shown { .. }) || tokio::time::Instant::now() >= deadline {
             return Ok((seen, now));
         }
@@ -291,8 +320,8 @@ async fn paste_shows(c: &Client, id: &str, agent: &str, before: &[String], text:
 /// What a screen shows of a paste.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Seen {
-    /// The input box shows the text. `rows`: its rows that are new, for the
-    /// Enter step. `exact`: see [`Outcome::exact`].
+    /// The screen shows the text. `rows`: the new rows that hold it, for
+    /// the Enter step. `exact`: see [`Outcome::exact`].
     Shown { rows: Vec<String>, exact: bool },
     Missed(Miss),
 }
@@ -301,83 +330,74 @@ pub(super) enum Seen {
 /// tell it from a suggestion or a hint.
 const HEAD: usize = 64;
 
-/// What `after` shows of the paste of `text` into `agent`, against `before`.
+/// What `after` shows of the paste of `text`, against `before`. It reads
+/// the whole screen, the same for every program: Skiff looks for the change
+/// it caused, and needs no knowledge of where a program draws its input.
 ///
-/// The rows of the input box are joined into one string, without the prompt
-/// mark, box borders and whitespace, so a wrap at any column does not count;
-/// the text is flattened the same way. The paste shows when the box holds
-/// the text's first [`HEAD`] characters more times than before, or the box
-/// is one new paste placeholder. With no known box, the rows that are new
-/// since `before` stand for it, joined.
-pub(super) fn paste_seen(before: &[String], after: &[String], text: &str, agent: &str) -> Seen {
+/// Each screen is joined into one string without whitespace and box-drawing
+/// characters, so a wrap at any column, an indent and a frame do not count;
+/// the text is flattened the same way. The paste shows when the screen
+/// holds the text's first [`HEAD`] characters more times than before, or
+/// more paste placeholders than before.
+///
+/// `rows`: the new rows that hold a part of the text, or the placeholder.
+/// `exact`: those rows, joined, are the text and no other new row holds
+/// part of it twice; or the placeholder's count fits the text.
+pub(super) fn paste_seen(before: &[String], after: &[String], text: &str) -> Seen {
     let want = flat(text);
     let head: String = want.chars().take(HEAD).collect();
-    let (rows, now, was) = match paste_box(after, agent) {
-        Some(range) => {
-            let rows = &after[range];
-            let was = paste_box(before, agent).map(|b| flat_rows(&before[b])).unwrap_or_default();
-            (rows.to_vec(), flat_rows(rows), was)
-        }
-        None => {
-            let rows = new_rows(before, after);
-            let now = flat_rows(&rows);
-            (rows, now, String::new())
-        }
-    };
+    let (was, now) = (flat_rows(before), flat_rows(after));
+    let new = new_rows(before, after);
     let holds = !head.is_empty() && now.matches(head.as_str()).count() > was.matches(head.as_str()).count();
-    let placeholder = (now != was).then(|| placeholder(&now)).flatten();
-    if holds || placeholder.is_some() {
-        let exact = now == want || placeholder.is_some_and(|p| p.fits(text));
-        let mut new = new_rows(before, &rows);
-        if new.is_empty() {
-            new = rows.into_iter().filter(|r| !flat(r).is_empty()).collect();
-        }
-        return Seen::Shown { rows: new, exact };
+    let token = (placeholders(&now).len() > placeholders(&was).len()).then(|| new.iter().find_map(|r| placeholders(&flat(r)).into_iter().next())).flatten();
+    if !holds && token.is_none() {
+        return Seen::Missed(if now != was { Miss::BoxChanged } else { Miss::NoChange });
     }
-    Seen::Missed(if now != was { Miss::BoxChanged } else { Miss::NoChange })
+    // The rows the paste drew: a part of the text, or the placeholder.
+    let part = |r: &String| {
+        let f = flat(r);
+        let f = unmarked(&f);
+        !f.is_empty() && want.contains(f)
+    };
+    let mut rows: Vec<String> = match token {
+        Some(_) if !holds => new.iter().filter(|r| !placeholders(&flat(r)).is_empty()).cloned().collect(),
+        _ => new.iter().filter(|r| part(r)).cloned().collect(),
+    };
+    let joined: String = rows.iter().map(|r| unmarked(&flat(r)).to_string()).collect();
+    let exact = (holds && joined == want) || token.is_some_and(|p| p.fits(text));
+    if rows.is_empty() {
+        rows = new;
+    }
+    Seen::Shown { rows, exact }
 }
 
-/// The rows that hold the agent's input box: the rows between its rules,
-/// or for Codex the `›` row and the wrapped rows under it.
-fn paste_box(rows: &[String], agent: &str) -> Option<std::ops::Range<usize>> {
-    let r = watch::input_box_rows(rows, agent)?;
-    if agent != "codex" {
-        return Some(r);
-    }
-    let more = rows[r.end..].iter().take_while(|a| a.starts_with(' ') && !a.trim().is_empty()).count();
-    Some(r.start..r.end + more)
-}
-
-/// The non-blank rows of `after` that show more times than on `before`.
+/// Each new occurrence of a non-blank row of `after`, in order: a row that
+/// shows more times than on `before`, as many times as it shows more.
 fn new_rows(before: &[String], after: &[String]) -> Vec<String> {
     let count = |rows: &[String], r: &String| rows.iter().filter(|x| *x == r).count();
     let mut out: Vec<String> = Vec::new();
-    for r in after {
-        if !flat(r).is_empty() && !out.contains(r) && count(after, r) > count(before, r) {
+    // From the bottom: the newest occurrences of a repeated row are the lower ones.
+    for r in after.iter().rev() {
+        if !flat(r).is_empty() && count(&out, r) < count(after, r).saturating_sub(count(before, r)) {
             out.push(r.clone());
         }
     }
+    out.reverse();
     out
 }
 
-/// Rows joined as [`flat`], without the prompt mark at the start of the
-/// first one that holds text.
+/// Rows joined as [`flat`].
 fn flat_rows(rows: &[String]) -> String {
-    let mut out = String::new();
-    for r in rows {
-        let f = flat(r);
-        if out.is_empty() {
-            let f = f.strip_prefix(['❯', '>', '›']).unwrap_or(&f);
-            out.push_str(f);
-        } else {
-            out.push_str(&f);
-        }
-    }
-    out
+    rows.iter().map(|r| flat(r)).collect()
+}
+
+/// A flattened row without the prompt mark some programs start their input with.
+fn unmarked(flat: &str) -> &str {
+    flat.strip_prefix(['❯', '>', '›']).unwrap_or(flat)
 }
 
 /// The text without whitespace and box-drawing characters: what is left of
-/// it however an agent wraps, indents or frames it.
+/// it however a program wraps, indents or frames it.
 fn flat(s: &str) -> String {
     s.chars().filter(|c| !c.is_whitespace() && !('\u{2500}'..='\u{259f}').contains(c)).collect()
 }
@@ -404,19 +424,25 @@ impl Placeholder {
     }
 }
 
-/// `box`, flattened, as one paste placeholder.
-fn placeholder(flat: &str) -> Option<Placeholder> {
+/// The paste placeholders in flattened screen text: each `[Pasted …]`.
+fn placeholders(flat: &str) -> Vec<Placeholder> {
     let low = flat.to_lowercase();
-    let inner = low.strip_prefix("[pasted")?.strip_suffix(']')?;
-    if inner.contains(['[', ']']) {
-        return None;
+    let mut out = Vec::new();
+    let mut rest = low.as_str();
+    while let Some(at) = rest.find("[pasted") {
+        rest = &rest[at + 1..];
+        let Some(end) = rest.find(']') else { break };
+        let inner = &rest[..end];
+        if !inner.contains('[') {
+            let count = |unit: &str| {
+                let at = inner.find(unit)?;
+                let digits: String = inner[..at].chars().rev().take_while(char::is_ascii_digit).collect::<Vec<_>>().into_iter().rev().collect();
+                digits.parse().ok()
+            };
+            out.push(Placeholder { lines: count("line"), chars: count("char") });
+        }
     }
-    let count = |unit: &str| {
-        let at = inner.find(unit)?;
-        let digits: String = inner[..at].chars().rev().take_while(char::is_ascii_digit).collect::<Vec<_>>().into_iter().rev().collect();
-        digits.parse().ok()
-    };
-    Some(Placeholder { lines: count("line"), chars: count("char") })
+    out
 }
 
 /// True when a turn starts within [`ENTER_WAIT`] after Enter: the session
@@ -495,13 +521,27 @@ pub fn is_agent(s: &SessionInfo) -> bool {
     skiff_core::project::KNOWN_AGENTS.iter().any(|(id, _)| *id == prog)
 }
 
+/// A program that takes typed text is in front of `s`: an agent Skiff
+/// knows, a custom agent under its `sh` launch wrapper, or any other
+/// program that is not a shell. A shell would run the text as a command.
+pub fn takes_text(s: &SessionInfo) -> bool {
+    let prog = s.foreground_program.as_deref().map(basename).unwrap_or("");
+    if prog.is_empty() {
+        return false;
+    }
+    if prog == "sh" {
+        return s.role != Role::Shell;
+    }
+    !SHELLS.contains(&prog)
+}
+
 async fn still_idle(c: &Client, id: &str) -> Result<bool> {
     let all = c.list_sessions().await?;
     Ok(all.iter().any(|s| s.id == id && s.state == SessionState::Idle))
 }
 
 /// Newlines as the Enter key sends them: `\r`.
-pub(super) fn enter_keys(data: &[u8]) -> Vec<u8> {
+pub fn enter_keys(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len());
     let mut i = 0;
     while i < data.len() {

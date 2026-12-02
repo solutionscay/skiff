@@ -1,14 +1,14 @@
 //! The long-running process: the lock, the build handover, the event loop, the ledger reads, routing and delivery.
-use super::model::{Fact, Options, Wake};
-use super::state::{follows, group, on_socket, report, Delivery, Watcher};
-use super::terminal::{desktop_notify, read_front, Front};
+use super::model::{message, Options};
+use super::state::{on_socket, report, Delivery, Facts, Watcher};
+use super::terminal::desktop_notify;
 use super::{log, not_the_agent, LOCK_WAIT, RECONNECT_LIMIT, SETTLE, TICK};
 use crate::{ledger, print, sessions};
 use anyhow::Context;
 use anyhow::{bail, Result};
 use skiff_client::Client;
-use skiff_core::protocol::{Event, Request, Response};
-use skiff_core::session::{SessionInfo, SessionState};
+use skiff_core::protocol::{Request, Response};
+use skiff_core::session::{now_ms, SessionInfo, SessionState};
 use std::collections::HashMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -156,13 +156,21 @@ pub(super) async fn follow(c: &Client, o: &Options, ws: &mut Watchers, build: &m
     let mut events = c.events();
     let mut tick = interval(TICK);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let note = |ws: &mut Watchers, e: &Event| ws.values_mut().for_each(|w| w.note(e));
-    // The step reads the list again, but a turn end can be lost: the next
-    // read tells each idle pane with a sent task.
-    let lagged = |ws: &mut Watchers, n: u64| {
-        log(format!("lagged: {n} events from skiffd were lost"));
-        ws.values_mut().for_each(Watcher::lagged);
+    // An event only wakes the step. The step reads the list and the
+    // ledger again, and skiffd counts each pane's turns, so a lost event
+    // loses nothing.
+    let lagged = |n: u64| log(format!("lagged: {n} events from skiffd were lost; the next read has their result"));
+    // A skiffd of another protocol counts no turns, or counts them another
+    // way: its sessions would give wrong facts. The watcher tells nothing
+    // until the matching skiffd is there; a reload closes this connection.
+    let speaks = match c.request(Request::Ping).await {
+        Ok(Response::Pong { protocol, .. }) => protocol,
+        _ => 0,
     };
+    let matching = speaks == skiff_core::PROTOCOL;
+    if !matching {
+        log(format!("skiffd speaks protocol {speaks}, and this watcher speaks {}: it tells nothing until the matching skiffd runs", skiff_core::PROTOCOL));
+    }
     loop {
         if let Some(b) = build.as_ref().filter(|b| b.replaced()) {
             log(format!("{} is a new build: it takes over", b.path.display()));
@@ -170,21 +178,23 @@ pub(super) async fn follow(c: &Client, o: &Options, ws: &mut Watchers, build: &m
             log(format!("cannot run the new build: {e}"));
             *build = None;
         }
-        if let Some(code) = step(c, o, ws).await? {
-            return Ok(code);
+        if matching {
+            if let Some(code) = step(c, o, ws).await? {
+                return Ok(code);
+            }
         }
         tokio::select! {
             e = events.recv() => {
                 match e {
                     Err(RecvError::Closed) => bail!("skiffd closed the connection"),
-                    Ok(e) => note(ws, &e),
-                    Err(RecvError::Lagged(n)) => lagged(ws, n),
+                    Ok(_) => {}
+                    Err(RecvError::Lagged(n)) => lagged(n),
                 }
                 // One step reads everything, so a burst counts once.
                 loop {
                     match events.try_recv() {
-                        Ok(e) => note(ws, &e),
-                        Err(TryRecvError::Lagged(n)) => lagged(ws, n),
+                        Ok(_) => {}
+                        Err(TryRecvError::Lagged(n)) => lagged(n),
                         Err(TryRecvError::Closed) => bail!("skiffd closed the connection"),
                         Err(TryRecvError::Empty) => break,
                     }
@@ -231,13 +241,6 @@ pub(super) async fn step(c: &Client, o: &Options, ws: &mut Watchers) -> Result<O
     // next tick reads again. An empty list would forget the open panes.
     let here = skiff_core::state::socket();
     let unknown = |r: &ledger::Row| gap.is_some() && r.pane_id.as_deref().is_some_and(|p| !all.iter().any(|s| s.id.starts_with(p)));
-    if let Some(why) = &gap {
-        log(why);
-        for w in ws.values_mut().filter(|w| !w.told_gap) {
-            w.told_gap = true;
-            w.lines.push(why.clone());
-        }
-    }
     let swept = if gap.is_some() { Ok(ledger::Swept::default()) } else { ledger::close_gone(&here, &all) };
     match swept {
         Ok(swept) => {
@@ -288,29 +291,6 @@ pub(super) async fn step(c: &Client, o: &Options, ws: &mut Watchers) -> Result<O
             Vec::new()
         }
     };
-    if targets.iter().any(|(o, _)| skiff_client::skipper::scope_fleet(o).is_some()) {
-        match skiff_core::config::load() {
-            Ok(cfg) => {
-                for (owner, _) in &targets {
-                    let Some(fleet) = skiff_client::skipper::scope_fleet(owner) else { continue };
-                    let now = skiff_client::skipper::fleet_projects(&cfg, fleet).into_iter().map(|p| p.name.clone()).collect();
-                    if ws.get_mut(owner).expect("added above").fleet_is(fleet, now) {
-                        if let Err(e) = skiff_client::skipper::write_fleet(&cfg, fleet) {
-                            log(format!("cannot write the {fleet} Skipper's SKIPPER.md: {e:#}"));
-                        }
-                    }
-                }
-            }
-            Err(e) => log(format!("cannot read the fleets: {e:#}")),
-        }
-    }
-    let coordinators: Vec<&str> = targets.iter().map(|(_, s)| s.id.as_str()).collect();
-    if let Some(w) = ws.get_mut(ledger::GRAND).filter(|w| !w.counted) {
-        match ledger::unreported(ledger::GRAND) {
-            Ok(n) => w.count_unreported(n),
-            Err(e) => log(format!("cannot count the done tasks not reported: {e:#}")),
-        }
-    }
     let plan_rows = match ledger::plan_tasks() {
         Ok(mut rows) => {
             for r in &mut rows {
@@ -323,29 +303,82 @@ pub(super) async fn step(c: &Client, o: &Options, ws: &mut Watchers) -> Result<O
             Vec::new()
         }
     };
-    let ready = match ledger::handoffs_ready() {
-        // A hand-off on another daemon is that daemon's watcher's.
-        Ok(rows) => Some(rows.into_iter().filter(|r| r.row.socket_other_than(&here).is_none()).collect::<Vec<_>>()),
+    // A hand-off on another daemon is that daemon's watcher's.
+    let ready: Vec<ledger::Ready> = match ledger::handoffs_ready() {
+        Ok(rows) => rows.into_iter().filter(|r| r.row.socket_other_than(&here).is_none()).collect(),
         Err(e) => {
-            // Keep what was told: an empty list would forget it.
+            // Nothing is forgotten: the facts are read again at the next step.
             log(format!("cannot read the finished hand-offs: {e:#}"));
-            None
+            return Ok(None);
         }
     };
-    if let Some(ready) = &ready {
-        tell_ready(ws, &targets, ready);
+    let file = skiff_client::ledger::path()?;
+    let Some(mut db) = ledger::outbox::open(&file)? else {
+        // No ledger yet: nothing to tell.
+        return Ok(None);
+    };
+    // The one-time lines of a run: notes in the outbox, told once.
+    let mut notes: Vec<(String, String)> = Vec::new();
+    if let Some(w) = ws.get_mut(ledger::GRAND) {
+        if !w.counted {
+            match ledger::unreported(ledger::GRAND) {
+                Ok(n) => notes.extend(w.count_unreported(n).map(|l| (ledger::GRAND.to_string(), l))),
+                Err(e) => log(format!("cannot count the done tasks not reported: {e:#}")),
+            }
+        }
     }
-    let told = route(ws, &targets, &tasks, &gone, &handed, &plan_rows, &all);
-    for (owner, wake) in told {
+    if let Some(why) = &gap {
+        log(why);
+        for (owner, w) in ws.iter_mut().filter(|(_, w)| !w.told_gap) {
+            w.told_gap = true;
+            notes.push((owner.clone(), why.clone()));
+        }
+    }
+    if targets.iter().any(|(o, _)| skiff_client::skipper::scope_fleet(o).is_some()) {
+        match skiff_core::config::load() {
+            Ok(cfg) => {
+                for (owner, _) in &targets {
+                    let Some(fleet) = skiff_client::skipper::scope_fleet(owner) else { continue };
+                    let now = skiff_client::skipper::fleet_projects(&cfg, fleet).into_iter().map(|p| p.name.clone()).collect();
+                    if let Some(line) = ws.get_mut(owner).expect("added above").fleet_is(fleet, now) {
+                        notes.push((owner.clone(), line));
+                        if let Err(e) = skiff_client::skipper::write_fleet(&cfg, fleet) {
+                            log(format!("cannot write the {fleet} Skipper's SKIPPER.md: {e:#}"));
+                        }
+                    }
+                }
+            }
+            Err(e) => log(format!("cannot read the fleets: {e:#}")),
+        }
+    }
+    for (owner, line) in &notes {
+        if let Err(e) = ledger::outbox::note(&db, owner, line) {
+            log(format!("cannot leave a line for the {owner} Skipper: {e:#}"));
+        }
+    }
+    // Each Skipper's facts, read now, made the keyed rows of its outbox.
+    for (owner, facts) in route(ws, &targets, &tasks, &gone, &handed, &plan_rows, &ready, &all) {
+        let w = ws.get_mut(&owner).expect("added above");
         let to = if owner == ledger::GRAND { String::new() } else { format!(" (to the {owner} Skipper)") };
-        let plan = match ws.get(&owner).and_then(|w| w.waits_for(&wake)) {
-            Some(p) => format!(" (held for plan {p})"),
-            None => String::new(),
-        };
-        log(format!("{} {} {}{}{to}{plan}", wake.phrase(), print::short_id(&wake.id), wake.name, wake.tail()));
-        if wake.fact == Fact::Waiting && o.notify {
-            let title = format!("{} ({}) is waiting", wake.name, print::short_id(&wake.id));
-            desktop_notify(&title, "It needs you. Answer it in its pane.");
+        let tell: Vec<(String, String)> = facts.tell.iter().map(|f| (f.key.clone(), f.text.clone())).collect();
+        match ledger::outbox::sync(&mut db, &owner, &tell, &facts.keep) {
+            Ok(added) => {
+                for f in facts.tell.iter().filter(|f| added.contains(&f.key)) {
+                    log(format!("new: {}{to}", f.text));
+                }
+            }
+            Err(e) => log(format!("cannot write the outbox: {e:#}")),
+        }
+        // A pane that waits: the person is told, once per wait.
+        let waits: Vec<&str> = facts.waits.iter().map(|(id, _)| id.as_str()).collect();
+        w.notified.retain(|id| waits.contains(&id.as_str()));
+        for (id, name) in &facts.waits {
+            if w.notified.insert(id.clone()) {
+                log(format!("is waiting {} {name}{to}", print::short_id(id)));
+                if o.notify {
+                    desktop_notify(&format!("{name} ({}) is waiting", print::short_id(id)), "It needs you. Answer it in its pane.");
+                }
+            }
         }
     }
     // Each watcher reports what it follows, its own coordinator's panes,
@@ -353,15 +386,17 @@ pub(super) async fn step(c: &Client, o: &Options, ws: &mut Watchers) -> Result<O
     for (owner, s) in &targets {
         let w = ws.get_mut(owner).expect("added above");
         w.register(c, &s.id).await?;
-        deliver(c, w, owner, s, &all, &coordinators, &here).await?;
+        deliver(c, w, &mut db, owner, s).await?;
         w.register(c, &s.id).await?;
     }
     Ok(None)
 }
 
-/// Gives each coordinator's watcher the rows it owns and the panes it
-/// follows, and returns what each one tells, by owner. The grand Skipper
-/// alone hears of a hand-off a project Skipper reported.
+/// Gives each coordinator's watcher the rows it owns, and returns each
+/// one's facts, by owner. The grand Skipper alone hears of a hand-off a
+/// project Skipper reported; a project or fleet Skipper alone hears that
+/// its own hand-off is ready.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn route(
     ws: &mut Watchers,
     targets: &[(String, &SessionInfo)],
@@ -369,116 +404,87 @@ pub(super) fn route(
     gone: &[ledger::Row],
     handed: &[ledger::Row],
     plan_rows: &[ledger::Row],
+    ready: &[ledger::Ready],
     all: &[SessionInfo],
-) -> Vec<(String, Wake)> {
+) -> Vec<(String, Facts)> {
     let coordinators: Vec<&str> = targets.iter().map(|(_, s)| s.id.as_str()).collect();
     let owned = |rows: &[ledger::Row], owner: &str| rows.iter().filter(|r| r.owner == owner).cloned().collect::<Vec<_>>();
-    let mut told = Vec::new();
+    let mut out = Vec::new();
     for (owner, _) in targets {
         let w = ws.entry(owner.clone()).or_default();
         w.after_ledger(Ok(()));
-        let mut wakes = w.closed(&owned(gone, owner));
-        if owner == ledger::GRAND {
-            wakes.extend(w.handed(handed, all));
-        }
-        let mine = owned(tasks, owner);
-        let (groups, interrupted) = group(&mine, all, &coordinators);
-        w.follows = Some(follows(&groups));
-        wakes.extend(w.take(&groups, &interrupted));
-        w.plans_are(&groups, &mine, &owned(plan_rows, owner), all);
-        told.extend(wakes.into_iter().map(|wk| (owner.clone(), wk)));
+        let grand = owner == ledger::GRAND;
+        let handed = if grand { handed } else { &[] };
+        let ready: Vec<ledger::Ready> = if grand { Vec::new() } else { ready.iter().filter(|r| r.row.project == *owner).cloned().collect() };
+        let facts = w.facts(&owned(tasks, owner), &owned(gone, owner), handed, &owned(plan_rows, owner), &ready, all, &coordinators);
+        out.push((owner.clone(), facts));
     }
-    told
+    out
 }
 
-/// Gives each project or fleet Skipper the ready hand-offs of its scope.
-/// The grand Skipper gets none: it hears of the report, not of the wait.
-pub(super) fn tell_ready(ws: &mut Watchers, targets: &[(String, &SessionInfo)], ready: &[ledger::Ready]) {
-    for (owner, _) in targets.iter().filter(|(o, _)| o != ledger::GRAND) {
-        let mine: Vec<ledger::Ready> = ready.iter().filter(|r| r.row.project == *owner).cloned().collect();
-        ws.entry(owner.clone()).or_default().handoffs_ready(&mine);
-    }
-}
-
-/// Types the held lines of `owner`'s watcher into its coordinator `skipper`
-/// when it can take them. The start line goes alone, before any wake. A
-/// refused one waits.
-async fn deliver(c: &Client, w: &mut Watcher, owner: &str, skipper: &SessionInfo, all: &[SessionInfo], coordinators: &[&str], here: &Path) -> Result<()> {
-    if let Some(line) = w.unreported.clone() {
-        if ready(c, skipper).await {
-            let d = submit(c, skipper, &line).await?;
-            if d != Delivery::Refused {
-                w.unreported = None;
-            }
-            let msg = report(d, &line);
-            log(&msg);
-            w.after_delivery(d, &msg);
+/// Types the rows that wait in `owner`'s outbox into its coordinator
+/// `skipper`, as one message, when it can take one. A row leaves the wait
+/// only when a turn started after the message: until then it is in the
+/// ledger, so a restart, a reload or a long hold loses none.
+async fn deliver(c: &Client, w: &mut Watcher, db: &mut rusqlite::Connection, owner: &str, skipper: &SessionInfo) -> Result<()> {
+    let rows = match ledger::outbox::waiting(db, owner) {
+        Ok(rows) => rows,
+        Err(e) => {
+            log(format!("cannot read the outbox: {e:#}"));
+            return Ok(());
         }
+    };
+    if rows.is_empty() {
+        w.holds(None, now_ms());
         return Ok(());
     }
-    // A takeover or a rename left lines for this Skipper in the ledger.
+    // A row that waits says why, once per reason, and shows in the app
+    // when it waits long.
+    let hold = hold(skipper, now_ms());
+    if let Some(msg) = w.holds(hold.clone(), now_ms()) {
+        log(msg);
+    }
+    if hold.is_some() {
+        return Ok(());
+    }
+    let texts: Vec<&str> = rows.iter().map(|r| r.text.as_str()).collect();
+    let (line, n) = message(&texts);
+    let sent = &rows[..n];
+    // A child's report: recorded before it goes in, settled after.
     let file = skiff_client::ledger::path()?;
-    let notes = skiff_client::ledger::notes(&file, owner).unwrap_or_else(|e| {
-        log(format!("cannot read the notes: {e:#}"));
+    let reports: Vec<String> = sent.iter().filter_map(|r| r.key.as_deref()?.strip_prefix("reported:").map(String::from)).collect();
+    let attempts = if reports.is_empty() {
         Vec::new()
-    });
-    if (!w.lines.is_empty() || !notes.is_empty()) && ready(c, skipper).await {
-        let text: Vec<&str> = w.lines.iter().map(String::as_str).chain(notes.iter().map(|n| n.1.as_str())).collect();
-        let line = format!("[watch] {}", text.join(" "));
-        let d = submit(c, skipper, &line).await?;
-        if d != Delivery::Refused {
-            w.lines.clear();
-            let ids: Vec<i64> = notes.iter().map(|n| n.0).collect();
-            if let Err(e) = skiff_client::ledger::drop_notes(&file, &ids) {
-                log(format!("cannot drop the notes: {e:#}"));
-            }
-        }
-        let msg = report(d, &line);
-        log(&msg);
-        w.after_delivery(d, &msg);
-        return Ok(());
-    }
-    if w.ready_line().is_some() && ready(c, skipper).await {
-        // The check above took time. Read the rows again, so a task sent
-        // meanwhile is not named.
-        match ledger::open_tasks() {
-            Ok(tasks) => {
-                let mine: Vec<ledger::Row> = on_socket(tasks, here).0.into_iter().filter(|r| r.owner == owner).collect();
-                w.drop_stale(&group(&mine, all, coordinators).0);
-            }
-            Err(e) => {
-                log(format!("cannot read the ledger: {e:#}"));
-                return Ok(());
-            }
-        }
-        let Some(line) = w.ready_line() else { return Ok(()) };
-        // A child's report: recorded before it goes in, settled after.
-        let file = skiff_client::ledger::path()?;
-        let reports = w.reports_ready();
-        let attempts = if reports.is_empty() || !file.exists() {
-            Vec::new()
-        } else {
-            ledger::start_reports(&file, &reports, &skipper.id, skiff_client::ledger::gen(skipper), &line).unwrap_or_else(|e| {
-                log(format!("cannot record the report delivery: {e:#}"));
-                Vec::new()
-            })
-        };
-        let d = match submit(c, skipper, &line).await {
-            Ok(d) => d,
-            Err(e) => {
-                if let Err(e) = ledger::end_reports_uncertain(&file, &attempts, &format!("{e:#}")) {
-                    log(format!("cannot record the report delivery: {e:#}"));
-                }
-                return Err(e);
-            }
-        };
-        if let Err(e) = ledger::end_reports(&file, &attempts, delivery_evidence(d)) {
+    } else {
+        ledger::start_reports(&file, &reports, &skipper.id, skiff_client::ledger::gen(skipper), &line).unwrap_or_else(|e| {
             log(format!("cannot record the report delivery: {e:#}"));
+            Vec::new()
+        })
+    };
+    let d = match submit(c, skipper, &line).await {
+        Ok(d) => d,
+        Err(e) => {
+            if let Err(e) = ledger::end_reports_uncertain(&file, &attempts, &format!("{e:#}")) {
+                log(format!("cannot record the report delivery: {e:#}"));
+            }
+            return Err(e);
         }
-        let msg = w.delivered(d, &line);
-        log(&msg);
-        w.after_delivery(d, &msg);
+    };
+    if let Err(e) = ledger::end_reports(&file, &attempts, delivery_evidence(d)) {
+        log(format!("cannot record the report delivery: {e:#}"));
     }
+    // Taken: the rows are told. No turn after the Enter: the agent may
+    // still have the message, so the rows are not typed again; the failure
+    // shows it. Refused, or a paste that did not show: the rows wait.
+    if matches!(d, Delivery::Taken | Delivery::NoTurn) {
+        let ids: Vec<i64> = sent.iter().map(|r| r.id).collect();
+        if let Err(e) = ledger::outbox::delivered(db, &ids) {
+            log(format!("cannot mark the outbox rows delivered: {e:#}"));
+        }
+    }
+    let msg = report(d, &line);
+    log(&msg);
+    w.after_delivery(d, &msg);
     Ok(())
 }
 
@@ -487,28 +493,62 @@ fn delivery_evidence(d: Delivery) -> ledger::Evidence {
     match d {
         Delivery::Taken => ledger::Evidence::TurnStarted,
         Delivery::NoTurn => ledger::Evidence::NoTurn,
-        // skiffd typed nothing: the person typed after the check.
+        Delivery::Unseen => ledger::Evidence::PasteUnseen(sessions::Miss::NoChange),
+        // skiffd typed nothing.
         Delivery::Refused => ledger::Evidence::Refused(9),
     }
 }
 
-/// Types `line` into the agent's pane and presses Enter, each step
-/// confirmed as `skiff send` confirms it. The check before it read the
-/// screen. The daemon refuses the line if the person typed after the list
-/// this step read; a refused line waits.
+/// Types `line` into the agent's pane and presses Enter. For an agent
+/// Skiff knows, each step is confirmed as `skiff send` confirms it; for
+/// any other program, skiffd's gate alone decides. skiffd refuses the
+/// message if the person typed after the list this step read, or the
+/// agent no longer takes one.
 pub(super) async fn submit(c: &Client, skipper: &SessionInfo, line: &str) -> Result<Delivery> {
-    Ok(match sessions::agent_send(c, skipper, line.as_bytes().to_vec(), line, true).await? {
+    let data = sessions::enter_keys(line.as_bytes());
+    let code = if sessions::is_agent(skipper) {
+        sessions::agent_send(c, skipper, data, line, true).await?
+    } else {
+        match c.submit_gated(&skipper.id, data, true, true, skipper.input_gen, skiff_core::session::Gate::Ready).await? {
+            None => 0,
+            Some(_) => 9,
+        }
+    };
+    Ok(match code {
         0 => Delivery::Taken,
-        sessions::NO_TURN | sessions::PASTE_UNSEEN => Delivery::NoTurn,
+        sessions::NO_TURN => Delivery::NoTurn,
+        sessions::PASTE_UNSEEN => Delivery::Unseen,
         _ => Delivery::Refused,
     })
 }
 
-/// The agent can take a line: it is idle, an agent Skiff knows is in front,
-/// its input box shows, and no busy line. A shell in front holds the line.
-pub(super) async fn ready(c: &Client, s: &SessionInfo) -> bool {
-    s.state == SessionState::Idle
-        && sessions::is_agent(s)
-        && read_front(c, s).await.ok() == Some(Front::Ready)
-}
+/// How long the person's last key in the Skipper's pane holds a message.
+pub(super) const QUIET: Duration = Duration::from_secs(5);
 
+/// Why the Skipper `s` cannot take a message at `now` (Unix ms), as the log
+/// and the app say it. `None`: it is idle, a program that takes text is in
+/// front, the person has no draft in its pane and has not typed there for
+/// [`QUIET`]. skiffd says all of it, from the program's reports and the
+/// person's keys: no screen is read, so the rule is the same for every
+/// agent. A draft holds a message for as long as it is there.
+pub fn hold(s: &SessionInfo, now: u64) -> Option<String> {
+    match s.state {
+        SessionState::Working => return Some("it works".into()),
+        SessionState::Waiting => return Some(format!("it waits for the person: {}", s.waiting_cause.as_deref().unwrap_or("no cause"))),
+        SessionState::Done => return Some("its program exited".into()),
+        SessionState::Idle => {}
+    }
+    if s.turn.open {
+        return Some("its turn is open".into());
+    }
+    if !sessions::takes_text(s) {
+        return Some("a shell or an unknown program is in front".into());
+    }
+    if s.draft {
+        return Some("the person has a draft in its pane".into());
+    }
+    if s.last_person_input_at.is_some_and(|t| now.saturating_sub(t) < QUIET.as_millis() as u64) {
+        return Some("the person typed in its pane less than 5 s ago".into());
+    }
+    None
+}

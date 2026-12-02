@@ -291,16 +291,27 @@ pub fn gen(s: &SessionInfo) -> Option<i64> {
     s.generation().and_then(|g| i64::try_from(g).ok())
 }
 
-/// Lines for a Skipper that skiff wrote outside a `skiff ledger` command, such
-/// as a takeover: the watcher types each into its owner's Skipper, then
-/// deletes it.
-pub const NOTES: &str = "
-CREATE TABLE IF NOT EXISTS notes (
-  id    INTEGER PRIMARY KEY AUTOINCREMENT,
-  owner TEXT NOT NULL,
-  text  TEXT NOT NULL,
-  at    TEXT NOT NULL
+/// The outbox: what the watcher has to tell each Skipper, kept in the
+/// ledger so a watcher restart, a skiffd reload or a long wait loses none of
+/// it and repeats none of it.
+///
+/// - A row with a `key` is a fact that is true now (a turn that ended, a
+///   hand-off a Skipper reported). The watcher adds it when the fact becomes
+///   true and removes it when the fact is no longer true. `(owner, key)` is
+///   unique, so a fact is told once however often it is read.
+/// - A row with no `key` is a note a command left, told once and removed.
+/// - `delivered_at` is set when a turn started after the message that
+///   carried the row. A row without it still waits.
+pub const OUTBOX: &str = "
+CREATE TABLE IF NOT EXISTS outbox (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  owner        TEXT NOT NULL,
+  key          TEXT,
+  text         TEXT NOT NULL,
+  at           TEXT NOT NULL,
+  delivered_at TEXT
 );
+CREATE UNIQUE INDEX IF NOT EXISTS outbox_key ON outbox (owner, key) WHERE key IS NOT NULL;
 ";
 
 /// Opens the ledger to change it, for a writer outside `skiff ledger`: no
@@ -314,7 +325,7 @@ pub fn open_write(file: &Path) -> Result<Connection> {
     if n == 0 {
         bail!("the ledger is older than version {VERSION}. Run any `skiff ledger` command to update it");
     }
-    db.execute_batch(NOTES)?;
+    db.execute_batch(OUTBOX)?;
     Ok(db)
 }
 
@@ -324,7 +335,7 @@ pub fn notes(file: &Path, owner: &str) -> Result<Vec<(i64, String)>> {
         return Ok(Vec::new());
     }
     let db = open_write(file)?;
-    let mut st = db.prepare("SELECT id, text FROM notes WHERE owner = ?1 ORDER BY id")?;
+    let mut st = db.prepare("SELECT id, text FROM outbox WHERE owner = ?1 AND key IS NULL AND delivered_at IS NULL ORDER BY id")?;
     let it = st.query_map([owner], |r| Ok((r.get(0)?, r.get(1)?)))?;
     Ok(it.collect::<rusqlite::Result<_>>()?)
 }
@@ -333,7 +344,7 @@ pub fn notes(file: &Path, owner: &str) -> Result<Vec<(i64, String)>> {
 pub fn drop_notes(file: &Path, ids: &[i64]) -> Result<()> {
     let db = open_write(file)?;
     for id in ids {
-        db.execute("DELETE FROM notes WHERE id = ?1", [id])?;
+        db.execute("DELETE FROM outbox WHERE id = ?1", [id])?;
     }
     Ok(())
 }
@@ -448,15 +459,15 @@ pub fn untold_note(head: &Row, rows: &[&Row]) -> String {
     format!("Closed {} {} with no report: {}. Tell the person. Read a row with skiff ledger show UID.", head.kind, head.uid, named.join(", "))
 }
 
-/// Leaves `text` for the grand Skipper's watcher. Run [`NOTES`] first.
+/// Leaves `text` for the grand Skipper's watcher. Run [`OUTBOX`] first.
 pub fn add_note(db: &Connection, text: &str) -> Result<()> {
     add_note_for(db, GRAND, text)
 }
 
-/// Leaves `text` for the watcher of `owner`'s Skipper: it types the note as
-/// a `[watch]` line when the Skipper can take it. Run [`NOTES`] first.
+/// Leaves `text` for the watcher of `owner`'s Skipper: a note in the
+/// outbox, which goes in the next `[watch]` message. Run [`OUTBOX`] first.
 pub fn add_note_for(db: &Connection, owner: &str, text: &str) -> Result<()> {
-    db.execute(&format!("INSERT INTO notes (owner, text, at) VALUES (?1, ?2, {NOW})"), params![owner, text])?;
+    db.execute(&format!("INSERT INTO outbox (owner, text, at) VALUES (?1, ?2, {NOW})"), params![owner, text])?;
     Ok(())
 }
 
@@ -502,7 +513,7 @@ pub fn holds_open(r: &Row, with_tasks: &std::collections::HashSet<&str>) -> bool
 /// from naming it again. Returns the work heads it closed.
 pub fn auto_close(db: &mut Connection) -> Result<Vec<Row>> {
     use std::collections::{BTreeMap, HashSet};
-    db.execute_batch(NOTES)?;
+    db.execute_batch(OUTBOX)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let all = rows(&tx, "", None)?;
     let held: HashSet<String> = {

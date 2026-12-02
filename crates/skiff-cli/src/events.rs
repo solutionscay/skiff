@@ -29,7 +29,7 @@ enum Line {
     /// its message. `None` when it reports nothing any more.
     Status(Option<ProgramStatus>),
     /// A turn ended: a result to read.
-    Turn,
+    Turn(u64),
 }
 
 /// The part of a report a `status` line tells: progress and title alone
@@ -76,7 +76,7 @@ pub enum Until {
 impl Until {
     fn matches(self, line: &Line) -> bool {
         match (self, line) {
-            (Self::Turn, Line::Turn) | (Self::Exit, Line::Exit(_)) | (Self::Removed, Line::Removed) => true,
+            (Self::Turn, Line::Turn(_)) | (Self::Exit, Line::Exit(_)) | (Self::Removed, Line::Removed) => true,
             (Self::Blocked, Line::Status(Some(p))) => p.state == "blocked",
             (Self::Waiting, Line::State(s)) => *s == SessionState::Waiting,
             _ => false,
@@ -169,7 +169,7 @@ pub async fn events(c: &Client, args: &[String], json: bool, timeout: Option<f64
                 Line::Exit(code) => json!({ "event": "exit", "session": id, "name": name, "code": code }),
                 Line::Removed => json!({ "event": "removed", "session": id, "name": name }),
                 Line::Status(p) => json!({ "event": "status", "session": id, "name": name, "program_status": p }),
-                Line::Turn => json!({ "event": "turn", "session": id, "name": name }),
+                Line::Turn(seq) => json!({ "event": "turn", "session": id, "name": name, "seq": seq }),
             };
             println!("{v}");
         } else {
@@ -179,7 +179,7 @@ pub async fn events(c: &Client, args: &[String], json: bool, timeout: Option<f64
                 Line::Exit(None) => "exit".to_string(),
                 Line::Removed => "removed".to_string(),
                 Line::Status(p) => format!("status {}", status_text(p.as_ref())),
-                Line::Turn => "turn ended".to_string(),
+                Line::Turn(_) => "turn ended".to_string(),
             };
             print::table(&["", "", ""], &[vec![print::short_id(id).to_string(), name.to_string(), what]]);
         }
@@ -216,8 +216,8 @@ pub async fn events(c: &Client, args: &[String], json: bool, timeout: Option<f64
                     out.push((session.id.clone(), Line::Status(session.program_status.clone())));
                 }
             }
-            Ok(Event::TurnEnded { session }) if follows(&session) && !removed.contains(&session) => {
-                out.push((session.clone(), Line::Turn));
+            Ok(Event::TurnEnded { session, seq }) if follows(&session) && !removed.contains(&session) => {
+                out.push((session.clone(), Line::Turn(seq)));
             }
             Ok(Event::State { session, .. } | Event::Exit { session, .. }) if removed.contains(&session) => {}
             Ok(Event::State { session, state }) if follows(&session) => {

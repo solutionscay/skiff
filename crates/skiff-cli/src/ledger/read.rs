@@ -6,7 +6,7 @@ use std::path::Path;
 use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection, TransactionBehavior};
 use skiff_client::Client;
-use skiff_client::ledger::{add_note, auto_close, stored, handoffs_with_tasks, heads, holds_open, rows, session_closed, session_of, untold_note, NOTES, OPEN, OUTCOMES, WORKING};
+use skiff_client::ledger::{add_note, auto_close, stored, handoffs_with_tasks, heads, holds_open, rows, session_closed, session_of, untold_note, OUTBOX, OPEN, OUTCOMES, WORKING};
 use skiff_core::session::{SessionInfo, SessionState};
 
 use crate::clock::clock;
@@ -63,7 +63,7 @@ pub(super) fn unreported_at(file: &Path, owner: &str) -> Result<usize> {
 /// read it. A done hand-off with tasks is left out: it follows its tasks.
 /// Returns the rows that were open.
 pub(super) fn close_gone_in(db: &mut Connection, here: &Path, all: &[SessionInfo]) -> Result<Vec<Row>> {
-    db.execute_batch(NOTES)?;
+    db.execute_batch(OUTBOX)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let every = rows(&tx, "", None)?;
     let head = heads(&every);

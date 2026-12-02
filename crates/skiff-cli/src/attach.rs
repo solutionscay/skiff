@@ -8,7 +8,7 @@ use std::{
 
 use anyhow::{bail, Context, Result};
 use skiff_client::Client;
-use skiff_core::protocol::Event;
+use skiff_core::protocol::{Event, InputOrigin};
 use tokio::{
     signal::unix::{signal, SignalKind},
     sync::{broadcast::error::RecvError, mpsc},
@@ -282,7 +282,7 @@ pub async fn attach(c: &Client, arg: &str, mut drops: Option<Drops>) -> Result<(
                             Piece::Keys(k) => k,
                             Piece::Paste(text) => {
                                 match drops.as_mut().expect("only drops find pastes").paste(&text).await {
-                                    Ok(send) => c.write_now(&id, send)?,
+                                    Ok(send) => c.write_now(&id, send, InputOrigin::Terminal)?,
                                     Err(why) => {
                                         if let Some((cols, rows)) = size() {
                                             let mut err = std::io::stderr();
@@ -300,7 +300,7 @@ pub async fn attach(c: &Client, arg: &str, mut drops: Option<Drops>) -> Result<(
                         });
                         let (send, held) = guard.filter(&k[..cut.unwrap_or(k.len())], Instant::now());
                         if !send.is_empty() {
-                            c.write_now(&id, send)?;
+                            c.write_now(&id, send, InputOrigin::Terminal)?;
                         }
                         if cut.is_some() {
                             detach = true;

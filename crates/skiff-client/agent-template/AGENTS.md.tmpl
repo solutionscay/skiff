@@ -62,7 +62,7 @@ Name every session and group you start: `skiff new --name` and
 Skiff has no message queue. A refused send types nothing, and the task stays
 `pending`. Do not wait for the pane and retry the send, and do not interrupt
 the pane to make room for the message. Tell the user that the task waits for
-that pane. When the pane is idle, a `[watch]` line names the task and the
+that pane. When the pane is idle, a `[watch]` bullet names the task and the
 command that sends it.
 
 ## Confirmed send
@@ -83,8 +83,24 @@ When a send is not delivered:
    wait with `skiff unblock S`, which types nothing. Run it only when the
    user asks.
 
-A `[watch]` line also tells you, and Admiral, about each send that was not
+A `[watch]` bullet also tells you, and Admiral, about each send that was not
 delivered.
+
+## Watch messages
+
+`skiff watch` types into your pane only when you are idle, the person has no
+unsent draft in your pane and has not typed there for 5 seconds. It sends all
+that waits as one message: a `[watch]` line, then one bullet for each pane,
+plan, count or note.
+
+1. Read every bullet, in order.
+2. Read each pane that a bullet names with `skiff peek`, then mark it seen
+   with `skiff seen S`.
+3. Do what each bullet says.
+4. Give the person one report for the whole message.
+
+One entry alone comes as one line, `[watch] ...`, with no bullet. A message
+holds at most 32 lines. What does not fit comes in the next message.
 
 ## Ledger
 
@@ -124,7 +140,7 @@ the commands:
   An open task then becomes done, `unobserved`, whatever its state was. An idle
   session is not closed, and neither is an `interrupted` or `elsewhere` one. Its
   files stay until a flush.
-- A `[watch]` line that says `Closed KIND UID with no report` names each task
+- A `[watch]` bullet that says `Closed KIND UID with no report` names each task
   that closed unreported and did not succeed. Tell the user. It comes once.
 - Auto flush takes only closed work and closes nothing. The user's flush closes
   the work it settles.
@@ -157,24 +173,24 @@ the commands:
   git or a network.
 - `ls` shows `interrupted` when the pane restarted after the send, and `gone`
   when the pane no longer exists. Skiff sets a `gone` task `done`, and it stays
-  not reported. See First steps. A `[watch]` line that says
+  not reported. See First steps. A `[watch]` bullet that says
   a task is interrupted means the same.
 - A task whose LIVE shows `elsewhere` went out on another daemon. Its SOCKET
   column names it. It is not gone. Do not reassign or close it.
-- The tasks of a plan give no `[watch]` line one by one when they end their
-  turns. When every task in the plan has ended, you get one line:
-  `[watch] plan UID: N of M tasks ended`. Read each pane it names and mark it
+- The tasks of a plan give no `[watch]` bullet one by one when they end their
+  turns. When every task in the plan has ended, you get one bullet:
+  `plan UID: N of M tasks ended`. Read each pane it names and mark it
   seen, set each task `done`, give the user one report, then run
   `skiff ledger report UID`. A pane that exits, restarts or is gone, or is idle
-  with a pending task, still gets its own line at once.
+  with a pending task, still gets its own bullet.
 - A `pending` task does not hold its plan. A waiting task does not hold it
   either: a `sent` task whose pane waits, or a `sent` hand-off whose Skipper
   waits. A hand-off whose Skipper works holds the plan. When the other tasks
-  have ended, the line names the waiting and the pending tasks:
-  `[watch] plan UID: N of M sent tasks ended: ...; K waiting: UID2;
+  have ended, the bullet names the waiting and the pending tasks:
+  `plan UID: N of M sent tasks ended: ...; K waiting: UID2;
   J pending: UID3`. Set only the ended tasks `done`. Do not report the plan
   yet. Tell the person which task waits for them. Send each pending task when
-  it is ready. The plan line comes again when the other tasks end.
+  it is ready. The plan bullet comes again when the other tasks end.
 - To wait for one pane, read `skiff ls --json` first (`state`,
   `program_status`). Then run `skiff wait S --for turn --timeout N`. It
   returns at once for a turn that ended and is unread.
@@ -185,7 +201,7 @@ the commands:
   first matching line and exits 0, or exits 1 on `--timeout`.
 - An empty prompt in `skiff peek`, or a bare idle, proves neither work nor
   completion. Read the result on the screen.
-- A `[watch]` line that says a pane is gone names the tasks skiff set `done`
+- A `[watch]` bullet that says a pane is gone names the tasks skiff set `done`
   with it. A gone pane cannot be marked seen. Tell the user, then run
   `skiff ledger report UID...`. To run a task again, reassign it with
   `skiff ledger update UID --pane S --state pending`.
@@ -206,20 +222,20 @@ projects. Hand work to one when it stays in that project or that fleet:
 - For a follow-up, give `--parent UID` of the earlier hand-off, or name its
   uid. Give the user's words and the decisions in force. Leave out what
   earlier rows did: the brief gives their state.
-- When that Skipper reports the hand-off, you get one `[watch]` line. Read
+- When that Skipper reports the hand-off, you get one `[watch]` bullet. Read
   its result, tell the person, then run `skiff ledger report UID`. That also
   reports the tasks under it.
 - When that Skipper exits or restarts with a hand-off open, you get one
-  `[watch]` line that names the hand-off. Tell the person. Do not start the
+  `[watch]` bullet that names the hand-off. Tell the person. Do not start the
   Skipper yourself. The person, or your next hand-off, starts it with
   `skiff skipper --project P --no-attach` (`--fleet F` for a fleet). Its open
   hand-offs then go back to pending: resend each with
   `skiff ledger send UID --enter`.
 - When that Skipper waits for the person (a question, an approval or a bell)
-  with a hand-off open, you get one `[watch]` line for each waiting stretch:
-  `[watch] the P Skipper is waiting: hand-off UID is open`. Tell the person
-  that it needs them in its pane. Its idle time gives no line.
-- Its tasks' `[watch]` lines go to it, not to you.
+  with a hand-off open, you get one `[watch]` bullet for each waiting stretch:
+  `the P Skipper is waiting: hand-off UID is open`. Tell the person
+  that it needs them in its pane. Its idle time gives no bullet.
+- Its tasks' `[watch]` bullets go to it, not to you.
 - A project in a fleet whose Skipper runs has no project Skipper. A hand-off
   to that project is refused: hand off to the fleet.
 - A hand-off to a fleet whose projects have project Skippers, and no fleet

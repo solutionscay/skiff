@@ -594,6 +594,7 @@ export const zh = {
   "skiffAgent.watchRuns": "skiff watch 自 {time} 起为 {name} 运行。",
   "skiffAgent.watchMissing": "没有为 {name} 运行的监视器。{name} 不会知道它的窗格何时完成。Skiff 每 30 秒尝试启动一次。",
   "skiffAgent.watchMissingError": "没有为 {name} 运行的监视器。{name} 不会知道它的窗格何时完成。Skiff 每 30 秒尝试启动一次。上次启动失败：{error}。",
+  "skiffAgent.watchHeld": "监视器消息自 {time} 起等待 {name}：{message}。",
   "skiffAgent.watchLedger": "监视器无法读取 Ledger：{message}。",
   "skiffAgent.watchLine": "{time} 时，一行监视器消息没有开始新一轮。它可能在 {name} 的输入框中。",
   "skiffAgent.hostTooOld": "{host} 无法启动 {name}。其 Skiff 版本太旧。",
