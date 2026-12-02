@@ -121,8 +121,6 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   root.hidden = true;
   const main = h("div", "rec-main");
   const scroll = h("div", "rec-scroll");
-  // A Linux pinch zooms here as Ctrl+wheel (platform/pinch.ts).
-  scroll.dataset.pinch = "";
   const head = h("div", "rec-head");
   const headName = h("div", "rec-head-name");
   const axis = h("div", "rec-axis");
@@ -1229,7 +1227,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     strip.addEventListener("pointercancel", up);
   });
 
-  // ---- Lanes: drag to move the window; Ctrl+wheel or a pinch zooms at the pointer; Shift+wheel moves it ----
+  // ---- Lanes: drag to move the window; Ctrl+wheel zooms at the pointer; Shift+wheel moves it ----
 
   /** A drag on the lanes just ended: the click it makes does not select. */
   let dragClick = false;

@@ -69,7 +69,7 @@ export function attachPointer(missionState: BoardState, canvas: HTMLElement, roo
   };
   canvas.addEventListener("pointerup", endPan);
   canvas.addEventListener("pointercancel", endPan);
-  // The wheel pans. With Ctrl (or a pinch), it zooms at the pointer. Shift+wheel pans sideways.
+  // The wheel pans. With Ctrl, it zooms at the pointer. Shift+wheel pans sideways.
   canvas.addEventListener(
     "wheel",
     (e) => {

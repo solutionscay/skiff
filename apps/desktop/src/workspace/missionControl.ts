@@ -22,7 +22,7 @@
  * The layout (missionControl/grid.ts) comes from the data alone: each
  * cluster a tidy tree, the clusters in a fixed grid in the sidebar's order,
  * Admiral's trunk down the left. Nothing is dragged; the window size is never
- * an input. Drag or the wheel pans, Ctrl+wheel and pinch zoom at the pointer,
+ * an input. Drag or the wheel pans, Ctrl+wheel zooms at the pointer,
  * Home fits. A click on a cluster's head lights it. The panel's fold persists
  * on this computer, per Host.
  *
@@ -85,8 +85,6 @@ document.body.appendChild(root);
 const fault = h("div", "mission-fault");
 fault.hidden = true;
 const canvas = h("div", "mission-canvas");
-// A Linux pinch zooms here as Ctrl+wheel (platform/pinch.ts).
-canvas.dataset.pinch = "";
 const world = h("div", "mission-world");
 const ticks = h("div", "mission-ticks");
 mountEdges(ticks);

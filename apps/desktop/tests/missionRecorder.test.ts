@@ -519,7 +519,7 @@ test("a box dragged against an end of the strip pans the strip with it; a wider 
   assert.ok(Math.abs((c2.e - c2.s) / span - (M.range(w2, NOW).end - M.range(w2, NOW).start) / (r.end - r.start)) < 1e-9);
 });
 
-test("Ctrl+wheel or a pinch zooms around the pointer: the time under it keeps its place", () => {
+test("Ctrl+wheel zooms around the pointer: the time under it keeps its place", () => {
   const reach = NOW - 30 * 24 * HOUR;
   const w: M.Win = { len: HOUR, at: NOW - 5 * HOUR, follow: false };
   const r = M.range(w, NOW);
