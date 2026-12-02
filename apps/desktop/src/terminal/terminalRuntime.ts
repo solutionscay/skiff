@@ -6,6 +6,7 @@ import { SearchAddon } from "@xterm/addon-search";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
 
+import { remoteWheelInput } from "./remoteWheel";
 import { handleOsc52 } from "./osc52";
 import { park } from "./terminalHost";
 
@@ -181,11 +182,20 @@ async function createPane(id: string): Promise<Pane> {
     return appKey(e) === null;
   });
 
-  term.onData((data) => {
+  const send = (data: string) => {
     if (inputOff) return;
     const sent = traceSend(id);
     hostInvoke("session_terminal", "pty_write", { session: id, data }, info?.hostId).then(sent, console.error);
-  });
+  };
+  if (route?.endpoint) {
+    term.onData(remoteWheelInput(term, send, () => {
+      const owner = pageRoute();
+      const stream = pane.stream;
+      return () => !inputOff && accepts(owner) && panes.get(id) === pane && !pane.parked && pane.stream === stream;
+    }));
+  } else {
+    term.onData(send);
+  }
   term.onRender(() => traceRender(id));
 
   const pane: Pane = { hostId: info?.hostId, el, term, fit, search, parked: false, stream: 0, wrote: 0, unacked: 0, acking: false, sub: Promise.resolve() };
