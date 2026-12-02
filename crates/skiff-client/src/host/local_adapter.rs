@@ -121,7 +121,7 @@ impl HostConnection {
     }
 
     /// An in-process local adapter. It may advertise only the capabilities
-    /// its sources serve; M1e adds `session_terminal@1` with a TerminalSource,
+    /// its sources serve; M1e adds `session_terminal@2` with a TerminalSource,
     /// M1g `session_lifecycle@1` and `session_groups@1`, M3 `session_agents@1`,
     /// and `program_status@1` with the inventory, when skiffd reads OSC 7501.
     /// Never `sessions@1`.

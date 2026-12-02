@@ -280,66 +280,136 @@ pub fn session_state(claim: Option<State>, current: SessionState) -> SessionStat
     }
 }
 
-/// Whether the change from `old` to `new` ends a turn, a result to read:
-/// `done` or `error` that was not already said. `idle` ends none; the
-/// program is ready, or the user turned its prompt down.
-pub fn ends_turn(old: Option<State>, new: Option<State>) -> bool {
-    matches!(new, Some(State::Done | State::Error)) && old != new
+/// How a turn ended, as [`skiff_core::session::Turn::end`] names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    Done,
+    Error,
+    /// The report went from `working` back to `idle`.
+    Stopped,
+    /// No report: the output went quiet.
+    Quiet,
 }
 
-/// What a program's reports say about its turns beyond each report. Some
-/// programs never say `done` (OpenCode 2.2.5 ends a turn with `idle`), so
-/// for them a turn's end is read from `working` going back to `idle`.
+impl End {
+    pub fn name(self) -> &'static str {
+        match self {
+            End::Done => "done",
+            End::Error => "error",
+            End::Stopped => "stopped",
+            End::Quiet => "quiet",
+        }
+    }
+}
+
+/// What one step of the reports did to the program's turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TurnStep {
+    None,
+    Opened,
+    /// The turn closed. `Some`: it counts as a turn that ended, a result to
+    /// read. `None`: the program stopped with nothing to read.
+    Closed(Option<End>),
+}
+
+impl TurnStep {
+    /// The step ended a turn that counts.
+    pub fn ended(self) -> bool {
+        matches!(self, TurnStep::Closed(Some(_)))
+    }
+}
+
+/// The turns of a program that reports its state: the one rule that opens
+/// and closes them. See [`skiff_core::session::Turn`] for what a client reads.
+///
+/// Some programs never say `done` (OpenCode 2.2.5 ends a turn with `idle`),
+/// and one that does says `idle`, not `done`, for a turn the user
+/// interrupted (Claude Code, Codex, Grok, Antigravity on Esc). So `working`
+/// back to `idle` closes a turn as well.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Turns {
-    /// The program said `done` or `error` once: only those end its turns.
-    done_capable: bool,
-    /// The input count when the program last went idle, or first reported.
+    /// The input count when the program last went idle or ended a turn, or
+    /// first reported.
     idle_input: Option<u64>,
     /// The current working stretch: when it began (Unix ms) and the output
-    /// count then.
+    /// count then. None for work that resumed after a prompt.
     working: Option<(u64, u64)>,
+    /// A turn is open.
+    #[serde(default)]
+    open: bool,
+    /// The last close was a `done` or `error`: work with no input after it
+    /// is background work.
+    #[serde(default)]
+    after_done: bool,
 }
 
 impl Turns {
     /// Steps from the root state `old` to `new` at `now` (Unix ms), with
-    /// the session's input and output counts. True when that ends a turn:
-    /// a `done` or `error` (see [`ends_turn`]); or, for a program that has
-    /// never said either, `working` back to `idle` when the stretch
-    /// - lasted at least [`crate::session::MIN_TURN_MS`] and printed, and
-    /// - followed the user's input since the program was last idle.
+    /// the session's input and output counts.
     ///
-    /// A prompt turned down (`blocked` to `idle`, or back through a short
-    /// `working`) and the program's own startup work are no turn.
-    pub fn step(
-        &mut self,
-        old: Option<State>,
-        new: Option<State>,
-        now: u64,
-        input: u64,
-        output: u64,
-    ) -> bool {
+    /// Opens a turn when the program says `working` and none is open. Not
+    /// after a `done` or `error` with no input since: that is work the
+    /// program left running (Claude Code's "1 shell still running"). Input
+    /// that comes during such work opens the turn at the next report.
+    ///
+    /// Closes it, as a turn that counts:
+    /// - with `done` or `error` that was not already said, open turn or not;
+    /// - with `working` back to `idle`, when the stretch lasted at least
+    ///   [`crate::session::MIN_TURN_MS`], printed, and followed the user's
+    ///   input since the program was last idle or ended a turn.
+    ///
+    /// Closes it with nothing to read: a prompt turned down (`blocked` to
+    /// `idle`, or back through `working`), the program's own startup work,
+    /// and the end of its reports.
+    pub fn step(&mut self, old: Option<State>, new: Option<State>, now: u64, input: u64, output: u64) -> TurnStep {
         let idle_input = *self.idle_input.get_or_insert(input);
-        if matches!(new, Some(State::Done | State::Error)) {
-            self.done_capable = true;
+        let mut step = TurnStep::None;
+        match new {
+            Some(State::Done | State::Error) if old != new => {
+                step = TurnStep::Closed(Some(if new == Some(State::Done) { End::Done } else { End::Error }));
+                self.open = false;
+                self.after_done = true;
+            }
+            Some(State::Done | State::Error) => {}
+            Some(State::Idle) => {
+                let counts = old == Some(State::Working)
+                    && self.working.is_some_and(|(at, out)| {
+                        now.saturating_sub(at) >= crate::session::MIN_TURN_MS && output > out && input > idle_input
+                    });
+                if counts {
+                    step = TurnStep::Closed(Some(End::Stopped));
+                } else if self.open {
+                    step = TurnStep::Closed(None);
+                }
+                self.open = false;
+                self.after_done = false;
+            }
+            Some(State::Working) => {
+                let background = self.after_done && input == idle_input;
+                if !self.open && !background {
+                    self.open = true;
+                    step = TurnStep::Opened;
+                }
+            }
+            Some(State::Blocked) => {}
+            None => {
+                if self.open {
+                    step = TurnStep::Closed(None);
+                }
+                self.open = false;
+            }
         }
-        let mut ended = ends_turn(old, new);
-        if old == Some(State::Working) && new == Some(State::Idle) && !self.done_capable {
-            ended = self.working.is_some_and(|(at, out)| {
-                now.saturating_sub(at) >= crate::session::MIN_TURN_MS
-                    && output > out
-                    && input > idle_input
-            });
-        }
+        // Work that resumes after a prompt is the prompt's answer: a denial
+        // goes back to idle through it, and ends no turn.
         if new == Some(State::Working) && old != new {
-            self.working = Some((now, output));
+            self.working = (old != Some(State::Blocked)).then_some((now, output));
         } else if new != Some(State::Working) {
             self.working = None;
         }
-        if new == Some(State::Idle) {
+        if matches!(new, Some(State::Idle | State::Done | State::Error)) {
             self.idle_input = Some(input);
         }
-        ended
+        step
     }
 }
 

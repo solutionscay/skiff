@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::wire::bytes;
-use crate::{AgentEdit, Group, HostFileScope, HostWho, ProjectEdit, ProjectFleet, ReadPurpose, SessionSpec, SkipperEdit, UsageRefresh};
+use crate::{AgentEdit, Group, HostFileScope, HostWho, InputOrigin, ProjectEdit, ProjectFleet, ReadPurpose, SessionSpec, SkipperEdit, UsageRefresh};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
@@ -39,6 +39,7 @@ pub enum Request {
         data: Vec<u8>,
         #[serde(default)]
         paste: bool,
+        origin: InputOrigin,
     },
     /// Answers `session` with the new row. Not retried after a timeout:
     /// the session may have started.

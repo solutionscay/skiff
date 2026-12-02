@@ -74,9 +74,9 @@ async fn echo_times_start_at_the_first_unanswered_write() {
     let info = pool.create(spec).unwrap();
     let mut output = pool.get(&info.id).unwrap().output.subscribe();
     tokio::time::sleep(Duration::from_millis(300)).await;
-    pool.write(&info.id, b"a").unwrap();
+    pool.write(&info.id, b"a", skiff_core::protocol::InputOrigin::Terminal).unwrap();
     tokio::time::sleep(Duration::from_millis(250)).await;
-    pool.write(&info.id, b"b\n").unwrap();
+    pool.write(&info.id, b"b\n", skiff_core::protocol::InputOrigin::Terminal).unwrap();
 
     let mut bytes = Vec::new();
     let mut echo = None;

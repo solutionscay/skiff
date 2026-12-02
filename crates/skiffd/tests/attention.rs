@@ -78,7 +78,7 @@ async fn a_command_that_ends_in_a_shell_leaves_it_unread() {
     let info = bash(&pool);
     until(&pool, &info.id, 6, "shell did not go idle", |i| i.state == SessionState::Idle).await;
     assert!(!pool.get(&info.id).unwrap().info().unread);
-    pool.write(&info.id, b"sleep 1.5; echo built\r").unwrap();
+    pool.write(&info.id, b"sleep 1.5; echo built\r", skiff_core::protocol::InputOrigin::Terminal).unwrap();
     let done = until(&pool, &info.id, 6, "the command's end did not set unread", |i| i.unread).await;
     assert_eq!(done.state, SessionState::Idle);
     pool.seen(&info.id).unwrap();
@@ -97,7 +97,7 @@ async fn a_program_that_rings_the_bell_waits_until_input() {
         })
         .unwrap();
     until(&pool, &info.id, 5, "the bell did not set waiting", |i| i.state == SessionState::Waiting).await;
-    pool.write(&info.id, b"y").unwrap();
+    pool.write(&info.id, b"y", skiff_core::protocol::InputOrigin::Terminal).unwrap();
     until(&pool, &info.id, 2, "input did not answer the bell", |i| i.state != SessionState::Waiting).await;
     pool.kill(&info.id).unwrap();
 }
@@ -136,7 +136,7 @@ sleep 30"#,
     let ready = until(&pool, &info.id, 8, "the agent did not go idle after it started", |i| i.state == SessionState::Idle).await;
     assert!(!ready.unread, "an agent that only started got the unread flag");
 
-    pool.write(&info.id, b"do it\n").unwrap();
+    pool.write(&info.id, b"do it\n", skiff_core::protocol::InputOrigin::Terminal).unwrap();
     until(&pool, &info.id, 8, "the approval prompt did not set waiting", |i| i.state == SessionState::Waiting).await;
     // The prompt stays for as long as it is on the screen.
     tokio::time::sleep(Duration::from_millis(3500)).await;
@@ -144,13 +144,13 @@ sleep 30"#,
     assert_eq!(asked.state, SessionState::Waiting);
     assert!(!asked.unread, "a prompt is a bell, not a result");
 
-    pool.write(&info.id, b"\n").unwrap();
+    pool.write(&info.id, b"\n", skiff_core::protocol::InputOrigin::Terminal).unwrap();
     until(&pool, &info.id, 4, "the answer did not end waiting", |i| i.state == SessionState::Working).await;
     let done = until(&pool, &info.id, 10, "the end of the turn did not set unread", |i| i.unread).await;
     assert_eq!(done.state, SessionState::Idle);
 
     pool.seen(&info.id).unwrap();
-    pool.write(&info.id, b"\n").unwrap();
+    pool.write(&info.id, b"\n", skiff_core::protocol::InputOrigin::Terminal).unwrap();
     until(&pool, &info.id, 4, "the recap did not count as output", |i| i.state == SessionState::Working).await;
     let recap = until(&pool, &info.id, 8, "the agent did not go idle after the recap", |i| i.state == SessionState::Idle).await;
     assert!(!recap.unread, "text with no busy line set the unread flag");
@@ -193,7 +193,7 @@ async fn a_retired_skipper_loses_its_mark_at_once_and_ends_when_idle() {
     let plain = bash(&pool);
     assert!(pool.retire(&plain.id).is_err());
     // It works: the mark goes now, the session stays until its turn ends.
-    pool.write(&info.id, b"/bin/sh -c 'for i in 1 2 3 4 5 6 7 8; do echo tick; sleep 0.3; done'\r").unwrap();
+    pool.write(&info.id, b"/bin/sh -c 'for i in 1 2 3 4 5 6 7 8; do echo tick; sleep 0.3; done'\r", skiff_core::protocol::InputOrigin::Terminal).unwrap();
     until(&pool, &info.id, 4, "shell did not work", |i| i.state == SessionState::Working).await;
     pool.retire(&info.id).unwrap();
     let now = pool.get(&info.id).unwrap().info();

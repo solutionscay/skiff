@@ -2336,19 +2336,31 @@ session data. Claude Code, Codex, Grok and Antigravity send them.
 - While a live root record exists, it decides: `working` is working,
   `blocked` is waiting, `idle`, `done` and `error` are idle. The screen
   rules, the title rules, the bell and the idle timer wait.
-- `done` and `error` end a turn: `TurnEnded`, and the pane is unread.
-- `idle` ends a turn only for a program that has never said `done` or
-  `error` (OpenCode 2.2.5 ends turns with `idle`). Then `working` back to
-  `idle` ends one when all of these are true:
-  - the user typed since the program was last idle: its own startup work
-    is no turn;
-  - the working stretch lasted at least 1.5 s and printed.
-
-  So a prompt turned down is no result: `blocked` straight to `idle`, or
-  `blocked` to a short `working` and then `idle`.
-
-  Once a program says `done` or `error`, `idle` never ends its turns. This
-  is kept per program: the records' process group.
+- **Turns.** skiffd counts each session's turns in `SessionInfo.turn`
+  (`InventorySession.turn`): `{ seq, open, end?, started_at, ended_at }`.
+  `seq` only goes up, and `TurnEnded` carries it, so a client reads a
+  turn's end from the count and loses none to a lag or a reload. One rule
+  opens and closes a turn:
+  - It opens when the root record goes to `working`. With no report, it
+    opens when the state goes to working.
+  - `blocked` keeps it open.
+  - `done` and `error` close it and count: `end` is `done` or `error`, the
+    pane is unread.
+  - `working` back to `idle` closes it. It counts, with `end: "stopped"`,
+    when all of these are true: the user typed since the program was last
+    idle or ended a turn; the working stretch lasted at least 1.5 s; it
+    printed. This is a turn the person interrupted (Claude Code, Codex,
+    Grok and Antigravity say `idle`, not `done`), and every turn of a
+    program that never says `done` (OpenCode).
+  - Its own startup work, and a prompt turned down (`blocked` straight to
+    `idle`, or `blocked` to `working` and then `idle`), close the turn with
+    nothing to read: `seq` stays.
+  - Work a program reports after a `done` or `error` with no input since is
+    background work (Claude Code's "1 shell still running"). The state shows
+    working, and no turn is open. Input during it opens a turn at the next
+    report.
+  - With no report, the idle timer closes the turn with `end: "quiet"`,
+    and a shell's prompt closes it with `end: "done"`.
 - **Process group.** The records belong to the process group in front of
   the PTY when they came. A report under another group starts new records.
   Another group in front ends the old records.

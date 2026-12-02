@@ -32,6 +32,10 @@ pub enum SessionUpdate {
     },
     TurnEnded {
         session: String,
+        /// The turn's number: the session's `turn.seq` after it ended. 0
+        /// from a Host that does not count turns.
+        #[serde(default)]
+        seq: u64,
     },
     SessionUpdated {
         session: InventorySession,

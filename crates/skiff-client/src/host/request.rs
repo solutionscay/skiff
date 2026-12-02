@@ -117,8 +117,9 @@ impl HostConnection {
                                     session,
                                     data,
                                     paste,
+                                    origin,
                                 } => terminal
-                                    .input(session, data.clone(), *paste)
+                                    .input(session, data.clone(), *paste, *origin)
                                     .map(|()| Response::Ok),
                                 _ => unreachable!(),
                             }

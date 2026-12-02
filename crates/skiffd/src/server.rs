@@ -215,14 +215,14 @@ pub async fn handle(stream: UnixStream, pool: Arc<SessionPool>) -> Result<()> {
                 }
                 continue;
             }
-            Request::Write { session, data, paste } => match if paste { pool.paste(&session, &data) } else { pool.write(&session, &data) } {
+            Request::Write { session, data, paste, origin } => match if paste { pool.paste(&session, &data, origin) } else { pool.write(&session, &data, origin) } {
                 Ok(()) => Response::Ok,
                 Err(e) => error(e),
             },
-            Request::Submit { session, data, paste, enter, expect } => {
-                match pool.submit(&session, &data, paste, enter, expect) {
-                    Ok(true) => Response::Ok,
-                    Ok(false) => Response::Refused,
+            Request::Submit { session, data, paste, enter, expect, gate } => {
+                match pool.submit_gated(&session, &data, paste, enter, expect, gate) {
+                    Ok(None) => Response::Ok,
+                    Ok(Some(why)) => Response::Refused { why },
                     Err(e) => error(e),
                 }
             }

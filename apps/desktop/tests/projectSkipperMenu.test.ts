@@ -9,7 +9,7 @@ const LOCAL_ADAPTER = [...readFileSync(new URL("../src-tauri/src/connection.rs",
   .matchAll(/"([^"]+)"/g)].map((m) => m[1]);
 
 /** An old skiffd and its skiff-host: neither knows skipper_run. */
-const OLD_HOST = ["session_inventory@1", "session_screen@1", "session_updates@1", "session_terminal@1", "session_lifecycle@1", "session_groups@1",
+const OLD_HOST = ["session_inventory@1", "session_screen@1", "session_updates@1", "session_terminal@2", "session_lifecycle@1", "session_groups@1",
   "projects@1", "git_status@1", "project_config@1", "worktrees@1", "files@1", "ledger@1", "skipper@1"];
 
 /** The real menus, hostCaps and skiffAgent modules over a fake `invoke`. */

@@ -118,16 +118,16 @@ async fn reload_keeps_the_process_and_the_whole_terminal() {
     let mut out = c.output(&s.id);
     c.subscribe(&s.id).await.unwrap();
     // No echo and no prompt: only what printf prints reaches the terminal.
-    c.write(&s.id, b"stty -echo; PS1=''; for i in 1 2 3 4 5 6 7 8; do echo line-$i; done\r".to_vec()).await.unwrap();
+    c.write(&s.id, b"stty -echo; PS1=''; for i in 1 2 3 4 5 6 7 8; do echo line-$i; done\r".to_vec(), skiff_core::protocol::InputOrigin::Terminal).await.unwrap();
     wait_for(&mut out, "line-8").await;
     // A target that cannot adopt is refused, and the daemon carries on.
     let err = c.reload(Some("/bin/true".into())).await.unwrap_err();
     assert!(err.to_string().contains("does not support reload"), "{err:#}");
-    c.write(&s.id, b"echo still-$((1+1))\r".to_vec()).await.unwrap();
+    c.write(&s.id, b"echo still-$((1+1))\r".to_vec(), skiff_core::protocol::InputOrigin::Terminal).await.unwrap();
     wait_for(&mut out, "still-2").await;
 
     // The alternate screen, paste and mouse modes, then half of ESC[31m.
-    c.write(&s.id, b"printf '\\033[?1049h\\033[?2004h\\033[?1000hALT-SCREEN\\033[3'\r".to_vec()).await.unwrap();
+    c.write(&s.id, b"printf '\\033[?1049h\\033[?2004h\\033[?1000hALT-SCREEN\\033[3'\r".to_vec(), skiff_core::protocol::InputOrigin::Terminal).await.unwrap();
     wait_for(&mut out, "ALT-SCREEN").await;
 
     let fds = open_fds(daemon.child.id());
@@ -153,7 +153,7 @@ async fn reload_keeps_the_process_and_the_whole_terminal() {
     // The same shell answers, and the parser finishes ESC[31m.
     let mut out = c.output(&s.id);
     c.subscribe(&s.id).await.unwrap();
-    c.write(&s.id, b"printf '1mRED\\033[0m'; echo; echo pid-$$\r".to_vec()).await.unwrap();
+    c.write(&s.id, b"printf '1mRED\\033[0m'; echo; echo pid-$$\r".to_vec(), skiff_core::protocol::InputOrigin::Terminal).await.unwrap();
     wait_for(&mut out, &format!("pid-{}", s.pid.unwrap())).await;
     let snap = snapshot(&c, &s.id).await;
     assert!(snap.contains("ALT-SCREEN\x1b[0;31mRED"), "{snap:?}");
@@ -161,7 +161,7 @@ async fn reload_keeps_the_process_and_the_whole_terminal() {
     // Leaving the alternate screen brings the primary screen back whole.
     let mut out = c.output(&s.id);
     c.subscribe(&s.id).await.unwrap();
-    c.write(&s.id, b"printf '\\033[?1049l'; echo after-$((2+2))\r".to_vec()).await.unwrap();
+    c.write(&s.id, b"printf '\\033[?1049l'; echo after-$((2+2))\r".to_vec(), skiff_core::protocol::InputOrigin::Terminal).await.unwrap();
     wait_for(&mut out, "after-4").await;
     let snap = snapshot(&c, &s.id).await;
     assert!(snap.contains("line-1") && snap.contains("line-8") && snap.contains("after-4"), "{snap:?}");
@@ -212,7 +212,7 @@ async fn reload_reaps_each_child_once_and_rolls_back_cleanly() {
     // Input the program never reads: the drain times out and nothing changes.
     let stuck = shell(&c, &daemon.dir, "stty raw -echo; sleep 30").await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    c.write(&stuck.id, vec![b'x'; 256 * 1024]).await.unwrap();
+    c.write(&stuck.id, vec![b'x'; 256 * 1024], skiff_core::protocol::InputOrigin::Terminal).await.unwrap();
     let err = c.reload(None).await.unwrap_err();
     assert!(err.to_string().contains("did not reach its terminal"), "{err:#}");
     c.kill(&stuck.id).await.unwrap();

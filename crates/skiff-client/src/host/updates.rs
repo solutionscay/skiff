@@ -23,7 +23,7 @@ pub(super) fn project_update(value: core::Event) -> Result<SessionUpdate, Error>
         core::Event::SessionCreated { session } => SessionUpdate::SessionCreated {
             session: project_session(session)?,
         },
-        core::Event::TurnEnded { session } => SessionUpdate::TurnEnded { session },
+        core::Event::TurnEnded { session, seq } => SessionUpdate::TurnEnded { session, seq },
         core::Event::SessionUpdated { session } => SessionUpdate::SessionUpdated {
             session: project_session(session)?,
         },
@@ -53,7 +53,7 @@ pub(super) fn restore_update(value: SessionUpdate) -> core::Event {
         SessionUpdate::SessionCreated { session } => core::Event::SessionCreated {
             session: restore_session(session),
         },
-        SessionUpdate::TurnEnded { session } => core::Event::TurnEnded { session },
+        SessionUpdate::TurnEnded { session, seq } => core::Event::TurnEnded { session, seq },
         SessionUpdate::SessionUpdated { session } => core::Event::SessionUpdated {
             session: restore_session(session),
         },

@@ -3,6 +3,7 @@ use skiff_core::{group::Group, project::AgentInfo, session::{SessionInfo, Sessio
 use crate::routes::Routed;
 use skiff_client::host::local::{legacy_agents, legacy_create, legacy_delete_group, legacy_groups, legacy_order_groups, legacy_kill, legacy_rename, legacy_save_group, legacy_seen, legacy_set_theme};
 use crate::{connection::{blocking, ensure_client, err}, input::Sent};
+use skiff_host_api::InputOrigin;
 
 #[tauri::command]
 pub(crate) async fn list_sessions(app: Routed) -> Result<Vec<SessionInfo>, String> {
@@ -34,12 +35,12 @@ pub(crate) async fn create_session(app: Routed, mut spec: SessionSpec) -> Result
 /// While a reload runs, or before a connection is up, the input waits in
 /// the bridge, in order.
 #[tauri::command]
-pub(crate) fn pty_write(app: Routed, session: String, data: String) -> Result<(), String> {
+pub(crate) fn pty_write(app: Routed, session: String, data: String, origin: InputOrigin) -> Result<(), String> {
     let live = app.live.lock().unwrap().clone().filter(|c| !c.is_closed());
     if app.remote() {
-        return remote_input(live.as_deref(), &session, data.into_bytes());
+        return remote_input(live.as_deref(), &session, data.into_bytes(), origin);
     }
-    match app.input.write(live.as_deref(), &session, data.into_bytes()).map_err(err)? {
+    match app.input.write(live.as_deref(), &session, data.into_bytes(), origin).map_err(err)? {
         Sent::Done | Sent::Held => {}
         // No connection yet. Rare: connect, then send what waits.
         Sent::Connect => {
@@ -54,9 +55,9 @@ pub(crate) fn pty_write(app: Routed, session: String, data: String) -> Result<()
 
 /// Input to a remote Host is never held: while the link is down it is off,
 /// and what is refused is gone. It never arrives late or twice.
-fn remote_input(live: Option<&skiff_client::host::HostConnection>, session: &str, data: Vec<u8>) -> Result<(), String> {
+fn remote_input(live: Option<&skiff_client::host::HostConnection>, session: &str, data: Vec<u8>, origin: InputOrigin) -> Result<(), String> {
     let Some(c) = live else { return Err(INPUT_OFF.into()) };
-    match c.terminal_input(session, data, false) {
+    match c.terminal_input(session, data, false, origin) {
         Ok(()) => Ok(()),
         Err(skiff_host_api::Error::HostBusy) => Err(format!(
             "Input refused: the link is slow, and {} KiB wait to be sent. Type again when the terminal catches up.",
@@ -538,7 +539,7 @@ pub(crate) async fn delete_group(app: Routed, group: String) -> Result<(), Strin
 mod tests {
     #[test]
     fn remote_input_is_off_while_disconnected_and_never_held() {
-        assert_eq!(super::remote_input(None, "s", b"ls\n".to_vec()), Err(super::INPUT_OFF.to_string()));
+        assert_eq!(super::remote_input(None, "s", b"ls\n".to_vec(), super::InputOrigin::Terminal), Err(super::INPUT_OFF.to_string()));
     }
 }
 

@@ -178,7 +178,7 @@ async fn install_sh_installs_updates_with_handover_and_uninstalls() {
         .unwrap();
     let mut out = c.output(&session.id);
     c.subscribe(&session.id).await.unwrap();
-    c.write(&session.id, b"stty -echo; PS1=''; echo before-$((40+2))\r".to_vec()).await.unwrap();
+    c.write(&session.id, b"stty -echo; PS1=''; echo before-$((40+2))\r".to_vec(), skiff_core::protocol::InputOrigin::Terminal).await.unwrap();
     seen(&mut out, "before-42").await;
     drop(out);
     drop(c);

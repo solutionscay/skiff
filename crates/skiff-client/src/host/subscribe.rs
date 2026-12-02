@@ -1,6 +1,6 @@
 //! The four `HostConnection` calls that give a caller a receiver or queue
 //! input: events, session updates, terminal output and terminal input.
-use skiff_host_api::{Capability, Error, Event, Request};
+use skiff_host_api::{Capability, Error, Event, InputOrigin, Request};
 use tokio::sync::broadcast;
 
 use super::{
@@ -63,7 +63,7 @@ impl HostConnection {
     /// The receiver for one session's terminal frames from now on. Take it
     /// before requesting `terminal_attach`: the snapshot can precede the
     /// reply. On the local adapter it replaces an earlier receiver for the
-    /// same session. Requires `session_terminal@1`; never falls back.
+    /// same session. Requires `session_terminal@2`; never falls back.
     pub fn terminal_output(&self, session: &str) -> Result<TerminalOutput, Error> {
         self.hello.require(&Capability::session_terminal())?;
         match &self.backend {
@@ -102,8 +102,8 @@ impl HostConnection {
     /// Queues terminal input without waiting for a reply or a lock held
     /// across I/O, so calls from one thread stay in order. An error means
     /// this input was not sent; it is never queued for a later retry.
-    /// Requires `session_terminal@1`; never falls back.
-    pub fn terminal_input(&self, session: &str, data: Vec<u8>, paste: bool) -> Result<(), Error> {
+    /// Requires `session_terminal@2`; never falls back.
+    pub fn terminal_input(&self, session: &str, data: Vec<u8>, paste: bool, origin: InputOrigin) -> Result<(), Error> {
         self.hello.require(&Capability::session_terminal())?;
         match &self.backend {
             Backend::Wire(engine) => engine.send_now(
@@ -111,6 +111,7 @@ impl HostConnection {
                     session: session.into(),
                     data,
                     paste,
+                    origin,
                 },
                 self.hello.limits.max_frame_bytes.min(MAX_FRAME),
             ),
@@ -125,7 +126,7 @@ impl HostConnection {
                 if *closed.borrow() {
                     return Err(Error::TransportLost);
                 }
-                terminal.input(session, data, paste)
+                terminal.input(session, data, paste, origin)
             }
         }
     }

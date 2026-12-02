@@ -476,7 +476,7 @@ pub(crate) mod tests {
                 tokio::spawn(async move {
                     for i in from..from + 20 {
                         let live = app.live.lock().unwrap().clone();
-                        let _ = app.input.write(live.as_deref(), &id, format!("echo L{i:02} >> out\n").into_bytes());
+                        let _ = app.input.write(live.as_deref(), &id, format!("echo L{i:02} >> out\n").into_bytes(), skiff_host_api::InputOrigin::Terminal);
                         tokio::time::sleep(Duration::from_millis(5)).await;
                     }
                 })
@@ -509,7 +509,7 @@ pub(crate) mod tests {
             assert_eq!(host.connection().continuity(), skiff_client::host::Continuity::NewInstance);
             drop(host);
             let live = app.live.lock().unwrap().clone().unwrap();
-            let _ = app.input.write(Some(&live), &s.id, b"echo DONE >> out\n".to_vec());
+            let _ = app.input.write(Some(&live), &s.id, b"echo DONE >> out\n".to_vec(), skiff_host_api::InputOrigin::Terminal);
             let file = dir.join("out");
             let until = Instant::now() + Duration::from_secs(10);
             let text = loop {

@@ -47,7 +47,7 @@ const MAJOR: Record<HostCap, number> = {
   session_inventory: 1,
   session_screen: 1,
   session_updates: 1,
-  session_terminal: 1,
+  session_terminal: 2,
   session_lifecycle: 1,
   session_groups: 1,
   session_agents: 1,

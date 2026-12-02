@@ -1,6 +1,6 @@
 //! The input bridge: keystrokes from the page to the selected Host, in order.
 //!
-//! Input goes straight onto the live Host connection (`session_terminal@1`). It waits here instead while
+//! Input goes straight onto the live Host connection (`session_terminal@2`). It waits here instead while
 //! a reload runs (the gate is closed) or while no connection is up yet. Input
 //! that waits leaves in order, and new input queues behind it.
 
@@ -10,6 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 use skiff_client::host::{HostConnection, local::legacy_input};
+use skiff_host_api::InputOrigin;
 
 /// Input waits at most this long for a reload. Older input is dropped.
 pub(crate) const HOLD_FOR: Duration = Duration::from_secs(15);
@@ -34,7 +35,7 @@ struct State {
 
 #[derive(Default)]
 struct Held {
-    chunks: Vec<Vec<u8>>,
+    chunks: Vec<(InputOrigin, Vec<u8>)>,
     bytes: usize,
 }
 
@@ -49,11 +50,11 @@ pub(crate) enum Sent {
 impl Input {
     /// Sends `data` on `live`, or holds it. Under one lock with the gate, so
     /// a write is on the connection before the reload request, or it is held.
-    pub(crate) fn write(&self, live: Option<&HostConnection>, session: &str, data: Vec<u8>) -> anyhow::Result<Sent> {
+    pub(crate) fn write(&self, live: Option<&HostConnection>, session: &str, data: Vec<u8>, origin: InputOrigin) -> anyhow::Result<Sent> {
         let mut st = self.0.lock().unwrap();
         if st.gate.is_none() && !st.connecting {
             if let Some(c) = live {
-                legacy_input(c, session, data)?;
+                legacy_input(c, session, data, origin)?;
                 return Ok(Sent::Done);
             }
         }
@@ -68,7 +69,7 @@ impl Input {
         }
         let held = st.held.entry(session.to_string()).or_default();
         held.bytes += data.len();
-        held.chunks.push(data);
+        held.chunks.push((origin, data));
         if held.bytes > HOLD_MAX {
             st.held.remove(session);
             if st.gate.is_some() {
@@ -93,8 +94,8 @@ impl Input {
         }
         for (id, held) in st.held.drain() {
             let Some(c) = c else { continue };
-            for chunk in held.chunks {
-                if legacy_input(c, &id, chunk).is_err() {
+            for (origin, chunk) in held.chunks {
+                if legacy_input(c, &id, chunk, origin).is_err() {
                     break;
                 }
             }
@@ -123,8 +124,8 @@ impl Input {
         for (id, held) in st.held.drain() {
             match c {
                 Some(c) if !expired && keep(&id) => {
-                    for chunk in held.chunks {
-                        if legacy_input(c, &id, chunk).is_err() {
+                    for (origin, chunk) in held.chunks {
+                        if legacy_input(c, &id, chunk, origin).is_err() {
                             lost.insert(id.clone());
                             break;
                         }

@@ -1,5 +1,6 @@
 //! PTY lifecycle: spawn, the reader, reaping, resize and kill.
 use super::attention::{end_reports, topic};
+use super::draft::Line;
 use super::groups::prune;
 use super::input::start_writer;
 use super::output::{Scan, ScreenState};
@@ -105,6 +106,10 @@ impl SessionPool {
             peek_owner: spec.peek_owner.filter(|_| spec.peek),
             interactive: false,
             input_gen: 0,
+            last_person_input_at: None,
+            draft: false,
+            // It starts at work, as its state says: the first quiet closes it.
+            turn: skiff_core::session::Turn { open: true, started_at: now_ms(), ..Default::default() },
             coordinator: spec.coordinator,
             skipper: spec.skipper.filter(|p| !p.trim().is_empty()),
             retiring: false,
@@ -126,11 +131,13 @@ impl SessionPool {
             output,
             last_output: AtomicU64::new(info.last_output_at),
             last_input: AtomicU64::new(0),
+            draft: Mutex::new(Line::EMPTY),
             key_pending: AtomicBool::new(false),
             last_work: AtomicU64::new(info.last_output_at),
             work_started: AtomicU64::new(info.last_output_at),
             fresh: AtomicBool::new(true),
             busy_seen: AtomicBool::new(false),
+            busy_now: AtomicBool::new(false),
             title_state: Mutex::new(None),
             shell: AtomicBool::new(is_shell),
             // The foreground watcher names the agent within a second.

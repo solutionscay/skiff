@@ -99,7 +99,7 @@
     "agent_exit": 2147483647,
     "peek": true,
     "interactive": true,
-    "input_gen": 18446744073709551615,
+    "input_gen": 18446744073709551615, "last_person_input_at": null, "draft": false, "turn": {"seq": 0, "open": false, "started_at": 0, "ended_at": 0},
     "coordinator": true,
     "watch": {
      "since": 17,
@@ -123,7 +123,8 @@
   },
   {
    "event": "turn_ended",
-   "session": "a"
+   "session": "a",
+   "seq": 7
   },
   {
    "event": "session_updated",
@@ -153,7 +154,7 @@
     "agent_exit": null,
     "peek": false,
     "interactive": false,
-    "input_gen": 0
+    "input_gen": 0, "last_person_input_at": null, "draft": false, "turn": {"seq": 0, "open": false, "started_at": 0, "ended_at": 0}
    }
   },
   {
@@ -306,7 +307,7 @@
       "agent_exit": 2147483647,
       "peek": true,
       "interactive": true,
-      "input_gen": 18446744073709551615,
+      "input_gen": 18446744073709551615, "last_person_input_at": null, "draft": false, "turn": {"seq": 0, "open": false, "started_at": 0, "ended_at": 0},
       "coordinator": true,
       "watch": {
        "since": 17,
@@ -336,7 +337,8 @@
     "event": "session_update",
     "update": {
      "kind": "turn_ended",
-     "session": "a"
+     "session": "a",
+     "seq": 7
     }
    }
   },
@@ -372,7 +374,7 @@
       "agent_exit": null,
       "peek": false,
       "interactive": false,
-      "input_gen": 0
+      "input_gen": 0, "last_person_input_at": null, "draft": false, "turn": {"seq": 0, "open": false, "started_at": 0, "ended_at": 0}
      }
     }
    }

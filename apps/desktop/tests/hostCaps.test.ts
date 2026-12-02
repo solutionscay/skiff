@@ -14,7 +14,7 @@ function caps(offered: string[] | (() => Promise<string[]>)) {
   return { mod, calls };
 }
 
-const LOCAL = ["connection_status@1", "session_screen@1", "session_inventory@1", "session_updates@1", "session_terminal@1", "session_lifecycle@1", "session_groups@1"];
+const LOCAL = ["connection_status@1", "session_screen@1", "session_inventory@1", "session_updates@1", "session_terminal@2", "session_lifecycle@1", "session_groups@1"];
 
 test("a call the selected Host offers goes through with its exact arguments", async () => {
   const { mod, calls } = caps(LOCAL);
@@ -27,7 +27,7 @@ test("a call the selected Host offers goes through with its exact arguments", as
 });
 
 test("a capability the Host lacks, or offers at another major, is refused before any call", async () => {
-  const { mod, calls } = caps(["session_terminal@1", "session_lifecycle@2"]);
+  const { mod, calls } = caps(["session_terminal@2", "session_lifecycle@2"]);
   await mod.loadHostCaps();
   calls.length = 0;
   assert.equal(mod.hostCan("session_terminal"), true);
@@ -66,7 +66,7 @@ test("a reload asks again: a Host that stops offering a capability loses its sur
 test("M3: the agent list has its own capability; without it nothing is asked", async () => {
   const { mod, calls } = caps([...LOCAL, "session_agents@1"]);
   assert.equal(await mod.hostInvoke("session_agents", "list_agents"), "list_agents done");
-  const old = caps(["session_terminal@1", "session_inventory@1"]);
+  const old = caps(["session_terminal@2", "session_inventory@1"]);
   await old.mod.loadHostCaps();
   old.calls.length = 0;
   assert.equal(old.mod.hostCan("session_agents"), false);

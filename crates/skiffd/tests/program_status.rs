@@ -86,7 +86,7 @@ fn replay(reads: &[Vec<u8>], untyped: usize) -> Heard {
                     stretches += 1;
                     input += (stretches > untyped) as u64;
                 }
-                heard.turns += records.turns.step(o, n, fed, input, fed) as usize;
+                heard.turns += records.turns.step(o, n, fed, input, fed).ended() as usize;
                 state = program_status::session_state(new.as_ref().map(|r| r.state), state);
                 heard.states.push(state);
                 heard.apps.push(new.as_ref().and_then(|r| r.app.clone()));
@@ -453,7 +453,7 @@ async fn the_probe_reply_comes_before_a_clients_da1_reply() {
         seen.extend_from_slice(&chunk);
     }
     // The client's answer to DA1, as xterm.js gives it.
-    pool.write(&info.id, b"\x1b[?1;2c").unwrap();
+    pool.write(&info.id, b"\x1b[?1;2c", skiff_core::protocol::InputOrigin::Terminal).unwrap();
     let mut text = String::new();
     while !text.contains("63") {
         let chunk = tokio::time::timeout_at(end, output.recv())
@@ -525,7 +525,7 @@ async fn the_shell_prompt_drops_the_report() {
     })
     .await;
     // printf is the shell's own: the prompt is in front.
-    pool.write(&info.id, b"printf '\\033]7501;state=blocked\\007'\r")
+    pool.write(&info.id, b"printf '\\033]7501;state=blocked\\007'\r", skiff_core::protocol::InputOrigin::Terminal)
         .unwrap();
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let ignored = pool.get(&info.id).unwrap().info();
@@ -535,7 +535,7 @@ async fn the_shell_prompt_drops_the_report() {
     );
     pool.write(
         &info.id,
-        b"sh -c \"sleep 1.5; printf '\\033]7501;state=working\\007'; sleep 2\"\r",
+        b"sh -c \"sleep 1.5; printf '\\033]7501;state=working\\007'; sleep 2\"\r", skiff_core::protocol::InputOrigin::Terminal,
     )
     .unwrap();
     until(&pool, &info.id, 4, "no report", |i| {

@@ -364,6 +364,7 @@ mod tests {
             pool.write(
                 &info.id,
                 format!("{} 30\r", dir.join(agent).display()).as_bytes(),
+                skiff_core::protocol::InputOrigin::Terminal,
             )
             .unwrap();
             wait(&pool, &info.id, agent).await;
@@ -371,7 +372,7 @@ mod tests {
             // before the next read, so that read must find the shell from
             // a group the watcher read only once.
             let job = session.foreground_group();
-            pool.write(&info.id, b"\x03").unwrap();
+            pool.write(&info.id, b"\x03", skiff_core::protocol::InputOrigin::Terminal).unwrap();
             let until = std::time::Instant::now() + Duration::from_secs(3);
             while session.foreground_group() == job {
                 assert!(std::time::Instant::now() < until, "{agent} did not end");

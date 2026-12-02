@@ -22,6 +22,23 @@ pub enum Role {
     Shell,
 }
 
+/// A session's turns: how many ended, whether one is open, and how the
+/// last one ended ("done", "error", "stopped" or "quiet").
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Turn {
+    #[serde(default)]
+    pub seq: u64,
+    #[serde(default)]
+    pub open: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<String>,
+    /// Unix ms, on the Host's clock. 0: none yet.
+    #[serde(default)]
+    pub started_at: u64,
+    #[serde(default)]
+    pub ended_at: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InventorySession {
     pub id: String,
@@ -68,6 +85,17 @@ pub struct InventorySession {
     pub interactive: bool,
     #[serde(default)]
     pub input_gen: u64,
+    /// Unix ms of the last keys a person typed, on the Host's clock. `None`
+    /// when no person typed since the session started.
+    pub last_person_input_at: Option<u64>,
+    /// The person has typed text into the session that no Enter has sent
+    /// yet, or a key whose effect on the line skiffd cannot know.
+    #[serde(default)]
+    pub draft: bool,
+    /// The session's turns, as the Host's skiffd counts them. All zero from
+    /// a Host that does not count turns.
+    #[serde(default)]
+    pub turn: Turn,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub coordinator: bool,
     /// A project or fleet Skipper: its scope, a project's name or

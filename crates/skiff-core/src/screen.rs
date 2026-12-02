@@ -101,6 +101,9 @@ pub fn approval_rule(agent: &str, bottom_text: impl Fn(usize) -> String) -> Opti
 
 /// The agent shows the line it keeps up while it works, above its input
 /// box. Proof of a turn, however short. Grok and Hermes have no such line known yet.
+///
+/// Only skiffd reads it, and only for a program that reports no state
+/// (OSC 7501): a report decides over words on the screen (#313, #314).
 pub fn busy_line(agent: &str, bottom_text: impl Fn(usize) -> String) -> bool {
     if !has_busy_line(agent) {
         return false;
@@ -120,7 +123,6 @@ pub fn busy_line(agent: &str, bottom_text: impl Fn(usize) -> String) -> bool {
         _ => false,
     }
 }
-
 
 /// What an agent's window title says about its turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -49,6 +49,12 @@ export interface SessionInfo {
   interactive?: boolean;
   /** Counts the input the session took. A guarded submit names it. */
   input_gen?: number;
+  /** Unix ms, on the Host's clock, of the last keys a person typed. Null when no person typed. */
+  last_person_input_at?: number | null;
+  /** The person typed text that no Enter sent yet, as skiffd reads their keys. */
+  draft?: boolean;
+  /** The session's turns, as skiffd counts them: how many ended, whether one is open, and how the last one ended. */
+  turn?: { seq: number; open: boolean; end?: string; started_at: number; ended_at: number };
   /** The Skiff agent's session. skiffd marks at most one live session. */
   coordinator?: boolean;
   /** A project or fleet Skipper: its scope, a project's name or "fleet:<fleet>". A restore drops it. */
@@ -234,7 +240,7 @@ export type DaemonEvent =
   | { event: "session_created"; session: SessionInfo }
   | { event: "session_removed"; session: string }
   | { event: "session_updated"; session: SessionInfo }
-  | { event: "turn_ended"; session: string }
+  | { event: "turn_ended"; session: string; seq: number }
   | { event: "groups_changed" }
   | { event: "title"; session: string; title: string | null }
   | { event: "away"; session: string; away: Away[] };

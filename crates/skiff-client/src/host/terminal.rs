@@ -1,8 +1,8 @@
 //! M1e session terminal seam: one output receiver per attached session, plus
-//! the control requests and ordered input of `session_terminal@1`.
+//! the control requests and ordered input of `session_terminal@2`.
 use std::{future::Future, pin::Pin};
 
-use skiff_host_api::{Error, Event, Response, TerminalFrame};
+use skiff_host_api::{Error, Event, InputOrigin, Response, TerminalFrame};
 use tokio::sync::{broadcast, watch};
 
 type Reply = Result<Response, Error>;
@@ -20,7 +20,7 @@ pub trait TerminalSource: Send + Sync {
     fn resize(&self, session: String, cols: u16, rows: u16) -> Op<'_>;
     /// Queues input without waiting. Calls from one thread reach the session
     /// in call order. An error means this input was not queued.
-    fn input(&self, session: &str, data: Vec<u8>, paste: bool) -> Result<(), Error>;
+    fn input(&self, session: &str, data: Vec<u8>, paste: bool, origin: InputOrigin) -> Result<(), Error>;
 }
 
 /// One session's frames, in the source's order.

@@ -185,7 +185,7 @@ async function createPane(id: string): Promise<Pane> {
   const send = (data: string) => {
     if (inputOff) return;
     const sent = traceSend(id);
-    hostInvoke("session_terminal", "pty_write", { session: id, data }, info?.hostId).then(sent, console.error);
+    hostInvoke("session_terminal", "pty_write", { session: id, data, origin: "terminal" }, info?.hostId).then(sent, console.error);
   };
   if (route?.endpoint) {
     term.onData(remoteWheelInput(term, send, () => {

@@ -1,11 +1,13 @@
 //! Input to a session: the writer thread, typed keys against terminal replies, paste and submit.
 
+use super::draft::Line;
 use super::output::now_us;
 use super::{Session, SessionPool, ECHO_MS, REPLY_WINDOW_MS};
 use crate::pty::Pty;
 use anyhow::Context;
 use anyhow::{anyhow, bail, Result};
-use skiff_core::session::{now_ms, SessionState, ENTER_DELAY};
+use skiff_core::protocol::InputOrigin;
+use skiff_core::session::{now_ms, Gate, Refusal, SessionState, ENTER_DELAY};
 use std::io::Write;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -67,7 +69,11 @@ impl Session {
 }
 
 impl SessionPool {
-    pub fn write(&self, id: &str, data: &[u8]) -> Result<()> {
+    /// Writes `data` to the session. Keys count as input (`input_gen`), and
+    /// a person's keys (origin `terminal`) stamp `last_person_input_at` and
+    /// move the draft. A reply to an open query and a focus or mouse report
+    /// do none of these.
+    pub fn write(&self, id: &str, data: &[u8], origin: InputOrigin) -> Result<()> {
         let _change = self.change()?;
         let session = self.get(id).ok_or_else(|| anyhow!("no such session: {id}"))?;
         if session.take_replies(data) {
@@ -81,6 +87,15 @@ impl SessionPool {
             // input box, so they must not refuse a send's Enter.
             if typing(data) {
                 info.input_gen += 1;
+                let mut line = session.draft.lock().unwrap();
+                *line = match origin {
+                    InputOrigin::Terminal => {
+                        info.last_person_input_at = Some(now_ms());
+                        line.keys(data)
+                    }
+                    InputOrigin::Program => line.program(data),
+                };
+                info.draft = line.draft();
             }
             session.send(id, vec![Input::Bytes(data.to_vec())])?;
         }
@@ -104,11 +119,20 @@ impl SessionPool {
         Ok(())
     }
 
+    /// [`Self::submit_gated`] with no gate on the state. `Ok(false)`:
+    /// refused, and nothing typed.
+    pub fn submit(&self, id: &str, data: &[u8], paste: bool, enter: bool, expect: u64) -> Result<bool> {
+        Ok(self.submit_gated(id, data, paste, enter, expect, Gate::None)?.is_none())
+    }
+
     /// Types `data` and, with `enter`, presses Enter [`ENTER_DELAY`] later,
     /// only if the session took no input since the client read
-    /// `input_gen == expect`. Input that comes during the delay waits behind
-    /// the Enter. `Ok(false)`: refused, and nothing typed.
-    pub fn submit(&self, id: &str, data: &[u8], paste: bool, enter: bool, expect: u64) -> Result<bool> {
+    /// `input_gen == expect` and its state passes `gate`
+    /// ([`SessionInfo::refuses`](skiff_core::session::SessionInfo::refuses)).
+    /// The info lock holds the state, the turn and the count still from the
+    /// check to the queued keys. Input that comes during the delay waits
+    /// behind the Enter. `Ok(Some)`: refused, nothing typed, and why.
+    pub fn submit_gated(&self, id: &str, data: &[u8], paste: bool, enter: bool, expect: u64, gate: Gate) -> Result<Option<Refusal>> {
         let _change = self.change()?;
         let session = self.get(id).ok_or_else(|| anyhow!("no such session: {id}"))?;
         let data = if paste && session.screen.lock().unwrap().screen.bracketed_paste() {
@@ -117,26 +141,34 @@ impl SessionPool {
             data.to_vec()
         };
         let mut info = session.info.lock().unwrap();
-        if info.input_gen != expect || info.state == SessionState::Done {
-            return Ok(false);
+        if let Some(why) = info.refuses(gate) {
+            return Ok(Some(why));
+        }
+        if info.input_gen != expect {
+            return Ok(Some(Refusal::Input));
         }
         info.input_gen += 1;
+        // A program's text is not the person's draft; its Enter sends the line.
+        let mut line = session.draft.lock().unwrap();
+        *line = if enter { Line::EMPTY } else { line.program(&data) };
+        info.draft = line.draft();
+        drop(line);
         let mut items = vec![Input::Bytes(data)];
         if enter {
             items.extend([Input::Pause(ENTER_DELAY), Input::Bytes(b"\r".to_vec())]);
         }
         session.send(id, items)?;
-        Ok(true)
+        Ok(None)
     }
 
     /// Writes `data` as a paste: inside bracketed paste when the program
     /// asked for it, else as typed text.
-    pub fn paste(&self, id: &str, data: &[u8]) -> Result<()> {
+    pub fn paste(&self, id: &str, data: &[u8], origin: InputOrigin) -> Result<()> {
         let session = self.get(id).ok_or_else(|| anyhow!("no such session: {id}"))?;
         if !session.screen.lock().unwrap().screen.bracketed_paste() {
-            return self.write(id, data);
+            return self.write(id, data, origin);
         }
-        self.write(id, &bracketed(data))
+        self.write(id, &bracketed(data), origin)
     }
 
 }
@@ -374,8 +406,8 @@ mod tests {
         pool.on_output(&session, &info.id, b"\x07");
         assert_eq!(session.info().waiting_cause.as_deref(), Some("bell"), "a handed-over wait got no cause");
         pool.on_output(&session, &info.id, b"\x1b[c\x1b[6n");
-        pool.write(&info.id, b"\x1b[?1;2c").unwrap();
-        pool.write(&info.id, b"\x1b[3;1R").unwrap();
+        pool.write(&info.id, b"\x1b[?1;2c", skiff_core::protocol::InputOrigin::Terminal).unwrap();
+        pool.write(&info.id, b"\x1b[3;1R", skiff_core::protocol::InputOrigin::Terminal).unwrap();
         let now = session.info();
         assert_eq!(
             (now.state, now.input_gen),
@@ -384,7 +416,7 @@ mod tests {
         );
         assert!(!session.echoing(), "a reply opened the echo window");
         // Both are answered: the same bytes now are keys.
-        pool.write(&info.id, b"\x1b[3;1R").unwrap();
+        pool.write(&info.id, b"\x1b[3;1R", skiff_core::protocol::InputOrigin::Terminal).unwrap();
         let now = session.info();
         assert_eq!((now.state, now.input_gen), (SessionState::Working, 1));
         pool.kill(&info.id).unwrap();
@@ -399,10 +431,82 @@ mod tests {
             .create(SessionSpec { command: Some("/bin/sleep".into()), args: vec!["30".into()], ..Default::default() })
             .unwrap();
         let gen = pool.get(&info.id).unwrap().info().input_gen;
-        pool.write(&info.id, b"\x1b[I\x1b[<64;10;5M\x1b[O").unwrap();
+        pool.write(&info.id, b"\x1b[I\x1b[<64;10;5M\x1b[O", skiff_core::protocol::InputOrigin::Terminal).unwrap();
         assert!(pool.submit(&info.id, b"\r", false, false, gen).unwrap(), "a report is not input");
-        pool.write(&info.id, b"f").unwrap();
+        pool.write(&info.id, b"f", skiff_core::protocol::InputOrigin::Terminal).unwrap();
         assert!(!pool.submit(&info.id, b"\r", false, false, gen + 1).unwrap(), "a key is input");
+        pool.kill(&info.id).unwrap();
+    }
+
+    /// #305: only a person's keys stamp `last_person_input_at`: an app key
+    /// and a paste do; `skiff send` (a submit), a resume command (a program
+    /// write), a reply to a query and a focus or mouse report do not.
+    #[test]
+    fn only_person_input_stamps() {
+        use skiff_core::protocol::InputOrigin::{Program, Terminal};
+        use skiff_core::session::SessionSpec;
+        let pool = super::SessionPool::new();
+        let info = pool
+            .create(SessionSpec { command: Some("/bin/sleep".into()), args: vec!["30".into()], ..Default::default() })
+            .unwrap();
+        let session = pool.get(&info.id).unwrap();
+        let stamp = || session.info().last_person_input_at;
+        assert_eq!(stamp(), None);
+        assert!(pool.submit(&info.id, b"say hi", true, true, 0).unwrap());
+        pool.write(&info.id, b"claude --resume\r", Program).unwrap();
+        pool.paste(&info.id, b"launcher text", Program).unwrap();
+        pool.write(&info.id, b"\x1b[I\x1b[<64;10;5M\x1b[O", Terminal).unwrap();
+        pool.on_output(&session, &info.id, b"\x1b[c");
+        pool.write(&info.id, b"\x1b[?1;2c", Terminal).unwrap();
+        assert_eq!(stamp(), None, "only a person's keys stamp");
+        assert_eq!(session.info().input_gen, 3, "a program's write still counts as input");
+        let before = now_ms();
+        pool.write(&info.id, b"m", Terminal).unwrap();
+        let key = stamp().expect("an app key stamps");
+        assert!(key >= before);
+        session.info.lock().unwrap().last_person_input_at = None;
+        pool.paste(&info.id, b"a pasted line", Terminal).unwrap();
+        assert!(stamp().is_some(), "a person's paste stamps");
+        pool.kill(&info.id).unwrap();
+    }
+
+    /// #305: the session's `draft` follows the person's keys through the
+    /// pool, for a plain program: text sets it, Backspaces to empty and an
+    /// Enter clear it; a program's paste and a reply never set it; a
+    /// program's Enter sends the line.
+    #[test]
+    fn draft_follows_person_keys() {
+        use skiff_core::protocol::InputOrigin::{Program, Terminal};
+        use skiff_core::session::SessionSpec;
+        let pool = super::SessionPool::new();
+        let info = pool
+            .create(SessionSpec { command: Some("/bin/sleep".into()), args: vec!["30".into()], ..Default::default() })
+            .unwrap();
+        let session = pool.get(&info.id).unwrap();
+        let draft = || session.info().draft;
+        assert!(!draft());
+        pool.paste(&info.id, b"[watch] text", Program).unwrap();
+        pool.on_output(&session, &info.id, b"\x1b[c");
+        pool.write(&info.id, b"\x1b[?1;2c", Terminal).unwrap();
+        pool.write(&info.id, b"\x1b[I", Terminal).unwrap();
+        assert!(!draft(), "no person's text");
+        pool.write(&info.id, b"h", Terminal).unwrap();
+        pool.write(&info.id, b"i", Terminal).unwrap();
+        assert!(draft(), "a person's text");
+        pool.write(&info.id, b"\x7f", Terminal).unwrap();
+        assert!(draft());
+        pool.write(&info.id, b"\x7f", Terminal).unwrap();
+        assert!(!draft(), "erased to empty");
+        pool.write(&info.id, b"\x1b[D", Terminal).unwrap();
+        assert!(draft(), "an arrow: unknown");
+        pool.write(&info.id, b"\r", Terminal).unwrap();
+        assert!(!draft(), "sent");
+        pool.write(&info.id, b"half", Terminal).unwrap();
+        let gen = session.info().input_gen;
+        assert!(pool.submit(&info.id, b"more", true, false, gen).unwrap());
+        assert!(draft(), "a program's paste leaves the person's draft");
+        assert!(pool.submit(&info.id, b"", false, true, gen + 1).unwrap());
+        assert!(!draft(), "a program's Enter sends the line");
         pool.kill(&info.id).unwrap();
     }
 

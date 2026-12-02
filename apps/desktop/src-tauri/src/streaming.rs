@@ -50,7 +50,7 @@ impl Flow {
 }
 
 /// Streams raw PTY bytes for one session, starting with a screen snapshot,
-/// from the selected Host's `session_terminal@1` plane. Replaces any earlier
+/// from the selected Host's `session_terminal@2` plane. Replaces any earlier
 /// subscription. Output the page cannot keep up with is dropped; once it
 /// catches up, a snapshot redraws the screen. Nothing is replayed.
 #[tauri::command]

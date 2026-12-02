@@ -54,7 +54,7 @@ async fn production_client_keeps_ping_wire_input_order_and_snapshot_bytes() {
         bytes.push(b'\n');
         peer.get_mut().write_all(&bytes).await.unwrap();
     });
-    assert_eq!(ping.unwrap(), ("fixture".into(), 27));
+    assert_eq!(ping.unwrap(), ("fixture".into(), skiff_core::PROTOCOL));
     let mut output = client.output("s1");
     let (subscribe, ()) = tokio::join!(client.subscribe("s1"), async {
         let mut line = String::new();
@@ -80,7 +80,7 @@ async fn production_client_keeps_ping_wire_input_order_and_snapshot_bytes() {
         matches!(tokio::time::timeout(std::time::Duration::from_secs(1), output.recv()).await.unwrap().unwrap(), Event::Output { data, .. } if data == [27,91])
     );
     for bytes in [vec![0, 255, 10, 13], vec![27, 91]] {
-        client.write_now("s1", bytes).unwrap();
+        client.write_now("s1", bytes, skiff_core::protocol::InputOrigin::Terminal).unwrap();
     }
     for (expected_id, bytes) in [(3, vec![0, 255, 10, 13]), (4, vec![27, 91])] {
         let mut line = String::new();

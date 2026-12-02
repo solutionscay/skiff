@@ -235,10 +235,11 @@ impl Capability {
     pub fn image_cache_ranges() -> Self {
         Self::new(IMAGE_CACHE, 2)
     }
-    /// Attach/output, input, resize and detach of existing sessions; grants
-    /// no create, kill, rename or inventory operation.
+    /// Attach/output, input with its origin, resize and detach of existing
+    /// sessions; grants no create, kill, rename or inventory operation.
+    /// Version 2: every input names its origin.
     pub fn session_terminal() -> Self {
-        Self::new(SESSION_TERMINAL, 1)
+        Self::new(SESSION_TERMINAL, 2)
     }
     /// Sessions carry what their program reports with OSC 7501
     /// (`program_status`). Read-only; grants no request.

@@ -129,6 +129,7 @@ impl SessionPool {
             if effects.work_started { session.work_started.store(now, Ordering::Relaxed); }
             if effects.last_work { session.last_work.store(now, Ordering::Relaxed); }
             if effects.busy_seen { session.busy_seen.store(true, Ordering::Relaxed); }
+            if let Some(value) = effects.busy_now { session.busy_now.store(value, Ordering::Relaxed); }
             if let Some(value) = effects.belled { session.belled.store(value, Ordering::Relaxed); }
             if let Some(value) = effects.raised { session.raised.store(value, Ordering::Relaxed); }
             if let Some(value) = effects.approval_since { session.approval_since.store(value, Ordering::Relaxed); }
@@ -166,7 +167,7 @@ impl SessionPool {
     }
 
     pub(super) fn idle_if_quiet_at(&self, s: &Session, now: u64) {
-        let (id, updated, effects) = {
+        let (id, updated, effects, seq) = {
             let mut info = s.info.lock().unwrap();
             let title = *s.title_state.lock().unwrap();
             let effects = step(s, &mut info, Input::Idle { title }, now, None);
@@ -174,12 +175,12 @@ impl SessionPool {
                 s.fresh.store(false, Ordering::Relaxed);
                 s.busy_seen.store(false, Ordering::Relaxed);
             }
-            (info.id.clone(), effects.update.then(|| info.clone()), effects)
+            (info.id.clone(), effects.update.then(|| info.clone()), effects, info.turn.seq)
         };
         if let Some(state) = effects.state {
             let _ = self.events.send(Event::State { session: id.clone(), state });
         }
-        if effects.turn { let _ = self.events.send(Event::TurnEnded { session: id }); }
+        if effects.turn { let _ = self.events.send(Event::TurnEnded { session: id, seq }); }
         if let Some(session) = updated { let _ = self.events.send(Event::SessionUpdated { session }); }
     }
 }
@@ -198,6 +199,7 @@ pub(super) fn snapshot(session: &Session, info: &SessionInfo) -> reducer::State 
         work_started: session.work_started.load(Ordering::Relaxed),
         fresh: session.fresh.load(Ordering::Relaxed),
         busy: session.busy_seen.load(Ordering::Relaxed),
+        busy_now: session.busy_now.load(Ordering::Relaxed),
         belled: session.belled.load(Ordering::Relaxed),
         raised: session.raised.load(Ordering::Relaxed),
         approval_since: session.approval_since.load(Ordering::Relaxed),

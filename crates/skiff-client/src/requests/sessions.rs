@@ -1,6 +1,6 @@
 use crate::Client;
 use anyhow::{anyhow, bail, Result};
-use skiff_core::{protocol::{Envelope, Request, Response, WorkspaceLoad}, session::{SessionId, SessionInfo, SessionSpec}};
+use skiff_core::{protocol::{Envelope, InputOrigin, Request, Response, WorkspaceLoad}, session::{SessionId, SessionInfo, SessionSpec}};
 use std::sync::atomic::Ordering;
 
 /// The reply to a session list.
@@ -64,21 +64,23 @@ impl Client {
         }
     }
 
-    pub async fn write(&self, session: &str, data: Vec<u8>) -> Result<()> {
+    pub async fn write(&self, session: &str, data: Vec<u8>, origin: InputOrigin) -> Result<()> {
         self.expect_ok(Request::Write {
             session: session.to_string(),
             data,
             paste: false,
+            origin,
         })
         .await
     }
 
     /// Writes `data` as a paste. See [`Request::Write`].
-    pub async fn paste(&self, session: &str, data: Vec<u8>) -> Result<()> {
+    pub async fn paste(&self, session: &str, data: Vec<u8>, origin: InputOrigin) -> Result<()> {
         self.expect_ok(Request::Write {
             session: session.to_string(),
             data,
             paste: true,
+            origin,
         })
         .await
     }
@@ -87,16 +89,31 @@ impl Client {
     /// took no input since its `input_gen` was `expect`. See
     /// [`Request::Submit`]. `false`: refused, nothing typed.
     pub async fn submit(&self, session: &str, data: Vec<u8>, paste: bool, enter: bool, expect: u64) -> Result<bool> {
+        Ok(self.submit_gated(session, data, paste, enter, expect, skiff_core::session::Gate::None).await?.is_none())
+    }
+
+    /// [`Self::submit`], only if the session's state passes `gate` at the
+    /// moment skiffd types. `Some`: refused, nothing typed, and why.
+    pub async fn submit_gated(
+        &self,
+        session: &str,
+        data: Vec<u8>,
+        paste: bool,
+        enter: bool,
+        expect: u64,
+        gate: skiff_core::session::Gate,
+    ) -> Result<Option<skiff_core::session::Refusal>> {
         let req = Request::Submit {
             session: session.to_string(),
             data,
             paste,
             enter,
             expect,
+            gate,
         };
         match self.request(req).await? {
-            Response::Ok => Ok(true),
-            Response::Refused => Ok(false),
+            Response::Ok => Ok(None),
+            Response::Refused { why } => Ok(Some(why)),
             Response::Error { message } => bail!(message),
             other => bail!("unexpected reply: {other:?}"),
         }
@@ -104,17 +121,18 @@ impl Client {
 
     /// Queues input and returns at once. Calls from one thread reach the PTY
     /// in call order. The reply has no waiter, so the reader drops it.
-    pub fn write_now(&self, session: &str, data: Vec<u8>) -> Result<()> {
-        self.input_now(session, data, false)
+    pub fn write_now(&self, session: &str, data: Vec<u8>, origin: InputOrigin) -> Result<()> {
+        self.input_now(session, data, false, origin)
     }
 
     /// [`Self::write_now`], or as a paste. See [`Request::Write`].
-    pub fn input_now(&self, session: &str, data: Vec<u8>, paste: bool) -> Result<()> {
+    pub fn input_now(&self, session: &str, data: Vec<u8>, paste: bool, origin: InputOrigin) -> Result<()> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let request = Request::Write {
             session: session.to_string(),
             data,
             paste,
+            origin,
         };
         // Input to a closed connection would vanish in its queue: refuse it.
         if self.is_closed() {

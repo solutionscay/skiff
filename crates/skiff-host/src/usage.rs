@@ -245,7 +245,7 @@ async fn follow() -> anyhow::Result<()> {
                 Ok(Event::State { session, state: SessionState::Done }) => {
                     state().lock().unwrap().fronts.remove(&session);
                 }
-                Ok(Event::TurnEnded { session }) => {
+                Ok(Event::TurnEnded { session, .. }) => {
                     let agent = state().lock().unwrap().fronts.get(&session).cloned();
                     if let Some(agent) = agent {
                         start(&agent, Trigger::TurnEnd);

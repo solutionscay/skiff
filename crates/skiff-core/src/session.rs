@@ -161,6 +161,23 @@ pub struct SessionInfo {
     /// [`Request::Submit`]: crate::protocol::Request::Submit
     #[serde(default)]
     pub input_gen: u64,
+    /// The session's turns, as skiffd counts them. See [`Turn`].
+    #[serde(default)]
+    pub turn: Turn,
+    /// Unix ms when skiffd last took keys from a person at a terminal (a
+    /// write with origin `terminal`). `None` when no person typed since the
+    /// session started. A program's write, a reply to a query and a focus
+    /// or mouse report leave it. It changes no state and sends no update.
+    /// Defaulted so a reload handover from protocol 27 still reads.
+    #[serde(default)]
+    pub last_person_input_at: Option<u64>,
+    /// The person typed text into the session that no Enter sent yet, as
+    /// skiffd reads it from their keys, whatever program is in front. A key
+    /// whose effect on the line skiffd cannot know (an arrow, Tab, Ctrl+U, a
+    /// paste) also counts, until the next Enter. Only a person's keys set
+    /// it; an Enter, Ctrl+C or Backspaces down to an empty line clear it.
+    #[serde(default)]
+    pub draft: bool,
     /// The Skiff agent's session (Skipper). At most one live session per
     /// daemon has it. A restore keeps it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -194,6 +211,91 @@ pub struct SessionInfo {
     /// not wait, or from a daemon older than this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_cause: Option<String>,
+}
+
+/// A session's turns. skiffd alone opens, closes and counts them, so a
+/// client reads a turn's end from `seq` and never from a change of state.
+///
+/// A turn opens when the program starts to work: its report says `working`
+/// (OSC 7501), or, with no report, its state goes to working. Work a program
+/// reports after a `done` or `error` with no input since is background work
+/// (a shell it left running): it opens no turn.
+///
+/// A turn closes when the program stops: its report goes to `done`, `error`
+/// or `idle`; with no report, its output goes quiet, or its shell's prompt
+/// comes back. `blocked` keeps the turn open. Not every close counts: the
+/// program's own startup work and a prompt turned down end no turn.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+pub struct Turn {
+    /// How many turns ended since the session's program started. It only
+    /// goes up. A reload keeps it; a restore starts a new program at 0.
+    #[serde(default)]
+    pub seq: u64,
+    /// A turn is open now. `skiff send` does not type into an open turn.
+    #[serde(default)]
+    pub open: bool,
+    /// How turn `seq` ended: "done" or "error" (the program said so, or a
+    /// shell's command ended), "stopped" (its report went back to idle: the
+    /// person interrupted it, or the program never says done) or "quiet"
+    /// (no report, and its output stopped). `None` while `seq` is 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<String>,
+    /// Unix ms when the open turn began, or the last one if none is open. 0: none yet.
+    #[serde(default)]
+    pub started_at: u64,
+    /// Unix ms when turn `seq` ended. 0 while `seq` is 0.
+    #[serde(default)]
+    pub ended_at: u64,
+}
+
+/// What a [`Request::Submit`](crate::protocol::Request::Submit) requires of
+/// the session before it types. skiffd checks it with `input_gen`, under
+/// one lock, so the state cannot change between the check and the keys.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Gate {
+    /// Only that the session lives and took no input since the check.
+    None,
+    /// No prompt waits for the person. For the Enter after a confirmed
+    /// paste: the paste's own echo may read as work.
+    NoPrompt,
+    /// No prompt waits and no turn is open: the session can take a task.
+    Ready,
+}
+
+/// Why a submit typed nothing.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "snake_case", tag = "why")]
+pub enum Refusal {
+    /// The session took input after the caller read `input_gen`.
+    Input,
+    /// It waits for the person, with [`SessionInfo::waiting_cause`].
+    Waiting { cause: Option<String> },
+    /// A turn is open.
+    Working,
+    /// Its program exited.
+    Done,
+}
+
+impl SessionInfo {
+    /// Why a submit with `gate` must not type into this session now, by
+    /// its state alone. The one rule: skiffd applies it at the submit, and
+    /// `skiff send` reads it first to say why without typing.
+    ///
+    /// A turn is open or it is not ([`Turn::open`]): work a program reports
+    /// after its turn ended (a shell it left running) refuses nothing.
+    pub fn refuses(&self, gate: Gate) -> Option<Refusal> {
+        if self.state == SessionState::Done {
+            return Some(Refusal::Done);
+        }
+        if gate == Gate::None {
+            return None;
+        }
+        if self.state == SessionState::Waiting {
+            return Some(Refusal::Waiting { cause: self.waiting_cause.clone() });
+        }
+        (gate == Gate::Ready && self.turn.open).then_some(Refusal::Working)
+    }
 }
 
 /// A program's own report of its state, from OSC 7501. Strings, not enums,
@@ -278,6 +380,7 @@ pub struct WatchInfo {
 pub struct WatchFailure {
     /// "undelivered": a line was typed and no turn started.
     /// "ledger": the ledger could not be read 3 steps in a row.
+    /// "held": lines wait for the agent for a minute or more; the message says why.
     pub kind: String,
     /// The watch log line, for the tooltip.
     pub message: String,

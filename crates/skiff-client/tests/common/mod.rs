@@ -23,7 +23,7 @@ pub fn hello(host: &str, instance: &str, capabilities: Vec<Capability>) -> Hello
 pub fn agent_and_terminal_requests() -> [Request; 5] {
     [
         Request::AgentList,
-        Request::TerminalInput { session: "s".into(), data: vec![], paste: false },
+        Request::TerminalInput { session: "s".into(), data: vec![], paste: false, origin: skiff_host_api::InputOrigin::Terminal },
         Request::TerminalResize { session: "s".into(), cols: 1, rows: 1 },
         Request::TerminalAttach { session: "s".into() },
         Request::TerminalDetach { session: "s".into() },

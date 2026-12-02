@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use skiff_host_api::{Error, Request, Response};
+use skiff_host_api::{Error, InputOrigin, Request, Response};
 
 use super::super::{
     AgentSource, GroupSource, HostConnection, InventorySource, LifecycleSource, OutputGap,
@@ -237,10 +237,14 @@ impl TerminalSource for LegacyTerminal {
             rows,
         }))
     }
-    fn input(&self, session: &str, data: Vec<u8>, paste: bool) -> Result<(), Error> {
+    fn input(&self, session: &str, data: Vec<u8>, paste: bool, origin: InputOrigin) -> Result<(), Error> {
         // The legacy queue: a keystroke never waits, in call order. A remote
         // connection bounds it; full is HostBusy, and nothing is kept to retry.
-        self.0.input_now(session, data, paste).map_err(|e| {
+        let origin = match origin {
+            InputOrigin::Terminal => skiff_core::protocol::InputOrigin::Terminal,
+            InputOrigin::Program => skiff_core::protocol::InputOrigin::Program,
+        };
+        self.0.input_now(session, data, paste, origin).map_err(|e| {
             match e.downcast_ref::<crate::InputBusy>() {
                 Some(_) => Error::HostBusy,
                 None => Error::TransportLost,
@@ -362,9 +366,10 @@ pub fn legacy_input(
     connection: &HostConnection,
     session: &str,
     data: Vec<u8>,
+    origin: InputOrigin,
 ) -> anyhow::Result<()> {
     connection
-        .terminal_input(session, data, false)
+        .terminal_input(session, data, false, origin)
         .map_err(legacy_read_error)
 }
 /// The session's terminal receiver; take it before [`legacy_attach`].

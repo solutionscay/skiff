@@ -58,14 +58,14 @@ async fn a_key_after_the_check_refuses_the_submit() {
     let info = bash(&pool);
     let checked = until(&pool, &info.id, 6, "shell did not go idle", |i| i.state == SessionState::Idle).await;
     // The person types between the check and the submit.
-    pool.write(&info.id, b"x").unwrap();
+    pool.write(&info.id, b"x", skiff_core::protocol::InputOrigin::Terminal).unwrap();
     assert!(!pool.submit(&info.id, b"echo wake-$((6*7))", false, true, checked.input_gen).unwrap());
     tokio::time::sleep(Duration::from_millis(600)).await;
     let text = pool.tail_text(&info.id, 30).unwrap().join("\n");
     assert!(!text.contains("wake"), "a refused submit typed: {text}");
 
     // Read again, with the person's key cleared: it goes through.
-    pool.write(&info.id, b"\x7f").unwrap();
+    pool.write(&info.id, b"\x7f", skiff_core::protocol::InputOrigin::Terminal).unwrap();
     let now = pool.get(&info.id).unwrap().info().input_gen;
     assert!(pool.submit(&info.id, b"echo wake-$((6*7))", false, true, now).unwrap());
     until_text(&pool, &info.id, "the submit did not run", |l| l.iter().any(|l| l == "wake-42")).await;
@@ -81,7 +81,7 @@ async fn keys_during_the_enter_delay_wait_behind_the_enter() {
     let checked = until(&pool, &info.id, 6, "shell did not go idle", |i| i.state == SessionState::Idle).await;
     assert!(pool.submit(&info.id, b"echo one-$((1))", false, true, checked.input_gen).unwrap());
     // Typed while the submit waits to press Enter.
-    pool.write(&info.id, b"echo two-$((2))\r").unwrap();
+    pool.write(&info.id, b"echo two-$((2))\r", skiff_core::protocol::InputOrigin::Terminal).unwrap();
     let lines = until_text(&pool, &info.id, "both lines did not run", |l| l.iter().any(|l| l == "two-2")).await;
     assert!(lines.iter().any(|l| l == "one-1"), "the two lines mixed: {lines:?}");
     pool.kill(&info.id).unwrap();
@@ -96,13 +96,13 @@ async fn a_turn_end_is_its_own_event_and_metadata_sends_none() {
     let turn_ends = |events: &mut tokio::sync::broadcast::Receiver<Event>| {
         let mut n = 0;
         while let Ok(e) = events.try_recv() {
-            if matches!(e, Event::TurnEnded { session } if session == info.id) {
+            if matches!(e, Event::TurnEnded { session, .. } if session == info.id) {
                 n += 1;
             }
         }
         n
     };
-    pool.write(&info.id, b"sleep 1.5; echo built\r").unwrap();
+    pool.write(&info.id, b"sleep 1.5; echo built\r", skiff_core::protocol::InputOrigin::Terminal).unwrap();
     until(&pool, &info.id, 6, "the command's end did not set unread", |i| i.unread).await;
     assert_eq!(turn_ends(&mut events), 1);
     // Unread, then a rename, a theme and a resize.

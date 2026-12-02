@@ -274,7 +274,7 @@ async fn exit_event_order_with_a_live_report() {
     let s = pool.get(&info.id).unwrap();
     pool.apply_status_at(&s, vec![StatusSignal::Report(b"state=working".to_vec())], 1000);
     let mut events = pool.events.subscribe();
-    pool.write(&info.id, b"go\n").unwrap();
+    pool.write(&info.id, b"go\n", skiff_core::protocol::InputOrigin::Terminal).unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if matches!(events.recv().await.unwrap(), Event::State { state: SessionState::Done, .. }) { break; }
@@ -432,7 +432,7 @@ fn an_agents_reports_win_over_the_screen_and_the_timer() {
         (status.kind.as_deref(), status.msg.as_deref()),
         (Some("question"), Some("Pick a branch"))
     );
-    pool.write(&info.id, b"x").unwrap();
+    pool.write(&info.id, b"x", skiff_core::protocol::InputOrigin::Terminal).unwrap();
     assert_eq!(
         session.info().state,
         SessionState::Waiting,
@@ -503,7 +503,7 @@ fn idle_after_a_typed_turn_ends_it_for_a_program_that_never_says_done() {
         "its startup was a turn"
     );
     // A turn the user typed.
-    pool.write(&info.id, b"say hi\r").unwrap();
+    pool.write(&info.id, b"say hi\r", skiff_core::protocol::InputOrigin::Terminal).unwrap();
     feed(b"\x1b]7501;state=working:app=opencode\x07");
     std::thread::sleep(std::time::Duration::from_millis(MIN_TURN_MS));
     feed(b"Hi! How can I help?\r\n");
@@ -513,6 +513,28 @@ fn idle_after_a_typed_turn_ends_it_for_a_program_that_never_says_done() {
         .filter(|e| matches!(e, Event::TurnEnded { .. }))
         .count();
     assert_eq!(ended, 1);
+    pool.kill(&info.id).unwrap();
+}
+
+/// Codex reports working at its question prompt; only its title says
+/// "Action Required". Past the grace the pane waits, as for a prompt on the
+/// screen, and the title's return to work ends the wait.
+#[test]
+fn a_title_that_asks_raises_a_wait_under_a_working_report() {
+    use skiff_core::session::SessionState;
+    use std::sync::atomic::Ordering::Relaxed;
+    let (pool, info, session) = agent_test_session();
+    pool.set_front(&session, Front::Agent("codex"));
+    std::thread::sleep(SCAN);
+    pool.on_output(&session, &info.id, b"\x1b]7501;state=working:app=codex\x07");
+    assert_eq!(session.info().state, SessionState::Working);
+    pool.apply_title(&session, Some("[ ! ] Action Required | scratch-codex"));
+    let since = session.approval_since.load(Relaxed);
+    assert_ne!(since, 0, "the title started no grace");
+    pool.status_tick_at(&session, since + GRACE_MS - 1);
+    assert_eq!(session.info().state, SessionState::Working);
+    pool.status_tick_at(&session, since + GRACE_MS);
+    assert_eq!(session.info().state, SessionState::Waiting);
     pool.kill(&info.id).unwrap();
 }
 
@@ -826,4 +848,121 @@ fn a_saved_skipper_restores_with_its_mark() {
         let _ = pool.kill(id);
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The session counts its turns (#309, #311). With a report: a turn that
+/// ends with done, one the person interrupts (idle), and the background
+/// work after a done, which opens no turn. Each end gives its number in the
+/// event.
+#[test]
+fn a_session_counts_the_turns_of_a_program_that_reports() {
+    use skiff_core::{protocol::{Event, InputOrigin}, session::SessionState};
+    let (pool, info, session) = agent_test_session();
+    pool.set_front(&session, Front::Agent("claude"));
+    let feed = |bytes: &[u8]| {
+        std::thread::sleep(SCAN);
+        pool.on_output(&session, &info.id, bytes);
+        session.info()
+    };
+    let mut events = pool.events.subscribe();
+    let turn = |s: &skiff_core::session::SessionInfo| (s.turn.seq, s.turn.open, s.turn.end.clone());
+    assert_eq!(turn(&feed(b"\x1b]7501;state=idle:app=claude-code\x07")), (0, false, None));
+    pool.write(&info.id, b"go\r", InputOrigin::Terminal).unwrap();
+    assert_eq!(turn(&feed(b"\x1b]7501;state=working:app=claude-code\x07")), (0, true, None));
+    assert_eq!(turn(&feed(b"\x1b]7501;state=blocked:kind=question\x07")), (0, true, None), "a prompt closed the turn");
+    feed(b"\x1b]7501;state=working:app=claude-code\x07");
+    assert_eq!(turn(&feed(b"answer\r\n\x1b]7501;state=done:app=claude-code\x07")), (1, false, Some("done".into())));
+    // A shell it left running: it works, and no turn is open.
+    let bg = feed(b"\x1b]7501;state=working:app=claude-code:msg=MSBzaGVsbCBzdGlsbCBydW5uaW5n\x07");
+    assert_eq!((bg.state, turn(&bg)), (SessionState::Working, (1, false, Some("done".into()))));
+    // The next turn, interrupted: idle, not done.
+    pool.write(&info.id, b"more\r", InputOrigin::Terminal).unwrap();
+    assert_eq!(turn(&feed(b"\x1b]7501;state=working:app=claude-code\x07")), (1, true, Some("done".into())));
+    std::thread::sleep(std::time::Duration::from_millis(MIN_TURN_MS));
+    let stopped = feed(b"partial\r\n\x1b]7501;state=idle:app=claude-code\x07");
+    assert_eq!((stopped.state, stopped.unread, turn(&stopped)), (SessionState::Idle, true, (2, false, Some("stopped".into()))));
+    let ended: Vec<u64> = std::iter::from_fn(|| events.try_recv().ok())
+        .filter_map(|e| match e {
+            Event::TurnEnded { seq, .. } => Some(seq),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ended, [1, 2]);
+    pool.kill(&info.id).unwrap();
+}
+
+/// With no report, work opens the turn and the quiet after it closes it.
+#[test]
+fn a_session_counts_the_turns_of_a_program_that_reports_nothing() {
+    use skiff_core::{protocol::Event, session::SessionState};
+    use std::sync::atomic::Ordering::Relaxed;
+    let (pool, info, session) = agent_test_session();
+    pool.set_front(&session, Front::Program);
+    session.fresh.store(false, Relaxed);
+    let mut events = pool.events.subscribe();
+    std::thread::sleep(SCAN + std::time::Duration::from_millis(super::ECHO_MS));
+    pool.on_output(&session, &info.id, b"working on it\r\n");
+    let now = session.info();
+    assert_eq!((now.state, now.turn.open, now.turn.seq), (SessionState::Working, true, 0));
+    pool.idle_if_quiet_at(&session, skiff_core::session::now_ms() + super::IDLE_AFTER.as_millis() as u64 + 1);
+    let now = session.info();
+    assert_eq!((now.state, now.turn.open, now.turn.seq, now.turn.end.as_deref()), (SessionState::Idle, false, 1, Some("quiet")));
+    assert!(std::iter::from_fn(|| events.try_recv().ok()).any(|e| matches!(e, Event::TurnEnded { seq: 1, .. })));
+    pool.kill(&info.id).unwrap();
+}
+
+/// The send gate (#314): skiffd checks the state and the turn with the
+/// input count, at the submit. A turn that is open, a prompt, an exit and
+/// input after the check each refuse it, and nothing is typed.
+#[test]
+fn a_submit_passes_the_gate_or_types_nothing() {
+    use skiff_core::session::{Gate, Refusal, SessionState};
+    let (pool, info, session) = agent_test_session();
+    pool.set_front(&session, Front::Program);
+    let gen = || session.info().input_gen;
+    let go = |gate| pool.submit_gated(&info.id, b"task", true, false, gen(), gate).unwrap();
+    // It starts at work: a turn is open.
+    assert_eq!(go(Gate::Ready), Some(Refusal::Working));
+    assert_eq!(gen(), 0, "a refused submit typed");
+    // The Enter after a paste may go into a turn the paste's echo opened.
+    assert_eq!(go(Gate::NoPrompt), None);
+    pool.idle_if_quiet_at(&session, skiff_core::session::now_ms() + super::IDLE_AFTER.as_millis() as u64 + 1);
+    assert_eq!((session.info().state, session.info().turn.open), (SessionState::Idle, false));
+    assert_eq!(go(Gate::Ready), None);
+    assert_eq!(pool.submit_gated(&info.id, b"x", false, false, 0, Gate::Ready).unwrap(), Some(Refusal::Input));
+    // A prompt: only a submit with no gate types (the daemon's own start line).
+    pool.needs_you(&info.id, "send not confirmed: enter".into()).unwrap();
+    let waits = Some(Refusal::Waiting { cause: Some("send not confirmed: enter".into()) });
+    assert_eq!((go(Gate::Ready), go(Gate::NoPrompt)), (waits.clone(), waits));
+    assert_eq!(go(Gate::None), None);
+    pool.kill(&info.id).unwrap();
+}
+
+/// With no report, the agent's busy line keeps the session working through
+/// a quiet stretch: no client reads the screen for it. A line that stays
+/// with no output at all is words in the conversation, and the hold ends.
+#[test]
+fn a_busy_line_holds_a_quiet_agent_that_reports_nothing() {
+    use skiff_core::session::SessionState;
+    use std::sync::atomic::Ordering::Relaxed;
+    let (pool, info, session) = agent_test_session();
+    pool.set_front(&session, Front::Agent("opencode"));
+    session.fresh.store(false, Relaxed);
+    std::thread::sleep(SCAN + std::time::Duration::from_millis(super::ECHO_MS));
+    pool.on_output(&session, &info.id, b"thinking\r\n  esc interrupt\r\n");
+    assert!(session.busy_now.load(Relaxed));
+    let last = session.last_output.load(Relaxed);
+    let quiet = super::IDLE_AFTER.as_millis() as u64 + 1;
+    pool.idle_if_quiet_at(&session, last + quiet);
+    assert_eq!(session.info().state, SessionState::Working, "a quiet stretch under the busy line was idle");
+    pool.idle_if_quiet_at(&session, last + super::BUSY_HOLD_MS);
+    let now = session.info();
+    assert_eq!((now.state, now.turn.seq), (SessionState::Idle, 1));
+    // The line goes: the next scan says so, and the idle timer decides alone.
+    std::thread::sleep(SCAN + std::time::Duration::from_millis(super::ECHO_MS));
+    pool.on_output(&session, &info.id, b"\x1b[2J\x1b[Hdone.\r\n");
+    assert!(!session.busy_now.load(Relaxed));
+    pool.idle_if_quiet_at(&session, session.last_output.load(Relaxed) + quiet + 100);
+    assert_eq!(session.info().state, SessionState::Idle);
+    pool.kill(&info.id).unwrap();
 }

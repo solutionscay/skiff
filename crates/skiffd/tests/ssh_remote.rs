@@ -264,7 +264,7 @@ async fn a_remote_terminal_over_a_real_forward_survives_a_dropped_link() {
     assert!(listed.iter().any(|s| s.id == shell.id));
     let mut output = legacy_output(&conn, &shell.id).unwrap();
     legacy_attach(&conn, &shell.id).await.unwrap();
-    skiff_client::host::local::legacy_input(&conn, &shell.id, b"echo M2-$((40+2))\n".to_vec()).unwrap();
+    skiff_client::host::local::legacy_input(&conn, &shell.id, b"echo M2-$((40+2))\n".to_vec(), skiff_host_api::InputOrigin::Terminal).unwrap();
     until_seen(&mut output, "M2-42").await;
 
     // The link drops: ssh ends. The stream closes and input is refused.
@@ -276,7 +276,7 @@ async fn a_remote_terminal_over_a_real_forward_survives_a_dropped_link() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert_eq!(output.recv().await.err(), Some(OutputGap::Closed));
-    assert!(skiff_client::host::local::legacy_input(&conn, &shell.id, b"echo LOST\n".to_vec()).is_err());
+    assert!(skiff_client::host::local::legacy_input(&conn, &shell.id, b"echo LOST\n".to_vec(), skiff_host_api::InputOrigin::Terminal).is_err());
     // The remote session runs on, the same child.
     let same = host_side.list_sessions().await.unwrap().into_iter().find(|s| s.id == shell.id).unwrap();
     assert_eq!(same.pid, shell.pid);
@@ -308,7 +308,7 @@ async fn a_remote_terminal_over_a_real_forward_survives_a_dropped_link() {
     legacy_attach(&conn, &shell.id).await.unwrap();
     // The snapshot redraws what ran before; LOST was never sent.
     until_seen(&mut output, "M2-42").await;
-    skiff_client::host::local::legacy_input(&conn, &shell.id, b"echo BACK-$((1+1))\n".to_vec()).unwrap();
+    skiff_client::host::local::legacy_input(&conn, &shell.id, b"echo BACK-$((1+1))\n".to_vec(), skiff_host_api::InputOrigin::Terminal).unwrap();
     until_seen(&mut output, "BACK-2").await;
     let screen = host_side.screen(&shell.id, 24).await.unwrap().join("\n");
     assert!(!screen.contains("LOST"), "{screen}");
@@ -503,7 +503,7 @@ async fn remote_projects_and_git_status_come_from_the_hosts_data_plane_over_a_re
     drop(plane);
     let down = selection.connect_data(&host_id).await.err().unwrap();
     assert!(matches!(down.downcast_ref(), Some(DataError::NotRunning)), "{down:#}");
-    skiff_client::host::local::legacy_input(&sessions, &s.id, b"echo STILL-$((7*6))\n".to_vec()).unwrap();
+    skiff_client::host::local::legacy_input(&sessions, &s.id, b"echo STILL-$((7*6))\n".to_vec(), skiff_host_api::InputOrigin::Terminal).unwrap();
     until_seen(&mut output, "STILL-42").await;
     assert!(!sessions.is_closed());
     legacy_kill(&sessions, &s.id).await.unwrap();

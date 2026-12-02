@@ -457,9 +457,11 @@ function shownTitle(s: SessionInfo): string {
 
 /**
  * A session as the tree and the headers show it: `last_output_at` moves with
- * every poll, and `input_gen` with every key typed. Neither shows.
+ * every poll, and `input_gen`, `last_person_input_at` and `draft` with every
+ * key typed. None of them shows.
  */
-const shownSessions = () => JSON.stringify([...sessions.values()].map((s) => ({ ...s, last_output_at: 0, input_gen: 0 })));
+const shownSessions = () =>
+  JSON.stringify([...sessions.values()].map((s) => ({ ...s, last_output_at: 0, input_gen: 0, last_person_input_at: null, draft: false })));
 
 /**
  * Pulls `last_output_at` and anything missed, so relative times stay true.

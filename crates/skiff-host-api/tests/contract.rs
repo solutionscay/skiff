@@ -29,14 +29,15 @@ fn every_m0_shape_matches_golden_json() {
 #[test]
 fn binary_bytes_are_base64_not_utf8_and_order_survives() {
     let r: Request =
-        serde_json::from_value(json!({"cmd":"terminal_input","session":"s1","data":"AP8KDQ=="}))
+        serde_json::from_value(json!({"cmd":"terminal_input","session":"s1","data":"AP8KDQ==","origin":"terminal"}))
             .unwrap();
     assert_eq!(
         r,
         Request::TerminalInput {
             session: "s1".into(),
             data: vec![0, 255, 10, 13],
-            paste: false
+            paste: false,
+            origin: InputOrigin::Terminal,
         }
     );
     for key in ["terminal_snapshot", "terminal_output"] {
@@ -212,11 +213,12 @@ fn m1e_session_terminal_has_its_own_capability_and_lossless_golden_shape() {
     assert!(
         matches!(input, Request::TerminalInput { data, paste: false, .. } if data == [0, 255, 10, 13, 27])
     );
-    // `paste` defaults to false.
+    // `paste` defaults to false. The origin has no default (#305).
     let typed: Request =
-        serde_json::from_value(json!({"cmd":"terminal_input","session":"s","data":"eA=="}))
+        serde_json::from_value(json!({"cmd":"terminal_input","session":"s","data":"eA==","origin":"program"}))
             .unwrap();
-    assert!(matches!(typed, Request::TerminalInput { paste: false, .. }));
+    assert!(matches!(typed, Request::TerminalInput { paste: false, origin: InputOrigin::Program, .. }));
+    assert!(serde_json::from_value::<Request>(json!({"cmd":"terminal_input","session":"s","data":"eA=="})).is_err());
     for value in fixture["messages"].as_array().unwrap() {
         let message: Message = serde_json::from_value(value.clone()).unwrap();
         assert_eq!(serde_json::to_value(&message).unwrap(), *value);

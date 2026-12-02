@@ -32,6 +32,17 @@ pub mod b64 {
 /// [`Request::Unblock`].
 pub const SEND_NOT_CONFIRMED: &str = "send not confirmed";
 
+/// Who wrote input to a session. `Terminal`: a person at a terminal, with
+/// keys, an IME commit, a paste or the peek. `Program`: `skiff send`, a
+/// resume command, launcher text. A [`Request::Submit`] is always a
+/// program's.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum InputOrigin {
+    Terminal,
+    Program,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum Request {
@@ -51,12 +62,17 @@ pub enum Request {
         /// newlines, or a fast Enter after it, as part of the text.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         paste: bool,
+        /// Who wrote it. Only a person's keys stamp
+        /// [`SessionInfo::last_person_input_at`](crate::session::SessionInfo::last_person_input_at).
+        origin: InputOrigin,
     },
     /// Types `data` and, with `enter`, presses Enter after
     /// [`ENTER_DELAY`], as one step: only if the session took no input since
-    /// its `input_gen` was `expect`. For text a program sends on its own,
-    /// so it never mixes with what the person types. Answers
-    /// [`Response::Ok`] when sent, [`Response::Refused`] when not.
+    /// its `input_gen` was `expect`, and its state passes `gate`. For text a
+    /// program sends on its own, so it never mixes with what the person
+    /// types, and never lands on a prompt or in a turn that began after the
+    /// caller looked. Answers [`Response::Ok`] when sent,
+    /// [`Response::Refused`] when not.
     ///
     /// [`ENTER_DELAY`]: crate::session::ENTER_DELAY
     Submit {
@@ -69,6 +85,8 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         enter: bool,
         expect: u64,
+        /// What the session's state must be. See [`Gate`](crate::session::Gate).
+        gate: crate::session::Gate,
     },
     Resize {
         session: SessionId,
@@ -328,8 +346,11 @@ pub enum Response {
         created: bool,
         typed: bool,
     },
-    /// A [`Request::Submit`] typed nothing: input came after its check.
-    Refused,
+    /// A [`Request::Submit`] typed nothing, and why.
+    Refused {
+        #[serde(flatten)]
+        why: crate::session::Refusal,
+    },
 }
 
 /// One daemon process, without child-process measurements.
@@ -399,6 +420,8 @@ pub enum Event {
     /// is set already.
     TurnEnded {
         session: SessionId,
+        /// The turn's number: [`Turn::seq`](crate::session::Turn::seq) after it ended.
+        seq: u64,
     },
     /// A session's info changed outside the state and title events.
     SessionUpdated {

@@ -1,11 +1,11 @@
 {
- "capability": {"name": "session_terminal", "version": 1},
+ "capability": {"name": "session_terminal", "version": 2},
  "requests": [
   {"cmd": "terminal_attach", "session": "s1"},
   {"cmd": "terminal_detach", "session": "s1"},
   {"cmd": "terminal_resize", "session": "s1", "cols": 65535, "rows": 0},
-  {"cmd": "terminal_input", "session": "s1", "data": "AP8KDRs=", "paste": false},
-  {"cmd": "terminal_input", "session": "λ", "data": "", "paste": true}
+  {"cmd": "terminal_input", "session": "s1", "data": "AP8KDRs=", "paste": false, "origin": "terminal"},
+  {"cmd": "terminal_input", "session": "λ", "data": "", "paste": true, "origin": "program"}
  ],
  "messages": [
   {"type": "reply", "id": 1, "result": {"Ok": {"kind": "ok"}}},
@@ -17,6 +17,6 @@
   "terminal_attach": {"cmd": "subscribe", "session": "s1"},
   "terminal_detach": {"cmd": "unsubscribe", "session": "s1"},
   "terminal_resize": {"cmd": "resize", "session": "s1", "cols": 65535, "rows": 0},
-  "terminal_input": {"cmd": "write", "session": "s1", "data": "AP8KDRs="}
+  "terminal_input": {"cmd": "write", "session": "s1", "data": "AP8KDRs=", "origin": "terminal"}
  }
 }

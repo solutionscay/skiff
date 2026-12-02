@@ -29,6 +29,7 @@ use crate::{
 mod attention;
 mod away;
 mod coordinator;
+mod draft;
 mod foreground;
 mod groups;
 mod input;
@@ -87,6 +88,14 @@ pub const IDLE_AFTER: Duration = Duration::from_secs(3);
 /// A stretch of work shorter than this is no turn: a status line that
 /// redraws, a notice. Its end leaves nothing to read.
 pub(crate) const MIN_TURN_MS: u64 = 1500;
+
+/// With no report from the program, its busy line on the screen keeps the
+/// session working through a quiet stretch, for this long after its last
+/// output. A real busy line redraws (a timer, a spinner), so one that stays
+/// with no output at all past this is words in the conversation, and the
+/// idle timer decides again. This is the only use of the busy line as a
+/// state, and it never applies under a live report.
+const BUSY_HOLD_MS: u64 = 30_000;
 
 /// A terminal title only the wrapper shell sets, right before it execs the
 /// fallback shell in place of an agent that just exited. Seeing it means the
@@ -190,6 +199,9 @@ pub struct Session {
     /// The agent's busy line showed in the current stretch of work: it is a
     /// turn, however short.
     busy_seen: AtomicBool,
+    /// The last scan of the screen showed the agent's busy line. With no
+    /// report, a quiet stretch under it is not idle: see [`BUSY_HOLD_MS`].
+    busy_now: AtomicBool,
     /// What the agent in front last said in its window title.
     title_state: Mutex<Option<TitleState>>,
     /// The PTY's root process is a shell: launched as one, or handed off to.
@@ -228,6 +240,9 @@ pub struct Session {
     /// Emulator plus unsent bytes. One lock, so a snapshot and the live
     /// stream never overlap or leave a gap.
     screen: Mutex<ScreenState>,
+    /// The line the person types into, from their keys. Taken under the
+    /// `info` lock, which holds what it says as `draft`.
+    draft: Mutex<draft::Line>,
 }
 
 /// The handshake that pauses a reader thread. A reader checks it between
@@ -419,6 +434,7 @@ impl SessionPool {
             return;
         }
         session.belled.store(false, Ordering::Relaxed);
+        session.busy_now.store(false, Ordering::Relaxed);
         *session.title_state.lock().unwrap() = None;
         let agent = matches!(front, Front::Agent(_));
         if agent {
@@ -443,7 +459,7 @@ impl SessionPool {
                 let effects = attention::step(session, &mut info, reducer::Input::Shell, now_ms(), None);
                 state = effects.state.map(|_| info.id.clone());
                 changed = effects.update;
-                ended = effects.turn.then(|| info.id.clone());
+                ended = effects.turn.then(|| (info.id.clone(), info.turn.seq));
                 // The shell's prompt is back: the program's reports end with it.
                 changed |= end_reports(&mut records, &mut info);
             } else if agent && info.agent_exit.take().is_some() {
@@ -456,8 +472,8 @@ impl SessionPool {
         if let Some(session) = state {
             let _ = self.events.send(Event::State { session, state: SessionState::Idle });
         }
-        if let Some(session) = ended {
-            let _ = self.events.send(Event::TurnEnded { session });
+        if let Some((session, seq)) = ended {
+            let _ = self.events.send(Event::TurnEnded { session, seq });
         }
         if let Some(session) = updated {
             let _ = self.events.send(Event::SessionUpdated { session });

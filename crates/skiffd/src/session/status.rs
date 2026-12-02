@@ -12,7 +12,7 @@ use std::sync::atomic::Ordering;
 impl SessionPool {
     /// Applies what the program reported with OSC 7501, in order. While a
     /// root record lives, it decides the state; see
-    /// [`program_status::session_state`] and [`program_status::ends_turn`].
+    /// [`program_status::session_state`] and [`program_status::Turns::step`].
     pub(super) fn apply_status(&self, session: &Session, signals: Vec<StatusSignal>) {
         self.apply_status_at(session, signals, now_ms());
     }
@@ -70,13 +70,11 @@ impl SessionPool {
                     .clone()
                     .filter(|p| p.ended && old.is_none() && records.is_empty())
             });
-            // A turn ends with done or error, or for a program that never
-            // says them, with idle after a turn the user started.
-            let ended = records
+            let turn = records
                 .turns
                 .step(old, claim, now, info.input_gen, info.output_bytes);
             drop(records);
-            let effects = step(session, &mut info, Input::Report { claim, view, ended }, now, None);
+            let effects = step(session, &mut info, Input::Report { claim, view, turn }, now, None);
             if let Some(value) = effects.stalled { session.stalled.store(value, Ordering::Relaxed); }
             if let Some(value) = effects.approval_since { session.approval_since.store(value, Ordering::Relaxed); }
             if let Some(value) = effects.raised { session.raised.store(value, Ordering::Relaxed); }
@@ -86,7 +84,7 @@ impl SessionPool {
             if effects.work_started { session.work_started.store(now, Ordering::Relaxed); }
             if effects.status_sent { session.status_sent_at.store(now, Ordering::Relaxed); }
             if let Some(value) = effects.status_dirty { session.status_dirty.store(value, Ordering::Relaxed); }
-            (effects.state, effects.turn, info.id.clone(), effects.update)
+            (effects.state, effects.turn.then_some(info.turn.seq), info.id.clone(), effects.update)
         };
         if let Some(state) = state {
             let _ = self.events.send(Event::State {
@@ -94,10 +92,8 @@ impl SessionPool {
                 state,
             });
         }
-        if ended {
-            let _ = self.events.send(Event::TurnEnded {
-                session: id.clone(),
-            });
+        if let Some(seq) = ended {
+            let _ = self.events.send(Event::TurnEnded { session: id.clone(), seq });
         }
         // Read again out of the lock: `info()` adds the time of the last output.
         if send {

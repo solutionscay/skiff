@@ -38,7 +38,7 @@ fn hello() -> Hello {
     serde_json::from_value(serde_json::json!({
         "host_id":"host-a","instance_id":"instance-a","os":"linux","account":"me",
         "service_versions":{"skiff-host":"2.0.0"},"api_major":1,
-        "capabilities":[{"name":"session_agents","version":1},{"name":"session_terminal","version":1}],
+        "capabilities":[{"name":"session_agents","version":1},{"name":"session_terminal","version":2}],
         "limits":{"max_frame_bytes":8388608,"max_in_flight":64}
     }))
     .unwrap()
@@ -181,6 +181,7 @@ async fn snapshot_can_precede_subscribe_reply_and_bytes_and_writes_stay_ordered(
             session: "s".into(),
             data,
             paste: false,
+            origin: skiff_host_api::InputOrigin::Terminal,
         };
         let (result, ()) = tokio::join!(connection.request(request.clone()), async {
             let ask = peer.request().await;
@@ -351,7 +352,8 @@ async fn oversized_requests_are_rejected_before_dispatch_and_transport_stalls_ar
             .request(Request::TerminalInput {
                 session: "s".into(),
                 data: vec![0; 256],
-                paste: false
+                paste: false,
+                origin: skiff_host_api::InputOrigin::Terminal,
             })
             .await,
         Err(Error::MalformedContract { .. })
@@ -541,7 +543,7 @@ async fn m1e_terminal_is_gated_ordered_and_lag_reporting_on_the_negotiated_trans
         Err(Error::UnsupportedCapability { .. })
     ));
     assert!(matches!(
-        connection.terminal_input("s1", b"x".to_vec(), false),
+        connection.terminal_input("s1", b"x".to_vec(), false, skiff_host_api::InputOrigin::Terminal),
         Err(Error::UnsupportedCapability { .. })
     ));
     assert!(matches!(
@@ -618,7 +620,7 @@ async fn m1e_terminal_is_gated_ordered_and_lag_reporting_on_the_negotiated_trans
     );
     // Input is queued without waiting for replies, in call order, on the same id sequence.
     for i in 0..3u8 {
-        connection.terminal_input("s1", vec![i], i == 2).unwrap();
+        connection.terminal_input("s1", vec![i], i == 2, skiff_host_api::InputOrigin::Terminal).unwrap();
     }
     let mut ids = Vec::new();
     for i in 0..3u8 {
@@ -628,7 +630,8 @@ async fn m1e_terminal_is_gated_ordered_and_lag_reporting_on_the_negotiated_trans
             Request::TerminalInput {
                 session: "s1".into(),
                 data: vec![i],
-                paste: i == 2
+                paste: i == 2,
+                origin: skiff_host_api::InputOrigin::Terminal,
             }
         );
         ids.push(ask.id);
@@ -680,7 +683,7 @@ async fn m1e_terminal_is_gated_ordered_and_lag_reporting_on_the_negotiated_trans
     assert_eq!(output.recv().await, Err(OutputGap::Closed));
     assert!(connection.is_closed());
     assert_eq!(
-        connection.terminal_input("s1", b"late".to_vec(), false),
+        connection.terminal_input("s1", b"late".to_vec(), false, skiff_host_api::InputOrigin::Terminal),
         Err(Error::TransportLost)
     );
 }

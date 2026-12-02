@@ -392,10 +392,10 @@ mod tests {
             }
             line.clear();
             stream.read_line(&mut line).await.unwrap();
-            assert_eq!(serde_json::from_str::<serde_json::Value>(&line).unwrap(), legacy(10, skiff_core::protocol::Request::Write { session: "t1".into(), data: vec![0, 255, b'\n'], paste: false }));
+            assert_eq!(serde_json::from_str::<serde_json::Value>(&line).unwrap(), legacy(10, skiff_core::protocol::Request::Write { session: "t1".into(), data: vec![0, 255, b'\n'], paste: false, origin: skiff_core::protocol::InputOrigin::Terminal }));
             line.clear();
             stream.read_line(&mut line).await.unwrap();
-            assert_eq!(serde_json::from_str::<serde_json::Value>(&line).unwrap(), legacy(11, skiff_core::protocol::Request::Write { session: "t1".into(), data: b"ls\n".to_vec(), paste: false }));
+            assert_eq!(serde_json::from_str::<serde_json::Value>(&line).unwrap(), legacy(11, skiff_core::protocol::Request::Write { session: "t1".into(), data: b"ls\n".to_vec(), paste: false, origin: skiff_core::protocol::InputOrigin::Terminal }));
             for (id, request, reply) in [
                 (12, skiff_core::protocol::Request::Resize { session: "t1".into(), cols: 100, rows: 30 }, serde_json::json!({"type":"ok"})),
                 (13, skiff_core::protocol::Request::Resize { session: "gone".into(), cols: 1, rows: 1 }, serde_json::json!({"type":"error","message":"no such session"})),
@@ -466,8 +466,8 @@ mod tests {
         // The latency trace reads the same JSON as before.
         assert_eq!(serde_json::to_value(echo).unwrap(), serde_json::json!({"wrote":1,"read":2}));
         // Input through the bridge, in order, with arbitrary bytes.
-        assert!(matches!(app.input.write(Some(&live), "t1", vec![0, 255, b'\n']).unwrap(), crate::input::Sent::Done));
-        assert!(matches!(app.input.write(Some(&live), "t1", b"ls\n".to_vec()).unwrap(), crate::input::Sent::Done));
+        assert!(matches!(app.input.write(Some(&live), "t1", vec![0, 255, b'\n'], skiff_host_api::InputOrigin::Terminal).unwrap(), crate::input::Sent::Done));
+        assert!(matches!(app.input.write(Some(&live), "t1", b"ls\n".to_vec(), skiff_host_api::InputOrigin::Terminal).unwrap(), crate::input::Sent::Done));
         skiff_client::host::local::legacy_resize(&terminal, "t1", 100, 30).await.unwrap();
         assert_eq!(skiff_client::host::local::legacy_resize(&terminal, "gone", 1, 1).await.unwrap_err().to_string(), "no such session");
         skiff_client::host::local::legacy_detach(&terminal, "t1").await.unwrap();
@@ -476,7 +476,7 @@ mod tests {
         let mut reattached = skiff_client::host::local::legacy_output(&terminal, "t1").unwrap();
         // M1g: lifecycle and groups on the same selected owner, and the
         // capabilities the page reads.
-        assert_eq!(capability_names(&terminal), ["connection_status@1", "session_screen@1", "session_inventory@1", "session_updates@1", "session_terminal@1", "session_lifecycle@1", "session_groups@1", "session_agents@1"]);
+        assert_eq!(capability_names(&terminal), ["connection_status@1", "session_screen@1", "session_inventory@1", "session_updates@1", "session_terminal@2", "session_lifecycle@1", "session_groups@1", "session_agents@1"]);
         let made = skiff_client::host::local::legacy_create(&terminal, serde_json::from_value(serde_json::json!({"label":"sh","cwd":"/srv/λ","cols":90,"rows":20})).unwrap()).await.unwrap();
         assert_eq!(made.id, "made");
         assert_eq!(skiff_client::host::local::legacy_kill(&terminal, "gone").await.unwrap_err().to_string(), "no such session");

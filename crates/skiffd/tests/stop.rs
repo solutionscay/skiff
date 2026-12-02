@@ -100,7 +100,7 @@ async fn run_in_session(c: &Client, cwd: &Path, line: &str) {
     let mut out = c.output(&s.id);
     c.subscribe(&s.id).await.unwrap();
     // The quotes keep the echoed input from matching the marker.
-    c.write(&s.id, format!("{line}; echo 'fin''ished'\r").into_bytes()).await.unwrap();
+    c.write(&s.id, format!("{line}; echo 'fin''ished'\r").into_bytes(), skiff_core::protocol::InputOrigin::Terminal).await.unwrap();
     let mut seen = String::new();
     let until = tokio::time::Instant::now() + Duration::from_secs(5);
     while !seen.contains("finished") {

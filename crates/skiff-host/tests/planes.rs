@@ -140,7 +140,7 @@ async fn restarting_the_data_plane_keeps_every_pty_and_the_host() {
     // A live PTY on the session plane.
     let spec = skiff_core::session::SessionSpec { cwd: Some(dir.clone()), cols: 80, rows: 24, ..Default::default() };
     let s = legacy_create(&sessions, spec).await.unwrap();
-    legacy_input(&sessions, &s.id, b"echo before-$((6*7))\n".to_vec()).unwrap();
+    legacy_input(&sessions, &s.id, b"echo before-$((6*7))\n".to_vec(), skiff_host_api::InputOrigin::Terminal).unwrap();
     screen_shows(&sessions, &s.id, "before-42").await;
 
     // Stop the data plane. Its connection is lost; nothing is replayed.
@@ -155,7 +155,7 @@ async fn restarting_the_data_plane_keeps_every_pty_and_the_host() {
 
     // The PTY, its process and the session connection are untouched.
     assert!(!sessions.is_closed());
-    legacy_input(&sessions, &s.id, b"echo during-$((6*8))\n".to_vec()).unwrap();
+    legacy_input(&sessions, &s.id, b"echo during-$((6*8))\n".to_vec(), skiff_host_api::InputOrigin::Terminal).unwrap();
     screen_shows(&sessions, &s.id, "during-48").await;
     let rows = legacy_inventory(&sessions).await.unwrap();
     assert_eq!(rows.iter().find(|r| r.id == s.id).unwrap().pid, s.pid);
@@ -168,7 +168,7 @@ async fn restarting_the_data_plane_keeps_every_pty_and_the_host() {
     assert_eq!(again.connection().hello().host.host_id, host_id);
     assert_ne!(again.connection().hello().instance_id, first.instance_id);
     assert_eq!(sessions.hello().instance_id, session_instance);
-    legacy_input(&sessions, &s.id, b"echo after-$((6*9))\n".to_vec()).unwrap();
+    legacy_input(&sessions, &s.id, b"echo after-$((6*9))\n".to_vec(), skiff_host_api::InputOrigin::Terminal).unwrap();
     screen_shows(&sessions, &s.id, "after-54").await;
 
     legacy_kill(&sessions, &s.id).await.unwrap();

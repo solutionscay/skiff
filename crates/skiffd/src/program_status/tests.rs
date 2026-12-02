@@ -23,10 +23,10 @@ fn idle_turn_duration_boundary() {
         (MIN_TURN_MS, true, false, false),
     ] {
         let mut turns = Turns::default();
-        assert!(!turns.step(None, Some(State::Idle), 100, 0, 0));
-        assert!(!turns.step(Some(State::Idle), Some(State::Working), 200, input as u64, 0));
+        assert!(!turns.step(None, Some(State::Idle), 100, 0, 0).ended());
+        assert_eq!(turns.step(Some(State::Idle), Some(State::Working), 200, input as u64, 0), TurnStep::Opened);
         assert_eq!(
-            turns.step(Some(State::Working), Some(State::Idle), 200 + elapsed, input as u64, printed as u64),
+            turns.step(Some(State::Working), Some(State::Idle), 200 + elapsed, input as u64, printed as u64).ended(),
             expected,
             "elapsed={elapsed}, printed={printed}, input={input}",
         );
@@ -168,12 +168,13 @@ fn a_live_report_decides_the_state() {
     assert_eq!(session_state(None, Idle), Idle);
     assert_eq!(session_state(None, Working), Working);
     // done and error end a turn once; idle ends none.
-    assert!(ends_turn(Some(State::Working), Some(State::Done)));
-    assert!(ends_turn(None, Some(State::Error)));
-    assert!(ends_turn(Some(State::Done), Some(State::Error)));
-    assert!(!ends_turn(Some(State::Done), Some(State::Done)));
-    assert!(!ends_turn(Some(State::Blocked), Some(State::Idle)));
-    assert!(!ends_turn(Some(State::Done), None));
+    let step = |old, new| Turns::default().step(old, new, 0, 0, 0);
+    assert_eq!(step(Some(State::Working), Some(State::Done)), TurnStep::Closed(Some(End::Done)));
+    assert_eq!(step(None, Some(State::Error)), TurnStep::Closed(Some(End::Error)));
+    assert_eq!(step(Some(State::Done), Some(State::Error)), TurnStep::Closed(Some(End::Error)));
+    assert_eq!(step(Some(State::Done), Some(State::Done)), TurnStep::None);
+    assert_eq!(step(Some(State::Blocked), Some(State::Idle)), TurnStep::None);
+    assert_eq!(step(Some(State::Done), None), TurnStep::None);
 }
 
 #[test]
@@ -232,11 +233,12 @@ fn the_view_lists_children_and_only_a_result_outlives_its_program() {
     assert!(!Records::minor_change(&view, &a));
 }
 
-/// A program that never says done ends a turn with idle, when the user
-/// started it and it worked long enough to print. Not its startup, not
-/// a prompt turned down, and never once it has said done.
+/// Working back to idle ends a turn, when the user started it and it
+/// worked long enough to print: the end of a program that never says done,
+/// and a turn the user interrupted in one that does. Not its startup, not a
+/// prompt turned down, and not work it reports after a done.
 #[test]
-fn idle_ends_a_turn_only_for_a_program_that_never_says_done() {
+fn idle_ends_a_turn_the_user_started() {
     use State::*;
     let (i, w, b, d) = (Some(Idle), Some(Working), Some(Blocked), Some(Done));
     // (old, new, ms, input, output) in order; the turn ends it tells.
@@ -245,7 +247,7 @@ fn idle_ends_a_turn_only_for_a_program_that_never_says_done() {
         let mut t = Turns::default();
         steps
             .iter()
-            .map(|&(o, n, at, inp, out)| t.step(o, n, at, inp, out))
+            .map(|&(o, n, at, inp, out)| t.step(o, n, at, inp, out).ended())
             .collect::<Vec<_>>()
     };
     // Started by the user, 2 s of output: a turn.
@@ -279,15 +281,62 @@ fn idle_ends_a_turn_only_for_a_program_that_never_says_done() {
             (w, i, 4010, 7, 620)
         ])[4]
     );
-    // Once it said done, idle ends no turn again.
+    // A program that says done: the next turn, interrupted with Esc, ends
+    // with idle (Claude Code, Codex, Grok, Antigravity).
     assert_eq!(
         run(&[
             (None, i, 0, 5, 0),
             (i, w, 100, 6, 10),
             (w, d, 2100, 6, 900),
             (d, w, 3000, 7, 900),
-            (w, i, 6000, 7, 2000)
+            (w, i, 6000, 8, 2000)
         ]),
+        [false, false, true, false, true]
+    );
+    // Work it reports after its done with no new input (Claude Code's
+    // background shell) ends no second turn.
+    assert_eq!(
+        run(&[(None, i, 0, 5, 0), (i, w, 100, 6, 10), (w, d, 2100, 6, 900), (d, w, 2200, 6, 900), (w, i, 9000, 6, 2000)]),
         [false, false, true, false, false]
     );
+}
+
+/// The one rule that opens and closes a turn (#309, #311). A turn opens
+/// with `working`, stays open through `blocked`, and closes with `done`,
+/// `error` or `idle`. Work after a `done` with no input is background work:
+/// it opens no turn, so a send can go in. Input during it opens the turn at
+/// the next report, and that turn's end counts.
+#[test]
+fn a_turn_opens_and_closes_by_one_rule() {
+    use State::*;
+    use TurnStep::{Closed, Opened};
+    let (i, w, b, d) = (Some(Idle), Some(Working), Some(Blocked), Some(Done));
+    let mut t = Turns::default();
+    let mut go = |o, n, at, inp, out| t.step(o, n, at, inp, out);
+    assert_eq!(go(None, i, 0, 5, 0), TurnStep::None);
+    // A turn with a prompt in it, answered.
+    assert_eq!(go(i, w, 100, 6, 10), Opened);
+    assert_eq!(go(w, b, 500, 6, 50), TurnStep::None);
+    assert_eq!(go(b, w, 900, 7, 60), TurnStep::None);
+    assert_eq!(go(w, d, 5000, 7, 900), Closed(Some(End::Done)));
+    // Claude Code's "1 shell still running": working again, no input.
+    assert_eq!(go(d, w, 5100, 7, 900), TurnStep::None);
+    assert_eq!(go(w, w, 6000, 7, 950), TurnStep::None);
+    // The person, or a send, types into it: the next report opens a turn.
+    assert_eq!(go(w, w, 7000, 8, 1000), Opened);
+    assert_eq!(go(w, w, 7500, 8, 1100), TurnStep::None);
+    // Esc: idle, not done. It counts: input came, and it printed for 1.5 s.
+    assert_eq!(go(w, i, 9000, 8, 2000), Closed(Some(End::Stopped)));
+    // Background work that ends by itself closes nothing.
+    assert_eq!(go(i, w, 9100, 9, 2000), Opened);
+    assert_eq!(go(w, d, 12000, 9, 3000), Closed(Some(End::Done)));
+    assert_eq!(go(d, w, 12100, 9, 3000), TurnStep::None);
+    assert_eq!(go(w, i, 20000, 9, 3500), TurnStep::None);
+    // A prompt turned down closes the open turn with nothing to read.
+    assert_eq!(go(i, w, 20100, 10, 3500), Opened);
+    assert_eq!(go(w, b, 23000, 10, 3600), TurnStep::None);
+    assert_eq!(go(b, i, 24000, 11, 3700), Closed(None));
+    // The program's reports end mid-turn.
+    assert_eq!(go(i, w, 24100, 12, 3700), Opened);
+    assert_eq!(go(w, None, 24200, 12, 3700), Closed(None));
 }

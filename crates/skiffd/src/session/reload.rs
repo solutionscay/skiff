@@ -36,9 +36,10 @@ use std::{
 use anyhow::{anyhow, bail, Context, Result};
 use polling::Poller;
 use serde::{Deserialize, Serialize};
-use skiff_core::{group::Group, session::SessionInfo};
+use skiff_core::{group::Group, session::{SessionInfo, SessionState}};
 use tokio::sync::broadcast;
 
+use super::draft::Line;
 use super::{foreground, groups::prune, start_writer, Front, Park, ScreenState, Session, SessionPool, SCAN};
 use crate::{
     program_status::Records,
@@ -420,7 +421,12 @@ impl SessionPool {
             FrontSave::Program => Front::Program,
         };
         let (output, _) = broadcast::channel(4096);
-        let info = m.info;
+        let mut info = m.info;
+        // An image before turns (skiffd 0.6.59 and older) hands over none. A
+        // session at work or at a prompt has one open, so a send still waits.
+        if info.turn == Default::default() && matches!(info.state, SessionState::Working | SessionState::Waiting) {
+            info.turn.open = true;
+        }
         let session = Arc::new(Session {
             pty,
             input,
@@ -432,10 +438,13 @@ impl SessionPool {
             last_output: AtomicU64::new(m.last_output),
             last_work: AtomicU64::new(m.last_work),
             last_input: AtomicU64::new(m.last_input),
+            draft: Mutex::new(Line::restored(info.draft)),
             key_pending: AtomicBool::new(false),
             work_started: AtomicU64::new(m.work_started),
             fresh: AtomicBool::new(m.fresh),
             busy_seen: AtomicBool::new(m.busy_seen),
+            // The next scan of the screen says.
+            busy_now: AtomicBool::new(false),
             title_state: Mutex::new(m.title_state),
             shell: AtomicBool::new(m.shell),
             front: Mutex::new(front),

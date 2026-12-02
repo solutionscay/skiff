@@ -596,7 +596,7 @@ function frame(mine: number, kind: string, title: string, where: string, program
     return key === null;
   });
   term.onData((data) => {
-    if (p.session && !p.exited) hostInvoke("session_terminal", "pty_write", { session: p.session, data }).catch(console.error);
+    if (p.session && !p.exited) hostInvoke("session_terminal", "pty_write", { session: p.session, data, origin: "terminal" }).catch(console.error);
   });
   open = p;
   p.fit.fit();

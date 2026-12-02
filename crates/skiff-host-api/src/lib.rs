@@ -33,7 +33,7 @@ pub use coordinator::{
 pub use lifecycle::SessionSpec;
 pub use session_log::{HostSessionLog, LogSession, LogTransition, SESSION_LOG_MAX, SESSION_LOG_WORK};
 pub use projects::{ChangeStatus, HostBranch, HostBranches, HostChange, HostChanges, HostDiff, HostFolder, HostProject, HostWorktree, ProjectEdit, ProjectFleet};
-pub use terminal::{EchoTimes, TerminalFrame};
+pub use terminal::{EchoTimes, InputOrigin, TerminalFrame};
 pub use updates::SessionUpdate;
 pub use usage::{AgentUsage, UsageCredits, UsageError, UsageRefresh, UsageWindow};
 pub use capability::{Capability, AGENT_CONFIG, AGENT_PROGRAMS, AGENT_USAGE, CONNECTION_STATUS, DATA_EVENTS, DROPS, FILES, FILE_REVEAL, FOLDERS, GIT_DIFF, GIT_STATUS, IMAGE_CACHE, LEDGER, PROGRAM_STATUS, PROJECTS, PROJECT_ASSETS, PROJECT_CONFIG, SCHEDULES, SESSION_AGENTS, SESSION_GROUPS, SESSION_INVENTORY, SESSION_LIFECYCLE, SESSION_LOG, SESSION_SCREEN, SESSION_TERMINAL, SESSION_UPDATES, SKIPPER, SKIPPER_CONFIG, SKIPPER_FILE, SKIPPER_RUN, WORKTREES};

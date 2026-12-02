@@ -69,11 +69,11 @@ impl TerminalSource for Fake {
     ) -> Pin<Box<dyn Future<Output = Reply> + Send + '_>> {
         self.call(format!("resize {session} {cols}x{rows}"))
     }
-    fn input(&self, session: &str, data: Vec<u8>, paste: bool) -> Result<(), Error> {
+    fn input(&self, session: &str, data: Vec<u8>, paste: bool, origin: skiff_host_api::InputOrigin) -> Result<(), Error> {
         self.calls
             .lock()
             .unwrap()
-            .push(format!("input {session} {data:?} {paste}"));
+            .push(format!("input {session} {data:?} {paste} {origin:?}"));
         Ok(())
     }
 }
@@ -126,7 +126,7 @@ async fn the_terminal_requires_its_capability_and_a_source_without_fallback() {
         vec![Capability::connection_status()],
         vec![Capability {
             name: SESSION_TERMINAL.into(),
-            version: 2,
+            version: 3,
         }],
     ] {
         let connection = connect(&source, hello(caps), true).unwrap();
@@ -134,14 +134,14 @@ async fn the_terminal_requires_its_capability_and_a_source_without_fallback() {
         assert!(unsupported(connection.terminal_output("s").err().unwrap()));
         assert!(unsupported(
             connection
-                .terminal_input("s", b"x".to_vec(), false)
+                .terminal_input("s", b"x".to_vec(), false, skiff_host_api::InputOrigin::Terminal)
                 .unwrap_err()
         ));
         assert!(unsupported(
             connection.request(attach("s")).await.unwrap_err()
         ));
         // The desktop projection never retries through a raw Client.
-        assert!(legacy_input(&connection, "s", b"x".to_vec()).is_err());
+        assert!(legacy_input(&connection, "s", b"x".to_vec(), skiff_host_api::InputOrigin::Terminal).is_err());
     }
     assert!(source.calls.lock().unwrap().is_empty());
     // An adapter without a terminal source cannot advertise it, and no
@@ -174,10 +174,10 @@ async fn output_input_and_control_keep_order_report_lag_and_never_replay() {
         .unwrap();
     legacy_attach(&connection, "s").await.unwrap();
     for i in 0..3u8 {
-        legacy_input(&connection, "s", vec![i]).unwrap();
+        legacy_input(&connection, "s", vec![i], skiff_host_api::InputOrigin::Terminal).unwrap();
     }
     connection
-        .terminal_input("s", b"paste".to_vec(), true)
+        .terminal_input("s", b"paste".to_vec(), true, skiff_host_api::InputOrigin::Terminal)
         .unwrap();
     legacy_resize(&connection, "s", 100, 30).await.unwrap();
     assert_eq!(
@@ -218,10 +218,10 @@ async fn output_input_and_control_keep_order_report_lag_and_never_replay() {
         [
             "output s",
             "attach s",
-            "input s [0] false",
-            "input s [1] false",
-            "input s [2] false",
-            "input s [112, 97, 115, 116, 101] true",
+            "input s [0] false Terminal",
+            "input s [1] false Terminal",
+            "input s [2] false Terminal",
+            "input s [112, 97, 115, 116, 101] true Terminal",
             "resize s 100x30",
             "attach s",
             "detach s",
@@ -237,11 +237,11 @@ async fn output_input_and_control_keep_order_report_lag_and_never_replay() {
     assert_eq!(output.recv().await, Err(OutputGap::Closed));
     assert_eq!(second.recv().await, Err(OutputGap::Closed));
     assert_eq!(
-        connection.terminal_input("s", b"late".to_vec(), false),
+        connection.terminal_input("s", b"late".to_vec(), false, skiff_host_api::InputOrigin::Terminal),
         Err(Error::TransportLost)
     );
     assert_eq!(
-        legacy_input(&connection, "s", b"late".to_vec())
+        legacy_input(&connection, "s", b"late".to_vec(), skiff_host_api::InputOrigin::Terminal)
             .unwrap_err()
             .to_string(),
         "skiffd connection closed"
@@ -345,12 +345,13 @@ async fn selected_terminal_sends_exactly_the_legacy_frames_on_one_client() {
             rows: 24
         })
     );
-    // Input: legacy write_now and Host input interleave in call order.
+    // Input: legacy write_now and Host input interleave in call order, each
+    // with its origin (#305).
     let bytes = vec![0, 255, 10, 13, 27];
-    client.write_now("s1", bytes.clone()).unwrap();
-    legacy_input(&connection, "s1", bytes.clone()).unwrap();
+    client.write_now("s1", bytes.clone(), skiff_core::protocol::InputOrigin::Terminal).unwrap();
+    legacy_input(&connection, "s1", bytes.clone(), skiff_host_api::InputOrigin::Terminal).unwrap();
     connection
-        .terminal_input("s1", bytes.clone(), true)
+        .terminal_input("s1", bytes.clone(), true, skiff_host_api::InputOrigin::Program)
         .unwrap();
     assert_eq!(
         next(&mut rd).await,
@@ -362,6 +363,7 @@ async fn selected_terminal_sends_exactly_the_legacy_frames_on_one_client() {
     );
     let mut paste = with_id(legacy["terminal_input"].clone(), 5);
     paste["paste"] = true.into();
+    paste["origin"] = "program".into();
     assert_eq!(next(&mut rd).await, paste);
     // Resize, with a service error passed through as the legacy text.
     let (r, frame) = tokio::join!(legacy_resize(&connection, "s1", 65535, 0), async {
