@@ -1,6 +1,7 @@
 use super::{SessionPool, SavedSession, Workspace, SessionSpec, Arc, Path, SAVE_DELAY};
 use super::groups::prune;
 use crate::{paths, workspace};
+use skiff_core::config::SKIPPER;
 use skiff_core::protocol::WorkspaceLoad;
 
 impl SessionPool {
@@ -103,21 +104,41 @@ impl SessionPool {
         };
         let mut groups = ws.groups;
         let mut restored = 0;
-        let total = ws.sessions.len();
         let mut first_error = None;
+        // A Skipper a fleet Skipper took over was due to end at its next
+        // idle, and a restored pane starts as an idle shell: it ends now.
+        let (retired, sessions): (Vec<_>, Vec<_>) = ws.sessions.into_iter().partition(|s| s.retiring);
+        for saved in &retired {
+            tracing::info!("session {} retired before skiffd stopped: not restored", saved.id);
+            prune(&mut groups, &saved.id, &saved.cwd);
+        }
+        let total = sessions.len();
         // At most one coordinator, whatever the file holds.
         let mut coordinator = false;
         // At most one Skipper per scope, too.
         let mut scopes = std::collections::HashSet::new();
-        for saved in ws.sessions {
+        let marks: Vec<(bool, Option<String>)> = sessions
+            .iter()
+            .map(|saved| {
+                let first = saved.coordinator && !coordinator;
+                coordinator |= first;
+                (first, saved.skipper.clone().filter(|p| !first && !p.trim().is_empty() && scopes.insert(p.clone())))
+            })
+            .collect();
+        let words = skipper_words();
+        for (saved, (first, skipper)) in sessions.into_iter().zip(marks) {
             // A worktree removed meanwhile: start in the home folder instead.
             let cwd = saved.cwd.is_dir().then(|| saved.cwd.clone());
-            let first = saved.coordinator && !coordinator;
-            coordinator |= first;
-            let skipper = saved.skipper.clone().filter(|p| !first && !p.trim().is_empty() && scopes.insert(p.clone()));
+            // An unmarked pane does not keep a Skipper's name: the one whose
+            // mark another Skipper of its scope keeps, and one restored
+            // unmarked (#339) while its scope's marked Skipper runs.
+            let name = saved.name.clone().filter(|n| {
+                skipper.is_some()
+                    || !saved.skipper.iter().chain(scopes.iter()).any(|scope| skipper_shaped(n, scope, &words))
+            });
             let spec = SessionSpec {
                 label: String::new(),
-                name: saved.name.clone(),
+                name,
                 role: saved.role,
                 cwd,
                 command: None,
@@ -174,4 +195,20 @@ impl SessionPool {
         tracing::info!("restored {} groups and {restored} sessions from {}", groups.len(), file.display());
         *self.groups.lock().unwrap() = groups;
     }
+}
+
+/// The words a Skipper's session name ends with: the one from Settings, and
+/// the default.
+fn skipper_words() -> Vec<String> {
+    let word = skiff_core::config::load().unwrap_or_default().skiff_agent.skipper_word();
+    let mut words = vec![word, SKIPPER.to_string()];
+    words.dedup();
+    words
+}
+
+/// `name` is the Skipper name of `scope`: its project or fleet, then a
+/// Skipper word ("gesher Skipper", "Harbor Skipper").
+pub(super) fn skipper_shaped(name: &str, scope: &str, words: &[String]) -> bool {
+    let base = scope.strip_prefix("fleet:").unwrap_or(scope);
+    words.iter().any(|w| name.strip_prefix(base).and_then(|r| r.strip_prefix(' ')) == Some(w.as_str()))
 }

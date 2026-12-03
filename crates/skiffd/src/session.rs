@@ -527,8 +527,9 @@ impl SessionPool {
         Ok(info)
     }
 
-    /// Takes a project Skipper over: its mark goes now, and the session ends
-    /// at its next idle (see [`Self::retired`]). An idle one ends now.
+    /// Takes a project Skipper over: its mark and its Skipper name go now,
+    /// and the session ends at its next idle (see [`Self::retired`]). An
+    /// idle one ends now.
     pub fn retire(&self, id: &str) -> Result<()> {
         let info = {
             let _change = self.change()?;
@@ -539,6 +540,8 @@ impl SessionPool {
             }
             info.skipper = None;
             info.retiring = true;
+            // Unmarked, it is no Skipper: it does not keep the name (#339).
+            info.name = None;
             info.clone()
         };
         tracing::info!("session {id} retires: a fleet Skipper took it over");

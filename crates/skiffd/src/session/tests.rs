@@ -850,6 +850,57 @@ fn a_saved_skipper_restores_with_its_mark() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// #339: an unmarked pane does not keep a Skipper's name. A second saved
+/// Skipper of a scope loses it with the mark; one saved unmarked loses it
+/// while its scope's marked Skipper runs; a retiring one is not restored.
+#[test]
+fn an_unmarked_pane_does_not_keep_a_skipper_name() {
+    let dir = std::env::temp_dir().join(format!("skiff-339-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("workspace.json");
+    let saved = |id: &str, name: &str, skipper: Option<&str>| serde_json::json!({
+        "id": id, "name": name, "cwd": dir, "cols": 80, "rows": 24, "skipper": skipper,
+    });
+    let mut retiring = saved("s339d", "web Skipper", None);
+    retiring["retiring"] = true.into();
+    let ws = serde_json::json!({ "sessions": [
+        saved("s339a", "skiff Skipper", None),
+        saved("s339b", "skiff Skipper", Some("skiff")),
+        saved("s339c", "skiff Skipper", Some("skiff")),
+        retiring,
+        saved("s339e", "web Skipper", None),
+        saved("s339f", "notes", None),
+    ]});
+    std::fs::write(&file, ws.to_string()).unwrap();
+    let pool = super::SessionPool::new();
+    pool.restore_from(&file);
+    let name = |id: &str| pool.get(id).unwrap().info().name;
+    assert_eq!(name("s339a"), None);
+    assert_eq!(name("s339b").as_deref(), Some("skiff Skipper"));
+    assert_eq!(name("s339c"), None);
+    assert!(pool.get("s339d").is_none());
+    // No marked "web" Skipper runs: the name stays.
+    assert_eq!(name("s339e").as_deref(), Some("web Skipper"));
+    assert_eq!(name("s339f").as_deref(), Some("notes"));
+    // Retire: the mark and the name go, and the save keeps it retiring.
+    let mut events = pool.subscribe();
+    pool.retire("s339b").unwrap();
+    let mut seen = None;
+    while let Ok(e) = events.try_recv() {
+        if let skiff_core::protocol::Event::SessionUpdated { session } = e {
+            if session.id == "s339b" { seen = Some(session); }
+        }
+    }
+    let seen = seen.expect("retire sends the session");
+    assert_eq!((seen.skipper.as_deref(), seen.name.as_deref(), seen.retiring), (None, None, true));
+    let again = crate::workspace::SavedSession::from(&seen);
+    assert!(again.retiring && again.name.is_none());
+    for id in ["s339a", "s339b", "s339c", "s339e", "s339f"] {
+        let _ = pool.kill(id);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The session counts its turns (#309, #311). With a report: a turn that
 /// ends with done, one the person interrupts (idle), and the background
 /// work after a done, which opens no turn. Each end gives its number in the
