@@ -18,6 +18,7 @@ import { projectSkipperOf } from "../app/skiffAgent";
 import { t } from "../i18n";
 import { sessionBlock } from "./sessionRows";
 import { projectSkipperRow, skipperSig } from "./skipperRows";
+import { errorMark } from "./projectError";
 
 export function errorRow(text: string): HTMLElement {
   const row = h("div", "error-row", text);
@@ -31,11 +32,12 @@ export function projectBlock(p: Project, index: LineIndex): HTMLElement {
   const key = projectKey(p.name);
   const open = isOpen(key);
   const bare = bareWorktree(p);
-  // Nothing under the project: no chevron, no fold, no hover.
+  // Nothing under the project: no chevron, no fold, no hover. A project with
+  // an error has only its Skipper under it, if any: the error is a mark on its row.
   // changesBlock reads the worktree's changes the first time, so a project folded since the start still learns of them.
   const changes = bare && showsChanges(p) ? changesBlock(bare) : null;
   const skipper = projectSkipperOf(p.name);
-  const empty = !!bare && !p.error && !worktreeLines(bare, index).length && !changes && !showsFiles(p) && !skipper;
+  const empty = p.error ? !skipper : !!bare && !worktreeLines(bare, index).length && !changes && !showsFiles(p) && !skipper;
   const block = h("div", "tree-project" + (p.name === S.selectedProject ? " selected" : ""));
   block.style.setProperty("--pc", color);
 
@@ -50,7 +52,7 @@ export function projectBlock(p: Project, index: LineIndex): HTMLElement {
   const fold = h("span", "tree-fold");
   if (!empty) fold.appendChild(chevron(open));
   pick.append(projectBadge(p), h("span", "project-name", p.name));
-  if (p.error) pick.appendChild(h("span", "project-meta", t("sidebar.error")));
+  if (p.error) pick.appendChild(errorMark(p));
   const roll = open ? null : rollup([p]);
   if (roll) pick.appendChild(roll);
   if (!empty) pick.appendChild(fold);
@@ -81,8 +83,7 @@ export function projectBlock(p: Project, index: LineIndex): HTMLElement {
     kids.appendChild(projectSkipperRow(p.name, skipper));
     block.dataset.skipper = JSON.stringify(skipperSig(p.name));
   }
-  if (p.error) kids.appendChild(errorRow(p.error));
-  else if (p.worktrees.length === 0) kids.appendChild(h("div", "note-row", t("sidebar.noWorktrees")));
+  if (!p.error && p.worktrees.length === 0) kids.appendChild(h("div", "note-row", t("sidebar.noWorktrees")));
   return block;
 }
 

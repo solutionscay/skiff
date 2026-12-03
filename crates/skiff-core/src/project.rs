@@ -29,6 +29,38 @@ pub enum ProjectKind {
     Folder,
 }
 
+/// Why Skiff cannot read a project (#327). Each kind has its own fix.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectError {
+    /// The path does not exist.
+    Missing,
+    /// The path is a file.
+    NotFolder,
+    /// The system refuses access: permissions, or macOS privacy settings.
+    Denied,
+    /// Another account owns the folder, and git does not trust it
+    /// (`safe.directory`).
+    Untrusted,
+    /// No git on the Host.
+    NoGit,
+    /// Any other git failure.
+    Git,
+}
+
+impl ProjectError {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Missing => "missing",
+            Self::NotFolder => "not_folder",
+            Self::Denied => "denied",
+            Self::Untrusted => "untrusted",
+            Self::NoGit => "no_git",
+            Self::Git => "git",
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct Project {
     pub name: String,
@@ -52,8 +84,13 @@ pub struct Project {
     /// Read again each time: a folder that has a `.git` then is a git project.
     #[serde(default)]
     pub kind: ProjectKind,
-    /// Why `worktrees` is empty, e.g. the path is missing.
+    /// Why `worktrees` is empty, e.g. the path is missing: git's own
+    /// text, or the folder check's.
     pub error: Option<String>,
+    /// What kind of fault `error` is. Left out when there is none, so a
+    /// row without it reads as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<ProjectError>,
     /// Out of the rail until it opens again. Its worktrees are not read.
     #[serde(default)]
     pub closed: bool,
@@ -76,20 +113,25 @@ pub struct Project {
 impl Project {
     pub fn from_config(p: &ProjectConfig) -> Self {
         let mut kind = ProjectKind::Git;
-        let (worktrees, error) = if p.closed {
-            (Vec::new(), None)
-        } else if let Some(why) = folder_error(&p.path) {
-            (Vec::new(), Some(why))
+        let (worktrees, error, error_kind) = if p.closed {
+            (Vec::new(), None, None)
+        } else if let Some((why, k)) = folder_error(&p.path) {
+            (Vec::new(), Some(why), Some(k))
         } else {
             match git::list_worktrees(&p.path) {
-                Ok(w) => (w, None),
+                Ok(w) => (w, None, None),
                 // Git says it is in no repository: a plain folder, with the
                 // folder as its only worktree. A missing or failing git shows its error.
-                Err(_) if matches!(git::in_repository(&p.path), Ok(false)) => {
-                    kind = ProjectKind::Folder;
-                    (vec![folder_worktree(&p.path)], None)
-                }
-                Err(e) => (Vec::new(), Some(format!("{e:#}"))),
+                Err(e) => match git::in_repository(&p.path) {
+                    Ok(false) => {
+                        kind = ProjectKind::Folder;
+                        (vec![folder_worktree(&p.path)], None, None)
+                    }
+                    // The kind comes from rev-parse, whose words are git's
+                    // own in any locale; the text stays the list's.
+                    Ok(true) => (Vec::new(), Some(format!("{e:#}")), Some(ProjectError::Git)),
+                    Err(why) => (Vec::new(), Some(format!("{e:#}")), Some(git_error(&why))),
+                },
             }
         };
         Self {
@@ -105,6 +147,7 @@ impl Project {
             worktrees,
             kind,
             error,
+            error_kind,
             closed: p.closed,
             fleet: p.fleet.clone().filter(|f| !f.trim().is_empty()),
             changes: p.changes,
@@ -117,12 +160,29 @@ impl Project {
 /// Why `path` is not a folder Skiff can read: absent, a file, or one the
 /// system refuses to show (permissions, or macOS privacy settings). `None`
 /// for a folder.
-fn folder_error(path: &Path) -> Option<String> {
+fn folder_error(path: &Path) -> Option<(String, ProjectError)> {
     match std::fs::metadata(path) {
         Ok(m) if m.is_dir() => None,
-        Ok(_) => Some(format!("{} is not a folder", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(format!("{} does not exist", path.display())),
-        Err(e) => Some(format!("Skiff cannot read {}: {e}", path.display())),
+        Ok(_) => Some((format!("{} is not a folder", path.display()), ProjectError::NotFolder)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some((format!("{} does not exist", path.display()), ProjectError::Missing)),
+        Err(e) => Some((format!("Skiff cannot read {}: {e}", path.display()), ProjectError::Denied)),
+    }
+}
+
+/// The kind of a git failure in a folder that exists: no git to run, a
+/// refused folder, one git does not trust, or another failure. `e` is
+/// `in_repository`'s error, with git's words in the C locale.
+fn git_error(e: &anyhow::Error) -> ProjectError {
+    if e.chain().any(|c| c.downcast_ref::<std::io::Error>().is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound)) {
+        return ProjectError::NoGit;
+    }
+    let text = format!("{e:#}");
+    if ["Operation not permitted", "Permission denied", "cannot change to"].iter().any(|w| text.contains(w)) {
+        ProjectError::Denied
+    } else if text.contains("dubious ownership") {
+        ProjectError::Untrusted
+    } else {
+        ProjectError::Git
     }
 }
 
@@ -579,16 +639,36 @@ mod tests {
         std::fs::create_dir_all(dir.join("locked/inside")).unwrap();
         std::fs::write(dir.join("file"), "x").unwrap();
         assert_eq!(folder_error(&dir), None);
-        assert_eq!(folder_error(&dir.join("gone")), Some(format!("{} does not exist", dir.join("gone").display())));
-        assert_eq!(folder_error(&dir.join("file")), Some(format!("{} is not a folder", dir.join("file").display())));
+        assert_eq!(folder_error(&dir.join("gone")), Some((format!("{} does not exist", dir.join("gone").display()), ProjectError::Missing)));
+        assert_eq!(folder_error(&dir.join("file")), Some((format!("{} is not a folder", dir.join("file").display()), ProjectError::NotFolder)));
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(dir.join("locked"), std::fs::Permissions::from_mode(0o000)).unwrap();
         // Root reads any folder: only an ordinary account sees the refusal.
         if std::fs::metadata(dir.join("locked/inside")).is_err() {
-            let why = folder_error(&dir.join("locked/inside")).unwrap();
+            let (why, kind) = folder_error(&dir.join("locked/inside")).unwrap();
             assert!(why.starts_with("Skiff cannot read ") && !why.contains("does not exist"), "{why}");
+            assert_eq!(kind, ProjectError::Denied);
         }
         std::fs::set_permissions(dir.join("locked"), std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// #327: each git failure gets the kind whose fix it needs. The texts
+    /// are git's own words in the C locale.
+    #[test]
+    fn a_git_failure_gets_its_kind() {
+        let kind = |text: &str| git_error(&anyhow!(text.to_string()));
+        assert_eq!(kind("fatal: Unable to read current working directory: Operation not permitted"), ProjectError::Denied);
+        assert_eq!(kind("fatal: cannot change to '/x': Permission denied"), ProjectError::Denied);
+        assert_eq!(
+            kind("fatal: detected dubious ownership in repository at '/x'\nTo add an exception for this directory, call:\n\n\tgit config --global --add safe.directory /x"),
+            ProjectError::Untrusted
+        );
+        assert_eq!(kind("fatal: bad object HEAD"), ProjectError::Git);
+        let no_git = anyhow::Error::from(std::io::Error::from(std::io::ErrorKind::NotFound)).context("run git");
+        assert_eq!(git_error(&no_git), ProjectError::NoGit);
+        // On the wire: snake_case, and left out when there is none.
+        assert_eq!(serde_json::to_value(ProjectError::NotFolder).unwrap(), "not_folder");
+        assert_eq!(ProjectError::NoGit.as_str(), "no_git");
     }
 }

@@ -443,6 +443,7 @@ pub fn host_project(p: project::Project) -> HostProject {
         }.into()),
         default_branch: p.default_branch,
         error: p.error,
+        error_kind: p.error_kind.map(|k| k.as_str().into()),
         closed: p.closed,
         fleet: p.fleet,
         changes: p.changes,
