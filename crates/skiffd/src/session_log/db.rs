@@ -86,10 +86,24 @@ impl Db {
         if version == 0 {
             conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL;")?;
         }
-        conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
-        conn.execute_batch(SCHEMA)?;
-        conn.execute_batch(&format!("PRAGMA user_version = {VERSION};"))?;
-        Ok(Self { conn })
+        let db = Self { conn };
+        if !db.no_wal() {
+            tracing::info!("session log: a reader has the file open, so it keeps its WAL for now");
+        }
+        db.conn.execute_batch(SCHEMA)?;
+        db.conn.execute_batch(&format!("PRAGMA user_version = {VERSION};"))?;
+        Ok(db)
+    }
+
+    /// Takes the file out of WAL mode. A WAL has an index that SQLite maps
+    /// into this process and into each reader (`session-log.db-shm`). On a
+    /// full disk a write to a mapped page can end the process (SIGBUS on a
+    /// copy-on-write file system, #325). A rollback journal has no mapped
+    /// file, and skiff-host still reads the log while skiffd writes it. A
+    /// file that an older skiffd made changes only while no reader has it
+    /// open, so the prune tries again. `true`: the file has no WAL.
+    pub fn no_wal(&self) -> bool {
+        self.conn.query_row("PRAGMA journal_mode = TRUNCATE", [], |r| r.get::<_, String>(0)).is_ok_and(|mode| mode != "wal")
     }
 
     /// Writes `ops` in one transaction.
@@ -179,7 +193,11 @@ impl Db {
         )?;
         tx.execute("DELETE FROM sessions WHERE ended_at IS NOT NULL AND ended_at < ?1", params![cutoff])?;
         tx.commit()?;
-        self.conn.execute_batch("PRAGMA incremental_vacuum; PRAGMA wal_checkpoint(TRUNCATE);")?;
+        self.conn.execute_batch("PRAGMA incremental_vacuum;")?;
+        // A file that kept its WAL at the open: try again, else fold what the WAL holds.
+        if !self.no_wal() {
+            self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+        }
         Ok(rows)
     }
 }

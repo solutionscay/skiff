@@ -39,6 +39,8 @@ pub const GAP_LEDGER: &str = "ledger_rewound";
 pub const OK: &str = "ok";
 pub const RESET: &str = "reset";
 pub const DEGRADED: &str = "degraded";
+/// The log writes, and the disk that holds it has little free space.
+pub const LOW: &str = "low";
 pub const OFF: &str = "off";
 
 /// One event of the log.

@@ -35,10 +35,27 @@ impl SessionPool {
     /// file still names the lost sessions, and a new file would make the next
     /// start a healthy one, with those sessions closed.
     fn save(&self) -> anyhow::Result<()> {
+        let _one = self.saving.lock().unwrap();
         if self.load_error.lock().unwrap().is_some() {
             return Ok(());
         }
         workspace::save(&paths::state(), &self.workspace())
+    }
+
+    /// The saver's write. It takes its copy of the workspace under the
+    /// reload gate and writes the file outside it, so a write that stalls
+    /// holds no request (#333). While a reload runs it writes nothing: the
+    /// reload saves on its own.
+    fn save_quiet(&self) -> anyhow::Result<()> {
+        let _one = self.saving.lock().unwrap();
+        let ws = {
+            let Some(_quiet) = self.quiet() else { return Ok(()) };
+            if self.load_error.lock().unwrap().is_some() {
+                return Ok(());
+            }
+            self.workspace()
+        };
+        workspace::save(&paths::state(), &ws)
     }
 
     /// Writes the workspace file now. On shutdown, so the last changes count.
@@ -56,12 +73,8 @@ impl SessionPool {
                 pool.dirty.notified().await;
                 tokio::time::sleep(SAVE_DELAY).await;
                 let pool = pool.clone();
-                // A reload saves on its own, and must not exec halfway through a save.
-                let saved = tokio::task::spawn_blocking(move || {
-                    let Some(_quiet) = pool.quiet() else { return Ok(()) };
-                    pool.save()
-                })
-                .await;
+                // A reload saves on its own. It waits for a save that runs, so it never execs halfway through one.
+                let saved = tokio::task::spawn_blocking(move || pool.save_quiet()).await;
                 if let Ok(Err(e)) = saved {
                     tracing::warn!("save workspace: {e:#}");
                 }

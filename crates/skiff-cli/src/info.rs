@@ -81,9 +81,13 @@ pub async fn status(socket: &Path) -> Result<i32> {
 /// The `events` and `subs` lines, the `failure` line, and whether the log is
 /// stuck: it does not write.
 fn event_lines(log: &skiff_core::events::LogStatus, now: u64) -> (Vec<String>, Option<String>, bool) {
-    use skiff_core::{events::OK, files::human};
+    use skiff_core::{
+        events::{LOW, OK},
+        files::human,
+    };
     let mut lines = Vec::new();
-    let stuck = log.state != OK;
+    // `low` is a warning: the log writes.
+    let stuck = log.state != OK && log.state != LOW;
     let free = log.free.map(|f| format!("   free {}", human(f))).unwrap_or_default();
     if stuck {
         lines.push(format!("events    {}: {}{free}", log.state, log.why.as_deref().unwrap_or("no cause given")));
@@ -92,7 +96,7 @@ fn event_lines(log: &skiff_core::events::LogStatus, now: u64) -> (Vec<String>, O
             0 => "no commit yet".to_string(),
             at => format!("last commit {:.1} s ago", now.saturating_sub(at) as f64 / 1000.0),
         };
-        lines.push(format!("events    ok   seq {}   oldest {}   {}{free}   {last}", log.head, log.oldest, human(log.bytes)));
+        lines.push(format!("events    {}   seq {}   oldest {}   {}{free}   {last}", log.state, log.head, log.oldest, human(log.bytes)));
     }
     let width = log.subs.iter().map(|s| s.name.chars().count()).max().unwrap_or(0);
     for (i, s) in log.subs.iter().enumerate() {
@@ -347,7 +351,22 @@ fn project_state(p: &skiff_core::project::Project) -> String {
 mod tests {
     use std::{os::unix::fs::PermissionsExt, path::PathBuf};
 
-    use super::{no_watcher, path_warning, project_state};
+    use super::{event_lines, no_watcher, path_warning, project_state};
+
+    /// #325: `low` is a warning. The log writes, so nothing is stuck; a log
+    /// that does not write is.
+    #[test]
+    fn a_low_disk_is_a_warning_and_a_degraded_log_is_stuck() {
+        let mut log = skiff_core::events::LogStatus { state: "low".into(), head: 7, oldest: 1, free: Some(12 * 1024 * 1024), ..Default::default() };
+        let (lines, _, stuck) = event_lines(&log, 0);
+        assert!(!stuck);
+        assert!(lines[0].starts_with("events    low   seq 7   oldest 1") && lines[0].contains("free 12"), "{lines:?}");
+        log.state = "degraded".into();
+        log.why = Some("the disk that holds events.db is full".into());
+        let (lines, _, stuck) = event_lines(&log, 0);
+        assert!(stuck);
+        assert!(lines[0].starts_with("events    degraded: the disk that holds events.db is full   free 12"), "{lines:?}");
+    }
 
     /// `skiff status` exits 3 when a Skipper has run for 30 s with no watcher (#320).
     #[test]

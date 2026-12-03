@@ -9,12 +9,13 @@ use std::{
 
 use serde_json::json;
 use skiff_core::{
-    events::{After, Failure, LogStatus, SubStatus, DAEMON_RELOADED, DAEMON_STARTED, DEGRADED, GAP_DISK, GAP_LEDGER, GAP_OVERFLOW, GAP_UNCLEAN, LOG_GAP, OFF, OK, READ_MAX, RESET},
+    events::{After, Failure, LogStatus, SubStatus, DAEMON_RELOADED, DAEMON_STARTED, DEGRADED, GAP_DISK, GAP_LEDGER, GAP_OVERFLOW, GAP_UNCLEAN, LOG_GAP, LOW, OFF, OK, READ_MAX, RESET},
+    state::{free_bytes, LOW_BYTES},
     session::now_ms,
 };
 
 use super::{
-    db::{Db, OpenError, Row},
+    db::{is_full, is_io, Db, OpenError, Row},
     ingest::{Ingest, SOURCE},
     publish, take_dropped, Ask, Msg, Opened, Page, Record,
 };
@@ -29,6 +30,14 @@ const BATCH: usize = 4096;
 const RETRY: Duration = Duration::from_secs(10);
 const PRUNE_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 const FAILURE: &str = "failure";
+/// How often the free space of the state folder is read.
+const SPACE_EVERY: Duration = Duration::from_secs(10);
+/// The reserve: a file of written zeros beside the log. The thread deletes
+/// it when the disk is full, so the log has room for its next writes.
+const RESERVE: &str = "events.reserve";
+const RESERVE_BYTES: u64 = 8 * 1024 * 1024;
+/// Under this much free space an I/O error of the log is the full disk.
+const FULL_BYTES: u64 = 1024 * 1024;
 
 /// What the start found, for [`super::spawn`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -41,8 +50,17 @@ pub(super) enum Start {
 struct Writer {
     path: PathBuf,
     db: Option<Db>,
-    /// Why there is no `db`. With `off` set it is never tried again.
+    /// Why the log does not write. With `off` set it is never tried again.
+    /// It stays after the file opens again, until a commit works.
     why: Option<String>,
+    /// The file opened one time in this process: a later open is this
+    /// thread's own, and what it lost is counted.
+    opened: bool,
+    /// The free space of the state folder, and when it was read.
+    free: Option<u64>,
+    space_at: Option<Instant>,
+    /// The reserve was spent on a full disk, and is not written again yet.
+    spent: bool,
     off: bool,
     retry_at: Instant,
     /// The first event of this image is not written yet.
@@ -88,6 +106,41 @@ fn hold(point: &str) {
 #[cfg(not(debug_assertions))]
 fn hold(_: &str) {}
 
+/// A failure of the tests, in a debug build only: with
+/// `SKIFF_EVENTS_FAIL=STEP:FILE`, the step `STEP` fails with `SQLITE_FULL`
+/// while `FILE` exists. The steps: `commit` and `probe`.
+#[cfg(debug_assertions)]
+fn injected(step: &str) -> Option<rusqlite::Error> {
+    static FAIL: std::sync::OnceLock<Option<(String, PathBuf)>> = std::sync::OnceLock::new();
+    let (at, flag) = FAIL
+        .get_or_init(|| {
+            let v = std::env::var("SKIFF_EVENTS_FAIL").ok()?;
+            let (at, flag) = v.split_once(':')?;
+            Some((at.to_string(), PathBuf::from(flag)))
+        })
+        .as_ref()?;
+    (at == step && flag.exists()).then(|| rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_FULL), None))
+}
+
+#[cfg(not(debug_assertions))]
+fn injected(_: &str) -> Option<rusqlite::Error> {
+    None
+}
+
+/// Writes the reserve: real zeros, synced, so the disk gives the blocks now.
+fn write_reserve(file: &Path) -> std::io::Result<()> {
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    let mut f = std::fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(file)?;
+    let zeros = [0u8; 64 * 1024];
+    let mut left = RESERVE_BYTES as usize;
+    while left > 0 {
+        let n = left.min(zeros.len());
+        f.write_all(zeros.get(..n).unwrap_or(&zeros))?;
+        left -= n;
+    }
+    f.sync_all()
+}
+
 fn days() -> u32 {
     skiff_core::config::load().map(|c| c.events.days()).unwrap_or(skiff_core::config::EVENT_DAYS)
 }
@@ -102,6 +155,10 @@ pub(super) fn run(path: PathBuf, rx: Receiver<Msg>, adopted: bool, started: Sync
         path,
         db: None,
         why: None,
+        opened: false,
+        free: None,
+        space_at: None,
+        spent: false,
         off: false,
         retry_at: Instant::now(),
         first: Some(if adopted { DAEMON_RELOADED } else { DAEMON_STARTED }),
@@ -190,19 +247,12 @@ impl Writer {
         self.dirty.clear();
         // What comes before the events that waited: the gap, then this image's start.
         let mut head = Vec::new();
-        if !db.was_clean {
+        // Another run of skiffd did not close the file. This thread's own
+        // failed write is not that: it counted what it lost.
+        if !db.was_clean && !self.opened {
             head.push(Row::new(now, LOG_GAP, json!({ "reason": GAP_UNCLEAN, "lost": "unknown" })));
         }
-        if self.why.take().is_some() {
-            head.push(Row::new(now, LOG_GAP, json!({ "reason": GAP_DISK, "lost": self.lost })));
-            if let Some(f) = self.failure.as_mut().filter(|f| f.recovered_at.is_none()) {
-                f.recovered_at = Some(now);
-                f.lost = self.lost;
-                let _ = db.set_meta(FAILURE, &serde_json::to_string(f).unwrap_or_default());
-            }
-            tracing::info!("the event log writes again; {} events were not recorded", self.lost);
-            self.lost = 0;
-        }
+        self.opened = true;
         if let Some(kind) = self.first.take() {
             head.push(Row::new(now, kind, json!({ "version": skiff_core::VERSION, "clean": db.was_clean })));
         }
@@ -210,6 +260,97 @@ impl Writer {
         self.rows = head;
         self.db = Some(db);
         self.pruned = None;
+        // With a failure before it, the next commit says the gap. It proves that the log writes.
+        self.last_commit = Instant::now().checked_sub(COMMIT_EVERY).unwrap_or_else(Instant::now);
+    }
+
+    /// The free space, read each [`SPACE_EVERY`], and the reserve: written
+    /// while the log writes and the disk has room for it above the floor.
+    fn space(&mut self) {
+        if self.off || self.space_at.is_some_and(|at| at.elapsed() < SPACE_EVERY) {
+            return;
+        }
+        self.space_at = Some(Instant::now());
+        let Some(dir) = self.path.parent() else { return };
+        self.free = free_bytes(dir);
+        let reserve = dir.join(RESERVE);
+        let whole = std::fs::metadata(&reserve).is_ok_and(|m| m.len() == RESERVE_BYTES);
+        // At the start it is written when it fits. After it was spent, when
+        // the free space is back above the floor with the reserve in it.
+        let need = if self.spent { LOW_BYTES } else { FULL_BYTES } + RESERVE_BYTES;
+        if whole || self.db.is_none() || self.why.is_some() || self.free.is_none_or(|f| f < need) {
+            return;
+        }
+        self.spent = false;
+        if let Err(e) = write_reserve(&reserve) {
+            let _ = std::fs::remove_file(&reserve);
+            tracing::warn!("event log: the reserve was not written: {e}");
+        }
+    }
+
+    /// `e` is the full disk: `SQLITE_FULL`, or an I/O error with almost no
+    /// free space.
+    fn full(&self, e: &rusqlite::Error) -> bool {
+        is_full(e) || (is_io(e) && self.path.parent().and_then(free_bytes).is_some_and(|f| f < FULL_BYTES))
+    }
+
+    /// The disk is full: the reserve goes, the WAL is cut, and the events
+    /// past the retention go. The caller then tries its write again.
+    fn make_room(&mut self) {
+        if let Some(dir) = self.path.parent() {
+            if std::fs::remove_file(dir.join(RESERVE)).is_ok() {
+                self.spent = true;
+                tracing::warn!("the disk that holds {} is full: the reserve is spent", self.path.display());
+            }
+        }
+        if let Some(db) = self.db.as_ref() {
+            db.fold();
+            let _ = db.prune(now_ms().saturating_sub(u64::from(days()) * 24 * 60 * 60 * 1000));
+            db.fold();
+        }
+        self.space_at = None;
+    }
+
+    /// One write of the log, tried a second time after [`Self::make_room`]
+    /// when the disk is full. `Err`: why the log does not write.
+    fn guarded<T>(&mut self, step: &str, write: impl Fn(&mut Db) -> rusqlite::Result<T>) -> Result<T, String> {
+        let once = |w: &mut Self| -> rusqlite::Result<T> {
+            if let Some(e) = injected(step) {
+                return Err(e);
+            }
+            let Some(db) = w.db.as_mut() else { return Err(rusqlite::Error::InvalidQuery) };
+            write(db)
+        };
+        let e = match once(self) {
+            Ok(done) => return Ok(done),
+            Err(e) => e,
+        };
+        if !self.full(&e) {
+            return Err(format!("cannot write events.db: {e}"));
+        }
+        self.make_room();
+        once(self).map_err(|_| format!("the disk that holds {} is full", self.path.display()))
+    }
+
+    /// One transaction of events, cursors and places.
+    fn write(&mut self, rows: &[Row], cursors: &[(String, u64)], sources: &[(&str, i64)], hold: fn()) -> Result<u64, String> {
+        self.guarded("commit", |db| db.commit(rows, cursors, sources, now_ms(), hold))
+    }
+
+    /// A commit worked after a failure: the log writes again.
+    fn recovered(&mut self) {
+        if self.why.take().is_none() {
+            return;
+        }
+        if let Some(f) = self.failure.as_mut().filter(|f| f.recovered_at.is_none()) {
+            f.recovered_at = Some(now_ms());
+            f.lost = self.lost;
+            if let Some(db) = self.db.as_ref() {
+                let _ = db.set_meta(FAILURE, &serde_json::to_string(f).unwrap_or_default());
+            }
+        }
+        tracing::info!("the event log writes again; {} events were not recorded", self.lost);
+        self.lost = 0;
     }
 
     /// The log stops writing: what waits is dropped and counted.
@@ -247,6 +388,7 @@ impl Writer {
     }
 
     fn tick(&mut self) {
+        self.space();
         if self.db.is_none() {
             if !self.off && Instant::now() >= self.retry_at {
                 self.open();
@@ -257,7 +399,7 @@ impl Writer {
         if dropped > 0 {
             self.rows.push(Row::new(now_ms(), LOG_GAP, json!({ "reason": GAP_OVERFLOW, "lost": dropped })));
         }
-        if (!self.rows.is_empty() || !self.dirty.is_empty()) && self.last_commit.elapsed() >= COMMIT_EVERY {
+        if (!self.rows.is_empty() || !self.dirty.is_empty() || self.why.is_some()) && self.last_commit.elapsed() >= COMMIT_EVERY {
             self.commit();
         }
         if self.ingest.due() {
@@ -275,7 +417,7 @@ impl Writer {
     /// One read of the ledger's journal, written with its place in one
     /// transaction.
     fn ingest(&mut self) {
-        let Some(db) = self.db.as_mut() else { return };
+        let Some(db) = self.db.as_ref() else { return };
         let high = db.source(SOURCE).unwrap_or(0);
         let Some(mut batch) = self.ingest.read(high) else { return };
         if batch.rewound {
@@ -285,7 +427,7 @@ impl Writer {
             return;
         }
         hold("ingest");
-        match db.commit(&batch.rows, &[], &[(SOURCE, batch.high)], now_ms(), || ()) {
+        match self.write(&batch.rows, &[], &[(SOURCE, batch.high)], || ()) {
             Ok(head) => {
                 self.ingest.wrote(batch.high);
                 self.last_commit = Instant::now();
@@ -294,27 +436,39 @@ impl Writer {
             }
             Err(e) => {
                 self.ingest.retry();
-                self.fail(format!("cannot write events.db: {e}"));
+                self.fail(e);
             }
         }
     }
 
     fn commit(&mut self) {
-        let Some(db) = self.db.as_mut() else { return };
+        if self.db.is_none() {
+            return;
+        }
         hold("queue");
         let cursors: Vec<(String, u64)> = self.dirty.iter().filter_map(|n| self.cursors.get(n).map(|c| (n.clone(), *c))).collect();
         let began = Instant::now();
-        match db.commit(&self.rows, &cursors, &[], now_ms(), || hold("tx")) {
+        let mut rows = std::mem::take(&mut self.rows);
+        // After a failure the first commit says the gap, with the count. It is not one of the events that wait.
+        let gap = self.why.is_some();
+        if gap {
+            rows.insert(0, Row::new(now_ms(), LOG_GAP, json!({ "reason": GAP_DISK, "lost": self.lost })));
+        }
+        match self.write(&rows, &cursors, &[], || hold("tx")) {
             Ok(head) => {
-                tracing::debug!("event log: {} events committed in {} us", self.rows.len(), began.elapsed().as_micros());
-                self.rows.clear();
+                tracing::debug!("event log: {} events committed in {} us", rows.len(), began.elapsed().as_micros());
+                self.recovered();
                 self.dirty.clear();
                 self.last_commit = Instant::now();
                 self.last_commit_at = now_ms();
                 hold("commit");
                 publish(head, self.epoch);
             }
-            Err(e) => self.fail(format!("cannot write events.db: {e}")),
+            Err(e) => {
+                rows.drain(..usize::from(gap));
+                self.rows = rows;
+                self.fail(e);
+            }
         }
     }
 
@@ -421,8 +575,9 @@ impl Writer {
     }
 
     fn status(&mut self) -> LogStatus {
-        let free = self.path.parent().and_then(skiff_core::state::free_bytes);
-        let Some(db) = self.db.as_ref() else {
+        let free = self.path.parent().and_then(free_bytes);
+        // A file that opened again after a failure does not count until a commit works.
+        if self.db.is_none() || self.why.is_some() {
             return LogStatus {
                 state: if self.off { OFF } else { DEGRADED }.into(),
                 why: Some(self.why.clone().unwrap_or_else(|| "the event log is closed".into())),
@@ -430,12 +585,13 @@ impl Writer {
                 failure: self.failure.clone(),
                 ..Default::default()
             };
-        };
+        }
         hold("probe");
-        if let Err(e) = db.probe(now_ms()) {
-            self.fail(format!("cannot write events.db: {e}"));
+        if let Err(e) = self.guarded("probe", |db| db.probe(now_ms())) {
+            self.fail(e);
             return self.status();
         }
+        let Some(db) = self.db.as_ref() else { return self.status() };
         let head = db.head;
         let mut subs: Vec<SubStatus> = self
             .cursors
@@ -444,7 +600,7 @@ impl Writer {
             .collect();
         subs.sort_by(|a, b| a.name.cmp(&b.name));
         LogStatus {
-            state: OK.into(),
+            state: if free.is_some_and(|f| f < LOW_BYTES) { LOW } else { OK }.into(),
             why: None,
             log: db.log.clone(),
             head,
