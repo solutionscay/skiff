@@ -97,6 +97,8 @@ body.kbd .rec-line.lit:focus-within, body.kbd .mission:focus .rec-line.lit { out
 .rec-st.s-pending { border-bottom: 1px dotted var(--rule-strong); }
 .rec-st.s-blocked { border-bottom-color: var(--state-waiting); }
 .rec-st.s-done { border-bottom-color: var(--state-done); }
+/* Lit: the stretches keep their colours and are 2px, as the base line is the lit mark of a bracket. */
+.rec-task.lit .rec-st { border-bottom-width: 2px; }
 /* A task's words after its bracket: the title, the outcome, the commit chip and the result chip. */
 .rec-label.t { display: flex; align-items: center; gap: calc(6 * var(--u)); }
 .rec-label.t > * { flex-shrink: 0; }
