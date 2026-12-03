@@ -79,6 +79,25 @@ pub fn workspace_path() -> PathBuf {
         .join("workspace.json")
 }
 
+/// Under this much free space, the disk that holds a state file is `low`.
+pub const LOW_BYTES: u64 = 32 * 1024 * 1024;
+
+/// The bytes this account can still write on the disk that holds `path`: an
+/// existing file or folder. `None` when the system does not say.
+#[cfg(unix)]
+pub fn free_bytes(path: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    // SAFETY: `c` is a NUL-terminated path, and `st` is a zeroed struct
+    // that statvfs fills.
+    let st = unsafe {
+        let mut st: libc::statvfs = std::mem::zeroed();
+        (libc::statvfs(c.as_ptr(), &mut st) == 0).then_some(st)
+    }?;
+    #[allow(clippy::unnecessary_cast)]
+    Some((st.f_bavail as u64).saturating_mul(st.f_frsize as u64))
+}
+
 /// The session state log's name, beside the workspace file.
 pub const SESSION_LOG: &str = "session-log.db";
 

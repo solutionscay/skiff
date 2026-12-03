@@ -43,6 +43,9 @@ pub async fn status(socket: &Path) -> Result<()> {
         watcher_line(agent, || watch_lock_held(socket), &socket.with_extension("watch.log"))
     };
     println!("watcher   {line}");
+    if let Some(low) = crate::ledger::low() {
+        println!("ledger    low   {low}");
+    }
     Ok(())
 }
 

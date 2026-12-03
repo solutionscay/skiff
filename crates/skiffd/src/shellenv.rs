@@ -7,6 +7,7 @@
 //! Started from a terminal, the environment is already complete.
 
 use std::{
+    io::Write,
     process::{Command, Stdio},
     sync::OnceLock,
     time::Duration,
@@ -52,7 +53,10 @@ pub fn import() {
                 }
             }
         }
-        None if from_launcher => eprintln!("skiffd: could not read the environment of {shell}; using the launcher's"),
+        // Not `eprintln!`: it panics when stderr cannot be written, as on a full disk.
+        None if from_launcher => {
+            let _ = writeln!(std::io::stderr(), "skiffd: could not read the environment of {shell}; using the launcher's");
+        }
         None => {}
     }
 }
