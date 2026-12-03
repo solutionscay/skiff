@@ -429,7 +429,7 @@ async fn answer_events(conn: u64, request: Request) -> (Response, Option<(Option
         Request::EventsRead { after, limit, task } => {
             let limit = limit.map_or(skiff_core::events::READ_MAX, |n| n as usize);
             match crate::events::read(after, limit, task, None).await {
-                Ok(p) => (Response::EventsPage { log: p.log, head: p.head, oldest: p.oldest, events: p.events }, None),
+                Ok(p) => (Response::EventsPage { log: p.log, head: p.head, oldest: p.oldest, oldest_at: p.oldest_at, events: p.events }, None),
                 Err(e) => (error(e), None),
             }
         }

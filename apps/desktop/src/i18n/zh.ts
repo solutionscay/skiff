@@ -473,6 +473,8 @@ export const zh = {
   "recorder.interrupted": "已中断",
   "recorder.unobserved": "未观察",
   "recorder.pending": "未发送",
+  "recorder.sent": "已发送",
+  "recorder.stretch": "{state} {start}",
   "recorder.waitPrompt": "提示",
   "recorder.waitTitle": "标题",
   "recorder.waitBell": "响铃",

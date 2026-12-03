@@ -150,6 +150,15 @@ pub async fn answer(request: Request, hello: &Hello) -> Result<Response, Error> 
         return skipper::answer(request).await;
     }
     let host_id = hello.host.host_id.clone();
+    if let Request::SessionLog { from, to, min_ms, tasks } = request {
+        let read = move || session_log::session_log(host_id, from, to, min_ms, tasks, ledger_sessions.as_deref());
+        let mut log = tokio::task::spawn_blocking(read).await.unwrap_or_else(|e| Err(failed(e)))?;
+        // The history of the rows, from skiffd's event log.
+        if tasks {
+            session_log::attach_changes(&mut log).await;
+        }
+        return Ok(Response::SessionLog { log: Box::new(log) });
+    }
     blocking(move || match request {
         Request::SessionLog { from, to, min_ms, tasks } => {
             Ok(Response::SessionLog { log: Box::new(session_log::session_log(host_id, from, to, min_ms, tasks, ledger_sessions.as_deref())?) })

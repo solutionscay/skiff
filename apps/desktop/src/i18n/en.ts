@@ -508,6 +508,8 @@ export const en = {
   "recorder.interrupted": "interrupted",
   "recorder.unobserved": "unobserved",
   "recorder.pending": "not sent",
+  "recorder.sent": "sent",
+  "recorder.stretch": "{state} {start}",
   "recorder.waitPrompt": "prompt",
   "recorder.waitTitle": "title",
   "recorder.waitBell": "bell",

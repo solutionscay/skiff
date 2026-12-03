@@ -91,6 +91,12 @@ body.kbd .rec-line.lit:focus-within, body.kbd .mission:focus .rec-line.lit { out
 .rec-task.open0 { border-left: 0; }
 .rec-task.open1 { border-right: 0; }
 .rec-task.lit { border-color: var(--sel-bar); background: var(--sel); }
+/* A task with its history: the base line is one stretch for each state it had. Not sent: dotted. Sent: the working colour. Blocked: the waiting colour. Done: the done colour. */
+.rec-task.cut { border-bottom-color: transparent; }
+.rec-st { position: absolute; bottom: -1px; height: 0; border-bottom: 1px solid var(--state-working); pointer-events: none; }
+.rec-st.s-pending { border-bottom: 1px dotted var(--rule-strong); }
+.rec-st.s-blocked { border-bottom-color: var(--state-waiting); }
+.rec-st.s-done { border-bottom-color: var(--state-done); }
 /* A task's words after its bracket: the title, the outcome, the commit chip and the result chip. */
 .rec-label.t { display: flex; align-items: center; gap: calc(6 * var(--u)); }
 .rec-label.t > * { flex-shrink: 0; }

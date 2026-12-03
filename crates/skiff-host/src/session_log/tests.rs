@@ -289,3 +289,35 @@ fn session_log_byte_cut_counts_a_whole_burst() {
     assert_eq!(out.covered_from, Some(1));
     assert_eq!(out.transitions.iter().filter(|t| t.at > 0).count(), 5, "the newer rows stay");
 }
+
+/// #322: a row's changes are its changes of state, and only when the log
+/// holds the row's first write. A row whose start the log lost has none, so
+/// the Recorder draws its plain bracket.
+#[test]
+fn a_row_has_changes_only_when_the_log_holds_its_first_write() {
+    let event = |seq: u64, task: &str, before: Option<&str>, after: Option<&str>| -> skiff_core::events::LogEvent {
+        let image = |s: Option<&str>| s.map_or(serde_json::Value::Null, |s| serde_json::json!({ "state": s, "title": seq }));
+        serde_json::from_value(serde_json::json!({
+            "v": 1, "id": format!("e{seq}"), "log": "l", "seq": seq, "at": seq * 1000, "kind": "task.changed", "task": task,
+            "data": { "op": "update", "before": image(before), "after": image(after) },
+        }))
+        .unwrap()
+    };
+    let events = [
+        event(1, "whole", None, Some("pending")),
+        event(2, "whole", Some("pending"), Some("sent")),
+        // Another field changed: no change of state.
+        event(3, "whole", Some("sent"), Some("sent")),
+        event(4, "late", Some("sent"), Some("blocked")),
+        event(5, "whole", Some("sent"), Some("done")),
+        event(6, "whole", Some("done"), None),
+    ];
+    let mut changes = HashMap::new();
+    changes_of(&events, &mut changes);
+    let change = |at: u64, state: &str| TaskChange { at, state: state.into() };
+    assert_eq!(changes.get("whole"), Some(&vec![change(1000, "pending"), change(2000, "sent"), change(5000, "done")]));
+    assert_eq!(changes.get("late"), None);
+    // #322: a reply from an older Host has no history, and a row without changes says nothing new.
+    let row = work_row("a", None, "2026-01-01T00:00:00Z", 1);
+    assert!(row.changes.is_empty() && !serde_json::to_string(&row).unwrap().contains("changes"));
+}

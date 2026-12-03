@@ -417,7 +417,7 @@ impl Writer {
             }
         }
         let events = db.read(after, limit.clamp(1, READ_MAX), tasks).map_err(|e| format!("read events.db: {e}"))?;
-        Ok(Page { log: db.log.clone(), head: db.head, oldest: db.oldest(), events })
+        Ok(Page { log: db.log.clone(), head: db.head, oldest: db.oldest(), oldest_at: db.oldest_at(), events })
     }
 
     fn status(&mut self) -> LogStatus {

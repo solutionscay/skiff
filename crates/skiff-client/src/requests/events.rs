@@ -30,6 +30,8 @@ pub struct LogPage {
     pub log: String,
     pub head: u64,
     pub oldest: u64,
+    /// The time of the oldest event kept, Unix ms. 0: no event.
+    pub oldest_at: u64,
     pub events: Vec<LogEvent>,
 }
 
@@ -74,7 +76,7 @@ impl Client {
     /// One page after `after`, of `tasks` only when it names any.
     pub async fn events_read(&self, after: u64, limit: Option<u32>, tasks: Vec<String>) -> Result<LogPage> {
         match self.request(Request::EventsRead { after, limit, task: tasks }).await? {
-            Response::EventsPage { log, head, oldest, events } => Ok(LogPage { log, head, oldest, events }),
+            Response::EventsPage { log, head, oldest, oldest_at, events } => Ok(LogPage { log, head, oldest, oldest_at, events }),
             Response::Error { message } => Err(refused(message)),
             other => bail!("unexpected reply: {other:?}"),
         }

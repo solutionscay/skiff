@@ -327,6 +327,9 @@ pub enum Response {
         log: String,
         head: u64,
         oldest: u64,
+        /// The time of the oldest event kept, Unix ms. 0: no event.
+        #[serde(default)]
+        oldest_at: u64,
         events: Vec<crate::events::LogEvent>,
     },
     /// The reply to [`Request::EventsStatus`].

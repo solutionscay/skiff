@@ -306,13 +306,17 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     return [...(n > 1 ? [t("recorder.sentAgain", { count: n })] : []), ...(x.planTitle ? [x.planTitle] : []), titleOf(x.r)];
   }
 
+  /** A stretch's state in words. */
+  const stretchWord = (s: M.StretchState) => t(s === "pending" ? "recorder.pending" : s === "sent" ? "recorder.sent" : s === "blocked" ? "ledger.needBlocked" : "state.done");
+
   /** A bracket's accessible name and title: the title, the state, its start and end, the outcome, the commit, the sender. */
   function markSaid(x: MarkInfo, now: number): string[] {
     const { mark: m, look, r } = x;
     const state = m.pending ? t("recorder.pending") : needWord(look.st) && !finished(r) && r.state !== "done" ? needWord(look.st)! : m.end !== null ? t("state.done") : t("state.working");
     const span = t("recorder.span", { start: clockTime(m.start), end: clockTime(m.end ?? now) });
     const words = markWords(x).map(([, w]) => w).filter((w) => w !== state);
-    return [...markLead(x), state, span, ...words, ...(r.commit_ref ? [r.commit_ref] : []), senderName(r.owner)];
+    const parts = m.stretches.map((s) => t("recorder.stretch", { state: stretchWord(s.state), start: clockTime(s.from) }));
+    return [...markLead(x), state, span, ...parts, ...words, ...(r.commit_ref ? [r.commit_ref] : []), senderName(r.owner)];
   }
 
   /** A label's word, with the class it draws with. */
@@ -426,8 +430,10 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   }
 
   /** The Host's task and hand-off rows as the model places them. A schedule's run has no bracket. */
-  function taskIns(rows: readonly Entry[]): M.TaskIn[] {
+  function taskIns(rows: readonly Entry[], log: M.SessionLog | null = null): M.TaskIn[] {
     const byUid = new Map(rows.map((r) => [r.uid, r]));
+    // The history comes with the log's rows: the Ledger panel's rows have none.
+    const changes = new Map((log?.tasks ?? []).map((r) => [r.uid, r.changes]));
     const out: M.TaskIn[] = [];
     for (const r of rows) {
       if (r.kind === "plan" || r.schedule) continue;
@@ -441,6 +447,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
         uid: r.uid, kind: r.kind, owner: r.owner, project: r.project, pane_id: r.pane_id, pane_gen: r.pane_gen, sent,
         end: Number.isNaN(end) ? null : Math.max(sent, end), pending: r.state === "pending", elsewhere: !!r.elsewhere,
         plan: parent?.kind === "plan" ? parent.uid : null,
+        changes: changes.get(r.uid), changesFrom: log?.changes_from ?? null,
       });
     }
     return out;
@@ -481,7 +488,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
         const hd = held.get(hst.key)!;
         const live = [...sessions.values()].filter((s) => !s.peek);
         const liveKeys = new Set(live.map((s) => M.runKey(s.id, s.started_at)));
-        const tasks = taskIns(rows);
+        const tasks = taskIns(rows, c?.log ?? null);
         const ls = M.buildLanes({
           host: key, log: c?.log ?? null, live, gone: [...hd].filter(([k]) => !liveKeys.has(k)).map(([, s]) => s),
           seen: seen.get(hst.key)!, opened, groups: groups(),
@@ -716,10 +723,29 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     if (words) setAttr(n.track, "role", placed.length ? "group" : "none");
     placed.forEach(({ m, x }, i) => {
       const el = n.tasks[i];
-      const cls = `rec-task lv-${m.level}` + (m.pending ? " pending" : "") + (x.open0 ? " open0" : "") + (x.open1 ? " open1" : "") + (m.key === lit ? " lit" : "");
+      // The stretches: each state's part of the bracket's base line, in the bracket's own px.
+      const k = tw / Math.max(1, end - start);
+      const cuts = m.stretches
+        .map((s, j) => {
+          const a = Math.max(x.x0, (s.from - start) * k);
+          const b = j === m.stretches.length - 1 ? x.x1 : Math.min(x.x1, ((s.to ?? now) - start) * k);
+          return { state: s.state, a, w: b - a };
+        })
+        .filter((s) => s.w > 0);
+      const cls = `rec-task lv-${m.level}` + (m.pending ? " pending" : "") + (cuts.length ? " cut" : "") + (x.open0 ? " open0" : "") + (x.open1 ? " open1" : "") + (m.key === lit ? " lit" : "");
       if (el.className !== cls) el.className = cls;
       el.style.left = `${x.x0}px`;
       el.style.width = `${Math.max(1, x.x1 - x.x0)}px`;
+      while (el.children.length > cuts.length) el.lastElementChild!.remove();
+      while (el.children.length < cuts.length) el.append(h("span", "rec-st"));
+      const edge = x.open0 ? 0 : 1;
+      cuts.forEach((s, j) => {
+        const part = el.children[j] as HTMLElement;
+        const name = `rec-st s-${s.state}`;
+        if (part.className !== name) part.className = name;
+        part.style.left = `${s.a - x.x0 - edge}px`;
+        part.style.width = `${s.w}px`;
+      });
       if (!words) return;
       el.dataset.key = m.key;
       setAttr(el, "role", "treeitem");

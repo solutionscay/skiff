@@ -486,6 +486,8 @@ export const es = {
   "recorder.interrupted": "interrumpida",
   "recorder.unobserved": "sin observar",
   "recorder.pending": "sin enviar",
+  "recorder.sent": "enviada",
+  "recorder.stretch": "{state} {start}",
   "recorder.waitPrompt": "aviso",
   "recorder.waitTitle": "título",
   "recorder.waitBell": "campana",

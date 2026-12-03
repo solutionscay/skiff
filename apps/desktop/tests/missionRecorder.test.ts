@@ -806,3 +806,45 @@ test("#308: the latest state the view saw stands when the log's last state diffe
   assert.deepEqual(liveRun([[1, "working"], [10, "waiting"], [20, "working"]], [[1, "working"], [23, "waiting"]]),
     [[1, "working"], [10, "waiting"], [20, "working"], [23, "waiting"]]);
 });
+
+// ---- Task history (#322): a bracket's stretches ----
+
+test("history: a task sent, blocked for an hour, sent on and done draws four stretches at those times", () => {
+  const w = live("w1", NOW - 5 * HOUR);
+  const ls = lanes({ live: [...skippers(), w] });
+  const t0 = NOW - 4 * HOUR;
+  const changes = [{ at: t0, state: "sent" }, { at: t0 + HOUR, state: "blocked" }, { at: t0 + 2 * HOUR, state: "sent" }, { at: t0 + 3 * HOUR, state: "done" }];
+  const tk = task("a", { pane_id: "w1", pane_gen: w.started_at, sent: t0, end: t0 + 3 * HOUR, changes, changesFrom: NOW - 24 * HOUR });
+  const [m] = M.placeTasks(ls, [tk]);
+  assert.deepEqual(m.stretches, [
+    { from: t0, to: t0 + HOUR, state: "sent" },
+    { from: t0 + HOUR, to: t0 + 2 * HOUR, state: "blocked" },
+    { from: t0 + 2 * HOUR, to: t0 + 3 * HOUR, state: "sent" },
+    { from: t0 + 3 * HOUR, to: t0 + 3 * HOUR, state: "done" },
+  ]);
+  // An open task: its last stretch ends at now.
+  const [open] = M.placeTasks(ls, [{ ...tk, end: null, changes: changes.slice(0, 2) }]);
+  assert.deepEqual(open.stretches, [{ from: t0, to: t0 + HOUR, state: "sent" }, { from: t0 + HOUR, to: null, state: "blocked" }]);
+  // Not sent, then sent: the first stretch is the dotted one.
+  const [late] = M.placeTasks(ls, [{ ...tk, end: null, changes: [{ at: t0, state: "pending" }, { at: t0 + HOUR, state: "sent" }] }]);
+  assert.deepEqual(late.stretches.map((s) => s.state), ["pending", "sent"]);
+});
+
+test("history: no changes, a send before changes_from, an older Host and an unknown state each draw the one plain bracket", () => {
+  const w = live("w1", NOW - 5 * HOUR);
+  const ls = lanes({ live: [...skippers(), w] });
+  const t0 = NOW - 4 * HOUR;
+  const changes = [{ at: t0, state: "sent" }, { at: t0 + HOUR, state: "done" }];
+  const tk = task("a", { pane_id: "w1", pane_gen: w.started_at, sent: t0, end: t0 + HOUR });
+  const plain = (extra: Partial<M.TaskIn>) => M.placeTasks(ls, [{ ...tk, ...extra }])[0];
+  const today = M.placeTasks(ls, [tk])[0];
+  assert.deepEqual(today.stretches, [], "an older Host, or an older app's row: no changes and no changes_from");
+  assert.deepEqual(plain({ changes: [], changesFrom: NOW - 24 * HOUR }).stretches, []);
+  assert.deepEqual(plain({ changes }).stretches, [], "changes with no changes_from");
+  // The log was reset after the send: the task from before it is plain, a new one has stretches.
+  assert.deepEqual(plain({ changes: [{ at: t0 + HOUR, state: "done" }], changesFrom: t0 + 1 }).stretches, []);
+  assert.equal(plain({ changes, changesFrom: t0 }).stretches.length, 2);
+  assert.deepEqual(plain({ changes: [{ at: t0, state: "sent" }, { at: t0 + HOUR, state: "parked" }], changesFrom: t0 }).stretches, []);
+  // The plain bracket is the bracket of today in every other field.
+  assert.deepEqual({ ...plain({ changes, changesFrom: t0 }), stretches: [] }, today);
+});

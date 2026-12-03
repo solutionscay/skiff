@@ -87,6 +87,20 @@ pub struct HostLedgerRow {
     /// row with no send.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sends: Option<u32>,
+    /// In a `session_log@1` reply: each change of the row's state that the
+    /// Host's event log keeps, oldest first. Empty from an older Host, and
+    /// for a row with no change in the log.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<TaskChange>,
+}
+
+/// One change of a ledger row's state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskChange {
+    /// Unix ms.
+    pub at: u64,
+    /// The state from then on: `pending`, `sent`, `blocked` or `done`.
+    pub state: String,
 }
 
 /// One schedule as the Ledger's Schedules tab and Settings › Schedules show

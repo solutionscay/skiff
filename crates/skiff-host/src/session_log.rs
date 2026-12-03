@@ -16,7 +16,7 @@ use std::{
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior};
 use serde::Serialize;
 use skiff_core::session::SessionInfo;
-use skiff_host_api::{Error, HostId, HostLedgerRow, HostSessionLog, LogSession, LogTransition, SESSION_LOG_MAX, SESSION_LOG_WORK};
+use skiff_host_api::{Error, HostId, HostLedgerRow, HostSessionLog, LogSession, LogTransition, TaskChange, SESSION_LOG_MAX, SESSION_LOG_WORK};
 
 use super::{failed, ledger::host_rows, transport::MAX_FRAME};
 
@@ -54,6 +54,72 @@ pub(super) fn session_log(host_id: HostId, from: u64, to: u64, min_ms: u64, task
         attach_work(&mut log, rows, REPLY_BYTES);
     }
     Ok(log)
+}
+
+/// How long the read of the event log may take. Without it the rows come
+/// with no changes.
+const CHANGES_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+/// The most pages of events one reply reads.
+const CHANGES_PAGES: usize = 40;
+
+/// The state changes of one page's events, by row: an event that gives the
+/// row another state than it had. A row has changes only when the log holds
+/// its first write: its history is whole then, and no state is a guess.
+pub(super) fn changes_of(events: &[skiff_core::events::LogEvent], into: &mut HashMap<String, Vec<TaskChange>>) {
+    for e in events.iter().filter(|e| e.kind == skiff_core::events::TASK_CHANGED) {
+        let (Some(uid), Some(state)) = (e.task.as_deref(), e.data["after"]["state"].as_str()) else { continue };
+        let before = &e.data["before"];
+        if before.is_null() {
+            into.insert(uid.to_string(), vec![TaskChange { at: e.at, state: state.to_string() }]);
+        } else if before["state"].as_str() != Some(state) {
+            if let Some(list) = into.get_mut(uid) {
+                list.push(TaskChange { at: e.at, state: state.to_string() });
+            }
+        }
+    }
+}
+
+/// Adds to each row of `log.tasks` its state changes from the Host's event
+/// log, and says from when the log keeps them. Without an event log (an
+/// older skiffd), or when it does not answer or the reply has no room, the
+/// rows stay as they are: the work never fails for its history.
+pub(super) async fn attach_changes(log: &mut HostSessionLog) {
+    let Some(rows) = log.tasks.as_ref().filter(|r| !r.is_empty()) else { return };
+    let uids: Vec<String> = rows.iter().map(|r| r.uid.clone()).collect();
+    let read = async {
+        let client = skiff_client::Client::connect(&skiff_core::state::socket()).await?;
+        if !client.has_events().await? {
+            return Ok(None);
+        }
+        let mut changes: HashMap<String, Vec<TaskChange>> = HashMap::new();
+        let mut after = 0;
+        for _ in 0..CHANGES_PAGES {
+            let page = client.events_read(after, None, uids.clone()).await?;
+            let from = page.oldest_at;
+            changes_of(&page.events, &mut changes);
+            match page.events.last() {
+                Some(last) => after = last.seq,
+                None => return Ok(Some((changes, from))),
+            }
+        }
+        // More events than one reply reads: the history is not whole.
+        anyhow::Ok(None)
+    };
+    let Ok(Ok(Some((mut changes, from)))) = tokio::time::timeout(CHANGES_TIMEOUT, read).await else { return };
+    if from == 0 {
+        return;
+    }
+    let before = size(log);
+    let added: usize = changes.values().map(|c| size(c)).sum();
+    if before + added > REPLY_BYTES {
+        return;
+    }
+    if let Some(rows) = log.tasks.as_mut() {
+        for r in rows {
+            r.changes = changes.remove(&r.uid).unwrap_or_default();
+        }
+    }
+    log.changes_from = Some(from);
 }
 
 /// Puts the work in the room the state log leaves under `reply` bytes, cut
@@ -198,6 +264,7 @@ pub(super) fn read(file: &Path, host_id: HostId, from: u64, to: u64, min_ms: u64
         log_days: None,
         tasks: None,
         tasks_truncated: false,
+        changes_from: None,
     };
     if to < from {
         return Err(Error::Invalid { message: format!("the window ends before it starts: {from} to {to}") });
@@ -314,7 +381,7 @@ pub(super) fn read(file: &Path, host_id: HostId, from: u64, to: u64, min_ms: u64
     let truncated = covered > from;
     let mut transitions = prior;
     transitions.extend(window);
-    Ok(HostSessionLog { host_id, sessions, transitions, truncated, covered_from: truncated.then_some(covered), log_days: None, tasks: None, tasks_truncated: false })
+    Ok(HostSessionLog { host_id, sessions, transitions, truncated, covered_from: truncated.then_some(covered), log_days: None, tasks: None, tasks_truncated: false, changes_from: None })
 }
 
 fn transition(r: &rusqlite::Row) -> rusqlite::Result<LogTransition> {

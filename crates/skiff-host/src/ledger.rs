@@ -68,6 +68,7 @@ pub(super) fn host_row(file: &Path, r: skiff_client::ledger::Row) -> HostLedgerR
         schedule: r.schedule,
         commit_ref: r.commit_ref,
         sends: None,
+        changes: Vec::new(),
     }
 }
 

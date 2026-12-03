@@ -82,6 +82,7 @@ pub struct Page {
     pub log: String,
     pub head: u64,
     pub oldest: u64,
+    pub oldest_at: u64,
     pub events: Vec<LogEvent>,
 }
 

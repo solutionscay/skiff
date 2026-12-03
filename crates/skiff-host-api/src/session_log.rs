@@ -40,6 +40,12 @@ pub struct HostSessionLog {
     /// `tasks` holds only the newest work of the window: older work was cut.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tasks_truncated: bool,
+    /// With `tasks`: the time of the oldest event the Host's event log
+    /// keeps, Unix ms. A row's `changes` are whole from then on. Absent
+    /// from an older Host, with no event log, or when it was not read: the
+    /// rows have no `changes` then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes_from: Option<u64>,
 }
 
 /// The most work heads, with their tasks, that one reply's `tasks` holds.
