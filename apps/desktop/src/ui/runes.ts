@@ -58,6 +58,9 @@ const RUNES = {
     '<g fill="none"><path d="M3 8H6C7.1 8 8 7.1 8 6V3M16 3V6C16 7.1 16.9 8 18 8H21M21 16H18C16.9 16 16 16.9 16 18V21M8 21V18C8 16.9 7.1 16 6 16H3" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g>',
   "view-focus":
     '<g fill="none"><path d="M8 3H5C3.9 3 3 3.9 3 5V8M16 3H19C20.1 3 21 3.9 21 5V8M21 16V19C21 20.1 20.1 21 19 21H16M8 21H5C3.9 21 3 20.1 3 19V16M12 15C13.6569 15 15 13.6569 15 12C15 10.3431 13.6569 9 12 9C10.3431 9 9 10.3431 9 12C9 13.6569 10.3431 15 12 15Z" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g>',
+  // The project error mark (#327): an alert triangle, drawn to the same grid and stroke.
+  "indicators-triangle-alert":
+    '<g fill="none"><path d="M10.27 4L2.27 18C2.09 18.3 2 18.65 2 19C2 20.1 2.9 21 4 21H20C21.1 21 22 20.1 22 19C22 18.65 21.91 18.3 21.73 18L13.73 4C13.38 3.38 12.72 3 12 3C11.28 3 10.62 3.38 10.27 4ZM12 9V13M12 17H12.01" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g>',
   // Not a Rune icon: a RAM stick drawn to the same grid and stroke.
   "devices-memory":
     '<g fill="none"><path d="M4 6H20C21.1 6 22 6.9 22 8V16H2V8C2 6.9 2.9 6 4 6ZM6 16V19M10 16V19M14 16V19M18 16V19M6 10V12M10 10V12M14 10V12M18 10V12" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g>',

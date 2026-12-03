@@ -181,6 +181,8 @@ export interface Project {
   kind?: "git" | "folder";
   /** Path missing, and so on. `worktrees` is empty then. */
   error: string | null;
+  /** The kind of `error`. Absent from an older Host: treat it as `git`. */
+  error_kind?: ProjectErrorKind | null;
   /** Out of the tree until it opens again. Its worktrees are not read. Absent from an older daemon. */
   closed?: boolean;
   /** The fleet it sits in. Absent: under Projects, in no fleet. */
@@ -192,6 +194,9 @@ export interface Project {
   /** Shows a Files tree under each worktree. */
   files?: boolean;
 }
+
+/** Why a project cannot be read: each kind has its own message and fix (#327). */
+export type ProjectErrorKind = "missing" | "not_folder" | "denied" | "untrusted" | "no_git" | "git";
 
 /** A diff as plain text from the selected Host's git (`git_diff@1`). */
 export interface HostDiff {

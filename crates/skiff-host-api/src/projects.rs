@@ -67,6 +67,11 @@ pub struct HostProject {
     pub default_branch: Option<String>,
     /// Why `worktrees` is empty, e.g. the path is missing on the Host.
     pub error: Option<String>,
+    /// The kind of `error`: `missing`, `not_folder`, `denied`, `untrusted`,
+    /// `no_git` or `git`. Absent from an older Host, or with no error: the
+    /// app then treats an error as `git`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<String>,
     /// Out of the rail. Its worktrees are not read.
     #[serde(default)]
     pub closed: bool,
