@@ -123,7 +123,13 @@ async fn run(cli: Cli) -> Result<i32> {
         }
         return wait::wait(&c, sessions, *target, *any, t).await;
     }
-    if let Cmd::Events { sessions, json, timeout, until } = &cli.cmd {
+    if let Cmd::Events { sessions, json, timeout, until, sub, from, kind } = &cli.cmd {
+        if sub.is_some() || from.is_some() {
+            return events::follow(&c, sub.as_deref(), *from, kind, *json, *timeout).await;
+        }
+        if !kind.is_empty() {
+            anyhow::bail!("--kind needs --sub or --from");
+        }
         return events::events(&c, sessions, *json, *timeout, until).await;
     }
     if let Cmd::Send { session, text, enter, raw, shell } = &cli.cmd {

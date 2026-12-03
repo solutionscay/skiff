@@ -5,7 +5,7 @@ use super::groups::prune;
 use super::input::start_writer;
 use super::output::{Scan, ScreenState};
 use super::{
-    foreground, launch, Front, Park, Session, SessionPool, MAX_QUERIES, SCAN, SHELL_HANDOFF_TITLE,
+    foreground, launch, publish, Front, Park, Session, SessionPool, MAX_QUERIES, SCAN, SHELL_HANDOFF_TITLE,
 };
 use crate::program_status::Records;
 use crate::pty;
@@ -15,6 +15,7 @@ use anyhow::Context;
 use anyhow::{anyhow, Result};
 use polling::Poller;
 use portable_pty::{native_pty_system, PtySize};
+use skiff_core::events::{SESSION_CREATED, SESSION_EXITED, SESSION_REMOVED, SESSION_RESTORED};
 use skiff_core::protocol::Event;
 use skiff_core::session::{now_ms, SessionId, SessionInfo, SessionSpec, SessionState};
 use std::io::Read;
@@ -32,6 +33,7 @@ impl SessionPool {
 
     /// Starts a session. `id` is the old one when a restore brings it back.
     pub(super) fn spawn(self: &Arc<Self>, spec: SessionSpec, id: Option<SessionId>) -> Result<SessionInfo> {
+        let restored = id.is_some();
         let command = spec
             .command
             .clone()
@@ -171,7 +173,8 @@ impl SessionPool {
             .write()
             .unwrap()
             .insert(id.clone(), session.clone());
-        let _ = self.events.send(Event::SessionCreated {
+        publish::log(if restored { SESSION_RESTORED } else { SESSION_CREATED }, &info, publish::session_data(&info));
+        self.emit(Event::SessionCreated {
             session: info.clone(),
         });
         self.dirty.notify_one();
@@ -268,7 +271,7 @@ impl SessionPool {
                     .is_some_and(|p| std::mem::take(&mut p.stalled))
             };
             if cleared {
-                let _ = self.events.send(Event::SessionUpdated {
+                self.emit(Event::SessionUpdated {
                     session: session.info(),
                 });
             }
@@ -329,7 +332,7 @@ impl SessionPool {
                     info.clone()
                 };
                 drop(records);
-                let _ = self.events.send(Event::SessionUpdated { session: info });
+                self.emit(Event::SessionUpdated { session: info });
                 self.dirty.notify_one();
             } else {
                 self.apply_title(session, title.as_deref());
@@ -349,7 +352,7 @@ impl SessionPool {
                     changed
                 };
                 if changed {
-                    let _ = self.events.send(Event::Title {
+                    self.emit(Event::Title {
                         session: sid.to_string(),
                         title,
                     });
@@ -377,17 +380,18 @@ impl SessionPool {
             let mut records = session.records.lock().unwrap();
             let mut info = session.info.lock().unwrap();
             super::attention::step(session, &mut info, super::reducer::Input::Exit { code }, now_ms(), None);
+            publish::log(SESSION_EXITED, &info, serde_json::json!({ "code": code, "signaled": signaled }));
             end_reports(&mut records, &mut info)
         };
         session.set_reader_done();
         self.dying.lock().unwrap().retain(|s| !Arc::ptr_eq(s, session));
-        let _ = self.events.send(Event::State {
+        self.emit(Event::State {
             session: sid.to_string(),
             state: SessionState::Done,
         });
-        let _ = self.events.send(Event::Exit { session: sid.to_string(), code, signaled });
+        self.emit(Event::Exit { session: sid.to_string(), code, signaled });
         if reported {
-            let _ = self.events.send(Event::SessionUpdated {
+            self.emit(Event::SessionUpdated {
                 session: session.info(),
             });
         }
@@ -418,7 +422,7 @@ impl SessionPool {
                 info.cols = cols;
                 info.rows = rows;
             }
-            let _ = pool.events.send(Event::SessionUpdated { session: session.info() });
+            pool.emit(Event::SessionUpdated { session: session.info() });
             drop(st);
             Ok::<_, anyhow::Error>(())
         })
@@ -441,6 +445,7 @@ impl SessionPool {
         // A reaped pid can belong to another process by now.
         let (pid, cwd) = {
             let info = session.info.lock().unwrap();
+            publish::log(SESSION_REMOVED, &info, serde_json::json!({}));
             (info.pid.filter(|_| info.state != SessionState::Done), info.cwd.clone())
         };
         if let Some(pid) = pid {
@@ -451,11 +456,11 @@ impl SessionPool {
         }
         let pruned = prune(&mut groups, id, &cwd);
         drop(groups);
-        let _ = self.events.send(Event::SessionRemoved {
+        self.emit(Event::SessionRemoved {
             session: id.to_string(),
         });
         if pruned {
-            let _ = self.events.send(Event::GroupsChanged {});
+            self.emit(Event::GroupsChanged {});
         }
         self.dirty.notify_one();
         Ok(())
@@ -480,7 +485,7 @@ impl SessionPool {
                     info.interactive = true;
                     info.clone()
                 };
-                let _ = pool.events.send(Event::SessionUpdated { session });
+                pool.emit(Event::SessionUpdated { session });
                 break;
             }
         });

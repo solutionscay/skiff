@@ -10,7 +10,7 @@ use tokio::sync::broadcast::error::RecvError;
 #[tokio::test]
 async fn shell_session_streams_output_and_exits() {
     let pool = SessionPool::new();
-    let mut events = pool.events.subscribe();
+    let mut events = pool.subscribe();
 
     // The user's shell runs as is. Any other program hands the terminal to
     // that shell when it exits, and the session would not end.

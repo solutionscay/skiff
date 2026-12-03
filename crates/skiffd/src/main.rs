@@ -90,11 +90,16 @@ async fn run(start: Start) -> Result<()> {
             let path = socket_path();
             let listener = bind(&path).await?;
             paths::set_socket(bound(&listener).unwrap_or(path));
+            // Before the restore: it writes each session it brings back.
+            skiffd::events::spawn(false);
             pool.restore();
             listener
         }
         Start::Adopt(file) => match adopt(&pool, &file) {
-            Ok(listener) => listener,
+            Ok(listener) => {
+                skiffd::events::spawn(true);
+                listener
+            }
             Err(e) => {
                 // The sessions end with this process. The workspace file
                 // still has their layout for the next start.
@@ -147,6 +152,7 @@ async fn run(start: Start) -> Result<()> {
     tracing::info!("skiffd shutting down");
     pool.save_now();
     skiffd::session_log::close(std::time::Duration::from_secs(2));
+    skiffd::events::close(std::time::Duration::from_secs(2));
     let _ = std::fs::remove_file(&path);
     Ok(())
 }

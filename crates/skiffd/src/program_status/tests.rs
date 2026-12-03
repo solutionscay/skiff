@@ -340,3 +340,28 @@ fn a_turn_opens_and_closes_by_one_rule() {
     assert_eq!(go(i, w, 24100, 12, 3700), Opened);
     assert_eq!(go(w, None, 24200, 12, 3700), Closed(None));
 }
+
+/// One PTY read can hold several reports (#317). Each takes its own step:
+/// `working, done, working` with no new input is one turn that counts, and
+/// the work after `done` is background work, so no turn is open.
+#[test]
+fn a_turn_inside_one_read_counts_and_work_after_done_opens_none() {
+    use State::*;
+    let (w, d) = (Some(Working), Some(Done));
+    let mut t = Turns::default();
+    let steps = [t.step(None, w, 100, 5, 0), t.step(w, d, 100, 5, 0), t.step(d, w, 100, 5, 0)];
+    assert_eq!(steps, [TurnStep::Opened, TurnStep::Closed(Some(End::Done)), TurnStep::None]);
+    assert_eq!(steps.iter().filter(|s| s.ended()).count(), 1);
+    assert!(!t.open);
+}
+
+/// With new input between `done` and `working`, the work is a new turn.
+#[test]
+fn input_after_done_opens_one_turn() {
+    use State::*;
+    let (w, d) = (Some(Working), Some(Done));
+    let mut t = Turns::default();
+    let steps = [t.step(None, w, 100, 5, 0), t.step(w, d, 100, 5, 0), t.step(d, w, 100, 6, 0)];
+    assert_eq!(steps, [TurnStep::Opened, TurnStep::Closed(Some(End::Done)), TurnStep::Opened]);
+    assert!(t.open);
+}

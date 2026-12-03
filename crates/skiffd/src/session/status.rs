@@ -38,8 +38,14 @@ impl SessionPool {
         if group != 0 && records.group != 0 && records.group != group {
             *records = Records::default();
         }
-        let old = records.root().map(|r| r.state);
-        for signal in signals {
+        // One step for each signal: one read can hold a whole turn, and a
+        // turn that starts and ends inside it counts.
+        let first = session.info.lock().unwrap().state;
+        let mut ended = Vec::new();
+        let mut send = false;
+        let mut signals = signals.into_iter().peekable();
+        while let Some(signal) = signals.next() {
+            let old = records.root().map(|r| r.state);
             match signal {
                 StatusSignal::Reset => records.clear(),
                 // A new prompt: the program that said it works or waits is
@@ -56,12 +62,15 @@ impl SessionPool {
                     }
                 }
             }
-        }
-        if !records.is_empty() {
-            records.group = group;
-        }
-        let claim = records.root().map(|r| r.state);
-        let (state, ended, id, send) = {
+            let claim = records.root().map(|r| r.state);
+            // A signal that leaves the root's state as it was takes its step
+            // with the last one: its message or progress shows then.
+            if claim == old && signals.peek().is_some() {
+                continue;
+            }
+            if !records.is_empty() {
+                records.group = group;
+            }
             let mut info = session.info.lock().unwrap();
             // A result kept from a program that left stays while no new
             // records replace it.
@@ -73,7 +82,6 @@ impl SessionPool {
             let turn = records
                 .turns
                 .step(old, claim, now, info.input_gen, info.output_bytes);
-            drop(records);
             let effects = step(session, &mut info, Input::Report { claim, view, turn }, now, None);
             if let Some(value) = effects.stalled { session.stalled.store(value, Ordering::Relaxed); }
             if let Some(value) = effects.approval_since { session.approval_since.store(value, Ordering::Relaxed); }
@@ -84,20 +92,31 @@ impl SessionPool {
             if effects.work_started { session.work_started.store(now, Ordering::Relaxed); }
             if effects.status_sent { session.status_sent_at.store(now, Ordering::Relaxed); }
             if let Some(value) = effects.status_dirty { session.status_dirty.store(value, Ordering::Relaxed); }
-            (effects.state, effects.turn.then_some(info.turn.seq), info.id.clone(), effects.update)
+            if effects.turn {
+                ended.push(info.turn.seq);
+            }
+            send |= effects.update;
+        }
+        if !records.is_empty() {
+            records.group = group;
+        }
+        drop(records);
+        let (state, id) = {
+            let info = session.info.lock().unwrap();
+            ((info.state != first).then_some(info.state), info.id.clone())
         };
         if let Some(state) = state {
-            let _ = self.events.send(Event::State {
+            self.emit(Event::State {
                 session: id.clone(),
                 state,
             });
         }
-        if let Some(seq) = ended {
-            let _ = self.events.send(Event::TurnEnded { session: id.clone(), seq });
+        for seq in ended {
+            self.emit(Event::TurnEnded { session: id.clone(), seq });
         }
         // Read again out of the lock: `info()` adds the time of the last output.
         if send {
-            let _ = self.events.send(Event::SessionUpdated {
+            self.emit(Event::SessionUpdated {
                 session: session.info(),
             });
         }
@@ -122,10 +141,10 @@ impl SessionPool {
             (moved, changed.then(|| info.clone()))
         };
         if let Some((session, state)) = state {
-            let _ = self.events.send(Event::State { session, state });
+            self.emit(Event::State { session, state });
         }
         if let Some(session) = updated {
-            let _ = self.events.send(Event::SessionUpdated { session });
+            self.emit(Event::SessionUpdated { session });
         }
     }
 
@@ -147,12 +166,10 @@ impl SessionPool {
             (effects.state.map(|value| (info.id.clone(), value)), effects.update)
         };
         if let Some((session, state)) = state {
-            let _ = self.events.send(Event::State { session, state });
+            self.emit(Event::State { session, state });
         }
         if updated {
-            let _ = self
-                .events
-                .send(Event::SessionUpdated { session: s.info() });
+            self.emit(Event::SessionUpdated { session: s.info() });
         }
     }
 }

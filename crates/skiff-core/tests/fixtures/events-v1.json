@@ -1,0 +1,13 @@
+[
+  {"v":1,"id":"019ae0000001a1","log":"02c9a4f0","seq":1,"at":1764700000000,"kind":"daemon.started","session":null,"gen":null,"task":null,"data":{"version":"0.6.61","clean":true}},
+  {"v":1,"id":"019ae0000002a2","log":"02c9a4f0","seq":2,"at":1764700000100,"kind":"daemon.reloaded","session":null,"gen":null,"task":null,"data":{"version":"0.6.62","clean":true}},
+  {"v":1,"id":"019ae0000003a3","log":"02c9a4f0","seq":3,"at":1764700000200,"kind":"log.gap","session":null,"gen":null,"task":null,"data":{"reason":"overflow","lost":12}},
+  {"v":1,"id":"019ae0000004a4","log":"02c9a4f0","seq":4,"at":1764700000300,"kind":"session.created","session":"3f2a9c1b77aa","gen":1764700000300,"task":null,"data":{"role":"agent","agent":"claude","cwd":"/home/u/web"}},
+  {"v":1,"id":"019ae0000005a5","log":"02c9a4f0","seq":5,"at":1764700000400,"kind":"session.restored","session":"71d229ad01bc","gen":1764700000400,"task":null,"data":{"role":"shell","agent":null,"cwd":"/home/u/web"}},
+  {"v":1,"id":"019ae0000006a6","log":"02c9a4f0","seq":6,"at":1764700000500,"kind":"session.exited","session":"3f2a9c1b77aa","gen":1764700000300,"task":null,"data":{"code":0}},
+  {"v":1,"id":"019ae0000007a7","log":"02c9a4f0","seq":7,"at":1764700000600,"kind":"session.removed","session":"3f2a9c1b77aa","gen":1764700000300,"task":null,"data":{}},
+  {"v":1,"id":"019ae0000008a8","log":"02c9a4f0","seq":8,"at":1764700000700,"kind":"turn.ended","session":"71d229ad01bc","gen":1764700000400,"task":null,"data":{"seq":7,"end":"done"}},
+  {"v":1,"id":"019ae0000009a9","log":"02c9a4f0","seq":9,"at":1764700000800,"kind":"wait.began","session":"71d229ad01bc","gen":1764700000400,"task":null,"data":{"cause":"report","kind":"permission"}},
+  {"v":1,"id":"019ae000000aaa","log":"02c9a4f0","seq":10,"at":1764700000900,"kind":"wait.ended","session":"71d229ad01bc","gen":1764700000400,"task":null,"data":{"cause":"report","kind":"permission"}},
+  {"v":1,"id":"0f3c7a9e2b1d4c5e8a7b6c5d4e3f2a1b","log":"02c9a4f0","seq":11,"at":1764700001000,"kind":"task.changed","session":null,"gen":null,"task":"5d1e8f20","data":{"op":"update","before":{"uid":"5d1e8f20","state":"pending"},"after":{"uid":"5d1e8f20","state":"sent"}}}
+]

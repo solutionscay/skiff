@@ -63,7 +63,7 @@ impl SessionPool {
                 let _change = self.change()?;
                 s.info.lock().unwrap().coordinator = true;
                 tracing::info!("session {} is the coordinator: an older Skiff started it", s.info.lock().unwrap().id);
-                let _ = self.events.send(Event::SessionUpdated { session: s.info() });
+                self.emit(Event::SessionUpdated { session: s.info() });
                 self.dirty.notify_one();
             }
             // After the change guard: the submit takes its own.
@@ -78,7 +78,7 @@ impl SessionPool {
             let mut i = s.info.lock().unwrap();
             if i.coordinator && i.id != info.id {
                 i.coordinator = false;
-                let _ = self.events.send(Event::SessionUpdated { session: i.clone() });
+                self.emit(Event::SessionUpdated { session: i.clone() });
             }
         }
         self.dirty.notify_one();

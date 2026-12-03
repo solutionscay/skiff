@@ -45,6 +45,13 @@ pub async fn status(socket: &Path) -> Result<i32> {
     println!("reload    {}", info.reload_state.map_or("no".to_string(), |v| format!("yes (handover {v})")));
     println!("socket    {}", socket.display());
     let mut stuck = false;
+    // An older skiffd keeps no event log: nothing prints for it.
+    let log = c.events_status().await.ok().flatten();
+    let (log_lines, failure, log_stuck) = log.as_ref().map(|l| event_lines(l, skiff_core::session::now_ms())).unwrap_or_default();
+    stuck |= log_stuck;
+    for l in log_lines {
+        println!("{l}");
+    }
     if protocol < 27 {
         println!("watcher   unknown (skiffd speaks {protocol})");
     } else {
@@ -52,7 +59,9 @@ pub async fn status(socket: &Path) -> Result<i32> {
         let live = |s: &&SessionInfo| s.state != skiff_core::session::SessionState::Done;
         let agent = all.iter().find(|s| s.coordinator && live(s));
         let held = watch_lock_held(socket);
-        println!("watcher   {}", watcher_line(agent, || held, &socket.with_extension("watch.log")));
+        // How far the watcher is behind the event log it wakes on.
+        let lag = log.as_ref().and_then(|l| l.subs.iter().find(|s| s.name == "watcher")).map(|s| format!("   lag {}", s.lag)).unwrap_or_default();
+        println!("watcher   {}{lag}", watcher_line(agent, || held, &socket.with_extension("watch.log")));
         stuck |= no_watcher(&all, held, skiff_core::session::now_ms());
         let (lines, notice_stuck) = notices(&all);
         stuck |= notice_stuck;
@@ -63,7 +72,41 @@ pub async fn status(socket: &Path) -> Result<i32> {
     if let Some(low) = crate::ledger::low() {
         println!("ledger    low   {low}");
     }
+    if let Some(failure) = failure {
+        println!("{failure}");
+    }
     Ok(if stuck { STUCK } else { 0 })
+}
+
+/// The `events` and `subs` lines, the `failure` line, and whether the log is
+/// stuck: it does not write.
+fn event_lines(log: &skiff_core::events::LogStatus, now: u64) -> (Vec<String>, Option<String>, bool) {
+    use skiff_core::{events::OK, files::human};
+    let mut lines = Vec::new();
+    let stuck = log.state != OK;
+    let free = log.free.map(|f| format!("   free {}", human(f))).unwrap_or_default();
+    if stuck {
+        lines.push(format!("events    {}: {}{free}", log.state, log.why.as_deref().unwrap_or("no cause given")));
+    } else {
+        let last = match log.last_commit_at {
+            0 => "no commit yet".to_string(),
+            at => format!("last commit {:.1} s ago", now.saturating_sub(at) as f64 / 1000.0),
+        };
+        lines.push(format!("events    ok   seq {}   oldest {}   {}{free}   {last}", log.head, log.oldest, human(log.bytes)));
+    }
+    let width = log.subs.iter().map(|s| s.name.chars().count()).max().unwrap_or(0);
+    for (i, s) in log.subs.iter().enumerate() {
+        let head = if i == 0 { "subs      " } else { "          " };
+        lines.push(format!("{head}{:width$}   lag {}{}", s.name, s.lag, if s.held { "" } else { "   not followed" }));
+    }
+    let failure = log.failure.as_ref().map(|f| {
+        let end = match f.recovered_at {
+            Some(at) => format!("recovered {}, {} events not recorded", clock(at), f.lost),
+            None => "not recovered".to_string(),
+        };
+        format!("failure   {} {} ({end})", clock(f.at), f.what)
+    });
+    (lines, failure, stuck)
 }
 
 /// The instruction files that are edited and whose template changed. Reads
@@ -79,9 +122,9 @@ fn stale_templates() -> Vec<skiff_client::skipper::FileStatus> {
 /// `skiff status --json`: for a program, such as the app's check of a Host
 /// over ssh. No warnings and no starts: exit 1 when no skiffd answers.
 pub async fn status_json(socket: &Path) -> i32 {
-    let daemon = match crate::connect(socket).await {
-        Ok(c) => c.daemon_info().await.ok(),
-        Err(_) => None,
+    let (daemon, events) = match crate::connect(socket).await {
+        Ok(c) => (c.daemon_info().await.ok(), c.events_status().await.ok().flatten()),
+        Err(_) => (None, None),
     };
     let skiffd = daemon.as_ref().map(|i| {
         serde_json::json!({
@@ -100,6 +143,7 @@ pub async fn status_json(socket: &Path) -> i32 {
         "protocol": skiff_core::PROTOCOL,
         "socket": socket.display().to_string(),
         "skiffd": skiffd,
+        "events": events,
         "templates": templates,
     });
     println!("{out}");

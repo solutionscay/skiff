@@ -81,12 +81,16 @@ pub async fn handle(stream: UnixStream, pool: Arc<SessionPool>) -> Result<()> {
     // Replies and state events. Small and few, so unbounded, and written
     // first, so a busy terminal does not delay a reply or the sidebar.
     let (ctl, mut ctl_rx) = mpsc::unbounded_channel::<ServerMessage>();
+    // Pages of the event log. One at a time: the next is read from the file
+    // when the socket took this one.
+    let (log_tx, mut log_rx) = mpsc::channel::<ServerMessage>(1);
 
     let writer = tokio::spawn(async move {
         loop {
             let (msg, read) = tokio::select! {
                 biased;
                 Some(msg) = ctl_rx.recv() => (msg, None),
+                Some(msg) = log_rx.recv() => (msg, None),
                 Some(out) = rx.recv() => out,
                 else => break,
             };
@@ -103,7 +107,7 @@ pub async fn handle(stream: UnixStream, pool: Arc<SessionPool>) -> Result<()> {
     });
 
     // Every client hears every state change.
-    let mut pool_events = pool.events.subscribe();
+    let mut pool_events = pool.subscribe();
     let ctl_events = ctl.clone();
     let events_task = tokio::spawn(async move {
         loop {
@@ -142,6 +146,7 @@ pub async fn handle(stream: UnixStream, pool: Arc<SessionPool>) -> Result<()> {
     };
 
     let mut subs: HashMap<SessionId, JoinHandle<()>> = HashMap::new();
+    let mut logs: Vec<JoinHandle<()>> = Vec::new();
     let mut lines = BufReader::new(rd).lines();
     while let Some(line) = lines.next_line().await? {
         if line.trim().is_empty() {
@@ -177,8 +182,30 @@ pub async fn handle(stream: UnixStream, pool: Arc<SessionPool>) -> Result<()> {
                 pid: Some(std::process::id()),
                 debug: Some(cfg!(debug_assertions)),
                 identity: crate::identity::get(),
-                features: vec![skiff_core::protocol::FEATURE_PROGRAM_STATUS.into()],
+                features: {
+                    let mut features = vec![skiff_core::protocol::FEATURE_PROGRAM_STATUS.to_string()];
+                    if crate::events::serves() {
+                        features.push(skiff_core::events::FEATURE.into());
+                    }
+                    features
+                },
             },
+            // The event log answers from its own thread. Each request waits
+            // for it on a task of its own, so this connection reads on.
+            req @ (Request::EventsOpen { .. } | Request::EventsAck { .. } | Request::EventsRead { .. } | Request::EventsStatus) => {
+                let (ctl, log_tx, id) = (ctl.clone(), log_tx.clone(), env.id);
+                logs.push(tokio::spawn(async move {
+                    let (response, follow) = answer_events(conn, req).await;
+                    if ctl.send(ServerMessage::Reply(Reply { id, response })).is_err() {
+                        return;
+                    }
+                    if let Some((sub, opened)) = follow {
+                        crate::events::follow(conn, sub, opened, log_tx).await;
+                    }
+                }));
+                logs.retain(|t| !t.is_finished());
+                continue;
+            }
             // Writes before this one on the connection are queued already;
             // the reload drains them. It answers only when it fails: success
             // execs and closes the connection.
@@ -369,14 +396,46 @@ pub async fn handle(stream: UnixStream, pool: Arc<SessionPool>) -> Result<()> {
     for (_, task) in subs {
         task.abort();
     }
+    for task in logs {
+        task.abort();
+    }
+    crate::events::gone(conn);
     events_task.abort();
     // Answer what is still queued before the writer closes.
     drop(slow_tx);
     let _ = slow_task.await;
     drop(tx);
     drop(ctl);
+    drop(log_tx);
     let _ = writer.await;
     Ok(())
+}
+
+/// Answers one request of the event log. With an open, also what to follow.
+async fn answer_events(conn: u64, request: Request) -> (Response, Option<(Option<String>, crate::events::Opened)>) {
+    let error = |message: String| Response::Error { message };
+    match request {
+        Request::EventsOpen { sub, after } => match crate::events::open(conn, sub.clone(), after).await {
+            Ok(o) => {
+                let response = Response::EventsOpened { log: o.log.clone(), head: o.head, oldest: o.oldest, cursor: o.cursor, state: o.state.into() };
+                (response, Some((sub, o)))
+            }
+            Err(e) => (error(e), None),
+        },
+        Request::EventsAck { sub, seq } => match crate::events::ack(conn, sub, seq).await {
+            Ok(()) => (Response::Ok, None),
+            Err(e) => (error(e), None),
+        },
+        Request::EventsRead { after, limit, task } => {
+            let limit = limit.map_or(skiff_core::events::READ_MAX, |n| n as usize);
+            match crate::events::read(after, limit, task, None).await {
+                Ok(p) => (Response::EventsPage { log: p.log, head: p.head, oldest: p.oldest, events: p.events }, None),
+                Err(e) => (error(e), None),
+            }
+        }
+        Request::EventsStatus => (Response::EventsStatus { status: crate::events::status().await }, None),
+        _ => (error("not a request of the event log".into()), None),
+    }
 }
 
 fn snapshot_event(session: &str, s: &Session, data: Vec<u8>) -> ServerMessage {

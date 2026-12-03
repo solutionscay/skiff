@@ -308,7 +308,7 @@ static ASK: OnceLock<Mutex<mpsc::Sender<Ask>>> = OnceLock::new();
 
 /// Starts the writer thread on the pool's events.
 pub fn spawn(pool: Arc<SessionPool>) {
-    let events = pool.events.subscribe();
+    let events = pool.subscribe();
     let (tx, rx) = mpsc::channel();
     if ASK.set(Mutex::new(tx)).is_err() {
         return;

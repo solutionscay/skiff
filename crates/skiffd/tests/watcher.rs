@@ -248,6 +248,20 @@ async fn a_notice_reaches_the_skipper_by_message_and_by_inbox() {
     assert!(code == 0 && out.starts_with(&format!("notice {id}: pane worker ")), "{out}");
     let (_, status) = f.skiff(&["status"]);
     assert!(status.contains("1 delivered, not processed"), "{status}");
+    // The watcher's wake is the event log (#317): it holds the subscription
+    // and has acknowledged every event its steps read.
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        let log = c.events_status().await.unwrap().unwrap();
+        let sub = log.subs.iter().find(|s| s.name == "watcher").cloned();
+        if sub.as_ref().is_some_and(|s| s.held && s.lag == 0) {
+            break;
+        }
+        assert!(Instant::now() < until, "{sub:?}\n{}", f.watch_log());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let (_, status) = f.skiff(&["status"]);
+    assert!(status.lines().any(|l| l.starts_with("watcher   runs") && l.contains("   lag ")), "{status}");
 
     // The watcher is killed: skiffd starts it again, and it tells nothing twice.
     let first = watch_status(&socket).unwrap().holder.unwrap().pid;

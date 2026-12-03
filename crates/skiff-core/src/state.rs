@@ -106,6 +106,18 @@ pub fn session_log_beside(workspace: &Path) -> PathBuf {
     workspace.parent().map_or_else(|| PathBuf::from(SESSION_LOG), |d| d.join(SESSION_LOG))
 }
 
+pub const EVENTS: &str = "events.db";
+
+/// The event log beside the workspace file `workspace`.
+pub fn events_beside(workspace: &Path) -> PathBuf {
+    workspace.parent().map_or_else(|| PathBuf::from(EVENTS), |d| d.join(EVENTS))
+}
+
+/// The event log of this process's daemon. Only skiffd opens it.
+pub fn events_path() -> PathBuf {
+    events_beside(&workspace_path())
+}
+
 /// The session state log of this process's daemon: skiffd writes it,
 /// skiff-host and Settings › Disk use read it.
 pub fn session_log_path() -> PathBuf {
