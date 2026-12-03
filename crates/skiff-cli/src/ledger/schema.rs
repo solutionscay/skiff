@@ -138,6 +138,10 @@ pub(super) fn open_at(file: &Path) -> Result<Connection> {
     // The outbox columns of the notice states. They only add: version 15 stays.
     skiff_client::ledger::outbox_ready(&db)?;
     move_prompts(&mut db, file)?;
+    // 15 to 16: the journal and its triggers. After every column is there:
+    // a trigger names them all. The change only adds, so a version 15 skiff
+    // reads and writes the file, and its writes are journaled too.
+    db.execute_batch(&skiff_client::ledger::journal_sql())?;
     // Only up: an older skiff that opens the file stamps its own version, and
     // must not undo a newer one's. The columns, not the stamp, tell the shape.
     let v: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;

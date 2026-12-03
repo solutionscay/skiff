@@ -99,6 +99,18 @@ fn event_lines(log: &skiff_core::events::LogStatus, now: u64) -> (Vec<String>, O
         let head = if i == 0 { "subs      " } else { "          " };
         lines.push(format!("{head}{:width$}   lag {}{}", s.name, s.lag, if s.held { "" } else { "   not followed" }));
     }
+    // Stuck: the journal has rows that are not events, and the last read failed.
+    let mut stuck = stuck;
+    if let Some(i) = &log.ingest {
+        use skiff_core::events::{FAILED, NO_JOURNAL};
+        let what = match i.state.as_str() {
+            NO_JOURNAL => "the ledger has no journal. Run a skiff ledger command".to_string(),
+            FAILED => format!("ledger failed: {}   journal {} of {}", i.error.as_deref().unwrap_or("no cause given"), i.high, i.journal),
+            state => format!("ledger {state}   journal {} of {}", i.high, i.journal),
+        };
+        stuck |= i.state == FAILED && i.high < i.journal;
+        lines.push(format!("ingest    {what}"));
+    }
     let failure = log.failure.as_ref().map(|f| {
         let end = match f.recovered_at {
             Some(at) => format!("recovered {}, {} events not recorded", clock(at), f.lost),

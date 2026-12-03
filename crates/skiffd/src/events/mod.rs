@@ -21,6 +21,7 @@ use skiff_core::events::{After, LogEvent, LogStatus, DEGRADED};
 use tokio::sync::{oneshot, watch};
 
 mod db;
+mod ingest;
 mod subs;
 mod writer;
 
