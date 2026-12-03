@@ -30,6 +30,7 @@ pub use read::{
 };
 #[cfg(test)]
 use read::{close_gone_in, handoffs_ready_in, open_tasks_at, sweep, unreported_at};
+pub use schema::{full, low};
 use schema::NOW;
 #[cfg(test)]
 use schema::{OWNER, TASKS, UIDS};
@@ -52,6 +53,9 @@ use skiff_core::state;
 #[cfg(test)]
 use std::path::PathBuf;
 
+/// The exit code of `skiff ledger` when the ledger's disk is full.
+pub const FULL: i32 = 13;
+
 fn open() -> Result<Connection> {
     schema::open()
 }
@@ -65,6 +69,11 @@ fn open_at(file: &Path) -> Result<Connection> {
 /// The exit code: `send`'s for `send` and `add --send`, else 0.
 pub async fn run(socket: &Path, cmd: LedgerCmd, person: bool) -> Result<i32> {
     let writes = !matches!(cmd, LedgerCmd::Ls { .. } | LedgerCmd::Show { .. } | LedgerCmd::Dir { .. } | LedgerCmd::Brief { .. } | LedgerCmd::Stale { .. });
+    if writes {
+        if let Some(low) = schema::low() {
+            eprintln!("skiff: warning: {low}");
+        }
+    }
     let code = commands::run_one(socket, cmd, person).await?;
     if writes {
         for r in auto_close(&mut open()?)? {

@@ -262,7 +262,56 @@ fn connect(file: &Path) -> Result<Connection> {
     let db = Connection::open(file).with_context(|| format!("open {}", file.display()))?;
     db.busy_timeout(std::time::Duration::from_secs(5))?;
     db.pragma_update(None, "journal_mode", "WAL")?;
+    // A debug build takes a page limit, so a test meets SQLITE_FULL on a
+    // disk that has room. SQLite never sets it under the file's size.
+    if cfg!(debug_assertions) {
+        if let Some(pages) = std::env::var("SKIFF_TEST_LEDGER_PAGES").ok().and_then(|v| v.parse::<u32>().ok()) {
+            db.query_row(&format!("PRAGMA max_page_count = {pages}"), [], |_| Ok(()))?;
+        }
+    }
     Ok(db)
+}
+
+/// With less free space than this, an SQLite I/O error is the full disk.
+/// SQLite does not keep the system's error, and the WAL and its index need
+/// less than this to start.
+const FULL_BYTES: u64 = 1024 * 1024;
+
+/// The ledger file, and the free space of the disk that holds it: read at
+/// the nearest folder that exists.
+fn free() -> Option<(std::path::PathBuf, u64)> {
+    let file = path().ok()?;
+    let dir = file.ancestors().skip(1).find(|d| d.is_dir())?;
+    let free = state::free_bytes(dir)?;
+    Some((file, free))
+}
+
+/// What to say when the ledger's disk has under [`state::LOW_BYTES`] free.
+pub fn low() -> Option<String> {
+    let (file, free) = free()?;
+    (free < state::LOW_BYTES).then(|| format!("the disk that holds {} is low: {} free", file.display(), skiff_core::files::human(free)))
+}
+
+/// What to say when `e` is the ledger's full disk: SQLite's `SQLITE_FULL`,
+/// an SQLite I/O or open error with almost no free space, or the system's
+/// "no space left" for a file beside the ledger. Else `None`.
+pub fn full(e: &anyhow::Error) -> Option<String> {
+    use rusqlite::ErrorCode::{CannotOpen, DiskFull, SystemIoFailure};
+    let space = free();
+    let tight = space.as_ref().is_some_and(|(_, free)| *free < FULL_BYTES);
+    let is_full = e.chain().any(|c| {
+        if let Some(rusqlite::Error::SqliteFailure(f, _)) = c.downcast_ref::<rusqlite::Error>() {
+            return f.code == DiskFull || (tight && matches!(f.code, SystemIoFailure | CannotOpen));
+        }
+        c.downcast_ref::<std::io::Error>().is_some_and(|io| io.raw_os_error() == Some(libc::ENOSPC))
+    });
+    if !is_full {
+        return None;
+    }
+    Some(match space {
+        Some((file, free)) => format!("the disk that holds {} is full: {} free", file.display(), skiff_core::files::human(free)),
+        None => "the disk that holds the ledger is full".to_string(),
+    })
 }
 
 /// A `tasks` table from before version 3, which this build does not read.

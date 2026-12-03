@@ -21,6 +21,23 @@ struct Args {
     adopt: Option<PathBuf>,
 }
 
+/// The daemon's log: stderr, and a line that cannot be written is dropped.
+/// A log file on a full disk fails each write. tracing then prints the error
+/// with `eprintln!`, which panics when stderr fails too, and a panic ends
+/// skiffd and every session it holds (#325).
+struct Log;
+
+impl std::io::Write for Log {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let _ = std::io::stderr().write_all(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// How this process started.
 enum Start {
     Fresh,
@@ -59,7 +76,7 @@ async fn run(start: Start) -> Result<()> {
         }
     }
     tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
+        .with_writer(|| Log)
         .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
         // RUST_LOG takes one level, such as `debug`. Anything else means info.
         .with_max_level(

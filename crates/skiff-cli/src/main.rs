@@ -36,6 +36,7 @@ fn main() {
     // The default action ends the process quietly, like other CLI tools.
     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
     let cli = Cli::parse();
+    let is_ledger = matches!(cli.cmd, Cmd::Ledger { .. });
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -44,6 +45,11 @@ fn main() {
         Ok(0) => {}
         Ok(code) => std::process::exit(code),
         Err(e) => {
+            // The ledger's full disk, in plain words. `skiff ledger` exits 13.
+            if let Some(full) = ledger::full(&e) {
+                eprintln!("skiff: {full}");
+                std::process::exit(if is_ledger { ledger::FULL } else { 1 });
+            }
             eprintln!("skiff: {e:#}");
             std::process::exit(1);
         }

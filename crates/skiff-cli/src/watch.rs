@@ -75,8 +75,11 @@ fn not_the_agent(all: &[SessionInfo], skipper: &str, coordinator_known: bool) ->
     (coordinator_known && !s.coordinator && s.skipper.is_none()).then(|| format!("skiff watch: {skipper} is not a Skipper's session"))
 }
 
+/// One line in the watcher's log. A line that cannot be written is dropped:
+/// `println!` panics then, and a log on a full disk would end the watcher.
 fn log(msg: impl std::fmt::Display) {
-    println!("{} {msg}", skiff_core::session::now_ms() / 1000);
+    use std::io::Write;
+    let _ = writeln!(std::io::stdout(), "{} {msg}", skiff_core::session::now_ms() / 1000);
 }
 
 /// Runs while a Skipper runs: the grand Skipper or a project Skipper. Exit
