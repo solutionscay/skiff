@@ -14,4 +14,5 @@ pub mod session;
 pub mod session_log;
 pub mod shellenv;
 pub mod stop;
+pub mod watcher;
 pub mod workspace;

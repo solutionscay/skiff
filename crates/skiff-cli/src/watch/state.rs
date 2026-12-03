@@ -164,6 +164,50 @@ pub(super) fn on_socket(tasks: Vec<ledger::Row>, here: &Path) -> (Vec<ledger::Ro
     (mine, line)
 }
 
+/// The notice for a Skipper that started again: its open work, from the
+/// rows this step read, and how many other notices are open. `tasks`: its
+/// open rows on this daemon. `handed`: the hand-offs their Skippers
+/// reported, which it has not reported to the person. `None`: nothing is
+/// open, so there is nothing to tell.
+pub(super) fn recovery_text(tasks: &[ledger::Row], handed: &[ledger::Row], all: &[SessionInfo], notices: usize) -> Option<String> {
+    let mut items: Vec<String> = Vec::new();
+    for t in tasks.iter().filter(|t| matches!(t.state.as_str(), "sent" | "blocked")) {
+        let s = t.pane_id.as_deref().and_then(|p| resolve::session(all, p).ok());
+        let pane_now = match (s, Now::of(s)) {
+            (_, Now::Gone) => "its pane is gone".to_string(),
+            (Some(s), now) => {
+                let does = match now {
+                    Now::Working => "works",
+                    Now::Waiting => "waits for the person",
+                    Now::Idle => "is idle",
+                    Now::Exit | Now::Gone => "exited",
+                };
+                format!("{} {does}", pane(&resolve::display_name(s), &s.id))
+            }
+            (None, _) => "its pane is gone".to_string(),
+        };
+        let what = if t.is_handoff() { "hand-off" } else { "task" };
+        let plan = t.parent.as_deref().map(|p| format!(" in {p}")).unwrap_or_default();
+        items.push(format!("{what} {}{plan} is {}: {pane_now}", t.uid, t.state));
+    }
+    for h in handed {
+        items.push(format!("hand-off {} is done and not reported", h.uid));
+    }
+    if items.is_empty() && notices == 0 {
+        return None;
+    }
+    let mut text = String::from("This session started again, and what it knew is gone.");
+    if !items.is_empty() {
+        text.push_str(&format!(" Open work: {}. Read each row with skiff ledger show.", items.join("; ")));
+    }
+    if notices > 0 {
+        let n = if notices == 1 { "1 other notice is open".to_string() } else { format!("{notices} other notices are open") };
+        text.push_str(&format!(" {n}: run skiff inbox."));
+    }
+    text.push_str(" Then run skiff inbox ack with the id of this notice.");
+    Some(text)
+}
+
 /// What came of a message typed into the agent's pane.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Delivery {

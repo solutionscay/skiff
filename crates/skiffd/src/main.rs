@@ -118,6 +118,7 @@ async fn run(start: Start) -> Result<()> {
     pool.spawn_foreground_watcher();
     skiffd::session_log::spawn(pool.clone());
     skiffd::schedule::spawn();
+    skiffd::watcher::spawn(pool.clone());
     let path = paths::socket();
     tracing::info!("skiffd {} listening on {}", skiff_core::VERSION, path.display());
     match skiff_core::state::private_dir() {

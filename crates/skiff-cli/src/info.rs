@@ -8,7 +8,16 @@ use skiff_core::{project::ProjectKind, session::SessionInfo};
 
 use crate::{print, resolve};
 
-pub async fn status(socket: &Path) -> Result<()> {
+/// The exit code of `skiff status` when something is stuck: the watcher
+/// does not run while a Skipper does, the person was told of a notice, or a
+/// notice is held for more than a minute.
+pub const STUCK: i32 = 3;
+/// A Skipper that runs this long with no watcher has none coming: skiffd
+/// starts one within seconds.
+const NO_WATCHER_MS: u64 = 30_000;
+
+/// Prints the status. The exit code: 0, or [`STUCK`].
+pub async fn status(socket: &Path) -> Result<i32> {
     let exe = std::env::current_exe().ok();
     let shown = exe.as_deref().map_or("?".to_string(), |p| p.display().to_string());
     println!("skiff     {} (skiffd {}) {shown}", env!("CARGO_PKG_VERSION"), skiff_core::VERSION);
@@ -35,18 +44,26 @@ pub async fn status(socket: &Path) -> Result<()> {
     println!("pid       {pid}");
     println!("reload    {}", info.reload_state.map_or("no".to_string(), |v| format!("yes (handover {v})")));
     println!("socket    {}", socket.display());
-    let line = if protocol < 27 {
-        format!("unknown (skiffd speaks {protocol})")
+    let mut stuck = false;
+    if protocol < 27 {
+        println!("watcher   unknown (skiffd speaks {protocol})");
     } else {
         let all = crate::sessions::sorted(&c).await?;
-        let agent = all.iter().find(|s| s.coordinator && s.state != skiff_core::session::SessionState::Done);
-        watcher_line(agent, || watch_lock_held(socket), &socket.with_extension("watch.log"))
-    };
-    println!("watcher   {line}");
+        let live = |s: &&SessionInfo| s.state != skiff_core::session::SessionState::Done;
+        let agent = all.iter().find(|s| s.coordinator && live(s));
+        let held = watch_lock_held(socket);
+        println!("watcher   {}", watcher_line(agent, || held, &socket.with_extension("watch.log")));
+        stuck |= no_watcher(&all, held, skiff_core::session::now_ms());
+        let (lines, notice_stuck) = notices(&all);
+        stuck |= notice_stuck;
+        for (i, l) in lines.iter().enumerate() {
+            println!("{}{l}", if i == 0 { "notices   " } else { "          " });
+        }
+    }
     if let Some(low) = crate::ledger::low() {
         println!("ledger    low   {low}");
     }
-    Ok(())
+    Ok(if stuck { STUCK } else { 0 })
 }
 
 /// The instruction files that are edited and whose template changed. Reads
@@ -87,6 +104,66 @@ pub async fn status_json(socket: &Path) -> i32 {
     });
     println!("{out}");
     if daemon.is_some() { 0 } else { 1 }
+}
+
+/// A Skipper has run for [`NO_WATCHER_MS`] and no watcher holds the lock.
+fn no_watcher(all: &[SessionInfo], held: bool, now: u64) -> bool {
+    let runs = |s: &&SessionInfo| s.state != skiff_core::session::SessionState::Done && (s.coordinator || s.skipper.is_some());
+    !held && all.iter().filter(runs).any(|s| now.saturating_sub(s.started_at) > NO_WATCHER_MS)
+}
+
+/// "70 s" under two minutes, else "4 min".
+fn age(secs: i64) -> String {
+    if secs < 120 {
+        format!("{} s", secs.max(0))
+    } else {
+        format!("{} min", secs / 60)
+    }
+}
+
+/// The `notices` lines of `skiff status`, one for each Skipper with a notice
+/// that is not processed, read from the ledger's outbox. True when one is
+/// stuck: the person was told of it, or it is held for more than a minute.
+/// No ledger, or one that cannot be read, gives no line.
+fn notices(all: &[SessionInfo]) -> (Vec<String>, bool) {
+    use crate::ledger::outbox;
+    let Some(db) = crate::ledger::path().ok().and_then(|f| outbox::open(&f).ok().flatten()) else { return (Vec::new(), false) };
+    let owners = outbox::owners(&db).unwrap_or_default();
+    let mut rows: Vec<(String, String)> = Vec::new();
+    let mut stuck = false;
+    for owner in owners {
+        let list = outbox::open_notices(&db, &owner).unwrap_or_default();
+        let live = |s: &&SessionInfo| s.state != skiff_core::session::SessionState::Done;
+        let session = all.iter().filter(live).find(|s| if owner == crate::ledger::GRAND { s.coordinator } else { !s.coordinator && s.skipper.as_deref() == Some(owner.as_str()) });
+        let name = match session {
+            Some(s) => resolve::display_name(s).into_owned(),
+            None => format!("{owner} (no session)"),
+        };
+        let oldest = |delivered: bool| list.iter().filter(|n| n.delivered == delivered).map(|n| n.age_s).max();
+        let count = |delivered: bool| list.iter().filter(|n| n.delivered == delivered).count();
+        let mut parts = Vec::new();
+        if let Some(a) = oldest(false) {
+            let mut part = format!("{} queued ({})", count(false), age(a));
+            // The watcher says why it holds them, once they wait for a minute.
+            if let Some(f) = session.and_then(|s| s.watch.as_ref()).and_then(|w| w.failure.as_ref()).filter(|f| f.kind == "held") {
+                let since = (skiff_core::session::now_ms().saturating_sub(f.at) / 1000) as i64;
+                part = format!("{} queued, held {}: {}", count(false), age(since), f.message);
+                stuck = true;
+            }
+            parts.push(part);
+        }
+        if let Some(a) = oldest(true) {
+            parts.push(format!("{} delivered, not processed ({})", count(true), age(a)));
+        }
+        let told = list.iter().filter(|n| n.escalated).count();
+        if told > 0 {
+            parts.push(format!("{told} told to the person"));
+            stuck = true;
+        }
+        rows.push((name, parts.join("; ")));
+    }
+    let width = rows.iter().map(|(n, _)| n.chars().count()).max().unwrap_or(0);
+    (rows.into_iter().map(|(n, p)| format!("{n:width$}   {p}")).collect(), stuck)
 }
 
 /// The `watcher` line of `skiff status`, for the Skiff agent's session.
@@ -214,7 +291,27 @@ fn project_state(p: &skiff_core::project::Project) -> String {
 mod tests {
     use std::{os::unix::fs::PermissionsExt, path::PathBuf};
 
-    use super::{path_warning, project_state};
+    use super::{no_watcher, path_warning, project_state};
+
+    /// `skiff status` exits 3 when a Skipper has run for 30 s with no watcher (#320).
+    #[test]
+    fn a_skipper_with_no_watcher_for_30_s_is_stuck() {
+        let session = |coordinator: bool, state: &str| -> skiff_core::session::SessionInfo {
+            serde_json::from_value(serde_json::json!({
+                "id": "a", "label": "a", "role": "agent", "cwd": "/", "command": "claude", "args": [], "state": state,
+                "cols": 80, "rows": 24, "pid": null, "exit_code": null, "unread": false, "coordinator": coordinator, "started_at": 1_000,
+            }))
+            .unwrap()
+        };
+        let skipper = [session(true, "idle")];
+        assert!(no_watcher(&skipper, false, 40_000));
+        // A watcher holds the lock, or skiffd has had no time to start one.
+        assert!(!no_watcher(&skipper, true, 40_000));
+        assert!(!no_watcher(&skipper, false, 20_000));
+        // No Skipper runs: the watcher ends by itself.
+        assert!(!no_watcher(&[session(false, "idle")], false, 40_000));
+        assert!(!no_watcher(&[session(true, "done")], false, 40_000));
+    }
 
     #[test]
     fn a_plain_folder_counts_no_worktrees() {

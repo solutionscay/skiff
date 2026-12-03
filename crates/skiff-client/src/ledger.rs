@@ -301,7 +301,19 @@ pub fn gen(s: &SessionInfo) -> Option<i64> {
 ///   unique, so a fact is told once however often it is read.
 /// - A row with no `key` is a note a command left, told once and removed.
 /// - `delivered_at` is set when a turn started after the message that
-///   carried the row. A row without it still waits.
+///   carried the row, or when `skiff inbox` printed it. A row without it
+///   still waits: it is queued.
+/// - `processed_at` is set by `skiff inbox ack`: the Skipper acted. A fact
+///   that is no longer true needs no ack: its row goes.
+/// - `repeats` counts how often a delivered row that is not processed went
+///   in again, and `next_at` (Unix ms) is when it is due again.
+/// - `escalated_at` is set when the person was told of the row.
+/// - `told_gen` is the generation of the Skipper's session that took the
+///   row. A Skipper of another generation lost it with its context.
+///
+/// [`outbox_ready`] makes the table and adds the columns after
+/// `delivered_at` to an older file. An older `skiff` names its columns, so
+/// it reads and writes the table as before.
 pub const OUTBOX: &str = "
 CREATE TABLE IF NOT EXISTS outbox (
   id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -309,10 +321,39 @@ CREATE TABLE IF NOT EXISTS outbox (
   key          TEXT,
   text         TEXT NOT NULL,
   at           TEXT NOT NULL,
-  delivered_at TEXT
+  delivered_at TEXT,
+  processed_at TEXT,
+  repeats      INTEGER,
+  next_at      INTEGER,
+  escalated_at TEXT,
+  told_gen     INTEGER
 );
 CREATE UNIQUE INDEX IF NOT EXISTS outbox_key ON outbox (owner, key) WHERE key IS NOT NULL;
 ";
+
+/// The outbox columns that came after `delivered_at`, with their types.
+const OUTBOX_ADDED: [(&str, &str); 5] =
+    [("processed_at", "TEXT"), ("repeats", "INTEGER"), ("next_at", "INTEGER"), ("escalated_at", "TEXT"), ("told_gen", "INTEGER")];
+
+/// Makes the outbox, and adds the newer columns to a table from before
+/// them. One transaction, so two first opens at once add each column once.
+pub fn outbox_ready(db: &Connection) -> Result<()> {
+    db.execute_batch(OUTBOX)?;
+    let missing = |db: &Connection| -> rusqlite::Result<Vec<(&str, &str)>> {
+        let mut st = db.prepare("SELECT name FROM pragma_table_info('outbox')")?;
+        let have: Vec<String> = st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(OUTBOX_ADDED.into_iter().filter(|(c, _)| !have.iter().any(|h| h == c)).collect())
+    };
+    if missing(db)?.is_empty() {
+        return Ok(());
+    }
+    let tx = rusqlite::Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
+    for (name, kind) in missing(&tx)? {
+        tx.execute_batch(&format!("ALTER TABLE outbox ADD COLUMN {name} {kind}"))?;
+    }
+    tx.commit()?;
+    Ok(())
+}
 
 /// Opens the ledger to change it, for a writer outside `skiff ledger`: no
 /// migration, no new file. Refuses a file older than [`VERSION`], as
@@ -325,7 +366,7 @@ pub fn open_write(file: &Path) -> Result<Connection> {
     if n == 0 {
         bail!("the ledger is older than version {VERSION}. Run any `skiff ledger` command to update it");
     }
-    db.execute_batch(OUTBOX)?;
+    outbox_ready(&db)?;
     Ok(db)
 }
 

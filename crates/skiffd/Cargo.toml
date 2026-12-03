@@ -16,6 +16,7 @@ path = "src/main.rs"
 
 [dependencies]
 skiff-core.workspace = true
+skiff-client.workspace = true
 libc = "0.2"
 serde.workspace = true
 serde_json.workspace = true
@@ -34,6 +35,5 @@ polling = "3"
 rusqlite = { version = "0.40.2", default-features = false, features = ["bundled"] }
 
 [dev-dependencies]
-skiff-client.workspace = true
 skiff-host-api.workspace = true
 libc = "0.2"
