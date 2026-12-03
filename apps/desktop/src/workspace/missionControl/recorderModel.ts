@@ -238,6 +238,23 @@ export function addPiece(pieces: readonly Piece[], p: Piece): Piece[] {
   return out.sort((a, b) => a.from - b.from);
 }
 
+/** The longest newest read that a read of the tasks' history replaces. A longer one stays, and the read starts at its end. */
+export const HISTORY_SPAN = HOUR;
+
+/**
+ * The range to read for the tasks' history after a ledger change: from the
+ * newest read's start to `now`. The reply holds each task open or ended in
+ * it, with its changes. A newest read longer than `HISTORY_SPAN`, or coarser
+ * than `minMs` asks for, is not read again: the range starts at its end.
+ */
+export function historyRead(pieces: readonly Piece[], now: number, minMs: number): [number, number] | null {
+  if (!pieces.length) return null;
+  const newest = pieces.reduce((a, b) => (b.to > a.to ? b : a));
+  if (now <= newest.to) return null;
+  const whole = newest.to - newest.from <= HISTORY_SPAN && newest.minMs <= 2 * minMs;
+  return [whole ? newest.from : newest.to, now];
+}
+
 /** The most reads a Host's cache keeps. */
 export const MAX_PIECES = 32;
 

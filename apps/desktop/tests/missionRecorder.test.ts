@@ -848,3 +848,16 @@ test("history: no changes, a send before changes_from, an older Host and an unkn
   // The plain bracket is the bracket of today in every other field.
   assert.deepEqual({ ...plain({ changes, changesFrom: t0 }), stretches: [] }, today);
 });
+
+test("history: after a ledger change, the read for the tasks' history takes the newest read again, on to now", () => {
+  const log: M.SessionLog = { sessions: [], transitions: [], truncated: false };
+  const old = { from: NOW - 5 * HOUR, to: NOW - HOUR, minMs: 1000, log };
+  const tail = { from: NOW - HOUR, to: NOW - MIN, minMs: 1000, log };
+  assert.equal(M.historyRead([], NOW, 1000), null);
+  // The newest read is replaced: the count of pieces stays.
+  assert.deepEqual(M.historyRead([old, tail], NOW, 1000), [NOW - HOUR, NOW]);
+  assert.equal(M.addPiece([old, tail], { from: NOW - HOUR, to: NOW, minMs: 1000, log }).length, 2);
+  // A long newest read, or a coarse one, stays: the read starts at its end.
+  assert.deepEqual(M.historyRead([old], NOW - 30 * MIN, 1000), [NOW - HOUR, NOW - 30 * MIN]);
+  assert.deepEqual(M.historyRead([old, { ...tail, minMs: 60_000 }], NOW, 1000), [NOW - MIN, NOW]);
+});

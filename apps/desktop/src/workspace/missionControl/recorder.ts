@@ -80,7 +80,16 @@ interface LogCache {
   retryAt: number;
   /** The draw that comes at `retryAt`, so a still window reads again on its own. */
   timer: ReturnType<typeof setTimeout> | null;
+  /** The ledger's generation that the task history was asked for. `-1`: none yet. */
+  ledger: number;
+  /** A ledger change waits until this time, then one read brings the tasks' history. 0: none waits. */
+  freshAt: number;
+  /** The draw that comes at `freshAt`. */
+  fresh: ReturnType<typeof setTimeout> | null;
 }
+
+/** The Host's event log holds a ledger change within 2 s. The read of the tasks' history waits this long after one. */
+const HISTORY_WAIT = 3_000;
 
 /** The first wait after a read that failed or added nothing, and the longest. */
 const FIRST_BACKOFF = 30_000;
@@ -1032,9 +1041,22 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       let c = logs.get(hst.key);
       if (!c || c.gen !== hst.gen) {
         if (c?.timer) clearTimeout(c.timer);
+        if (c?.fresh) clearTimeout(c.fresh);
         // A new connection reads all again; the old rows show until the first read comes.
-        c = { gen: hst.gen, pieces: [], log: c?.log ?? null, none: false, version: (c?.version ?? 0) + 1, pending: false, backoff: 0, retryAt: 0, timer: null };
+        c = { gen: hst.gen, pieces: [], log: c?.log ?? null, none: false, version: (c?.version ?? 0) + 1, pending: false, backoff: 0, retryAt: 0, timer: null, ledger: -1, freshAt: 0, fresh: null };
         logs.set(hst.key, c);
+      }
+      // The ledger changed, or the first read came: the tasks' history is read again, once the Host's log holds the change.
+      const ledger = hst.within(() => ledgerGen);
+      if (c.pieces.length && c.log?.changes_from != null && ledger !== c.ledger) {
+        c.ledger = ledger;
+        c.freshAt = now + HISTORY_WAIT;
+        const entry = c;
+        if (c.fresh) clearTimeout(c.fresh);
+        c.fresh = setTimeout(() => {
+          entry.fresh = null;
+          if (logs.get(hst.key) === entry) draw(true);
+        }, HISTORY_WAIT);
       }
       if (c.pending || now < c.retryAt) continue;
       if (c.none) continue;
@@ -1045,9 +1067,13 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       const nearSpan: [number, number] = [Math.max(reachStart, start - win.len), Math.min(end, top)];
       const navRange: [number, number] = [Math.max(reachStart, nav.s), Math.min(nav.e, top)];
       const near = M.unread(c.pieces, nearSpan[0], nearSpan[1], minMs).pop();
-      const want = near ?? M.unread(c.pieces, navRange[0], navRange[1], navMs).pop();
+      // With no range to read, a waiting ledger change reads the newest part again: its tasks come with their history.
+      const again = c.freshAt > 0 && now >= c.freshAt ? M.historyRead(c.pieces, now, minMs) : null;
+      const want = near ?? M.unread(c.pieces, navRange[0], navRange[1], navMs).pop() ?? again;
       if (!want) continue;
-      const scale = near ? minMs : navMs;
+      const history = want === again;
+      if (history) c.freshAt = 0;
+      const scale = near || history ? minMs : navMs;
       // What the read must lower, or it made no progress.
       const span = near ? nearSpan : navRange;
       const before = M.unreadLen(c.pieces, span[0], span[1], scale);
@@ -1071,7 +1097,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
           entry.version++;
         }
         // A read that left the range as unread as before stops: the range stays hatched, and the next read waits.
-        if (M.unreadLen(entry.pieces, span[0], span[1], scale) >= before) backOff(hst, entry);
+        if (!history && M.unreadLen(entry.pieces, span[0], span[1], scale) >= before) backOff(hst, entry);
         else entry.backoff = 0;
         // A read follows a window move, the first show or a new connection: the lanes are exactly those that overlap the window.
         full = true;
