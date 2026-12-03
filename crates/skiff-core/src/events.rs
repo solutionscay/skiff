@@ -100,6 +100,23 @@ pub enum LogMessage {
     },
 }
 
+/// The state of the ledger's ingest: [`OK`], [`FAILED`] or [`NO_JOURNAL`].
+pub const FAILED: &str = "failed";
+pub const NO_JOURNAL: &str = "no_journal";
+
+/// How far the log has read the ledger's journal.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct IngestStatus {
+    pub state: String,
+    /// The last journal row that is an event.
+    pub high: u64,
+    /// The journal's highest row.
+    pub journal: u64,
+    /// Why the last read failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 /// One named subscription, in `events_status`.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct SubStatus {
@@ -154,6 +171,9 @@ pub struct LogStatus {
     pub subs: Vec<SubStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<Failure>,
+    /// `None`: no ledger file, or a daemon that does not read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ingest: Option<IngestStatus>,
 }
 
 #[cfg(test)]

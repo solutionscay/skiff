@@ -155,12 +155,12 @@ impl Db {
         Ok(Self { conn, log, head: head.max(last).max(0) as u64, was_clean, marked: false })
     }
 
-    /// Appends `rows` and stores `cursors`, in one transaction. Each row
+    /// Appends `rows` and stores `cursors` and the places in `sources`, in one transaction. Each row
     /// gets the next number. A row whose id the log holds is skipped: an
     /// ingest that repeats a read adds nothing. `hold` runs inside the
     /// transaction, before the commit (the tests' pause point). Returns the
     /// new head.
-    pub fn commit(&mut self, rows: &[Row], cursors: &[(String, u64)], now: u64, hold: impl FnOnce()) -> rusqlite::Result<u64> {
+    pub fn commit(&mut self, rows: &[Row], cursors: &[(String, u64)], sources: &[(&str, i64)], now: u64, hold: impl FnOnce()) -> rusqlite::Result<u64> {
         let tx = self.conn.transaction()?;
         if !self.marked {
             tx.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('clean', 0)", [])?;
@@ -182,6 +182,9 @@ impl Db {
                 "INSERT INTO subscriptions (name, cursor, seen_at) VALUES (?1, ?2, ?3) ON CONFLICT(name) DO UPDATE SET cursor = ?2, seen_at = ?3",
                 params![name, *cursor as i64, now as i64],
             )?;
+        }
+        for (source, high) in sources {
+            tx.execute("INSERT INTO sources (source, high) VALUES (?1, ?2) ON CONFLICT(source) DO UPDATE SET high = ?2", params![source, high])?;
         }
         hold();
         tx.commit()?;
@@ -218,6 +221,11 @@ impl Db {
         let Ok(mut st) = self.conn.prepare("SELECT name, cursor FROM subscriptions ORDER BY name") else { return Vec::new() };
         let Ok(it) = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?.max(0) as u64))) else { return Vec::new() };
         it.filter_map(Result::ok).collect()
+    }
+
+    /// The last row read of `source`. `None`: none yet.
+    pub fn source(&self, source: &str) -> Option<i64> {
+        self.conn.query_row("SELECT high FROM sources WHERE source = ?1", [source], |r| r.get(0)).optional().ok().flatten()
     }
 
     /// The id of the event numbered `seq`.

@@ -362,6 +362,10 @@ pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool) -> Resu
             let mut db = open()?;
             let caller = check_writer(socket, &db, person).await?;
             let sessions = full_list(socket).await;
+            // The journal goes by age alone, whatever work is closed.
+            if yes {
+                skiff_client::ledger::prune_journal(&db)?;
+            }
             // The rows first, so the rule still sees them while it judges their folders.
             let mut gone = prune(&mut db, &caller, secs, false)?;
             if gone.is_empty() {

@@ -9,12 +9,13 @@ use std::{
 
 use serde_json::json;
 use skiff_core::{
-    events::{After, Failure, LogStatus, SubStatus, DAEMON_RELOADED, DAEMON_STARTED, DEGRADED, GAP_DISK, GAP_OVERFLOW, GAP_UNCLEAN, LOG_GAP, OFF, OK, READ_MAX, RESET},
+    events::{After, Failure, LogStatus, SubStatus, DAEMON_RELOADED, DAEMON_STARTED, DEGRADED, GAP_DISK, GAP_LEDGER, GAP_OVERFLOW, GAP_UNCLEAN, LOG_GAP, OFF, OK, READ_MAX, RESET},
     session::now_ms,
 };
 
 use super::{
     db::{Db, OpenError, Row},
+    ingest::{Ingest, SOURCE},
     publish, take_dropped, Ask, Msg, Opened, Page, Record,
 };
 
@@ -59,6 +60,7 @@ struct Writer {
     last_commit: Instant,
     last_commit_at: u64,
     pruned: Option<Instant>,
+    ingest: Ingest,
 }
 
 /// A pause point of the tests, in a debug build only: with
@@ -113,6 +115,7 @@ pub(super) fn run(path: PathBuf, rx: Receiver<Msg>, adopted: bool, started: Sync
         last_commit: Instant::now(),
         last_commit_at: 0,
         pruned: None,
+        ingest: Ingest::new(),
     };
     w.open();
     let _ = started.send(if w.off { Start::Off } else if w.db.is_some() { Start::Ok } else { Start::Degraded });
@@ -257,6 +260,9 @@ impl Writer {
         if (!self.rows.is_empty() || !self.dirty.is_empty()) && self.last_commit.elapsed() >= COMMIT_EVERY {
             self.commit();
         }
+        if self.ingest.due() {
+            self.ingest();
+        }
         if self.pruned.is_none_or(|at| at.elapsed() >= PRUNE_EVERY) {
             self.pruned = Some(Instant::now());
             let before = now_ms().saturating_sub(u64::from(days()) * 24 * 60 * 60 * 1000);
@@ -266,12 +272,39 @@ impl Writer {
         }
     }
 
+    /// One read of the ledger's journal, written with its place in one
+    /// transaction.
+    fn ingest(&mut self) {
+        let Some(db) = self.db.as_mut() else { return };
+        let high = db.source(SOURCE).unwrap_or(0);
+        let Some(mut batch) = self.ingest.read(high) else { return };
+        if batch.rewound {
+            batch.rows.push(Row::new(now_ms(), LOG_GAP, json!({ "reason": GAP_LEDGER, "lost": "unknown" })));
+        }
+        if batch.rows.is_empty() && batch.high == high {
+            return;
+        }
+        hold("ingest");
+        match db.commit(&batch.rows, &[], &[(SOURCE, batch.high)], now_ms(), || ()) {
+            Ok(head) => {
+                self.ingest.wrote(batch.high);
+                self.last_commit = Instant::now();
+                self.last_commit_at = now_ms();
+                publish(head, self.epoch);
+            }
+            Err(e) => {
+                self.ingest.retry();
+                self.fail(format!("cannot write events.db: {e}"));
+            }
+        }
+    }
+
     fn commit(&mut self) {
         let Some(db) = self.db.as_mut() else { return };
         hold("queue");
         let cursors: Vec<(String, u64)> = self.dirty.iter().filter_map(|n| self.cursors.get(n).map(|c| (n.clone(), *c))).collect();
         let began = Instant::now();
-        match db.commit(&self.rows, &cursors, now_ms(), || hold("tx")) {
+        match db.commit(&self.rows, &cursors, &[], now_ms(), || hold("tx")) {
             Ok(head) => {
                 tracing::debug!("event log: {} events committed in {} us", self.rows.len(), began.elapsed().as_micros());
                 self.rows.clear();
@@ -421,6 +454,7 @@ impl Writer {
             last_commit_at: self.last_commit_at,
             subs,
             failure: self.failure.clone(),
+            ingest: self.ingest.status.clone(),
         }
     }
 }

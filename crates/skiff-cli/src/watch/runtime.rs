@@ -7,7 +7,7 @@ use crate::{ledger, print, sessions};
 use anyhow::Context;
 use anyhow::{bail, Result};
 use skiff_client::Client;
-use skiff_core::events::{LogMessage, LOG_GAP, RESET};
+use skiff_core::events::{LogMessage, LOG_GAP, RESET, TASK_CHANGED};
 use skiff_core::protocol::{Request, Response};
 use skiff_core::session::{now_ms, SessionInfo, SessionState};
 use std::collections::HashMap;
@@ -44,6 +44,12 @@ pub(super) async fn run(socket: &Path, o: Options) -> Result<i32> {
         return Ok(0);
     };
     log(format!("watching for {}", o.skipper));
+    // The journal goes by age. A ledger that is not there yet has none.
+    if let Some(file) = ledger::path().ok().filter(|f| f.exists()) {
+        if let Err(e) = skiff_client::ledger::open_write(&file).and_then(|db| skiff_client::ledger::prune_journal(&db)) {
+            log(format!("cannot prune the ledger's journal: {e:#}"));
+        }
+    }
     let mut ws = Watchers::default();
     let mut build = Build::now();
     let mut lost: Option<Instant> = None;
@@ -213,6 +219,17 @@ pub(super) async fn follow(c: &Client, o: &Options, ws: &mut Watchers, build: &m
                 m = page => match m {
                     Some(LogMessage::Log { events, .. }) => {
                         ack = events.last().map(|e| e.seq);
+                        // A ledger change alone starts no step. A step right
+                        // after a send reads the pane before its turn starts,
+                        // and would tell it as idle. The tick reads the ledger.
+                        if events.iter().all(|e| e.kind == TASK_CHANGED) {
+                            if let Some(seq) = ack.take() {
+                                if c.events_ack(SUB, seq).await.is_ok() {
+                                    continue 'wake;
+                                }
+                                pages = None;
+                            }
+                        }
                         // Events are missing before a gap. The step reads the
                         // whole state, so nothing is lost; the log is opened again.
                         if events.iter().any(|e| e.kind == LOG_GAP) {

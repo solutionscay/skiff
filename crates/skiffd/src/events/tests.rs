@@ -19,7 +19,7 @@ fn row(id: &str) -> Row {
 fn the_log_maps_no_shm_file() {
     let path = scratch("shm");
     let mut db = Db::open(&path).unwrap();
-    db.commit(&[row("a")], &[], 1, || ()).unwrap();
+    db.commit(&[row("a")], &[], &[], 1, || ()).unwrap();
     assert!(std::path::Path::new(&format!("{}-wal", path.display())).exists());
     assert!(!std::path::Path::new(&format!("{}-shm", path.display())).exists());
     assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
@@ -31,14 +31,14 @@ fn the_log_maps_no_shm_file() {
 fn numbers_follow_the_last_committed_one() {
     let path = scratch("seq");
     let mut db = Db::open(&path).unwrap();
-    assert_eq!(db.commit(&[row("a"), row("b"), row("a")], &[], 1, || ()).unwrap(), 2);
+    assert_eq!(db.commit(&[row("a"), row("b"), row("a")], &[], &[], 1, || ()).unwrap(), 2);
     let log = db.log.clone();
     assert_eq!(db.prune(u64::MAX).unwrap(), 2);
     db.close();
     let mut db = Db::open(&path).unwrap();
     assert!(db.was_clean);
     assert_eq!((db.log.clone(), db.head, db.oldest()), (log, 2, 0));
-    assert_eq!(db.commit(&[row("c")], &[], 1, || ()).unwrap(), 3);
+    assert_eq!(db.commit(&[row("c")], &[], &[], 1, || ()).unwrap(), 3);
     assert_eq!(db.read(0, 10, &[]).unwrap().iter().map(|e| (e.seq, e.id.clone())).collect::<Vec<_>>(), [(3, "c".to_string())]);
     // No clean close: the next open says so.
     drop(db);
@@ -61,7 +61,7 @@ fn a_newer_file_is_left_alone_and_a_damaged_one_is_proved() {
     assert!(matches!(Db::open(&path), Err(OpenError::Damaged(_))));
     let path = scratch("damaged-pages");
     let mut db = Db::open(&path).unwrap();
-    db.commit(&(0..200).map(|i| row(&i.to_string())).collect::<Vec<_>>(), &[], 1, || ()).unwrap();
+    db.commit(&(0..200).map(|i| row(&i.to_string())).collect::<Vec<_>>(), &[], &[], 1, || ()).unwrap();
     db.close();
     let mut bytes = std::fs::read(&path).unwrap();
     for b in bytes.iter_mut().skip(4096).take(8192) {

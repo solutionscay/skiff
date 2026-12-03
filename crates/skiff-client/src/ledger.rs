@@ -25,10 +25,11 @@ pub const GONE: &str = "gone";
 /// `handoff` kind, 10 added `tasks.reopened_at`, 11 added `tasks.work_dir`
 /// and `tasks.flushed_at`, 12 added `tasks.outcome`, `tasks.expects` and
 /// `tasks.commit_ref`, 13 added the `deliveries` table, 14 added the `schedules`
-/// table and `tasks.schedule`, 15 moved each schedule's prompt to its file; an older file from version 3 on takes each in place,
+/// table and `tasks.schedule`, 15 moved each schedule's prompt to its file, 16 added the
+/// `journal` table and its triggers ([`JOURNAL`]); an older file from version 3 on takes each in place,
 /// with its rows. The readers take a version 10 file: the version 11 and 12
 /// columns read as empty there.
-pub const VERSION: i64 = 15;
+pub const VERSION: i64 = 16;
 
 pub const COLUMNS: &str = "id, uid, kind, parent, pane_id, pane_gen, project, task, sent_at, state, result_path, ref, updated_at, type, socket, reported_at, title, closed_at, gone_at, owner";
 
@@ -689,6 +690,50 @@ pub fn by_uid(file: &Path, uid: &str) -> Result<Option<Row>> {
     }
     let db = open_read(file)?;
     Ok(rows(&db, "WHERE uid = ?1", Some(&uid))?.into_iter().next())
+}
+
+/// The columns of a task's image in the journal: every column of `tasks`.
+const IMAGE: &[&str] = &[
+    "uid", "kind", "parent", "pane_id", "pane_gen", "project", "task", "sent_at", "state", "result_path", "ref", "updated_at", "type", "socket", "reported_at", "title", "closed_at",
+    "gone_at", "owner", "reopened_at", "work_dir", "flushed_at", "outcome", "expects", "commit_ref", "schedule",
+];
+
+/// The journal (#319): one row for each row of `tasks` that is added,
+/// changed or deleted, written by a trigger in the same transaction as the
+/// change. So a write from any `skiff`, of any version, or by hand in
+/// `sqlite3`, is in it. A row another trigger changes gets its own row. The
+/// journal records the change and names nothing: `before` and `after` are
+/// the row's images, and a reader compares them. skiffd reads it and makes
+/// one `task.changed` event of each row, with `id` as the event's id.
+pub fn journal_sql() -> String {
+    let image = |row: &str| format!("json_object({})", IMAGE.iter().map(|c| format!("'{c}', {row}.{c}")).collect::<Vec<_>>().join(", "));
+    let (old, new) = (image("OLD"), image("NEW"));
+    let row = |op: &str, uid: &str, before: &str, after: &str| {
+        format!("INSERT INTO journal (id, at, op, uid, before, after) VALUES (lower(hex(randomblob(16))), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), '{op}', {uid}, {before}, {after});")
+    };
+    format!(
+        "CREATE TABLE IF NOT EXISTS journal (n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, at TEXT NOT NULL,
+                      op TEXT NOT NULL, uid TEXT, before TEXT, after TEXT);
+CREATE TRIGGER IF NOT EXISTS journal_insert AFTER INSERT ON tasks BEGIN {} END;
+CREATE TRIGGER IF NOT EXISTS journal_update AFTER UPDATE ON tasks WHEN {old} IS NOT {new} BEGIN {} END;
+CREATE TRIGGER IF NOT EXISTS journal_delete AFTER DELETE ON tasks BEGIN {} END;",
+        row("insert", "NEW.uid", "NULL", &new),
+        row("update", "NEW.uid", &old, &new),
+        row("delete", "OLD.uid", &old, "NULL"),
+    )
+}
+
+/// A journal row older than this goes. Age is the only rule.
+pub const JOURNAL_DAYS: u32 = 30;
+
+/// Deletes the journal rows older than [`JOURNAL_DAYS`]. A file with no
+/// journal has none to delete.
+pub fn prune_journal(db: &Connection) -> Result<usize> {
+    let has: i64 = db.query_row("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'journal'", [], |r| r.get(0))?;
+    if has == 0 {
+        return Ok(0);
+    }
+    Ok(db.execute("DELETE FROM journal WHERE at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?1)", [format!("-{JOURNAL_DAYS} days")])?)
 }
 
 /// A value that changes when the ledger does: the size, change time and
