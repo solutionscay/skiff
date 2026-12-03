@@ -108,7 +108,7 @@ fn hold(_: &str) {}
 
 /// A failure of the tests, in a debug build only: with
 /// `SKIFF_EVENTS_FAIL=STEP:FILE`, the step `STEP` fails with `SQLITE_FULL`
-/// while `FILE` exists. The step: `commit`.
+/// while `FILE` exists. The steps: `commit` and `probe`.
 #[cfg(debug_assertions)]
 fn injected(step: &str) -> Option<rusqlite::Error> {
     static FAIL: std::sync::OnceLock<Option<(String, PathBuf)>> = std::sync::OnceLock::new();
