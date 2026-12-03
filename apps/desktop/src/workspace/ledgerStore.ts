@@ -53,6 +53,8 @@ export interface Entry {
   commit_ref?: string | null;
   /** How many times the ledger sent the task's text into a pane. Missing from an older Host, and with no send. */
   sends?: number | null;
+  /** In a `session_log` reply: each change of the row's state that the Host's event log keeps, oldest first. Missing from an older Host. */
+  changes?: { at: number; state: string }[];
 }
 
 export let rows: Entry[] = [];

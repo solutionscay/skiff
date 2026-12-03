@@ -188,6 +188,8 @@ export interface SessionLog {
   tasks?: Entry[];
   /** `tasks` holds only the newest work of the window. */
   tasks_truncated?: boolean;
+  /** With `tasks`: the time of the oldest event the Host's event log keeps. Absent from an older Host: its rows have no `changes`. */
+  changes_from?: number;
 }
 
 // ---- What the reads cover ----
@@ -234,6 +236,23 @@ export function addPiece(pieces: readonly Piece[], p: Piece): Piece[] {
   for (const q of pieces) for (const [from, to] of cut([[q.from, q.to]], p.from, p.to)) if (to > from) out.push({ ...q, from, to });
   if (p.to > p.from) out.push(p);
   return out.sort((a, b) => a.from - b.from);
+}
+
+/** The longest newest read that a read of the tasks' history replaces. A longer one stays, and the read starts at its end. */
+export const HISTORY_SPAN = HOUR;
+
+/**
+ * The range to read for the tasks' history after a ledger change: from the
+ * newest read's start to `now`. The reply holds each task open or ended in
+ * it, with its changes. A newest read longer than `HISTORY_SPAN`, or coarser
+ * than `minMs` asks for, is not read again: the range starts at its end.
+ */
+export function historyRead(pieces: readonly Piece[], now: number, minMs: number): [number, number] | null {
+  if (!pieces.length) return null;
+  const newest = pieces.reduce((a, b) => (b.to > a.to ? b : a));
+  if (now <= newest.to) return null;
+  const whole = newest.to - newest.from <= HISTORY_SPAN && newest.minMs <= 2 * minMs;
+  return [whole ? newest.from : newest.to, now];
 }
 
 /** The most reads a Host's cache keeps. */
@@ -330,6 +349,7 @@ export function joinPieces(pieces: readonly Piece[]): SessionLog | null {
     sessions: [...sessions.values()].sort((a, b) => a.started_at - b.started_at),
     transitions: out,
     log_days: newest.log.log_days,
+    ...(newest.log.changes_from != null ? { changes_from: newest.log.changes_from } : {}),
     ...(anyTasks ? { tasks: [...tasks.values()] } : {}),
     ...(pieces.some((p) => p.log.tasks_truncated) ? { tasks_truncated: true } : {}),
   };
@@ -851,6 +871,50 @@ export interface TaskIn {
   elsewhere: boolean;
   /** The plan it belongs to. */
   plan: string | null;
+  /** Each change of its state that the Host's event log keeps, oldest first. Absent or empty: one plain bracket. */
+  changes?: readonly TaskChange[];
+  /** The time from which the Host's event log keeps changes. Absent: one plain bracket. */
+  changesFrom?: number | null;
+}
+
+/** One change of a ledger row's state, as the Host's event log has it. */
+export interface TaskChange {
+  at: number;
+  state: string;
+}
+
+/** The states a stretch draws. */
+export type StretchState = "pending" | "sent" | "blocked" | "done";
+
+/** A part of a bracket in one state. `to` `null`: it ends at now. */
+export interface Stretch {
+  from: number;
+  to: number | null;
+  state: StretchState;
+}
+
+const STRETCH: ReadonlySet<string> = new Set(["pending", "sent", "blocked", "done"]);
+
+/**
+ * A bracket's stretches: one for each state its task had from `start` to
+ * `end`, from its changes. None, so one plain bracket: with no changes, with
+ * a send before `changesFrom` (the log does not hold its start), or with a
+ * state this app does not know.
+ */
+export function stretchesOf(tk: Pick<TaskIn, "sent" | "changes" | "changesFrom">, start: number, end: number | null): Stretch[] {
+  const list = tk.changes ?? [];
+  if (!list.length || tk.changesFrom == null || tk.sent < tk.changesFrom) return [];
+  if (list.some((c) => !STRETCH.has(c.state))) return [];
+  const out: Stretch[] = [];
+  list.forEach((c, i) => {
+    const next = list[i + 1]?.at ?? end;
+    const from = Math.max(start, i === 0 ? start : c.at);
+    const to = next === null ? null : Math.max(from, end === null ? next : Math.min(next, end));
+    // A state that ended before the bracket starts draws nothing. The last one stays: it is the state at the end.
+    if (to !== null && to <= start && i < list.length - 1) return;
+    out.push({ from: end === null ? from : Math.min(from, end), to, state: c.state as StretchState });
+  });
+  return out;
 }
 
 /**
@@ -886,6 +950,8 @@ export interface TaskMark {
   plan: string | null;
   /** The first task of its plan: the plan's title leads its words. */
   planFirst: boolean;
+  /** Its states in turn. Empty: one plain bracket. */
+  stretches: Stretch[];
 }
 
 /** The bracket lines under a bar. */
@@ -921,10 +987,10 @@ export function placeTasks(lanes: readonly Lane[], tasks: readonly TaskIn[], hos
   const lane = (scope: string) => (keys.has(scopeLane(host, scope)) ? scopeLane(host, scope) : null);
   const out: TaskMark[] = [];
   for (const tk of tasks) {
-    const base = { key: markKey(host, tk.uid), uid: tk.uid, kind: tk.kind, end: tk.end, pending: tk.pending, elsewhere: tk.elsewhere, level: 0, plan: tk.plan, planFirst: false };
+    const base = { key: markKey(host, tk.uid), uid: tk.uid, kind: tk.kind, end: tk.end, pending: tk.pending, elsewhere: tk.elsewhere, level: 0, plan: tk.plan, planFirst: false, stretches: [] as Stretch[] };
     if (tk.kind === "handoff") {
       const on = lane(tk.project);
-      if (on) out.push({ ...base, lane: on, from: lane(tk.owner), start: tk.sent });
+      if (on) out.push({ ...base, lane: on, from: lane(tk.owner), start: tk.sent, stretches: stretchesOf(tk, tk.sent, tk.end) });
       continue;
     }
     const list = tk.pane_id && !tk.elsewhere ? runsOf.get(tk.pane_id) ?? [] : [];
@@ -932,10 +998,11 @@ export function placeTasks(lanes: readonly Lane[], tasks: readonly TaskIn[], hos
     const at = run ? list.find((x) => x.run === run)! : null;
     if (at) {
       const from = lane(tk.owner);
-      out.push({ ...base, lane: at.lane, from: from === at.lane ? null : from, start: Math.max(tk.sent, run!.start) });
+      const start = Math.max(tk.sent, run!.start);
+      out.push({ ...base, lane: at.lane, from: from === at.lane ? null : from, start, stretches: stretchesOf(tk, start, tk.end) });
     } else if (tk.elsewhere || (tk.pending && !tk.pane_id)) {
       const on = lane(tk.owner);
-      if (on) out.push({ ...base, lane: on, from: null, start: tk.sent });
+      if (on) out.push({ ...base, lane: on, from: null, start: tk.sent, stretches: stretchesOf(tk, tk.sent, tk.end) });
     }
   }
   // The stack: in send order, each bracket takes the first line free at its start. With all three taken, the one that frees first.

@@ -217,6 +217,11 @@ impl Db {
         self.conn.query_row("SELECT coalesce(min(seq), 0) FROM events", [], |r| r.get::<_, i64>(0)).map(|n| n.max(0) as u64).unwrap_or(0)
     }
 
+    /// The time of the oldest event kept, 0 with none.
+    pub fn oldest_at(&self) -> u64 {
+        self.conn.query_row("SELECT coalesce(min(at), 0) FROM events", [], |r| r.get::<_, i64>(0)).map(|n| n.max(0) as u64).unwrap_or(0)
+    }
+
     pub fn cursors(&self) -> Vec<(String, u64)> {
         let Ok(mut st) = self.conn.prepare("SELECT name, cursor FROM subscriptions ORDER BY name") else { return Vec::new() };
         let Ok(it) = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?.max(0) as u64))) else { return Vec::new() };

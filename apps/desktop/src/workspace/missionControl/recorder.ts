@@ -80,7 +80,16 @@ interface LogCache {
   retryAt: number;
   /** The draw that comes at `retryAt`, so a still window reads again on its own. */
   timer: ReturnType<typeof setTimeout> | null;
+  /** The ledger's generation that the task history was asked for. `-1`: none yet. */
+  ledger: number;
+  /** A ledger change waits until this time, then one read brings the tasks' history. 0: none waits. */
+  freshAt: number;
+  /** The draw that comes at `freshAt`. */
+  fresh: ReturnType<typeof setTimeout> | null;
 }
+
+/** The Host's event log holds a ledger change within 2 s. The read of the tasks' history waits this long after one. */
+const HISTORY_WAIT = 3_000;
 
 /** The first wait after a read that failed or added nothing, and the longest. */
 const FIRST_BACKOFF = 30_000;
@@ -306,13 +315,17 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     return [...(n > 1 ? [t("recorder.sentAgain", { count: n })] : []), ...(x.planTitle ? [x.planTitle] : []), titleOf(x.r)];
   }
 
+  /** A stretch's state in words. */
+  const stretchWord = (s: M.StretchState) => t(s === "pending" ? "recorder.pending" : s === "sent" ? "recorder.sent" : s === "blocked" ? "ledger.needBlocked" : "state.done");
+
   /** A bracket's accessible name and title: the title, the state, its start and end, the outcome, the commit, the sender. */
   function markSaid(x: MarkInfo, now: number): string[] {
     const { mark: m, look, r } = x;
     const state = m.pending ? t("recorder.pending") : needWord(look.st) && !finished(r) && r.state !== "done" ? needWord(look.st)! : m.end !== null ? t("state.done") : t("state.working");
     const span = t("recorder.span", { start: clockTime(m.start), end: clockTime(m.end ?? now) });
     const words = markWords(x).map(([, w]) => w).filter((w) => w !== state);
-    return [...markLead(x), state, span, ...words, ...(r.commit_ref ? [r.commit_ref] : []), senderName(r.owner)];
+    const parts = m.stretches.map((s) => t("recorder.stretch", { state: stretchWord(s.state), start: clockTime(s.from) }));
+    return [...markLead(x), state, span, ...parts, ...words, ...(r.commit_ref ? [r.commit_ref] : []), senderName(r.owner)];
   }
 
   /** A label's word, with the class it draws with. */
@@ -426,8 +439,10 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   }
 
   /** The Host's task and hand-off rows as the model places them. A schedule's run has no bracket. */
-  function taskIns(rows: readonly Entry[]): M.TaskIn[] {
+  function taskIns(rows: readonly Entry[], log: M.SessionLog | null = null): M.TaskIn[] {
     const byUid = new Map(rows.map((r) => [r.uid, r]));
+    // The history comes with the log's rows: the Ledger panel's rows have none.
+    const changes = new Map((log?.tasks ?? []).map((r) => [r.uid, r.changes]));
     const out: M.TaskIn[] = [];
     for (const r of rows) {
       if (r.kind === "plan" || r.schedule) continue;
@@ -441,6 +456,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
         uid: r.uid, kind: r.kind, owner: r.owner, project: r.project, pane_id: r.pane_id, pane_gen: r.pane_gen, sent,
         end: Number.isNaN(end) ? null : Math.max(sent, end), pending: r.state === "pending", elsewhere: !!r.elsewhere,
         plan: parent?.kind === "plan" ? parent.uid : null,
+        changes: changes.get(r.uid), changesFrom: log?.changes_from ?? null,
       });
     }
     return out;
@@ -481,7 +497,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
         const hd = held.get(hst.key)!;
         const live = [...sessions.values()].filter((s) => !s.peek);
         const liveKeys = new Set(live.map((s) => M.runKey(s.id, s.started_at)));
-        const tasks = taskIns(rows);
+        const tasks = taskIns(rows, c?.log ?? null);
         const ls = M.buildLanes({
           host: key, log: c?.log ?? null, live, gone: [...hd].filter(([k]) => !liveKeys.has(k)).map(([, s]) => s),
           seen: seen.get(hst.key)!, opened, groups: groups(),
@@ -716,10 +732,29 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     if (words) setAttr(n.track, "role", placed.length ? "group" : "none");
     placed.forEach(({ m, x }, i) => {
       const el = n.tasks[i];
-      const cls = `rec-task lv-${m.level}` + (m.pending ? " pending" : "") + (x.open0 ? " open0" : "") + (x.open1 ? " open1" : "") + (m.key === lit ? " lit" : "");
+      // The stretches: each state's part of the bracket's base line, in the bracket's own px.
+      const k = tw / Math.max(1, end - start);
+      const cuts = m.stretches
+        .map((s, j) => {
+          const a = Math.max(x.x0, (s.from - start) * k);
+          const b = j === m.stretches.length - 1 ? x.x1 : Math.min(x.x1, ((s.to ?? now) - start) * k);
+          return { state: s.state, a, w: b - a };
+        })
+        .filter((s) => s.w > 0);
+      const cls = `rec-task lv-${m.level}` + (m.pending ? " pending" : "") + (cuts.length ? " cut" : "") + (x.open0 ? " open0" : "") + (x.open1 ? " open1" : "") + (m.key === lit ? " lit" : "");
       if (el.className !== cls) el.className = cls;
       el.style.left = `${x.x0}px`;
       el.style.width = `${Math.max(1, x.x1 - x.x0)}px`;
+      while (el.children.length > cuts.length) el.lastElementChild!.remove();
+      while (el.children.length < cuts.length) el.append(h("span", "rec-st"));
+      const edge = x.open0 ? 0 : 1;
+      cuts.forEach((s, j) => {
+        const part = el.children[j] as HTMLElement;
+        const name = `rec-st s-${s.state}`;
+        if (part.className !== name) part.className = name;
+        part.style.left = `${s.a - x.x0 - edge}px`;
+        part.style.width = `${s.w}px`;
+      });
       if (!words) return;
       el.dataset.key = m.key;
       setAttr(el, "role", "treeitem");
@@ -1006,9 +1041,22 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       let c = logs.get(hst.key);
       if (!c || c.gen !== hst.gen) {
         if (c?.timer) clearTimeout(c.timer);
+        if (c?.fresh) clearTimeout(c.fresh);
         // A new connection reads all again; the old rows show until the first read comes.
-        c = { gen: hst.gen, pieces: [], log: c?.log ?? null, none: false, version: (c?.version ?? 0) + 1, pending: false, backoff: 0, retryAt: 0, timer: null };
+        c = { gen: hst.gen, pieces: [], log: c?.log ?? null, none: false, version: (c?.version ?? 0) + 1, pending: false, backoff: 0, retryAt: 0, timer: null, ledger: -1, freshAt: 0, fresh: null };
         logs.set(hst.key, c);
+      }
+      // The ledger changed, or the first read came: the tasks' history is read again, once the Host's log holds the change.
+      const ledger = hst.within(() => ledgerGen);
+      if (c.pieces.length && c.log?.changes_from != null && ledger !== c.ledger) {
+        c.ledger = ledger;
+        c.freshAt = now + HISTORY_WAIT;
+        const entry = c;
+        if (c.fresh) clearTimeout(c.fresh);
+        c.fresh = setTimeout(() => {
+          entry.fresh = null;
+          if (logs.get(hst.key) === entry) draw(true);
+        }, HISTORY_WAIT);
       }
       if (c.pending || now < c.retryAt) continue;
       if (c.none) continue;
@@ -1019,9 +1067,13 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       const nearSpan: [number, number] = [Math.max(reachStart, start - win.len), Math.min(end, top)];
       const navRange: [number, number] = [Math.max(reachStart, nav.s), Math.min(nav.e, top)];
       const near = M.unread(c.pieces, nearSpan[0], nearSpan[1], minMs).pop();
-      const want = near ?? M.unread(c.pieces, navRange[0], navRange[1], navMs).pop();
+      // With no range to read, a waiting ledger change reads the newest part again: its tasks come with their history.
+      const again = c.freshAt > 0 && now >= c.freshAt ? M.historyRead(c.pieces, now, minMs) : null;
+      const want = near ?? M.unread(c.pieces, navRange[0], navRange[1], navMs).pop() ?? again;
       if (!want) continue;
-      const scale = near ? minMs : navMs;
+      const history = want === again;
+      if (history) c.freshAt = 0;
+      const scale = near || history ? minMs : navMs;
       // What the read must lower, or it made no progress.
       const span = near ? nearSpan : navRange;
       const before = M.unreadLen(c.pieces, span[0], span[1], scale);
@@ -1045,7 +1097,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
           entry.version++;
         }
         // A read that left the range as unread as before stops: the range stays hatched, and the next read waits.
-        if (M.unreadLen(entry.pieces, span[0], span[1], scale) >= before) backOff(hst, entry);
+        if (!history && M.unreadLen(entry.pieces, span[0], span[1], scale) >= before) backOff(hst, entry);
         else entry.backoff = 0;
         // A read follows a window move, the first show or a new connection: the lanes are exactly those that overlap the window.
         full = true;
