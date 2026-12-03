@@ -31,10 +31,11 @@ pub mod schedule;
 pub mod skipper;
 pub mod transport;
 pub mod update;
-pub use requests::{Coordinated, Coordinator, DaemonInfo, Refused, SessionList};
+pub use requests::{Coordinated, Coordinator, DaemonInfo, LogOpened, LogPage, Refused, SessionList, NO_LOG};
 
 type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Response, ReplyDecodeError>>>>>;
 type Outputs = Arc<Mutex<HashMap<SessionId, OutputTx>>>;
+type Logs = Arc<Mutex<Option<mpsc::UnboundedSender<skiff_core::events::LogMessage>>>>;
 
 /// Removes the reply slot when a caller drops a request before it completes.
 struct PendingRequest<'a> {
@@ -144,6 +145,8 @@ pub struct Client {
     /// Every event except output and snapshots, which go to [`Self::output`].
     events: broadcast::Sender<Event>,
     outputs: Outputs,
+    /// Where the pages of the event log go, once a caller follows it.
+    logs: Logs,
     /// Set when the daemon closes the connection.
     closed: Arc<AtomicBool>,
     /// Bytes queued for the socket and not yet written.
@@ -185,9 +188,11 @@ impl Client {
         let (events, _) = broadcast::channel(4096);
         let closed = Arc::new(AtomicBool::new(false));
         let outputs: Outputs = Arc::new(Mutex::new(HashMap::new()));
+        let logs: Logs = Arc::new(Mutex::new(None));
         {
             let pending = pending.clone();
             let outputs = outputs.clone();
+            let logs = logs.clone();
             let events = events.clone();
             let closed = closed.clone();
             tokio::spawn(async move {
@@ -197,6 +202,11 @@ impl Client {
                         Ok(ServerMessage::Reply(r)) => {
                             if let Some(s) = pending.lock().unwrap().remove(&r.id) {
                                 let _ = s.send(Ok(r.response));
+                            }
+                        }
+                        Ok(ServerMessage::Log(m)) => {
+                            if let Some(tx) = logs.lock().unwrap().as_ref() {
+                                let _ = tx.send(m);
                             }
                         }
                         Ok(ServerMessage::Event(e @ (Event::Output { .. } | Event::Snapshot { .. }))) => {
@@ -222,6 +232,7 @@ impl Client {
                 // Dropping the senders wakes every waiting request with an error.
                 pending.lock().unwrap().clear();
                 outputs.lock().unwrap().clear();
+                logs.lock().unwrap().take();
             });
         }
 
@@ -232,6 +243,7 @@ impl Client {
             pending,
             events,
             outputs,
+            logs,
             closed,
             queued,
             input_limit: AtomicUsize::new(0),
@@ -344,6 +356,7 @@ mod tests {
             pending: Arc::new(Mutex::new(HashMap::new())),
             events,
             outputs: Arc::new(Mutex::new(HashMap::new())),
+            logs: Arc::new(Mutex::new(None)),
             closed: Arc::new(AtomicBool::new(false)),
             queued: Arc::new(AtomicUsize::new(0)),
             input_limit: AtomicUsize::new(0),

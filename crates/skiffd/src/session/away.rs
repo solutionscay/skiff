@@ -96,7 +96,7 @@ impl SessionPool {
                 (after != before.iter().collect::<Vec<_>>()).then(|| (info.id.clone(), info.away.clone()))
             };
             if let Some((session, away)) = changed {
-                let _ = self.events.send(Event::Away { session, away });
+                self.emit(Event::Away { session, away });
             }
         }
     }

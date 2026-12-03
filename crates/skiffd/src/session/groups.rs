@@ -38,7 +38,7 @@ impl SessionPool {
             *slot = group.clone();
         }
         drop(groups);
-        let _ = self.events.send(Event::GroupsChanged {});
+        self.emit(Event::GroupsChanged {});
         self.dirty.notify_one();
         Ok(group)
     }
@@ -52,7 +52,7 @@ impl SessionPool {
             bail!("no such group: {id}");
         }
         drop(groups);
-        let _ = self.events.send(Event::GroupsChanged {});
+        self.emit(Event::GroupsChanged {});
         self.dirty.notify_one();
         Ok(())
     }
@@ -68,7 +68,7 @@ impl SessionPool {
             return Ok(());
         }
         drop(groups);
-        let _ = self.events.send(Event::GroupsChanged {});
+        self.emit(Event::GroupsChanged {});
         self.dirty.notify_one();
         Ok(())
     }

@@ -15,6 +15,8 @@ pub struct Config {
     pub skiff_agent: SkiffAgent,
     #[serde(default)]
     pub sessions: Sessions,
+    #[serde(default, skip_serializing_if = "EventLog::is_default")]
+    pub events: EventLog,
     #[serde(default, rename = "project")]
     pub projects: Vec<ProjectConfig>,
 }
@@ -225,6 +227,28 @@ pub struct Sessions {
     /// `0`: all stay. Absent: [`LOG_DAYS`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log_days: Option<u32>,
+}
+
+/// `[events]`: this Host's event log, which skiffd writes.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+pub struct EventLog {
+    /// `days`: an event older than this many days goes. Absent: [`EVENT_DAYS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub days: Option<u32>,
+}
+
+/// An event older than this many days goes, unless `[events] days` says otherwise.
+pub const EVENT_DAYS: u32 = 14;
+
+impl EventLog {
+    /// The age in days at which the event log drops an event.
+    pub fn days(&self) -> u32 {
+        self.days.filter(|d| *d > 0).unwrap_or(EVENT_DAYS)
+    }
+
+    fn is_default(&self) -> bool {
+        self.days.is_none()
+    }
 }
 
 /// Session log rows older than this many days go, unless `[sessions]

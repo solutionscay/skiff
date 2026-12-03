@@ -142,7 +142,7 @@ impl SessionPool {
             changed
         };
         if changed {
-            let _ = self.events.send(Event::SessionUpdated { session: session.info() });
+            self.emit(Event::SessionUpdated { session: session.info() });
         }
     }
 }

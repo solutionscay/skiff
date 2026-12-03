@@ -141,7 +141,7 @@ impl SessionPool {
             self.dirty.notify_one();
         }
         if let Some(session) = changed {
-            let _ = self.events.send(Event::SessionUpdated { session });
+            self.emit(Event::SessionUpdated { session });
         }
     }
 }

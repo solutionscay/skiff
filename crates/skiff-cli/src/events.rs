@@ -20,6 +20,9 @@ use tokio::{
 
 use crate::{print, resolve, sessions};
 
+mod log;
+pub use log::follow;
+
 /// One line to print.
 enum Line {
     State(SessionState),

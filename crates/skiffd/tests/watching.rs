@@ -25,7 +25,7 @@ async fn updated(events: &mut broadcast::Receiver<Event>, id: &str) -> SessionIn
 #[tokio::test]
 async fn watching_lasts_until_the_connection_closes() {
     let pool = SessionPool::new();
-    let mut events = pool.events.subscribe();
+    let mut events = pool.subscribe();
     let s = pool
         .create(SessionSpec { command: Some("sleep".into()), args: vec!["30".into()], ..Default::default() })
         .unwrap();

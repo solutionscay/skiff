@@ -47,6 +47,37 @@ pub enum InputOrigin {
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum Request {
     Ping,
+    /// Follows the event log from a cursor, on a daemon that names
+    /// [`crate::events::FEATURE`]. `sub`: the subscription's name; the
+    /// daemon keeps its cursor, and one connection holds it: a second open
+    /// takes it over. `None`: nothing is kept. `after`: where to start;
+    /// `None` is the stored cursor, or the head for a new name. The reply is
+    /// [`Response::EventsOpened`]; the pages come as
+    /// [`crate::events::LogMessage`].
+    EventsOpen {
+        #[serde(default)]
+        sub: Option<String>,
+        #[serde(default)]
+        after: Option<crate::events::After>,
+    },
+    /// The consumer processed every event up to `seq`. It counts only on
+    /// the connection that holds `sub`.
+    EventsAck {
+        sub: String,
+        seq: u64,
+    },
+    /// One page of the log after `after`, with no subscription. `task`:
+    /// only the events of these ledger tasks.
+    EventsRead {
+        #[serde(default)]
+        after: u64,
+        #[serde(default)]
+        limit: Option<u32>,
+        #[serde(default)]
+        task: Vec<String>,
+    },
+    /// The log's state, after a write that tests it.
+    EventsStatus,
     ListSessions,
     /// Small process data for Settings › skiffd activity.
     DaemonMetrics,
@@ -281,6 +312,28 @@ pub enum WorkspaceLoad {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
     Ok,
+    /// The reply to [`Request::EventsOpen`]. `state`: `ok`, or `reset`
+    /// when the cursor named no event of this log: the consumer reads the
+    /// current state again and follows from `cursor`, which is then the head.
+    EventsOpened {
+        log: String,
+        head: u64,
+        oldest: u64,
+        cursor: u64,
+        state: String,
+    },
+    /// The reply to [`Request::EventsRead`].
+    EventsPage {
+        log: String,
+        head: u64,
+        oldest: u64,
+        events: Vec<crate::events::LogEvent>,
+    },
+    /// The reply to [`Request::EventsStatus`].
+    EventsStatus {
+        #[serde(flatten)]
+        status: crate::events::LogStatus,
+    },
     Pong {
         version: String,
         /// 0 from daemons that predate the field.
@@ -447,6 +500,10 @@ impl Request {
     pub fn name(&self) -> &'static str {
         match self {
             Request::Ping => "ping",
+            Request::EventsOpen { .. } => "events_open",
+            Request::EventsAck { .. } => "events_ack",
+            Request::EventsRead { .. } => "events_read",
+            Request::EventsStatus => "events_status",
             Request::ListSessions => "list_sessions",
             Request::DaemonMetrics => "daemon_metrics",
             Request::CreateSession { .. } => "create_session",
@@ -484,6 +541,9 @@ impl Request {
 #[serde(untagged)]
 pub enum ServerMessage {
     Reply(Reply),
+    /// Before [`Event`]: both carry the `event` tag, and this one knows
+    /// only its two names.
+    Log(crate::events::LogMessage),
     Event(Event),
 }
 

@@ -80,7 +80,7 @@ fn deterministic_attention_boundaries_and_event_order() {
     let pool = super::SessionPool::new();
     let info = pool.create(SessionSpec { command: Some("/bin/sleep".into()), args: vec!["30".into()], cols: 80, rows: 24, ..Default::default() }).unwrap();
     let s = pool.get(&info.id).unwrap();
-    let mut events = pool.events.subscribe();
+    let mut events = pool.subscribe();
     let report = |body: &str, now| pool.apply_status_at(&s, vec![StatusSignal::Report(body.as_bytes().to_vec())], now);
     s.last_input.store(1000, Relaxed);
     for (elapsed, expected) in [(super::ECHO_MS - 1, true), (super::ECHO_MS, false), (super::ECHO_MS + 1, false)] {
@@ -120,7 +120,7 @@ fn agy_start(reports: &[(&str, u64)], tick_at: Option<u64>) -> (skiff_core::sess
     let info = pool.create(SessionSpec { command: Some("/bin/sleep".into()), args: vec!["30".into()], cols: 80, rows: 24, ..Default::default() }).unwrap();
     let s = pool.get(&info.id).unwrap();
     let t0 = info.started_at;
-    let mut events = pool.events.subscribe();
+    let mut events = pool.subscribe();
     for (body, at) in reports {
         pool.apply_status_at(&s, vec![StatusSignal::Report(body.as_bytes().to_vec())], t0 + at);
     }
@@ -207,7 +207,7 @@ fn waiting_causes_and_front_event_order() {
     pool.set_state(&s, SessionState::Working);
     pool.apply_status_at(&s, vec![StatusSignal::Report(b"state=blocked".to_vec())], 10000);
     assert_eq!(s.info().waiting_cause.as_deref(), Some("report"));
-    let mut events = pool.events.subscribe();
+    let mut events = pool.subscribe();
     pool.set_front(&s, Front::Shell);
     assert_eq!(s.info().waiting_cause, None);
     assert!(matches!(events.try_recv().unwrap(), Event::State { state: SessionState::Idle, .. }));
@@ -230,7 +230,7 @@ fn status_group_and_tick_event_order() {
     report("state=working", 1000);
     s.approval_since.store(1000, Relaxed);
     s.last_output.store(1000, Relaxed);
-    let mut events = pool.events.subscribe();
+    let mut events = pool.subscribe();
     pool.status_tick_at(&s, 1000 + STALL_MS);
     assert!(matches!(events.try_recv().unwrap(), Event::State { state: SessionState::Waiting, .. }));
     assert!(matches!(events.try_recv().unwrap(), Event::SessionUpdated { .. }));
@@ -255,7 +255,7 @@ fn retained_result_work_transition_event_order() {
     s.records.lock().unwrap().group = 7;
     pool.status_group(&s, 8);
     assert!(s.info().program_status.unwrap().ended);
-    let mut events = pool.events.subscribe();
+    let mut events = pool.subscribe();
     pool.set_state(&s, SessionState::Working);
     assert!(matches!(events.try_recv().unwrap(), Event::State { state: SessionState::Working, .. }));
     assert!(matches!(events.try_recv().unwrap(), Event::SessionUpdated { .. }));
@@ -273,7 +273,7 @@ async fn exit_event_order_with_a_live_report() {
     let info = pool.create(SessionSpec { command: Some("/bin/sh".into()), args: vec!["-c".into(), "read line".into()], cols: 80, rows: 24, peek: true, ..Default::default() }).unwrap();
     let s = pool.get(&info.id).unwrap();
     pool.apply_status_at(&s, vec![StatusSignal::Report(b"state=working".to_vec())], 1000);
-    let mut events = pool.events.subscribe();
+    let mut events = pool.subscribe();
     pool.write(&info.id, b"go\n", skiff_core::protocol::InputOrigin::Terminal).unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -291,7 +291,7 @@ async fn an_exit_says_when_a_signal_ended_the_process() {
     use std::time::Duration;
     let pool = super::SessionPool::new();
     let spec = |script: &str| SessionSpec { command: Some("/bin/sh".into()), args: vec!["-c".into(), script.into()], cols: 80, rows: 24, peek: true, ..Default::default() };
-    let mut events = pool.events.subscribe();
+    let mut events = pool.subscribe();
     let failed = pool.create(spec("exit 1")).unwrap();
     let killed = pool.create(spec("sleep 30")).unwrap();
     pool.kill(&killed.id).unwrap();
@@ -315,7 +315,7 @@ fn deterministic_status_throttle() {
     let pool = super::SessionPool::new();
     let info = pool.create(SessionSpec { command: Some("/bin/sleep".into()), args: vec!["30".into()], cols: 80, rows: 24, ..Default::default() }).unwrap();
     let s = pool.get(&info.id).unwrap();
-    let mut events = pool.events.subscribe();
+    let mut events = pool.subscribe();
     let report = |body: &str, now| pool.apply_status_at(&s, vec![StatusSignal::Report(body.as_bytes().to_vec())], now);
     report("state=working:msg=YQ==", 10000);
     while events.try_recv().is_ok() {}
@@ -340,7 +340,7 @@ fn deterministic_idle_boundary_and_waiting_cause() {
     pool.set_front(&s, Front::Program);
     s.last_work.store(1000, Relaxed);
     s.fresh.store(false, Relaxed);
-    let mut events = pool.events.subscribe();
+    let mut events = pool.subscribe();
     for (elapsed, expected) in [(super::IDLE_AFTER.as_millis() as u64, SessionState::Working), (super::IDLE_AFTER.as_millis() as u64 + 1, SessionState::Idle)] {
         pool.idle_if_quiet_at(&s, 1000 + elapsed);
         assert_eq!(s.info().state, expected);
@@ -391,7 +391,7 @@ fn an_agents_reports_win_over_the_screen_and_the_timer() {
     use std::time::Duration;
     let (pool, info, session) = agent_test_session();
     pool.set_front(&session, Front::Agent("codex"));
-    let mut events = pool.events.subscribe();
+    let mut events = pool.subscribe();
     // Each feed is scanned, as a read after a quiet moment is.
     let feed = |bytes: &[u8]| {
         std::thread::sleep(SCAN);
@@ -493,7 +493,7 @@ fn idle_after_a_typed_turn_ends_it_for_a_program_that_never_says_done() {
         pool.on_output(&session, &info.id, bytes);
         session.info()
     };
-    let mut events = pool.events.subscribe();
+    let mut events = pool.subscribe();
     // Its startup: idle, then work nobody asked for.
     feed(b"\x1b]7501;state=idle:app=opencode\x07");
     feed(b"\x1b]7501;state=working:app=opencode\x07starting");
@@ -595,7 +595,7 @@ fn reports_bind_to_their_program_and_yield_to_its_prompt() {
     assert!(!feed(b"x").program_status.unwrap().stalled);
 
     // A message-only change waits for the tick; a state change does not.
-    let mut events = pool.events.subscribe();
+    let mut events = pool.subscribe();
     let updates = |events: &mut tokio::sync::broadcast::Receiver<Event>| {
         std::iter::from_fn(|| events.try_recv().ok())
             .filter(|e| matches!(e, Event::SessionUpdated { .. }))
@@ -635,7 +635,7 @@ fn an_update_carries_the_last_output_time() {
     let session = pool.get(&info.id).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(20));
     pool.on_output(&session, &info.id, b"x");
-    let mut events = pool.events.subscribe();
+    let mut events = pool.subscribe();
     pool.set_front(&session, Front::Shell);
     let sent = std::iter::from_fn(|| events.try_recv().ok())
         .find_map(|e| match e {
@@ -674,7 +674,7 @@ async fn concurrent_resizes_announce_the_size_the_pty_has() {
         .create(SessionSpec { command: Some("/bin/cat".into()), cols: 80, rows: 24, ..Default::default() })
         .unwrap();
     let session = pool.get(&info.id).unwrap();
-    let mut events = pool.events.subscribe();
+    let mut events = pool.subscribe();
     let resize = |cols, rows| {
         let (pool, id) = (pool.clone(), info.id.clone());
         tokio::spawn(async move { pool.resize(&id, cols, rows).await })
@@ -770,7 +770,7 @@ fn a_new_prompt_drops_blocked_and_keeps_done() {
     pool.set_front(&s, Front::Command);
     pool.on_output(&s, &info.id, b"\x1b]7501;state=done:id=build\x1b\\\x1b]7501;state=blocked:kind=question\x1b\\");
     assert_eq!(s.info().state, SessionState::Waiting);
-    let mut events = pool.events.subscribe();
+    let mut events = pool.subscribe();
     pool.on_output(&s, &info.id, b"\x1b]133;A\x07$ ");
     let records = s.records.lock().unwrap().clone();
     assert_eq!(records.root(), None);
@@ -864,7 +864,7 @@ fn a_session_counts_the_turns_of_a_program_that_reports() {
         pool.on_output(&session, &info.id, bytes);
         session.info()
     };
-    let mut events = pool.events.subscribe();
+    let mut events = pool.subscribe();
     let turn = |s: &skiff_core::session::SessionInfo| (s.turn.seq, s.turn.open, s.turn.end.clone());
     assert_eq!(turn(&feed(b"\x1b]7501;state=idle:app=claude-code\x07")), (0, false, None));
     pool.write(&info.id, b"go\r", InputOrigin::Terminal).unwrap();
@@ -899,7 +899,7 @@ fn a_session_counts_the_turns_of_a_program_that_reports_nothing() {
     let (pool, info, session) = agent_test_session();
     pool.set_front(&session, Front::Program);
     session.fresh.store(false, Relaxed);
-    let mut events = pool.events.subscribe();
+    let mut events = pool.subscribe();
     std::thread::sleep(SCAN + std::time::Duration::from_millis(super::ECHO_MS));
     pool.on_output(&session, &info.id, b"working on it\r\n");
     let now = session.info();
@@ -964,5 +964,27 @@ fn a_busy_line_holds_a_quiet_agent_that_reports_nothing() {
     assert!(!session.busy_now.load(Relaxed));
     pool.idle_if_quiet_at(&session, session.last_output.load(Relaxed) + quiet + 100);
     assert_eq!(session.info().state, SessionState::Idle);
+    pool.kill(&info.id).unwrap();
+}
+
+/// #317: the pool takes one step for each report of a read, so a turn that
+/// starts and ends inside one read is counted and its end is sent.
+#[test]
+fn a_turn_that_starts_and_ends_in_one_read_is_counted() {
+    use crate::screen::StatusSignal;
+    use skiff_core::{protocol::Event, session::SessionSpec};
+    let pool = super::SessionPool::new();
+    let info = pool.create(SessionSpec { command: Some("/bin/sleep".into()), args: vec!["30".into()], cols: 80, rows: 24, ..Default::default() }).unwrap();
+    let s = pool.get(&info.id).unwrap();
+    let mut events = pool.subscribe();
+    let read = ["state=working", "state=done", "state=working"].into_iter().map(|b| StatusSignal::Report(b.as_bytes().to_vec())).collect();
+    pool.apply_status_at(&s, read, 1000);
+    let turn = s.info().turn;
+    assert_eq!((turn.seq, turn.open, turn.end.as_deref()), (1, false, Some("done")));
+    let mut ends = 0;
+    while let Ok(e) = events.try_recv() {
+        ends += usize::from(matches!(e, Event::TurnEnded { seq: 1, .. }));
+    }
+    assert_eq!(ends, 1);
     pool.kill(&info.id).unwrap();
 }

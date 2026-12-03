@@ -1,6 +1,6 @@
 //! Fallback attention policy.
 use super::output::Scan;
-use super::{wait_log, Front, Session, SessionPool};
+use super::{publish, wait_log, Front, Session, SessionPool};
 use super::reducer::{self, Effects, Input};
 use crate::program_status::Records;
 use crate::screen::{title_state, TitleState};
@@ -53,13 +53,16 @@ impl SessionPool {
             tracing::info!("session {id} waits: {cause}");
             info.state = SessionState::Waiting;
             info.waiting_cause = Some(cause);
+            if changed {
+                publish::wait_began(&info);
+            }
             session.belled.store(true, Ordering::Relaxed);
             (changed, info.clone())
         };
         if changed {
-            let _ = self.events.send(Event::State { session: info.id.clone(), state: SessionState::Waiting });
+            self.emit(Event::State { session: info.id.clone(), state: SessionState::Waiting });
         }
-        let _ = self.events.send(Event::SessionUpdated { session: info });
+        self.emit(Event::SessionUpdated { session: info });
         Ok(())
     }
 
@@ -93,15 +96,19 @@ impl SessionPool {
                 _ => SessionState::Idle,
             };
             tracing::info!("session {id} unblocked: {}", cause.unwrap_or_default());
+            let wait = publish::wait_of(&info);
             info.state = target;
+            if target != SessionState::Waiting {
+                publish::wait_ended(&info, wait);
+            }
             info.waiting_cause = (target == SessionState::Waiting).then(|| REPORT.to_string());
             session.belled.store(false, Ordering::Relaxed);
             (target, info.clone())
         };
         if target != SessionState::Waiting {
-            let _ = self.events.send(Event::State { session: info.id.clone(), state: target });
+            self.emit(Event::State { session: info.id.clone(), state: target });
         }
-        let _ = self.events.send(Event::SessionUpdated { session: info });
+        self.emit(Event::SessionUpdated { session: info });
         Ok(())
     }
 
@@ -135,8 +142,8 @@ impl SessionPool {
             if let Some(value) = effects.approval_since { session.approval_since.store(value, Ordering::Relaxed); }
             (info.id.clone(), effects)
         };
-        if let Some(state) = effects.state { let _ = self.events.send(Event::State { session: id, state }); }
-        if effects.update { let _ = self.events.send(Event::SessionUpdated { session: session.info() }); }
+        if let Some(state) = effects.state { self.emit(Event::State { session: id, state }); }
+        if effects.update { self.emit(Event::SessionUpdated { session: session.info() }); }
     }
 
     /// Flips quiet `working` sessions to `idle`. For an agent, the end of a
@@ -178,10 +185,10 @@ impl SessionPool {
             (info.id.clone(), effects.update.then(|| info.clone()), effects, info.turn.seq)
         };
         if let Some(state) = effects.state {
-            let _ = self.events.send(Event::State { session: id.clone(), state });
+            self.emit(Event::State { session: id.clone(), state });
         }
-        if effects.turn { let _ = self.events.send(Event::TurnEnded { session: id, seq }); }
-        if let Some(session) = updated { let _ = self.events.send(Event::SessionUpdated { session }); }
+        if effects.turn { self.emit(Event::TurnEnded { session: id, seq }); }
+        if let Some(session) = updated { self.emit(Event::SessionUpdated { session }); }
     }
 }
 
@@ -214,11 +221,19 @@ pub(super) fn snapshot(session: &Session, info: &SessionInfo) -> reducer::State 
 /// title that came with this step, when `info` does not hold it yet.
 pub(super) fn step(session: &Session, info: &mut SessionInfo, input: Input, now: u64, title: Option<&str>) -> Effects {
     let old = info.state;
+    let wait = (old == SessionState::Waiting).then(|| publish::wait_of(info));
     let ended_by = input.ended_by();
     let (next, effects) = reducer::reduce(snapshot(session, info), input, now);
     *info = next.info;
     if old != SessionState::Waiting && info.state == SessionState::Waiting {
         session.waiting_since.store(now, Ordering::Relaxed);
+        publish::wait_began(info);
+    }
+    if let Some(wait) = wait.filter(|_| info.state != SessionState::Waiting) {
+        publish::wait_ended(info, wait);
+    }
+    if effects.turn {
+        publish::turn_ended(info);
     }
     if let Some(cause) = effects.cause_recorded {
         let prompt = session.prompt_match.lock().unwrap();

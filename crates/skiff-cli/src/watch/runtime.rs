@@ -7,6 +7,7 @@ use crate::{ledger, print, sessions};
 use anyhow::Context;
 use anyhow::{bail, Result};
 use skiff_client::Client;
+use skiff_core::events::{LogMessage, LOG_GAP, RESET};
 use skiff_core::protocol::{Request, Response};
 use skiff_core::session::{now_ms, SessionInfo, SessionState};
 use std::collections::HashMap;
@@ -14,6 +15,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
+use tokio::sync::mpsc;
 use tokio::time::{interval, sleep, Instant, MissedTickBehavior};
 
 pub(super) async fn run(socket: &Path, o: Options) -> Result<i32> {
@@ -171,6 +173,12 @@ pub(super) async fn follow(c: &Client, o: &Options, ws: &mut Watchers, build: &m
     if !matching {
         log(format!("skiffd speaks protocol {speaks}, and this watcher speaks {}: it tells nothing until the matching skiffd runs", skiff_core::PROTOCOL));
     }
+    // The wake is the event log when skiffd keeps one: a change that came
+    // while this watcher was away is still there. Without it, or while it
+    // does not serve, the wake is the broadcast, as before the log.
+    let mut pages = None;
+    let mut retry = Instant::now();
+    let mut ack: Option<u64> = None;
     loop {
         if let Some(b) = build.as_ref().filter(|b| b.replaced()) {
             log(format!("{} is a new build: it takes over", b.path.display()));
@@ -178,29 +186,99 @@ pub(super) async fn follow(c: &Client, o: &Options, ws: &mut Watchers, build: &m
             log(format!("cannot run the new build: {e}"));
             *build = None;
         }
+        if pages.is_none() && matching && Instant::now() >= retry {
+            retry = Instant::now() + LOG_RETRY;
+            pages = open_log(c).await;
+        }
         if matching {
             if let Some(code) = step(c, o, ws).await? {
                 return Ok(code);
             }
         }
-        tokio::select! {
-            e = events.recv() => {
-                match e {
-                    Err(RecvError::Closed) => bail!("skiffd closed the connection"),
-                    Ok(_) => {}
-                    Err(RecvError::Lagged(n)) => lagged(n),
+        // The step read the state the page's events made: they are processed.
+        if let Some(seq) = ack.take() {
+            if let Err(e) = c.events_ack(SUB, seq).await {
+                log(format!("event log: {e:#}. The wake is the broadcast"));
+                pages = None;
+            }
+        }
+        'wake: loop {
+            let page = async {
+                match pages.as_mut() {
+                    Some(p) => p.recv().await,
+                    None => std::future::pending().await,
                 }
-                // One step reads everything, so a burst counts once.
-                loop {
-                    match events.try_recv() {
+            };
+            tokio::select! {
+                m = page => match m {
+                    Some(LogMessage::Log { events, .. }) => {
+                        ack = events.last().map(|e| e.seq);
+                        // Events are missing before a gap. The step reads the
+                        // whole state, so nothing is lost; the log is opened again.
+                        if events.iter().any(|e| e.kind == LOG_GAP) {
+                            log("event log: a gap. The wake is the broadcast".to_string());
+                            pages = None;
+                        }
+                    }
+                    Some(LogMessage::LogClosed { .. }) | None => {
+                        if c.is_closed() {
+                            bail!("skiffd closed the connection");
+                        }
+                        log("event log: closed. The wake is the broadcast".to_string());
+                        pages = None;
+                    }
+                },
+                e = events.recv() => {
+                    match e {
+                        Err(RecvError::Closed) => bail!("skiffd closed the connection"),
                         Ok(_) => {}
-                        Err(TryRecvError::Lagged(n)) => lagged(n),
-                        Err(TryRecvError::Closed) => bail!("skiffd closed the connection"),
-                        Err(TryRecvError::Empty) => break,
+                        Err(RecvError::Lagged(n)) if pages.is_none() => lagged(n),
+                        Err(RecvError::Lagged(_)) => {}
+                    }
+                    // One step reads everything, so a burst counts once.
+                    loop {
+                        match events.try_recv() {
+                            Ok(_) => {}
+                            Err(TryRecvError::Lagged(n)) if pages.is_none() => lagged(n),
+                            Err(TryRecvError::Lagged(_)) => {}
+                            Err(TryRecvError::Closed) => bail!("skiffd closed the connection"),
+                            Err(TryRecvError::Empty) => break,
+                        }
+                    }
+                    // With the log as the wake, the broadcast only tells that
+                    // the connection closed.
+                    if pages.is_some() {
+                        continue 'wake;
                     }
                 }
+                _ = tick.tick() => {}
             }
-            _ = tick.tick() => {}
+            break;
+        }
+    }
+}
+
+/// The watcher's subscription to the event log.
+const SUB: &str = "watcher";
+/// How long the broadcast is the wake before the log is tried again.
+const LOG_RETRY: Duration = Duration::from_secs(60);
+
+/// Holds the subscription. `None`: skiffd keeps no log, the log does not
+/// serve now, or the cursor named no event of it; the next try is a new open.
+async fn open_log(c: &Client) -> Option<mpsc::UnboundedReceiver<LogMessage>> {
+    if !c.has_events().await.unwrap_or(false) {
+        return None;
+    }
+    match c.events_open(Some(SUB), None).await {
+        Ok((o, pages)) if o.state == RESET => {
+            log("event log: reset. The wake is the broadcast".to_string());
+            drop(pages);
+            None
+        }
+        Ok((_, pages)) => Some(pages),
+        Err(e) => {
+            log(format!("event log: {e:#}. The wake is the broadcast"));
+            None
         }
     }
 }

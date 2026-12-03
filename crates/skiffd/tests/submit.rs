@@ -92,7 +92,7 @@ async fn a_turn_end_is_its_own_event_and_metadata_sends_none() {
     let pool = pool();
     let info = bash(&pool);
     until(&pool, &info.id, 6, "shell did not go idle", |i| i.state == SessionState::Idle).await;
-    let mut events = pool.events.subscribe();
+    let mut events = pool.subscribe();
     let turn_ends = |events: &mut tokio::sync::broadcast::Receiver<Event>| {
         let mut n = 0;
         while let Ok(e) = events.try_recv() {

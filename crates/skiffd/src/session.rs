@@ -38,6 +38,7 @@ mod lifecycle;
 mod output;
 mod peek_owners;
 mod persistence;
+mod publish;
 mod registry;
 pub(crate) mod reducer;
 pub mod reload;
@@ -361,7 +362,8 @@ pub struct SessionPool {
     /// Named layouts, in creation order. Locked before `sessions` when both are.
     groups: Mutex<Vec<Group>>,
     /// State changes, exits, creations, removals. Not output.
-    pub events: broadcast::Sender<Event>,
+    /// The live signals. Only `publish.rs` sends them.
+    publish: publish::Publisher,
     /// Groups or sessions changed since the last save.
     dirty: Notify,
     /// Set while a reload hands the sessions over. Changes are refused and
@@ -401,14 +403,13 @@ struct Watcher {
 
 impl Default for SessionPool {
     fn default() -> Self {
-        let (events, _) = broadcast::channel(4096);
         Self {
             load_error: Mutex::new(None),
             sessions: RwLock::new(HashMap::new()),
             dying: Mutex::new(Vec::new()),
             orphans: Mutex::new(Vec::new()),
             groups: Mutex::new(Vec::new()),
-            events,
+            publish: publish::Publisher::new(),
             dirty: Notify::new(),
             reloading: AtomicBool::new(false),
             changes: RwLock::new(()),
@@ -470,13 +471,13 @@ impl SessionPool {
             (state, changed.then(|| info.clone()), ended)
         };
         if let Some(session) = state {
-            let _ = self.events.send(Event::State { session, state: SessionState::Idle });
+            self.emit(Event::State { session, state: SessionState::Idle });
         }
         if let Some((session, seq)) = ended {
-            let _ = self.events.send(Event::TurnEnded { session, seq });
+            self.emit(Event::TurnEnded { session, seq });
         }
         if let Some(session) = updated {
-            let _ = self.events.send(Event::SessionUpdated { session });
+            self.emit(Event::SessionUpdated { session });
         }
     }
 
@@ -503,7 +504,7 @@ impl SessionPool {
             effects.update.then(|| info.clone())
         };
         if let Some(session) = updated {
-            let _ = self.events.send(Event::SessionUpdated { session });
+            self.emit(Event::SessionUpdated { session });
         }
         Ok(())
     }
@@ -514,7 +515,7 @@ impl SessionPool {
         let name = name.trim();
         session.info.lock().unwrap().name = (!name.is_empty()).then(|| name.to_string());
         let info = session.info();
-        let _ = self.events.send(Event::SessionUpdated {
+        self.emit(Event::SessionUpdated {
             session: info.clone(),
         });
         self.dirty.notify_one();
@@ -536,7 +537,7 @@ impl SessionPool {
             info.clone()
         };
         tracing::info!("session {id} retires: a fleet Skipper took it over");
-        let _ = self.events.send(Event::SessionUpdated { session: info });
+        self.emit(Event::SessionUpdated { session: info });
         self.dirty.notify_one();
         self.end_retired();
         Ok(())
@@ -555,7 +556,7 @@ impl SessionPool {
             info.name = (!name.trim().is_empty()).then(|| name.trim().to_string());
         }
         let info = session.info();
-        let _ = self.events.send(Event::SessionUpdated { session: info.clone() });
+        self.emit(Event::SessionUpdated { session: info.clone() });
         self.dirty.notify_one();
         Ok(info)
     }
@@ -580,7 +581,7 @@ impl SessionPool {
             };
             if moved {
                 n += 1;
-                let _ = self.events.send(Event::SessionUpdated { session: session.info() });
+                self.emit(Event::SessionUpdated { session: session.info() });
             }
         }
         if n > 0 {
@@ -616,7 +617,7 @@ impl SessionPool {
         let session = self.get(id).ok_or_else(|| anyhow!("no such session: {id}"))?;
         session.info.lock().unwrap().theme = theme.filter(|t| !t.is_empty());
         let info = session.info();
-        let _ = self.events.send(Event::SessionUpdated {
+        self.emit(Event::SessionUpdated {
             session: info.clone(),
         });
         self.dirty.notify_one();
