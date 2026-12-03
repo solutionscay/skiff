@@ -142,35 +142,26 @@ export const isSkiffAgent = (id: string | null | undefined) => !!id && skiffAgen
 
 /**
  * The scope a live project or fleet Skipper coordinates, else null: a
- * project's name, or "fleet:<fleet>". skiffd marks it with its scope. A
- * restore brings one back with no mark, and an older skiffd starts one with
- * no mark (the CLI then says it is too old, but the agent runs): its name,
- * "<project> Skipper", still finds a project Skipper. A
- * retiring one is a plain session.
+ * project's name, or "fleet:<fleet>". skiffd marks it with its scope, and a
+ * restore keeps the mark. Only the mark counts, the same as for skiffd, the
+ * CLI and the fleet takeover: a session named "<project> Skipper" with no
+ * mark is a plain session. A retiring one is a plain session.
  */
 function skipperProject(s: SessionInfo): string | null {
   if (s.coordinator || s.state === "done" || s.retiring) return null;
-  if (s.skipper) return s.skipper;
-  if (!skiffAgentFolder()) return null;
-  for (const word of new Set([skipperWord(), skiffAgentName(), SKIPPER_WORD])) {
-    const tail = ` ${word}`;
-    const project = s.name?.endsWith(tail) ? s.name.slice(0, -tail.length) : null;
-    if (project && S.projects.some((p) => p.name === project)) return project;
-  }
-  return null;
+  return s.skipper ?? null;
 }
 
-/** The live project Skippers, marked or found by name. A marked one counts
- *  while the Skiff agent's settings are not read yet: it runs, and its
- *  title already says so. */
+/** The live project and fleet Skippers: the marked ones. One counts while
+ *  the Skiff agent's settings are not read yet: it runs, and its title
+ *  already says so. */
 export function projectSkippers(): SessionInfo[] {
   return [...sessions.values()].filter((s) => skipperProject(s) !== null);
 }
 
-/** The live Skipper of a scope: a project, or "fleet:<fleet>". A marked one comes first. */
+/** The live Skipper of a scope: a project, or "fleet:<fleet>". */
 export function projectSkipperOf(project: string): SessionInfo | null {
-  const all = projectSkippers().filter((s) => skipperProject(s) === project);
-  return all.find((s) => s.skipper === project) ?? all[0] ?? null;
+  return projectSkippers().find((s) => skipperProject(s) === project) ?? null;
 }
 
 /** The live fleet Skipper of `fleet`, if one runs. */
@@ -626,7 +617,7 @@ export const canRestartWatch = () => !isRemote() || hostCan("skipper_run");
 
 /** A project or fleet Skipper's session name: its project or fleet, then the Skipper word ("gesher Skipper", "Harbor Skipper"). */
 function projectSkipperName(s: SessionInfo): string {
-  return `${scopeName(skipperProject(s) ?? s.skipper ?? "")} ${skipperWord()}`;
+  return `${scopeName(s.skipper ?? "")} ${skipperWord()}`;
 }
 
 /** Restored panes Skiff already asked skiffd to continue. Once each. */

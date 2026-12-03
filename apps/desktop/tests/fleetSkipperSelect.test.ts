@@ -130,4 +130,15 @@ for (const remote of [false, true]) {
     a.end("shell");
     assert.equal(a.S.focused, "other");
   });
+
+  test(`a session named "<project> Skipper" with no mark is not a Skipper, and joining asks nothing, on ${on}`, async () => {
+    const a = app(harbor(), remote);
+    a.add({ id: "fleet-skipper", name: "Harbor Skipper", skipper: "fleet:Harbor", cwd: "/skipper/fleets/Harbor" });
+    a.add({ id: "api-worker", name: "api Skipper", cwd: "/harbor/api" });
+    assert.equal(a.agent.projectSkipperOf("api"), null);
+    assert.equal(a.agent.projectSkippers().map((s: any) => s.id).join(), "fleet-skipper");
+    assert.equal(a.agent.coordinatorOf("api-worker"), null);
+    a.calls.fleet_takeover_preview = () => assert.fail("no takeover preview for an unmarked session");
+    assert.equal(await a.agent.joinFleet("api", "Harbor"), false);
+  });
 }

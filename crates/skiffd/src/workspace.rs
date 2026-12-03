@@ -52,6 +52,10 @@ pub struct SavedSession {
     /// again, so its ledger writes and its watcher keep working.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skipper: Option<String>,
+    /// A Skipper a fleet Skipper took over, due to end at its next idle. A
+    /// restore drops it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub retiring: bool,
 }
 
 impl From<&SessionInfo> for SavedSession {
@@ -71,6 +75,7 @@ impl From<&SessionInfo> for SavedSession {
             rows: info.rows,
             coordinator: info.coordinator,
             skipper: info.skipper.clone(),
+            retiring: info.retiring,
         }
     }
 }
