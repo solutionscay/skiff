@@ -100,27 +100,42 @@ pub(super) fn skipper_line(name: &str, phrase: &str, waits: bool, scope: &str, h
 pub(super) const MAX_LINES: usize = 32;
 pub(super) const MAX_BYTES: usize = 4096;
 
-/// The one message for the rows that wait, oldest first, and how many of
-/// them it carries. One row gives one line, `[watch] text`. More give a
-/// `[watch]` line and a bullet each. A control character in a name, a path
-/// or a note shows as an escape, so it never adds a line or a key.
-pub fn message(texts: &[&str]) -> (String, usize) {
-    let clean: Vec<String> = texts.iter().map(|t| escape(t)).collect();
-    if let [one] = clean.as_slice() {
-        return (format!("[watch] {one}"), 1);
+/// The one message for the notices of a Skipper, and how many of `new` and
+/// of `again` it carries. `new`: the rows that wait, oldest first, each with
+/// its notice id. `again`: the delivered rows that are not processed and are
+/// due again; they go under "Still open". One row gives one line, `[watch]
+/// text`. More give a `[watch]` line and a bullet each. Each ends with its
+/// notice id, which `skiff inbox ack` takes. A control character in a name,
+/// a path or a note shows as an escape, so it never adds a line or a key.
+pub fn message(new: &[(i64, &str)], again: &[(i64, &str)]) -> (String, usize, usize) {
+    let line = |(id, t): &(i64, &str)| format!("{} (notice {id})", escape(t));
+    match (new, again) {
+        ([one], []) => return (format!("[watch] {}", line(one)), 1, 0),
+        ([], [one]) => return (format!("[watch] Still open: {}", line(one)), 0, 1),
+        _ => {}
     }
     let mut out = String::from("[watch]");
-    let mut n = 0;
-    for t in &clean {
-        // The first row always goes, however long: it would wait for ever.
-        if n > 0 && (n + 2 > MAX_LINES || out.len() + 3 + t.len() > MAX_BYTES) {
-            break;
+    let mut lines = 1;
+    let mut took = [0, 0];
+    for (i, rows) in [new, again].into_iter().enumerate() {
+        for row in rows {
+            let t = line(row);
+            // A head line comes with the first row under it.
+            let head = usize::from(i == 1 && took[1] == 0);
+            // The first row always goes, however long: it would wait for ever.
+            if took[0] + took[1] > 0 && (lines + head + 1 > MAX_LINES || out.len() + 3 + t.len() + head * 12 > MAX_BYTES) {
+                return (out, took[0], took[1]);
+            }
+            if head == 1 {
+                out.push_str("\nStill open:");
+            }
+            out.push_str("\n- ");
+            out.push_str(&t);
+            lines += head + 1;
+            took[i] += 1;
         }
-        out.push_str("\n- ");
-        out.push_str(t);
-        n += 1;
     }
-    (out, n)
+    (out, took[0], took[1])
 }
 
 /// Control characters as visible escapes.

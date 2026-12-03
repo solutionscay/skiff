@@ -1,6 +1,6 @@
 //! The long-running process: the lock, the build handover, the event loop, the ledger reads, routing and delivery.
 use super::model::{message, Options};
-use super::state::{on_socket, report, Delivery, Facts, Watcher};
+use super::state::{on_socket, recovery_text, report, Delivery, Facts, Watcher};
 use super::terminal::desktop_notify;
 use super::{log, not_the_agent, LOCK_WAIT, RECONNECT_LIMIT, SETTLE, TICK};
 use crate::{ledger, print, sessions};
@@ -357,14 +357,28 @@ pub(super) async fn step(c: &Client, o: &Options, ws: &mut Watchers) -> Result<O
         }
     }
     // Each Skipper's facts, read now, made the keyed rows of its outbox.
-    for (owner, facts) in route(ws, &targets, &tasks, &gone, &handed, &plan_rows, &ready, &all) {
+    for (owner, mut facts) in route(ws, &targets, &tasks, &gone, &handed, &plan_rows, &ready, &all) {
         let w = ws.get_mut(&owner).expect("added above");
         let to = if owner == ledger::GRAND { String::new() } else { format!(" (to the {owner} Skipper)") };
-        let tell: Vec<(String, String)> = facts.tell.iter().map(|f| (f.key.clone(), f.text.clone())).collect();
+        let mut tell: Vec<(String, String)> = facts.tell.iter().map(|f| (f.key.clone(), f.text.clone())).collect();
+        // A Skipper that started again: what it took and did not act on
+        // waits again, and one notice lists its open work.
+        if let Some((_, s)) = targets.iter().find(|(o, _)| *o == owner) {
+            let mine = |rows: &[ledger::Row]| rows.iter().filter(|r| r.owner == owner).cloned().collect::<Vec<_>>();
+            let handed = if owner == ledger::GRAND { handed.clone() } else { Vec::new() };
+            match recover(&mut db, &owner, s, &mine(&tasks), &handed, &all) {
+                Ok(Some((key, text))) => {
+                    facts.keep.insert(key.clone());
+                    tell.extend(text.map(|t| (key, t)));
+                }
+                Ok(None) => {}
+                Err(e) => log(format!("cannot write the recovery notice: {e:#}")),
+            }
+        }
         match ledger::outbox::sync(&mut db, &owner, &tell, &facts.keep) {
             Ok(added) => {
-                for f in facts.tell.iter().filter(|f| added.contains(&f.key)) {
-                    log(format!("new: {}{to}", f.text));
+                for (_, text) in tell.iter().filter(|(k, _)| added.contains(k)) {
+                    log(format!("new: {text}{to}"));
                 }
             }
             Err(e) => log(format!("cannot write the outbox: {e:#}")),
@@ -386,10 +400,88 @@ pub(super) async fn step(c: &Client, o: &Options, ws: &mut Watchers) -> Result<O
     for (owner, s) in &targets {
         let w = ws.get_mut(owner).expect("added above");
         w.register(c, &s.id).await?;
+        escalate(c, o, &db, owner, Some(s)).await;
         deliver(c, w, &mut db, owner, s).await?;
         w.register(c, &s.id).await?;
     }
+    // An owner with no live session: its notices cannot be delivered.
+    for owner in ledger::outbox::owners(&db).unwrap_or_default() {
+        if !targets.iter().any(|(o, _)| *o == owner) {
+            escalate(c, o, &db, &owner, None).await;
+        }
+    }
     Ok(None)
+}
+
+/// The start of the Skipper `s` of `owner`, done once for each generation
+/// of its session. The notices that a Skipper of another generation took
+/// and did not act on are queued again. The first step that sees a
+/// generation adds its recovery row: a notice with the open work, or a row
+/// that tells nothing when nothing is open. A watcher that starts again
+/// finds the row, so it tells nothing twice. Returns the row's key, which
+/// stays, and its text as of now while it still waits.
+fn recover(db: &mut rusqlite::Connection, owner: &str, s: &SessionInfo, tasks: &[ledger::Row], handed: &[ledger::Row], all: &[SessionInfo]) -> Result<Option<(String, Option<String>)>> {
+    let Some(gen) = skiff_client::ledger::gen(s) else { return Ok(None) };
+    let key = ledger::outbox::recovery_key(gen);
+    let again = ledger::outbox::requeue(db, owner, gen)?;
+    if again > 0 {
+        log(format!("the {owner} Skipper started again: {again} delivered notices wait again"));
+    }
+    let seen = ledger::outbox::recovery(db, owner, gen)?;
+    if seen == Some(false) {
+        return Ok(Some((key, None)));
+    }
+    let others = ledger::outbox::open_notices(db, owner)?.iter().len().saturating_sub(usize::from(seen == Some(true)));
+    let text = recovery_text(tasks, handed, all, others);
+    if seen == Some(true) && text.is_none() {
+        // Nothing is open any more: the row that waits goes, and the next
+        // step leaves the row that tells nothing.
+        return Ok(None);
+    }
+    if seen.is_none() {
+        ledger::outbox::add_recovery(db, owner, gen, text.as_deref())?;
+        match &text {
+            Some(t) => log(format!("new: {t}")),
+            None => log(format!("the {owner} Skipper has no open work at its start")),
+        }
+        return Ok(Some((key, None)));
+    }
+    Ok(Some((key, text)))
+}
+
+/// Tells the person, once for each notice, of a notice the Skipper of `owner` took
+/// [`ledger::outbox::REPEATS`] more times and did not act on, and of one
+/// that could not be delivered for 10 minutes: a desktop notification,
+/// unless `--no-notify`, and the "needs you" state on the Skipper's session
+/// `s`, when it has one.
+/// The notice stays, and still goes in when the pane can take it.
+async fn escalate(c: &Client, o: &Options, db: &rusqlite::Connection, owner: &str, s: Option<&SessionInfo>) {
+    let rows = match ledger::outbox::to_escalate(db, owner, now_ms() as i64) {
+        Ok(rows) if !rows.is_empty() => rows,
+        Ok(_) => return,
+        Err(e) => return log(format!("cannot read the outbox: {e:#}")),
+    };
+    let who = match s {
+        Some(s) => format!("{} ({})", crate::resolve::display_name(s), print::short_id(&s.id)),
+        None => format!("the {owner} Skipper, which has no session"),
+    };
+    let n = rows.len();
+    let cause = if n == 1 { "1 watch notice is not handled".to_string() } else { format!("{n} watch notices are not handled") };
+    log(format!("the person is told: {cause} by {who}"));
+    if o.notify {
+        desktop_notify(&format!("{who} needs you"), &format!("{cause}. The first: {}", rows[0].text));
+    }
+    if let Some(s) = s {
+        match c.request(Request::NeedsYou { session: s.id.clone(), cause }).await {
+            Ok(Response::Ok) => {}
+            Ok(other) => log(format!("cannot set needs you on {}: {other:?}", print::short_id(&s.id))),
+            Err(e) => log(format!("cannot set needs you on {}: {e:#}", print::short_id(&s.id))),
+        }
+    }
+    let ids: Vec<i64> = rows.iter().map(|r| r.id).collect();
+    if let Err(e) = ledger::outbox::escalated(db, &ids) {
+        log(format!("cannot mark the outbox rows escalated: {e:#}"));
+    }
 }
 
 /// Gives each coordinator's watcher the rows it owns, and returns each
@@ -434,7 +526,19 @@ async fn deliver(c: &Client, w: &mut Watcher, db: &mut rusqlite::Connection, own
             return Ok(());
         }
     };
-    if rows.is_empty() {
+    // A delivered fact that is not processed is due again some time after
+    // the Skipper's turn ended.
+    let at_rest = skipper.state == SessionState::Idle && !skipper.turn.open;
+    if at_rest {
+        if let Err(e) = ledger::outbox::schedule(db, owner, skipper.turn.ended_at as i64) {
+            log(format!("cannot set the repeat times: {e:#}"));
+        }
+    }
+    let again = ledger::outbox::due(db, owner, now_ms() as i64).unwrap_or_else(|e| {
+        log(format!("cannot read the outbox: {e:#}"));
+        Vec::new()
+    });
+    if rows.is_empty() && again.is_empty() {
         w.holds(None, now_ms());
         return Ok(());
     }
@@ -447,9 +551,13 @@ async fn deliver(c: &Client, w: &mut Watcher, db: &mut rusqlite::Connection, own
     if hold.is_some() {
         return Ok(());
     }
-    let texts: Vec<&str> = rows.iter().map(|r| r.text.as_str()).collect();
-    let (line, n) = message(&texts);
+    let refs = |rows: &'_ [ledger::outbox::Entry]| -> Vec<(i64, String)> { rows.iter().map(|r| (r.id, r.text.clone())).collect() };
+    let (new, old) = (refs(&rows), refs(&again));
+    let new: Vec<(i64, &str)> = new.iter().map(|(id, t)| (*id, t.as_str())).collect();
+    let old: Vec<(i64, &str)> = old.iter().map(|(id, t)| (*id, t.as_str())).collect();
+    let (line, n, m) = message(&new, &old);
     let sent = &rows[..n];
+    let repeated = &again[..m];
     // A child's report: recorded before it goes in, settled after.
     let file = skiff_client::ledger::path()?;
     let reports: Vec<String> = sent.iter().filter_map(|r| r.key.as_deref()?.strip_prefix("reported:").map(String::from)).collect();
@@ -477,8 +585,8 @@ async fn deliver(c: &Client, w: &mut Watcher, db: &mut rusqlite::Connection, own
     // still have the message, so the rows are not typed again; the failure
     // shows it. Refused, or a paste that did not show: the rows wait.
     if matches!(d, Delivery::Taken | Delivery::NoTurn) {
-        let ids: Vec<i64> = sent.iter().map(|r| r.id).collect();
-        if let Err(e) = ledger::outbox::delivered(db, &ids) {
+        let ids: Vec<i64> = sent.iter().chain(repeated).map(|r| r.id).collect();
+        if let Err(e) = ledger::outbox::delivered(db, &ids, skiff_client::ledger::gen(skipper)) {
             log(format!("cannot mark the outbox rows delivered: {e:#}"));
         }
     }

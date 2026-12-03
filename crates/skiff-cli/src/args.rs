@@ -59,7 +59,7 @@ pub(super) enum Cmd {
     /// Show this skiff's version and path, and the daemon's version,
     /// protocol, pid and socket. Warns when another skiff comes first on
     /// PATH, or skiffd's version is not the one this skiff was built for.
-    #[command(after_help = "It also prints one warning for each Skipper instruction file (AGENTS.md or a SKIPPER.md) that is edited and whose template changed, with the command that shows the change. It writes no file.\n--json prints one object and no warnings:\n  {\"skiff\":VERSION,\"protocol\":N,\"socket\":PATH,\"skiffd\":{\"version\":V,\"protocol\":N,\"pid\":PID,\"host_id\":ID},\"templates\":[{\"file\":PATH,\"scope\":SCOPE,\"command\":COMMAND}]}\nskiffd is null when no skiffd answers on the socket; the exit code is then 1. templates lists those same files.")]
+    #[command(after_help = "It also prints one warning for each Skipper instruction file (AGENTS.md or a SKIPPER.md) that is edited and whose template changed, with the command that shows the change. It writes no file.\n--json prints one object and no warnings:\n  {\"skiff\":VERSION,\"protocol\":N,\"socket\":PATH,\"skiffd\":{\"version\":V,\"protocol\":N,\"pid\":PID,\"host_id\":ID},\"templates\":[{\"file\":PATH,\"scope\":SCOPE,\"command\":COMMAND}]}\nskiffd is null when no skiffd answers on the socket; the exit code is then 1. templates lists those same files.\nnotices: one line for each Skipper with a notice that is not processed: how many are queued, how many are delivered and not processed, and how many the person was told of. See `skiff inbox --help`.\nExit 3: something is stuck. A Skipper runs and no watcher does, the person was told of a notice, or a notice is held for more than a minute. --json keeps its exit codes.")]
     Status {
         #[arg(long)]
         json: bool,
@@ -236,6 +236,18 @@ pub(super) enum Cmd {
         #[arg(long)]
         no_notify: bool,
     },
+    /// Print this Skipper's notices that are not processed, oldest first,
+    /// and mark them delivered. Run it in a Skipper's session.
+    #[command(
+        after_help = "A notice is an entry of `skiff watch`: a fact about your tasks, or a note a command left. Each line is `notice ID: text`. With none, it prints `no open notices`.\nA notice is queued, then delivered, then processed. Delivered: a [watch] message carried it into your pane, or this command printed it. Processed: its fact is no longer true (you marked the pane seen, set the task done, reported the hand-off), or you ran `skiff inbox ack ID`.\nA delivered notice that is not processed comes again in a [watch] message under `Still open`, 2 minutes after your turn ended, then after 4 and after 8 minutes. After that, the person is told and your session shows needs you. A notice that cannot be delivered for 10 minutes is told to the person too.\nRun it when a turn starts and before it ends: a notice waits while you work, and while the person has a draft in your input box.\n--wait blocks until a notice is open, for SECS seconds at most. An agent waits 45 seconds by default and 60 at most.\nExit codes:\n  0  printed, or acknowledged\n  1  an error, an id that is not an open notice of yours, or --wait ended with no notice"
+    )]
+    Inbox {
+        /// Block until a notice is open. SECS: give up after that long.
+        #[arg(long, value_name = "SECS", num_args = 0..=1)]
+        wait: Option<Option<f64>>,
+        #[command(subcommand)]
+        cmd: Option<InboxCmd>,
+    },
     /// Mark a session seen, as focusing its pane does.
     Seen { session: String },
     /// End a "needs you" wait that a send set, and type nothing.
@@ -308,6 +320,16 @@ pub(super) enum Cmd {
         person: bool,
         #[command(subcommand)]
         cmd: LedgerCmd,
+    },
+}
+
+#[derive(Subcommand)]
+pub(super) enum InboxCmd {
+    /// Mark notices processed: you acted on them. They are not told again.
+    Ack {
+        /// The notice ids, as `skiff inbox` and a [watch] message print them.
+        #[arg(required = true, value_name = "ID")]
+        ids: Vec<i64>,
     },
 }
 

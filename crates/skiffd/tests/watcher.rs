@@ -1,0 +1,400 @@
+//! skiffd keeps the watcher running (#320). `skiff watch` tells each Skipper
+//! what its task panes did. A watcher that ended while a Skipper ran stayed
+//! ended until the app or skiff-host looked again; with neither, for good.
+
+use std::{
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
+};
+
+use skiff_client::{skipper::{start_watch, watch_status}, Client, Coordinator};
+use skiff_core::session::SessionSpec;
+
+mod common;
+
+struct Daemon {
+    child: Child,
+    dir: PathBuf,
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        if common::stop(&mut self.child, &self.dir) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+}
+
+/// The pid of the watcher that holds the lock of `socket`, within `wait`.
+async fn holder(socket: &Path, not: Option<u32>, wait: Duration) -> Option<u32> {
+    let until = Instant::now() + wait;
+    loop {
+        let pid = watch_status(socket).unwrap().holder.map(|h| h.pid);
+        if pid.is_some() && pid != not {
+            return pid;
+        }
+        if Instant::now() >= until {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// A private daemon in `dir`, with its watcher supervised.
+async fn start(dir: &Path) -> (Daemon, Client) {
+    let socket = dir.join("skiffd.sock");
+    let child = Command::new(env!("CARGO_BIN_EXE_skiffd"))
+        .env("SKIFF_SOCKET", &socket)
+        .env("SKIFF_STATE", dir.join("workspace.json"))
+        .env("SKIFF_CONFIG", dir.join("projects.toml"))
+        .env("SKIFF_LEDGER", dir.join("ledger.db"))
+        .env("SKIFF_SHELL_ENV", "0")
+        .env("SKIFF_SCHEDULES", "0")
+        .env_remove("SKIFF_WATCHER")
+        .env_remove("SKIFF_SESSION")
+        .env("SHELL", "/bin/sh")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let daemon = Daemon { child, dir: dir.to_path_buf() };
+    for _ in 0..200 {
+        if let Ok(c) = Client::connect(&socket).await {
+            return (daemon, c);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("skiffd did not start");
+}
+
+/// The `skiff` beside skiffd, which is the watcher. `cargo test -p skiffd`
+/// alone does not build it.
+fn cli() -> Option<PathBuf> {
+    let cli = Path::new(env!("CARGO_BIN_EXE_skiffd")).with_file_name("skiff");
+    if !cli.is_file() {
+        eprintln!("not run: no {} (build skiff-cli first)", cli.display());
+        return None;
+    }
+    Some(cli)
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("skiff-watcher-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[tokio::test]
+async fn skiffd_starts_the_watcher_again_and_never_a_second_one() {
+    let Some(cli) = cli() else { return };
+    let dir = scratch("supervised");
+    let socket = dir.join("skiffd.sock");
+    let (_daemon, c) = start(&dir).await;
+
+    // No Skipper: no watcher.
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert!(!watch_status(&socket).unwrap().held, "a watcher runs with no Skipper");
+
+    let spec = SessionSpec { command: Some("sleep".into()), args: vec!["600".into()], cwd: Some(dir.clone()), ..Default::default() };
+    let agent = c.coordinator(Coordinator { spec: Some(spec), ..Default::default() }).await.unwrap().unwrap().session;
+    let first = holder(&socket, None, Duration::from_secs(10)).await.expect("skiffd started no watcher in 10 s");
+    // The app's own start finds the lock held and starts nothing.
+    assert!(!start_watch(&socket, &cli, &agent.id, false).unwrap(), "a second watcher started");
+
+    // The test's own watcher, of its private socket.
+    // SAFETY: a signal to one process, by the pid the lock file of this test names.
+    assert_eq!(unsafe { libc::kill(first as i32, libc::SIGKILL) }, 0);
+    let second = holder(&socket, Some(first), Duration::from_secs(10)).await.expect("skiffd did not start the watcher again in 10 s");
+    assert_ne!(first, second);
+    assert!(!start_watch(&socket, &cli, &agent.id, false).unwrap(), "a second watcher started");
+
+    // The Skipper ends: the watcher ends by itself, and none starts.
+    c.kill(&agent.id).await.unwrap();
+    for _ in 0..100 {
+        if !watch_status(&socket).unwrap().held {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(!watch_status(&socket).unwrap().held, "the watcher runs with no Skipper");
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert!(!watch_status(&socket).unwrap().held, "skiffd started a watcher with no Skipper");
+}
+
+/// A program that takes text as an agent does: each line is a turn. It
+/// prints for a while (`work N`: N seconds, else 1), then it is quiet. It
+/// keeps each line it took in the file `argv[1]`.
+const AGENT: &str = r#"
+import os, signal, sys, time
+# In front as its own process group, as an agent the shell started with job
+# control is: skiffd names the program in front by the group's leader.
+signal.signal(signal.SIGTTOU, signal.SIG_IGN)
+os.setpgid(0, 0)
+os.tcsetpgrp(0, os.getpgrp())
+print("ready", flush=True)
+for line in sys.stdin:
+    with open(sys.argv[1], "a") as f:
+        f.write(line)
+    words = line.split()
+    secs = float(words[1]) if len(words) > 1 and words[0] == "work" else 1.0
+    end = time.time() + secs
+    while time.time() < end:
+        print("working", flush=True)
+        time.sleep(0.2)
+    print("done", flush=True)
+"#;
+
+struct Fleet {
+    cli: PathBuf,
+    dir: PathBuf,
+    skipper: String,
+}
+
+impl Fleet {
+    /// Runs `skiff ARGS` as the Skipper's own session does.
+    fn skiff(&self, args: &[&str]) -> (i32, String) {
+        let out = Command::new(&self.cli)
+            .args(args)
+            .env("SKIFF_SOCKET", self.dir.join("skiffd.sock"))
+            .env("SKIFF_STATE", self.dir.join("workspace.json"))
+            .env("SKIFF_CONFIG", self.dir.join("projects.toml"))
+            .env("SKIFF_LEDGER", self.dir.join("ledger.db"))
+            .env("SKIFF_SESSION", &self.skipper)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        (out.status.code().unwrap_or(-1), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+    }
+
+    /// The lines the Skipper's program took.
+    fn took(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir.join("skipper.log")).unwrap_or_default().lines().map(str::to_string).collect()
+    }
+
+    /// Waits until `ok` holds for the lines the Skipper took.
+    async fn until(&self, what: &str, wait: Duration, ok: impl Fn(&[String]) -> bool) -> Vec<String> {
+        let until = Instant::now() + wait;
+        loop {
+            let lines = self.took();
+            if ok(&lines) {
+                return lines;
+            }
+            let (_, status) = self.skiff(&["status"]);
+            assert!(Instant::now() < until, "{what}: not in {wait:?}. The Skipper took {lines:?}\n{status}\n{}", self.watch_log());
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+
+    fn watch_log(&self) -> String {
+        std::fs::read_to_string(self.dir.join("skiffd.watch.log")).unwrap_or_default()
+    }
+}
+
+async fn agent(c: &Client, dir: &Path, name: &str, coordinator: bool) -> String {
+    let spec = SessionSpec {
+        name: Some(name.into()),
+        command: Some("python3".into()),
+        args: vec!["-u".into(), dir.join("agent.py").display().to_string(), dir.join(format!("{name}.log")).display().to_string()],
+        cwd: Some(dir.to_path_buf()),
+        ..Default::default()
+    };
+    if coordinator {
+        c.coordinator(Coordinator { spec: Some(spec), ..Default::default() }).await.unwrap().unwrap().session.id
+    } else {
+        c.create_session(spec).await.unwrap().id
+    }
+}
+
+fn notices(lines: &[String]) -> Vec<&String> {
+    lines.iter().filter(|l| l.contains("(notice ")).collect()
+}
+
+/// The notices of stage 2 on a real daemon (#320): a worker ends its turn
+/// while the Skipper is idle; the person's draft holds a notice and `skiff
+/// inbox` still gives it; a killed watcher tells nothing twice; a worker
+/// killed in its turn gives one notice.
+#[tokio::test]
+async fn a_notice_reaches_the_skipper_by_message_and_by_inbox() {
+    let Some(cli) = cli() else { return };
+    let dir = scratch("notices");
+    std::fs::write(dir.join("agent.py"), AGENT).unwrap();
+    let socket = dir.join("skiffd.sock");
+    let (_daemon, c) = start(&dir).await;
+    let skipper = agent(&c, &dir, "skipper", true).await;
+    let worker = agent(&c, &dir, "worker", false).await;
+    let f = Fleet { cli, dir: dir.clone(), skipper: skipper.clone() };
+    holder(&socket, None, Duration::from_secs(10)).await.expect("skiffd started no watcher");
+    // Both programs are in front and quiet.
+    for _ in 0..100 {
+        let all = c.list_sessions().await.unwrap();
+        if all.iter().all(|s| s.state == skiff_core::session::SessionState::Idle && s.foreground_program.as_deref().is_some_and(|p| p.to_lowercase().contains("python"))) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(f.skiff(&["inbox"]), (0, "no open notices\n".into()));
+
+    // A worker finishes while the Skipper is idle.
+    let (code, out) = f.skiff(&["ledger", "add", "--pane", &worker, "--project", "p", "--task", "work 2", "--send", "--enter"]);
+    assert_eq!(code, 0, "{out}");
+    let lines = f.until("the notice of the worker's turn", Duration::from_secs(30), |l| !notices(l).is_empty()).await;
+    assert!(lines[0].starts_with("[watch] pane worker ") && lines[0].contains(" is idle."), "{lines:?}");
+    let id = lines[0].rsplit_once("(notice ").unwrap().1.trim_end_matches(')').to_string();
+    // Delivered and not processed: the inbox still shows it, and so does status.
+    let (code, out) = f.skiff(&["inbox"]);
+    assert!(code == 0 && out.starts_with(&format!("notice {id}: pane worker ")), "{out}");
+    let (_, status) = f.skiff(&["status"]);
+    assert!(status.contains("1 delivered, not processed"), "{status}");
+
+    // The watcher is killed: skiffd starts it again, and it tells nothing twice.
+    let first = watch_status(&socket).unwrap().holder.unwrap().pid;
+    let before = f.took();
+    // SAFETY: a signal to one process, by the pid the lock file of this test names.
+    assert_eq!(unsafe { libc::kill(first as i32, libc::SIGKILL) }, 0);
+    holder(&socket, Some(first), Duration::from_secs(10)).await.expect("skiffd did not start the watcher again");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(f.took(), before, "the new watcher told a notice again\n{}", f.watch_log());
+
+    // The Skipper acts: the ack is its word, and the inbox is empty.
+    assert_eq!(f.skiff(&["inbox", "ack", &id]).0, 0);
+    assert_eq!(f.skiff(&["inbox"]), (0, "no open notices\n".into()));
+    let (code, out) = f.skiff(&["inbox", "ack", &id]);
+    assert!(code == 1 && out.contains("no open notice of yours"), "{out}");
+
+    // The person has a draft in the Skipper's pane: the next notice is held.
+    c.write(&skipper, b"dra".to_vec(), skiff_core::protocol::InputOrigin::Terminal).await.unwrap();
+    let (code, out) = f.skiff(&["ledger", "add", "--pane", &worker, "--project", "p", "--task", "work 1", "--send", "--enter", "--replace"]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = f.skiff(&["inbox", "--wait", "30"]);
+    assert!(code == 0 && out.contains("pane worker ") && out.contains(" is idle."), "{code} {out}");
+    assert_eq!(f.took(), before, "typed over the draft");
+    let id = out.lines().next().unwrap().strip_prefix("notice ").unwrap().split(':').next().unwrap().to_string();
+    assert_eq!(f.skiff(&["inbox", "ack", &id]).0, 0);
+
+    // The next notice is held too. The person erases the draft and starts
+    // no turn: the notice goes in.
+    let (code, out) = f.skiff(&["ledger", "add", "--pane", &worker, "--project", "p", "--task", "work 1", "--send", "--enter", "--replace"]);
+    assert_eq!(code, 0, "{out}");
+    let until = Instant::now() + Duration::from_secs(30);
+    loop {
+        let (_, status) = f.skiff(&["status"]);
+        if status.contains("1 queued") {
+            break;
+        }
+        assert!(Instant::now() < until, "the notice is not queued: {status}\n{}", f.watch_log());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    assert_eq!(f.took(), before, "typed over the draft");
+    c.write(&skipper, vec![0x7f; 3], skiff_core::protocol::InputOrigin::Terminal).await.unwrap();
+    let erased = Instant::now();
+    let lines = f.until("the held notice after the draft is erased", Duration::from_secs(15), |l| l.len() > before.len()).await;
+    eprintln!("the held notice went in {:?} after the draft was erased", erased.elapsed());
+    assert!(lines.last().unwrap().contains("pane worker "), "{lines:?}");
+    let before = lines;
+
+    // A worker killed in its turn: its task is done, unobserved, and one notice says so.
+    let (code, out) = f.skiff(&["ledger", "add", "--pane", &worker, "--project", "p", "--task", "work 60", "--send", "--enter", "--replace"]);
+    assert_eq!(code, 0, "{out}");
+    let uid = out.lines().find_map(|l| l.strip_prefix("uid ")).unwrap().to_string();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    c.kill(&worker).await.unwrap();
+    let (code, told) = f.skiff(&["inbox", "--wait", "30"]);
+    assert!(code == 0 && told.lines().filter(|l| l.contains(&uid)).count() == 1, "{code} {told}\n{}", f.watch_log());
+    // Later watcher steps tell nothing more. The notice of the worker's last
+    // turn is gone with its pane, with no ack: its fact is no longer true.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(f.skiff(&["inbox"]), (0, "no open notices\n".into()));
+    let (_, show) = f.skiff(&["ledger", "show", &uid]);
+    assert!(show.contains("unobserved"), "{show}");
+    assert_eq!(f.took(), before, "typed over the draft");
+
+    c.kill(&skipper).await.unwrap();
+    for _ in 0..100 {
+        if !watch_status(&socket).unwrap().held {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// A Skipper that starts again gets its notices again and one recovery
+/// notice (#320). skiffd stops and starts: each session comes back as a new
+/// generation, and what the Skipper knew is gone. A watcher that starts
+/// again in the same generation adds nothing, and a second restart leaves
+/// one recovery notice.
+#[tokio::test]
+async fn a_skipper_that_starts_again_gets_one_recovery_notice() {
+    let Some(cli) = cli() else { return };
+    let dir = scratch("recovery");
+    std::fs::write(dir.join("agent.py"), AGENT).unwrap();
+    let socket = dir.join("skiffd.sock");
+    let (mut daemon, c) = start(&dir).await;
+    let skipper = agent(&c, &dir, "skipper", true).await;
+    let worker = agent(&c, &dir, "worker", false).await;
+    let f = Fleet { cli, dir: dir.clone(), skipper: skipper.clone() };
+    holder(&socket, None, Duration::from_secs(10)).await.expect("skiffd started no watcher");
+    for _ in 0..100 {
+        let all = c.list_sessions().await.unwrap();
+        if all.iter().all(|s| s.state == skiff_core::session::SessionState::Idle && s.foreground_program.as_deref().is_some_and(|p| p.to_lowercase().contains("python"))) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // A first start with no open work tells nothing.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(f.skiff(&["inbox"]), (0, "no open notices\n".into()));
+    // One task ends and its notice is delivered; one more is in its turn.
+    let (code, out) = f.skiff(&["ledger", "add", "--pane", &worker, "--project", "p", "--task", "work 1", "--send", "--enter"]);
+    assert_eq!(code, 0, "{out}");
+    f.until("the notice of the worker's turn", Duration::from_secs(30), |l| !notices(l).is_empty()).await;
+    let (code, out) = f.skiff(&["ledger", "add", "--pane", &worker, "--project", "p", "--task", "work 600", "--send", "--enter", "--replace"]);
+    assert_eq!(code, 0, "{out}");
+    let uid = out.lines().find_map(|l| l.strip_prefix("uid ")).unwrap().to_string();
+    // The worker is in its turn.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    for round in 1..=2 {
+        // skiffd stops and starts. The watcher waits for it, or skiffd
+        // starts a new one.
+        c.shutdown().await.ok();
+        assert!(common::stop(&mut daemon.child, &dir));
+        let (next, c2) = start(&dir).await;
+        // The old handle's child has exited; the new one owns the folder.
+        std::mem::forget(std::mem::replace(&mut daemon, next));
+        let pid = holder(&socket, None, Duration::from_secs(15)).await.expect("skiffd started no watcher after its restart");
+        let recovery = |out: &str| out.lines().filter(|l| l.contains("This session started again")).map(str::to_string).collect::<Vec<_>>();
+        let until = Instant::now() + Duration::from_secs(20);
+        let told = loop {
+            let (_, out) = f.skiff(&["inbox"]);
+            if !recovery(&out).is_empty() {
+                break out;
+            }
+            assert!(Instant::now() < until, "round {round}: no recovery notice: {out}\n{}", f.watch_log());
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        };
+        let line = &recovery(&told)[0];
+        assert!(line.contains(&format!("task {uid} is sent")), "round {round}: {told}");
+        // A watcher that starts again in this generation adds nothing.
+        // SAFETY: a signal to one process, by the pid the lock file of this test names.
+        assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGKILL) }, 0);
+        holder(&socket, Some(pid), Duration::from_secs(10)).await.expect("skiffd did not start the watcher again");
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let (_, out) = f.skiff(&["inbox"]);
+        assert_eq!(recovery(&out).len(), 1, "round {round}: {out}");
+        // No task was sent again: the worker took its two tasks, once each.
+        let took = std::fs::read_to_string(dir.join("worker.log")).unwrap();
+        assert_eq!(took.lines().filter(|l| l.contains("work 600")).count(), 1, "round {round}: {took}");
+        let _ = c2;
+    }
+    let c = Client::connect(&socket).await.unwrap();
+    c.kill(&skipper).await.unwrap();
+    for _ in 0..100 {
+        if !watch_status(&socket).unwrap().held {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}

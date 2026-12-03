@@ -13,6 +13,7 @@ mod clock;
 mod daemon;
 mod events;
 mod groups;
+mod inbox;
 mod info;
 mod layout;
 mod ledger;
@@ -93,7 +94,7 @@ async fn run(cli: Cli) -> Result<i32> {
         Cmd::Ledger { person, cmd } => return ledger::run(&socket, cmd, person).await,
         Cmd::Schedule { person, cmd } => return ledger::schedule::run(&socket, cmd, person).await,
         Cmd::Status { json: true } => return Ok(info::status_json(&socket).await),
-        Cmd::Status { json: false } => return info::status(&socket).await.map(|_| 0),
+        Cmd::Status { json: false } => return info::status(&socket).await,
         Cmd::Daemon(DaemonCmd::Reload { binary }) => return daemon::reload(&socket, binary).await.map(|_| 0),
         Cmd::Daemon(DaemonCmd::Stop) => return daemon::stop(&socket).await.map(|_| 0),
         Cmd::Skill(SkillCmd::Path) => {
@@ -108,6 +109,7 @@ async fn run(cli: Cli) -> Result<i32> {
         Cmd::Skipper { no_attach, .. } => return skipper::run(&socket, no_attach).await.map(|_| 0),
         Cmd::Attach { session, host: Some(host) } => return attach::attach_remote(&host, &session).await.map(|_| 0),
         // It connects again after a daemon reload, so it holds no connection here.
+        Cmd::Inbox { wait, cmd } => return inbox::run(&socket, cmd, wait).await,
         Cmd::Watch { skipper, no_notify } => {
             return watch::watch(&socket, watch::Options { skipper, notify: !no_notify }).await
         }
@@ -158,7 +160,7 @@ async fn run(cli: Cli) -> Result<i32> {
         Cmd::Seen { session } => sessions::seen(&c, &session).await,
         Cmd::Agents { json } => info::agents(&c, json).await,
         Cmd::Theme { cmd: ThemeCmd::Session { cmd } } => theme::session(&c, cmd).await,
-        Cmd::Status { .. } | Cmd::Daemon(_) | Cmd::Projects { .. } | Cmd::Theme { .. } | Cmd::OpenWith { .. } | Cmd::Ledger { .. } | Cmd::Schedule { .. } | Cmd::Wait { .. } | Cmd::Events { .. } | Cmd::Watch { .. } | Cmd::Send { .. } | Cmd::Kill { .. } | Cmd::Unblock { .. } | Cmd::Skipper { .. } | Cmd::Skill(_) => {
+        Cmd::Status { .. } | Cmd::Daemon(_) | Cmd::Projects { .. } | Cmd::Theme { .. } | Cmd::OpenWith { .. } | Cmd::Ledger { .. } | Cmd::Schedule { .. } | Cmd::Wait { .. } | Cmd::Events { .. } | Cmd::Watch { .. } | Cmd::Inbox { .. } | Cmd::Send { .. } | Cmd::Kill { .. } | Cmd::Unblock { .. } | Cmd::Skipper { .. } | Cmd::Skill(_) => {
             unreachable!()
         }
     }

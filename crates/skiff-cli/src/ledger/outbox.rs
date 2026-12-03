@@ -1,5 +1,12 @@
 //! The watcher's outbox: the facts and notes to tell each Skipper, in the
 //! ledger. See [`skiff_client::ledger::OUTBOX`] for the table and its rules.
+//!
+//! A row is a notice, in one of three states. Queued: it waits to reach the
+//! Skipper. Delivered: it reached the Skipper's context, in a `[watch]`
+//! message or from `skiff inbox`. Processed: the Skipper acted. A fact that
+//! is no longer true is processed with no ack: [`sync`] removes its row. A
+//! delivered fact that is not processed goes in again, [`REPEATS`] times,
+//! and then the person is told.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -16,6 +23,32 @@ pub struct Entry {
     /// The fact's key. `None`: a note a command left.
     pub key: Option<String>,
     pub text: String,
+}
+
+/// How often a delivered notice that is not processed goes in again.
+pub const REPEATS: i64 = 3;
+/// The wait before the first repeat, after the Skipper's turn ended. Each
+/// later wait is twice the one before: 2, 4 and 8 minutes.
+pub const REPEAT_MS: i64 = 2 * 60 * 1000;
+/// A notice that could not be delivered for this long is told to the person.
+pub const UNDELIVERED_S: i64 = 10 * 60;
+/// The key of the notice a Skipper of generation `gen` gets for the work
+/// that was open when it started.
+pub fn recovery_key(gen: i64) -> String {
+    format!("recovery:{gen}")
+}
+
+/// One notice that is not processed, as `skiff inbox` and `skiff status` show it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Notice {
+    pub id: i64,
+    pub text: String,
+    /// It reached the Skipper. Else it is queued.
+    pub delivered: bool,
+    /// The person was told of it.
+    pub escalated: bool,
+    /// Seconds since it was queued, or since it was delivered.
+    pub age_s: i64,
 }
 
 /// Opens the outbox of the ledger at `file`. `None`: no ledger yet, so
@@ -64,19 +97,145 @@ pub fn note(db: &Connection, owner: &str, text: &str) -> Result<()> {
 
 /// The rows of `owner` that wait, oldest first.
 pub fn waiting(db: &Connection, owner: &str) -> Result<Vec<Entry>> {
-    let mut st = db.prepare("SELECT id, key, text FROM outbox WHERE owner = ?1 AND delivered_at IS NULL ORDER BY id")?;
+    let mut st = db.prepare("SELECT id, key, text FROM outbox WHERE owner = ?1 AND delivered_at IS NULL AND processed_at IS NULL ORDER BY id")?;
     let it = st.query_map([owner], |r| Ok(Entry { id: r.get(0)?, key: r.get(1)?, text: r.get(2)? }))?;
     Ok(it.collect::<rusqlite::Result<_>>()?)
 }
 
-/// The Skipper took the message that carried the rows `ids`: a fact keeps
-/// its row, marked, so it is not told again while it is true; a note goes.
-pub fn delivered(db: &mut Connection, ids: &[i64]) -> Result<()> {
+/// The Skipper of generation `gen` took the message that carried the rows
+/// `ids`, or `skiff inbox` printed them: a fact keeps its row, marked
+/// delivered, so it is not told again while it is true; a note goes. A row
+/// that went in again counts one more repeat.
+pub fn delivered(db: &mut Connection, ids: &[i64], gen: Option<i64>) -> Result<()> {
     let tx = db.transaction()?;
     for id in ids {
         tx.execute("DELETE FROM outbox WHERE id = ?1 AND key IS NULL", [id])?;
-        tx.execute(&format!("UPDATE outbox SET delivered_at = {NOW} WHERE id = ?1"), [id])?;
+        tx.execute(
+            &format!("UPDATE outbox SET repeats = CASE WHEN delivered_at IS NULL THEN repeats ELSE coalesce(repeats, 0) + 1 END, delivered_at = {NOW}, next_at = NULL, told_gen = ?2 WHERE id = ?1"),
+            params![id, gen],
+        )?;
     }
     tx.commit()?;
     Ok(())
+}
+
+/// Sets when each delivered fact of `owner` that is not processed is due
+/// again, once the Skipper's turn ended at `ended` (Unix ms): the later of
+/// that and its delivery, plus the wait for its next repeat. After the last
+/// repeat it is due at once, for the person. A row with a time keeps it.
+pub fn schedule(db: &Connection, owner: &str, ended: i64) -> Result<()> {
+    db.execute(
+        "UPDATE outbox SET next_at = max(?2, CAST(strftime('%s', delivered_at) AS INTEGER) * 1000)
+           + CASE WHEN coalesce(repeats, 0) >= ?3 THEN 0 ELSE ?4 * (1 << coalesce(repeats, 0)) END
+         WHERE owner = ?1 AND key IS NOT NULL AND delivered_at IS NOT NULL AND processed_at IS NULL AND next_at IS NULL",
+        params![owner, ended, REPEATS, REPEAT_MS],
+    )?;
+    Ok(())
+}
+
+/// The delivered facts of `owner` that are not processed and are due again
+/// at `now` (Unix ms), oldest first.
+pub fn due(db: &Connection, owner: &str, now: i64) -> Result<Vec<Entry>> {
+    let mut st = db.prepare(
+        "SELECT id, key, text FROM outbox WHERE owner = ?1 AND key IS NOT NULL AND delivered_at IS NOT NULL AND processed_at IS NULL
+         AND coalesce(repeats, 0) < ?2 AND next_at <= ?3 ORDER BY id",
+    )?;
+    let it = st.query_map(params![owner, REPEATS, now], |r| Ok(Entry { id: r.get(0)?, key: r.get(1)?, text: r.get(2)? }))?;
+    Ok(it.collect::<rusqlite::Result<_>>()?)
+}
+
+/// The notices of `owner` to tell the person of now, each once: a fact
+/// that went in again [`REPEATS`] times and is still not processed, and a
+/// notice that could not be delivered for [`UNDELIVERED_S`].
+pub fn to_escalate(db: &Connection, owner: &str, now: i64) -> Result<Vec<Entry>> {
+    let mut st = db.prepare(
+        "SELECT id, key, text FROM outbox WHERE owner = ?1 AND processed_at IS NULL AND escalated_at IS NULL AND (
+           (delivered_at IS NOT NULL AND coalesce(repeats, 0) >= ?2 AND next_at <= ?3)
+           OR (delivered_at IS NULL AND CAST(strftime('%s', 'now') AS INTEGER) - CAST(strftime('%s', at) AS INTEGER) >= ?4)
+         ) ORDER BY id",
+    )?;
+    let it = st.query_map(params![owner, REPEATS, now, UNDELIVERED_S], |r| Ok(Entry { id: r.get(0)?, key: r.get(1)?, text: r.get(2)? }))?;
+    Ok(it.collect::<rusqlite::Result<_>>()?)
+}
+
+/// The person was told of the rows `ids`.
+pub fn escalated(db: &Connection, ids: &[i64]) -> Result<()> {
+    for id in ids {
+        db.execute(&format!("UPDATE outbox SET escalated_at = {NOW} WHERE id = ?1"), [id])?;
+    }
+    Ok(())
+}
+
+/// The Skipper of `owner` now has generation `gen`: each delivered notice
+/// that is not processed, and that a Skipper of another generation took, is
+/// queued again. That Skipper's context is gone. Returns how many.
+pub fn requeue(db: &Connection, owner: &str, gen: i64) -> Result<usize> {
+    Ok(db.execute(
+        "UPDATE outbox SET delivered_at = NULL, repeats = NULL, next_at = NULL, told_gen = NULL
+         WHERE owner = ?1 AND delivered_at IS NOT NULL AND processed_at IS NULL AND told_gen IS NOT NULL AND told_gen <> ?2",
+        params![owner, gen],
+    )?)
+}
+
+/// The recovery notice of `owner`'s Skipper of generation `gen`: `None`
+/// when it has none yet, else whether the row still waits.
+pub fn recovery(db: &Connection, owner: &str, gen: i64) -> Result<Option<bool>> {
+    use rusqlite::OptionalExtension;
+    Ok(db
+        .query_row("SELECT delivered_at IS NULL AND processed_at IS NULL FROM outbox WHERE owner = ?1 AND key = ?2", params![owner, recovery_key(gen)], |r| r.get(0))
+        .optional()?)
+}
+
+/// Adds the recovery row of `owner`'s Skipper of generation `gen`, and
+/// removes the one of an older generation. `text`: the notice to tell.
+/// `None`: nothing was open, so the row is there, processed, and tells
+/// nothing: it only keeps a later start of this generation from a notice.
+pub fn add_recovery(db: &mut Connection, owner: &str, gen: i64, text: Option<&str>) -> Result<()> {
+    let tx = db.transaction()?;
+    tx.execute("DELETE FROM outbox WHERE owner = ?1 AND key LIKE 'recovery:%'", [owner])?;
+    match text {
+        Some(text) => tx.execute(&format!("INSERT INTO outbox (owner, key, text, at) VALUES (?1, ?2, ?3, {NOW})"), params![owner, recovery_key(gen), text])?,
+        None => tx.execute(
+            &format!("INSERT INTO outbox (owner, key, text, at, delivered_at, processed_at, told_gen) VALUES (?1, ?2, '', {NOW}, {NOW}, {NOW}, ?3)"),
+            params![owner, recovery_key(gen), gen],
+        )?,
+    };
+    tx.commit()?;
+    Ok(())
+}
+
+/// The notices of `owner` that are not processed, oldest first.
+pub fn open_notices(db: &Connection, owner: &str) -> Result<Vec<Notice>> {
+    let mut st = db.prepare(
+        "SELECT id, text, delivered_at IS NOT NULL, escalated_at IS NOT NULL,
+                CAST(strftime('%s', 'now') AS INTEGER) - CAST(strftime('%s', coalesce(delivered_at, at)) AS INTEGER)
+         FROM outbox WHERE owner = ?1 AND processed_at IS NULL ORDER BY id",
+    )?;
+    let it = st.query_map([owner], |r| Ok(Notice { id: r.get(0)?, text: r.get(1)?, delivered: r.get(2)?, escalated: r.get(3)?, age_s: r.get(4)? }))?;
+    Ok(it.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Each owner with a notice that is not processed, in the order of its
+/// oldest one.
+pub fn owners(db: &Connection) -> Result<Vec<String>> {
+    let mut st = db.prepare("SELECT owner FROM outbox WHERE processed_at IS NULL GROUP BY owner ORDER BY min(id)")?;
+    let it = st.query_map([], |r| r.get(0))?;
+    Ok(it.collect::<rusqlite::Result<_>>()?)
+}
+
+/// `skiff inbox ack`: the Skipper of `owner` acted on the notices `ids`. A
+/// fact keeps its row, processed, so it is not told again while it is true;
+/// a note goes. Returns the ids that are not open notices of `owner`.
+pub fn ack(db: &mut Connection, owner: &str, ids: &[i64]) -> Result<Vec<i64>> {
+    let tx = db.transaction()?;
+    let mut unknown = Vec::new();
+    for id in ids {
+        let n = tx.execute("DELETE FROM outbox WHERE id = ?1 AND owner = ?2 AND key IS NULL", params![id, owner])?
+            + tx.execute(&format!("UPDATE outbox SET processed_at = {NOW}, delivered_at = coalesce(delivered_at, {NOW}) WHERE id = ?1 AND owner = ?2 AND processed_at IS NULL"), params![id, owner])?;
+        if n == 0 {
+            unknown.push(*id);
+        }
+    }
+    tx.commit()?;
+    Ok(unknown)
 }
