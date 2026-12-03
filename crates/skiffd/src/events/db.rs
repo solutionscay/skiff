@@ -59,6 +59,17 @@ pub(super) struct Db {
     marked: bool,
 }
 
+/// `SQLITE_FULL`: the file cannot grow.
+pub(super) fn is_full(e: &rusqlite::Error) -> bool {
+    matches!(e, rusqlite::Error::SqliteFailure(f, _) if f.code == ErrorCode::DiskFull)
+}
+
+/// An I/O or open error. SQLite keeps no system error, so the free space
+/// says whether it is the full disk.
+pub(super) fn is_io(e: &rusqlite::Error) -> bool {
+    matches!(e, rusqlite::Error::SqliteFailure(f, _) if matches!(f.code, ErrorCode::SystemIoFailure | ErrorCode::CannotOpen))
+}
+
 fn classify(e: rusqlite::Error) -> OpenError {
     match &e {
         rusqlite::Error::SqliteFailure(f, _) if matches!(f.code, ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase) => OpenError::Damaged(e.to_string()),
@@ -191,6 +202,19 @@ impl Db {
         self.marked = true;
         self.head = head;
         Ok(head)
+    }
+
+    /// Folds the WAL into the file and cuts it to nothing.
+    pub fn fold(&self) {
+        let _ = self.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+    }
+
+    /// The file takes no page past the `pages` it has, so a commit that
+    /// needs one gets `SQLITE_FULL`, as on a full disk.
+    #[cfg(test)]
+    pub fn no_more_pages(&self) {
+        let pages: i64 = self.conn.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap_or(0);
+        let _ = self.conn.query_row(&format!("PRAGMA max_page_count = {pages}"), [], |_| Ok(()));
     }
 
     /// Marks the close clean and folds the WAL into the file.

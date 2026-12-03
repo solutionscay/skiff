@@ -372,6 +372,10 @@ pub struct SessionPool {
     /// Held shared by each change to sessions or groups and each process
     /// spawn. A reload takes it alone once, to wait for those in flight.
     changes: RwLock<()>,
+    /// Held for one write of the workspace file, from the copy to the
+    /// rename, so two writes never share the temp file and the newest copy
+    /// is the last one written. Never taken with `changes` held (#333).
+    saving: Mutex<()>,
     /// One reload at a time.
     reload: Mutex<()>,
     /// The listening socket's fd, which a reload hands over. -1 when unset.
@@ -413,6 +417,7 @@ impl Default for SessionPool {
             dirty: Notify::new(),
             reloading: AtomicBool::new(false),
             changes: RwLock::new(()),
+            saving: Mutex::new(()),
             reload: Mutex::new(()),
             listener: AtomicI32::new(-1),
             coordinator: Mutex::new(None),

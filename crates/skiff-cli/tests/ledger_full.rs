@@ -47,6 +47,12 @@ fn uids(d: &Path) -> Vec<String> {
     v.as_array().unwrap().iter().map(|r| r["uid"].as_str().unwrap().to_string()).collect()
 }
 
+/// How many rows the ledger's journal has.
+fn journal_rows(d: &Path) -> i64 {
+    let db = rusqlite::Connection::open_with_flags(d.join("ledger.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    db.query_row("SELECT count(*) FROM journal", [], |r| r.get(0)).unwrap()
+}
+
 #[test]
 fn a_full_ledger_exits_13_in_plain_words_and_leaves_nothing_behind() {
     let d = scratch("add");
@@ -64,8 +70,9 @@ fn a_full_ledger_exits_13_in_plain_words_and_leaves_nothing_behind() {
     assert!(!err.contains("disk I/O error") && !err.contains("database or disk is full"), "{err}");
     assert!(full.stdout.is_empty(), "a failed add prints no row");
 
-    // No row, and the next command works with no repair.
+    // No row and no journal row, and the next command works with no repair.
     assert_eq!(uids(&d.0), before);
+    assert_eq!(journal_rows(&d.0), 1, "the journal has the first plan only");
     let next = ledger(&d.0, &["add", "--plan", "--task", "the second plan"], None);
     assert!(next.status.success(), "{}", String::from_utf8_lossy(&next.stderr));
     assert_eq!(uids(&d.0).len(), 2);

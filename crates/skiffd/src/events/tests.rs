@@ -70,3 +70,21 @@ fn a_newer_file_is_left_alone_and_a_damaged_one_is_proved() {
     std::fs::write(&path, bytes).unwrap();
     assert!(matches!(Db::open(&path), Err(OpenError::Damaged(_))));
 }
+
+/// #325: a file that cannot grow gives `SQLITE_FULL`, which is the full
+/// disk. The commit that fails leaves no part of its batch, and the next
+/// commit works when the file can grow again.
+#[test]
+fn a_commit_that_gets_sqlite_full_is_the_full_disk_and_leaves_no_part() {
+    let path = scratch("full");
+    let mut db = Db::open(&path).unwrap();
+    assert_eq!(db.commit(&[row("a")], &[], &[], 1, || ()).unwrap(), 1);
+    db.no_more_pages();
+    let many: Vec<Row> = (0..400).map(|i| row(&format!("b{i}"))).collect();
+    let e = db.commit(&many, &[("sub".to_string(), 1)], &[], 2, || ()).unwrap_err();
+    assert!(super::db::is_full(&e), "{e}");
+    assert_eq!((db.head, db.read(0, 500, &[]).unwrap().len(), db.cursors().len()), (1, 1, 0));
+    drop(db);
+    let mut db = Db::open(&path).unwrap();
+    assert_eq!(db.commit(&many, &[], &[], 3, || ()).unwrap(), 401);
+}
