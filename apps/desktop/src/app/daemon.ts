@@ -357,11 +357,13 @@ function reposStale(paths?: Iterable<string>) {
 /**
  * Reads again only the projects that hold `paths`: an agent that stops in
  * one project runs git in that project alone. A project that reads the same
- * keeps its object, so place() keeps its cache.
+ * keeps its object, so place() keeps its cache. A project with an error is
+ * read again too: it holds no worktree, and its folder may be readable now
+ * (#327), as when the window is back from System Settings.
  */
 async function reloadProjectsOf(paths: Set<string>) {
   // A plain folder has no git to read after a turn. A full read still finds a new .git.
-  const names = S.projects.filter((p) => !isFolder(p) && p.worktrees.some((w) => paths.has(w.path))).map((p) => p.name);
+  const names = S.projects.filter((p) => p.error || (!isFolder(p) && p.worktrees.some((w) => paths.has(w.path)))).map((p) => p.name);
   if (!names.length) return;
   const route = pageRoute();
   const seq = projectsSeq;

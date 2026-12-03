@@ -278,3 +278,44 @@ test("a new session outside every project reads the projects in full, once per f
   await flush();
   assert.equal(reads(), 2);
 });
+
+/** #327: a project with an error holds no worktree, so a read of the
+ *  worktrees that changed never named it, and its error stayed until a
+ *  restart. Window focus reads it again, and a fixed folder clears. */
+test("window focus reads a project with an error again, and a fixed folder clears", async () => {
+  const listeners: Record<string, (() => void)[]> = {};
+  const timers: (() => void)[] = [];
+  const S: any = {
+    agents: [{ id: "a" }], closedProjects: [], projectsError: null, selectedProject: null, dataState: "ready", dataNote: null,
+    projects: [
+      { name: "web", path: "/srv/web", closed: false, error: null, worktrees: [{ path: "/srv/web", branch: "main" }] },
+      { name: "docs", path: "/srv/docs", closed: false, error: "fatal: Unable to read current working directory: Operation not permitted", worktrees: [] },
+    ],
+  };
+  const asked: string[] = [];
+  const p = page({
+    remote: false,
+    caps: ["projects"],
+    S,
+    window: { addEventListener: (k: string, f: () => void) => (listeners[k] ??= []).push(f), setTimeout: (run: () => void) => timers.push(run), clearTimeout() {} },
+    imports: {
+      "@tauri-apps/api/core": {
+        invoke: async (cmd: string, args: any) => {
+          if (cmd !== "get_project") return;
+          asked.push(args.name);
+          return { name: args.name, path: `/srv/${args.name}`, closed: false, error: null, worktrees: [{ path: `/srv/${args.name}`, branch: "main" }] };
+        },
+        Channel: class {},
+      },
+      "./stateQueries": { place: () => null, currentWorktree: () => null, awayPlaces: () => [] },
+      "../workspace/model": { isFolder: (x: any) => x.kind === "folder", taskTitle: () => "" },
+    },
+  });
+  void p.mod;
+  for (const f of listeners.focus ?? []) f();
+  timers.shift()!();
+  await flush();
+  assert.deepEqual(asked, ["docs"], "only the project with an error: no worktree of web changed");
+  assert.equal(S.projects.find((x: any) => x.name === "docs").error, null);
+  assert.deepEqual(S.projects.find((x: any) => x.name === "docs").worktrees.map((w: any) => w.path), ["/srv/docs"]);
+});

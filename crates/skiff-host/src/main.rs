@@ -6,6 +6,8 @@
 //! One skiff-host runs per computer, beside the one skiffd; the newer app
 //! replaces an older one. It starts nothing and stops nothing else; SIGTERM
 //! or SIGINT end only this process. At start it makes the agent folder.
+//! This Mac's own service (`--this-mac`) ends with the app that started it,
+//! so the next app run starts its own (#327).
 use std::{path::PathBuf, sync::Arc};
 
 use anyhow::{bail, Context, Result};
@@ -43,6 +45,8 @@ fn main() -> Result<()> {
         eprintln!("skiff-host: sync skiff-cli skill: {e:#}");
     }
     let path = skiff_core::socket::data_socket(&session);
+    // Read before anything else can run: the app that started this service.
+    let parent = this_mac.then(std::os::unix::process::parent_id);
     tokio::runtime::Runtime::new()?.block_on(async move {
         let (listener, socket) = skiff_host::bind(&path).await?;
         eprintln!(
@@ -58,9 +62,30 @@ fn main() -> Result<()> {
             r = skiff_host::serve(listener, hello) => r.context("accept"),
             _ = term.recv() => Ok(()),
             _ = int.recv() => Ok(()),
+            _ = parent_gone(parent) => {
+                eprintln!("skiff-host: the app that started it quit; it stops");
+                Ok(())
+            }
         };
         // Only its own socket, if the path still names it.
         socket.release();
         result
     })
+}
+
+/// Resolves once the process that started this one is gone: its parent is
+/// then another process (launchd or init). Never resolves for `None`.
+///
+/// This Mac's service outlived its app before #327. The next app run used
+/// that orphan, whose project reads then failed in ~/Documents ("Operation
+/// not permitted") until it was stopped.
+async fn parent_gone(parent: Option<u32>) {
+    let Some(parent) = parent else { return std::future::pending().await };
+    let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
+    loop {
+        tick.tick().await;
+        if std::os::unix::process::parent_id() != parent {
+            return;
+        }
+    }
 }

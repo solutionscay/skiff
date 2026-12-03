@@ -90,7 +90,9 @@ pub(super) const DATA_START_WAIT: Duration = Duration::from_secs(10);
 
 /// Only for a local endpoint: `_local` proves it. Starts this Mac's
 /// data-plane service for the skiffd at `session`, on that socket's state.
-/// A second start finds the first one listening and exits.
+/// A second start finds the first one listening and exits. With
+/// `--this-mac` it stops when this app quits, so the next run never uses
+/// it (#327).
 pub(super) fn spawn_data_service(_local: &ProcessControl, session: &std::path::Path) -> anyhow::Result<()> {
     let mut cmd = std::process::Command::new(data_binary());
     cmd.arg("--session-socket").arg(session).arg("--this-mac");
@@ -100,8 +102,8 @@ pub(super) fn spawn_data_service(_local: &ProcessControl, session: &std::path::P
 
 /// Waits for the data service on a thread of its own, so one that exits or
 /// is stopped leaves no zombie under the app. Waiting changes nothing else:
-/// the service keeps its own process group, outlives the app and is never
-/// signalled from here.
+/// the service keeps its own process group and is never signalled from
+/// here; it stops by itself when the app quits.
 pub(super) fn reap(mut child: std::process::Child) {
     let _ = std::thread::Builder::new().name("skiff-host reaper".into()).spawn(move || {
         let _ = child.wait();
