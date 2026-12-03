@@ -78,8 +78,8 @@ impl Project {
         let mut kind = ProjectKind::Git;
         let (worktrees, error) = if p.closed {
             (Vec::new(), None)
-        } else if !p.path.is_dir() {
-            (Vec::new(), Some(format!("{} does not exist", p.path.display())))
+        } else if let Some(why) = folder_error(&p.path) {
+            (Vec::new(), Some(why))
         } else {
             match git::list_worktrees(&p.path) {
                 Ok(w) => (w, None),
@@ -111,6 +111,18 @@ impl Project {
             theme: p.theme.clone(),
             files: p.files.unwrap_or(kind == ProjectKind::Folder),
         }
+    }
+}
+
+/// Why `path` is not a folder Skiff can read: absent, a file, or one the
+/// system refuses to show (permissions, or macOS privacy settings). `None`
+/// for a folder.
+fn folder_error(path: &Path) -> Option<String> {
+    match std::fs::metadata(path) {
+        Ok(m) if m.is_dir() => None,
+        Ok(_) => Some(format!("{} is not a folder", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(format!("{} does not exist", path.display())),
+        Err(e) => Some(format!("Skiff cannot read {}: {e}", path.display())),
     }
 }
 
@@ -552,4 +564,31 @@ pub fn same_path(a: &Path, b: &Path) -> bool {
             (a.canonicalize(), b.canonicalize()),
             (Ok(x), Ok(y)) if x == y
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #327: "does not exist" only for a path that does not exist; a file
+    /// and a folder the system refuses say so.
+    #[test]
+    fn a_denied_folder_or_a_file_does_not_read_as_missing() {
+        let dir = std::env::temp_dir().join(format!("skiff-folder-error-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("locked/inside")).unwrap();
+        std::fs::write(dir.join("file"), "x").unwrap();
+        assert_eq!(folder_error(&dir), None);
+        assert_eq!(folder_error(&dir.join("gone")), Some(format!("{} does not exist", dir.join("gone").display())));
+        assert_eq!(folder_error(&dir.join("file")), Some(format!("{} is not a folder", dir.join("file").display())));
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.join("locked"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Root reads any folder: only an ordinary account sees the refusal.
+        if std::fs::metadata(dir.join("locked/inside")).is_err() {
+            let why = folder_error(&dir.join("locked/inside")).unwrap();
+            assert!(why.starts_with("Skiff cannot read ") && !why.contains("does not exist"), "{why}");
+        }
+        std::fs::set_permissions(dir.join("locked"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
