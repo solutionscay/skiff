@@ -171,6 +171,7 @@ const SCAN: Duration = Duration::from_millis(100);
 
 pub struct Session {
     scope: Option<String>,
+    processes: Mutex<Option<cleanup::Pending>>,
     info: Mutex<SessionInfo>,
     pty: Pty,
     /// Input for the writer thread. A program that stops reading its input

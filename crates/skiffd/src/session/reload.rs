@@ -132,6 +132,8 @@ struct Meta {
 struct SessionMeta {
     #[serde(default)]
     scope: Option<String>,
+    #[serde(default)]
+    processes: Option<super::cleanup::Pending>,
     info: SessionInfo,
     /// The PTY master, inherited at this number.
     fd: i32,
@@ -296,6 +298,7 @@ impl SessionPool {
             };
             metas.push(SessionMeta {
                 scope: s.scope.clone(),
+                processes: s.processes.lock().unwrap().clone(),
                 // Watchers register again on the new process.
                 info: SessionInfo { watch: None, ..s.info() },
                 fd: s.pty.raw_fd(),
@@ -443,6 +446,7 @@ impl SessionPool {
         }
         let session = Arc::new(Session {
             scope: m.scope,
+            processes: Mutex::new(m.processes.or_else(|| info.pid.filter(|_| !m.done).and_then(super::cleanup::Pending::capture))),
             pty,
             input,
             queued,

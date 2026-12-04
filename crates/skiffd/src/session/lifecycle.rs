@@ -125,6 +125,7 @@ impl SessionPool {
         let (output, _) = broadcast::channel(4096);
         let session = Arc::new(Session {
             scope,
+            processes: Mutex::new(pid.and_then(super::cleanup::Pending::capture)),
             info: Mutex::new(info.clone()),
             pty,
             input,
@@ -368,6 +369,11 @@ impl SessionPool {
     /// wait; the exit is reaped and recorded in one step, before or after.
     fn reap(&self, session: &Arc<Session>, sid: &str) {
         let pid = session.info.lock().unwrap().pid;
+        if session.scope.is_none() {
+            if let Some(job) = session.processes.lock().unwrap().as_mut() {
+                job.refresh();
+            }
+        }
         let (code, signaled) = loop {
             session.park_point();
             let Some(pid) = pid else { break (None, false) };
@@ -445,13 +451,13 @@ impl SessionPool {
             .remove(id)
             .ok_or_else(|| anyhow!("no such session: {id}"))?;
         // A reaped pid can belong to another process by now.
-        let (pid, cwd) = {
+        let cwd = {
             let info = session.info.lock().unwrap();
             publish::log(SESSION_REMOVED, &info, serde_json::json!({}));
-            (info.pid.filter(|_| info.state != SessionState::Done), info.cwd.clone())
+            info.cwd.clone()
         };
         if !super::scope::stop(session.scope.as_deref()) {
-            if let Some(job) = pid.and_then(super::cleanup::Pending::capture) {
+            if let Some(job) = session.processes.lock().unwrap().take() {
                 super::cleanup::remove(&self.cleanup, job);
             }
         }

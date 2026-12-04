@@ -1,5 +1,5 @@
 //! Signal the PTY group and remember descendants that have left it.
-use super::away::Tree;
+use super::away::proc;
 use serde::{Deserialize, Serialize};
 use skiff_core::session::now_ms;
 use std::{
@@ -46,20 +46,39 @@ impl Pending {
     pub fn capture(leader: u32) -> Option<Self> {
         let mut pending = Self {
             leader,
-            deadline: now_ms() + 3000,
+            deadline: 0,
             members: BTreeMap::new(),
         };
         pending.members.insert(leader, started(leader)?);
         Some(pending)
     }
 
-    fn signal(&mut self, signal: i32) {
+    // Before reaping the leader, keep job-control groups and reparented jobs
+    // that still belong to its POSIX session. Only a known member can identify
+    // the session after its leader exits and its PID becomes reusable.
+    pub fn refresh(&mut self) {
         self.members
             .retain(|&pid, birth| started(pid) == Some(*birth));
-        let mut tree = Tree::default();
+        if self.members.is_empty() {
+            return;
+        }
+        let tree = proc::children();
+        if self
+            .members
+            .keys()
+            .any(|&pid| unsafe { libc::getsid(pid as i32) } == self.leader as i32)
+        {
+            for &pid in tree.values().flatten() {
+                if unsafe { libc::getsid(pid as i32) } == self.leader as i32 {
+                    if let Some(birth) = started(pid) {
+                        self.members.insert(pid, birth);
+                    }
+                }
+            }
+        }
         let mut stack: Vec<_> = self.members.keys().copied().collect();
         while let Some(pid) = stack.pop() {
-            for child in tree.children(pid) {
+            for &child in tree.get(&pid).into_iter().flatten() {
                 if let std::collections::btree_map::Entry::Vacant(entry) = self.members.entry(child)
                 {
                     if let Some(birth) = started(child) {
@@ -69,6 +88,10 @@ impl Pending {
                 }
             }
         }
+    }
+
+    fn signal(&mut self, signal: i32) {
+        self.refresh();
         // A member still in the group pins the group ID against reuse.
         if self.members.iter().any(|(&pid, birth)| {
             started(pid) == Some(*birth)
@@ -87,6 +110,7 @@ impl Pending {
 pub(super) type Queue = Arc<Mutex<Vec<Pending>>>;
 
 pub(super) fn remove(queue: &Queue, mut job: Pending) {
+    job.deadline = now_ms() + 3000;
     job.signal(libc::SIGHUP);
     schedule(queue, vec![job]);
 }
