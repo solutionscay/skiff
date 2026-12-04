@@ -25,11 +25,12 @@ mod write;
 pub use delivery::{end_reports, end_reports_uncertain, start_reports, Evidence};
 pub use paths::results_dir;
 use paths::{label, make_work_folder, new_uid, result_in, work_folder};
-pub use read::{
-    close_gone, gone_unreported, handed_back, handoffs_ready, open_tasks, plan_tasks, unreported, Ready, Swept,
+pub(crate) use read::{
+    gone_unreported, handed_back, handoffs_ready_in, open_tasks, open_tasks_in, plan_tasks, sweep_in, unreported, Ready,
 };
 #[cfg(test)]
-use read::{close_gone_in, handoffs_ready_in, open_tasks_at, sweep, unreported_at};
+use read::{close_gone_in, open_tasks_at, sweep, unreported_at};
+pub(crate) use schema::identity;
 pub use schema::{full, low};
 use schema::NOW;
 #[cfg(test)]
@@ -60,7 +61,7 @@ fn open() -> Result<Connection> {
     schema::open()
 }
 
-fn open_at(file: &Path) -> Result<Connection> {
+pub(crate) fn open_at(file: &Path) -> Result<Connection> {
     schema::open_at(file)
 }
 

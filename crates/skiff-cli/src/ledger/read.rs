@@ -28,20 +28,22 @@ pub(super) fn open_tasks_at(file: &Path) -> Result<Vec<Row>> {
         return Ok(Vec::new());
     }
     let db = super::open_at(file)?;
-    rows(&db, "WHERE kind IN ('task', 'handoff') AND state IN ('sent', 'pending', 'blocked')", None)
+    open_tasks_in(&db)
+}
+
+pub(crate) fn open_tasks_in(db: &Connection) -> Result<Vec<Row>> {
+    rows(db, "WHERE kind IN ('task', 'handoff') AND state IN ('sent', 'pending', 'blocked')", None)
 }
 
 /// The done tasks of `owner` the person was not told of yet. A flushed one
 /// needs no report. `skiff watch` names the count at its start. No `ledger.db` yet gives 0, and makes no file.
-pub fn unreported(owner: &str) -> Result<usize> {
-    unreported_at(&path()?, owner)
+#[cfg(test)]
+pub(super) fn unreported_at(file: &Path, owner: &str) -> Result<usize> {
+    if !file.exists() { return Ok(0); }
+    unreported(&super::open_at(file)?, owner)
 }
 
-pub(super) fn unreported_at(file: &Path, owner: &str) -> Result<usize> {
-    if !file.exists() {
-        return Ok(0);
-    }
-    let db = super::open_at(file)?;
+pub(crate) fn unreported(db: &Connection, owner: &str) -> Result<usize> {
     let n: i64 = db.query_row(
         "SELECT count(*) FROM tasks WHERE kind IN ('task', 'handoff') AND state = 'done' AND reported_at IS NULL AND flushed_at IS NULL AND owner = ?1",
         [owner],
@@ -96,19 +98,10 @@ pub struct Swept {
 
 /// [`close_gone_in`], then [`auto_close`]: a task whose session closed closes
 /// its work when nothing else holds it.
-fn sweep_in(db: &mut Connection, here: &Path, all: &[SessionInfo]) -> Result<Swept> {
+pub(crate) fn sweep_in(db: &mut Connection, here: &Path, all: &[SessionInfo]) -> Result<Swept> {
     let gone = close_gone_in(db, here, all)?;
     let closed = auto_close(db)?;
     Ok(Swept { gone, closed })
-}
-
-/// The sweep for `skiff watch`, which runs it only when the list is full. No `ledger.db` yet does nothing, and makes no file.
-pub fn close_gone(here: &Path, all: &[SessionInfo]) -> Result<Swept> {
-    let file = path()?;
-    if !file.exists() {
-        return Ok(Swept::default());
-    }
-    sweep_in(&mut super::open_at(&file)?, here, all)
 }
 
 /// The sweep for `ledger ls` and `show`, with [`full_list`]. It says what it
@@ -127,38 +120,25 @@ pub(super) fn sweep(db: &mut Connection, here: &Path, all: Option<&[SessionInfo]
 
 /// The tasks skiff set done because their sessions closed, not yet reported
 /// and not flushed.
-/// No `ledger.db` yet gives none, and makes no file.
-pub fn gone_unreported() -> Result<Vec<Row>> {
-    let file = path()?;
-    if !file.exists() {
-        return Ok(Vec::new());
-    }
-    rows(&super::open_at(&file)?, "WHERE kind IN ('task', 'handoff') AND state = 'done' AND gone_at IS NOT NULL AND reported_at IS NULL AND flushed_at IS NULL", None)
+pub(crate) fn gone_unreported(db: &Connection) -> Result<Vec<Row>> {
+    rows(db, "WHERE kind IN ('task', 'handoff') AND state = 'done' AND gone_at IS NOT NULL AND reported_at IS NULL AND flushed_at IS NULL", None)
 }
 
 /// The tasks of each plan that is not closed, in any state, oldest first.
 /// `skiff watch` holds a plan task's idle line until every one of them
-/// ended. No `ledger.db` yet gives none, and makes no file.
-pub fn plan_tasks() -> Result<Vec<Row>> {
-    let file = path()?;
-    if !file.exists() {
-        return Ok(Vec::new());
-    }
+/// ended.
+pub(crate) fn plan_tasks(db: &Connection) -> Result<Vec<Row>> {
     rows(
-        &super::open_at(&file)?,
+        db,
         "WHERE kind IN ('task', 'handoff') AND parent IN (SELECT uid FROM tasks WHERE kind = 'plan' AND closed_at IS NULL)",
         None,
     )
 }
 
 /// The hand-offs a project Skipper set done, not yet reported and not flushed: the grand
-/// Skipper's watcher tells it each once. No `ledger.db` yet gives none.
-pub fn handed_back() -> Result<Vec<Row>> {
-    let file = path()?;
-    if !file.exists() {
-        return Ok(Vec::new());
-    }
-    rows(&super::open_at(&file)?, "WHERE kind = 'handoff' AND state = 'done' AND gone_at IS NULL AND reported_at IS NULL AND flushed_at IS NULL", None)
+/// Skipper's watcher tells it each once.
+pub(crate) fn handed_back(db: &Connection) -> Result<Vec<Row>> {
+    rows(db, "WHERE kind = 'handoff' AND state = 'done' AND gone_at IS NULL AND reported_at IS NULL AND flushed_at IS NULL", None)
 }
 
 /// An open hand-off whose tasks all ended, and how they ended: each outcome
@@ -177,22 +157,9 @@ impl Ready {
     }
 }
 
-/// The open hand-offs with at least one task, every task done (tasks in a
-/// plan under the hand-off count; a plan row's own state does not): the project
-/// or fleet Skipper has only to report them. Each task has an outcome, or
-/// none when it was set done before outcomes. `skiff watch` tells that
-/// Skipper once. No `ledger.db` yet gives none.
-pub fn handoffs_ready() -> Result<Vec<Ready>> {
-    let file = path()?;
-    if !file.exists() {
-        return Ok(Vec::new());
-    }
-    handoffs_ready_in(&super::open_at(&file)?)
-}
-
 const UNDER: &str = "t.kind = 'task' AND (t.parent = tasks.uid OR t.parent IN (SELECT p.uid FROM tasks p WHERE p.kind = 'plan' AND p.parent = tasks.uid))";
 
-pub(super) fn handoffs_ready_in(db: &Connection) -> Result<Vec<Ready>> {
+pub(crate) fn handoffs_ready_in(db: &Connection) -> Result<Vec<Ready>> {
     let ready = rows(
         db,
         &format!(

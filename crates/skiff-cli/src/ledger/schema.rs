@@ -114,12 +114,11 @@ pub(super) fn open() -> Result<Connection> {
 }
 
 /// Ledger files this process brought to the current shape, by path and
-/// inode. A long-running reader (`skiff watch` opens the ledger several times
-/// a step) runs the schema statements once per file, not on every open. A
-/// file moved aside and made again has a new inode, and is checked again.
+/// inode. Later opens skip the schema statements for the same file.
+/// A replacement ledger gets its own schema check.
 static READY: std::sync::Mutex<Vec<(std::path::PathBuf, u64, u64)>> = std::sync::Mutex::new(Vec::new());
 
-fn identity(file: &Path) -> Option<(u64, u64)> {
+pub(crate) fn identity(file: &Path) -> Option<(u64, u64)> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;

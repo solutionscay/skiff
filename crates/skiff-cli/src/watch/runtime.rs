@@ -51,6 +51,7 @@ pub(super) async fn run(socket: &Path, o: Options) -> Result<i32> {
         }
     }
     let mut ws = Watchers::default();
+    let mut reader = None;
     let mut build = Build::now();
     let mut lost: Option<Instant> = None;
     loop {
@@ -61,7 +62,7 @@ pub(super) async fn run(socket: &Path, o: Options) -> Result<i32> {
                 w.sent = None;
                 w.unregistered = false;
             }
-            match follow(&c, &o, &mut ws, &mut build).await {
+            match follow(&c, &o, &mut ws, &mut reader, &mut build).await {
                 Ok(code) => return Ok(code),
                 Err(e) => log(format!("lost skiffd: {e:#}")),
             }
@@ -159,7 +160,7 @@ impl Build {
 }
 
 /// One connection: a step on each event and each tick.
-pub(super) async fn follow(c: &Client, o: &Options, ws: &mut Watchers, build: &mut Option<Build>) -> Result<i32> {
+async fn follow(c: &Client, o: &Options, ws: &mut Watchers, reader: &mut Option<Reader>, build: &mut Option<Build>) -> Result<i32> {
     // Listen before the first read, so no change falls between the two.
     let mut events = c.events();
     let mut tick = interval(TICK);
@@ -197,7 +198,7 @@ pub(super) async fn follow(c: &Client, o: &Options, ws: &mut Watchers, build: &m
             pages = open_log(c).await;
         }
         if matching {
-            if let Some(code) = step(c, o, ws).await? {
+            if let Some(code) = step(c, o, ws, reader).await? {
                 return Ok(code);
             }
         }
@@ -275,20 +276,75 @@ pub(super) async fn follow(c: &Client, o: &Options, ws: &mut Watchers, build: &m
     }
 }
 
-/// The session list and ledger the last sweep saw: the same pair again has
-/// nothing to sweep.
-static SWEPT: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
+/// Kept across daemon reconnects. A new ledger file starts with an empty cache.
+struct Reader {
+    file: PathBuf,
+    identity: Option<(u64, u64)>,
+    db: rusqlite::Connection,
+    snapshot: Option<Snapshot>,
+    idle: Option<(Vec<SessionInfo>, String)>,
+}
 
-/// Every session's id and state, and the ledger file's stamp.
-fn sweep_key(all: &[SessionInfo]) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    for s in all {
-        s.id.hash(&mut h);
-        std::mem::discriminant(&s.state).hash(&mut h);
+struct Snapshot {
+    key: (i64, u64),
+    tasks: Vec<ledger::Row>,
+    gone: Vec<ledger::Row>,
+    handed: Vec<ledger::Row>,
+    plans: Vec<ledger::Row>,
+    ready: Vec<ledger::Ready>,
+}
+
+impl Reader {
+    fn current<'a>(slot: &'a mut Option<Self>, file: &Path) -> Result<Option<&'a mut Self>> {
+        if !file.try_exists()? {
+            *slot = None;
+            return Ok(None);
+        }
+        let identity = ledger::identity(file);
+        if slot.as_ref().is_none_or(|r| r.file != file || r.identity != identity) {
+            let db = ledger::open_at(file)?;
+            *slot = Some(Self { file: file.to_owned(), identity, db, snapshot: None, idle: None });
+        }
+        Ok(slot.as_mut())
     }
-    ledger::path().map(|p| skiff_client::ledger::stamp(&p)).unwrap_or_default().hash(&mut h);
-    h.finish()
+
+    fn refresh(&mut self, all: &[SessionInfo], gap: bool, here: &Path) -> Result<()> {
+        use std::hash::{Hash, Hasher};
+        let mut sessions = std::collections::hash_map::DefaultHasher::new();
+        gap.hash(&mut sessions);
+        for s in all {
+            s.id.hash(&mut sessions);
+            std::mem::discriminant(&s.state).hash(&mut sessions);
+        }
+        // Only compare versions read on this connection. Record the version before
+        // the queries so a concurrent commit always invalidates the next step.
+        let version = self.db.pragma_query_value(None, "data_version", |r| r.get(0))?;
+        let key = (version, sessions.finish());
+        if self.snapshot.as_ref().is_none_or(|s| s.key != key) {
+            self.idle = None;
+            if !gap {
+                let swept = ledger::sweep_in(&mut self.db, here, all)?;
+                for r in swept.gone {
+                    log(format!("task {} is done: its pane {} is gone", r.uid, print::short_id(r.pane_id.as_deref().unwrap_or(""))));
+                }
+                for r in swept.closed {
+                    log(format!("closed {} {}: every task in it is closed", r.kind, r.uid));
+                }
+            }
+            let tx = self.db.transaction()?;
+            let snapshot = Snapshot {
+                key,
+                tasks: ledger::open_tasks_in(&tx)?,
+                gone: ledger::gone_unreported(&tx)?,
+                handed: ledger::handed_back(&tx)?,
+                plans: ledger::plan_tasks(&tx)?,
+                ready: ledger::handoffs_ready_in(&tx)?,
+            };
+            tx.commit()?;
+            self.snapshot = Some(snapshot);
+        }
+        Ok(())
+    }
 }
 
 /// The watcher's subscription to the event log.
@@ -328,7 +384,7 @@ pub(super) fn targets(all: &[SessionInfo]) -> Vec<(String, &SessionInfo)> {
 /// Reads the ledger and the session list, tells what is new, and delivers
 /// each coordinator's held lines when it can take them. Each line goes to
 /// the coordinator that owns the task. `Some` stops the watcher.
-pub(super) async fn step(c: &Client, o: &Options, ws: &mut Watchers) -> Result<Option<i32>> {
+async fn step(c: &Client, o: &Options, ws: &mut Watchers, reader: &mut Option<Reader>) -> Result<Option<i32>> {
     let list = c.session_list().await?;
     // The daemon says a missing session means nothing: no sweep, and no "gone" line.
     let gap = list.gap();
@@ -352,99 +408,54 @@ pub(super) async fn step(c: &Client, o: &Options, ws: &mut Watchers) -> Result<O
     // next tick reads again. An empty list would forget the open panes.
     let here = skiff_core::state::socket();
     let unknown = |r: &ledger::Row| gap.is_some() && r.pane_id.as_deref().is_some_and(|p| !all.iter().any(|s| s.id.starts_with(p)));
-    // The sweep only changes something when a pane ended or the ledger
-    // changed: an idle step skips its two write transactions.
-    let sweep = sweep_key(&all);
-    let swept = if gap.is_some() || *SWEPT.lock().unwrap_or_else(|e| e.into_inner()) == Some(sweep) {
-        Ok(ledger::Swept::default())
-    } else {
-        let s = ledger::close_gone(&here, &all);
-        // Keyed after the sweep: its own writes are in the stamp.
-        if s.is_ok() { *SWEPT.lock().unwrap_or_else(|e| e.into_inner()) = Some(sweep_key(&all)); }
-        s
-    };
-    match swept {
-        Ok(swept) => {
-            for r in swept.gone {
-                log(format!("task {} is done: its pane {} is gone", r.uid, print::short_id(r.pane_id.as_deref().unwrap_or(""))));
-            }
-            for r in swept.closed {
-                log(format!("closed {} {}: every task in it is closed", r.kind, r.uid));
-            }
-        }
-        Err(e) => log(format!("cannot close the tasks of gone panes: {e:#}")),
-    }
-    let tasks = match ledger::open_tasks() {
-        Ok(t) => {
-            let (mut mine, line) = on_socket(t, &here);
-            mine.retain(|r| !unknown(r));
-            let w = ws.values_mut().next().expect("a target");
-            if line != w.elsewhere {
-                if !line.is_empty() {
-                    log(&line);
-                }
-                w.elsewhere = line;
-            }
-            mine
-        }
+    let read = ledger::path().and_then(|file| Reader::current(reader, &file)).and_then(|reader| {
+        let Some(reader) = reader else { return Ok(None) };
+        reader.refresh(&all, gap.is_some(), &here)?;
+        Ok(Some(reader))
+    });
+    let reader = match read {
+        Ok(Some(reader)) => reader,
+        Ok(None) => return Ok(None),
         Err(e) => {
+            // Retry the whole read after a failure, including watcher registration.
+            *reader = None;
             log(format!("cannot read the ledger: {e:#}"));
-            for w in ws.values_mut() {
-                w.after_ledger(Err(&format!("{e:#}")));
-            }
             for (owner, s) in &targets {
-                ws.get_mut(owner).expect("added above").register(c, &s.id).await?;
+                let w = ws.get_mut(owner).expect("added above");
+                w.after_ledger(Err(&format!("{e:#}")));
+                w.register(c, &s.id).await?;
             }
             return Ok(None);
         }
     };
-    let gone = match ledger::gone_unreported() {
-        Ok(rows) => on_socket(rows, &here).0,
-        Err(e) => {
-            log(format!("cannot read the tasks of gone panes: {e:#}"));
-            Vec::new()
-        }
-    };
-    let handed = match ledger::handed_back() {
-        Ok(rows) => rows,
-        Err(e) => {
-            log(format!("cannot read the reported hand-offs: {e:#}"));
-            Vec::new()
-        }
-    };
-    let plan_rows = match ledger::plan_tasks() {
-        Ok(mut rows) => {
-            for r in &mut rows {
-                r.elsewhere = r.socket_other_than(&here).is_some() || unknown(r);
-            }
-            rows
-        }
-        Err(e) => {
-            log(format!("cannot read the plans: {e:#}"));
-            Vec::new()
-        }
-    };
-    // A hand-off on another daemon is that daemon's watcher's.
-    let ready: Vec<ledger::Ready> = match ledger::handoffs_ready() {
-        Ok(rows) => rows.into_iter().filter(|r| r.row.socket_other_than(&here).is_none()).collect(),
-        Err(e) => {
-            // Nothing is forgotten: the facts are read again at the next step.
-            log(format!("cannot read the finished hand-offs: {e:#}"));
-            return Ok(None);
-        }
-    };
-    let file = skiff_client::ledger::path()?;
-    let Some(mut db) = ledger::outbox::open(&file)? else {
-        // No ledger yet: nothing to tell.
+    let fleet = targets.iter().any(|(owner, _)| skiff_client::skipper::scope_fleet(owner).is_some());
+    let config = if fleet { skiff_core::config::file_stamp(&skiff_core::config::config_path()) } else { String::new() };
+    if reader.idle.as_ref().is_some_and(|(last, stamp)| last == &all && stamp == &config) {
         return Ok(None);
-    };
+    }
+    reader.idle = None;
+    let snapshot = reader.snapshot.as_ref().expect("refresh loaded the snapshot");
+    let mut complete = true;
+    let (mut tasks, line) = on_socket(snapshot.tasks.clone(), &here);
+    tasks.retain(|r| !unknown(r));
+    let w = ws.values_mut().next().expect("a target");
+    if line != w.elsewhere {
+        if !line.is_empty() { log(&line); }
+        w.elsewhere = line;
+    }
+    let gone = on_socket(snapshot.gone.clone(), &here).0;
+    let handed = &snapshot.handed;
+    let mut plan_rows = snapshot.plans.clone();
+    for r in &mut plan_rows { r.elsewhere = r.socket_other_than(&here).is_some() || unknown(r); }
+    let ready: Vec<_> = snapshot.ready.iter().filter(|r| r.row.socket_other_than(&here).is_none()).cloned().collect();
+    let db = &mut reader.db;
     // The one-time lines of a run: notes in the outbox, told once.
     let mut notes: Vec<(String, String)> = Vec::new();
     if let Some(w) = ws.get_mut(ledger::GRAND) {
         if !w.counted {
-            match ledger::unreported(ledger::GRAND) {
+            match ledger::unreported(db, ledger::GRAND) {
                 Ok(n) => notes.extend(w.count_unreported(n).map(|l| (ledger::GRAND.to_string(), l))),
-                Err(e) => log(format!("cannot count the done tasks not reported: {e:#}")),
+                Err(e) => { complete = false; log(format!("cannot count the done tasks not reported: {e:#}")); }
             }
         }
     }
@@ -455,7 +466,7 @@ pub(super) async fn step(c: &Client, o: &Options, ws: &mut Watchers) -> Result<O
             notes.push((owner.clone(), why.clone()));
         }
     }
-    if targets.iter().any(|(o, _)| skiff_client::skipper::scope_fleet(o).is_some()) {
+    if fleet {
         match skiff_core::config::load() {
             Ok(cfg) => {
                 for (owner, _) in &targets {
@@ -464,21 +475,23 @@ pub(super) async fn step(c: &Client, o: &Options, ws: &mut Watchers) -> Result<O
                     if let Some(line) = ws.get_mut(owner).expect("added above").fleet_is(fleet, now) {
                         notes.push((owner.clone(), line));
                         if let Err(e) = skiff_client::skipper::write_fleet(&cfg, fleet) {
+                            complete = false;
                             log(format!("cannot write the {fleet} Skipper's SKIPPER.md: {e:#}"));
                         }
                     }
                 }
             }
-            Err(e) => log(format!("cannot read the fleets: {e:#}")),
+            Err(e) => { complete = false; log(format!("cannot read the fleets: {e:#}")); }
         }
     }
     for (owner, line) in &notes {
-        if let Err(e) = ledger::outbox::note(&db, owner, line) {
+        if let Err(e) = ledger::outbox::note(db, owner, line) {
+            complete = false;
             log(format!("cannot leave a line for the {owner} Skipper: {e:#}"));
         }
     }
     // Each Skipper's facts, read now, made the keyed rows of its outbox.
-    for (owner, mut facts) in route(ws, &targets, &tasks, &gone, &handed, &plan_rows, &ready, &all) {
+    for (owner, mut facts) in route(ws, &targets, &tasks, &gone, handed, &plan_rows, &ready, &all) {
         let w = ws.get_mut(&owner).expect("added above");
         let to = if owner == ledger::GRAND { String::new() } else { format!(" (to the {owner} Skipper)") };
         let mut tell: Vec<(String, String)> = facts.tell.iter().map(|f| (f.key.clone(), f.text.clone())).collect();
@@ -487,22 +500,22 @@ pub(super) async fn step(c: &Client, o: &Options, ws: &mut Watchers) -> Result<O
         if let Some((_, s)) = targets.iter().find(|(o, _)| *o == owner) {
             let mine = |rows: &[ledger::Row]| rows.iter().filter(|r| r.owner == owner).cloned().collect::<Vec<_>>();
             let handed = if owner == ledger::GRAND { handed.clone() } else { Vec::new() };
-            match recover(&mut db, &owner, s, &mine(&tasks), &handed, &all) {
+            match recover(db, &owner, s, &mine(&tasks), &handed, &all) {
                 Ok(Some((key, text))) => {
                     facts.keep.insert(key.clone());
                     tell.extend(text.map(|t| (key, t)));
                 }
                 Ok(None) => {}
-                Err(e) => log(format!("cannot write the recovery notice: {e:#}")),
+                Err(e) => { complete = false; log(format!("cannot write the recovery notice: {e:#}")); }
             }
         }
-        match ledger::outbox::sync(&mut db, &owner, &tell, &facts.keep) {
+        match ledger::outbox::sync(db, &owner, &tell, &facts.keep) {
             Ok(added) => {
                 for (_, text) in tell.iter().filter(|(k, _)| added.contains(k)) {
                     log(format!("new: {text}{to}"));
                 }
             }
-            Err(e) => log(format!("cannot write the outbox: {e:#}")),
+            Err(e) => { complete = false; log(format!("cannot write the outbox: {e:#}")); }
         }
         // A pane that waits: the person is told, once per wait.
         let waits: Vec<&str> = facts.waits.iter().map(|(id, _)| id.as_str()).collect();
@@ -521,14 +534,19 @@ pub(super) async fn step(c: &Client, o: &Options, ws: &mut Watchers) -> Result<O
     for (owner, s) in &targets {
         let w = ws.get_mut(owner).expect("added above");
         w.register(c, &s.id).await?;
-        escalate(c, o, &db, owner, Some(s)).await;
-        deliver(c, w, &mut db, owner, s).await?;
+        escalate(c, o, db, owner, Some(s)).await;
+        deliver(c, w, db, owner, s).await?;
         w.register(c, &s.id).await?;
     }
     // An owner with no live session: its notices cannot be delivered.
-    for owner in ledger::outbox::owners(&db).unwrap_or_default() {
+    let owners = ledger::outbox::owners(db)?;
+    if owners.is_empty() && complete {
+        // Pending notices still need the clock for retries, holds and escalation.
+        reader.idle = Some((all.clone(), config));
+    }
+    for owner in owners {
         if !targets.iter().any(|(o, _)| *o == owner) {
-            escalate(c, o, &db, &owner, None).await;
+            escalate(c, o, db, &owner, None).await;
         }
     }
     Ok(None)
