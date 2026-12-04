@@ -60,6 +60,7 @@ fn main() -> Result<()> {
     };
     // Before the runtime starts any thread: it sets environment variables.
     // A reload kept the environment it set before.
+    skiffd::session::protect_daemon()?;
     server::take_test_version();
     if let Start::Fresh = start {
         shellenv::import();

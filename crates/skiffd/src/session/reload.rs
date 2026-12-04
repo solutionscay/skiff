@@ -130,6 +130,8 @@ struct Meta {
 /// detector's, so a reload marks nothing waiting or unread on its own.
 #[derive(Serialize, Deserialize)]
 struct SessionMeta {
+    #[serde(default)]
+    scope: Option<String>,
     info: SessionInfo,
     /// The PTY master, inherited at this number.
     fd: i32,
@@ -293,6 +295,7 @@ impl SessionPool {
                 Front::Program => FrontSave::Program,
             };
             metas.push(SessionMeta {
+                scope: s.scope.clone(),
                 // Watchers register again on the new process.
                 info: SessionInfo { watch: None, ..s.info() },
                 fd: s.pty.raw_fd(),
@@ -362,6 +365,7 @@ impl SessionPool {
         let total = meta.sessions.len();
         let mut adopted = 0;
         for (m, screen) in meta.sessions.into_iter().zip(screens) {
+            let scope = m.scope.clone();
             let (id, cwd, pid, done) = (m.info.id.clone(), m.info.cwd.clone(), m.info.pid, m.done);
             // SAFETY: the old image passed this fd on for this session alone.
             let result = unsafe { Pty::adopt(m.fd) }
@@ -372,8 +376,13 @@ impl SessionPool {
                 Err(e) => {
                     // The PTY, if adopted, closed with the error.
                     tracing::error!("reload lost session {id}: {e:#}");
+                    let stopped = super::scope::stop(scope.as_deref());
                     if let Some(pid) = pid.filter(|_| !done) {
-                        pty::hang_up(pid);
+                        if !stopped {
+                            if let Some(job) = super::cleanup::Pending::capture(pid) {
+                                super::cleanup::remove(&self.cleanup, job);
+                            }
+                        }
                         orphans.push(pid);
                     }
                     prune(&mut groups, &id, &cwd);
@@ -433,6 +442,7 @@ impl SessionPool {
             info.turn.open = true;
         }
         let session = Arc::new(Session {
+            scope: m.scope,
             pty,
             input,
             queued,

@@ -29,6 +29,8 @@ use crate::{
 mod attention;
 mod away;
 mod cleanup;
+mod scope;
+pub use scope::protect_daemon;
 mod coordinator;
 mod draft;
 mod foreground;
@@ -168,6 +170,7 @@ const STATUS_EVERY_MS: u64 = 1000;
 const SCAN: Duration = Duration::from_millis(100);
 
 pub struct Session {
+    scope: Option<String>,
     info: Mutex<SessionInfo>,
     pty: Pty,
     /// Input for the writer thread. A program that stops reading its input

@@ -67,7 +67,8 @@ impl SessionPool {
 
         let id: SessionId =
             id.unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string()[..12].to_string());
-        let (cmd, is_shell) = launch::launch_command(&spec, &command, &cwd, &id);
+        let (mut cmd, is_shell) = launch::launch_command(&spec, &command, &cwd, &id);
+        let scope = super::scope::prepare(&mut cmd)?;
         let child = pair
             .slave
             .spawn_command(cmd)
@@ -123,6 +124,7 @@ impl SessionPool {
         let (input, queued, wrote) = start_writer(&id, &pty)?;
         let (output, _) = broadcast::channel(4096);
         let session = Arc::new(Session {
+            scope,
             info: Mutex::new(info.clone()),
             pty,
             input,
@@ -448,8 +450,10 @@ impl SessionPool {
             publish::log(SESSION_REMOVED, &info, serde_json::json!({}));
             (info.pid.filter(|_| info.state != SessionState::Done), info.cwd.clone())
         };
-        if let Some(job) = pid.and_then(super::cleanup::Pending::capture) {
-            super::cleanup::remove(&self.cleanup, job);
+        if !super::scope::stop(session.scope.as_deref()) {
+            if let Some(job) = pid.and_then(super::cleanup::Pending::capture) {
+                super::cleanup::remove(&self.cleanup, job);
+            }
         }
         {
             let mut dying = self.dying.lock().unwrap();
