@@ -145,7 +145,7 @@ export function createStatus(state: ReturnType<typeof createWorkspaceState>, tra
     });
     // A hidden window checks the file once it shows again.
     setInterval(() => { if (!document.hidden) void checkDisk(); }, 2000);
-    document.addEventListener("visibilitychange", () => { if (!document.hidden) void checkDisk(); });
+    window.addEventListener("visibilitychange", () => { if (!document.hidden) void checkDisk(); });
     void refreshOwn();
 
     const launch = await invoke<string | null>("workspace_launch_file").catch(() => null);

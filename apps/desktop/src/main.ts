@@ -164,7 +164,7 @@ async function boot() {
       .finally(() => (refreshing = false));
   };
   setInterval(poll, 10_000);
-  document.addEventListener("visibilitychange", poll);
+  window.addEventListener("visibilitychange", poll);
 }
 
 /** Back to the project, session and group open when the app last ran. Without
