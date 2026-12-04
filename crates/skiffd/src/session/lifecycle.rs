@@ -448,11 +448,14 @@ impl SessionPool {
             publish::log(SESSION_REMOVED, &info, serde_json::json!({}));
             (info.pid.filter(|_| info.state != SessionState::Done), info.cwd.clone())
         };
-        if let Some(pid) = pid {
-            pty::hang_up(pid);
+        if let Some(job) = pid.and_then(super::cleanup::Pending::capture) {
+            super::cleanup::remove(&self.cleanup, job);
         }
-        if !session.reader_done() {
-            self.dying.lock().unwrap().push(session.clone());
+        {
+            let mut dying = self.dying.lock().unwrap();
+            if !session.reader_done() {
+                dying.push(session.clone());
+            }
         }
         let pruned = prune(&mut groups, id, &cwd);
         drop(groups);

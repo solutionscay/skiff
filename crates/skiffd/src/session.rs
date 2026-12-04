@@ -28,6 +28,7 @@ use crate::{
 
 mod attention;
 mod away;
+mod cleanup;
 mod coordinator;
 mod draft;
 mod foreground;
@@ -359,6 +360,7 @@ pub struct SessionPool {
     /// Children of sessions lost to a reload, not reaped yet. A reload
     /// hands them on with the dying sessions' children.
     orphans: Mutex<Vec<u32>>,
+    cleanup: cleanup::Queue,
     /// Named layouts, in creation order. Locked before `sessions` when both are.
     groups: Mutex<Vec<Group>>,
     /// State changes, exits, creations, removals. Not output.
@@ -412,6 +414,7 @@ impl Default for SessionPool {
             sessions: RwLock::new(HashMap::new()),
             dying: Mutex::new(Vec::new()),
             orphans: Mutex::new(Vec::new()),
+            cleanup: Default::default(),
             groups: Mutex::new(Vec::new()),
             publish: publish::Publisher::new(),
             dirty: Notify::new(),

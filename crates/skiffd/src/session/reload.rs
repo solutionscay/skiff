@@ -122,6 +122,8 @@ struct Meta {
     sessions: Vec<SessionMeta>,
     /// Killed sessions' children not reaped yet. The new image reaps them.
     orphans: Vec<u32>,
+    #[serde(default)]
+    cleanup: Vec<super::cleanup::Pending>,
 }
 
 /// A session besides its terminal. The fields after `done` are the
@@ -330,6 +332,7 @@ impl SessionPool {
             groups: self.groups.lock().unwrap().clone(),
             sessions: metas,
             orphans,
+            cleanup: self.cleanup.lock().unwrap().clone(),
         };
         let fds = meta.sessions.iter().map(|m| m.fd).collect();
         let json = serde_json::to_vec(&meta)?;
@@ -378,6 +381,7 @@ impl SessionPool {
             }
         }
         *self.groups.lock().unwrap() = groups;
+        super::cleanup::schedule(&self.cleanup, meta.cleanup);
         self.reap_orphans(orphans);
         tracing::info!("adopted {adopted} of {total} sessions");
         if adopted < total {
