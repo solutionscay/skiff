@@ -112,7 +112,7 @@ impl Session {
         // the program takes OSC 7501 as supported only when this reply comes
         // first. The writer thread keeps the order of its queue.
         for _ in 0..signals.probes {
-            self.reply(program_status::PROBE_REPLY);
+            let _ = self.reply(program_status::PROBE_REPLY);
         }
         st.unscanned = true;
         if prints(chunk) {
@@ -181,7 +181,7 @@ impl Session {
         if st.screen.sync_due().is_some_and(|due| due <= now) {
             signals = st.screen.end_sync();
             for _ in 0..signals.probes {
-                self.reply(program_status::PROBE_REPLY);
+                let _ = self.reply(program_status::PROBE_REPLY);
             }
             // The held frame drew now: the next scan reads it. It is no work:
             // the program went quiet.

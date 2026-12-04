@@ -14,18 +14,34 @@ use std::sync::Arc;
 use std::time::Duration;
 
 impl Session {
+    // Charge each item for storage as well as payload. The reservation includes
+    // the write blocked in the kernel and all parts of a delayed Enter.
+    fn reserve_input(&self, cost: usize) -> Result<()> {
+        const LIMIT: usize = 4 * 1024 * 1024;
+        if self.queued.fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+            used.checked_add(cost).filter(|total| *total <= LIMIT)
+        }).is_err() {
+            tracing::warn!("session PTY input queue full");
+            bail!("session PTY input queue full");
+        }
+        Ok(())
+    }
+
     /// Queues input for the writer thread, in order.
     pub(super) fn send(&self, id: &str, items: Vec<Input>) -> Result<()> {
+        let mut remaining = items.iter().map(Input::cost).sum();
+        self.reserve_input(remaining)?;
         // Stored before the send: the reader can see the echo before this
         // thread runs again, and it must count as an echo, not as work.
         self.last_input.store(now_ms(), Ordering::Relaxed);
         self.key_pending.store(true, Ordering::Relaxed);
         for item in items {
-            self.queued.fetch_add(1, Ordering::AcqRel);
+            let cost = item.cost();
             if self.input.send(item).is_err() {
-                self.queued.fetch_sub(1, Ordering::AcqRel);
+                self.queued.fetch_sub(remaining, Ordering::AcqRel);
                 bail!("session {id} no longer takes input");
             }
+            remaining -= cost;
         }
         Ok(())
     }
@@ -33,11 +49,15 @@ impl Session {
     /// Writes an answer to a query from the program: the daemon's own, or a
     /// client's (see [`Self::take_replies`]). It is not the user's input: it
     /// opens no echo window, answers no bell and counts no input.
-    pub(super) fn reply(&self, data: &[u8]) {
-        self.queued.fetch_add(1, Ordering::AcqRel);
-        if self.input.send(Input::Reply(data.to_vec())).is_err() {
-            self.queued.fetch_sub(1, Ordering::AcqRel);
+    pub(super) fn reply(&self, data: &[u8]) -> Result<()> {
+        let item = Input::Reply(data.to_vec());
+        let cost = item.cost();
+        self.reserve_input(cost)?;
+        if self.input.send(item).is_err() {
+            self.queued.fetch_sub(cost, Ordering::AcqRel);
+            bail!("session no longer takes input");
         }
+        Ok(())
     }
 
     /// Takes `data` from a client as its answer to the program's queries:
@@ -77,14 +97,14 @@ impl SessionPool {
         let _change = self.change()?;
         let session = self.get(id).ok_or_else(|| anyhow!("no such session: {id}"))?;
         if session.take_replies(data) {
-            session.reply(data);
-            return Ok(());
+            return session.reply(data);
         }
         {
             // The info lock orders this write against a submit's check.
             let mut info = session.info.lock().unwrap();
             // Focus and mouse reports are not keys: they cannot change the
             // input box, so they must not refuse a send's Enter.
+            session.send(id, vec![Input::Bytes(data.to_vec())])?;
             if typing(data) {
                 info.input_gen += 1;
                 let mut line = session.draft.lock().unwrap();
@@ -97,7 +117,6 @@ impl SessionPool {
                 };
                 info.draft = line.draft();
             }
-            session.send(id, vec![Input::Bytes(data.to_vec())])?;
         }
         // Input answers a bell. An agent's prompt goes when the screen says so.
         if session.belled.swap(false, Ordering::Relaxed) {
@@ -147,17 +166,16 @@ impl SessionPool {
         if info.input_gen != expect {
             return Ok(Some(Refusal::Input));
         }
-        info.input_gen += 1;
-        // A program's text is not the person's draft; its Enter sends the line.
         let mut line = session.draft.lock().unwrap();
-        *line = if enter { Line::EMPTY } else { line.program(&data) };
-        info.draft = line.draft();
-        drop(line);
+        let next = if enter { Line::EMPTY } else { line.program(&data) };
         let mut items = vec![Input::Bytes(data)];
         if enter {
             items.extend([Input::Pause(ENTER_DELAY), Input::Bytes(b"\r".to_vec())]);
         }
         session.send(id, items)?;
+        info.input_gen += 1;
+        *line = next;
+        info.draft = line.draft();
         Ok(None)
     }
 
@@ -205,6 +223,15 @@ pub(super) enum Input {
     Reply(Vec<u8>),
 }
 
+impl Input {
+    fn cost(&self) -> usize {
+        128 + match self {
+            Self::Bytes(data) | Self::Reply(data) => data.capacity(),
+            Self::Pause(_) => 0,
+        }
+    }
+}
+
 /// The thread that writes input to the PTY, its count of writes queued, and
 /// when it first wrote since the last output. A program that stops reading its input blocks this
 /// thread alone. Input after the PTY is gone is dropped and still counted
@@ -222,6 +249,7 @@ pub(super) fn start_writer(id: &str, pty: &Pty) -> Result<(std::sync::mpsc::Send
             let mut open = true;
             // Ends when the session is dropped.
             for item in input_rx {
+                let cost = item.cost();
                 match item {
                     Input::Bytes(data) => {
                         // Before the write: a terminal in canonical mode echoes
@@ -246,7 +274,7 @@ pub(super) fn start_writer(id: &str, pty: &Pty) -> Result<(std::sync::mpsc::Send
                         }
                     }
                 }
-                count.fetch_sub(1, Ordering::AcqRel);
+                count.fetch_sub(cost, Ordering::AcqRel);
             }
         })
         .context("spawn writer thread")?;
