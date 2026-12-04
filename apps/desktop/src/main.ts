@@ -153,14 +153,18 @@ async function boot() {
   warmPanes();
   startUpdates();
 
+  // A safety net under the event stream. A hidden window skips it and reads
+  // once when it shows again.
   let refreshing = false;
-  setInterval(() => {
-    if (refreshing) return;
+  const poll = () => {
+    if (refreshing || document.hidden) return;
     refreshing = true;
     refreshSessions()
       .then((changed) => changed && scheduleRender("poll"), console.error)
       .finally(() => (refreshing = false));
-  }, 10_000);
+  };
+  setInterval(poll, 10_000);
+  document.addEventListener("visibilitychange", poll);
 }
 
 /** Back to the project, session and group open when the app last ran. Without

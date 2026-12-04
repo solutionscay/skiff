@@ -90,7 +90,7 @@ export async function subscribeDataEvents() {
     if (e.projects || e.gap) void loadProjects();
     if (e.tasks || e.gap) void loadLedger();
     if (e.gap) { reloadFiles(); reloadChanges(); }
-    else { reloadChanges(e.worktrees); reloadFiles(); }
+    else { reloadChanges(e.worktrees); reloadFiles(e.worktrees); }
   };
   await invoke("subscribe_data_events", { onEvent: events });
 }

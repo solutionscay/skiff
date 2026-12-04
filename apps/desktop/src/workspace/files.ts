@@ -96,6 +96,7 @@ function load(root: string, dir: string, cursor?: number) {
   if (reading.has(dir)) return;
   const route = pageRoute();
   const pending = reading;
+  const before = version;
   reading.add(dir);
   roots.set(dir, root);
   const at = dataEpoch();
@@ -130,13 +131,18 @@ function load(root: string, dir: string, cursor?: number) {
       if (route !== pageRoute()) return;
       // Asked on a data connection that is gone since: ask the new one.
       if (at !== dataEpoch()) load(root, dir);
-      render("files");
+      // A read that brought the same listing changes nothing on screen.
+      if (version !== before) render("files");
     });
 }
 
-/** The data plane is back, or another: every folder read is read again from it. */
-export function reloadFiles() {
-  for (const [dir, root] of roots) if (listings.has(dir)) load(root, dir);
+/**
+ * Reads again every folder read before: all of them when the data plane is
+ * back or another, or only those of the `worktrees` the Host says changed.
+ */
+export function reloadFiles(worktrees?: string[]) {
+  const only = worktrees && new Set(worktrees);
+  for (const [dir, root] of roots) if (listings.has(dir) && (!only || only.has(root))) load(root, dir);
 }
 
 /** Reads again `dir` of the worktree `root`, and every open folder under it. */

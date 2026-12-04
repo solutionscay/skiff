@@ -7,6 +7,8 @@ import { t } from "../i18n";
 const mb = (b: number) => (b >= 1 << 30 ? `${(b / (1 << 30)).toFixed(1)} GB` : `${Math.round(b / (1 << 20))} MB`);
 
 async function update() {
+  // Nobody reads the bar of a hidden window.
+  if (document.hidden) return;
   const el = $("memory");
   let m: [number, number] | null;
   try {

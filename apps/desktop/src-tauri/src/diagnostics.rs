@@ -98,8 +98,14 @@ pub(crate) fn trace_write(handle: AppHandle, lines: Vec<String>) -> Result<(), S
 /// Memory in bytes: this app with its WebKit children, and skiffd without the
 /// sessions it runs. Linux reports proportional set size, so shared libraries
 /// count once; macOS reports resident set size.
+/// Async, so the `/proc` scan runs on a worker thread, never on the main
+/// thread that draws the window.
 #[tauri::command]
-pub(crate) fn memory_usage() -> Option<(u64, u64)> {
+pub(crate) async fn memory_usage() -> Option<(u64, u64)> {
+    tauri::async_runtime::spawn_blocking(memory_now).await.ok().flatten()
+}
+
+fn memory_now() -> Option<(u64, u64)> {
     #[cfg(target_os = "linux")]
     {
         let procs: Vec<(u32, u32, String)> = std::fs::read_dir("/proc")
