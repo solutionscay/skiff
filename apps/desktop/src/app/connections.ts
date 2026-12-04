@@ -16,7 +16,7 @@ import {
 import type { DaemonEvent, DaemonStatus, Group, Project, SessionInfo } from "../platform/types";
 import { stateMoved, sessionGone } from "./notify";
 import { S, sessions, upsert } from "./state";
-import { reloadDaemon, onEvent, loadProjects, setDaemon, subscribeDataEvents } from "./daemon";
+import { reloadDaemon, shownSession, onEvent, loadProjects, setDaemon, subscribeDataEvents } from "./daemon";
 import { setHostConnected, hostLabel, knownHosts, loadHosts } from "./hosts";
 import { render, scheduleRender } from "./render";
 import { hostCan, loadHostCaps, setHostCaps } from "./hostCaps";
@@ -165,14 +165,25 @@ async function inventory(c: Connection, route: HostRoute) {
     const list = await invokeAt<SessionInfo[]>(route, "list_sessions");
     const groups = await invokeAt<Group[]>(route, "list_groups").catch(() => null);
     if (!connections.has(c.entry) || generation !== c.attempt || routeOf(c.entry)?.generation !== route.generation) return;
-    withinHost(route, () => {
+    return withinHost(route, () => {
+      let dirty = false;
       const live = new Set(list.filter(s => !s.peek).map(s => s.id));
       for (const id of sessions.keys()) if (!live.has(id) && !touched.has(id)) {
+        dirty = true;
         sessions.delete(id);
         sessionGone(id);
       }
-      for (const s of list) if (!s.peek && !touched.has(s.id)) upsert(s);
-      if (groups) S.groups = groups.map(g => ({ ...g, hostId: route.host ?? undefined }));
+      for (const s of list) if (!s.peek && !touched.has(s.id)) {
+        const before = shownSession(sessions.get(s.id));
+        upsert(s);
+        if (before !== shownSession(sessions.get(s.id))) dirty = true;
+      }
+      const next = groups?.map(g => ({ ...g, hostId: route.host ?? undefined }));
+      if (next && JSON.stringify(next) !== JSON.stringify(S.groups)) {
+        S.groups = next;
+        dirty = true;
+      }
+      return dirty;
     });
   } finally {
     if (inventoryChanges.get(c) === touched) inventoryChanges.delete(c);
@@ -186,28 +197,43 @@ async function readBackground(c: Connection, route: HostRoute) {
     withinHost(route, () => hostCan("ledger")) ? invokeAt<Entry[]>(route, "ledger_rows").catch(() => null) : null,
   ]);
   if (!connections.has(c.entry) || routeOf(c.entry)?.generation !== route.generation || accepts(route)) return;
-  withinHost(route, () => {
+  return withinHost(route, () => {
+    let dirty = false;
     if (projects) {
+      dirty = S.dataState !== "ready";
       S.dataState = "ready";
-      S.projects = projects.filter((p) => !p.closed);
-      S.closedProjects = projects.filter((p) => p.closed);
+      for (const key of ["projects", "closedProjects"] as const) {
+        const next = projects.filter(p => !!p.closed === (key === "closedProjects"));
+        if (JSON.stringify(next) !== JSON.stringify(S[key])) {
+          S[key] = next;
+          dirty = true;
+        }
+      }
       filesFrom(projects);
     }
-    if (ledger) storeLedgerRows(ledger, null, route.host);
-    if (agent) S.skiffAgent = agent;
+    if (ledger && storeLedgerRows(ledger, null, route.host)) dirty = true;
+    if (agent && JSON.stringify(agent) !== JSON.stringify(S.skiffAgent)) {
+      S.skiffAgent = agent;
+      dirty = true;
+    }
+    return dirty;
   });
 }
 
 function poll(c: Connection) {
   clearTimeout(c.timer);
+  if (document.hidden) {
+    c.timer = undefined;
+    return;
+  }
   c.timer = window.setTimeout(async () => {
     if (c.phase !== "up" || !connections.has(c.entry)) return;
     const route = routeOf(c.entry)!;
-    if (!accepts(route)) {
+    if (!document.hidden && !accepts(route)) {
       try {
-        await inventory(c, route);
-        await readBackground(c, route);
-        changed();
+        const sessionsChanged = await inventory(c, route);
+        const dataChanged = !document.hidden && await readBackground(c, route);
+        if (sessionsChanged || dataChanged) changed();
       } catch {
         /* Loss is reported by the event stream. */
       }
@@ -312,6 +338,9 @@ export const retry = (c: Connection) => {
 
 export async function startConnections(restoreView: typeof restore) {
   restore = restoreView;
+  window.addEventListener("visibilitychange", () => {
+    for (const c of connections.values()) if (c.phase === "up" && c.timer === undefined) poll(c);
+  });
   await listen<HostEvent<string>>("skiff:connect-line", ({ payload }) => {
     const c = connection(payload.route.entry);
     if (!c || c.phase !== "connecting" || routeOf(c.entry)?.generation !== payload.route.generation) return;

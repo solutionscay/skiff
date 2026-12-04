@@ -52,7 +52,32 @@ export interface Unit {
   working: boolean;
 }
 
-let projectionInputs = "";
+/** Compare the ordered scalar inputs in place. The unchanged path keeps the buffer. */
+export class LedgerInputs {
+  private values: unknown[] = [];
+  private cursor = 0;
+  private changed = false;
+  private version = 0;
+
+  add(value: unknown) {
+    const i = this.cursor++;
+    if (value !== this.values[i]) {
+      this.values[i] = value;
+      this.changed = true;
+    }
+  }
+
+  finish() {
+    if (this.changed || this.values.length !== this.cursor) this.version++;
+    this.values.length = this.cursor;
+    this.cursor = 0;
+    this.changed = false;
+    return this.version;
+  }
+}
+
+const inputs = new LedgerInputs();
+let projectionInputs = -1;
 let projectionVersion = 0;
 const paneInputs = new Map<string, { state: SessionInfo["state"] | undefined; started: SessionInfo["started_at"] | undefined; title: string | null }>();
 const projections = new Map<string | null, Unit[]>();
@@ -63,10 +88,17 @@ let counts: { need: number; owners: Map<string, { need: number; working: number 
 export function projectionKey(): number {
   indexRows();
   const scope = ledgerScope();
-  const key = JSON.stringify([
-    pageRoute()?.entry, generation, scope ? [...scope.names].sort() : null,
-    S.projects.map((p) => [p.name, p.fleet]), skipperWord(), language(),
-  ]);
+  inputs.add(pageRoute()?.entry);
+  inputs.add(generation);
+  inputs.add(skipperWord());
+  inputs.add(language());
+  inputs.add(scope?.names.size);
+  if (scope) for (const name of [...scope.names].sort()) inputs.add(name);
+  for (const p of S.projects) {
+    inputs.add(p.name);
+    inputs.add(p.fleet);
+  }
+  const key = inputs.finish();
   let changed = key !== projectionInputs;
   if (changed) paneInputs.clear();
   // Session objects are updated in place. Compare their projected values;

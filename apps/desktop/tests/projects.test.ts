@@ -70,6 +70,17 @@ test("a remote Host with a data plane shows its own projects, with their setting
   assert.equal(p.S.dataState, "ready");
 });
 
+test("an unchanged project refresh keeps both lists and skips the render", async () => {
+  let renders = 0;
+  const p = page({ remote: true, caps: ["projects"], imports: { "./render": { render: () => renders++ } } });
+  await p.mod.loadProjects();
+  const { projects, closedProjects } = p.S;
+  await p.mod.loadProjects();
+  assert.equal(renders, 1);
+  assert.equal(p.S.projects, projects);
+  assert.equal(p.S.closedProjects, closedProjects);
+});
+
 test("a remote Host without a data plane shows its sessions only: no project read at all", async () => {
   const p = page({ remote: true, caps: [] });
   p.S.projects = [{ name: "stale", worktrees: [] }];

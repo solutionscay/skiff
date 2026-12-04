@@ -238,6 +238,14 @@ async function loadAppTheme() {
 export async function loadProjects() {
   const route = pageRoute();
   const seq = ++projectsSeq;
+  const projects = S.projects;
+  const closed = S.closedProjects;
+  const errorCount = removeErrors.size;
+  const settings = () => JSON.stringify([S.appTheme, S.skiffAgent, S.projectsError, S.dataState, S.dataNote, S.selectedProject, S.agents]);
+  const before = settings();
+  const renderChanges = () => {
+    if (projects !== S.projects || closed !== S.closedProjects || errorCount !== removeErrors.size || before !== settings()) render();
+  };
   void loadSkipperAvatars();
   // The agents are the selected Host's own, from its account: a remote
   // Host's never come from this Mac.
@@ -252,20 +260,23 @@ export async function loadProjects() {
     // Skipper is the Host's own (`skipper@1`), with or without projects there.
     await loadSkiffAgent();
     if (seq !== projectsSeq || !accepts(route)) return;
-    S.projects = [];
-    S.closedProjects = [];
+    if (S.projects.length) S.projects = [];
+    if (S.closedProjects.length) S.closedProjects = [];
     S.projectsError = null;
     // The data plane check says why (dataPlane.ts), and reads again once it answers.
     S.dataState = "unavailable";
     if (S.selectedProject !== OTHER) S.selectedProject = null;
-    render();
+    renderChanges();
     return;
   }
   let list: Project[] | null = null;
   let err: string | null = null;
   const started = performance.now();
   try {
-    const read = invoke<Project[]>("list_projects").finally(() => work("projects refresh (worktrees, branches)", performance.now() - started));
+    const read = invoke<Project[]>("list_projects").catch(e => {
+      err = String(e);
+      return null;
+    }).finally(() => work("projects refresh (worktrees, branches)", performance.now() - started));
     // The app theme is this computer's: a remote Host does not get it. Skipper is the selected Host's.
     [list] = await Promise.all(remote ? [read, loadSkiffAgent()] : [read, loadAppTheme(), loadSkiffAgent()]);
   } catch (e) {
@@ -280,7 +291,8 @@ export async function loadProjects() {
     const open = list.filter((p) => !p.closed);
     // The same list keeps its objects: the tree and place() compare worktrees by identity.
     if (JSON.stringify(open) !== JSON.stringify(S.projects)) S.projects = open;
-    S.closedProjects = list.filter((p) => p.closed);
+    const closed = list.filter((p) => p.closed);
+    if (JSON.stringify(closed) !== JSON.stringify(S.closedProjects)) S.closedProjects = closed;
     // A project added outside the app joins the open workspace (#229).
     includeNew(host, list);
   }
@@ -294,7 +306,7 @@ export async function loadProjects() {
   for (const [path] of removeErrors) {
     if (!S.projects.some((p) => p.worktrees.some((w) => w.path === path))) removeErrors.delete(path);
   }
-  render();
+  renderChanges();
 }
 
 /**
@@ -462,8 +474,16 @@ function shownTitle(s: SessionInfo): string {
  * every poll, and `input_gen`, `last_person_input_at` and `draft` with every
  * key typed. None of them shows.
  */
-const shownSessions = () =>
-  JSON.stringify([...sessions.values()].map((s) => ({ ...s, last_output_at: 0, input_gen: 0, last_person_input_at: null, draft: false })));
+export function shownSession(s: SessionInfo | undefined) {
+  if (!s) return null;
+  return JSON.stringify([
+    s.id, shownTitle(s), s.name, s.label, s.role, s.cwd, s.command, s.foreground_program,
+    s.args, s.state, s.cols, s.rows, s.pid, s.exit_code, s.theme, s.started_at,
+    s.away ?? [], s.was, s.resume, !!s.unread, s.agent_exit, s.coordinator, s.skipper,
+    s.retiring, s.watch, s.program_status, s.waiting_cause,
+  ]);
+}
+const shownSessions = () => JSON.stringify([...sessions.values()].map(shownSession));
 
 /**
  * Pulls `last_output_at` and anything missed, so relative times stay true.
@@ -507,11 +527,13 @@ export function onEvent(e: DaemonEvent) {
     }
     case "away": {
       const s = sessions.get(e.session);
-      if (s) s.away = e.away;
+      if (!s || JSON.stringify(s.away ?? []) === JSON.stringify(e.away)) return;
+      s.away = e.away;
       break;
     }
     case "state": {
       const s = sessions.get(e.session);
+      const changed = s && s.state !== e.state;
       if (s) {
         s.state = e.state;
         stateMoved(s.id, e.state);
@@ -523,12 +545,14 @@ export function onEvent(e: DaemonEvent) {
         else reposStale(worktreesOf(s));
       }
       restartIfIdle();
+      if (!changed) return;
       break;
     }
     case "exit": {
       // A signal: the code says nothing about the program. No code means no status to report.
       if (peekExited(e.session, e.signaled ? null : e.code)) return;
       const s = sessions.get(e.session);
+      const changed = s && (s.state !== "done" || s.exit_code !== e.code);
       if (s) {
         if (s.state !== "done") stateSince.set(s.id, Date.now());
         s.state = "done";
@@ -536,24 +560,30 @@ export function onEvent(e: DaemonEvent) {
         // A shell that exits (Ctrl+D, `exit`) has nothing left to show: it closes.
         if (s.role === "shell") hostInvoke("session_lifecycle", "kill_session", { session: s.id }).catch(console.error);
       }
+      if (!changed) return;
       break;
     }
-    case "session_created":
+    case "session_created": {
       if (gone.has(e.session.id) || e.session.peek) return;
+      const before = shownSession(sessions.get(e.session.id));
       for (const b of born) b.add(e.session.id);
       upsert(e.session);
       // A restore brings the id back with the size the daemon saved.
       ptySized(e.session);
       skipperCreated(e.session);
       unplaced(e.session);
+      if (before !== null && before === shownSession(sessions.get(e.session.id))) return;
       break;
+    }
     case "session_updated": {
       if (e.session.peek) return peekUpdated(e.session);
-      if (!sessions.has(e.session.id)) break;
+      if (!sessions.has(e.session.id)) return;
+      const before = shownSession(sessions.get(e.session.id));
       upsert(e.session);
       ptySized(e.session);
       // A turn that ends in the pane with the keys leaves nothing to read.
       if (hasKeys(e.session.id)) markSeen(e.session.id);
+      if (before === shownSession(sessions.get(e.session.id))) return;
       break;
     }
     case "session_removed": {

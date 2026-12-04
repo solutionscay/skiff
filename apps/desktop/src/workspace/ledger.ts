@@ -48,7 +48,7 @@ import { still } from "../ui/motion";
 import { listen } from "@tauri-apps/api/event";
 import { keyLabel } from "../app/keys";
 import { render } from "../app/renderRequest";
-import { coordinatorOf, projectSkipperOf, skiffAgentSession } from "../app/skiffAgent";
+import { projectSkippers, projectSkipperOf, skiffAgentSession } from "../app/skiffAgent";
 import { accent, place } from "../app/stateQueries";
 import { canSplitWith, showChild, splitChild } from "./skipperSplit";
 import { S, sessions } from "../app/state";
@@ -67,7 +67,7 @@ import { byUid, error, ledgerRows, ledgerTitle, ledgerWorkTitle, loaded, loadLed
 import { loadSchedules, scheduleError, scheduleGeneration } from "./scheduleStore";
 import { scheduleView, shownSchedules } from "./ledgerSchedules";
 import { hostCan } from "../app/hostCaps";
-import { filter, ledgerCounts, taskTargets, type Target, ledgerNeeds, ledgerWaiting, NEED, needing, needWord, opens, projectionKey, sections, shownOwner, taskState, units, type Look, type State, type Unit } from "./ledgerModel";
+import { filter, ledgerCounts, taskTargets, type Target, ledgerNeeds, ledgerWaiting, NEED, needing, needWord, opens, LedgerInputs, projectionKey, sections, shownOwner, taskState, units, type Look, type State, type Unit } from "./ledgerModel";
 
 export { ledgerCounts, ledgerNeeds, ledgerWaiting, ledgerRows, ledgerTitle, ledgerWorkTitle, needWord, taskState };
 
@@ -216,7 +216,7 @@ function taskActs(l: Look, fin: boolean): Acts {
 }
 
 const keptRows = new Map<string, { sig: string; row: HTMLElement }>();
-let rowContext = "";
+let rowContext = 0;
 
 /** One 20px line, with its actions. */
 function line(r: Entry, st: State, label: string, a: Acts, o: { plan?: boolean; kid?: boolean; kid2?: boolean; fin?: boolean; count?: string; shown?: string }): HTMLElement {
@@ -299,12 +299,21 @@ function unitRows(u: Unit, fin: boolean): HTMLElement[] {
 }
 
 /** Presentation inputs also affect row marks and fallback actions. */
-function presentationKey(): string {
-  return JSON.stringify([
-    S.projects.map((p) => [p.name, p.short, accent(p)]),
-    [...sessions.keys()].map((id) => [id, coordinatorOf(id)]).filter(([, scope]) => scope),
-    language(),
-  ]);
+const presentation = new LedgerInputs();
+function presentationKey(): number {
+  presentation.add(language());
+  presentation.add(S.projects.length);
+  for (const p of S.projects) {
+    presentation.add(p.name);
+    presentation.add(p.short);
+    presentation.add(accent(p));
+  }
+  presentation.add(skiffAgentSession()?.id);
+  for (const s of projectSkippers()) {
+    presentation.add(s.id);
+    presentation.add(s.skipper);
+  }
+  return presentation.finish();
 }
 
 const sectionRows = new Map<string, HTMLElement>();
