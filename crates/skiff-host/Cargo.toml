@@ -24,6 +24,10 @@ anyhow.workspace = true
 uuid.workspace = true
 libc = "0.2"
 walkdir = "2"
+# The data feed's folder list: what Git ignores is not watched.
+ignore = "0.4"
+# The data feed's watch on macOS (FSEvents) and other systems.
+notify = "8"
 # Reset times of the usage readers: RFC 3339, and Claude Code's local time in a named zone.
 jiff = "0.2"
 # Scales Images thumbnails on the Host, so a remote picker gets kilobytes.
@@ -34,3 +38,7 @@ rusqlite = { version = "0.40.2", default-features = false, features = ["bundled"
 
 [dev-dependencies]
 libc = "0.2"
+
+# The data feed's watch on Linux, with a mask that leaves out opens.
+[target.'cfg(target_os = "linux")'.dependencies]
+inotify = { version = "0.11", default-features = false }

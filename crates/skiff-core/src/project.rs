@@ -294,12 +294,26 @@ pub fn data_url(file: &Path) -> Option<String> {
         "gif" => "image/gif",
         _ => return None,
     };
-    if std::fs::metadata(file).ok()?.len() > MAX_ICON_BYTES {
+    let meta = std::fs::metadata(file).ok()?;
+    if meta.len() > MAX_ICON_BYTES {
         return None;
+    }
+    // Project lists ask for the same icons again and again: an unchanged
+    // file (same length and mtime) answers from memory.
+    type Cache = std::sync::Mutex<std::collections::HashMap<PathBuf, (u64, Option<std::time::SystemTime>, String)>>;
+    static CACHE: std::sync::OnceLock<Cache> = std::sync::OnceLock::new();
+    let key = (meta.len(), meta.modified().ok());
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some((len, at, url)) = cache.lock().ok()?.get(file) {
+        if (*len, *at) == key {
+            return Some(url.clone());
+        }
     }
     let bytes = std::fs::read(file).ok()?;
     let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
-    Some(format!("data:{mime};base64,{b64}"))
+    let url = format!("data:{mime};base64,{b64}");
+    cache.lock().ok()?.insert(file.to_path_buf(), (key.0, key.1, url.clone()));
+    Some(url)
 }
 
 /// Reads `projects.toml` again on every call. Projects load in parallel:
