@@ -736,10 +736,8 @@ pub fn prune_journal(db: &Connection) -> Result<usize> {
     Ok(db.execute("DELETE FROM journal WHERE at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?1)", [format!("-{JOURNAL_DAYS} days")])?)
 }
 
-/// A value that changes when the ledger does: the size, change time and
-/// inode of `file` itself and of its SQLite WAL, `<file>-wal`, whatever the
-/// file's name, and the file's name. Read from metadata only; the database
-/// is not opened.
+/// Stamp the ledger path, its file identity and times, and any nonempty WAL.
+/// Opening and closing an idle WAL leaves the stamp unchanged.
 pub fn stamp(file: &Path) -> String {
     use std::hash::{Hash, Hasher};
     #[cfg(unix)]
@@ -748,12 +746,12 @@ pub fn stamp(file: &Path) -> String {
     file.hash(&mut h);
     let mut wal = file.as_os_str().to_owned();
     wal.push("-wal");
-    for f in [file.to_path_buf(), PathBuf::from(wal)] {
-        let m = std::fs::metadata(f).ok();
+    for (f, is_wal) in [(file, false), (Path::new(&wal), true)] {
+        let m = std::fs::metadata(f).ok().filter(|m| !is_wal || m.len() > 0);
         let modified = m.as_ref().and_then(|m| m.modified().ok());
         (m.as_ref().map(|m| m.len()), modified).hash(&mut h);
         #[cfg(unix)]
-        m.map(|m| (m.ino(), m.ctime(), m.ctime_nsec())).hash(&mut h);
+        m.map(|m| ((!is_wal).then(|| m.ino()), m.ctime(), m.ctime_nsec())).hash(&mut h);
     }
     format!("{:016x}", h.finish())
 }
@@ -838,6 +836,23 @@ pub fn mark_live(socket: &Path, all: Option<&[SessionInfo]>, rows: &mut [Row]) {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn stamp_ignores_an_empty_wal() {
+        let dir = std::env::temp_dir().join(format!("skiff-empty-wal-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let db = dir.join("custom.db");
+        let wal = dir.join("custom.db-wal");
+        std::fs::write(&db, b"main").unwrap();
+        let baseline = stamp(&db);
+        std::fs::write(&wal, []).unwrap();
+        assert_eq!(stamp(&db), baseline);
+        std::fs::write(&wal, b"transaction").unwrap();
+        assert_ne!(stamp(&db), baseline);
+        std::fs::remove_file(wal).unwrap();
+        assert_eq!(stamp(&db), baseline);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     /// #288: a path in the agent's folder is stored relative to it and read
     /// back full under the folder's new place; one outside stays as written.
