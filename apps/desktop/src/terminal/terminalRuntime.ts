@@ -211,6 +211,7 @@ async function createPane(id: string): Promise<Pane> {
   }
   // session_removed may have arrived during the await.
   if ((route && !accepts(route)) || !sessions.has(id)) {
+    if (route) stopOutput(id, pane, route);
     drop();
     throw new Error(`session ${id} is gone`);
   }
@@ -288,9 +289,22 @@ export function parkPane(id: string, pane: Pane) {
   park.appendChild(pane.el);
   if (pane.parked) return;
   pane.parked = true;
+  stopOutput(id, pane);
+}
+
+function stopOutput(id: string, pane: Pane, route = pageRoute()) {
   pane.stream++;
-  const route = pageRoute();
   if (route) pane.sub = pane.sub.then(() => invokeAt<void>(route, "unsubscribe_output", { session: id })).catch(console.error);
+}
+
+/** Release a removed session on its owning Host, including a subscribe still in flight. */
+export function disposePane(id: string) {
+  const pane = panes.get(id);
+  if (!pane) return;
+  if (!pane.parked) stopOutput(id, pane);
+  panes.delete(id);
+  pane.term.dispose();
+  pane.el.remove();
 }
 
 /**

@@ -6,7 +6,7 @@ import { render } from "./render";
 import { gone, S, sessions } from "./state";
 import { activeGroupObj, shownIds } from "./stateQueries";
 import { heirOf } from "./skiffAgent";
-import { panes } from "../terminal/terminalState";
+import { disposePane } from "../terminal/terminalRuntime";
 import { splitLoses } from "../workspace/skipperSplit";
 import { focusPane, inBackground, paneNear, revealSession, rowNear, unfocus } from "../workspace/view";
 
@@ -28,9 +28,7 @@ function dropPane(id: string) {
   sessions.delete(id);
   // A split child that goes gives its place, and the keys, to the next child.
   const child = split();
-  panes.get(id)?.term.dispose();
-  panes.get(id)?.el.remove();
-  panes.delete(id);
+  disposePane(id);
   S.selection = S.selection.filter((x) => x !== id);
   if (S.focused === id) S.focused = null;
   for (const g of [...S.groups]) {
