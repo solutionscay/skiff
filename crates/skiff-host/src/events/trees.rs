@@ -113,3 +113,53 @@ pub(super) fn walk_stamp(root: &Root) -> u64 {
     }
     stamp
 }
+
+/// Compiled Git rules for one worktree. Load each folder's rules on first use.
+pub(super) struct Ignore {
+    root: PathBuf,
+    folders: BTreeMap<PathBuf, ignore::gitignore::Gitignore>,
+    exclude: ignore::gitignore::Gitignore,
+    global: ignore::gitignore::Gitignore,
+}
+
+impl Ignore {
+    pub fn new(root: &Root) -> Self {
+        use ignore::gitignore::GitignoreBuilder;
+        let mut exclude = GitignoreBuilder::new(&root.path);
+        if let Some(git) = &root.gitdir {
+            let common = std::fs::read_to_string(git.join("commondir")).ok()
+                .map(|dir| git.join(dir.trim())).unwrap_or_else(|| git.clone());
+            exclude.add(common.join("info/exclude"));
+        }
+        Self {
+            root: root.path.clone(),
+            folders: BTreeMap::new(),
+            exclude: exclude.build().unwrap_or_else(|_| ignore::gitignore::Gitignore::empty()),
+            global: GitignoreBuilder::new(&root.path).build_global().0,
+        }
+    }
+
+    pub fn ignored(&mut self, path: &Path, is_dir: bool) -> bool {
+        let Ok(rel) = path.strip_prefix(&self.root) else { return false };
+        if path.file_name().is_some_and(|n| n == ".gitignore") {
+            if let Some(dir) = path.parent() { self.folders.remove(dir); }
+        }
+        if is_dir { self.folders.retain(|dir, _| !dir.starts_with(path)); }
+        let mut parent = self.root.clone();
+        for part in rel.components() {
+            let child = parent.join(part);
+            let directory = child != path || is_dir;
+            self.folders.entry(parent.clone()).or_insert_with(|| {
+                let mut builder = ignore::gitignore::GitignoreBuilder::new(&parent);
+                builder.add(parent.join(".gitignore"));
+                builder.build().unwrap_or_else(|_| ignore::gitignore::Gitignore::empty())
+            });
+            let ignored = parent.ancestors().take_while(|dir| dir.starts_with(&self.root))
+                .filter_map(|dir| self.folders.get(dir)).chain([&self.exclude, &self.global])
+                .map(|rules| rules.matched(&child, directory)).find(|m| !m.is_none());
+            if ignored.is_some_and(|m| m.is_ignore()) { return true; }
+            parent = child;
+        }
+        false
+    }
+}

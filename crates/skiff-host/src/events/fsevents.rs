@@ -17,7 +17,7 @@ use super::Watcher;
 pub(super) struct FsWatcher {
     watcher: notify::RecommendedWatcher,
     rx: mpsc::Receiver<notify::Result<notify::Event>>,
-    roots: BTreeMap<String, Root>,
+    roots: BTreeMap<String, (Root, trees::Ignore)>,
 }
 
 impl FsWatcher {
@@ -27,8 +27,8 @@ impl FsWatcher {
         Ok(Self { watcher, rx, roots: BTreeMap::new() })
     }
 
-    fn path(&self, path: &Path, changes: &mut Changes) {
-        for (key, root) in &self.roots {
+    fn path(&mut self, path: &Path, is_dir: bool, changes: &mut Changes) {
+        for (key, (root, rules)) in &mut self.roots {
             if let Some(g) = &root.gitdir {
                 if path.parent() == Some(g.as_path()) {
                     if path.file_name().is_some_and(trees::git_state) { changes.roots.insert(key.clone()); }
@@ -40,7 +40,7 @@ impl FsWatcher {
                 }
             }
             let Ok(rel) = path.strip_prefix(&root.path) else { continue };
-            if rel.components().any(|c| trees::skipped(c.as_os_str())) { continue; }
+            if rel.components().any(|c| trees::skipped(c.as_os_str())) || rules.ignored(path, is_dir) { continue; }
             changes.roots.insert(key.clone());
         }
     }
@@ -54,13 +54,13 @@ impl Watcher for FsWatcher {
         if let Some(g) = root.gitdir.as_ref().filter(|g| !g.starts_with(&root.path)) {
             let _ = self.watcher.watch(g, RecursiveMode::Recursive);
         }
-        self.roots.insert(key.to_owned(), root.clone());
+        self.roots.insert(key.to_owned(), (root.clone(), trees::Ignore::new(root)));
         true
     }
 
     fn remove(&mut self, key: &str) {
-        let Some(root) = self.roots.remove(key) else { return };
-        let shared = |p: &Path| self.roots.values().any(|r| r.path == p || r.gitdir.as_deref() == Some(p));
+        let Some((root, _)) = self.roots.remove(key) else { return };
+        let shared = |p: &Path| self.roots.values().any(|(r, _)| r.path == p || r.gitdir.as_deref() == Some(p));
         if !shared(&root.path) { let _ = self.watcher.unwatch(&root.path); }
         if let Some(g) = root.gitdir.as_ref().filter(|g| !g.starts_with(&root.path) && !shared(g)) {
             let _ = self.watcher.unwatch(g);
@@ -82,7 +82,7 @@ impl Watcher for FsWatcher {
                 continue;
             }
             if matches!(event.kind, EventKind::Access(_)) { continue; }
-            for path in &event.paths { self.path(path, changes); }
+            for path in &event.paths { self.path(path, path.is_dir() || matches!(event.kind, EventKind::Remove(notify::event::RemoveKind::Folder)), changes); }
         }
     }
 }
