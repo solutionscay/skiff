@@ -606,6 +606,43 @@ fn a_new_generation_requeues_delivered_notices_once() {
     assert!(outbox::open_notices(&db, "grand").unwrap().is_empty());
 }
 
+/// A skiffd reload, a handover and an update keep the Skipper's session and
+/// its generation. A Skipper with open work and no recovery row, as after
+/// an update from a Skiff that kept none, did not start again: it gets no
+/// recovery notice, at the first step and at each later one (#344).
+#[test]
+fn a_reload_or_an_update_sends_no_recovery_notice() {
+    let mut db = outbox();
+    let skipper = born(info("sk", "idle", false), 100);
+    let open = [row(1, "u1", "a", "sent", None)];
+    let all = [pane_at("a", "working", 0)];
+    for _ in 0..2 {
+        assert_eq!(recover(&mut db, "grand", &skipper, &open, &[], &all).unwrap(), Some(("recovery:100".to_string(), None)));
+        assert!(ledger::outbox::open_notices(&db, "grand").unwrap().is_empty());
+    }
+}
+
+/// A Skipper whose session has a new generation, after one of another
+/// generation ran, started again: it gets the recovery notice with its
+/// open work, once (#344).
+#[test]
+fn a_skipper_of_a_new_generation_still_gets_the_recovery_notice() {
+    let mut db = outbox();
+    let open = [row(1, "u1", "a", "sent", None)];
+    let all = [pane_at("a", "working", 0)];
+    recover(&mut db, "grand", &born(info("sk", "idle", false), 100), &open, &[], &all).unwrap();
+    // A restore runs a new program under the old id: a new generation.
+    let again = born(info("sk", "idle", false), 200);
+    assert_eq!(recover(&mut db, "grand", &again, &open, &[], &all).unwrap(), Some(("recovery:200".to_string(), None)));
+    let told = waiting(&db);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].starts_with("This session started again, and what it knew is gone. Open work: task u1 is sent"), "{told:?}");
+    // The next step of this generation adds no second notice.
+    let (key, text) = recover(&mut db, "grand", &again, &open, &[], &all).unwrap().unwrap();
+    assert_eq!((key.as_str(), text.as_deref()), ("recovery:200", Some(told[0].as_str())));
+    assert_eq!(waiting(&db).len(), 1);
+}
+
 /// The recovery notice lists the open work from the rows of this step (#320).
 #[test]
 fn the_recovery_notice_lists_the_open_work() {

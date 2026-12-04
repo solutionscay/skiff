@@ -511,18 +511,28 @@ pub(super) async fn step(c: &Client, o: &Options, ws: &mut Watchers) -> Result<O
 /// The start of the Skipper `s` of `owner`, done once for each generation
 /// of its session. The notices that a Skipper of another generation took
 /// and did not act on are queued again. The first step that sees a
-/// generation adds its recovery row: a notice with the open work, or a row
-/// that tells nothing when nothing is open. A watcher that starts again
-/// finds the row, so it tells nothing twice. Returns the row's key, which
-/// stays, and its text as of now while it still waits.
-fn recover(db: &mut rusqlite::Connection, owner: &str, s: &SessionInfo, tasks: &[ledger::Row], handed: &[ledger::Row], all: &[SessionInfo]) -> Result<Option<(String, Option<String>)>> {
+/// generation adds its recovery row. When a Skipper of another generation
+/// left its mark, this one started again: the row is a notice with the open
+/// work, or a row that tells nothing when nothing is open. With no such
+/// mark, nothing says that the Skipper started again, so the row tells
+/// nothing: a skiffd reload, a handover and an update keep the session, its
+/// program and its generation, and only the row is missing (#344). A
+/// watcher that starts again finds the row, so it tells nothing twice.
+/// Returns the row's key, which stays, and its text as of now while it
+/// still waits.
+pub(super) fn recover(db: &mut rusqlite::Connection, owner: &str, s: &SessionInfo, tasks: &[ledger::Row], handed: &[ledger::Row], all: &[SessionInfo]) -> Result<Option<(String, Option<String>)>> {
     let Some(gen) = skiff_client::ledger::gen(s) else { return Ok(None) };
     let key = ledger::outbox::recovery_key(gen);
+    let seen = ledger::outbox::recovery(db, owner, gen)?;
+    if seen.is_none() && !ledger::outbox::earlier_generation(db, owner, gen)? {
+        ledger::outbox::add_recovery(db, owner, gen, None)?;
+        log(format!("the {owner} Skipper is the first one known here: it did not start again, so it gets no recovery notice"));
+        return Ok(Some((key, None)));
+    }
     let again = ledger::outbox::requeue(db, owner, gen)?;
     if again > 0 {
         log(format!("the {owner} Skipper started again: {again} delivered notices wait again"));
     }
-    let seen = ledger::outbox::recovery(db, owner, gen)?;
     if seen == Some(false) {
         return Ok(Some((key, None)));
     }
