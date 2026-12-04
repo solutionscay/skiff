@@ -12,9 +12,7 @@ mod linux {
 
     fn manager(tool: &str) -> Command {
         let mut cmd = Command::new(tool);
-        if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
-            cmd.env("XDG_RUNTIME_DIR", skiff_core::socket::runtime_dir());
-        }
+        cmd.env("XDG_RUNTIME_DIR", bus_dir().unwrap_or_else(skiff_core::socket::runtime_dir));
         cmd
     }
 
@@ -61,6 +59,17 @@ mod linux {
         Ok(())
     }
 
+    /// The runtime folder that holds this account's user bus: the daemon's
+    /// own `XDG_RUNTIME_DIR`, else the system's. `None` when neither has one.
+    fn bus_dir() -> Option<std::path::PathBuf> {
+        let mut dirs = Vec::new();
+        if let Some(d) = std::env::var_os("XDG_RUNTIME_DIR") {
+            dirs.push(std::path::PathBuf::from(d));
+        }
+        dirs.push(skiff_core::socket::runtime_dir());
+        dirs.into_iter().find(|d| d.join("bus").exists())
+    }
+
     fn configure() -> Result<bool> {
         let available = manager("systemctl")
             .args(["--user", "show-environment"])
@@ -101,6 +110,13 @@ mod linux {
         if !managed {
             return Ok(None);
         }
+        // systemd-run reaches the user manager through the bus in the
+        // runtime folder. A session can name another folder (a private test
+        // daemon does): the wrapper gets the bus folder, and the program gets
+        // its own value back. No bus: no scope, and removal kills the tree.
+        let bus = bus_dir();
+        let Some(bus) = bus else { return Ok(None) };
+        let own = cmd.get_env("XDG_RUNTIME_DIR").map(OsString::from).unwrap_or_else(|| bus.clone().into_os_string());
         let unit = format!("skiff-session-{}.scope", uuid::Uuid::new_v4().simple());
         let daemon_score: i32 = std::fs::read_to_string("/proc/self/oom_score_adj")?
             .trim()
@@ -124,17 +140,17 @@ mod linux {
                 "--",
                 "/bin/sh",
                 "-c",
-                "echo \"$1\" > /proc/self/oom_score_adj || exit 1; shift; exec \"$@\"",
+                // A score that cannot be raised does not stop the program.
+                "echo \"$1\" > /proc/self/oom_score_adj 2>/dev/null; export XDG_RUNTIME_DIR=\"$2\"; shift 2; exec \"$@\"",
                 "skiff",
                 &score,
             ]
             .into_iter()
             .map(OsString::from),
         );
+        args.push(own);
         args.extend(program);
-        if cmd.get_env("XDG_RUNTIME_DIR").is_none() {
-            cmd.env("XDG_RUNTIME_DIR", skiff_core::socket::runtime_dir());
-        }
+        cmd.env("XDG_RUNTIME_DIR", bus);
         Ok(Some(unit))
     }
 
