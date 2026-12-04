@@ -1,5 +1,5 @@
 //! OSC 7501 session status policy.
-use super::attention::{end_reports, step};
+use super::attention::{end_reports, live, step};
 use super::reducer::Input;
 use super::{Front, Session, SessionPool};
 use crate::program_status;
@@ -158,6 +158,9 @@ impl SessionPool {
     pub(super) fn status_tick_at(&self, s: &Session, now: u64) {
         let (state, updated) = {
             let mut info = s.info.lock().unwrap();
+            if info.state == SessionState::Done || !live(&info) {
+                return;
+            }
             let effects = step(s, &mut info, Input::Tick, now, None);
             if let Some(value) = effects.status_dirty { s.status_dirty.store(value, Ordering::Relaxed); }
             if effects.status_sent { s.status_sent_at.store(now, Ordering::Relaxed); }

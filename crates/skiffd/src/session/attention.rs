@@ -176,6 +176,9 @@ impl SessionPool {
     pub(super) fn idle_if_quiet_at(&self, s: &Session, now: u64) {
         let (id, updated, effects, seq) = {
             let mut info = s.info.lock().unwrap();
+            if info.state != SessionState::Working || live(&info) {
+                return;
+            }
             let title = *s.title_state.lock().unwrap();
             let effects = step(s, &mut info, Input::Idle { title }, now, None);
             if effects.reset_fresh_busy {

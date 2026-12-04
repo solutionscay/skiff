@@ -17,7 +17,7 @@ mod rows;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{mpsc, Arc, Mutex, OnceLock},
+    sync::{mpsc, Arc, OnceLock},
     time::Duration,
 };
 
@@ -26,7 +26,7 @@ use skiff_core::{
     protocol::Event,
     session::{now_ms, SessionInfo, SessionState},
 };
-use tokio::sync::broadcast::{self, error::TryRecvError};
+use tokio::sync::{broadcast::{self, error::{RecvError, TryRecvError}}, mpsc as channel};
 
 use crate::session::SessionPool;
 use coalesce::Track;
@@ -46,8 +46,6 @@ const PRUNE_EVERY_MS: u64 = 6 * 60 * 60 * 1000;
 /// The retention setting is read again this often.
 const SETTING_EVERY_MS: u64 = 60_000;
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
-/// The thread wakes at least this often, for the hold and the commit.
-const TICK: Duration = Duration::from_millis(200);
 /// After a close the file stays closed this long, and events wait in the
 /// channel: a reload execs in that time, and one that fails loses nothing.
 const CLOSED_MS: u64 = 5000;
@@ -304,16 +302,19 @@ enum Ask {
     Close(mpsc::Sender<()>),
 }
 
-static ASK: OnceLock<Mutex<mpsc::Sender<Ask>>> = OnceLock::new();
+static ASK: OnceLock<channel::UnboundedSender<Ask>> = OnceLock::new();
 
 /// Starts the writer thread on the pool's events.
 pub fn spawn(pool: Arc<SessionPool>) {
     let events = pool.subscribe();
-    let (tx, rx) = mpsc::channel();
-    if ASK.set(Mutex::new(tx)).is_err() {
+    let (tx, rx) = channel::unbounded_channel();
+    if ASK.set(tx).is_err() {
         return;
     }
-    let _ = std::thread::Builder::new().name("session-log".into()).spawn(move || run(pool, events, rx));
+    let _ = std::thread::Builder::new().name("session-log".into()).spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().expect("session log timer");
+        runtime.block_on(run(pool, events, rx));
+    });
 }
 
 /// Writes what the writer holds and closes the file, waiting at most `wait`.
@@ -321,7 +322,7 @@ pub fn spawn(pool: Arc<SessionPool>) {
 pub fn close(wait: Duration) {
     let Some(ask) = ASK.get() else { return };
     let (tx, rx) = mpsc::channel();
-    if ask.lock().unwrap().send(Ask::Close(tx)).is_ok() {
+    if ask.send(Ask::Close(tx)).is_ok() {
         let _ = rx.recv_timeout(wait);
     }
 }
@@ -330,17 +331,22 @@ fn log_days() -> u32 {
     skiff_core::config::load().map(|c| c.sessions.log_days()).unwrap_or(skiff_core::config::LOG_DAYS)
 }
 
-fn run(pool: Arc<SessionPool>, mut events: broadcast::Receiver<Event>, asks: mpsc::Receiver<Ask>) {
+async fn run(pool: Arc<SessionPool>, mut events: broadcast::Receiver<Event>, mut asks: channel::UnboundedReceiver<Ask>) {
     let path = path();
     let mut writer: Option<Writer> = None;
+    let mut received = None;
     let mut failed_at = 0;
     let mut days = log_days();
     let (mut pruned_at, mut read_at, mut closed_until) = (0, now_ms(), 0);
     loop {
         let now = now_ms();
         if now < closed_until {
-            if let Ok(Ask::Close(done)) = asks.recv_timeout(TICK) {
-                let _ = done.send(());
+            tokio::select! {
+                ask = asks.recv() => match ask {
+                    Some(Ask::Close(done)) => { let _ = done.send(()); }
+                    None => return,
+                },
+                _ = tokio::time::sleep(Duration::from_millis(closed_until - now)) => {}
             }
             continue;
         }
@@ -354,7 +360,7 @@ fn run(pool: Arc<SessionPool>, mut events: broadcast::Receiver<Event>, asks: mps
             }
         }
         loop {
-            match events.try_recv() {
+            match received.take().unwrap_or_else(|| events.try_recv()) {
                 Ok(event) => {
                     if let Some(w) = writer.as_mut() {
                         handle(w, &pool, event, now_ms());
@@ -391,8 +397,22 @@ fn run(pool: Arc<SessionPool>, mut events: broadcast::Receiver<Event>, asks: mps
                 w.prune(days, now);
             }
         }
-        match asks.recv_timeout(TICK) {
-            Ok(Ask::Close(done)) => {
+        let mut deadline = read_at + SETTING_EVERY_MS;
+        if let Some(w) = &writer {
+            deadline = deadline.min(pruned_at + PRUNE_EVERY_MS);
+            if let Some(at) = w.first_op_at {
+                deadline = deadline.min(at + COMMIT_MS);
+            }
+            if let Some(at) = w.followed.values().filter_map(|f| f.track.deadline()).min() {
+                deadline = deadline.min(at);
+            }
+        } else {
+            deadline = deadline.min(failed_at + WARN_EVERY_MS);
+        }
+        tokio::select! {
+            biased;
+            ask = asks.recv() => {
+                let Some(Ask::Close(done)) = ask else { return };
                 if let Some(mut w) = writer.take() {
                     w.flush(now_ms());
                 }
@@ -400,8 +420,13 @@ fn run(pool: Arc<SessionPool>, mut events: broadcast::Receiver<Event>, asks: mps
                 failed_at = 0;
                 let _ = done.send(());
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            _ = tokio::time::sleep(Duration::from_millis(deadline.saturating_sub(now_ms()))) => {}
+            event = events.recv() => {
+                received = Some(event.map_err(|err| match err {
+                    RecvError::Closed => TryRecvError::Closed,
+                    RecvError::Lagged(n) => TryRecvError::Lagged(n),
+                }));
+            }
         }
     }
 }

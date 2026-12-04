@@ -41,9 +41,13 @@ impl Track {
         }
     }
 
+    pub fn deadline(&self) -> Option<u64> {
+        self.held.as_ref().map(|h| h.changed_at + HOLD_MS)
+    }
+
     /// The held change, once it has waited [`HOLD_MS`] with no other.
     pub fn due(&mut self, now: u64) -> Option<Row> {
-        if self.held.as_ref().is_some_and(|h| now.saturating_sub(h.changed_at) >= HOLD_MS) {
+        if self.deadline().is_some_and(|at| now >= at) {
             return self.take();
         }
         None

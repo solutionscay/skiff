@@ -1,12 +1,14 @@
-//! The scheduler's clock (#262). Each half minute skiffd runs `skiff schedule
+//! The scheduler's clock (#262). Each half minute with schedules, skiffd runs `skiff schedule
 //! tick` from beside its own binary: the CLI reads the ledger's schedules,
 //! starts the due runs and sends the pending agent steps again. The CLI stays
 //! the only writer of the ledger; skiffd only keeps the time, so schedules
 //! run while the app is closed.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
+
+use rusqlite::{Connection, OpenFlags};
 
 /// How often the CLI looks for due schedules.
 const EVERY: Duration = Duration::from_secs(30);
@@ -20,6 +22,17 @@ fn cli() -> Option<PathBuf> {
     cli.is_file().then_some(cli)
 }
 
+/// An old ledger can lack the table. Leave read errors to the normal tick,
+/// which can migrate the database and report failures.
+fn has_schedules(path: &Path) -> rusqlite::Result<bool> {
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let table: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='schedules')", [], |r| r.get(0))?;
+    if !table {
+        return Ok(false);
+    }
+    db.query_row("SELECT EXISTS(SELECT 1 FROM schedules)", [], |r| r.get(0))
+}
+
 /// Starts the clock. `SKIFF_SCHEDULES=0` turns it off.
 pub fn spawn() {
     if std::env::var("SKIFF_SCHEDULES").as_deref() == Ok("0") {
@@ -31,6 +44,11 @@ pub fn spawn() {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tick.tick().await;
+            if let Ok(path) = skiff_client::ledger::path() {
+                if matches!(path.try_exists(), Ok(false)) || matches!(has_schedules(&path), Ok(false)) {
+                    continue;
+                }
+            }
             // Looked up each time: a reload or an update may bring the CLI.
             let Some(cli) = cli() else { continue };
             let mut cmd = tokio::process::Command::new(&cli);
@@ -59,4 +77,22 @@ pub fn spawn() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn schedule_check_sees_the_first_row_on_the_next_read() {
+        let path = std::env::temp_dir().join(format!("skiff-schedule-{}.db", uuid::Uuid::new_v4()));
+        let db = Connection::open(&path).unwrap();
+        assert!(!has_schedules(&path).unwrap());
+        db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE schedules(id INTEGER)").unwrap();
+        assert!(!has_schedules(&path).unwrap());
+        db.execute("INSERT INTO schedules VALUES (1)", []).unwrap();
+        assert!(has_schedules(&path).unwrap());
+        drop(db);
+        std::fs::remove_file(path).unwrap();
+    }
 }

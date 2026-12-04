@@ -22,8 +22,6 @@ use super::{
 
 /// At most one commit in this time under load.
 const COMMIT_EVERY: Duration = Duration::from_millis(20);
-/// The wait with nothing to commit.
-const IDLE: Duration = Duration::from_millis(200);
 /// The most events in one commit.
 const BATCH: usize = 4096;
 /// How often a log that does not write is tried again.
@@ -178,8 +176,11 @@ pub(super) fn run(path: PathBuf, rx: Receiver<Msg>, adopted: bool, started: Sync
     let _ = started.send(if w.off { Start::Off } else if w.db.is_some() { Start::Ok } else { Start::Degraded });
     drop(started);
     loop {
-        let wait = if w.rows.is_empty() && w.dirty.is_empty() { IDLE } else { COMMIT_EVERY.saturating_sub(w.last_commit.elapsed()) };
-        match rx.recv_timeout(wait) {
+        let message = match w.deadline() {
+            Some(at) => rx.recv_timeout(at.saturating_duration_since(Instant::now())),
+            None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        match message {
             Ok(m) => {
                 w.take(m);
                 while w.rows.len() < BATCH {
@@ -197,6 +198,26 @@ pub(super) fn run(path: PathBuf, rx: Receiver<Msg>, adopted: bool, started: Sync
 }
 
 impl Writer {
+    fn deadline(&self) -> Option<Instant> {
+        if self.off {
+            return None;
+        }
+        let now = Instant::now();
+        let space = self.space_at.map_or(now, |at| at + SPACE_EVERY);
+        if self.db.is_none() {
+            return Some(space.min(self.retry_at));
+        }
+        let prune = self.pruned.map_or(now, |at| at + PRUNE_EVERY);
+        let mut next = space.min(prune);
+        if let Some(at) = self.ingest.deadline() {
+            next = next.min(at);
+        }
+        if !self.rows.is_empty() || !self.dirty.is_empty() || self.why.is_some() {
+            next = next.min(self.last_commit + COMMIT_EVERY);
+        }
+        Some(next)
+    }
+
     /// Opens the file: the four cases of a start, and each later try.
     fn open(&mut self) {
         if self.off {

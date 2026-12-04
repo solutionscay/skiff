@@ -54,6 +54,10 @@ impl Ingest {
         Self { file: skiff_client::ledger::path().ok(), stamp: None, next: Instant::now(), status: None }
     }
 
+    pub fn deadline(&self) -> Option<Instant> {
+        self.file.as_ref().map(|_| self.next)
+    }
+
     /// The next read is due: the time came and the file changed.
     pub fn due(&mut self) -> bool {
         let Some(file) = self.file.as_ref() else { return false };
