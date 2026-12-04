@@ -171,6 +171,8 @@ const SCAN: Duration = Duration::from_millis(100);
 
 pub struct Session {
     scope: Option<String>,
+    /// Removal can make the launcher return an exit code after a signal.
+    kill_requested: AtomicBool,
     processes: Mutex<Option<cleanup::Pending>>,
     info: Mutex<SessionInfo>,
     pty: Pty,

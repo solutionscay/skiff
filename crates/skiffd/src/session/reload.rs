@@ -445,6 +445,7 @@ impl SessionPool {
             info.turn.open = true;
         }
         let session = Arc::new(Session {
+            kill_requested: AtomicBool::new(false),
             scope: m.scope,
             processes: Mutex::new(m.processes.or_else(|| info.pid.filter(|_| !m.done).and_then(super::cleanup::Pending::capture))),
             pty,

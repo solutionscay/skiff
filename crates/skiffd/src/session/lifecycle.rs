@@ -124,6 +124,7 @@ impl SessionPool {
         let (input, queued, wrote) = start_writer(&id, &pty)?;
         let (output, _) = broadcast::channel(4096);
         let session = Arc::new(Session {
+            kill_requested: AtomicBool::new(false),
             scope,
             processes: Mutex::new(pid.and_then(super::cleanup::Pending::capture)),
             info: Mutex::new(info.clone()),
@@ -384,12 +385,13 @@ impl SessionPool {
                 pty::Reap::Running => std::thread::sleep(Duration::from_millis(20)),
             }
         };
-        let reported = {
+        let (reported, signaled) = {
             let mut records = session.records.lock().unwrap();
             let mut info = session.info.lock().unwrap();
+            let signaled = signaled || session.kill_requested.load(Ordering::Relaxed);
             super::attention::step(session, &mut info, super::reducer::Input::Exit { code }, now_ms(), None);
             publish::log(SESSION_EXITED, &info, serde_json::json!({ "code": code, "signaled": signaled }));
-            end_reports(&mut records, &mut info)
+            (end_reports(&mut records, &mut info), signaled)
         };
         session.set_reader_done();
         self.dying.lock().unwrap().retain(|s| !Arc::ptr_eq(s, session));
@@ -453,6 +455,7 @@ impl SessionPool {
         // A reaped pid can belong to another process by now.
         let cwd = {
             let info = session.info.lock().unwrap();
+            session.kill_requested.store(true, Ordering::Relaxed);
             publish::log(SESSION_REMOVED, &info, serde_json::json!({}));
             info.cwd.clone()
         };
