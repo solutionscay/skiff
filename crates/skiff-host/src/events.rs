@@ -71,6 +71,7 @@ trait Watcher {
     /// Starts watching `root`. `false`: it cannot be watched; poll it.
     fn add(&mut self, key: &str, root: &Root) -> bool;
     fn remove(&mut self, key: &str);
+    fn live(&self, _root: &Root) -> bool { true }
     /// Collects changes until `until`.
     fn wait(&mut self, until: Instant, changes: &mut Changes);
 }
@@ -183,7 +184,7 @@ impl Feed {
         }
         for (key, root) in next {
             if let Some(old) = self.roots.get(&key) {
-                if old.gitdir == root.gitdir { continue; }
+                if old == &root && (self.polled.contains_key(&key) || self.watcher.as_ref().is_none_or(|w| w.live(&root))) { continue; }
                 if let Some(w) = self.watcher.as_mut() { w.remove(&key); }
                 self.polled.remove(&key);
             }

@@ -102,6 +102,7 @@ impl Inotify {
             return;
         }
         if mask.contains(EventMask::IGNORED) {
+            if self.dirs.get(wd).is_some_and(|d| d.owners.iter().any(|key| Path::new(key) == d.path)) { changes.roots_moved = true; }
             self.forget(wd);
             return;
         }
@@ -146,6 +147,8 @@ impl Inotify {
 }
 
 impl Watcher for Inotify {
+    fn live(&self, root: &Root) -> bool { self.by_path.contains_key(&root.path) }
+
     fn add(&mut self, key: &str, root: &Root) -> bool {
         self.rules.insert(key.to_owned(), trees::Ignore::new(root));
         let owners = BTreeSet::from([key.to_owned()]);
