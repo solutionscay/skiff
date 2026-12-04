@@ -32,10 +32,9 @@ impl FsWatcher {
             if let Some(g) = &root.gitdir {
                 if path.parent() == Some(g.as_path()) {
                     if path.file_name().is_some_and(trees::git_state) { changes.roots.insert(key.clone()); }
-                    if path.file_name().is_some_and(|n| n == "worktrees") { changes.roots_moved = true; }
                     continue;
                 }
-                if path.starts_with(g.join("worktrees")) {
+                if path.parent() == Some(g.join("worktrees").as_path()) {
                     changes.roots_moved = true;
                     continue;
                 }
