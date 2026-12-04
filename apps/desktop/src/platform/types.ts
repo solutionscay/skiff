@@ -120,7 +120,7 @@ interface WatchInfo {
 }
 
 interface WatchFailure {
-  /** "undelivered": a line was typed and no turn started. "ledger": the ledger could not be read. */
+  /** "undelivered": a line was typed and no turn started. "ledger": the ledger could not be read. "held": the pane cannot take a line for a minute or more, such as with a draft in it. */
   kind: string;
   /** The watch log line. */
   message: string;

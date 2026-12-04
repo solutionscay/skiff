@@ -479,6 +479,10 @@ function heal(admiral: SessionInfo | null) {
   for (const s of [...(admiral ? [admiral] : []), ...projectSkippers()]) {
     const state = s === admiral ? skiffWatch(s).state : projectWatch(s).state;
     if (state !== "failed" && state !== "missing") continue;
+    // A hold is the pane's state, such as a draft in it: the watcher works,
+    // and a restart cannot end it. Restarting it each time the hold came back
+    // replaced the watcher every minute.
+    if (state === "failed" && s.watch?.failure?.kind === "held") continue;
     seen.add(s.id);
     const r = retries.get(s.id) ?? { tries: 0, next: at + RETRY_WAITS[0] };
     retries.set(s.id, r);
