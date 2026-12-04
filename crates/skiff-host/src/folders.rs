@@ -212,7 +212,7 @@ impl ScanBounds {
 }
 
 /// Folders a scan never enters: built or fetched files, not projects.
-const SKIP: [&str; 4] = ["node_modules", "target", "vendor", ".cache"];
+pub(crate) const SKIP: [&str; 4] = ["node_modules", "target", "vendor", ".cache"];
 
 /// The git repositories under `root`, by path, within `bounds`. It enters
 /// no hidden folder, no folder in [`SKIP`], no link and no repository.

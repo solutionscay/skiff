@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use skiff_core::{config, project};
 use tokio::sync::broadcast;
 
+use crate::folders::SKIP;
+
 /// The service owns one bounded invalidation feed. It deliberately carries
 /// no deltas: file-system changes can coalesce, and clients recover every
 /// gap by reading the authoritative Host snapshots again.
@@ -45,8 +47,10 @@ struct DataSnapshot { projects: String, ledger: String, worktrees: BTreeMap<Stri
 
 /// A cheap-enough invalidation stamp, not a content hash. A write that keeps
 /// mtimes is outside normal filesystem semantics; a reconnect snapshot still
-/// makes that harmless. `.git` is excluded from the tree walk, except for
-/// its index so a staged Git-only edit also invalidates its worktree.
+/// makes that harmless. `.git` and the build folders in [`SKIP`] are
+/// excluded from the tree walk: a `node_modules` of 60k files walked every
+/// 500 ms kept one core busy. The Git index is still read, so a staged
+/// Git-only edit also invalidates its worktree.
 fn data_snapshot() -> DataSnapshot {
     let projects = config::file_stamp(&config::config_path());
     let ledger = skiff_client::ledger::path().ok().map(|p| skiff_client::ledger::stamp(&p)).unwrap_or_default();
@@ -58,7 +62,7 @@ fn data_snapshot() -> DataSnapshot {
             for wt in project.worktrees { paths.insert(wt.path); }
             for path in paths {
                 let mut stamp = 0xcbf29ce484222325u64;
-                for entry in walkdir::WalkDir::new(&path).into_iter().filter_entry(|e| e.file_name() != ".git").flatten() {
+                for entry in walkdir::WalkDir::new(&path).into_iter().filter_entry(|e| e.depth() == 0 || !(e.file_name() == ".git" || (e.file_type().is_dir() && e.file_name().to_str().is_some_and(|n| SKIP.contains(&n))))).flatten() {
                     if let Ok(meta) = entry.metadata() {
                         for n in [meta.len(), meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos() as u64).unwrap_or(0)] {
                             stamp ^= n; stamp = stamp.wrapping_mul(0x100000001b3);
