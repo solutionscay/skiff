@@ -2,8 +2,8 @@
 
 A scripted run of Skiff for a screen recording, with no real agents. Three
 Hosts each get one command. Each Admiral hands off to two project Skippers,
-the Skippers start workers, one worker stops at an approval prompt for you to
-answer, and the results come back up to each Admiral.
+the Skippers start 14 workers in all, one worker stops at an approval prompt
+for you to answer, and the results come back up to each Admiral.
 
 Everything runs on private sockets and state under `/tmp/skiff-demo-$UID`.
 Your own skiffd, `~/.config/skiff`, `~/skiff-agent` and your Hosts list are
@@ -23,6 +23,11 @@ not touched.
 - **Agents** are `scripts/demo/bin/claude`, a fake that draws a Claude-like
   screen and plays `scenario.py`. The ledger rows are real: the fakes run
   `skiff ledger add`, `handoff`, `update` and `report` in their panes.
+  Workers show diffs, new files and test runs. A Skipper stays in its turn
+  on `skiff wait` until its workers end. The transcript shows the demo's
+  folders as a real Host has them: `~/skiff-agent/...` and `~/src/...`.
+- **Themes**: the projects have no theme of their own. Every screen takes
+  the app theme, so all shots share one look.
 
 On macOS the demo needs a python that is not a framework build for the
 fake agents: the system `python3` runs as `Python`, which skiffd does not
@@ -57,7 +62,7 @@ command going out, at `--speed 1`.
 | 0:03 | nimbus: the Admiral's lane turns blue. | Stay on the Recorder. |
 | 0:15 | nimbus: send ticks drop from the Admiral to the ledger-api and billing-web Skippers, and their hand-off brackets open. | |
 | 0:20 | granite: the Admiral gets its command. | |
-| 0:28 | nimbus: three worker rows appear and start, each with its task bracket. | |
+| 0:28 | nimbus: five worker rows appear and start, each with its task bracket. | |
 | 0:33 – 0:45 | granite: Skippers start, then their workers. | |
 | 0:38 – 1:05 | lantern: command, Skippers, workers. All three Hosts are now fanned out. | |
 | 1:05 | Every worker is busy. | Switch to **Crew**: the three Host trees, Admiral, Skippers and workers. |
@@ -89,9 +94,27 @@ its own sshd.
 | `--auto-approve SECS` | Answers the approval prompt after SECS. For a rehearsal with no person. |
 | `--headless` | No app, no sshd: the Hosts and the scenario only. |
 | `--exit-when-done` | Cleans up and exits when the scenario ends. |
+| `--work N` | A worker's steps take N times longer. The rest of the run keeps its pace. `--work 14` gives a run of about 16 minutes. |
 | `--starts HOST=SECS,...` | When each Host's command goes out, in seconds from the start. Default `nimbus=3,granite=20,lantern=38`. `granite=0,lantern=8,nimbus=12` keeps every Host at work when `migration 0042` stops for approval: the moment for a still. |
 | `--keep` | Keeps `/tmp/skiff-demo-$UID` after exit, to inspect ledgers and logs. |
 | `--no-build` | Skips `cargo build`. |
 | `--forget` | Removes the demo host key from `~/.ssh/known_hosts` and exits. |
 
 A rehearsal with no app: `scripts/demo/run.sh --headless --go --auto-approve 5 --exit-when-done`.
+
+## Product shots
+
+The README and website images come from one long run:
+
+```sh
+scripts/demo/run.sh --go --lead-in 240 --work 14 \
+  --starts granite=0,nimbus=25,lantern=50 --auto-approve 150
+```
+
+- Before the first command: pick granite's Admiral in the tree. Its pane
+  shows the plan and the hand-offs, and the Tasks panel fills in.
+- About 8 minutes in, `migration 0042` stops for approval while all other
+  workers still work. Crew at 78%, with the lit card's panel open on
+  `migration 0042`, shows the prompt. The main window on a worker shows its
+  diffs and test runs.
+- After the run (about 16 minutes): the Recorder, zoomed to the run.

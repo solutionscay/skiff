@@ -32,6 +32,7 @@ MARK = "skiff-demo"
 
 procs = []  # (name, Popen)
 PYTHON = None  # macOS: see demo_python()
+WORK = 1.0  # --work: how many times longer a worker's steps take
 stopping = threading.Event()
 
 
@@ -87,6 +88,7 @@ def host_env(host, speed):
         "SKIFF_SHELL_ENV": "0",
         "SKIFF_DEMO_HOST": host,
         "SKIFF_DEMO_SPEED": str(speed),
+        "SKIFF_DEMO_WORK": str(WORK),
         "SKIFF_DEMO_SRC": f"{RUN}/{host}/src",
         "PATH": f"{HERE}/bin:{bins()}:/usr/local/bin:/usr/bin:/bin",
         "SHELL": "/bin/bash",
@@ -186,6 +188,15 @@ def make_host(host):
         git(src, "commit", "-qm", "Initial commit")
 
 
+# `projects add` gives each project a theme of its own, some of them light.
+# The demo drops them: every project takes the app theme, so all screens
+# share one look.
+def app_theme_only(path):
+    lines = [l for l in open(path).read().splitlines() if not l.startswith("theme = ")]
+    with open(path, "w") as f:
+        f.write("\n".join(lines) + "\n")
+
+
 def start_host(host, speed):
     env = host_env(host, speed)
     base = f"{RUN}/{host}"
@@ -203,6 +214,7 @@ def start_host(host, speed):
     procs.append((f"skiff-host {host}", p))
     for proj, *_ in scenario.HOSTS[host]["handoffs"]:
         skiff(host, "projects", "add", f"{base}/src/{proj}")
+    app_theme_only(f"{base}/skiff/skiffd.state/config/projects.toml")
     admiral = skiff(host, "skipper", "--no-attach", speed=speed).stdout.strip().split()[-1]
     log(f"{host}: skiffd and skiff-host on {sock(host)}, Admiral {admiral}")
     return admiral
@@ -577,6 +589,7 @@ def main():
     ap.add_argument("--exit-when-done", action="store_true", help="clean up and exit when the scenario ends")
     ap.add_argument("--lead-in", type=float, default=5, metavar="SECS", help="with --go: seconds between the Hosts being up and the first command (default 5)")
     ap.add_argument("--starts", metavar="HOST=SECS,...", help="when each Host's command goes out (default nimbus=3,granite=20,lantern=38)")
+    ap.add_argument("--work", type=float, default=1.0, metavar="N", help="workers' steps take N times longer: 14 gives a run of about 16 minutes (default 1)")
     ap.add_argument("--keep", action="store_true", help=f"keep {RUN} after exit, for inspection")
     ap.add_argument("--no-build", action="store_true", help="skip cargo build")
     ap.add_argument("--forget", action="store_true", help="remove the demo host key from ~/.ssh/known_hosts and exit")
@@ -586,8 +599,11 @@ def main():
         return
     if a.speed <= 0:
         raise SystemExit("--speed must be above 0")
-    global PYTHON
+    if a.work <= 0:
+        raise SystemExit("--work must be above 0")
+    global PYTHON, WORK
     PYTHON = demo_python()
+    WORK = a.work
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, interrupted)
     if not a.no_build:
