@@ -4,8 +4,9 @@
 
 use std::{
     collections::HashMap,
+    os::fd::{AsFd, AsRawFd, OwnedFd},
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
     },
     time::{Duration, Instant},
@@ -71,16 +72,42 @@ impl Drop for Unwatch {
     }
 }
 
+struct Control {
+    queue: mpsc::Sender<ServerMessage>,
+    socket: OwnedFd,
+    dropped: AtomicBool,
+}
+
+impl Control {
+    fn send(&self, message: ServerMessage) -> Result<()> {
+        if let Err(error) = self.queue.try_send(message) {
+            if matches!(error, mpsc::error::TrySendError::Full(_)) {
+                self.disconnect();
+            }
+            anyhow::bail!("client control queue unavailable");
+        }
+        Ok(())
+    }
+
+    fn disconnect(&self) {
+        if self.dropped.swap(true, Ordering::AcqRel) { return }
+        tracing::warn!("client queue full, closing connection");
+        // Wake both the request reader and a writer blocked on the peer.
+        unsafe { libc::shutdown(self.socket.as_raw_fd(), libc::SHUT_RDWR) };
+    }
+}
+
 pub async fn handle(stream: UnixStream, pool: Arc<SessionPool>) -> Result<()> {
     let conn = CONNECTIONS.fetch_add(1, Ordering::Relaxed);
     let peer = stream.peer_cred().ok().and_then(|c| c.pid()).and_then(|p| u32::try_from(p).ok());
     let _unwatch = Unwatch { pool: pool.clone(), conn };
+    let socket = stream.as_fd().try_clone_to_owned()?;
     let (rd, mut wr) = stream.into_split();
     // Output and snapshots, with when the PTY read of the output's first byte came.
     let (tx, mut rx) = mpsc::channel::<(ServerMessage, Option<Instant>)>(4096);
-    // Replies and state events. Small and few, so unbounded, and written
-    // first, so a busy terminal does not delay a reply or the sidebar.
-    let (ctl, mut ctl_rx) = mpsc::unbounded_channel::<ServerMessage>();
+    // Give replies priority over output. Disconnect a peer that stops reading.
+    let (queue, mut ctl_rx) = mpsc::channel(256);
+    let ctl = Arc::new(Control { queue, socket, dropped: AtomicBool::new(false) });
     // Pages of the event log. One at a time: the next is read from the file
     // when the socket took this one.
     let (log_tx, mut log_rx) = mpsc::channel::<ServerMessage>(1);
@@ -127,7 +154,7 @@ pub async fn handle(stream: UnixStream, pool: Arc<SessionPool>) -> Result<()> {
 
     // Slow requests answer from here, in the order they came. A reply can
     // pass one from this queue; the client matches replies by id.
-    let (slow_tx, mut slow_rx) = mpsc::unbounded_channel::<(u64, Request, Instant)>();
+    let (slow_tx, mut slow_rx) = mpsc::channel::<(u64, Request, Instant)>(64);
     let slow_task = {
         let ctl = ctl.clone();
         let pool = pool.clone();
@@ -148,7 +175,7 @@ pub async fn handle(stream: UnixStream, pool: Arc<SessionPool>) -> Result<()> {
     let mut subs: HashMap<SessionId, JoinHandle<()>> = HashMap::new();
     let mut logs: Vec<JoinHandle<()>> = Vec::new();
     let mut lines = BufReader::new(rd).lines();
-    while let Some(line) = lines.next_line().await? {
+    while let Ok(Some(line)) = lines.next_line().await {
         if line.trim().is_empty() {
             continue;
         }
@@ -167,7 +194,7 @@ pub async fn handle(stream: UnixStream, pool: Arc<SessionPool>) -> Result<()> {
                         message: format!("bad request: {e}"),
                     },
                 };
-                ctl.send(ServerMessage::Reply(reply))?;
+                if ctl.send(ServerMessage::Reply(reply)).is_err() { break; }
                 continue;
             }
         };
@@ -237,7 +264,8 @@ pub async fn handle(stream: UnixStream, pool: Arc<SessionPool>) -> Result<()> {
             | Request::ListAgents
             | Request::ListAgentSessions { .. }
             | Request::Coordinator { .. }) => {
-                if slow_tx.send((env.id, req, since)).is_err() {
+                if slow_tx.try_send((env.id, req, since)).is_err() {
+                    ctl.disconnect();
                     break;
                 }
                 continue;
@@ -402,6 +430,7 @@ pub async fn handle(stream: UnixStream, pool: Arc<SessionPool>) -> Result<()> {
     crate::events::gone(conn);
     events_task.abort();
     // Answer what is still queued before the writer closes.
+    if ctl.dropped.load(Ordering::Acquire) { slow_task.abort(); }
     drop(slow_tx);
     let _ = slow_task.await;
     drop(tx);
