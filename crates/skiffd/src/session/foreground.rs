@@ -82,8 +82,15 @@ impl SessionPool {
         if group == session.group.load(Ordering::Relaxed) && (!recheck || settled(session.front())) {
             return;
         }
-        let Some(name) = proc::name(group) else { return };
+        // Read argv before comm: if the leader execs between the two reads,
+        // an old launcher argv defers this pass and a final argv has its final comm.
         let argv = proc::argv(group);
+        if Some(group) == pid && session.scope.as_deref().is_some_and(|unit| {
+            argv.is_empty() || super::scope::launching(unit, &argv)
+        }) {
+            return;
+        }
+        let Some(name) = proc::name(group) else { return };
         let agent = agent_program(&name, &argv).or_else(|| {
             // The launch wrapper shares its group with the initial agent.
             // An interactive shell can also start a pipeline in one group.

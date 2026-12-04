@@ -444,6 +444,8 @@ impl SessionPool {
         if info.turn == Default::default() && matches!(info.state, SessionState::Working | SessionState::Waiting) {
             info.turn.open = true;
         }
+        // An older daemon could settle the scope launcher as the shell.
+        let group = if m.scope.is_some() && Some(m.group) == info.pid { 0 } else { m.group };
         let session = Arc::new(Session {
             kill_requested: AtomicBool::new(false),
             scope: m.scope,
@@ -468,7 +470,7 @@ impl SessionPool {
             title_state: Mutex::new(m.title_state),
             shell: AtomicBool::new(m.shell),
             front: Mutex::new(front),
-            group: AtomicU32::new(m.group),
+            group: AtomicU32::new(group),
             belled: AtomicBool::new(m.belled),
             records: Mutex::new(m.records),
             // Answers to queries before the reload count as input, as before.

@@ -2,6 +2,18 @@
 use anyhow::Result;
 use portable_pty::CommandBuilder;
 
+const WRAPPER: &str = "echo \"$1\" > /proc/self/oom_score_adj 2>/dev/null; export XDG_RUNTIME_DIR=\"$2\"; shift 2; exec \"$@\"";
+
+/// Both setup programs exec their successor in the original PTY group.
+pub(super) fn launching(unit: &str, argv: &[String]) -> bool {
+    match argv.first().and_then(|arg| std::path::Path::new(arg).file_name()).and_then(|name| name.to_str()) {
+        Some("systemd-run") => argv.windows(2).any(|pair| pair[0] == "--unit" && pair[1] == unit),
+        Some("sh") => argv.get(1).is_some_and(|arg| arg == "-c")
+            && argv.get(2).is_some_and(|arg| arg == WRAPPER),
+        _ => false,
+    }
+}
+
 #[cfg(target_os = "linux")]
 mod linux {
     use anyhow::{bail, Context, Result};
@@ -141,7 +153,7 @@ mod linux {
                 "/bin/sh",
                 "-c",
                 // A score that cannot be raised does not stop the program.
-                "echo \"$1\" > /proc/self/oom_score_adj 2>/dev/null; export XDG_RUNTIME_DIR=\"$2\"; shift 2; exec \"$@\"",
+                super::WRAPPER,
                 "skiff",
                 &score,
             ]
