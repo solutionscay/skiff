@@ -23,7 +23,7 @@ import { hostCan, loadHostCaps, setHostCaps } from "./hostCaps";
 import { restoreWorkspace } from "../workspace/profile";
 import { loadLedger, storeLedgerRows, type Entry } from "../workspace/ledgerStore";
 import { view } from "../terminal/terminal";
-import { muteInput, parkPane, reattachPanes } from "../terminal/terminalRuntime";
+import { muteInput, disposePane, parkPane, reattachPanes } from "../terminal/terminalRuntime";
 import { panes } from "../terminal/terminalState";
 import { closePreview, reattachPeeks } from "../terminal/peek";
 import { trackPlace } from "./stored";
@@ -171,6 +171,7 @@ async function inventory(c: Connection, route: HostRoute) {
       for (const id of sessions.keys()) if (!live.has(id) && !touched.has(id)) {
         dirty = true;
         sessions.delete(id);
+        disposePane(id);
         sessionGone(id);
       }
       for (const s of list) if (!s.peek && !touched.has(s.id)) {
@@ -274,6 +275,7 @@ async function attempt(c: Connection) {
             if (!value.session.peek) upsert(value.session);
           } else if (value.event === "session_removed") {
             sessions.delete(value.session);
+            disposePane(value.session);
             sessionGone(value.session);
           } else if (value.event === "exit") {
             const s = sessions.get(value.session);
