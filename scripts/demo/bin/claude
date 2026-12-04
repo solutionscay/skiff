@@ -19,6 +19,12 @@ import threading
 import time
 import tty
 
+# macOS: /usr/bin/python3 runs as "Python", and skiffd takes only a "python"
+# process for a Python agent. demo.py names a python that runs as python3.x.
+_py = os.environ.get("SKIFF_DEMO_PYTHON")
+if _py and os.path.realpath(sys.executable) != os.path.realpath(_py):
+    os.execv(_py, [_py, os.path.realpath(__file__), *sys.argv[1:]])
+
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 import scenario  # noqa: E402

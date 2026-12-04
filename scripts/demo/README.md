@@ -24,6 +24,10 @@ not touched.
   screen and plays `scenario.py`. The ledger rows are real: the fakes run
   `skiff ledger add`, `handoff`, `update` and `report` in their panes.
 
+On macOS the demo needs a python that is not a framework build for the
+fake agents: the system `python3` runs as `Python`, which skiffd does not
+take for an agent. The demo uses `uv python find`, or `SKIFF_DEMO_PYTHON`.
+
 One-time setup, done by the first run:
 
 - The demo's ssh host key goes into `~/.ssh/known_hosts` for
@@ -85,6 +89,7 @@ its own sshd.
 | `--auto-approve SECS` | Answers the approval prompt after SECS. For a rehearsal with no person. |
 | `--headless` | No app, no sshd: the Hosts and the scenario only. |
 | `--exit-when-done` | Cleans up and exits when the scenario ends. |
+| `--starts HOST=SECS,...` | When each Host's command goes out, in seconds from the start. Default `nimbus=3,granite=20,lantern=38`. `granite=0,lantern=8,nimbus=12` keeps every Host at work when `migration 0042` stops for approval: the moment for a still. |
 | `--keep` | Keeps `/tmp/skiff-demo-$UID` after exit, to inspect ledgers and logs. |
 | `--no-build` | Skips `cargo build`. |
 | `--forget` | Removes the demo host key from `~/.ssh/known_hosts` and exits. |
