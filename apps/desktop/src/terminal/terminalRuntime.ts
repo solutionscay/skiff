@@ -13,6 +13,7 @@ import { park } from "./terminalHost";
 import { toBytes } from "../platform/ipcBytes";
 
 import { appKey } from "../app/keyboard";
+import { scheduleRender } from "../app/render";
 import { traceEcho, traceGl, traceKey, traceOutput, traceRender, traceSend } from "../diagnostics/latency";
 import { work } from "../diagnostics/stalls";
 import { markClear, watchSelection } from "../diagnostics/clipTrace";
@@ -259,7 +260,10 @@ function streamOutput(id: string, pane: Pane, fromBottom = 0): Promise<void> {
       ackOutput(id, pane, n, bytes.length);
       pane.wrote = n;
     });
-    s.last_output_at = Date.now();
+    const now = Date.now();
+    if ((s.skipper || s.coordinator) && !s.retiring && s.state !== "done" &&
+        Math.floor(now / 60_000) !== Math.floor(s.last_output_at / 60_000)) scheduleRender("skipper-output");
+    s.last_output_at = now;
   };
   pane.unacked = 0;
   return hostInvoke("session_terminal", "subscribe_output", { session: id, stream: n, onOutput: channel }, pane.hostId);

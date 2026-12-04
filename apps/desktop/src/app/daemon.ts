@@ -491,6 +491,7 @@ export function shownSession(s: SessionInfo | undefined) {
     s.args, s.state, s.cols, s.rows, s.pid, s.exit_code, s.theme, s.started_at,
     s.away ?? [], s.was, s.resume, !!s.unread, s.agent_exit, s.coordinator, s.skipper,
     s.retiring, s.watch, s.program_status, s.waiting_cause,
+    (s.skipper || s.coordinator) && !s.retiring && s.state !== "done" ? Math.floor(s.last_output_at / 60_000) : null,
   ]);
 }
 const shownSessions = () => JSON.stringify([...sessions.values()].map(shownSession));
