@@ -300,19 +300,26 @@ pub fn data_url(file: &Path) -> Option<String> {
     }
     // Project lists ask for the same icons again and again: an unchanged
     // file (same length and mtime) answers from memory.
-    type Cache = std::sync::Mutex<std::collections::HashMap<PathBuf, (u64, Option<std::time::SystemTime>, String)>>;
+    type Cache = std::sync::Mutex<std::collections::VecDeque<(PathBuf, u64, Option<std::time::SystemTime>, String)>>;
     static CACHE: std::sync::OnceLock<Cache> = std::sync::OnceLock::new();
     let key = (meta.len(), meta.modified().ok());
     let cache = CACHE.get_or_init(Default::default);
-    if let Some((len, at, url)) = cache.lock().ok()?.get(file) {
-        if (*len, *at) == key {
-            return Some(url.clone());
+    {
+        let mut entries = cache.lock().ok()?;
+        if let Some(i) = entries.iter().position(|(path, len, at, _)| path == file && (*len, *at) == key) {
+            let entry = entries.remove(i)?;
+            let url = entry.3.clone();
+            entries.push_back(entry);
+            return Some(url);
         }
     }
     let bytes = std::fs::read(file).ok()?;
     let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
     let url = format!("data:{mime};base64,{b64}");
-    cache.lock().ok()?.insert(file.to_path_buf(), (key.0, key.1, url.clone()));
+    let mut entries = cache.lock().ok()?;
+    entries.retain(|entry| entry.0 != file);
+    if entries.len() == 32 { entries.pop_front(); }
+    entries.push_back((file.to_path_buf(), key.0, key.1, url.clone()));
     Some(url)
 }
 
