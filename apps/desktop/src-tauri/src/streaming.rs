@@ -49,6 +49,22 @@ impl Flow {
     }
 }
 
+/// A page trace consumes one echo marker with the next raw message.
+#[derive(Default)]
+struct OutputBatch {
+    data: Vec<u8>,
+    echo: Option<String>,
+}
+
+impl OutputBatch {
+    fn flush(&mut self, flow: &Flow, channel: &Channel<InvokeResponseBody>) -> tauri::Result<usize> {
+        if let Some(echo) = self.echo.take() {
+            channel.send(InvokeResponseBody::Json(echo))?;
+        }
+        flow.send(channel, std::mem::take(&mut self.data))
+    }
+}
+
 /// Streams raw PTY bytes for one session, starting with a screen snapshot,
 /// from the selected Host's `session_terminal@2` plane. Replaces any earlier
 /// subscription. Output the page cannot keep up with is dropped; once it
@@ -95,8 +111,17 @@ pub(crate) async fn subscribe_output(
             let sid = sid.clone();
             Some(Box::pin(async move { legacy_attach(&c, &sid).await.is_ok() }))
         };
+        let frame = std::time::Duration::from_millis(16);
+        let mut next_send = tokio::time::Instant::now();
+        let mut pending = OutputBatch::default();
         loop {
             let event = tokio::select! {
+                _ = tokio::time::sleep_until(next_send), if !pending.data.is_empty() => {
+                    let Ok(n) = pending.flush(&flow, &on_output) else { break };
+                    sent += n;
+                    next_send = tokio::time::Instant::now() + frame;
+                    continue;
+                }
                 event = rx.recv() => event,
                 ok = async { resubscribe.as_mut().unwrap().await }, if resubscribe.is_some() => {
                     resubscribe = None;
@@ -111,6 +136,7 @@ pub(crate) async fn subscribe_output(
                     }
                     behind = false;
                     live = false;
+                    pending = OutputBatch::default();
                     rx.clear();
                     let Some(r) = start_resubscribe() else { break };
                     resubscribe = Some(r);
@@ -119,6 +145,7 @@ pub(crate) async fn subscribe_output(
             };
             match event {
                 Ok(TerminalFrame::Snapshot { data, .. }) => {
+                    pending = OutputBatch::default();
                     live = true;
                     let Ok(n) = flow.send(&on_output, data) else { break };
                     sent += n;
@@ -127,18 +154,26 @@ pub(crate) async fn subscribe_output(
                 Ok(TerminalFrame::Output { data, echo }) if live && !behind => {
                     // Live bytes past the last snapshot that xterm has not parsed.
                     let parsed = flow.parsed.load(Ordering::Relaxed).max(snapshot_end);
-                    if sent.saturating_sub(parsed) >= BEHIND_HIGH {
+                    if sent.saturating_sub(parsed) + pending.data.len() >= BEHIND_HIGH {
+                        if !pending.data.is_empty() {
+                            let Ok(n) = pending.flush(&flow, &on_output) else { break };
+                            sent += n;
+                        }
                         behind = true;
                         continue;
                     }
-                    // The latency trace reads it before the bytes it times.
-                    if let Some(echo) = echo.filter(|_| crate::diagnostics::tracing_on()).and_then(|e| serde_json::to_string(&e).ok()) {
-                        if on_output.send(InvokeResponseBody::Json(echo)).is_err() {
-                            break;
-                        }
+                    if pending.echo.is_none() && crate::diagnostics::tracing_on() {
+                        pending.echo = echo.and_then(|e| serde_json::to_string(&e).ok());
                     }
-                    let Ok(n) = flow.send(&on_output, data) else { break };
+                    if pending.data.is_empty() {
+                        pending.data = data;
+                    } else {
+                        pending.data.extend(data);
+                    }
+                    if tokio::time::Instant::now() < next_send { continue; }
+                    let Ok(n) = pending.flush(&flow, &on_output) else { break };
                     sent += n;
+                    next_send = tokio::time::Instant::now() + frame;
                 }
                 Ok(_) => {}
                 Err(OutputGap::Lagged) => {
@@ -146,6 +181,7 @@ pub(crate) async fn subscribe_output(
                     // everything before it. A pane that is behind asks
                     // once it catches up.
                     live = false;
+                    pending = OutputBatch::default();
                     rx.clear();
                     if behind {
                         continue;
@@ -153,7 +189,10 @@ pub(crate) async fn subscribe_output(
                     let Some(r) = start_resubscribe() else { break };
                     resubscribe = Some(r);
                 }
-                Err(OutputGap::Closed) => break,
+                Err(OutputGap::Closed) => {
+                    if !pending.data.is_empty() { let _ = pending.flush(&flow, &on_output); }
+                    break;
+                }
             }
         }
     });

@@ -55,6 +55,12 @@ test("the latency trace survives a page reload and stops only on stopTrace", asy
   await first.initTrace();
   assert.equal(first.tracing(), false, "off at launch without SKIFF_TRACE");
   first.startTrace();
+  first.traceKey("pane", { type: "keydown", timeStamp: performance.now() });
+  first.traceSend("pane")();
+  const wrote = (performance.timeOrigin + performance.now()) * 1000;
+  assert.equal(first.traceEcho("pane", { wrote, read: wrote }), true);
+  first.traceOutput("pane", 704)();
+  first.traceRender("pane");
   first.traceLine({ mark: "before-switch" });
   (pagehide as (() => void) | null)?.();
 
@@ -64,6 +70,9 @@ test("the latency trace survives a page reload and stops only on stopTrace", asy
   assert.equal(second.tracing(), true, "a reload keeps the trace on");
   second.stopTrace();
   assert.ok(written.some((l) => l.includes("before-switch")), "the unsent line reaches latency.jsonl");
+  const echo = written.map(line => JSON.parse(line)).find(row => row.sid === "pane");
+  assert.equal(echo.bytes, 704);
+  for (const stage of ["echo", "parse", "render", "program", "daemon-out"]) assert.equal(typeof echo[stage], "number");
   assert.ok(calls.includes("trace_set:false"));
 
   const third = load();
