@@ -130,10 +130,10 @@ async fn reload_keeps_the_process_and_the_whole_terminal() {
     c.write(&s.id, b"printf '\\033[?1049h\\033[?2004h\\033[?1000hALT-SCREEN\\033[3'\r".to_vec(), skiff_core::protocol::InputOrigin::Terminal).await.unwrap();
     wait_for(&mut out, "ALT-SCREEN").await;
 
-    let fds = open_fds(daemon.child.id());
+    let fds = stable_open_fds(daemon.child.id()).await;
     c.reload(None).await.unwrap();
     let c = connect(&socket).await;
-    assert_eq!(open_fds(daemon.child.id()), fds, "only the PTYs and the listener crossed the exec");
+    assert_eq!(stable_open_fds(daemon.child.id()).await, fds, "only the PTYs and the listener crossed the exec");
     let after = c.daemon_info().await.unwrap();
     assert_eq!(after.pid, before.pid, "the daemon kept its pid");
     let sessions = c.list_sessions().await.unwrap();
@@ -169,13 +169,33 @@ async fn reload_keeps_the_process_and_the_whole_terminal() {
     assert!(!snap.contains("\x1b[?1049h"), "{snap:?}");
 }
 
+/// Wait for short-lived fds, such as a SQLite journal, to settle.
+async fn stable_open_fds(pid: u32) -> (Vec<String>, bool) {
+    let until = Instant::now() + Duration::from_secs(5);
+    let mut previous = open_fds(pid);
+    loop {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let current = open_fds(pid);
+        if current == previous {
+            return current;
+        }
+        assert!(Instant::now() < until, "fd list did not settle: {previous:?} then {current:?}");
+        previous = current;
+    }
+}
+
 /// The daemon's open fds by kind, and whether every PTY master and socket
 /// closes on exec.
 fn open_fds(pid: u32) -> (Vec<String>, bool) {
     let mut kinds = Vec::new();
     let mut cloexec = true;
     for e in std::fs::read_dir(format!("/proc/{pid}/fd")).unwrap().flatten() {
-        let target = std::fs::read_link(e.path()).map(|p| p.display().to_string()).unwrap_or_default();
+        let target = match std::fs::read_link(e.path()) {
+            Ok(path) => path.display().to_string(),
+            // The daemon can close the fd after read_dir lists it.
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => panic!("could not read {}: {err}", e.path().display()),
+        };
         let kind = target.split(':').next().unwrap_or("").to_string();
         if kind == "/dev/ptmx" || kind == "socket" {
             let info = std::fs::read_to_string(format!("/proc/{pid}/fdinfo/{}", e.file_name().to_string_lossy())).unwrap_or_default();
