@@ -4,8 +4,8 @@
 //! the inotify watcher instead, but this one builds there too, so it is
 //! type-checked on every build.
 #![cfg_attr(target_os = "linux", allow(dead_code))]
-use std::collections::BTreeMap;
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Instant;
 
@@ -16,6 +16,7 @@ use super::Watcher;
 
 pub(super) struct FsWatcher {
     watcher: notify::RecommendedWatcher,
+    paths: BTreeSet<PathBuf>,
     rx: mpsc::Receiver<notify::Result<notify::Event>>,
     roots: BTreeMap<String, (Root, trees::Ignore)>,
 }
@@ -24,7 +25,7 @@ impl FsWatcher {
     pub(super) fn new() -> notify::Result<Self> {
         let (tx, rx) = mpsc::channel();
         let watcher = notify::recommended_watcher(move |e| { let _ = tx.send(e); })?;
-        Ok(Self { watcher, rx, roots: BTreeMap::new() })
+        Ok(Self { watcher, paths: BTreeSet::new(), rx, roots: BTreeMap::new() })
     }
 
     fn path(&mut self, path: &Path, is_dir: bool, changes: &mut Changes) {
@@ -48,23 +49,35 @@ impl FsWatcher {
 
 impl Watcher for FsWatcher {
     fn add(&mut self, key: &str, root: &Root) -> bool {
-        if self.watcher.watch(&root.path, RecursiveMode::Recursive).is_err() {
-            return false;
-        }
-        if let Some(g) = root.gitdir.as_ref().filter(|g| !g.starts_with(&root.path)) {
-            let _ = self.watcher.watch(g, RecursiveMode::Recursive);
-        }
+        if !root.path.is_dir() { return false; }
         self.roots.insert(key.to_owned(), (root.clone(), trees::Ignore::new(root)));
         true
     }
 
     fn remove(&mut self, key: &str) {
-        let Some((root, _)) = self.roots.remove(key) else { return };
-        let shared = |p: &Path| self.roots.values().any(|(r, _)| r.path == p || r.gitdir.as_deref() == Some(p));
-        if !shared(&root.path) { let _ = self.watcher.unwatch(&root.path); }
-        if let Some(g) = root.gitdir.as_ref().filter(|g| !g.starts_with(&root.path) && !shared(g)) {
-            let _ = self.watcher.unwatch(g);
+        self.roots.remove(key);
+    }
+
+    fn flush(&mut self) -> BTreeSet<String> {
+        let mut next = BTreeSet::new();
+        for (root, _) in self.roots.values() {
+            next.insert(root.path.clone());
+            if let Some(git) = root.gitdir.as_ref().filter(|g| !g.starts_with(&root.path)) {
+                next.insert(git.clone());
+            }
         }
+        if next == self.paths { return BTreeSet::new(); }
+        let mut batch = self.watcher.paths_mut();
+        for path in self.paths.difference(&next) { let _ = batch.remove(path); }
+        let mut failed = BTreeSet::new();
+        for path in next.difference(&self.paths) {
+            if batch.add(path, RecursiveMode::Recursive).is_err() { failed.insert(path.clone()); }
+        }
+        let committed = batch.commit().is_ok();
+        next.retain(|p| !failed.contains(p));
+        self.paths = next;
+        self.roots.iter().filter(|(_, (r, _))| !committed || failed.contains(&r.path)
+            || r.gitdir.as_ref().is_some_and(|p| failed.contains(p))).map(|(key, _)| key.clone()).collect()
     }
 
     fn wait(&mut self, until: Instant, changes: &mut Changes) {
@@ -84,5 +97,29 @@ impl Watcher for FsWatcher {
             if matches!(event.kind, EventKind::Access(_)) { continue; }
             for path in &event.paths { self.path(path, path.is_dir() || matches!(event.kind, EventKind::Remove(notify::event::RemoveKind::Folder)), changes); }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn linked_index_changes_only_its_worktree() {
+        let mut feed = FsWatcher::new().unwrap();
+        let main = std::env::current_dir().unwrap();
+        let git = main.join(".git");
+        let admin = git.join("worktrees/linked");
+        let linked = main.with_file_name("linked");
+        for (path, gitdir) in [(main.clone(), git.clone()), (linked.clone(), admin.clone())] {
+            let root = Root { path: path.clone(), gitdir: Some(gitdir), common: Some(git.clone()) };
+            feed.roots.insert(path.display().to_string(), (root.clone(), trees::Ignore::new(&root)));
+        }
+        let mut changes = Changes::default();
+        feed.path(&admin.join("index"), false, &mut changes);
+        assert!(!changes.roots_moved);
+        assert_eq!(changes.roots, BTreeSet::from([linked.display().to_string()]));
+        feed.path(&admin, true, &mut changes);
+        assert!(changes.roots_moved);
     }
 }

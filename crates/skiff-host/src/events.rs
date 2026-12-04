@@ -71,6 +71,7 @@ trait Watcher {
     /// Starts watching `root`. `false`: it cannot be watched; poll it.
     fn add(&mut self, key: &str, root: &Root) -> bool;
     fn remove(&mut self, key: &str);
+    fn flush(&mut self) -> BTreeSet<String> { BTreeSet::new() }
     fn live(&self, _root: &Root) -> bool { true }
     /// Collects changes until `until`.
     fn wait(&mut self, until: Instant, changes: &mut Changes);
@@ -148,9 +149,7 @@ impl Feed {
         if changes.all {
             // The watch lost events: every root is new again.
             let keys: Vec<String> = self.roots.keys().cloned().collect();
-            if let Some(w) = self.watcher.as_mut() {
-                for key in &keys { w.remove(key); }
-            }
+            self.watcher = watcher();
             let roots = std::mem::take(&mut self.roots);
             self.polled.clear();
             let mut ignored = BTreeSet::new();
@@ -192,6 +191,12 @@ impl Feed {
             if !watched { self.polled.insert(key.clone(), trees::walk_stamp(&root)); }
             self.roots.insert(key.clone(), root);
             changed.insert(key);
+        }
+        if let Some(w) = &mut self.watcher {
+            for key in w.flush() {
+                w.remove(&key);
+                self.polled.insert(key.clone(), trees::walk_stamp(&self.roots[&key]));
+            }
         }
     }
 }
