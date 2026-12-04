@@ -275,6 +275,22 @@ pub(super) async fn follow(c: &Client, o: &Options, ws: &mut Watchers, build: &m
     }
 }
 
+/// The session list and ledger the last sweep saw: the same pair again has
+/// nothing to sweep.
+static SWEPT: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
+
+/// Every session's id and state, and the ledger file's stamp.
+fn sweep_key(all: &[SessionInfo]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for s in all {
+        s.id.hash(&mut h);
+        std::mem::discriminant(&s.state).hash(&mut h);
+    }
+    ledger::path().map(|p| skiff_client::ledger::stamp(&p)).unwrap_or_default().hash(&mut h);
+    h.finish()
+}
+
 /// The watcher's subscription to the event log.
 const SUB: &str = "watcher";
 /// How long the broadcast is the wake before the log is tried again.
@@ -336,7 +352,17 @@ pub(super) async fn step(c: &Client, o: &Options, ws: &mut Watchers) -> Result<O
     // next tick reads again. An empty list would forget the open panes.
     let here = skiff_core::state::socket();
     let unknown = |r: &ledger::Row| gap.is_some() && r.pane_id.as_deref().is_some_and(|p| !all.iter().any(|s| s.id.starts_with(p)));
-    let swept = if gap.is_some() { Ok(ledger::Swept::default()) } else { ledger::close_gone(&here, &all) };
+    // The sweep only changes something when a pane ended or the ledger
+    // changed: an idle step skips its two write transactions.
+    let sweep = sweep_key(&all);
+    let swept = if gap.is_some() || *SWEPT.lock().unwrap_or_else(|e| e.into_inner()) == Some(sweep) {
+        Ok(ledger::Swept::default())
+    } else {
+        let s = ledger::close_gone(&here, &all);
+        // Keyed after the sweep: its own writes are in the stamp.
+        if s.is_ok() { *SWEPT.lock().unwrap_or_else(|e| e.into_inner()) = Some(sweep_key(&all)); }
+        s
+    };
     match swept {
         Ok(swept) => {
             for r in swept.gone {

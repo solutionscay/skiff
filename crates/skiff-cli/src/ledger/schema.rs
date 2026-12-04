@@ -113,7 +113,47 @@ pub(super) fn open() -> Result<Connection> {
     open_at(&path()?)
 }
 
+/// Ledger files this process brought to the current shape, by path and
+/// inode. A long-running reader (`skiff watch` opens the ledger several times
+/// a step) runs the schema statements once per file, not on every open. A
+/// file moved aside and made again has a new inode, and is checked again.
+static READY: std::sync::Mutex<Vec<(std::path::PathBuf, u64, u64)>> = std::sync::Mutex::new(Vec::new());
+
+fn identity(file: &Path) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(file).ok().map(|m| (m.dev(), m.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = file;
+        None
+    }
+}
+
 pub(super) fn open_at(file: &Path) -> Result<Connection> {
+    if let Some((dev, ino)) = identity(file) {
+        if READY.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(p, d, i)| p == file && *d == dev && *i == ino) {
+            // A file made again can reuse the inode: a new one has no version.
+            let db = connect(file)?;
+            let v: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+            if v >= VERSION {
+                return Ok(db);
+            }
+        }
+    }
+    let db = shape(file)?;
+    if let Some((dev, ino)) = identity(file) {
+        let mut ready = READY.lock().unwrap_or_else(|e| e.into_inner());
+        ready.retain(|(p, _, _)| p != file);
+        ready.push((file.to_path_buf(), dev, ino));
+    }
+    Ok(db)
+}
+
+/// Opens `file` and brings it to the current shape.
+fn shape(file: &Path) -> Result<Connection> {
     let mut db = connect(file)?;
     if outdated(&db)? {
         drop(db);
