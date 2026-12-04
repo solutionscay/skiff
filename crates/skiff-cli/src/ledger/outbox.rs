@@ -177,6 +177,18 @@ pub fn requeue(db: &Connection, owner: &str, gen: i64) -> Result<usize> {
     )?)
 }
 
+/// A Skipper of `owner` of a generation other than `gen` left its mark: its
+/// recovery row, or a notice it took. Without one, no Skipper is known to
+/// have run before this one, so this one did not start again: its row is
+/// only missing, as after an update from a Skiff that kept none.
+pub fn earlier_generation(db: &Connection, owner: &str, gen: i64) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM outbox WHERE owner = ?1 AND ((key LIKE 'recovery:%' AND key <> ?2) OR (told_gen IS NOT NULL AND told_gen <> ?3)))",
+        params![owner, recovery_key(gen), gen],
+        |r| r.get(0),
+    )?)
+}
+
 /// The recovery notice of `owner`'s Skipper of generation `gen`: `None`
 /// when it has none yet, else whether the row still waits.
 pub fn recovery(db: &Connection, owner: &str, gen: i64) -> Result<Option<bool>> {
@@ -188,8 +200,10 @@ pub fn recovery(db: &Connection, owner: &str, gen: i64) -> Result<Option<bool>> 
 
 /// Adds the recovery row of `owner`'s Skipper of generation `gen`, and
 /// removes the one of an older generation. `text`: the notice to tell.
-/// `None`: nothing was open, so the row is there, processed, and tells
-/// nothing: it only keeps a later start of this generation from a notice.
+/// `None`: nothing was open, or this Skipper did not start again, so the
+/// row is there, processed, and tells nothing: it keeps a later step of
+/// this generation from a notice, and it is the mark that tells a later
+/// generation that it started again.
 pub fn add_recovery(db: &mut Connection, owner: &str, gen: i64, text: Option<&str>) -> Result<()> {
     let tx = db.transaction()?;
     tx.execute("DELETE FROM outbox WHERE owner = ?1 AND key LIKE 'recovery:%'", [owner])?;
