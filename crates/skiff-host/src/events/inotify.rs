@@ -45,12 +45,13 @@ pub(super) struct Inotify {
     fd: inotify::Inotify,
     dirs: HashMap<WatchDescriptor, Dir>,
     by_path: HashMap<PathBuf, WatchDescriptor>,
+    rules: HashMap<String, trees::Ignore>,
     buf: Vec<u8>,
 }
 
 impl Inotify {
     pub(super) fn new() -> std::io::Result<Self> {
-        Ok(Self { fd: inotify::Inotify::init()?, dirs: HashMap::new(), by_path: HashMap::new(), buf: vec![0; 64 * 1024] })
+        Ok(Self { fd: inotify::Inotify::init()?, dirs: HashMap::new(), by_path: HashMap::new(), rules: HashMap::new(), buf: vec![0; 64 * 1024] })
     }
 
     /// Adds `owner` to the watch on `path`. A missing folder is no error.
@@ -125,8 +126,12 @@ impl Inotify {
                     return;
                 }
                 if trees::skipped(name) { return; }
+                let full = path.join(name);
+                let owners: BTreeSet<_> = owners.into_iter().filter(|key|
+                    self.rules.get_mut(key).is_none_or(|rules| !rules.ignored(&full, mask.contains(EventMask::ISDIR)))
+                ).collect();
+                if owners.is_empty() { return; }
                 if mask.contains(EventMask::ISDIR) {
-                    let full = path.join(name);
                     if mask.intersects(EventMask::DELETE | EventMask::MOVED_FROM) {
                         self.drop_under(&full);
                     } else if mask.intersects(EventMask::CREATE | EventMask::MOVED_TO) {
@@ -142,6 +147,7 @@ impl Inotify {
 
 impl Watcher for Inotify {
     fn add(&mut self, key: &str, root: &Root) -> bool {
+        self.rules.insert(key.to_owned(), trees::Ignore::new(root));
         let owners = BTreeSet::from([key.to_owned()]);
         let mut ok = self.watch_tree(&root.path, &owners).is_ok();
         if ok {
@@ -158,6 +164,7 @@ impl Watcher for Inotify {
     }
 
     fn remove(&mut self, key: &str) {
+        self.rules.remove(key);
         let mut gone = Vec::new();
         for (wd, d) in self.dirs.iter_mut() {
             if d.owners.remove(key) && d.owners.is_empty() { gone.push(wd.clone()); }
