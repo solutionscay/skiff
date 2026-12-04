@@ -3,7 +3,7 @@ import { filledOf, isSlot } from "../workspace/layoutSlots";
 import { removePane, sessionsOf } from "../workspace/layout";
 import { deleteGroup, syncTemplateName } from "./groups";
 import { render } from "./render";
-import { gone, S, sessions } from "./state";
+import { gone, S, sessions, stateSince } from "./state";
 import { activeGroupObj, shownIds } from "./stateQueries";
 import { heirOf } from "./skiffAgent";
 import { disposePane } from "../terminal/terminalRuntime";
@@ -17,6 +17,7 @@ export function dropSession(id: string) {
 
 function dropPane(id: string) {
   gone.add(id);
+  stateSince.delete(id);
   if (!sessions.has(id)) return;
   // The keys go to a neighbor, picked while the pane and its row are still there:
   // the pane beside it in a group, else the next session row in the list.

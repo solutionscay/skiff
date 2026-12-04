@@ -15,7 +15,7 @@ import {
 } from "../platform/invoke";
 import type { DaemonEvent, DaemonStatus, Group, Project, SessionInfo } from "../platform/types";
 import { stateMoved, sessionGone } from "./notify";
-import { S, sessions, upsert } from "./state";
+import { born, gone, S, sessions, stateSince, upsert } from "./state";
 import { reloadDaemon, shownSession, onEvent, loadProjects, setDaemon, subscribeDataEvents } from "./daemon";
 import { setHostConnected, hostLabel, knownHosts, loadHosts } from "./hosts";
 import { render, scheduleRender } from "./render";
@@ -168,13 +168,15 @@ async function inventory(c: Connection, route: HostRoute) {
     return withinHost(route, () => {
       let dirty = false;
       const live = new Set(list.filter(s => !s.peek).map(s => s.id));
+      if (!born.size) for (const id of gone) if (!live.has(id) && !touched.has(id)) gone.delete(id);
       for (const id of sessions.keys()) if (!live.has(id) && !touched.has(id)) {
         dirty = true;
         sessions.delete(id);
+        stateSince.delete(id);
         disposePane(id);
         sessionGone(id);
       }
-      for (const s of list) if (!s.peek && !touched.has(s.id)) {
+      for (const s of list) if (!s.peek && !gone.has(s.id) && !touched.has(s.id)) {
         const before = shownSession(sessions.get(s.id));
         upsert(s);
         if (before !== shownSession(sessions.get(s.id))) dirty = true;
@@ -274,7 +276,9 @@ async function attempt(c: Connection) {
           if (value.event === "session_created" || value.event === "session_updated") {
             if (!value.session.peek) upsert(value.session);
           } else if (value.event === "session_removed") {
+            gone.add(value.session);
             sessions.delete(value.session);
+            stateSince.delete(value.session);
             disposePane(value.session);
             sessionGone(value.session);
           } else if (value.event === "exit") {

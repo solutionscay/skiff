@@ -108,7 +108,7 @@ test("a remote Host without a data plane shows its sessions only: no project rea
   p.S.projects = [{ name: "stale", worktrees: [] }];
   await p.mod.loadProjects();
   // Skipper's settings are still asked of the Host (review M6 P2); no project read.
-  assert.deepEqual(p.calls, ["get_skiff_agent"]);
+  assert.deepEqual(p.calls, ["get_skiff_agent", "files "]);
   assert.equal(p.S.projects.length, 0);
   assert.equal(p.S.projectsError, null);
   // Not "loading" forever: the list says it is out of reach, and the data

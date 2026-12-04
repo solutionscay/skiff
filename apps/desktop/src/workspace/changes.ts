@@ -53,7 +53,7 @@ export async function setShowChanges(p: Project, show: boolean) {
 
 /** The last read of each worktree. The sidebar renders from here, never waiting. */
 let lists = new Map<string, Changes>();
-let loading = new Set<string>();
+let loading = new Map<string, symbol>();
 /** Worktrees whose Changes section is open. Closed by default. */
 let shown: Set<string>;
 hostFields(() => ({ shown: storedSet("skiff.changesOpen" + (pageRoute()?.endpoint ? "." + pageRoute()!.endpoint : "")) }), () => ({ shown }), f => { shown = f.shown; });
@@ -61,7 +61,7 @@ hostFields(() => ({ shown: storedSet("skiff.changesOpen" + (pageRoute()?.endpoin
 /** Counts the reads that brought a list different from the last one. */
 let version = 0;
 
-hostFields(() => ({ lists: new Map<string,Changes>(), loading: new Set<string>(), version: 0 }), () => ({ lists, loading, version }),
+hostFields(() => ({ lists: new Map<string,Changes>(), loading: new Map<string, symbol>(), version: 0 }), () => ({ lists, loading, version }),
   (f) => { ({ lists, loading, version } = f); });
 
 /** What the Changes section and the counts draw for `w`, as a string. Equal strings mean an equal section. */
@@ -76,17 +76,24 @@ function store(wt: string, list: Changes): boolean {
   return true;
 }
 
+export function pruneChanges(worktrees: Set<string>) {
+  for (const wt of lists.keys()) if (!worktrees.has(wt)) lists.delete(wt);
+  for (const wt of loading.keys()) if (!worktrees.has(wt)) loading.delete(wt);
+}
+
 function load(wt: string) {
   if (!foreground()) return;
   if (loading.has(wt)) return;
   const route = pageRoute();
   const pending = loading;
-  loading.add(wt);
+  const read = Symbol();
+  loading.set(wt, read);
   const at = dataEpoch();
   invoke<Changes>("git_changes", { path: wt })
     // Not a repository, or git is missing: the worktree shows no changes.
     .catch((): Changes => ({ changes: [] }))
     .then((list) => {
+      if (pending.get(wt) !== read) return;
       pending.delete(wt);
       if (route !== pageRoute()) return;
       // Asked on a data connection that is gone since: ask the new one.
@@ -168,7 +175,7 @@ export function changesBlock(w: Worktree): HTMLElement | null {
   // The header names what the files count from. On the default branch, that is HEAD.
   const head = sectionHeader(key, list.base ? t("changes.since", { base: list.base }) : t("menu.changes"), isOpen, glyph, () => toggle(w.path));
   const preview = diffPreview(w);
-  setRowActs(key, {
+  setRowActs(head, {
     preview,
     fold: (open) => { if (open === undefined || open !== shown.has(w.path)) toggle(w.path); },
   });
@@ -202,12 +209,12 @@ function row(w: Worktree, c: Change): HTMLElement {
   // is copied, and it is never opened here.
   const remote = isRemote();
   const preview = diffPreview(w, c.path);
-  setRowActs(key, { preview, open: gone || remote ? undefined : () => open(path) });
   const show = () => select(key, true, true);
   const { name, dir } = splitPath(c.path);
   const r = h("button", "file-row change-row" + (gone ? " st-gone" : "") );
   r.type = "button";
   r.dataset.key = key;
+  setRowActs(r, { preview, open: gone || remote ? undefined : () => open(path) });
   // The mousedown selects the row, and its diff shows (keyboard.ts). Enter
   // gives the diff the keys; Shift+Enter opens the file (keyboard.ts).
   // A colored letter is an uncommitted edit. A committed change settles to grey, in place.

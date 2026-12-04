@@ -28,7 +28,7 @@ function tree(o: { remote: boolean; caps: string[] }) {
     {
       "@tauri-apps/api/core": { invoke: (cmd: string) => calls.push(`invoke ${cmd}`) },
       "../platform/fileActions": { open: (p: string) => opened.push(`open ${p}`), reveal() {}, copy() {} },
-      "./rowActs": { setRowActs: (k: string, a: unknown) => acts.set(k, a) },
+      "./rowActs": { setRowActs: (row: any, a: unknown) => acts.set(row.dataset.key, a) },
       "../app/hosts": { isRemote: () => o.remote },
       "../app/hostCaps": {
         hostCan: (c: string) => o.caps.includes(c),

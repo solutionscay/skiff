@@ -1,15 +1,17 @@
 import { h } from "../ui/dom";
 import type { Project } from "../platform/types";
 
-const trimmed = new Map<string, Promise<string>>();
+const trimmed = new WeakMap<Project, Map<number, Promise<string>>>();
 
 /**
  * The icon with its transparent border cut off, centered in a square at 2x
  * the shown size. All icons then fill the same box. Done once per image.
  */
-function trimIcon(src: string, size: number): Promise<string> {
-  const key = size + " " + src;
-  let done = trimmed.get(key);
+function trimIcon(project: Project, size: number): Promise<string> {
+  const src = project.icon!;
+  let sizes = trimmed.get(project);
+  if (!sizes) trimmed.set(project, sizes = new Map());
+  let done = sizes.get(size);
   if (!done) {
     done = new Promise<string>((resolve) => {
       const img = new Image();
@@ -48,7 +50,7 @@ function trimIcon(src: string, size: number): Promise<string> {
       img.onerror = () => resolve(src);
       img.src = src;
     });
-    trimmed.set(key, done);
+    sizes.set(size, done);
   }
   return done;
 }
@@ -61,7 +63,7 @@ export function projectIcon(p: Project, size: number): HTMLImageElement {
   img.draggable = false;
   // Hidden until trimmed, so the row does not jump from one size to the next.
   img.style.visibility = "hidden";
-  void trimIcon(p.icon!, size).then((src) => {
+  void trimIcon(p, size).then((src) => {
     img.src = src;
     img.style.visibility = "";
   });

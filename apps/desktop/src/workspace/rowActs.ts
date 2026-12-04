@@ -1,4 +1,4 @@
-import { hostFields } from "../platform/invoke";
+import { pageRoute } from "../platform/invoke";
 /**
  * What a sidebar row does, by row key. Rows declare it when they render; the
  * keys and the preview controller read it. A row starts nothing by itself.
@@ -28,10 +28,14 @@ interface RowActs {
   open?: () => void;
 }
 
-let acts = new Map<string, RowActs>();
+const acts = new WeakMap<HTMLElement, RowActs>();
 
-hostFields(() => ({ acts: new Map<string,RowActs>() }), () => ({ acts }),
-  (f) => { ({ acts } = f); });
-
-export const setRowActs = (key: string, a: RowActs) => void acts.set(key, a);
-export const rowActs = (key: string | null | undefined): RowActs | undefined => (key ? acts.get(key) : undefined);
+export const setRowActs = (row: HTMLElement, a: RowActs) => void acts.set(row, a);
+export function rowActs(key: string | null | undefined): RowActs | undefined {
+  if (!key) return;
+  const side = document.getElementById("sidebar-scroll");
+  const route = pageRoute();
+  const tree = route && side?.querySelector(`[data-host-entry="${route.entry}"]`);
+  const row = (tree || side)?.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`);
+  return row ? acts.get(row) : undefined;
+}

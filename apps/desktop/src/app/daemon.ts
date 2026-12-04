@@ -270,6 +270,7 @@ export async function loadProjects() {
     // Skipper is the Host's own (`skipper@1`), with or without projects there.
     await loadSkiffAgent();
     if (seq !== projectsSeq || !accepts(route)) return;
+    if (S.projects.length || S.closedProjects.length) filesFrom([]);
     if (S.projects.length) S.projects = [];
     if (S.closedProjects.length) S.closedProjects = [];
     S.projectsError = null;
@@ -401,6 +402,7 @@ async function reloadProjectsOf(paths: Set<string>) {
   }
   if (next === S.projects) return;
   S.projects = next;
+  filesFrom([...next, ...S.closedProjects]);
   render();
 }
 
@@ -504,25 +506,28 @@ export async function refreshSessions(): Promise<boolean> {
   const route = pageRoute();
   const before = shownSessions();
   const fresh = new Set<string>();
-  born.add(fresh);
-  let list: SessionInfo[];
+  const reads = born;
+  const removedBefore = [...gone];
+  reads.add(fresh);
   try {
-    list = await hostInvoke<SessionInfo[]>("session_inventory", "list_sessions");
-  } finally {
-    born.delete(fresh);
-  }
-  // Peek commands are not sessions to the user. One that is not the open
-  // peek's was left behind, or is an app that runs on.
-  if (list.some((s) => s.peek)) {
-    const me = await peekOwner();
+    let list = await hostInvoke<SessionInfo[]>("session_inventory", "list_sessions");
+    // Peek commands are not sessions to the user. One that is not the open
+    // peek's was left behind, or is an app that runs on.
+    if (list.some((s) => s.peek)) {
+      const me = await peekOwner();
+      if (!accepts(route)) return false;
+      for (const s of list) if (s.peek) strayPeek(s, me);
+    }
     if (!accepts(route)) return false;
-    for (const s of list) if (s.peek) strayPeek(s, me);
+    list = list.filter((s) => !s.peek);
+    const listed = new Set(list.map((s) => s.id));
+    for (const s of list) if (!gone.has(s.id)) upsert(s);
+    for (const id of [...sessions.keys()]) if (!listed.has(id) && !fresh.has(id)) dropSession(id);
+    if (reads.size === 1) for (const id of removedBefore) if (!listed.has(id)) gone.delete(id);
+    return shownSessions() !== before;
+  } finally {
+    reads.delete(fresh);
   }
-  list = list.filter((s) => !s.peek);
-  const listed = new Set(list.map((s) => s.id));
-  for (const s of list) if (!gone.has(s.id)) upsert(s);
-  for (const id of [...sessions.keys()]) if (!listed.has(id) && !fresh.has(id)) dropSession(id);
-  return shownSessions() !== before;
 }
 
 export function onEvent(e: DaemonEvent) {

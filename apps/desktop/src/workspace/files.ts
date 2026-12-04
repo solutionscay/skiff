@@ -28,6 +28,7 @@ import { hostCan, hostInvoke } from "../app/hostCaps";
 import { isRemote } from "../app/hosts";
 import { dataEpoch } from "../app/dataPlane";
 import { openHostCopy } from "../terminal/peek";
+import { pruneChanges } from "./changes";
 import { dirname } from "./paths";
 
 type Entry = HostEntry;
@@ -75,6 +76,14 @@ function store(dir: string, l: Listing) {
 
 /** Which projects show files, from the Host's rows. Called with every project read. */
 export function filesFrom(list: Project[]) {
+  const worktrees = new Set(list.filter(p => !p.closed).flatMap(p => p.worktrees.map(w => w.path)));
+  pruneChanges(worktrees);
+  for (const [dir, root] of roots) {
+    if (worktrees.has(root) && shown.has(root) && (dir === root || expanded.has(dir))) continue;
+    roots.delete(dir);
+    listings.delete(dir);
+    version++;
+  }
   on.clear();
   for (const p of list) if (p.files) on.add(p.name);
 }
@@ -102,7 +111,7 @@ function load(root: string, dir: string, cursor?: number) {
   const at = dataEpoch();
   hostInvoke<HostListing>("files", "list_files", { worktree: root, dir: relative(root, dir), cursor: cursor ?? null })
     .then((l) => {
-      if (at !== dataEpoch() || route !== pageRoute()) return;
+      if (at !== dataEpoch() || route !== pageRoute() || roots.get(dir) !== root) return;
       if (cursor === undefined) store(dir, l);
       else {
         const before = listings.get(dir);
@@ -114,13 +123,16 @@ function load(root: string, dir: string, cursor?: number) {
       }
     })
     .catch((e) => {
-      if (at !== dataEpoch() || route !== pageRoute()) return;
+      if (at !== dataEpoch() || route !== pageRoute() || roots.get(dir) !== root) return;
       const msg = String(e);
       // Deleted since its parent was read: forget it and read the parent
       // again, so its row goes. No note.
       const parent = dirname(dir);
       if (/is not a folder in this worktree/.test(msg) && dir !== root && listings.has(parent)) {
-        for (const d of [...listings.keys()]) if (d === dir || d.startsWith(dir + "/")) listings.delete(d);
+        for (const d of roots.keys()) if (d === dir || d.startsWith(dir + "/")) {
+          listings.delete(d);
+          roots.delete(d);
+        }
         for (const d of [...expanded]) if (d === dir || d.startsWith(dir + "/")) expanded.delete(d);
         version++;
         load(root, parent);
@@ -130,7 +142,7 @@ function load(root: string, dir: string, cursor?: number) {
       pending.delete(dir);
       if (route !== pageRoute()) return;
       // Asked on a data connection that is gone since: ask the new one.
-      if (at !== dataEpoch()) load(root, dir);
+      if (at !== dataEpoch() && roots.get(dir) === root) load(root, dir);
       // A read that brought the same listing changes nothing on screen.
       if (version !== before) render("files");
     });
@@ -169,7 +181,7 @@ export function filesBlock(w: Worktree): HTMLElement {
   const key = `files:${w.path}`;
   // A click selects the row on mousedown (keyboard.ts), then opens or closes it.
   const head = sectionHeader(key, t("menu.files"), isOpen, glyph, () => toggle(w.path, w.path, shown));
-  setRowActs(key, { preview: folderPreview(w.path), fold: folds(w.path, w.path, shown) });
+  setRowActs(head, { preview: folderPreview(w.path), fold: folds(w.path, w.path, shown) });
   head.addEventListener("contextmenu", (e) => {
     e.preventDefault();
     e.stopPropagation();
@@ -255,7 +267,7 @@ function row(e: Entry, root: string, path: string, depth: number): HTMLElement {
   r.dataset.key = `file:${path}`;
   if (foldable) r.dataset.fold = r.dataset.key;
   const acts = dir ? undefined : filePreview(e, root, path);
-  setRowActs(r.dataset.key, dir
+  setRowActs(r, dir
     ? { preview: folderPreview(path), fold: foldable ? folds(root, path, expanded) : undefined }
     : acts!);
   r.style.setProperty("--depth", String(depth));

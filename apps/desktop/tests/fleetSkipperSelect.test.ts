@@ -40,7 +40,7 @@ function app(projects: { name: string; path: string; fleet: string | null }[], r
   const daemon = moduleFromSource("../src/app/daemon.ts", {
     "@tauri-apps/api/core": { invoke },
     "@tauri-apps/api/event": { listen: () => Promise.resolve() },
-    "./state": { S, sessions, upsert, born: [], gone: new Set() },
+    "./state": { S, sessions, upsert, born: [], gone: new Set(), stateSince: new Map() },
     "./stateQueries": { shownIds, place, activeGroupObj: () => null },
     "./skiffAgent": agent,
     "../workspace/view": {
@@ -55,7 +55,7 @@ function app(projects: { name: string; path: string; fleet: string | null }[], r
     },
     "../workspace/layout": { sessionsOf: () => [] },
     "../workspace/skipperSplit": { splitLoses: () => () => {} },
-    "../terminal/terminalState": { panes: new Map() },
+    "../terminal/terminalRuntime": { disposePane() {} },
     "../terminal/peek": { peekExited: () => false },
     "../terminal/terminal": { ptySized() {} },
     "./daemonRestart": { restartIfIdle() {} },
