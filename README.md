@@ -11,7 +11,7 @@
 
 <p align="center">Run Claude Code, Codex and other agents in parallel. They send each other tasks and report back.</p>
 
-<p align="center"><a href="https://skiff.solutionscay.com/"><img src="docs/readme/mission-control.webp" width="1600" alt="Skiff Mission control: Admiral at the top, the Platform, Storefront and Data fleets with their Skippers, and session cards under each project. One card waits for approval."></a></p>
+<p align="center"><a href="https://skiff.solutionscay.com/"><img src="docs/readme/mission-control.webp" width="1600" alt="Skiff Mission control, the Crew view, with made-up projects. The Hosts nimbus and granite each have Admiral at the top, two project Skippers below it and a card for each worker; the third Host, lantern, starts below them. The workers are blue: they work. In granite, the migration 0042 card is amber: it waits for approval. The top bar shows Waiting 1, and the panel under the board shows the approval prompt."></a></p>
 <!-- /hero -->
 
 Skiff is a terminal app for coding agents, on Linux and macOS. You code with Claude Code,
@@ -52,13 +52,15 @@ See the [CLI](https://github.com/solutionscay/skiff/wiki/CLI) page.
 4. Click the top row, Admiral, to start the Skiff agent. It hands tasks to your sessions
    and tracks them in a ledger.
 
-<p align="center"><img src="docs/readme/app.webp" width="1600" alt="The Skiff window. First, the side panel shows the Tree tab, and the Rate limits group shows in a 2x2 split: three Claude Code sessions and one Codex session work on rate limits for atlas-api. Then the side panel shows the Skippers tab, and the main area shows the Platform Skipper: it reads the ledger, checks its tasks, marks one done and sends the next. The Ledger panel shows the same tasks on the right."><br><sub>The Tree tab with the Rate limits group, then the Skippers tab with the Platform Skipper at work.</sub></p>
+<p align="center"><img src="docs/readme/app.webp" width="1600" alt="The Skiff window with made-up projects. The tree shows the Hosts nimbus and granite, each with Admiral, its projects, their Skippers and their worker sessions. The main area shows the csv export tests worker: it wrote a test file, the test run failed on quoting, it found the cause, changed one line in the route and runs the tests again."><br><sub>Work in one window: the tree, and a worker writing tests, finding a bug and fixing it.</sub></p>
 
 Press F1 for every key. Press Ctrl+Shift+A (Cmd+Shift+A on macOS) for Mission control,
 the whole agent hierarchy as a graph. The [wiki](https://github.com/solutionscay/skiff/wiki)
 has the details: [Skiff agent](https://github.com/solutionscay/skiff/wiki/Skiff-agent),
 [Open with](https://github.com/solutionscay/skiff/wiki/Open-with),
 [skiffd](https://github.com/solutionscay/skiff/wiki/skiffd).
+
+<p align="center"><img src="docs/readme/recorder.webp" width="1600" alt="The Recorder in Mission control with made-up projects: a 16-minute run on three Hosts. Each Admiral, Skipper and worker session has a lane on one timeline. Blue spans are work. Brackets join each task to its hand-off, and each ends in its result and the word reported. The amber span on migration 0042 is the wait for approval."><br><sub>See what happened: each session on a timeline, with its tasks, hand-offs and results.</sub></p>
 
 The website has the [user guide](https://skiff.solutionscay.com/guides/skiff-user-guide/) and
 three guides on the work Skiff is for: [run coding agents in parallel](https://skiff.solutionscay.com/guides/run-coding-agents-in-parallel/),

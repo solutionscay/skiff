@@ -31,6 +31,8 @@ KEEP = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.l
 MARK = "skiff-demo"
 
 procs = []  # (name, Popen)
+PYTHON = None  # macOS: see demo_python()
+WORK = 1.0  # --work: how many times longer a worker's steps take
 stopping = threading.Event()
 
 
@@ -65,6 +67,20 @@ def sock(host):
     return f"{RUN}/{host}/skiff/skiffd.sock"
 
 
+def demo_python():
+    """macOS: a python whose process name starts with "python", for the fake
+    agents (see bin/claude). The system one runs as "Python"."""
+    if sys.platform != "darwin":
+        return None
+    if os.environ.get("SKIFF_DEMO_PYTHON"):
+        return os.environ["SKIFF_DEMO_PYTHON"]
+    if shutil.which("uv"):
+        p = sh(["uv", "python", "find", ">=3.9"], check=False).stdout.strip()
+        if p and "Python.framework" not in os.path.realpath(p) and "Python3.framework" not in os.path.realpath(p):
+            return p
+    raise SystemExit("On macOS the fake agents need a python that is not a framework build: install one with `uv python install`, or set SKIFF_DEMO_PYTHON.")
+
+
 def host_env(host, speed):
     env = dict(os.environ)
     env.update({
@@ -72,10 +88,13 @@ def host_env(host, speed):
         "SKIFF_SHELL_ENV": "0",
         "SKIFF_DEMO_HOST": host,
         "SKIFF_DEMO_SPEED": str(speed),
+        "SKIFF_DEMO_WORK": str(WORK),
         "SKIFF_DEMO_SRC": f"{RUN}/{host}/src",
         "PATH": f"{HERE}/bin:{bins()}:/usr/local/bin:/usr/bin:/bin",
         "SHELL": "/bin/bash",
     })
+    if PYTHON:
+        env["SKIFF_DEMO_PYTHON"] = PYTHON
     for k in ("SKIFF_CONFIG", "SKIFF_STATE", "SKIFF_LEDGER", "SKIFF_REAL_STATE", "SKIFF_SESSION", "SKIFF_DAEMON"):
         env.pop(k, None)
     return env
@@ -169,6 +188,15 @@ def make_host(host):
         git(src, "commit", "-qm", "Initial commit")
 
 
+# `projects add` gives each project a theme of its own, some of them light.
+# The demo drops them: every project takes the app theme, so all screens
+# share one look.
+def app_theme_only(path):
+    lines = [l for l in open(path).read().splitlines() if not l.startswith("theme = ")]
+    with open(path, "w") as f:
+        f.write("\n".join(lines) + "\n")
+
+
 def start_host(host, speed):
     env = host_env(host, speed)
     base = f"{RUN}/{host}"
@@ -186,6 +214,7 @@ def start_host(host, speed):
     procs.append((f"skiff-host {host}", p))
     for proj, *_ in scenario.HOSTS[host]["handoffs"]:
         skiff(host, "projects", "add", f"{base}/src/{proj}")
+    app_theme_only(f"{base}/skiff/skiffd.state/config/projects.toml")
     admiral = skiff(host, "skipper", "--no-attach", speed=speed).stdout.strip().split()[-1]
     log(f"{host}: skiffd and skiff-host on {sock(host)}, Admiral {admiral}")
     return admiral
@@ -254,6 +283,8 @@ def start_sshd(key):
                 "#!/bin/sh\n"
                 f"# A login to the demo Host {host}: its runtime folder holds its skiffd socket.\n"
                 f"export XDG_RUNTIME_DIR={RUN}/{host} HOME={RUN}/{host}/home PATH={d}/bin:/usr/bin:/bin\n"
+                # macOS has no XDG runtime folder: without this, skiff finds the person's own skiffd.
+                f"export SKIFF_SOCKET={sock(host)}\n"
                 'if [ -n "${SSH_ORIGINAL_COMMAND:-}" ]; then exec /bin/sh -c "$SSH_ORIGINAL_COMMAND"; fi\n'
                 "exec /bin/sh -i\n")
         os.chmod(env_sh, 0o755)
@@ -319,6 +350,8 @@ def start_app(speed):
         "PATH": f"{HERE}/bin:{env.get('PATH', '')}",
         "CARGO_BUILD_JOBS": "8",
     })
+    if PYTHON:
+        env["SKIFF_DEMO_PYTHON"] = PYTHON
     conf = json.dumps({"build": {
         "devUrl": f"http://127.0.0.1:{DEV_PORT}",
         "beforeDevCommand": f"cargo build -p skiffd -p skiff-cli -p skiff-host && pnpm dev --port {DEV_PORT} --strictPort",
@@ -357,7 +390,7 @@ def approver(after):
                     t = seen.setdefault(s["id"], time.time())
                     if time.time() - t >= after:
                         log(f"{host}: approving the prompt in {s.get('name') or s['id']}")
-                        request(host, {"cmd": "write", "session": s["id"], "data": "MQ=="})  # "1"
+                        request(host, {"cmd": "write", "session": s["id"], "data": "MQ==", "origin": "terminal"})  # "1", as a person types it
                         seen.pop(s["id"], None)
                 else:
                     seen.pop(s["id"], None)
@@ -380,8 +413,21 @@ def finished(host):
         r.get("state") == "done" for r in rows)
 
 
-def play(admirals, speed):
-    starts = {"nimbus": 3, "granite": 20, "lantern": 38}
+STARTS = {"nimbus": 3, "granite": 20, "lantern": 38}
+
+
+def parse_starts(text):
+    """`granite=0,nimbus=12,lantern=18`: when each Host's command goes out, in s."""
+    starts = dict(STARTS)
+    for part in text.split(","):
+        host, _, secs = part.partition("=")
+        if host.strip() not in starts:
+            raise SystemExit(f"--starts: no Host {host.strip()!r} (Hosts: {', '.join(HOSTS)})")
+        starts[host.strip()] = float(secs)
+    return starts
+
+
+def play(admirals, speed, starts):
     t0 = time.time()
     sent = set()
     waiting_logged = set()
@@ -416,6 +462,8 @@ def summary():
 
 def demo_pids():
     """Processes that serve a demo socket: watchers, agents, daemons."""
+    if not os.path.isdir("/proc"):
+        return demo_pids_ps()
     out = []
     for d in os.listdir("/proc"):
         if not d.isdigit() or int(d) in (os.getpid(), os.getppid()):
@@ -428,6 +476,21 @@ def demo_pids():
         sshd = cmd.startswith((b"/usr/sbin/sshd", b"sshd:")) and f"{RUN}/ssh/".encode() in cmd
         if f"SKIFF_SOCKET={RUN}/".encode() in env or sshd:
             out.append(int(d))
+    return out
+
+
+def demo_pids_ps():
+    """demo_pids on macOS, which has no /proc: `ps -E` appends each process's
+    environment to its command line (for this account's processes)."""
+    out = []
+    ps = sh(["ps", "-E", "-ww", "-U", str(UID), "-o", "pid=,command="], check=False).stdout
+    for line in ps.splitlines():
+        pid, _, cmd = line.strip().partition(" ")
+        if not pid.isdigit() or int(pid) in (os.getpid(), os.getppid()):
+            continue
+        sshd = cmd.startswith(("/usr/sbin/sshd", "sshd:")) and f"{RUN}/ssh/" in cmd
+        if f"SKIFF_SOCKET={RUN}/" in cmd or sshd:
+            out.append(int(pid))
     return out
 
 
@@ -525,6 +588,8 @@ def main():
     ap.add_argument("--auto-approve", type=float, metavar="SECS", help="answer the approval prompt after SECS (a rehearsal with no person)")
     ap.add_argument("--exit-when-done", action="store_true", help="clean up and exit when the scenario ends")
     ap.add_argument("--lead-in", type=float, default=5, metavar="SECS", help="with --go: seconds between the Hosts being up and the first command (default 5)")
+    ap.add_argument("--starts", metavar="HOST=SECS,...", help="when each Host's command goes out (default nimbus=3,granite=20,lantern=38)")
+    ap.add_argument("--work", type=float, default=1.0, metavar="N", help="workers' steps take N times longer: 14 gives a run of about 16 minutes (default 1)")
     ap.add_argument("--keep", action="store_true", help=f"keep {RUN} after exit, for inspection")
     ap.add_argument("--no-build", action="store_true", help="skip cargo build")
     ap.add_argument("--forget", action="store_true", help="remove the demo host key from ~/.ssh/known_hosts and exit")
@@ -534,6 +599,11 @@ def main():
         return
     if a.speed <= 0:
         raise SystemExit("--speed must be above 0")
+    if a.work <= 0:
+        raise SystemExit("--work must be above 0")
+    global PYTHON, WORK
+    PYTHON = demo_python()
+    WORK = a.work
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, interrupted)
     if not a.no_build:
@@ -565,7 +635,7 @@ def main():
             log(f"lead-in: the first command goes out in {a.lead_in:g} s")
             time.sleep(a.lead_in)
         log("scenario starts")
-        done = play(admirals, a.speed)
+        done = play(admirals, a.speed, parse_starts(a.starts) if a.starts else STARTS)
         if done:
             summary()
         if not a.exit_when_done:
