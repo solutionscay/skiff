@@ -14,6 +14,7 @@ pub(super) struct Root {
     /// Where its `index` and `HEAD` live: `.git` for a main checkout, the
     /// folder its `.git` file names for a linked worktree.
     pub gitdir: Option<PathBuf>,
+    pub common: Option<PathBuf>,
 }
 
 /// What a watcher saw during one wait.
@@ -43,7 +44,9 @@ pub(super) fn roots() -> BTreeMap<String, Root> {
         paths.insert(project.path);
         for path in paths {
             let gitdir = gitdir(&path);
-            out.insert(path.to_string_lossy().into_owned(), Root { path, gitdir });
+            let common = gitdir.as_ref().map(|dir| std::fs::read_to_string(dir.join("commondir")).ok()
+                .and_then(|s| dir.join(s.trim()).canonicalize().ok()).unwrap_or_else(|| dir.clone()));
+            out.insert(path.to_string_lossy().into_owned(), Root { path, gitdir, common });
         }
     }
     out
@@ -126,9 +129,7 @@ impl Ignore {
     pub fn new(root: &Root) -> Self {
         use ignore::gitignore::GitignoreBuilder;
         let mut exclude = GitignoreBuilder::new(&root.path);
-        if let Some(git) = &root.gitdir {
-            let common = std::fs::read_to_string(git.join("commondir")).ok()
-                .map(|dir| git.join(dir.trim())).unwrap_or_else(|| git.clone());
+        if let Some(common) = &root.common {
             exclude.add(common.join("info/exclude"));
         }
         Self {

@@ -32,6 +32,8 @@ enum Kind {
     Git,
     /// A repository's `worktrees` folder: a change moves the roots.
     GitWorktrees,
+    Refs,
+    Branches,
 }
 
 struct Dir {
@@ -45,13 +47,14 @@ pub(super) struct Inotify {
     fd: inotify::Inotify,
     dirs: HashMap<WatchDescriptor, Dir>,
     by_path: HashMap<PathBuf, WatchDescriptor>,
+    gitdirs: HashMap<String, PathBuf>,
     rules: HashMap<String, trees::Ignore>,
     buf: Vec<u8>,
 }
 
 impl Inotify {
     pub(super) fn new() -> std::io::Result<Self> {
-        Ok(Self { fd: inotify::Inotify::init()?, dirs: HashMap::new(), by_path: HashMap::new(), rules: HashMap::new(), buf: vec![0; 64 * 1024] })
+        Ok(Self { fd: inotify::Inotify::init()?, dirs: HashMap::new(), by_path: HashMap::new(), gitdirs: HashMap::new(), rules: HashMap::new(), buf: vec![0; 64 * 1024] })
     }
 
     /// Adds `owner` to the watch on `path`. A missing folder is no error.
@@ -78,6 +81,23 @@ impl Inotify {
         for dir in trees::tree_dirs(top) {
             for owner in owners { self.watch(&dir, Kind::Tree, owner)?; }
         }
+        Ok(())
+    }
+
+    fn watch_branches(&mut self, path: &Path, owners: &BTreeSet<String>) -> std::io::Result<()> {
+        if !path.is_dir() { return Ok(()); }
+        for entry in walkdir::WalkDir::new(path) {
+            let entry = entry?;
+            if entry.file_type().is_dir() {
+                for owner in owners { self.watch(entry.path(), Kind::Branches, owner)?; }
+            }
+        }
+        Ok(())
+    }
+
+    fn watch_refs(&mut self, refs: &Path, owners: &BTreeSet<String>) -> std::io::Result<()> {
+        for owner in owners { self.watch(refs, Kind::Refs, owner)?; }
+        for name in ["heads", "remotes"] { self.watch_branches(&refs.join(name), owners)?; }
         Ok(())
     }
 
@@ -112,6 +132,11 @@ impl Inotify {
         match kind {
             Kind::Git => {
                 if trees::git_state(name) {
+                    changes.roots.extend(owners.into_iter().filter(|k| self.gitdirs.get(k) == Some(&path)));
+                } else if name == "packed-refs" {
+                    changes.roots.extend(owners);
+                } else if name == "refs" {
+                    if self.watch_refs(&path.join(name), &owners).is_err() { changes.all = true; }
                     changes.roots.extend(owners);
                 } else if name == "worktrees" && mask.contains(EventMask::ISDIR) {
                     changes.roots_moved = true;
@@ -121,6 +146,17 @@ impl Inotify {
                 }
             }
             Kind::GitWorktrees => changes.roots_moved = true,
+            Kind::Refs | Kind::Branches => {
+                if kind == Kind::Refs && name != "heads" && name != "remotes" { return; }
+                if mask.contains(EventMask::ISDIR) {
+                    let dir = path.join(name);
+                    if mask.intersects(EventMask::DELETE | EventMask::MOVED_FROM) {
+                        self.drop_under(&dir);
+                    } else if mask.intersects(EventMask::CREATE | EventMask::MOVED_TO)
+                        && self.watch_branches(&dir, &owners).is_err() { changes.all = true; }
+                }
+                changes.roots.extend(owners);
+            }
             Kind::Tree => {
                 if name == ".git" {
                     changes.roots_moved = true;
@@ -155,7 +191,13 @@ impl Watcher for Inotify {
         let mut ok = self.watch_tree(&root.path, &owners).is_ok();
         if ok {
             if let Some(g) = &root.gitdir {
-                ok = self.watch(g, Kind::Git, key).is_ok() && self.watch(&g.join("worktrees"), Kind::GitWorktrees, key).is_ok();
+                self.gitdirs.insert(key.to_owned(), g.clone());
+                ok = self.watch(g, Kind::Git, key).is_ok();
+            }
+            if let Some(g) = &root.common {
+                ok = ok && self.watch(g, Kind::Git, key).is_ok()
+                    && self.watch(&g.join("worktrees"), Kind::GitWorktrees, key).is_ok()
+                    && self.watch_refs(&g.join("refs"), &owners).is_ok();
             }
         }
         if !ok {
@@ -167,6 +209,7 @@ impl Watcher for Inotify {
     }
 
     fn remove(&mut self, key: &str) {
+        self.gitdirs.remove(key);
         self.rules.remove(key);
         let mut gone = Vec::new();
         for (wd, d) in self.dirs.iter_mut() {
