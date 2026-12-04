@@ -81,6 +81,28 @@ test("an unchanged project refresh keeps both lists and skips the render", async
   assert.equal(p.S.closedProjects, closedProjects);
 });
 
+test("a later project refresh renders settings changed by a superseded read", async () => {
+  let renders = 0;
+  let release: (() => void) | undefined;
+  let hold = false;
+  const p = page({ remote: true, caps: ["projects"],
+    imports: { "./render": { render: () => renders++ } },
+    skiffAgent: { async loadSkiffAgent() {
+      if (!hold) return;
+      hold = false;
+      p.S.skiffAgent = { enabled: true };
+      await new Promise<void>(resolve => { release = resolve; });
+    } },
+  });
+  await p.mod.loadProjects();
+  hold = true;
+  const older = p.mod.loadProjects();
+  await p.mod.loadProjects();
+  release!();
+  await older;
+  assert.equal(renders, 2);
+});
+
 test("a remote Host without a data plane shows its sessions only: no project read at all", async () => {
   const p = page({ remote: true, caps: [] });
   p.S.projects = [{ name: "stale", worktrees: [] }];

@@ -235,17 +235,27 @@ async function loadAppTheme() {
   if (a) S.appTheme = a.theme;
 }
 
+function projectBaseline() {
+  return {
+    projects: S.projects, closed: S.closedProjects, errors: removeErrors.size,
+    settings: JSON.stringify([S.appTheme, S.skiffAgent, S.projectsError, S.dataState, S.dataNote, S.selectedProject, S.agents]),
+  };
+}
+
+let renderedProjects: ReturnType<typeof projectBaseline> | undefined;
+
+function renderChanges() {
+  const next = projectBaseline();
+  const prev = renderedProjects;
+  if (prev && prev.projects === next.projects && prev.closed === next.closed &&
+      prev.errors === next.errors && prev.settings === next.settings) return;
+  renderedProjects = next;
+  render();
+}
+
 export async function loadProjects() {
   const route = pageRoute();
   const seq = ++projectsSeq;
-  const projects = S.projects;
-  const closed = S.closedProjects;
-  const errorCount = removeErrors.size;
-  const settings = () => JSON.stringify([S.appTheme, S.skiffAgent, S.projectsError, S.dataState, S.dataNote, S.selectedProject, S.agents]);
-  const before = settings();
-  const renderChanges = () => {
-    if (projects !== S.projects || closed !== S.closedProjects || errorCount !== removeErrors.size || before !== settings()) render();
-  };
   void loadSkipperAvatars();
   // The agents are the selected Host's own, from its account: a remote
   // Host's never come from this Mac.
