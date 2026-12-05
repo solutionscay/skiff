@@ -4143,7 +4143,7 @@ checksum = "33f4fe9184a62d842c9ef383018f3306d8ba224fd9d836f56d7288308847c256"
 
 [[package]]
 name = "skiff-cli"
-version = "2.3.7"
+version = "2.3.8"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -4163,7 +4163,7 @@ dependencies = [
 
 [[package]]
 name = "skiff-client"
-version = "2.3.7"
+version = "2.3.8"
 dependencies = [
  "anyhow",
  "libc",
@@ -4182,7 +4182,7 @@ dependencies = [
 
 [[package]]
 name = "skiff-core"
-version = "0.6.63"
+version = "0.6.64"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4197,7 +4197,7 @@ dependencies = [
 
 [[package]]
 name = "skiff-desktop"
-version = "2.3.7"
+version = "2.3.8"
 dependencies = [
  "anyhow",
  "block2",
@@ -4229,7 +4229,7 @@ dependencies = [
 
 [[package]]
 name = "skiff-host"
-version = "2.3.7"
+version = "2.3.8"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
@@ -4261,7 +4261,7 @@ dependencies = [
 
 [[package]]
 name = "skiffd"
-version = "0.6.63"
+version = "0.6.64"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
