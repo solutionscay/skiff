@@ -204,6 +204,22 @@ fn a_task_on_another_socket_is_never_gone_here() {
     assert_eq!(f.tell[0].text, "pane b is gone: task u2 is open. Reassign each task or mark it done.");
 }
 
+/// A fact told again at each step keeps its row and takes no new id: the
+/// next new fact has the next id.
+#[test]
+fn a_fact_told_again_takes_no_id() {
+    let mut db = outbox();
+    let fact = |k: &str| vec![(k.to_string(), format!("{k} text"))];
+    let keep = std::collections::HashSet::new();
+    for _ in 0..3 {
+        ledger::outbox::sync(&mut db, "grand", &fact("a"), &keep).unwrap();
+    }
+    let both = [fact("a"), fact("b")].concat();
+    assert_eq!(ledger::outbox::sync(&mut db, "grand", &both, &keep).unwrap(), ["b"]);
+    let ids: Vec<i64> = db.prepare("SELECT id FROM outbox ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+    assert_eq!(ids, [ids[0], ids[0] + 1]);
+}
+
 /// The outbox tells a pane's turn once (#313). skiffd counts the turns, so
 /// the fact needs no event and no unread mark. A watcher restart reads the
 /// same fact and adds nothing. Work with no new turn (a shell the agent

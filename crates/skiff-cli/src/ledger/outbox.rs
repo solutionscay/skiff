@@ -71,7 +71,12 @@ pub fn sync(db: &mut Connection, owner: &str, tell: &[(String, String)], keep: &
     let mut live: HashSet<&str> = keep.iter().map(String::as_str).collect();
     for (key, text) in tell {
         live.insert(key);
-        let n = tx.execute(&format!("INSERT OR IGNORE INTO outbox (owner, key, text, at) VALUES (?1, ?2, ?3, {NOW})"), params![owner, key, text])?;
+        // Not INSERT OR IGNORE: an ignored insert still takes an id, so a
+        // fact that stays true would move the notice ids at each step.
+        let n = tx.execute(
+            &format!("INSERT INTO outbox (owner, key, text, at) SELECT ?1, ?2, ?3, {NOW} WHERE NOT EXISTS (SELECT 1 FROM outbox WHERE owner = ?1 AND key = ?2)"),
+            params![owner, key, text],
+        )?;
         if n == 1 {
             added.push(key.clone());
         } else {
