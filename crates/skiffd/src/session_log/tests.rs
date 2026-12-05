@@ -313,3 +313,23 @@ fn session_log_prune_keeps_the_state_at_the_cutoff() {
     w.prune(30, T0 + 62 * DAY_MS);
     assert!(stored(&d.db()).is_empty());
 }
+
+/// A working program that goes quiet writes `working` with cause `stalled`;
+/// output again writes plain `working`.
+#[test]
+fn session_log_stalled_is_working_with_a_cause() {
+    let d = Dir::new("stalled");
+    let idle = info("aaaa00000009", "idle");
+    let mut w = Writer::open(&d.db(), &[], T0).unwrap();
+    w.created(&idle, T0);
+    run_clock(&mut w, T0, T0 + 3000);
+    let working = |stalled: bool| with(idle.clone(), SessionState::Working, Some(ProgramStatus { stalled, ..report("working", None, "1 shell") }));
+    w.changed(&working(false), T0 + 10_000);
+    run_clock(&mut w, T0 + 10_000, T0 + 20_000);
+    w.changed(&working(true), T0 + 310_000);
+    run_clock(&mut w, T0 + 310_000, T0 + 320_000);
+    w.changed(&working(false), T0 + 400_000);
+    run_clock(&mut w, T0 + 400_000, T0 + 410_000);
+    let rows: Vec<_> = stored(&d.db()).into_iter().map(|r| (r.1 - T0, r.2, r.3)).collect();
+    assert_eq!(&rows[2..], [(10_000, "working".into(), None), (310_000, "working".into(), Some("stalled".into())), (400_000, "working".into(), None)]);
+}

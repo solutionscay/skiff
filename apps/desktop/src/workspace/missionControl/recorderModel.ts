@@ -168,6 +168,7 @@ export interface LogTransition {
   at: number;
   /** `start`, `working`, `waiting`, `idle`, `shell` or `exit`; a newer Host can add others. */
   state: string;
+  /** A wait's or an exit's cause; `stalled` on `working`: the program printed nothing for 5 minutes. */
   cause?: string | null;
   kind?: string | null;
   msg?: string | null;
@@ -397,7 +398,8 @@ export function livePoint(s: SessionInfo, at: number, shell: boolean): Point {
     const report = cause === "report";
     return { at, state: "waiting", cause, kind: report ? s.program_status?.kind ?? null : null, msg: report ? s.program_status?.msg ?? null : null };
   }
-  return { at, state: s.state === "working" ? "working" : "idle" };
+  if (s.state === "working") return { at, state: "working", cause: s.program_status?.stalled ? "stalled" : null };
+  return { at, state: "idle" };
 }
 
 /**
@@ -822,7 +824,7 @@ export function barOf(r: Run, start: number, end: number, now: number, tw: numbe
       else segs.push(s);
       continue;
     }
-    if (prev && prev.state === s.state && prev.state !== "waiting" && prev.x1 >= s.x0 - 0.01) {
+    if (prev && prev.state === s.state && prev.cause === s.cause && prev.state !== "waiting" && prev.x1 >= s.x0 - 0.01) {
       prev.x1 = s.x1;
       prev.to = s.to;
       continue;

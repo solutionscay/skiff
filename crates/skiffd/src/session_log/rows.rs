@@ -18,6 +18,8 @@ pub(crate) const SHELL: &str = "shell";
 pub(crate) const CAUSE_EXIT: &str = "exit";
 pub(crate) const CAUSE_KILL: &str = "kill";
 pub(crate) const CAUSE_LOST: &str = "lost";
+/// A `working` row's cause: the program says it works and prints nothing.
+pub(crate) const CAUSE_STALLED: &str = "stalled";
 
 /// The part of a row that makes it a change: its state, the cause of a wait
 /// or an exit, and the kind of a reported block.
@@ -71,7 +73,10 @@ pub(crate) fn observe(info: &SessionInfo, handed_off: bool) -> Option<(Key, Opti
         SessionState::Idle => "idle",
         SessionState::Done => return None,
     };
-    let cause = (info.state == SessionState::Waiting).then(|| info.waiting_cause.clone()).flatten();
+    // A program that says it works but has printed nothing for 5 minutes
+    // (`stalled`) stays `working`, with the cause `stalled`.
+    let stalled = info.state == SessionState::Working && info.program_status.as_ref().is_some_and(|p| p.stalled);
+    let cause = if stalled { Some(CAUSE_STALLED.to_owned()) } else { (info.state == SessionState::Waiting).then(|| info.waiting_cause.clone()).flatten() };
     let report = cause.as_deref() == Some("report");
     let status = info.program_status.as_ref().filter(|_| report);
     let kind = status.and_then(|s| s.kind.clone());

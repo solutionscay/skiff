@@ -704,7 +704,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     pool(n.segs, segs.length, n.track, "rec-seg");
     segs.forEach((s, i) => {
       const el = n.segs[i];
-      const cls = `rec-seg s-${s.state}`;
+      const cls = `rec-seg s-${s.state}${s.state === "working" && s.cause === "stalled" ? " stalled" : ""}`;
       if (el.className !== cls) el.className = cls;
       el.style.left = `${s.x0}px`;
       el.style.width = `${Math.max(1, s.x1 - s.x0)}px`;
@@ -714,6 +714,10 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
         setAttr(el, "role", "img");
         setAttr(el, "title", `${text} · ${clockTime(s.from)} · ${dur(s.to - s.from)}`);
         setAttr(el, "aria-label", t("recorder.waitLabel", { wait: text, start: clockTime(s.from), time: dur(s.to - s.from) }));
+      } else if (s.cause === "stalled") {
+        setAttr(el, "title", `${t("recorder.stalled")} · ${clockTime(s.from)} · ${dur(s.to - s.from)}`);
+        el.removeAttribute("aria-label");
+        el.removeAttribute("role");
       } else if (el.hasAttribute("title")) {
         el.removeAttribute("title");
         el.removeAttribute("aria-label");

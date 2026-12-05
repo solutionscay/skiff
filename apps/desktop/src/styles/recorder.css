@@ -67,6 +67,8 @@ body.kbd .rec-line.lit:focus-within, body.kbd .mission:focus .rec-line.lit { out
    in the quiet text color (1px on a thin lane): 4px dashes, 4px gaps. */
 .rec-seg { position: absolute; top: calc(50% - var(--bar) / 2); height: var(--bar); }
 .rec-seg.s-working { background: var(--state-working); }
+/* Working with no output for 5 minutes (stalled): the working colour as a diagonal hatch, 2px lines 3px apart. */
+.rec-seg.s-working.stalled { background: repeating-linear-gradient(135deg, var(--state-working) 0 2px, transparent 2px 5px); }
 .rec-seg.s-waiting { background: var(--state-waiting); z-index: 1; }
 .rec-seg.s-idle { top: calc(50% - 1px); height: 2px; background: var(--rule-strong); }
 .rec-lane.k-worker.thin .rec-seg.s-idle { top: calc(50% - 0.5px); height: 1px; }
