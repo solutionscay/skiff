@@ -200,21 +200,29 @@ pub(crate) async fn workspace_write(path: String, profile: Profile, expect: Opti
         .map_err(|e| e.to_string())?
 }
 
+/// Held from the revision check to the rename: one save at a time, so two
+/// saves cannot both pass the check and replace each other's file.
+static SAVES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Makes each save's temporary file name its own.
+static TMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn write(path: &Path, profile: &Profile, expect: Option<&str>) -> Result<String, String> {
     if path.extension().and_then(|e| e.to_str()) != Some(EXT) {
         return Err(format!("a workspace file ends in .{EXT}"));
     }
     let stem = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let text = serialize(profile, &stem)?;
+    let _save = SAVES.lock().unwrap_or_else(|e| e.into_inner());
     let now = current_revision(path)?;
     if now.as_deref() != expect {
         return Err(format!("conflict: {} changed on disk", path.display()));
     }
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    let n = TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = dir.join(format!(".{name}.{}.{n}.tmp", std::process::id()));
     let done = (|| -> std::io::Result<()> {
-        let mut f = std::fs::File::create(&tmp)?;
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
         f.write_all(text.as_bytes())?;
         f.sync_all()?;
         drop(f);

@@ -161,7 +161,13 @@ pub fn write_prompt(dir: &Path, uid: &str, name: &str, text: &str) -> Result<Pat
     std::fs::create_dir_all(&folder).with_context(|| format!("make {}", folder.display()))?;
     let body = text.trim();
     let all = if body.is_empty() { stub(name) } else { format!("{}\n{body}\n", stub(name)) };
-    std::fs::write(&f, all).with_context(|| format!("write {}", f.display()))?;
+    // A whole new file, then a rename: a failed write leaves the old prompt whole.
+    let tmp = folder.join(format!(".{uid}.md.{}.tmp", std::process::id()));
+    let written = std::fs::write(&tmp, all).and_then(|()| std::fs::rename(&tmp, &f));
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e).with_context(|| format!("write {}", f.display()));
+    }
     Ok(f)
 }
 

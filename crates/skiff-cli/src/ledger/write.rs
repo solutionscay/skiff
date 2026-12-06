@@ -44,17 +44,24 @@ pub(super) struct New {
 /// Returns the id, the uid, the result path and the plan's uid.
 pub(super) fn insert(db: &mut Connection, file: &Path, n: New) -> Result<(i64, String, String, Option<String>)> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let out = insert_in(&tx, file, n)?;
+    tx.commit()?;
+    Ok(out)
+}
+
+/// [`insert`] inside the caller's transaction `tx`, which commits it.
+pub(super) fn insert_in(tx: &Connection, file: &Path, n: New) -> Result<(i64, String, String, Option<String>)> {
     // A schedule's run takes its agent step as it is: no plan wraps the run.
     let parent = n
         .parent
         .as_deref()
-        .map(|p| match one(&tx, p) {
+        .map(|p| match one(tx, p) {
             Ok(run) if run.schedule.is_some() => Ok(run),
-            _ if n.handoff => join_handoff(&tx, file, p),
-            _ => join(&tx, file, p),
+            _ if n.handoff => join_handoff(tx, file, p),
+            _ => join(tx, file, p),
         })
         .transpose()?;
-    let uid = new_uid(&tx)?;
+    let uid = new_uid(tx)?;
     // A hand-off's folder goes with the project Skipper's, not in the plan's folder.
     let (results, above) = if n.handoff { (results_dir(file, &n.project), None) } else { (results_dir(file, &n.owner), parent.as_ref()) };
     let dir = work_folder(&results, &uid, label(n.title.as_deref(), &n.task), above);
@@ -90,7 +97,6 @@ pub(super) fn insert(db: &mut Connection, file: &Path, n: New) -> Result<(i64, S
         ],
     )?;
     let id = tx.last_insert_rowid();
-    tx.commit()?;
     Ok((id, uid, result, parent.map(|p| p.uid)))
 }
 
@@ -392,6 +398,29 @@ pub(super) fn holders(db: &Connection, pane: &str, socket: &Path, owner: &str, e
         Some(&pane),
     )?;
     Ok(all.into_iter().filter(|r| r.owner == owner && Some(r.id) != except && r.socket_other_than(socket).is_none()).collect())
+}
+
+/// Lock slots for [`pane_lock`]: a few files, whatever the number of panes.
+const PANE_LOCKS: u32 = 32;
+
+/// Holds the pane `pane` for one send, across processes, until the file it
+/// returns is dropped. Take it before [`holders`] and keep it through the
+/// send: a second send to the pane then waits, and sees the first one's task.
+/// Panes share [`PANE_LOCKS`] files beside the ledger `file`; two panes in
+/// one slot only wait for each other.
+pub(super) fn pane_lock(file: &Path, pane: &str) -> Result<std::fs::File> {
+    use std::os::fd::AsRawFd;
+    // FNV-1a: the same slot in every build.
+    let hash = pane.bytes().fold(0x811c_9dc5_u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193));
+    let dir = file.parent().context("the ledger has no folder")?.join(".locks");
+    std::fs::create_dir_all(&dir).with_context(|| format!("make {}", dir.display()))?;
+    let lock = dir.join(format!("pane-{}.lock", hash % PANE_LOCKS));
+    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock).with_context(|| format!("open {}", lock.display()))?;
+    // SAFETY: the descriptor is open for the call.
+    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        return Err(std::io::Error::last_os_error()).with_context(|| format!("lock {}", lock.display()));
+    }
+    Ok(f)
 }
 
 /// Refuses a send to a pane that `held` names: one pane works on one task.
