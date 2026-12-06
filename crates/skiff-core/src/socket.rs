@@ -214,3 +214,74 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 }
+
+/// Clears `path` for a new listener of `who` (a program name, for the
+/// errors). Nothing there: ready. An entry already there is:
+/// - a live socket: another `who`, so this one does not start
+/// - a stale socket of this account: a crash's leftover, removed
+/// - anything else (a file, a link, a folder, another account's socket):
+///   refused and left as it is
+#[cfg(unix)]
+pub fn reclaim(path: &std::path::Path, who: &str) -> anyhow::Result<()> {
+    use anyhow::{bail, Context};
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let found = match std::fs::symlink_metadata(path) {
+        Ok(found) => found,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e).with_context(|| format!("check {}", path.display())),
+    };
+    if !found.file_type().is_socket() {
+        bail!("{} exists and is not a socket; {who} leaves it as it is", path.display());
+    }
+    // SAFETY: geteuid takes no arguments and cannot fail.
+    if found.uid() != unsafe { libc::geteuid() } {
+        bail!("{} belongs to another account; {who} leaves it as it is", path.display());
+    }
+    if std::os::unix::net::UnixStream::connect(path).is_ok() {
+        bail!("{who} is already running at {}", path.display());
+    }
+    // Still the same stale socket: nothing replaced it meanwhile.
+    let again = std::fs::symlink_metadata(path)?;
+    if (again.dev(), again.ino()) != (found.dev(), found.ino()) {
+        bail!("{} changed while {who} checked it", path.display());
+    }
+    std::fs::remove_file(path)?;
+    Ok(())
+}
+
+/// The socket file a listener is bound to. Only it is ever removed:
+/// [`BoundSocket::release`] checks that the path still names it.
+#[cfg(unix)]
+pub struct BoundSocket {
+    path: PathBuf,
+    id: (u64, u64),
+}
+
+#[cfg(unix)]
+impl BoundSocket {
+    /// The socket file at `path` now: call it right after the bind, or on
+    /// a listener handed over from another process.
+    pub fn at(path: &std::path::Path) -> std::io::Result<BoundSocket> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::symlink_metadata(path)?;
+        Ok(BoundSocket { path: path.to_path_buf(), id: (meta.dev(), meta.ino()) })
+    }
+
+    /// Removes the socket file only if the path still names the socket that
+    /// was bound: never a newer listener's socket, nor anything else. Call
+    /// it after the listener is closed.
+    pub fn release(self) {
+        use std::os::unix::fs::{FileTypeExt, MetadataExt};
+        if let Ok(m) = std::fs::symlink_metadata(&self.path) {
+            // The inode alone is not proof: ext4 gives a newer socket at this
+            // path the freed number. This listener is closed, so a listener
+            // that answers is another one's.
+            if m.file_type().is_socket()
+                && (m.dev(), m.ino()) == self.id
+                && std::os::unix::net::UnixStream::connect(&self.path).is_err()
+            {
+                let _ = std::fs::remove_file(&self.path);
+            }
+        }
+    }
+}

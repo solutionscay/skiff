@@ -2,9 +2,9 @@ use std::{os::fd::{AsFd, AsRawFd, FromRawFd}, path::PathBuf};
 
 use anyhow::{bail, Context, Result};
 use clap::Parser;
-use skiff_core::socket::socket_path;
+use skiff_core::socket::{socket_path, BoundSocket};
 use skiffd::{paths, pty, server, session::{reload, SessionPool}, shellenv, stop};
-use tokio::net::{UnixListener, UnixStream};
+use tokio::net::UnixListener;
 use tracing_subscriber::filter::LevelFilter;
 
 /// The command line. Parsed before anything else: `--version`, `--help` and
@@ -86,20 +86,22 @@ async fn run(start: Start) -> Result<()> {
         .init();
 
     let pool = SessionPool::new();
-    let listener = match start {
+    let (listener, socket) = match start {
         Start::Fresh => {
             let path = socket_path();
-            let listener = bind(&path).await?;
+            let (listener, socket) = bind(&path).await?;
             paths::set_socket(bound(&listener).unwrap_or(path));
             // Before the restore: it writes each session it brings back.
             skiffd::events::spawn(false);
             pool.restore();
-            listener
+            (listener, Some(socket))
         }
         Start::Adopt(file) => match adopt(&pool, &file) {
             Ok(listener) => {
                 skiffd::events::spawn(true);
-                listener
+                // The socket file the old image bound, if the path names one.
+                let socket = paths::listening().and_then(|p| BoundSocket::at(&p).ok());
+                (listener, socket)
             }
             Err(e) => {
                 // The sessions end with this process. The workspace file
@@ -154,30 +156,26 @@ async fn run(start: Start) -> Result<()> {
     pool.save_now();
     skiffd::session_log::close(std::time::Duration::from_secs(2));
     skiffd::events::close(std::time::Duration::from_secs(2));
-    let _ = std::fs::remove_file(&path);
+    // Only the socket this daemon listened on, if the path still names it.
+    drop(listener);
+    if let Some(socket) = socket {
+        socket.release();
+    }
     Ok(())
 }
 
-async fn bind(path: &std::path::Path) -> Result<UnixListener> {
+/// Binds the daemon socket at `path`. A live daemon there stops this one; a
+/// stale socket of this account is a crash's leftover and is removed.
+/// Anything else at `path` is refused and kept (see
+/// [`skiff_core::socket::reclaim`]).
+async fn bind(path: &std::path::Path) -> Result<(UnixListener, BoundSocket)> {
+    use std::os::unix::fs::PermissionsExt;
     // The default folder must be this account's alone; it is never repaired.
-    #[cfg(unix)]
     skiff_core::socket::prepare_socket_dir(path).with_context(|| format!("skiffd does not listen at {}", path.display()))?;
-    if path.exists() {
-        // A live socket means another daemon. A dead one is leftover from a crash.
-        if UnixStream::connect(path).await.is_ok() {
-            bail!("skiffd is already running at {}", path.display());
-        }
-        std::fs::remove_file(path)?;
-    }
-
-    let listener =
-        UnixListener::bind(path).with_context(|| format!("bind {}", path.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-    }
-    Ok(listener)
+    skiff_core::socket::reclaim(path, "skiffd")?;
+    let listener = UnixListener::bind(path).with_context(|| format!("bind {}", path.display()))?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    Ok((listener, BoundSocket::at(path)?))
 }
 
 /// The path the listener is bound to.

@@ -18,7 +18,7 @@ use skiff_core::{
     session::SessionId,
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
     sync::{broadcast, mpsc},
     task::JoinHandle,
@@ -31,6 +31,8 @@ use slow::answer_slow;
 
 /// A request or a piece of output slower than this is logged at debug level.
 const SLOW: Duration = Duration::from_millis(50);
+/// The largest request line a client may send, newline included.
+const MAX_REQUEST: usize = 64 * 1024 * 1024;
 
 /// The ms since `since`, when that is longer than [`SLOW`].
 fn slow_ms(since: Instant) -> Option<u128> {
@@ -174,8 +176,20 @@ pub async fn handle(stream: UnixStream, pool: Arc<SessionPool>) -> Result<()> {
 
     let mut subs: HashMap<SessionId, JoinHandle<()>> = HashMap::new();
     let mut logs: Vec<JoinHandle<()>> = Vec::new();
-    let mut lines = BufReader::new(rd).lines();
-    while let Ok(Some(line)) = lines.next_line().await {
+    let mut reader = BufReader::new(rd);
+    loop {
+        // At most MAX_REQUEST bytes: a longer frame closes the connection
+        // before it can fill the daemon's memory.
+        let mut frame = Vec::new();
+        match (&mut reader).take(MAX_REQUEST as u64 + 1).read_until(b'\n', &mut frame).await {
+            Ok(0) | Err(_) => break,
+            Ok(_) if frame.len() > MAX_REQUEST => {
+                tracing::warn!("a client sent a request over {MAX_REQUEST} bytes; its connection is closed");
+                break;
+            }
+            Ok(_) => {}
+        }
+        let Ok(line) = String::from_utf8(frame) else { break };
         if line.trim().is_empty() {
             continue;
         }

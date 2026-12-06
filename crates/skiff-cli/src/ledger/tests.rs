@@ -1829,3 +1829,23 @@ fn a_send_to_a_pane_that_holds_a_task_is_refused_and_replace_closes_it_as_interr
     assert!(holders(&db, "abc123456789", here, GRAND, Some(new_id)).unwrap().is_empty());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Two sends to one pane: the second waits on the pane's lock until the
+/// first is done, so it sees the first one's task when it checks the pane.
+#[test]
+fn a_second_send_to_a_pane_waits_for_the_first() {
+    let dir = scratch("pane-lock");
+    let file = dir.join("ledger.db");
+    let first = super::write::pane_lock(&file, "abc123456789").unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let f = file.clone();
+    let second = std::thread::spawn(move || {
+        let _held = super::write::pane_lock(&f, "abc123456789").unwrap();
+        tx.send(()).unwrap();
+    });
+    assert!(rx.recv_timeout(std::time::Duration::from_millis(300)).is_err(), "the second send did not wait");
+    drop(first);
+    rx.recv_timeout(std::time::Duration::from_secs(5)).expect("the second send never took the pane");
+    second.join().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}

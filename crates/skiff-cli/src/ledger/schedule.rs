@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, TransactionBehavior};
 use skiff_client::ledger::{auto_close, gen, path, rows, Row, FAILED, GRAND, SUCCEEDED};
 use skiff_client::schedule::{
     self as sched,
@@ -25,7 +25,7 @@ use skiff_core::session::SessionInfo;
 use super::paths::new_uid;
 use super::read::{full_list, one, project_of};
 use super::schema::{open, open_at, NOW};
-use super::write::{check_writer, insert, message, read_stdin, scope, send_row, New, Scope, SendOpts};
+use super::write::{check_writer, insert, insert_in, message, read_stdin, scope, send_row, New, Scope, SendOpts};
 use skiff_client::skipper;
 use crate::clock::clock;
 use crate::{resolve, ScheduleCmd, ScheduleGate, ScheduleSpec, ScheduleTarget};
@@ -91,13 +91,16 @@ pub async fn run(socket: &Path, cmd: ScheduleCmd, person: bool) -> Result<i32> {
                 bail!("a schedule named {} exists. Nothing changed", d.name);
             }
             let next = if d.cron != old_cron || s.next_at.is_none() { next_of(&d.cron) } else { s.next_at.clone() };
-            db.execute(
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute(
                 "UPDATE schedules SET name = ?2, cron = ?3, command = ?4, timeout = ?5, gate = ?6, target = ?7, project = ?8, type = ?9, pane = ?10, owner = ?11, next_at = ?12 WHERE id = ?1",
                 params![s.id, d.name, d.cron, d.command, d.timeout, d.gate, d.target, d.project, d.task_type, d.pane, d.owner, next],
             )?;
             // --text writes the file. Without it, the file stays as the person wrote it.
-            if let Some(t) = &d.text {
-                let f = sched::write_prompt(&agent_dir(&file)?, &s.uid, &d.name, t)?;
+            // The file before the commit: a failed write changes neither.
+            let prompt = d.text.as_deref().map(|t| sched::write_prompt(&agent_dir(&file)?, &s.uid, &d.name, t)).transpose()?;
+            tx.commit()?;
+            if let Some(f) = prompt {
                 println!("prompt {}", f.display());
             }
             println!("changed schedule {}", d.name);
@@ -124,11 +127,15 @@ pub async fn run(socket: &Path, cmd: ScheduleCmd, person: bool) -> Result<i32> {
         ScheduleCmd::RunNow { name } => {
             let s = find(&db, &name)?;
             let all = full_list(socket).await;
-            if open_run(&db, &s, all.as_deref())? {
+            // The check and the run row in one transaction: a tick or
+            // another run-now cannot start a second run between them.
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if open_run(&tx, &s, all.as_deref())? {
                 bail!("schedule {} has an open run. A schedule has one open run at most. Nothing started", s.name);
             }
-            let run = start_run(&mut db, &file, &s)?;
-            spawn_fire(socket, &run)?;
+            let run = start_run(&tx, &file, &s)?;
+            tx.commit()?;
+            launch(&mut db, socket, &run)?;
             println!("started run {run} of schedule {}", s.name);
         }
         ScheduleCmd::Tick | ScheduleCmd::Fire { .. } | ScheduleCmd::Ls { .. } | ScheduleCmd::Show { .. } => unreachable!(),
@@ -346,8 +353,9 @@ fn run_text(s: &Schedule) -> String {
     format!("Schedule {}: {}.", s.name, parts.join(", then "))
 }
 
-/// Adds the run row of `s`: sent, no pane, the schedule's uid. Returns its uid.
-fn start_run(db: &mut Connection, file: &Path, s: &Schedule) -> Result<String> {
+/// Adds the run row of `s` in the caller's transaction `tx`: sent, no pane,
+/// the schedule's uid. Returns its uid.
+fn start_run(tx: &Connection, file: &Path, s: &Schedule) -> Result<String> {
     let n = New {
         plan: false,
         parent: None,
@@ -365,9 +373,17 @@ fn start_run(db: &mut Connection, file: &Path, s: &Schedule) -> Result<String> {
         handoff: false,
         expects: None,
     };
-    let (_, uid, _, _) = insert(db, file, n)?;
-    db.execute("UPDATE tasks SET schedule = ?2 WHERE uid = ?1", params![uid, s.uid])?;
+    let (_, uid, _, _) = insert_in(tx, file, n)?;
+    tx.execute("UPDATE tasks SET schedule = ?2 WHERE uid = ?1", params![uid, s.uid])?;
     Ok(uid)
+}
+
+/// Starts the run `run`. A run that cannot start ends failed, so it does
+/// not hold the schedule open.
+fn launch(db: &mut Connection, socket: &Path, run: &str) -> Result<()> {
+    let Err(e) = spawn_fire(socket, run) else { return Ok(()) };
+    finish(db, &one(db, run)?, FAILED, Some(&short(&e)))?;
+    Err(e)
 }
 
 /// Starts `skiff schedule fire RUN` in its own session, apart from the
@@ -418,19 +434,27 @@ async fn tick(socket: &Path) -> Result<()> {
         if due > t {
             continue;
         }
+        // One transaction: next_at, the open-run check and the run row.
+        // A run-now or another tick cannot start a second run between them.
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         // Only the tick that moves next_at runs it.
-        if db.execute("UPDATE schedules SET next_at = ?2 WHERE id = ?1 AND next_at = ?3", params![s.id, next, s.next_at])? != 1 {
+        if tx.execute("UPDATE schedules SET next_at = ?2 WHERE id = ?1 AND next_at = ?3", params![s.id, next, s.next_at])? != 1 {
             continue;
         }
         if t - due > LATE {
+            tx.commit()?;
             continue;
         }
-        if open_run(&db, s, all.as_deref())? {
-            db.execute(&format!("UPDATE schedules SET skipped = skipped + 1, last_skip_at = {NOW} WHERE id = ?1"), [s.id])?;
+        if open_run(&tx, s, all.as_deref())? {
+            tx.execute(&format!("UPDATE schedules SET skipped = skipped + 1, last_skip_at = {NOW} WHERE id = ?1"), [s.id])?;
+            tx.commit()?;
             continue;
         }
-        let run = start_run(&mut db, &file, s)?;
-        spawn_fire(socket, &run)?;
+        let run = start_run(&tx, &file, s)?;
+        tx.commit()?;
+        if let Err(e) = launch(&mut db, socket, &run) {
+            eprintln!("skiff: run {run} of schedule {} did not start: {e:#}", s.name);
+        }
     }
     retry(socket, &mut db).await
 }
@@ -587,10 +611,14 @@ async fn fire(socket: &Path, uid: &str) -> Result<()> {
     let file = path()?;
     let mut db = open_at(&file)?;
     let run = one(&db, uid)?;
+    // Only a schedule's run: any other row stays as it is.
+    let Some(schedule) = run.schedule.as_deref() else {
+        bail!("ledger row {} is not a schedule run. Nothing changed", run.uid);
+    };
     if run.state == "done" {
         return Ok(());
     }
-    let Some(s) = run.schedule.as_deref().map(|u| sched::get(&db, u)).transpose()?.flatten() else {
+    let Some(s) = sched::get(&db, schedule)? else {
         return finish(&mut db, &run, FAILED, Some("the schedule is gone"));
     };
     if s.command.is_none() && s.target.is_none() {

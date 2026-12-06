@@ -7,7 +7,7 @@ use super::{brief, delivery, evidence};
 use super::schema::{open, open_at, NOW};
 use super::write::{
     absolute, add_state, age, check_free, check_scope, check_writer, close, holders, flush_folders, folder_size, insert,
-    kind_word, message, prune, read_stdin, reopen, replace, report, restate, rows_word, scope, send_row, state_after, who, work_word,
+    kind_word, message, pane_lock, prune, read_stdin, reopen, replace, report, restate, rows_word, scope, send_row, state_after, who, work_word,
     Caller, New, Scope, SendOpts,
 };
 use crate::{print, resolve, LedgerCmd};
@@ -74,7 +74,12 @@ pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool) -> Resu
                 Some(p) => caller.check_parent(&container(&db, p)?)?,
                 None => caller.owner().to_string(),
             };
-            // One pane, one task: refuse before the row exists.
+            // One pane, one task: refuse before the row exists. The lock
+            // holds the pane from this check to the end of the send.
+            let _lock = match (&pane_id, send) {
+                (Some(p), true) => Some(pane_lock(&file, p)?),
+                _ => None,
+            };
             let held = match (&pane_id, send) {
                 (Some(p), true) => holders(&db, p, socket, &owner, None)?,
                 _ => Vec::new(),
@@ -179,11 +184,18 @@ pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool) -> Resu
             }
         }
         LedgerCmd::Send { id, text, enter, shell, replace } => {
+            let file = path()?;
             let mut db = open()?;
             let caller = check_writer(socket, &db, person).await?;
             let row = one(&db, &id)?;
             caller.check(&row)?;
-            // A hand-off goes to a Skipper, which holds many.
+            // A hand-off goes to a Skipper, which holds many. A task's pane
+            // is held from the check to the end of the send; the row is read
+            // again under the lock.
+            let (_lock, row) = match row.pane_id.as_deref().filter(|_| row.kind == "task") {
+                Some(p) => (Some(pane_lock(&file, p)?), one(&db, &id)?),
+                None => (None, row),
+            };
             let held = match row.pane_id.as_deref().filter(|_| row.kind == "task") {
                 Some(p) => holders(&db, p, socket, &row.owner, Some(row.id))?,
                 None => Vec::new(),

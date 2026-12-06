@@ -8,7 +8,7 @@ use std::{
     },
 };
 
-use anyhow::{bail, Context};
+use anyhow::Context;
 use skiff_host_api::{Envelope, Error, Hello, Message, Response};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -25,67 +25,19 @@ pub const MAX_FRAME: usize = 8 * 1024 * 1024;
 /// written. A client that sends more waits: the service reads no further.
 pub const MAX_IN_FLIGHT: usize = 16;
 
-/// The socket file this service bound. Only it is ever removed:
-/// [`BoundSocket::release`] checks that the path still names it.
-pub struct BoundSocket {
-    path: std::path::PathBuf,
-    id: (u64, u64),
-}
+pub use skiff_core::socket::BoundSocket;
 
 /// Binds the service socket at `path`. Its folder is made or checked by
-/// [`skiff_core::socket::prepare_socket_dir`]; the socket is `0600`. An entry already at `path` is:
-/// - a live socket: another service, so this one does not start
-/// - a stale socket of this account: a crash's leftover, removed
-/// - anything else (a file, a link, a folder, another account's socket):
-///   refused and left as it is
+/// [`skiff_core::socket::prepare_socket_dir`]; the socket is `0600`. An entry
+/// already at `path` is handled by [`skiff_core::socket::reclaim`]: only a
+/// stale socket of this account is removed.
 pub async fn bind(path: &Path) -> anyhow::Result<(UnixListener, BoundSocket)> {
-    use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+    use std::os::unix::fs::PermissionsExt;
     skiff_core::socket::prepare_socket_dir(path).with_context(|| format!("skiff-host does not listen at {}", path.display()))?;
-    match std::fs::symlink_metadata(path) {
-        Ok(found) => {
-            if !found.file_type().is_socket() {
-                bail!("{} exists and is not a socket; skiff-host leaves it as it is", path.display());
-            }
-            // SAFETY: geteuid takes no arguments and cannot fail.
-            if found.uid() != unsafe { libc::geteuid() } {
-                bail!("{} belongs to another account; skiff-host leaves it as it is", path.display());
-            }
-            if UnixStream::connect(path).await.is_ok() {
-                bail!("skiff-host is already running at {}", path.display());
-            }
-            // Still the same stale socket: nothing replaced it meanwhile.
-            let again = std::fs::symlink_metadata(path)?;
-            if (again.dev(), again.ino()) != (found.dev(), found.ino()) {
-                bail!("{} changed while skiff-host checked it", path.display());
-            }
-            std::fs::remove_file(path)?;
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e).with_context(|| format!("check {}", path.display())),
-    }
+    skiff_core::socket::reclaim(path, "skiff-host")?;
     let listener = UnixListener::bind(path).with_context(|| format!("bind {}", path.display()))?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-    let meta = std::fs::symlink_metadata(path)?;
-    Ok((listener, BoundSocket { path: path.to_path_buf(), id: (meta.dev(), meta.ino()) }))
-}
-
-impl BoundSocket {
-    /// Removes the socket file only if the path still names the socket this
-    /// service bound: never a newer service's socket, nor anything else.
-    pub fn release(self) {
-        use std::os::unix::fs::{FileTypeExt, MetadataExt};
-        if let Ok(m) = std::fs::symlink_metadata(&self.path) {
-            // The inode alone is not proof: ext4 gives a newer socket at this
-            // path the freed number. This service no longer listens, so a
-            // listener that answers is another one's.
-            if m.file_type().is_socket()
-                && (m.dev(), m.ino()) == self.id
-                && std::os::unix::net::UnixStream::connect(&self.path).is_err()
-            {
-                let _ = std::fs::remove_file(&self.path);
-            }
-        }
-    }
+    Ok((listener, BoundSocket::at(path)?))
 }
 
 /// Accepts connections until the listener fails. Each one is served on its
