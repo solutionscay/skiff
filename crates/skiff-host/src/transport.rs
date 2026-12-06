@@ -40,15 +40,22 @@ pub async fn bind(path: &Path) -> anyhow::Result<(UnixListener, BoundSocket)> {
     Ok((listener, BoundSocket::at(path)?))
 }
 
+/// The work this Host keeps beside its socket, for as long as the future
+/// runs: Skipper's watcher, and the usage reads that follow skiffd's turn
+/// ends and running panes. Both talk to the skiffd at
+/// [`skiff_core::state::socket`], so only the service binary runs this; a
+/// test that serves in process never reaches the live skiffd through it.
+pub async fn keep() {
+    usage::watch();
+    skipper::supervise().await
+}
+
 /// Accepts connections until the listener fails. Each one is served on its
 /// own; dropping this future closes them all, as a stopped service does.
+/// It starts nothing that reaches skiffd: [`keep`] does that.
 pub async fn serve(listener: UnixListener, hello: Arc<Hello>) -> std::io::Result<()> {
     let events = DataEvents::start();
     let mut connections = tokio::task::JoinSet::new();
-    // Skipper's watcher is this service's to keep, as long as it runs.
-    connections.spawn(skipper::supervise());
-    // The usage reads follow skiffd's turn ends and running panes.
-    usage::watch();
     loop {
         tokio::select! {
             accepted = listener.accept() => {
