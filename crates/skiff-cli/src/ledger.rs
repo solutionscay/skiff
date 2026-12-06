@@ -65,6 +65,16 @@ pub(crate) fn open_at(file: &Path) -> Result<Connection> {
     schema::open_at(file)
 }
 
+/// Refuses unless Admiral, or the person in a shell pane, calls: for
+/// `skiff skipper takeover`, which changes a Skipper's rows.
+pub(crate) async fn check_admiral(socket: &Path) -> Result<()> {
+    let db = open()?;
+    match write::check_writer(socket, &db, false).await? {
+        write::Caller::Project(_) => anyhow::bail!("only {} takes a Skipper over", skiff_client::ledger::main_name()),
+        write::Caller::Grand | write::Caller::Person => Ok(()),
+    }
+}
+
 /// Runs one `skiff ledger` command. After a command that writes, work that no
 /// row holds open closes by itself (see [`auto_close`]).
 /// The exit code: `send`'s for `send` and `add --send`, else 0.

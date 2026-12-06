@@ -277,9 +277,10 @@ pub(super) async fn check_writer(socket: &Path, db: &Connection, person: bool) -
             let s = s.expect("a retired caller has a session");
             let project = project_of(s);
             let fleet = skiff_core::config::load().ok().and_then(|c| c.projects.into_iter().find(|p| p.name == project)).and_then(|p| p.fleet);
-            match fleet {
+            // A fleet Skipper that runs took it over, else Admiral did.
+            match fleet.filter(|f| skiff_client::skipper::find_fleet(&all, f).is_some()) {
                 Some(f) => bail!("the {f} Skipper commands {project} now. This session ends when it is idle"),
-                None => bail!("a fleet Skipper commands {project} now. This session ends when it is idle"),
+                None => bail!("{} took this Skipper over. This session ends when it is idle", main_name()),
             }
         }
         Writer::No if me.is_none() => bail!("this shell is outside Skiff, so Skiff cannot tell a person from an agent. If you are the person, run the command again with --person"),

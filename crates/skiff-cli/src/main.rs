@@ -102,6 +102,9 @@ async fn run(cli: Cli) -> Result<i32> {
             return Ok(0);
         }
         Cmd::Skipper { cmd: Some(SkipperCmd::Template(cmd)), .. } => return skipper::template(cmd).map(|_| 0),
+        Cmd::Skipper { cmd: Some(SkipperCmd::Takeover { project, fleet }), .. } => {
+            return skipper::takeover(&socket, project, fleet).await.map(|_| 0)
+        }
         // Starts skiffd when it does not run.
         Cmd::Skipper { move_to: Some(to), dry_run, .. } => return skipper::move_to(&socket, &to, dry_run).await.map(|_| 0),
         Cmd::Skipper { project: Some(p), no_attach, .. } => return skipper::run_project(&socket, &p, no_attach).await.map(|_| 0),
