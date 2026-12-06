@@ -735,7 +735,7 @@ async fn deliver(c: &Client, w: &mut Watcher, db: &mut rusqlite::Connection, own
     // shows it. Refused, or a paste that did not show: the rows wait.
     if matches!(d, Delivery::Taken | Delivery::NoTurn) {
         let ids: Vec<i64> = sent.iter().chain(repeated).map(|r| r.id).collect();
-        if let Err(e) = ledger::outbox::delivered(db, &ids, skiff_client::ledger::gen(skipper)) {
+        if let Err(e) = ledger::outbox::delivered(db, owner, &ids, skiff_client::ledger::gen(skipper)) {
             log(format!("cannot mark the outbox rows delivered: {e:#}"));
         }
     }

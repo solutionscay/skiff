@@ -271,7 +271,13 @@ pub(super) async fn check_writer(socket: &Path, db: &Connection, person: bool) -
     };
     let s = me.as_deref().and_then(|m| all.iter().find(|s| s.id == m));
     match writer(me.as_deref(), s, cur.as_ref(), socket, person) {
-        Writer::Yes(c) => Ok(c),
+        Writer::Yes(c) => {
+            // A takeover that comes between this check and the write fences it.
+            if let (Caller::Project(_), Some(s)) = (&c, s) {
+                skiff_client::ledger::guard_writer(db, &s.id)?;
+            }
+            Ok(c)
+        }
         Writer::Claim => set_owner(db, &s.expect("a claim has a session").id, socket).map(|_| Caller::Grand),
         Writer::Retired => {
             let s = s.expect("a retired caller has a session");

@@ -1058,10 +1058,20 @@ fn admirals_takeover_moves_every_row_and_closes_the_hand_offs() {
     let (_, sent, _, _) = insert(&mut db, &file, hand("sent")).unwrap();
     let (_, other, _, _) = insert(&mut db, &file, New { owner: "api".into(), ..task("api") }).unwrap();
     skiff_client::ledger::add_note_for(&db, "web", "a note").unwrap();
-    let m = skiff_client::takeover::moved(&file, "web").unwrap();
+    // The web Skipper's watcher read the note before the takeover.
+    let read = super::outbox::waiting(&db, "web").unwrap();
+    // The web Skipper passed its writer check before the takeover.
+    skiff_client::ledger::guard_writer(&db, "websk0000000").unwrap();
+    let m = skiff_client::takeover::move_rows(&file, "web", Some("websk0000000")).unwrap();
     assert_eq!(m.open.iter().map(|i| i.uid.as_str()).collect::<Vec<_>>(), [open.as_str()]);
-    assert_eq!((m.closed, m.handoffs.clone(), m.panes()), (1, vec![sent.clone()], vec!["panea0000000"]));
-    skiff_client::takeover::move_rows(&file, "web").unwrap();
+    assert_eq!((m.closed, m.handoffs.clone(), m.panes(), m.notes), (1, vec![sent.clone()], vec!["panea0000000"], 1));
+    // Its write lands after the takeover: refused, nothing written.
+    let late = insert(&mut db, &file, mine("late")).unwrap_err().to_string();
+    assert!(late.contains(skiff_client::ledger::TAKEN_OVER_REFUSAL), "{late}");
+    assert!(db.execute("UPDATE tasks SET state = 'done' WHERE uid = ?1", [&open]).is_err());
+    // Its stale ack leaves the note, which is Admiral's now.
+    super::outbox::delivered(&mut db, "web", &read.iter().map(|e| e.id).collect::<Vec<_>>(), Some(1)).unwrap();
+    let db = open_at(&file).unwrap();
     let r = |uid: &str| one(&db, uid).unwrap();
     assert_eq!(r(&open).owner, GRAND);
     assert_eq!((r(&closed).owner.as_str(), r(&closed).result_path.as_deref()), (GRAND, Some(closed_path.as_str())));
@@ -1070,8 +1080,15 @@ fn admirals_takeover_moves_every_row_and_closes_the_hand_offs() {
     assert!(r(&sent).reported_at.is_some());
     assert!(handed_back(&db).unwrap().is_empty());
     assert_eq!(r(&other).owner, "api");
-    assert!(skiff_client::takeover::moved(&file, "web").unwrap().is_empty());
+    assert!(skiff_client::takeover::moved(&db, "web").unwrap().is_empty());
     assert_eq!(skiff_client::ledger::notes(&file, GRAND).unwrap().len(), 1);
+    // A Skipper with only a note: the note moves.
+    skiff_client::ledger::add_note_for(&db, "api", "api note").unwrap();
+    db.execute("UPDATE tasks SET owner = 'grand' WHERE owner = 'api'", []).unwrap();
+    assert_eq!(skiff_client::takeover::move_rows(&file, "api", None).unwrap().notes, 1);
+    assert_eq!(skiff_client::ledger::notes(&file, GRAND).unwrap().len(), 2);
+    // Admiral's own key names no Skipper.
+    assert!(skiff_client::takeover::move_rows(&file, GRAND, None).is_err());
     // Admiral changes the rows it took; the old Skipper cannot.
     assert!(Caller::Grand.check(&r(&open)).is_ok());
     assert!(Caller::Project("web".into()).check(&r(&open)).is_err());

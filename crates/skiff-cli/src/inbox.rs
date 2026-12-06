@@ -52,7 +52,7 @@ pub async fn run(socket: &Path, cmd: Option<InboxCmd>, wait: Option<Option<f64>>
             Some(mut db) => {
                 let rows = outbox::open_notices(&db, &owner)?;
                 let queued: Vec<i64> = rows.iter().filter(|n| !n.delivered).map(|n| n.id).collect();
-                outbox::delivered(&mut db, &queued, skiff_client::ledger::gen(&me))?;
+                outbox::delivered(&mut db, &owner, &queued, skiff_client::ledger::gen(&me))?;
                 rows
             }
             None => Vec::new(),

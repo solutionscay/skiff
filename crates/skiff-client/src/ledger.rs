@@ -513,6 +513,46 @@ pub fn add_note_for(db: &Connection, owner: &str, text: &str) -> Result<()> {
     Ok(())
 }
 
+/// The Skipper sessions a takeover took the rows of. A takeover writes its
+/// row in the transaction that moves the rows, so a write that passed
+/// [`guard_writer`] before the takeover, and comes after it, is refused.
+pub const TAKEN_OVER: &str = "
+CREATE TABLE IF NOT EXISTS taken_over (
+  session TEXT PRIMARY KEY,
+  owner   TEXT NOT NULL,
+  at      TEXT NOT NULL
+);
+";
+
+/// Records, in the transaction that moves its rows, that the rows of the
+/// Skipper session `session` went to `owner`.
+pub fn record_taken_over(tx: &Connection, session: &str, owner: &str) -> Result<()> {
+    tx.execute_batch(TAKEN_OVER)?;
+    tx.execute(&format!("INSERT OR REPLACE INTO taken_over (session, owner, at) VALUES (?1, ?2, {NOW})"), params![session, owner])?;
+    Ok(())
+}
+
+/// The refusal a taken-over Skipper's write gets from the fence.
+pub const TAKEN_OVER_REFUSAL: &str = "this Skipper was taken over. This session ends when it is idle. Nothing changed";
+
+/// Fences the writes of the Skipper session `session` on `db`: from now
+/// on, each change to a task row on this connection checks, in its own
+/// transaction, that no takeover took this session's rows, and fails if
+/// one did.
+pub fn guard_writer(db: &Connection, session: &str) -> Result<()> {
+    db.execute_batch(TAKEN_OVER)?;
+    db.execute_batch("CREATE TEMP TABLE IF NOT EXISTS writer (session TEXT NOT NULL); DELETE FROM temp.writer;")?;
+    db.execute("INSERT INTO temp.writer (session) VALUES (?1)", [session])?;
+    for op in ["INSERT", "UPDATE", "DELETE"] {
+        db.execute_batch(&format!(
+            "CREATE TEMP TRIGGER IF NOT EXISTS taken_over_{op} BEFORE {op} ON main.tasks
+             WHEN EXISTS (SELECT 1 FROM taken_over t JOIN writer w ON t.session = w.session)
+             BEGIN SELECT RAISE(ABORT, '{TAKEN_OVER_REFUSAL}'); END;"
+        ))?;
+    }
+    Ok(())
+}
+
 /// The hand-offs with a task under them, a plan's in them included. Such a
 /// hand-off holds its work open until its Skipper reports it, or until skiff
 /// sets it done because the Skipper's session closed. Between its tasks the

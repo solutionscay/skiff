@@ -171,6 +171,9 @@ pub async fn takeover(socket: &Path, project: Option<String>, fleet: Option<Stri
     crate::ledger::check_admiral(socket).await?;
     let cfg = skiff_core::config::load()?;
     let scope = match (project, fleet) {
+        (Some(p), _) if p == skiff_client::ledger::GRAND || skipper::scope_fleet(&p).is_some() => {
+            bail!("{p} is no project name. Name a fleet with --fleet. Nothing changed")
+        }
         (Some(p), _) => p,
         (None, Some(f)) if skipper::is_fleet(&cfg, &f) => skipper::fleet_scope(&f),
         (None, Some(f)) => bail!("no fleet is named {f}. Nothing changed"),
@@ -214,6 +217,9 @@ fn report(
     for i in &m.open {
         let pane = i.pane.as_deref().map(|p| format!("pane {}", short(p))).unwrap_or_default();
         let _ = writeln!(out, "  {:<8}  {:<7}  {:<7}  {:<13}  {}", i.uid, i.kind, i.state, pane, i.title);
+    }
+    if m.notes > 0 {
+        let _ = writeln!(out, "Notes: {} waiting. They go to {main} now.", m.notes);
     }
     if !m.handoffs.is_empty() {
         let _ = writeln!(out, "Hand-offs closed: {}. The tasks under them are {main}'s.", m.handoffs.join(", "));

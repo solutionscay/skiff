@@ -107,17 +107,19 @@ pub fn waiting(db: &Connection, owner: &str) -> Result<Vec<Entry>> {
     Ok(it.collect::<rusqlite::Result<_>>()?)
 }
 
-/// The Skipper of generation `gen` took the message that carried the rows
-/// `ids`, or `skiff inbox` printed them: a fact keeps its row, marked
-/// delivered, so it is not told again while it is true; a note goes. A row
-/// that went in again counts one more repeat.
-pub fn delivered(db: &mut Connection, ids: &[i64], gen: Option<i64>) -> Result<()> {
+/// The Skipper of `owner` of generation `gen` took the message that
+/// carried the rows `ids`, or `skiff inbox` printed them: a fact keeps its
+/// row, marked delivered, so it is not told again while it is true; a note
+/// goes. A row that went in again counts one more repeat. A row that is no
+/// longer `owner`'s stays as it is: a takeover moved it after it was read,
+/// and its new owner has not seen it.
+pub fn delivered(db: &mut Connection, owner: &str, ids: &[i64], gen: Option<i64>) -> Result<()> {
     let tx = db.transaction()?;
     for id in ids {
-        tx.execute("DELETE FROM outbox WHERE id = ?1 AND key IS NULL", [id])?;
+        tx.execute("DELETE FROM outbox WHERE id = ?1 AND owner = ?2 AND key IS NULL", params![id, owner])?;
         tx.execute(
-            &format!("UPDATE outbox SET repeats = CASE WHEN delivered_at IS NULL THEN repeats ELSE coalesce(repeats, 0) + 1 END, delivered_at = {NOW}, next_at = NULL, told_gen = ?2 WHERE id = ?1"),
-            params![id, gen],
+            &format!("UPDATE outbox SET repeats = CASE WHEN delivered_at IS NULL THEN repeats ELSE coalesce(repeats, 0) + 1 END, delivered_at = {NOW}, next_at = NULL, told_gen = ?3 WHERE id = ?1 AND owner = ?2"),
+            params![id, owner, gen],
         )?;
     }
     tx.commit()?;
