@@ -175,7 +175,7 @@ impl Client {
         }
     }
 
-    /// Takes a project Skipper over: see [`Request::Retire`].
+    /// Takes a project or fleet Skipper over: see [`Request::Retire`].
     pub async fn retire(&self, session: &str) -> Result<()> {
         self.expect_ok(Request::Retire { session: session.to_string() }).await
     }

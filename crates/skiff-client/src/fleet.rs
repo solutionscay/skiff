@@ -51,7 +51,7 @@ impl Taken {
 }
 
 /// The title a task shows: its `--title`, else its first sentence.
-fn title_of(r: &ledger::Row) -> String {
+pub(crate) fn title_of(r: &ledger::Row) -> String {
     if let Some(t) = r.title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
         return t.to_string();
     }

@@ -160,6 +160,87 @@ pub async fn start_fleet(socket: &Path, c: &Client, fleet: &str, over: Over) -> 
     Ok(FleetStart { skipper: ps, taken })
 }
 
+/// How many screen lines of the Skipper a takeover prints.
+const LAST_LINES: usize = 15;
+
+/// `skiff skipper takeover`: Admiral takes over the project Skipper of
+/// `project`, or the fleet Skipper of `fleet` (see
+/// [`skiff_client::takeover`]), then prints what moved.
+pub async fn takeover(socket: &Path, project: Option<String>, fleet: Option<String>) -> Result<()> {
+    let c = Client::connect(socket).await.context("skiffd does not answer. Start it with `skiff skipper`")?;
+    crate::ledger::check_admiral(socket).await?;
+    let cfg = skiff_core::config::load()?;
+    let scope = match (project, fleet) {
+        (Some(p), _) => p,
+        (None, Some(f)) if skipper::is_fleet(&cfg, &f) => skipper::fleet_scope(&f),
+        (None, Some(f)) => bail!("no fleet is named {f}. Nothing changed"),
+        (None, None) => bail!("name a --project or a --fleet"),
+    };
+    let all = c.list_sessions().await?;
+    let s = skipper::find_project(&all, &scope).cloned();
+    // Read the screen first: an idle Skipper ends at the takeover.
+    let screen = match &s {
+        Some(s) => crate::peek::screen(&c, s, None).await.unwrap_or_else(|e| vec![format!("(no screen: {e:#})")]),
+        None => Vec::new(),
+    };
+    let (m, end) = skiff_client::takeover::takeover(&c, &scope, s.as_ref()).await?;
+    print!("{}", report(&cfg, &m, s.as_ref(), end, &all, &screen));
+    Ok(())
+}
+
+/// What `skiff skipper takeover` prints.
+fn report(
+    cfg: &skiff_core::config::Config,
+    m: &skiff_client::takeover::Moved,
+    s: Option<&skiff_core::session::SessionInfo>,
+    end: skiff_client::takeover::End,
+    all: &[skiff_core::session::SessionInfo],
+    screen: &[String],
+) -> String {
+    use skiff_client::takeover::{who, End};
+    use std::fmt::Write;
+    let short = crate::print::short_id;
+    let who = who(&m.scope);
+    let main = skipper::name(cfg);
+    let mut out = String::new();
+    let session = s.map(|s| format!(" (session {})", short(&s.id))).unwrap_or_default();
+    let ending = match end {
+        End::None => "It does not run.",
+        End::Now => "It was idle and ended.",
+        End::AtIdle => "It ends at its next idle.",
+    };
+    let _ = writeln!(out, "{main} took over the {who} Skipper{session}. {ending}");
+    let _ = writeln!(out, "Rows: {} open, {} done or closed. All are {main}'s now.", m.open.len(), m.closed);
+    for i in &m.open {
+        let pane = i.pane.as_deref().map(|p| format!("pane {}", short(p))).unwrap_or_default();
+        let _ = writeln!(out, "  {:<8}  {:<7}  {:<7}  {:<13}  {}", i.uid, i.kind, i.state, pane, i.title);
+    }
+    if !m.handoffs.is_empty() {
+        let _ = writeln!(out, "Hand-offs closed: {}. The tasks under them are {main}'s.", m.handoffs.join(", "));
+    }
+    let panes = m.panes();
+    if !panes.is_empty() {
+        let _ = writeln!(out, "Panes: [watch] lines for these panes go to {main} now.");
+        for p in panes {
+            let found = skiff_client::ledger::session_of(all, p);
+            let name = found.map(crate::resolve::display_name).unwrap_or_default();
+            let state = match found {
+                Some(f) => format!("{:?}", f.state).to_lowercase(),
+                None => "gone".into(),
+            };
+            let _ = writeln!(out, "  {:<8}  {:<7}  {name}", short(p), state);
+        }
+    }
+    let lines: Vec<&String> = screen.iter().filter(|l| !l.trim().is_empty()).collect();
+    if !lines.is_empty() {
+        let _ = writeln!(out, "Last screen lines of the {who} Skipper:");
+        for l in &lines[lines.len().saturating_sub(LAST_LINES)..] {
+            let _ = writeln!(out, "  | {l}");
+        }
+    }
+    out
+}
+
 /// `skiff skipper template`: list, diff or apply. No daemon needed.
 pub fn template(cmd: crate::TemplateCmd) -> Result<()> {
     use crate::TemplateCmd as T;

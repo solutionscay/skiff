@@ -29,6 +29,7 @@ pub mod ledger;
 mod requests;
 pub mod schedule;
 pub mod skipper;
+pub mod takeover;
 pub mod transport;
 pub mod update;
 pub use requests::{Coordinated, Coordinator, DaemonInfo, LogOpened, LogPage, Refused, SessionList, NO_LOG};

@@ -37,6 +37,19 @@ pub enum SkipperCmd {
     /// See and apply the template of a Skipper instruction file.
     #[command(subcommand)]
     Template(TemplateCmd),
+    /// Admiral takes over a project or fleet Skipper: its rows become
+    /// Admiral's, the open hand-offs to it close, and its session ends
+    /// when idle. Prints what moved.
+    #[command(after_help = "Run it from Admiral's pane. Every row the Skipper owns, open or closed, becomes Admiral's: a Skipper started later for that project or fleet has no rows. An open hand-off to it closes as done and reported. The tasks under it are Admiral's, and Admiral reports each one.\n[watch] lines for the panes of those rows go to Admiral from then on.\nAn idle Skipper ends now. A working or waiting one ends at its next idle and changes no row until then.\nIt prints the open rows, their panes and the Skipper's last screen lines. It also takes the rows of a Skipper that ended.")]
+    #[command(group(clap::ArgGroup::new("scope").required(true).args(["project", "fleet"])))]
+    Takeover {
+        /// The project Skipper of PROJECT.
+        #[arg(long, value_name = "PROJECT")]
+        project: Option<String>,
+        /// The fleet Skipper of FLEET.
+        #[arg(long, value_name = "FLEET")]
+        fleet: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]

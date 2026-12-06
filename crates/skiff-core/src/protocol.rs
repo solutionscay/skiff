@@ -229,7 +229,7 @@ pub enum Request {
         #[serde(default)]
         expect: Option<u64>,
     },
-    /// Takes a project Skipper over: clears its Skipper mark and sets it
+    /// Takes a project or fleet Skipper over: clears its Skipper mark and sets it
     /// retiring, so skiffd ends it at its next idle. An idle one ends now.
     /// Answers [`Response::Ok`].
     Retire {

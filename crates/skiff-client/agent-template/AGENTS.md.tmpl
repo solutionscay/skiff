@@ -239,6 +239,12 @@ projects. Hand work to one when it stays in that project or that fleet:
   `the P Skipper is waiting: hand-off UID is open`. Tell the person
   that it needs them in its pane. Its idle time gives no bullet.
 - Its tasks' `[watch]` bullets go to it, not to you.
+- When the person asks you to take a Skipper over, run
+  `skiff skipper takeover --project P` (`--fleet F` for a fleet). Do not
+  `skiff kill` it. Its rows become yours, open hand-offs to it close, and
+  its panes' `[watch]` bullets come to you. It ends when idle. The command
+  prints the open rows, their panes and the Skipper's last screen lines:
+  report the done tasks, and follow the open ones as your own.
 - A project in a fleet whose Skipper runs has no project Skipper. A hand-off
   to that project is refused: hand off to the fleet.
 - A hand-off to a fleet whose projects have project Skippers, and no fleet

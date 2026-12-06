@@ -1047,6 +1047,38 @@ fn a_takeover_moves_every_row_and_gives_the_hand_offs_the_fleet_skipper() {
 }
 
 #[test]
+fn admirals_takeover_moves_every_row_and_closes_the_hand_offs() {
+    let dir = scratch("admiral-takeover");
+    let file = dir.join("ledger.db");
+    let mut db = open_at(&file).unwrap();
+    let mine = |t: &str| New { owner: "web".into(), project: "web".into(), pane_id: Some("panea0000000".into()), ..task(t) };
+    let (_, open, _, _) = insert(&mut db, &file, New { title: Some("Update client".into()), ..mine("update") }).unwrap();
+    let (_, closed, closed_path, _) = insert(&mut db, &file, New { state: "done".into(), ..mine("old") }).unwrap();
+    let hand = |st: &str| New { handoff: true, pane_id: Some("websk0000000".into()), state: st.into(), project: "web".into(), ..task("h") };
+    let (_, sent, _, _) = insert(&mut db, &file, hand("sent")).unwrap();
+    let (_, other, _, _) = insert(&mut db, &file, New { owner: "api".into(), ..task("api") }).unwrap();
+    skiff_client::ledger::add_note_for(&db, "web", "a note").unwrap();
+    let m = skiff_client::takeover::moved(&file, "web").unwrap();
+    assert_eq!(m.open.iter().map(|i| i.uid.as_str()).collect::<Vec<_>>(), [open.as_str()]);
+    assert_eq!((m.closed, m.handoffs.clone(), m.panes()), (1, vec![sent.clone()], vec!["panea0000000"]));
+    skiff_client::takeover::move_rows(&file, "web").unwrap();
+    let r = |uid: &str| one(&db, uid).unwrap();
+    assert_eq!(r(&open).owner, GRAND);
+    assert_eq!((r(&closed).owner.as_str(), r(&closed).result_path.as_deref()), (GRAND, Some(closed_path.as_str())));
+    assert_eq!((r(&sent).owner.as_str(), r(&sent).state.as_str()), (GRAND, "done"));
+    // Closed by the takeover: the watcher has no result to name.
+    assert!(r(&sent).reported_at.is_some());
+    assert!(handed_back(&db).unwrap().is_empty());
+    assert_eq!(r(&other).owner, "api");
+    assert!(skiff_client::takeover::moved(&file, "web").unwrap().is_empty());
+    assert_eq!(skiff_client::ledger::notes(&file, GRAND).unwrap().len(), 1);
+    // Admiral changes the rows it took; the old Skipper cannot.
+    assert!(Caller::Grand.check(&r(&open)).is_ok());
+    assert!(Caller::Project("web".into()).check(&r(&open)).is_err());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn a_fleet_skippers_rows_go_to_its_folder_and_a_name_that_is_both_is_refused() {
     let l = Path::new("/a/ledger.db");
     assert_eq!(results_dir(l, "fleet:Harbor"), Path::new("/a/fleets/Harbor/results"));
