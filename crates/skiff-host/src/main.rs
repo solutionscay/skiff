@@ -60,6 +60,8 @@ fn main() -> Result<()> {
         let mut int = signal(SignalKind::interrupt())?;
         let result = tokio::select! {
             r = skiff_host::serve(listener, hello) => r.context("accept"),
+            // Never ends: it runs as long as the service does.
+            _ = skiff_host::keep() => Ok(()),
             _ = term.recv() => Ok(()),
             _ = int.recv() => Ok(()),
             _ = parent_gone(parent) => {

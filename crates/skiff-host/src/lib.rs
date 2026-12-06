@@ -35,7 +35,7 @@ use skiff_host_api::{
     ProjectEdit, ReadPurpose, Request, Response, API_MAJOR,
 };
 
-pub use transport::{admitted, bind, handle, serve, BoundSocket, MAX_FRAME, MAX_IN_FLIGHT};
+pub use transport::{admitted, bind, handle, keep, serve, BoundSocket, MAX_FRAME, MAX_IN_FLIGHT};
 use ledger::{ledger_result, ledger_rows};
 pub use ledger::set_this_mac;
 
