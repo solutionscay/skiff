@@ -154,6 +154,7 @@ pub fn move_rows(file: &Path, socket: &Path, fleet: &str, fs: &SessionInfo, t: &
             ),
             params![p.project, fs.id, ledger::gen(fs), socket.display().to_string(), scope],
         )?;
+        ledger::record_taken_over(&tx, &p.session, &scope)?;
     }
     if note {
         tx.execute(&format!("INSERT INTO outbox (owner, text, at) VALUES (?1, ?2, {NOW})"), params![scope, line(fleet, t)])?;

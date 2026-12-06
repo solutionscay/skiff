@@ -248,7 +248,7 @@ fn an_idle_pane_is_told_once_for_each_turn() {
     let mut w = Watcher::default();
     assert!(sync(&mut db, &read(&mut w, &rows, &idle)).is_empty());
     let ids: Vec<i64> = ledger::outbox::waiting(&db, "grand").unwrap().iter().map(|e| e.id).collect();
-    ledger::outbox::delivered(&mut db, &ids, Some(5)).unwrap();
+    ledger::outbox::delivered(&mut db, "grand", &ids, Some(5)).unwrap();
     assert!(waiting(&db).is_empty());
     // And one after it: told already, not again.
     let mut w = Watcher::default();
@@ -522,7 +522,7 @@ fn a_delivered_notice_repeats_three_times_and_then_escalates() {
     let keep = HashSet::from(["turn:a:5:1".to_string()]);
     outbox::sync(&mut db, "grand", &tell, &keep).unwrap();
     let id = outbox::waiting(&db, "grand").unwrap()[0].id;
-    outbox::delivered(&mut db, &[id], Some(5)).unwrap();
+    outbox::delivered(&mut db, "grand", &[id], Some(5)).unwrap();
     // The turn that took it ends far in the future of the row's own clock,
     // so the test's times are the turn's.
     let end = skiff_core::session::now_ms() as i64 + 1000 * MIN;
@@ -537,7 +537,7 @@ fn a_delivered_notice_repeats_three_times_and_then_escalates() {
         let due = outbox::due(&db, "grand", ended + gap).unwrap();
         assert_eq!(due.iter().map(|e| e.id).collect::<Vec<_>>(), [id]);
         // It goes in again, and the turn it starts ends a minute later.
-        outbox::delivered(&mut db, &[id], Some(5)).unwrap();
+        outbox::delivered(&mut db, "grand", &[id], Some(5)).unwrap();
         assert_eq!(times(&db, id), (Some(n + 1), None));
         ended += gap + MIN;
     }
@@ -557,7 +557,7 @@ fn a_delivered_notice_repeats_three_times_and_then_escalates() {
     // An ack stops the repeats, and the fact is not told again while true.
     outbox::sync(&mut db, "grand", &tell, &keep).unwrap();
     let id = outbox::waiting(&db, "grand").unwrap()[0].id;
-    outbox::delivered(&mut db, &[id], Some(5)).unwrap();
+    outbox::delivered(&mut db, "grand", &[id], Some(5)).unwrap();
     outbox::schedule(&db, "grand", end).unwrap();
     assert_eq!(outbox::ack(&mut db, "project:web", &[id]).unwrap(), [id], "another Skipper's notice");
     assert!(outbox::ack(&mut db, "grand", &[id]).unwrap().is_empty());
@@ -597,7 +597,7 @@ fn a_new_generation_requeues_delivered_notices_once() {
     let keep = HashSet::from(["turn:a:5:1".to_string()]);
     outbox::sync(&mut db, "grand", &tell, &keep).unwrap();
     let id = outbox::waiting(&db, "grand").unwrap()[0].id;
-    outbox::delivered(&mut db, &[id], Some(100)).unwrap();
+    outbox::delivered(&mut db, "grand", &[id], Some(100)).unwrap();
     // The same generation, as after a watcher restart or a daemon reload.
     assert_eq!(outbox::requeue(&db, "grand", 100).unwrap(), 0);
     assert!(waiting(&db).is_empty());
@@ -611,7 +611,7 @@ fn a_new_generation_requeues_delivered_notices_once() {
     outbox::add_recovery(&mut db, "grand", 200, Some("This session started again.")).unwrap();
     assert_eq!(outbox::recovery(&db, "grand", 200).unwrap(), Some(true));
     let rid = outbox::waiting(&db, "grand").unwrap().iter().find(|e| e.key.as_deref() == Some("recovery:200")).unwrap().id;
-    outbox::delivered(&mut db, &[rid, id], Some(200)).unwrap();
+    outbox::delivered(&mut db, "grand", &[rid, id], Some(200)).unwrap();
     assert_eq!(outbox::recovery(&db, "grand", 200).unwrap(), Some(false));
     assert_eq!(outbox::requeue(&db, "grand", 200).unwrap(), 0);
     // The next generation with nothing open: a row that tells nothing.
