@@ -7,6 +7,7 @@ fakes (bin/claude) that play scenario.py. Nothing touches the live daemon,
 ~/.config/skiff, ~/skiff-agent or the person's Hosts list.
 """
 import argparse
+import fcntl
 import json
 import os
 import shutil
@@ -27,8 +28,17 @@ PORTS = {"nimbus": 2231, "granite": 2232, "lantern": 2233}
 DEV_PORT = 1451
 UID = os.getuid()
 RUN = f"/tmp/skiff-demo-{UID}"
+# The run lock: outside RUN, so a stale RUN can go while it is held.
+LOCK = f"/tmp/skiff-demo-{UID}.lock"
 KEEP = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "skiff-demo")
 MARK = "skiff-demo"
+lock_fd = None  # held for the life of the run: see fresh_run_dir()
+
+
+def host_id(host):
+    """The app's id for a demo Host. The app makes ids "h_<destination>" or
+    "h_<hex>", so this one cannot be a real Host's, nor its forward folder."""
+    return f"demo_{host}"
 
 procs = []  # (name, Popen)
 PYTHON = None  # macOS: see demo_python()
@@ -141,19 +151,23 @@ def build():
 
 
 def fresh_run_dir():
+    """Takes the run lock, then clears what a run that ended left. The lock
+    is the kernel's: it goes with the process, so a crashed run leaves none."""
+    global lock_fd
+    fd = os.open(LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        pid = os.read(fd, 32).decode(errors="replace").strip() or "?"
+        os.close(fd)
+        raise SystemExit(f"A demo runs already (pid {pid}). Stop it first.")
+    os.ftruncate(fd, 0)
+    os.write(fd, str(os.getpid()).encode())
+    lock_fd = fd
     if os.path.exists(RUN):
-        lock = f"{RUN}/demo.pid"
-        try:
-            pid = int(open(lock).read())
-            os.kill(pid, 0)
-            raise SystemExit(f"A demo runs already (pid {pid}). Stop it first.")
-        except (OSError, ValueError):
-            pass
         stop_leftovers()
         shutil.rmtree(RUN, ignore_errors=True)
     os.makedirs(RUN, mode=0o700)
-    with open(f"{RUN}/demo.pid", "w") as f:
-        f.write(str(os.getpid()))
 
 
 def git(cwd, *args):
@@ -244,10 +258,32 @@ def trust(key):
     if line in have:
         return
     lines = [l for l in have.splitlines(True) if not l.rstrip().endswith(" " + MARK)]
+    if lines and not lines[-1].endswith("\n"):
+        lines[-1] += "\n"
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-    with open(path, "w") as f:
-        f.writelines(lines + [line])
+    write_whole(path, lines + [line])
     log(f"added the demo host key for 127.0.0.1 ports {', '.join(str(PORTS[h]) for h in HOSTS)} to {path} (remove: run.sh --forget)")
+
+
+def write_whole(path, lines):
+    """Writes `path` in one step: a temp file beside it, then a rename over
+    it, so a reader or an interrupt never sees it half written. A line ssh
+    adds between the read and the rename is still lost; the window is the
+    write of a few lines. The file keeps its mode."""
+    tmp = f"{path}.skiff-demo-{os.getpid()}"
+    mode = os.stat(path).st_mode & 0o777 if os.path.exists(path) else 0o600
+    try:
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode), "w") as f:
+            f.writelines(lines)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def forget():
@@ -255,8 +291,7 @@ def forget():
     if os.path.exists(path):
         lines = open(path).readlines()
         keep = [l for l in lines if not l.rstrip().endswith(" " + MARK)]
-        with open(path, "w") as f:
-            f.writelines(keep)
+        write_whole(path, keep)
         print(f"removed {len(lines) - len(keep)} demo line(s) from {path}")
     shutil.rmtree(KEEP, ignore_errors=True)
     print(f"removed {KEEP}")
@@ -326,12 +361,12 @@ def write_hosts():
     os.makedirs(f"{RUN}/app/skiff", mode=0o700)
     os.makedirs(f"{app_state()}/config", exist_ok=True)
     with open(f"{app_state()}/config/hosts.toml", "w") as f:
-        f.write(f'selected = "h_{HOSTS[0]}"\n')
+        f.write(f'selected = "{host_id(HOSTS[0])}"\n')
         for host in HOSTS:
-            f.write(f'\n[[host]]\nid = "h_{host}"\nname = "{host}"\ndestination = "127.0.0.1"\nport = {PORTS[host]}\nauto_update = false\n')
+            f.write(f'\n[[host]]\nid = "{host_id(host)}"\nname = "{host}"\ndestination = "127.0.0.1"\nport = {PORTS[host]}\nauto_update = false\n')
     # The app opens with the three Hosts connected, and not this computer.
     with open(f"{app_state()}/config/connected-hosts.json", "w") as f:
-        json.dump([f"h_{h}" for h in HOSTS], f)
+        json.dump([host_id(h) for h in HOSTS], f)
 
 
 def start_app(speed):
@@ -507,11 +542,12 @@ def stop_leftovers():
 
 
 def forward_dirs():
-    """The app's ssh forward folders for the demo Hosts (see `forward_dir` in skiff-client)."""
+    """The app's ssh forward folders for the demo Hosts (see `forward_dir` in
+    skiff-client). Their ids are the demo's own, so the folders are too."""
     out = []
     for host in HOSTS:
         h = 0xcbf29ce484222325
-        for b in f"h_{host}".encode():
+        for b in host_id(host).encode():
             h = ((h ^ b) * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
         out.append(os.path.join(os.environ.get("TMPDIR", "/tmp"), f"skiff-{UID}-{h & 0xFFFFFFFF:08x}"))
     return out
@@ -612,6 +648,7 @@ def main():
         except KeyboardInterrupt:
             return
     fresh_run_dir()
+    code = 0
     try:
         admirals = {}
         for host in HOSTS:
@@ -646,10 +683,13 @@ def main():
     except SystemExit as e:
         if e.code not in (None, 0):
             log(str(e.code))
+            code = e.code if isinstance(e.code, int) else 1
     except KeyboardInterrupt:
         print()
     finally:
         cleanup(a.keep)
+    if code:
+        sys.exit(code)
 
 
 if __name__ == "__main__":
