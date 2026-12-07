@@ -26,6 +26,7 @@ function page(branches: unknown) {
     "../app/daemon": { loadProjects: async () => {}, newSession: () => {} },
     "../ui/confirm": { promptAction: (o: any) => (prompt = o), confirmAction: () => {} },
     "../ui/dom": { h: (tag: string, _c: string, text?: string) => Object.assign(el(tag), { textContent: text }) },
+    "../ui/controls": { picker: (o: any) => ({ opts: o, querySelector: () => null }) },
   }, g, "");
   return { menus, sent, prompt: () => prompt };
 }
@@ -61,14 +62,14 @@ test("New worktree: a new name starts from the From branch", async () => {
   await p.menus.newWorktree({ name: "web" });
   const o = p.prompt();
   const [from] = o.after;
-  const select = from.kids[1];
-  assert.deepEqual(plain(select.kids.map((k: any) => k.value)), ["main", "old", "origin/main", "origin/far"]);
-  assert.equal(select.value, "main");
+  const pick = from.kids[1].opts;
+  assert.deepEqual(plain(pick.entries().map((k: any) => k.value)), ["main", "old", "origin/main", "origin/far"]);
+  assert.equal(pick.value, "main");
   o.onInput("feat/new");
   assert.ok(!from.hidden);
   await o.submit("feat/new");
   assert.deepEqual(plain(p.sent.at(-1)), { project: "web", branch: "feat/new", base: null, checkout: false }, "the folder's branch is the default");
-  select.value = "origin/main";
+  pick.pick("origin/main");
   await o.submit("feat/two");
   assert.deepEqual(plain(p.sent.at(-1)), { project: "web", branch: "feat/two", base: "origin/main", checkout: false });
 });

@@ -1,6 +1,7 @@
 import { ctxMenu } from "../../ui/contextMenu";
 import { confirmAction, promptAction } from "../../ui/confirm";
 import { h } from "../../ui/dom";
+import { picker, type PickEntry } from "../../ui/controls";
 import { keyLabel } from "../../app/keys";
 import { t } from "../../i18n";
 import { type MenuEntry } from "../../ui/menu";
@@ -37,17 +38,23 @@ export async function newWorktree(p: Project) {
   ];
   const isFree = (v: string) => free.some((n) => n.toLowerCase() === v.toLowerCase());
 
-  const from = h("label", "prompt-from");
-  const base = h("select", "");
-  base.setAttribute("aria-label", t("newWorktree.fromAria"));
+  const from = h("div", "prompt-from");
   const head = b?.head ?? "";
-  for (const name of [...(b && !b.head ? [""] : []), ...(b?.branches.map((x) => x.name) ?? [])]) {
-    const o = h("option", "", name || "HEAD");
-    o.value = name;
-    base.append(o);
-  }
-  base.value = head;
-  from.append(h("span", "", t("newWorktree.from")), base);
+  const branches: PickEntry[] = [...(b && !b.head ? [""] : []), ...(b?.branches.map((x) => x.name) ?? [])].map((name) => ({ value: name, label: name || "HEAD" }));
+  // The picker reads `value` when its menu opens: it marks the pick and skips a repeat.
+  const choice = {
+    label: t("newWorktree.fromAria"),
+    value: head,
+    entries: () => branches,
+    filter: true,
+    pick: (v: string) => {
+      choice.value = v;
+      const shown = pick.querySelector(".ctl-pick-value");
+      if (shown) shown.textContent = v || "HEAD";
+    },
+  };
+  const pick = picker(choice);
+  from.append(h("span", "", t("newWorktree.from")), pick);
   from.hidden = !b;
 
   promptAction({
@@ -62,7 +69,7 @@ export async function newWorktree(p: Project) {
     action: t("newWorktree.action"),
     submit: async (branch) => {
       const checkout = isFree(branch);
-      const start = checkout || base.value === head ? null : base.value;
+      const start = checkout || choice.value === head ? null : choice.value;
       const w = await hostInvoke<Worktree>("worktrees", "add_worktree", { project: p.name, branch, base: start, checkout });
       selectedWorktree.set(p.name, w.path);
       await loadProjects();
