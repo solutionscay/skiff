@@ -14,7 +14,7 @@ Read the `skiff-design` skill first. Its interaction rules apply: Ctrl+Shift for
 | What | Where | Reads |
 | --- | --- | --- |
 | Action names and default keys | `keys.ts`: `Action`, `DEFAULTS` | — |
-| User overrides | `[keys]` in `projects.toml` → `setKeymap()` | `DEFAULTS` |
+| User overrides | `[keys]` in `client.toml` → `setKeymap()` | `DEFAULTS` |
 | What each action does | `keys.ts`: `DESCRIBE` (section); `i18n/en.ts`: `key.<action>` (words) | — |
 | What an action runs | `app/actions.ts`: `runAction()` | — |
 | F1 sheet | `ui/infoDialogs.ts`: `showShortcuts()` | `DESCRIBE` + `FIXED_SHORTCUTS` |
