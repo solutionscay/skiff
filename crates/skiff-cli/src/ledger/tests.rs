@@ -1823,7 +1823,7 @@ fn a_send_to_a_pane_that_holds_a_task_is_refused_and_replace_closes_it_as_interr
     let err = check_free(&held, false).unwrap_err().to_string();
     assert!(err.contains(&format!("task {old} \"Old work\" (sent)")), "{err}");
     check_free(&held, true).unwrap();
-    replace(&mut db, &held).unwrap();
+    replace(&mut db, &held, "replaced").unwrap();
     let r = one(&db, &old).unwrap();
     assert_eq!((r.state.as_str(), r.outcome.as_deref(), r.reported_at.is_some()), ("done", Some("interrupted"), true));
     assert!(holders(&db, "abc123456789", here, GRAND, Some(new_id)).unwrap().is_empty());

@@ -64,7 +64,7 @@ pub fn term(bytes: &[u8], cols: u16, rows: u16) -> Term<VoidListener> {
 
 /// Runs the snapshot through the same emulator skiffd uses and reads the
 /// text back out of its grid.
-fn render(bytes: &[u8], cols: u16, rows: u16, lines: Option<usize>, agent: Option<&str>) -> Vec<String> {
+pub(crate) fn render(bytes: &[u8], cols: u16, rows: u16, lines: Option<usize>, agent: Option<&str>) -> Vec<String> {
     let term = term(bytes, cols, rows);
     let blank = agent.and_then(|agent| watch::input_box_rows(&watch::rows_of(bytes, cols, rows), agent));
     let grid = term.grid();

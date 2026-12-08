@@ -21,9 +21,40 @@ use std::path::{Path, PathBuf};
 /// refused send leaves them as they were. Passes the send's code on.
 fn replaced(db: &mut rusqlite::Connection, held: &[skiff_client::ledger::Row], code: i32) -> Result<i32> {
     if state_after(code).is_some() {
-        replace(db, held)?;
+        replace(db, held, "replaced")?;
     }
     Ok(code)
+}
+
+/// `--replace` on a pane whose agent works on a task it replaces: stop the
+/// turn first, with `skiff interrupt`'s one Esc. `Some(code)`: nothing is
+/// sent. A turn that did not stop leaves the tasks as they are. A turn that
+/// stopped with text back in the input box closes them as interrupted, and
+/// the pane needs the person: a paste would join that text. A pane with no
+/// open turn, or none of the caller's tasks, takes no key.
+async fn stop_for_replace(db: &mut rusqlite::Connection, socket: &Path, pane_id: Option<&str>, held: &[skiff_client::ledger::Row]) -> Result<Option<i32>> {
+    let Some(p) = pane_id.filter(|_| !held.is_empty()) else { return Ok(None) };
+    let c = crate::connect(socket).await?;
+    let all = c.list_sessions().await?;
+    let Ok(s) = resolve::session(&all, p) else { return Ok(None) };
+    if !s.turn.open {
+        return Ok(None);
+    }
+    let code = crate::sessions::stop_turn(&c, s).await?;
+    if code != 0 {
+        eprintln!("skiff: the turn did not stop. Nothing was sent, and task {} stays {}", held[0].uid, held[0].state);
+        return Ok(Some(code));
+    }
+    if let Some(text) = crate::sessions::box_text(&c, s).await? {
+        replace(db, held, "interrupted")?;
+        let who = format!("{} ({})", resolve::display_name(s), print::short_id(&s.id));
+        eprintln!("skiff: {who}: the turn stopped, but its input box holds text ({} characters). A paste would join it. Nothing was sent. Check its pane.", text.chars().count());
+        if let Err(e) = c.needs_you(&s.id, crate::sessions::CAUSE_BOX).await {
+            eprintln!("skiff: cannot set {who} to need you: {e:#}");
+        }
+        return Ok(Some(crate::sessions::NOT_STOPPED));
+    }
+    Ok(None)
 }
 
 fn insert_and_print(db: &mut rusqlite::Connection, file: &Path, new: New) -> Result<String> {
@@ -85,6 +116,9 @@ pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool) -> Resu
                 _ => Vec::new(),
             };
             check_free(&held, replace)?;
+            if let Some(code) = stop_for_replace(&mut db, socket, pane_id.as_deref(), &held).await? {
+                return Ok(code);
+            }
             let new = New { plan: is_plan, parent, pane_id, pane_gen, project, task, title, state: st, result, reference, task_type, socket: here, owner, handoff: false, expects };
             let uid = insert_and_print(&mut db, &file, new)?;
             if send {
@@ -201,6 +235,9 @@ pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool) -> Resu
                 None => Vec::new(),
             };
             check_free(&held, replace)?;
+            if let Some(code) = stop_for_replace(&mut db, socket, row.pane_id.as_deref(), &held).await? {
+                return Ok(code);
+            }
             let code = send_row(socket, &db, &row, SendOpts { text, enter, shell }).await?;
             return replaced(&mut db, &held, code);
         }
