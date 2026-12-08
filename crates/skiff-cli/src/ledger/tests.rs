@@ -1823,10 +1823,30 @@ fn a_send_to_a_pane_that_holds_a_task_is_refused_and_replace_closes_it_as_interr
     let err = check_free(&held, false).unwrap_err().to_string();
     assert!(err.contains(&format!("task {old} \"Old work\" (sent)")), "{err}");
     check_free(&held, true).unwrap();
-    replace(&mut db, &held).unwrap();
+    replace(&mut db, &held, "replaced").unwrap();
     let r = one(&db, &old).unwrap();
     assert_eq!((r.state.as_str(), r.outcome.as_deref(), r.reported_at.is_some()), ("done", Some("interrupted"), true));
     assert!(holders(&db, "abc123456789", here, GRAND, Some(new_id)).unwrap().is_empty());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `add --send --replace` whose stop failed adds its row as `add` does,
+/// pending, and the old task stays sent: the watcher names the new one when
+/// the pane is idle, and `ledger send --replace` takes it from there.
+#[test]
+fn a_failed_stop_leaves_the_new_task_pending_and_the_old_one_held() {
+    let dir = scratch("stop-failed");
+    let file = dir.join("ledger.db");
+    let here = Path::new("/tmp/here.sock");
+    let mut db = open_at(&file).unwrap();
+    let (_, old, _, _) = insert(&mut db, &file, task("old")).unwrap();
+    let st = add_state(None, false, true).unwrap().to_string();
+    let (new_id, new, _, _) = insert(&mut db, &file, New { state: st, ..task("new") }).unwrap();
+    let r = one(&db, &new).unwrap();
+    assert_eq!(r.state, "pending");
+    assert_eq!(one(&db, &old).unwrap().state, "sent");
+    let held = holders(&db, "abc123456789", here, GRAND, Some(new_id)).unwrap();
+    assert_eq!(held.iter().map(|r| r.uid.as_str()).collect::<Vec<_>>(), [old.as_str()]);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

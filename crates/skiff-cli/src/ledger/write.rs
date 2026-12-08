@@ -445,10 +445,11 @@ pub(super) fn check_free(held: &[Row], replace: bool) -> Result<()> {
     )
 }
 
-/// Closes the tasks `held` as replaced, in one transaction: done, outcome
-/// interrupted, and reported, since the coordinator chose it. A row that
-/// left sent or blocked since the read keeps its own state.
-pub(super) fn replace(db: &mut Connection, held: &[Row]) -> Result<()> {
+/// Closes the tasks `held` as replaced or interrupted (`verb`), in one
+/// transaction: done, outcome interrupted, and reported, since the
+/// coordinator chose it. A row that left sent or blocked since the read
+/// keeps its own state.
+pub(super) fn replace(db: &mut Connection, held: &[Row], verb: &str) -> Result<()> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     for r in held {
         let n = tx.execute(
@@ -456,7 +457,7 @@ pub(super) fn replace(db: &mut Connection, held: &[Row]) -> Result<()> {
             params![r.id, INTERRUPTED_OUTCOME],
         )?;
         if n == 1 {
-            println!("replaced task {}: done, interrupted", r.uid);
+            println!("{verb} task {}: done, interrupted", r.uid);
         }
     }
     tx.commit()?;

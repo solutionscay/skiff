@@ -14,8 +14,10 @@ use skiff_core::{
 
 use crate::{callsign::callsign, groups, layout::Side, ledger, print, resolve};
 
+mod interrupt;
 mod send;
 
+pub use interrupt::{box_text, interrupt, stop_turn, CAUSE_BOX, NOT_STOPPED};
 pub use send::{agent_send, enter_keys, is_agent, takes_text, send, send_to, send_to_outcome, waiting_msg, Miss, Outcome, Send, Unconfirmed, NO_TURN, PASTE_UNSEEN};
 
 /// Sessions in a stable order: oldest first, then by id. Tools in the app's
@@ -858,6 +860,27 @@ mod tests {
         // The exit 3 of send and wait names unblock only for a send's wait.
         assert!(super::waiting_msg("x", "abcdef0123", Some("send not confirmed: paste (nothing showed)")).contains("skiff unblock abcdef01"));
         assert!(!super::waiting_msg("x", "abcdef0123", Some("prompt")).contains("unblock"));
+    }
+
+    /// `interrupt` presses its key only into a working known agent that is
+    /// not the caller and waits for no one: a prompt is the person's.
+    #[test]
+    fn interrupt_presses_a_key_only_into_a_working_known_agent() {
+        use super::interrupt::{key, refusal, CAUSE};
+        use SessionState::{Done, Idle, Waiting, Working};
+        assert_eq!(key("claude"), b"\x1b");
+        assert_eq!(key("grok"), b"\x03", "grok ignores Esc while it works");
+        assert_eq!(key("hermes"), b"\x03", "hermes ignores Esc mid-turn");
+        assert!(CAUSE.starts_with(skiff_core::protocol::SEND_NOT_CONFIRMED), "skiff unblock ends it");
+        assert_eq!(refusal(&s("agent", Working, Some("claude")), None), None);
+        assert_eq!(refusal(&s("agent", Working, Some("codex")), Some("other")), None);
+        let code = |x: SessionInfo, here: Option<&str>| refusal(&x, here).map(|r| r.0);
+        assert_eq!(code(s("agent", Working, Some("claude")), Some("abcdef0123")), Some(7));
+        assert_eq!(code(s("agent", Waiting, Some("claude")), None), Some(3));
+        assert_eq!(code(s("agent", Done, Some("claude")), None), Some(6));
+        assert_eq!(code(s("shell", Working, Some("bash")), None), Some(5));
+        assert_eq!(code(s("agent", Working, Some("sh")), None), Some(5));
+        assert_eq!(code(s("agent", Idle, Some("claude")), None), Some(2));
     }
 
     /// A skiffd older than `unblock` answers it as it answers any request it

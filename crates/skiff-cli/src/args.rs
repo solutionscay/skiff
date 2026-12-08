@@ -272,6 +272,16 @@ pub(super) enum Cmd {
     },
     /// Mark a session seen, as focusing its pane does.
     Seen { session: String },
+    /// Stop the open turn of a known agent, and keep its session.
+    #[command(
+        after_help = "interrupt presses the agent's interrupt key once: Esc, or Ctrl-C for Grok and Hermes, which ignore Esc while they work. It never presses a second key and never stops the session. skiffd refuses the key if a prompt waits or input came since the check. Then skiffd's turn record must show the turn closed within 10 seconds: no screen is read.\nA task of yours open in that pane (sent or blocked) becomes done, outcome interrupted, and reported. A task of another Skipper stays as it is. To stop a task and send a new one to the same pane, use `skiff ledger send UID --enter --replace`: it interrupts first.\nExit codes:\n  0  the turn stopped\n  1  error\n  2  no turn is open. Nothing was typed.\n  3  the session is waiting (approval prompt or bell). A person answers it in the pane.\n  5  no known agent is in front. Skiff knows no interrupt key for it. Nothing was typed.\n  6  the session is done\n  7  the session is your own ($SKIFF_SESSION)\n  9  the session took input after the check. Nothing was typed.\n  12 interrupt not confirmed: Esc was pressed, but the turn did not end. The pane goes to needs you, with the cause `send not confirmed: interrupt`. Run `skiff peek` on the session. `skiff unblock` ends the wait."
+    )]
+    Interrupt {
+        session: String,
+        /// From a shell outside Skiff: you are the person, for the ledger.
+        #[arg(long)]
+        person: bool,
+    },
     /// End a "needs you" wait that a send set, and type nothing.
     #[command(
         after_help = "unblock ends a wait whose cause starts with `send not confirmed` (exit 11 or 8 of send). It types no byte into the pane, so it cannot answer a prompt or submit a draft. Read the pane with `skiff peek` first: the text can be in its input box. The state goes to what the program reports, or idle. A ledger task sent to the pane stays blocked; send it again with `skiff ledger send UID --enter`.\nA wait with any other cause (an approval prompt, a bell, a title or a blocked report) stays: a person answers it in the pane.\nExit codes:\n  0  the wait ended, or the session is not waiting\n  1  error, or a skiffd without unblock (run `skiff daemon reload`: it keeps every session)\n  3  the session waits for another cause. Nothing changed."

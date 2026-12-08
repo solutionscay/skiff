@@ -75,6 +75,38 @@ pub(crate) async fn check_admiral(socket: &Path) -> Result<()> {
     }
 }
 
+/// After `skiff interrupt` stopped the turn of `s`: each task open in that
+/// pane (sent or blocked) that the caller owns closes as done, outcome
+/// interrupted, and reported. A caller that may not change the ledger, or
+/// no ledger, changes nothing.
+pub async fn interrupted(socket: &Path, s: &skiff_core::session::SessionInfo, person: bool) -> Result<()> {
+    let file = path()?;
+    if !file.exists() {
+        return Ok(());
+    }
+    let mut db = open_at(&file)?;
+    let _lock = write::pane_lock(&file, &s.id)?;
+    let open = skiff_client::ledger::rows(&db, "WHERE kind = 'task' AND state IN ('sent', 'blocked')", None)?;
+    let held: Vec<Row> = open.into_iter().filter(|r| r.socket_other_than(socket).is_none() && r.pane_id.as_deref().is_some_and(|p| s.id.starts_with(p))).collect();
+    if held.is_empty() {
+        return Ok(());
+    }
+    let caller = match write::check_writer(socket, &db, person).await {
+        Ok(c) => c,
+        Err(e) => {
+            for r in &held {
+                eprintln!("skiff: task {} stays {}: {e:#}", r.uid, r.state);
+            }
+            return Ok(());
+        }
+    };
+    let (mine, others): (Vec<Row>, Vec<Row>) = held.into_iter().partition(|r| caller.check(r).is_ok());
+    for r in &others {
+        eprintln!("skiff: task {} stays {}: it is {}'s", r.uid, r.state, write::who(&r.owner));
+    }
+    write::replace(&mut db, &mine, "interrupted")
+}
+
 /// Runs one `skiff ledger` command. After a command that writes, work that no
 /// row holds open closes by itself (see [`auto_close`]).
 /// The exit code: `send`'s for `send` and `add --send`, else 0.
