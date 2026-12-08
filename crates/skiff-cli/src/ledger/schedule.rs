@@ -198,6 +198,10 @@ fn some(v: String) -> Option<String> {
 }
 
 fn apply(d: &mut Draft, spec: ScheduleSpec, adding: bool) -> Result<()> {
+    // The fields given with a value: one the target does not use is refused
+    // below. Empty text clears a field, and is never refused.
+    let given = |v: &Option<String>| v.as_deref().is_some_and(|v| !v.trim().is_empty());
+    let (gave_type, gave_pane, gave_skipper, gave_gate) = (given(&spec.task_type), given(&spec.pane), given(&spec.skipper), spec.gate.is_some());
     let words = Words { every: spec.every, at: spec.at, on: spec.on, day: spec.day, between: spec.between };
     match spec.cron {
         Some(_) if !words.is_empty() => bail!("--cron does not go with --every, --at, --on, --day or --between. Nothing changed"),
@@ -247,8 +251,21 @@ fn apply(d: &mut Draft, spec: ScheduleSpec, adding: bool) -> Result<()> {
         // Empty text clears the prompt: the file keeps its heading line only.
         d.text = Some(if t == "-" { read_stdin()? } else { t });
     }
-    // Only what the target uses stays.
+    // Only what the target uses stays. A field given now that the target
+    // does not use is refused; one kept from before is cleared.
     let target = d.target.clone();
+    let to = target.as_deref().unwrap_or("none");
+    let unused = [
+        (gave_type && to != "type", "--type is for --to type"),
+        (gave_pane && to != "pane", "--pane is for --to pane"),
+        (gave_skipper && to != "skipper", "--skipper is for --to skipper"),
+    ];
+    if let Some((_, why)) = unused.iter().find(|(bad, _)| *bad) {
+        bail!("{why}, and this schedule goes to {to}. Nothing changed");
+    }
+    if gave_gate && (d.command.is_none() || target.is_none()) {
+        bail!("--gate decides when a command's output goes on, so it needs --command and a --to other than none. Nothing changed");
+    }
     if target.as_deref() != Some("type") {
         d.task_type = None;
     }
@@ -786,6 +803,37 @@ mod tests {
         finish(&mut db, &r, SUCCEEDED, Some("exit 0")).unwrap();
         assert!(!open_run(&db, &s, Some(&[])).unwrap(), "a done run is not");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A field given for a target the schedule does not use is refused. A
+    /// field kept from before is cleared when an edit changes the target.
+    #[test]
+    fn a_field_the_target_does_not_use_is_refused_and_an_old_one_cleared() {
+        let spec = |f: fn(&mut ScheduleSpec)| {
+            let mut s = ScheduleSpec { cron: Some("@daily".into()), command: Some("true".into()), ..Default::default() };
+            f(&mut s);
+            s
+        };
+        let err = |f: fn(&mut ScheduleSpec)| apply(&mut Draft::default(), spec(f), true).unwrap_err().to_string();
+        assert!(err(|s| s.pane = Some("build".into())).contains("--pane is for --to pane"));
+        assert!(err(|s| s.task_type = Some("review".into())).contains("--type is for --to type"));
+        assert!(err(|s| {
+            s.to = Some(ScheduleTarget::Pane);
+            s.skipper = Some("grand".into());
+        })
+        .contains("--skipper is for --to skipper"));
+        assert!(err(|s| s.gate = Some(ScheduleGate::OnFail)).contains("--gate"));
+        let mut d = Draft::default();
+        apply(&mut d, spec(|s| {
+            s.to = Some(ScheduleTarget::Pane);
+            s.pane = Some("build".into());
+            s.gate = Some(ScheduleGate::OnFail);
+        }), true)
+        .unwrap();
+        assert_eq!((d.pane.as_deref(), d.gate.as_deref()), (Some("build"), Some("on-fail")));
+        // An edit to another target clears the old pane and gate; empty text clears too.
+        apply(&mut d, ScheduleSpec { to: Some(ScheduleTarget::None), pane: Some(String::new()), ..Default::default() }, false).unwrap();
+        assert_eq!((d.target.as_deref(), d.pane.as_deref(), d.gate.as_deref()), (None, None, None));
     }
 
     /// The gate decides whether the agent step runs after the command.

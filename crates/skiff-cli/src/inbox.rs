@@ -35,6 +35,9 @@ async fn caller(socket: &Path) -> Result<(SessionInfo, String)> {
 
 /// Runs `skiff inbox`. Exit codes: 0, or 1 when `--wait` ended with no notice.
 pub async fn run(socket: &Path, cmd: Option<InboxCmd>, wait: Option<Option<f64>>) -> Result<i32> {
+    if wait.is_some() && cmd.is_some() {
+        bail!("--wait is for printing notices, and `inbox ack` does not wait. Run `skiff inbox ack ID` alone. Nothing changed");
+    }
     let (me, owner) = caller(socket).await?;
     let file = ledger::path()?;
     if let Some(InboxCmd::Ack { ids }) = cmd {

@@ -113,7 +113,9 @@ pub async fn wait(c: &Client, args: &[String], target: Target, any: bool, timeou
         let s = match resolve::session(&all, a) {
             Ok(s) => s,
             Err(e) => {
-                eprintln!("skiff: {e:#}");
+                // Exit 2, as for a session that went away: neither comes
+                // back on a retry. The words tell the two apart.
+                eprintln!("skiff: wait: {e:#}. Nothing was waited for: fix the name, a retry gives the same answer");
                 return Ok(2);
             }
         };

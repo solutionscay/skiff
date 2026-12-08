@@ -18,7 +18,7 @@ mod interrupt;
 mod send;
 
 pub use interrupt::{box_text, interrupt, stop_turn, CAUSE_BOX, NOT_STOPPED};
-pub use send::{agent_send, enter_keys, is_agent, takes_text, send, send_to, send_to_outcome, waiting_msg, Miss, Outcome, Send, Unconfirmed, NO_TURN, PASTE_UNSEEN};
+pub use send::{agent_send, enter_keys, is_agent, refusal_after_stop, takes_text, send, send_to, send_to_outcome, waiting_msg, Miss, Outcome, Send, Unconfirmed, NO_TURN, PASTE_UNSEEN};
 
 /// Sessions in a stable order: oldest first, then by id. Tools in the app's
 /// peek are not sessions to the user, so they are left out.
@@ -881,6 +881,19 @@ mod tests {
         assert_eq!(code(s("shell", Working, Some("bash")), None), Some(5));
         assert_eq!(code(s("agent", Working, Some("sh")), None), Some(5));
         assert_eq!(code(s("agent", Idle, Some("claude")), None), Some(2));
+    }
+
+    /// `--replace` reads the send's refusal before it stops a turn: a pane
+    /// the send would refuse once idle is never stopped. Its open turn alone
+    /// does not refuse, since the stop ends it.
+    #[test]
+    fn replace_reads_the_send_refusal_before_the_stop() {
+        use SessionState::{Waiting, Working};
+        let code = |x: SessionInfo, shell: bool| super::refusal_after_stop(&x, shell).map(|r| r.0);
+        assert_eq!(code(s("agent", Working, Some("claude")), false), None);
+        assert_eq!(code(s("agent", Working, Some("bash")), false), Some(5));
+        assert_eq!(code(s("agent", Working, Some("bash")), true), None);
+        assert_eq!(code(s("agent", Waiting, Some("claude")), false), Some(3));
     }
 
     /// A skiffd older than `unblock` answers it as it answers any request it

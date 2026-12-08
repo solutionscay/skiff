@@ -180,7 +180,8 @@ pub enum LedgerCmd {
         #[arg(long, requires = "send")]
         shell: bool,
         /// With --send: close the sent or blocked task that holds the pane
-        /// as done, outcome interrupted, and reported.
+        /// as done, outcome interrupted, and reported, once the new send is
+        /// confirmed.
         #[arg(long, requires = "send")]
         replace: bool,
     },
@@ -215,7 +216,7 @@ pub enum LedgerCmd {
     /// Send a pending or interrupted task to its pane, then mark it sent.
     /// Exits with `send`'s code.
     #[command(
-        after_help = "Only a pending or interrupted task with a live pane is sent. Else it exits 1 and sends nothing.\nThe text defaults to the task and its result path. `-` reads the text from stdin.\nIt runs every `send` check. On exit 0 the task is sent. On exit 8 (no turn started) it is blocked: the text can be in the input box. On a refusal it keeps its state, and `skiff watch` names it again when the pane is idle.\nA pane works on one task. A send to a pane that holds another of your tasks, sent or blocked, exits 1, names that task and sends nothing. Set that task done first, or pass --replace: it closes as done, outcome interrupted, and reported, once the new task is sent. When the pane works on that task, --replace first stops the turn as `skiff interrupt` does. Exit 12: the turn did not stop, or it stopped with text back in the input box. Nothing was sent. In the first case the old task stays sent. In the second case the old task closes as interrupted and the pane needs the person. `add --send` refuses a held pane the same way, and adds no row. When its stop fails (exit 12), `add --send --replace` adds the row as pending and sends nothing: `skiff watch` names it when the pane is idle. A hand-off and a schedule step hold no pane."
+        after_help = "Only a pending or interrupted task with a live pane is sent. A blocked task is sent again too when its last send was not delivered: refused, or not confirmed (exit 8 or 11). Handle its pane first. Else it exits 1 and sends nothing.\nThe text defaults to the task and its result path. `-` reads the text from stdin.\nIt runs every `send` check. On exit 0 the task is sent. On exit 11 (the paste did not show) or 8 (no turn started) it is blocked and the pane needs the person: the text can be in the input box. On a refusal it keeps its state, and `skiff watch` names it again when the pane is idle.\nA pane works on one task. A send to a pane that holds another of your tasks, sent or blocked, exits 1, names that task and sends nothing. Set that task done first, or pass --replace: it closes as done, outcome interrupted, and reported, once the new task is sent and confirmed (exit 0). On exit 11 or 8 the old task stays as it was, the new one is blocked, and stderr names both.\nWhen the pane works on that task, --replace first runs every check the send makes, under the pane lock. A send that would be refused stops nothing and exits with its code. Then --replace stops the turn as `skiff interrupt` does. Exit 12: the turn did not stop, or it stopped with text back in the input box. Nothing was sent. In the first case the old task stays sent. In the second case the old task closes as interrupted and the pane needs the person.\n`add --send` refuses a held pane the same way, and adds no row. When its stop fails or would be refused, `add --send --replace` adds the row as pending and sends nothing: `skiff watch` names it when the pane is idle. A hand-off and a schedule step hold no pane."
     )]
     Send {
         id: String,
@@ -228,11 +229,12 @@ pub enum LedgerCmd {
         #[arg(long)]
         shell: bool,
         /// Close the sent or blocked task that holds the pane as done,
-        /// outcome interrupted, and reported.
+        /// outcome interrupted, and reported, once the new send is confirmed.
         #[arg(long)]
         replace: bool,
     },
-    /// Change a task. Only the given fields change. A new pane, or the state
+    /// Change a task. Only the given fields change. With no field it exits 1
+    /// and changes nothing. A new pane, or the state
     /// sent, records the pane's current generation.
     Update {
         id: String,

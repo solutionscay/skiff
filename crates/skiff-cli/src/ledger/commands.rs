@@ -7,7 +7,7 @@ use super::{brief, delivery, evidence};
 use super::schema::{open, open_at, NOW};
 use super::write::{
     absolute, add_state, age, check_free, check_scope, check_writer, close, holders, flush_folders, folder_size, insert,
-    kind_word, message, pane_lock, prune, read_stdin, reopen, replace, report, restate, rows_word, scope, send_row, state_after, who, work_word,
+    kind_word, message, pane_lock, unsendable, prune, read_stdin, reopen, replace, report, restate, rows_word, scope, send_row, state_after, who, work_word,
     Caller, New, Scope, SendOpts,
 };
 use crate::{print, resolve, LedgerCmd};
@@ -17,11 +17,18 @@ use rusqlite::{params, TransactionBehavior};
 use skiff_client::ledger::{gen, mark_live, path, roll_up, rows, stored, GONE, GRAND, INTERRUPTED};
 use std::path::{Path, PathBuf};
 
-/// Closes the tasks `held` once the send that replaces them went out: a
-/// refused send leaves them as they were. Passes the send's code on.
-fn replaced(db: &mut rusqlite::Connection, held: &[skiff_client::ledger::Row], code: i32) -> Result<i32> {
-    if state_after(code).is_some() {
+/// Closes the tasks `held` once the send that replaces them is confirmed
+/// (exit 0). A refused send leaves them as they were. So does a send not
+/// confirmed (11: the paste did not show, 8: no turn started): the new task
+/// is blocked, and the pane may still hold the old work. Passes the send's
+/// code on.
+pub(super) fn replaced(db: &mut rusqlite::Connection, held: &[skiff_client::ledger::Row], code: i32) -> Result<i32> {
+    if code == 0 {
         replace(db, held, "replaced")?;
+    } else if state_after(code).is_some() {
+        for r in held {
+            eprintln!("skiff: task {} stays {}: the send that replaces it was not confirmed. When the person has handled the pane, send the new task again with --replace", r.uid, r.state);
+        }
     }
     Ok(code)
 }
@@ -32,13 +39,31 @@ fn replaced(db: &mut rusqlite::Connection, held: &[skiff_client::ledger::Row], c
 /// stopped with text back in the input box closes them as interrupted, and
 /// the pane needs the person: a paste would join that text. A pane with no
 /// open turn, or none of the caller's tasks, takes no key.
-async fn stop_for_replace(db: &mut rusqlite::Connection, socket: &Path, pane_id: Option<&str>, held: &[skiff_client::ledger::Row]) -> Result<Option<i32>> {
+///
+/// Before the key, under the pane lock, it runs every check the send makes:
+/// the task `row` (`None` for `add`, whose row is new and pending) must be
+/// sendable, and the pane must take a send once its turn ended. A send that
+/// would be refused stops nothing: `Some(code)`, and the tasks stay as they are.
+async fn stop_for_replace(db: &mut rusqlite::Connection, socket: &Path, pane_id: Option<&str>, held: &[skiff_client::ledger::Row], row: Option<&skiff_client::ledger::Row>, shell: bool) -> Result<Option<i32>> {
     let Some(p) = pane_id.filter(|_| !held.is_empty()) else { return Ok(None) };
     let c = crate::connect(socket).await?;
     let all = c.list_sessions().await?;
     let Ok(s) = resolve::session(&all, p) else { return Ok(None) };
     if !s.turn.open {
         return Ok(None);
+    }
+    if let Some(row) = row {
+        if let Some(other) = row.socket_other_than(socket) {
+            bail!("task {} went to a pane on {other}, not on {}. Nothing was sent, and the pane was not stopped", row.uid, socket.display());
+        }
+        let last_undelivered = delivery::of(db, &row.uid)?.last().is_some_and(|a| a.evidence.as_deref().is_some_and(delivery::undelivered));
+        if let Some(why) = unsendable(row, Some(s), last_undelivered) {
+            bail!("{why}. The pane was not stopped");
+        }
+    }
+    if let Some((code, msg)) = crate::sessions::refusal_after_stop(s, shell) {
+        eprintln!("skiff: {msg} The pane was not stopped, and task {} stays {}", held[0].uid, held[0].state);
+        return Ok(Some(code));
     }
     let code = crate::sessions::stop_turn(&c, s).await?;
     if code != 0 {
@@ -55,6 +80,11 @@ async fn stop_for_replace(db: &mut rusqlite::Connection, socket: &Path, pane_id:
         return Ok(Some(crate::sessions::NOT_STOPPED));
     }
     Ok(None)
+}
+
+/// True when `ledger update` was given no field to change.
+pub(super) fn no_change(fields: &[&Option<String>]) -> bool {
+    fields.iter().all(|f| f.is_none())
 }
 
 fn insert_and_print(db: &mut rusqlite::Connection, file: &Path, new: New) -> Result<String> {
@@ -116,7 +146,7 @@ pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool) -> Resu
                 _ => Vec::new(),
             };
             check_free(&held, replace)?;
-            let stopped = stop_for_replace(&mut db, socket, pane_id.as_deref(), &held).await?;
+            let stopped = stop_for_replace(&mut db, socket, pane_id.as_deref(), &held, None, shell).await?;
             let new = New { plan: is_plan, parent, pane_id, pane_gen, project, task, title, state: st, result, reference, task_type, socket: here, owner, handoff: false, expects };
             let uid = insert_and_print(&mut db, &file, new)?;
             // The stop failed: the task waits as `ledger send --replace` leaves it.
@@ -238,13 +268,17 @@ pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool) -> Resu
                 None => Vec::new(),
             };
             check_free(&held, replace)?;
-            if let Some(code) = stop_for_replace(&mut db, socket, row.pane_id.as_deref(), &held).await? {
+            if let Some(code) = stop_for_replace(&mut db, socket, row.pane_id.as_deref(), &held, Some(&row), shell).await? {
                 return Ok(code);
             }
             let code = send_row(socket, &db, &row, SendOpts { text, enter, shell }).await?;
             return replaced(&mut db, &held, code);
         }
         LedgerCmd::Update { id, state: st, result, task, title, pane: p, project, parent, reference, task_type, outcome, expect, commit } => {
+            // A bare update would only set updated_at: stale work would look new.
+            if no_change(&[&st, &result, &task, &title, &p, &project, &parent, &reference, &task_type, &outcome, &expect, &commit]) {
+                bail!("give at least one change to {id}: --state, --outcome, --result, --task, --title, --pane, --project, --parent, --ref, --type, --expect or --commit. Nothing changed");
+            }
             let mut st = st.as_deref().map(state).transpose()?;
             let task_type = task_type.as_deref().map(skiff_core::tasks::check_name).transpose()?;
             let outcome = outcome.as_deref().map(evidence::outcome).transpose()?;

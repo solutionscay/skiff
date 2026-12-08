@@ -46,7 +46,9 @@ pub enum SkipperCmd {
         /// The project Skipper of PROJECT.
         #[arg(long, value_name = "PROJECT")]
         project: Option<String>,
-        /// The fleet Skipper of FLEET.
+        /// The fleet Skipper of FLEET. Admiral receives its rows. To move
+        /// the project Skippers' work of FLEET to its fleet Skipper, start
+        /// it instead: `skiff skipper --fleet FLEET`.
         #[arg(long, value_name = "FLEET")]
         fleet: Option<String>,
     },
@@ -204,7 +206,7 @@ pub(super) enum Cmd {
     /// 2 when one closes or exits first, 3 when one is waiting, 4 when a
     /// turn ended in an error.
     #[command(
-        after_help = "Exit codes:\n  0  every session reached the state. With --any: one session reached it. Its id, name and state print on stdout.\n  1  timeout\n  2  a session closed or exited before it reached the state. With --any: every session did.\n  3  a session is waiting (approval prompt or bell). A person answers it in its pane.\n  4  with --for turn: a turn ended in an error the program reported.\n--for turn waits until each turn ends, a result to read: the program reported done or error (OSC 7501), or the pane's turn ended and is unread. A session whose turn ended and is not read counts at once.\nWith --for idle, done, any-not-working or turn, wait stops at once when any session is waiting. --for waiting is not changed.\n--for idle reads the session state from skiffd. skiffd keeps a known agent working while its busy line (\"esc to interrupt\") shows and the agent printed in the last 30 seconds.\nIn a Skiff pane ($SKIFF_SESSION), or with no terminal on stdout, the timeout defaults to 45 seconds and is at most 60.\nAfter exit 0, read the screen with `skiff peek`: idle does not prove that an agent finished."
+        after_help = "Exit codes:\n  0  every session reached the state. With --any: one session reached it. Its id, name and state print on stdout.\n  1  timeout\n  2  a session closed or exited before it reached the state. With --any: every session did. Also a name that matches no session, or more than one: stderr starts with `skiff: wait:` and nothing was waited for.\n  3  a session is waiting (approval prompt or bell). A person answers it in its pane.\n  4  with --for turn: a turn ended in an error the program reported.\n--for turn waits until each turn ends, a result to read: the program reported done or error (OSC 7501), or the pane's turn ended and is unread. A session whose turn ended and is not read counts at once.\nWith --for idle, done, any-not-working or turn, wait stops at once when any session is waiting. --for waiting is not changed.\n--for idle reads the session state from skiffd. skiffd keeps a known agent working while its busy line (\"esc to interrupt\") shows and the agent printed in the last 30 seconds.\nIn a Skiff pane ($SKIFF_SESSION), or with no terminal on stdout, the timeout defaults to 45 seconds and is at most 60.\nAfter exit 0, read the screen with `skiff peek`: idle does not prove that an agent finished."
     )]
     Wait {
         #[arg(required = true)]
@@ -261,7 +263,7 @@ pub(super) enum Cmd {
     /// Print this Skipper's notices that are not processed, oldest first,
     /// and mark them delivered. Run it in a Skipper's session.
     #[command(
-        after_help = "A notice is an entry of `skiff watch`: a fact about your tasks, or a note a command left. Each line is `notice ID: text`. With none, it prints `no open notices`.\nA notice is queued, then delivered, then processed. Delivered: a [watch] message carried it into your pane, or this command printed it. Processed: its fact is no longer true (you marked the pane seen, set the task done, reported the hand-off), or you ran `skiff inbox ack ID`.\nA delivered notice that is not processed comes again in a [watch] message under `Still open`, 2 minutes after your turn ended, then after 4 and after 8 minutes. After that, the person is told and your session shows needs you. A notice that cannot be delivered for 10 minutes is told to the person too.\nRun it when a turn starts and before it ends: a notice waits while you work, and while the person has a draft in your input box.\n--wait blocks until a notice is open, for SECS seconds at most. An agent waits 45 seconds by default and 60 at most.\nExit codes:\n  0  printed, or acknowledged\n  1  an error, an id that is not an open notice of yours, or --wait ended with no notice"
+        after_help = "A notice is an entry of `skiff watch`: a fact about your tasks, or a note a command left. Each line is `notice ID: text`. With none, it prints `no open notices`.\nA notice is queued, then delivered, then processed. Delivered: a [watch] message carried it into your pane, or this command printed it. Processed: its fact is no longer true (you marked the pane seen, set the task done, reported the hand-off), or you ran `skiff inbox ack ID`.\nA delivered notice that is not processed comes again in a [watch] message under `Still open`, 2 minutes after your turn ended, then after 4 and after 8 minutes. After that, the person is told and your session shows needs you. A notice that cannot be delivered for 10 minutes is told to the person too.\nRun it when a turn starts and before it ends: a notice waits while you work, and while the person has a draft in your input box.\n--wait blocks until a notice is open, for SECS seconds at most. An agent waits 45 seconds by default and 60 at most.\nExit codes:\n  0  printed, or acknowledged\n  1  an error, an id that is not an open notice of yours, --wait ended with no notice, or --wait with `ack`"
     )]
     Inbox {
         /// Block until a notice is open. SECS: give up after that long.
