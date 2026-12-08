@@ -18,6 +18,9 @@ pub mod socket;
 pub mod state;
 pub mod shell;
 pub mod tasks;
+#[cfg(unix)]
+#[doc(hidden)]
+pub mod test_support;
 pub mod theme;
 
 pub use group::{Group, Layout, SplitDir};

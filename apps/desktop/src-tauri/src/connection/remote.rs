@@ -173,9 +173,7 @@ mod tests {
         // A local "skiffd" and "ssh" that only leave a mark.
         let mark = |name: &str| {
             let script = dir.join(name);
-            std::fs::write(&script, format!("#!/bin/sh\necho \"$@\" >> {}/{name}.ran\nexit 255\n", dir.display())).unwrap();
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            skiff_core::test_support::write_executable(&script, format!("#!/bin/sh\necho \"$@\" >> {}/{name}.ran\nexit 255\n", dir.display()));
             script
         };
         let old_daemon = std::env::var_os("SKIFF_DAEMON");
@@ -294,9 +292,7 @@ mod tests {
             p = skiff_core::PROTOCOL,
         );
         let ssh = dir.join("fake-ssh");
-        std::fs::write(&ssh, script).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        skiff_core::test_support::write_executable(&ssh, script);
         std::fs::write(&id_file, "A").unwrap();
         let file = dir.join("hosts.toml");
         std::fs::write(&file, "selected = \"h_fixture\"\n[[host]]\nid = \"h_fixture\"\nname = \"fixture\"\ndestination = \"fixture\"\nsocket = \"/fixture.sock\"\n").unwrap();

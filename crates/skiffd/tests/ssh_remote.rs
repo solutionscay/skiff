@@ -620,8 +620,7 @@ async fn skiff_installs_once_into_the_home_and_its_skiffd_answers() {
     let text = std::fs::read_to_string(d.join("sshd_config")).unwrap();
     // A skiff installed on this computer must not answer for the stand-ins:
     // a silent one heads PATH.
-    std::fs::write(d.join("path/skiff"), "#!/bin/sh\nexit 0\n").unwrap();
-    std::fs::set_permissions(d.join("path/skiff"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    skiff_core::test_support::write_executable(d.join("path/skiff"), "#!/bin/sh\nexit 0\n");
     f.write("sshd_install", &format!("{text}SetEnv HOME={0}/home XDG_RUNTIME_DIR={0}/run PATH={0}/path:/usr/bin:/bin\n", d.display()));
     assert!(f.start_sshd("sshd_install"));
     let linger = || Command::new("loginctl").args(["show-user", &std::env::var("USER").unwrap_or_default(), "-p", "Linger", "--value"]).output().map(|o| o.stdout).unwrap_or_default();
@@ -631,8 +630,7 @@ async fn skiff_installs_once_into_the_home_and_its_skiffd_answers() {
     let skiffd = Path::new(env!("CARGO_BIN_EXE_skiffd"));
     std::fs::copy(skiffd, d.join("beside/skiffd")).unwrap();
     for b in ["skiff-host", "skiff"] {
-        std::fs::write(d.join("beside").join(b), "#!/bin/sh\nexit 0\n").unwrap();
-        std::fs::set_permissions(d.join("beside").join(b), std::fs::Permissions::from_mode(0o755)).unwrap();
+        skiff_core::test_support::write_executable(d.join("beside").join(b), "#!/bin/sh\nexit 0\n");
     }
     let version = "9.9.9-test";
     let arch = std::env::consts::ARCH;
@@ -682,8 +680,7 @@ async fn skiff_installs_once_into_the_home_and_its_skiffd_answers() {
     let status = r#"#!/bin/sh
 printf '{"skiff":"9.9.9-test","skiffd":{"version":"9.9.9-test","protocol":27}}\n'
 "#;
-    std::fs::write(cargo.join("skiff"), status).unwrap();
-    std::fs::set_permissions(cargo.join("skiff"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    skiff_core::test_support::write_executable(cargo.join("skiff"), status);
     let told = probe(&options).await;
     assert!(told.socket.ends_with("/skiff/skiffd.sock") && told.socket_live, "{told:?}");
     assert_eq!(told.status.and_then(|s| s.skiffd).map(|d| d.version).as_deref(), Some(version));

@@ -493,8 +493,7 @@ mod tests {
             ("launchctl", format!("#!/bin/sh\necho \"$*\" >> '{0}'\n[ \"$1\" = print ] && grep -qx \"$2\" '{0}.loaded' 2>/dev/null\nexit $?\n", log.display())),
         ];
         for (name, text) in stubs {
-            std::fs::write(bin.join(name), text).unwrap();
-            std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+            skiff_core::test_support::write_executable(bin.join(name), text);
         }
         std::fs::set_permissions(home.join(".local/share/skiff/server/1.0.0/skiffd"), std::fs::Permissions::from_mode(0o755)).unwrap();
         let _sock = std::os::unix::net::UnixListener::bind(run.join("skiff/skiffd.sock")).unwrap();

@@ -39,8 +39,7 @@ impl Server {
 
     fn tool(&self, name: &str, body: &str) {
         let p = self.path("bin").join(name);
-        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        skiff_core::test_support::write_executable(&p, format!("#!/bin/sh\n{body}\n"));
     }
 
     /// install.sh as the release job writes it, for `release` and the

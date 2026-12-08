@@ -400,9 +400,7 @@ pub(crate) mod tests {
         let dir = std::env::temp_dir().join(format!("skiff-app-stale-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let bin = dir.join("skiffd");
-        std::fs::write(&bin, "#!/bin/sh\necho '{\"version\":\"0.6.19\",\"handover\":[]}'\n").unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        skiff_core::test_support::write_executable(&bin, "#!/bin/sh\necho '{\"version\":\"0.6.19\",\"handover\":[]}'\n");
         let info = |version: &str| DaemonInfo { version: version.into(), protocol: skiff_core::PROTOCOL, reload_state: Some(2), pid: Some(1), debug: Some(true), identity: None, features: vec![] };
         let rt = tokio::runtime::Runtime::new().unwrap();
         // The same version is stale too: whatever its build, it stays.

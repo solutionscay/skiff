@@ -83,9 +83,7 @@ while True:
  threading.Thread(target=pipe,args=(r,c),daemon=True).start()
 "#;
     let ssh = dir.join("fake-ssh");
-    std::fs::write(&ssh, script).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    skiff_core::test_support::write_executable(&ssh, script);
     Some(ssh)
 }
 

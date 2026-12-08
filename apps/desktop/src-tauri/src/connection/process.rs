@@ -167,9 +167,7 @@ mod tests {
         for (name, body) in [("exits", "exit 0"), ("stopped", "exec sleep 30")] {
             let bin = dir.join(name);
             let pidfile = dir.join(format!("{name}.pid"));
-            std::fs::write(&bin, format!("#!/bin/sh\necho $$ > {}\n{body}\n", pidfile.display())).unwrap();
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            skiff_core::test_support::write_executable(&bin, format!("#!/bin/sh\necho $$ > {}\n{body}\n", pidfile.display()));
             std::env::set_var("SKIFF_HOST_BIN", &bin);
             spawn_data_service(&local_control(), &dir.join(format!("{name}.sock"))).unwrap();
             let pid = (0..50)

@@ -73,9 +73,7 @@ fn a_test_daemon_leaves_the_person_s_state_alone() {
     std::fs::write(home.join("skiff-agent/.skiff-agent"), b"").unwrap();
     // An agent the daemon finds on PATH.
     let claude = bin.join("claude");
-    std::fs::write(&claude, "#!/bin/sh\nexec sleep 60\n").unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    skiff_core::test_support::write_executable(&claude, "#!/bin/sh\nexec sleep 60\n");
     let path = format!("{}:/usr/bin:/bin", bin.display());
     // This process reads the same home as the daemon. Set before any thread.
     for (k, v) in [("HOME", home.as_os_str()), ("XDG_CONFIG_HOME", config.as_os_str()), ("XDG_RUNTIME_DIR", run.as_os_str())] {

@@ -383,9 +383,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         // The bundled skiffd: it answers --reload-info as this build's version.
         let bin = dir.join("skiffd");
-        std::fs::write(&bin, format!("#!/bin/sh\necho '{{\"version\":\"{}\",\"handover\":[2],\"fingerprint\":\"x\"}}'\n", skiff_core::VERSION)).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        skiff_core::test_support::write_executable(&bin, format!("#!/bin/sh\necho '{{\"version\":\"{}\",\"handover\":[2],\"fingerprint\":\"x\"}}'\n", skiff_core::VERSION));
         let old_daemon = std::env::var_os("SKIFF_DAEMON");
         std::env::set_var("SKIFF_DAEMON", &bin);
         let rt = tokio::runtime::Runtime::new().unwrap();
@@ -423,9 +421,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mark = dir.join("started");
         let bin = dir.join("skiffd");
-        std::fs::write(&bin, format!("#!/bin/sh\ntouch {}\n", mark.display())).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        skiff_core::test_support::write_executable(&bin, format!("#!/bin/sh\ntouch {}\n", mark.display()));
         let old_daemon = std::env::var_os("SKIFF_DAEMON");
         let old_socket = std::env::var_os("SKIFF_SOCKET");
         let socket = dir.join("none.sock");
@@ -457,9 +453,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let bin = dir.join("skiffd");
-        std::fs::write(&bin, format!("#!/bin/sh\necho '{{\"version\":\"{}\",\"handover\":[3],\"fingerprint\":\"x\"}}'\n", skiff_core::VERSION)).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        skiff_core::test_support::write_executable(&bin, format!("#!/bin/sh\necho '{{\"version\":\"{}\",\"handover\":[3],\"fingerprint\":\"x\"}}'\n", skiff_core::VERSION));
         let old_daemon = std::env::var_os("SKIFF_DAEMON");
         std::env::set_var("SKIFF_DAEMON", &bin);
         let rt = tokio::runtime::Runtime::new().unwrap();
