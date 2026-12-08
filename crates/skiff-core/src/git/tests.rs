@@ -394,9 +394,7 @@ fn committed(base: &Path, name: &str, a: &str) -> PathBuf {
 /// An executable script at `path`.
 #[cfg(unix)]
 fn script(path: &Path, body: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::write(path, format!("#!/bin/sh\n{body}")).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::test_support::write_executable(path, format!("#!/bin/sh\n{body}"));
 }
 
 /// Review M4 P2: git's status, revision and base runs before the diff

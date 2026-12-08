@@ -240,8 +240,7 @@ async fn reload_reaps_each_child_once_and_rolls_back_cleanly() {
     // A target that passes preflight, reads the handover and then cannot
     // exec: every fd closes on exec again, and the daemon still starts sessions.
     let target = daemon.dir.join("skiffd-once");
-    std::fs::write(&target, format!("#!/bin/sh\n[ -n \"$2\" ] && chmod -x \"$0\"\nexec {} \"$@\"\n", env!("CARGO_BIN_EXE_skiffd"))).unwrap();
-    std::fs::set_permissions(&target, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    skiff_core::test_support::write_executable(&target, format!("#!/bin/sh\n[ -n \"$2\" ] && chmod -x \"$0\"\nexec {} \"$@\"\n", env!("CARGO_BIN_EXE_skiffd")));
     let live = shell(&c, &daemon.dir, "sleep 30").await;
     let err = c.reload(Some(target)).await.unwrap_err();
     assert!(err.to_string().contains("exec"), "{err:#}");

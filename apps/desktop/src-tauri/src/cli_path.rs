@@ -470,8 +470,7 @@ mod reconcile_tests {
         let tmp = fixture("user");
         let (local, brew) = (tmp.join("local"), tmp.join("brew"));
         let src = tmp.join("Skiff.app/Contents/MacOS/skiff");
-        std::fs::write(local.join("skiff"), "#!/bin/sh\necho mine\n").unwrap();
-        std::fs::set_permissions(local.join("skiff"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        skiff_core::test_support::write_executable(local.join("skiff"), "#!/bin/sh\necho mine\n");
         let dirs = [local.as_path(), brew.as_path()];
         assert_eq!(reconcile(&dirs, &src, false).unwrap(), Linked::Added(brew.join("skiff")));
         assert_eq!(std::fs::read_to_string(local.join("skiff")).unwrap(), "#!/bin/sh\necho mine\n");

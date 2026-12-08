@@ -51,8 +51,7 @@ fn pager_overrides(c: &mut Command) -> &mut Command {
 
 fn recorder(d: &Path) -> PathBuf {
     let rec = d.join("rec.sh");
-    std::fs::write(&rec, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$REC.args\"\ncat > \"$REC\"\n").unwrap();
-    std::fs::set_permissions(&rec, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    skiff_core::test_support::write_executable(&rec, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$REC.args\"\ncat > \"$REC\"\n");
     rec
 }
 
@@ -160,8 +159,7 @@ fn each_failing_stage_has_its_code() {
     // A renderer that refuses its options: its own error and code show, and
     // nothing runs in its place.
     let picky = d.0.join("picky.sh");
-    std::fs::write(&picky, "#!/bin/sh\necho \"error: unexpected argument '$1' found\" >&2\nexit 2\n").unwrap();
-    std::fs::set_permissions(&picky, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    skiff_core::test_support::write_executable(&picky, "#!/bin/sh\necho \"error: unexpected argument '$1' found\" >&2\nexit 2\n");
     std::fs::write(wt.join("f"), "2\n").unwrap();
     let (code, stdout, err) = render(&wt, &plan(&wt, Some("f"), &picky, &["--side-by-sude"]), &out);
     assert_eq!(code, 2, "{err}");
@@ -369,8 +367,7 @@ fn late_output_comes_before_the_done_mark() {
     let d = dir("late");
     let wt = diffs(&d.0);
     let slow = d.0.join("slow.sh");
-    std::fs::write(&slow, "#!/bin/sh\ncat >/dev/null\nsleep 3.5\nprintf 'late output\\n'\n").unwrap();
-    std::fs::set_permissions(&slow, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    skiff_core::test_support::write_executable(&slow, "#!/bin/sh\ncat >/dev/null\nsleep 3.5\nprintf 'late output\\n'\n");
     let mut p = spawn(&wt, &plan(&wt, Some("short file"), &slow, &[]), 80, 24, &[]);
     let text = p.until(0, DONE, 15);
     assert_eq!(p.wait(5), 0);
