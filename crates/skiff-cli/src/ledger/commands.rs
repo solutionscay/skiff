@@ -27,7 +27,7 @@ fn replaced(db: &mut rusqlite::Connection, held: &[skiff_client::ledger::Row], c
 }
 
 /// `--replace` on a pane whose agent works on a task it replaces: stop the
-/// turn first, with `skiff interrupt`'s one Esc. `Some(code)`: nothing is
+/// turn first, with `skiff interrupt`'s one key. `Some(code)`: nothing is
 /// sent. A turn that did not stop leaves the tasks as they are. A turn that
 /// stopped with text back in the input box closes them as interrupted, and
 /// the pane needs the person: a paste would join that text. A pane with no

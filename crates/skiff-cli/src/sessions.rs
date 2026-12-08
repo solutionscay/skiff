@@ -866,9 +866,11 @@ mod tests {
     /// not the caller and waits for no one: a prompt is the person's.
     #[test]
     fn interrupt_presses_a_key_only_into_a_working_known_agent() {
-        use super::interrupt::{refusal, CAUSE, KEY};
+        use super::interrupt::{key, refusal, CAUSE};
         use SessionState::{Done, Idle, Waiting, Working};
-        assert_eq!(KEY, b"\x1b");
+        assert_eq!(key("claude"), b"\x1b");
+        assert_eq!(key("grok"), b"\x03", "grok ignores Esc while it works");
+        assert_eq!(key("hermes"), b"\x03", "hermes ignores Esc mid-turn");
         assert!(CAUSE.starts_with(skiff_core::protocol::SEND_NOT_CONFIRMED), "skiff unblock ends it");
         assert_eq!(refusal(&s("agent", Working, Some("claude")), None), None);
         assert_eq!(refusal(&s("agent", Working, Some("codex")), Some("other")), None);

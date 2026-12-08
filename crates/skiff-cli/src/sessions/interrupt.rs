@@ -1,5 +1,5 @@
 //! `skiff interrupt` (#356): stop the open turn of a known agent and keep
-//! its session. One Esc, confirmed by skiffd's turn record, never a second
+//! its session. One key, confirmed by skiffd's turn record, never a second
 //! key and never a kill.
 
 use std::time::Duration;
@@ -11,12 +11,19 @@ use skiff_core::session::{Gate, SessionInfo, SessionState};
 use super::send::{is_agent, refused, waiting_msg};
 use crate::{print, resolve};
 
-/// The interrupt key: Esc, one press. Every known agent that shows an
-/// interrupt hint names Esc ("esc to interrupt", "esc to cancel"), and
-/// Claude Code, Codex, Grok and Antigravity end the turn on it. Ctrl-C is
-/// also the quit key of these agents: if the turn ends before the key
-/// arrives, it can start an exit. An Esc on an idle agent does no harm.
-pub const KEY: &[u8] = b"\x1b";
+/// The interrupt key of `agent`, one press: Esc, but Ctrl-C for Grok and
+/// Hermes. Claude Code, Codex, Antigravity and Kimi end the turn on Esc.
+/// Ctrl-C is also their quit key: if the turn ends before the key arrives,
+/// it can start an exit, and an Esc on an idle agent does no harm. Grok
+/// ignores Esc while it works and shows "Ctrl+c:cancel"; Ctrl-C does not
+/// quit it (Ctrl+Q does). Hermes' default CLI ignores Esc mid-turn; one
+/// Ctrl-C interrupts it, but one Ctrl-C on its idle, empty prompt quits.
+pub fn key(agent: &str) -> &'static [u8] {
+    match agent {
+        "grok" | "hermes" => b"\x03",
+        _ => b"\x1b",
+    }
+}
 
 /// The exit code when the turn did not end in [`STOP_WAIT`] after the key.
 pub const NOT_STOPPED: i32 = 12;
@@ -58,7 +65,7 @@ pub(crate) fn refusal(s: &SessionInfo, here: Option<&str>) -> Option<(i32, Strin
     None
 }
 
-/// Presses Esc once in the working agent `s`, then waits for skiffd to
+/// Presses the interrupt key once in the working agent `s`, then waits for skiffd to
 /// close its turn. Returns the exit code: 0 when the turn ended, a refusal's
 /// code, or [`NOT_STOPPED`], which sets the pane to need the person.
 pub async fn stop_turn(c: &Client, s: &SessionInfo) -> Result<i32> {
@@ -69,7 +76,7 @@ pub async fn stop_turn(c: &Client, s: &SessionInfo) -> Result<i32> {
         return Ok(code);
     }
     // skiffd checks again as it types: no prompt waits, no input came since.
-    if let Some(why) = c.submit_gated(&s.id, KEY.to_vec(), false, false, s.input_gen, Gate::NoPrompt).await? {
+    if let Some(why) = c.submit_gated(&s.id, key(s.foreground_program.as_deref().unwrap_or("")).to_vec(), false, false, s.input_gen, Gate::NoPrompt).await? {
         let (code, msg) = refused(s, &why);
         eprintln!("skiff: {msg}");
         return Ok(code);
@@ -91,8 +98,8 @@ pub async fn stop_turn(c: &Client, s: &SessionInfo) -> Result<i32> {
             break;
         }
     }
-    // Never a second key: a second Esc can open a menu or rewind.
-    eprintln!("skiff: {who}: Esc was pressed, but the turn did not end in {} seconds. Check its pane.", STOP_WAIT.as_secs());
+    // Never a second key: a second Esc can open a menu or rewind, a second Ctrl-C can quit.
+    eprintln!("skiff: {who}: the interrupt key was pressed, but the turn did not end in {} seconds. Check its pane.", STOP_WAIT.as_secs());
     if let Err(e) = c.needs_you(&s.id, CAUSE).await {
         eprintln!("skiff: cannot set {who} to need you: {e:#}");
     }
