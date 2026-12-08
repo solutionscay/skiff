@@ -1850,6 +1850,38 @@ fn a_failed_stop_leaves_the_new_task_pending_and_the_old_one_held() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// `--replace` closes the old task only once the new send is confirmed. A
+/// send not confirmed (11, 8) or refused leaves it as it was.
+#[test]
+fn replace_closes_the_old_task_only_after_a_confirmed_send() {
+    use super::commands::replaced;
+    let dir = scratch("replace-confirmed");
+    let file = dir.join("ledger.db");
+    let here = Path::new("/tmp/here.sock");
+    let mut db = open_at(&file).unwrap();
+    let (_, old, _, _) = insert(&mut db, &file, task("old")).unwrap();
+    let (new_id, _, _, _) = insert(&mut db, &file, New { state: "pending".into(), ..task("new") }).unwrap();
+    let held = holders(&db, "abc123456789", here, GRAND, Some(new_id)).unwrap();
+    for code in [crate::sessions::PASTE_UNSEEN, crate::sessions::NO_TURN, 4] {
+        assert_eq!(replaced(&mut db, &held, code).unwrap(), code);
+        assert_eq!(one(&db, &old).unwrap().state, "sent", "exit {code}");
+    }
+    assert_eq!(replaced(&mut db, &held, 0).unwrap(), 0);
+    let r = one(&db, &old).unwrap();
+    assert_eq!((r.state.as_str(), r.outcome.as_deref()), ("done", Some("interrupted")));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `ledger update` with no field changes nothing: a bare update would set
+/// updated_at, and stale work would look new.
+#[test]
+fn an_update_with_no_field_is_refused() {
+    use super::commands::no_change;
+    let none: Option<String> = None;
+    assert!(no_change(&[&none, &none]));
+    assert!(!no_change(&[&none, &Some("done".into())]));
+}
+
 /// Two sends to one pane: the second waits on the pane's lock until the
 /// first is done, so it sees the first one's task when it checks the pane.
 #[test]

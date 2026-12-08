@@ -44,6 +44,17 @@ pub(super) fn refusal(s: &SessionInfo, here: Option<&str>, shell_ok: bool, calle
     None
 }
 
+/// The refusal `send` would give `s` once its open turn ended: every check
+/// of [`refusal`] but a working session. `--replace` reads it before it
+/// stops the turn, so a send that would be refused stops nothing.
+pub fn refusal_after_stop(s: &SessionInfo, shell_ok: bool) -> Option<(i32, String)> {
+    let here = std::env::var("SKIFF_SESSION").ok().filter(|h| !h.is_empty());
+    let caller_shell = std::env::var("SHELL").ok();
+    let mut stopped = s.clone();
+    stopped.turn.open = false;
+    refusal(&stopped, here.as_deref(), shell_ok, caller_shell.as_deref())
+}
+
 /// `send`'s exit code and message for a submit skiffd refused, or would.
 pub(super) fn refused(s: &SessionInfo, why: &Refusal) -> (i32, String) {
     let who = format!("{} ({})", resolve::display_name(s), print::short_id(&s.id));
