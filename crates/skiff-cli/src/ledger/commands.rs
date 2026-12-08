@@ -28,7 +28,7 @@ fn replaced(db: &mut rusqlite::Connection, held: &[skiff_client::ledger::Row], c
 
 /// `--replace` on a pane whose agent works on a task it replaces: stop the
 /// turn first, with `skiff interrupt`'s one key. `Some(code)`: nothing is
-/// sent. A turn that did not stop leaves the tasks as they are. A turn that
+/// sent, and `add --send` adds its row as pending. A turn that did not stop leaves the tasks as they are. A turn that
 /// stopped with text back in the input box closes them as interrupted, and
 /// the pane needs the person: a paste would join that text. A pane with no
 /// open turn, or none of the caller's tasks, takes no key.
@@ -116,11 +116,14 @@ pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool) -> Resu
                 _ => Vec::new(),
             };
             check_free(&held, replace)?;
-            if let Some(code) = stop_for_replace(&mut db, socket, pane_id.as_deref(), &held).await? {
-                return Ok(code);
-            }
+            let stopped = stop_for_replace(&mut db, socket, pane_id.as_deref(), &held).await?;
             let new = New { plan: is_plan, parent, pane_id, pane_gen, project, task, title, state: st, result, reference, task_type, socket: here, owner, handoff: false, expects };
             let uid = insert_and_print(&mut db, &file, new)?;
+            // The stop failed: the task waits as `ledger send --replace` leaves it.
+            if let Some(code) = stopped {
+                eprintln!("skiff: task {uid} stays pending. Send it with: skiff ledger send {uid} --enter --replace");
+                return Ok(code);
+            }
             if send {
                 let row = one(&db, &uid)?;
                 let code = send_row(socket, &db, &row, SendOpts { text: Vec::new(), enter, shell }).await?;
