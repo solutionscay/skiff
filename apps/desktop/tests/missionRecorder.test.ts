@@ -1,6 +1,7 @@
 // The Recorder's model (#306): session lanes from the log and the live sessions, the lane set over time, bars, thin lanes and the window.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { moduleFromSource } from "./workspaceHarness.ts";
 import * as M from "../src/workspace/missionControl/recorderModel.ts";
 
 const NOW = Date.parse("2026-11-29T10:00:00Z");
@@ -860,4 +861,78 @@ test("history: after a ledger change, the read for the tasks' history takes the 
   // A long newest read, or a coarse one, stays: the read starts at its end.
   assert.deepEqual(M.historyRead([old], NOW - 30 * MIN, 1000), [NOW - HOUR, NOW - 30 * MIN]);
   assert.deepEqual(M.historyRead([old, { ...tail, minMs: 60_000 }], NOW, 1000), [NOW - MIN, NOW]);
+});
+
+test("Recorder keeps each Host's face when selection changes and lanes redraw", () => {
+  class Element {
+    children: Element[] = [];
+    dataset: Record<string, string> = {};
+    style = { setProperty() {} };
+    classList = { add() {}, toggle() {} };
+    clientWidth = 1000;
+    clientHeight = 800;
+    scrollTop = 0;
+    value = "";
+    cls: string;
+    textContent: string;
+    constructor(cls = "", textContent = "") { this.cls = cls; this.textContent = textContent; }
+    append(...children: Element[]) { this.children.push(...children); for (const child of children) child.parent = this; }
+    replaceChildren(...children: Element[]) { this.children = children; }
+    setAttribute() {}
+    removeAttribute() {}
+    parent?: Element;
+    remove() { if (this.parent) this.parent.children = this.parent.children.filter((child) => child !== this); }
+    hasAttribute() { return false; }
+    addEventListener() {}
+    findAll(cls: string): Element[] {
+      return [...(this.cls === cls ? [this] : []), ...this.children.flatMap((child) => child.findAll(cls))];
+    }
+  }
+
+  let bound = "0";
+  const sessions = new Map([["same", live("same", Date.now() - MIN, { skipper: "web" })]]);
+  const hosts = ["0", "1"].map((key) => ({
+    key, up: true, gen: 1, head: () => [], log: () => null,
+    within<T>(fn: () => T): T {
+      const previous = bound;
+      bound = key;
+      try { return fn(); } finally { bound = previous; }
+    },
+  }));
+  const { createRecorder } = moduleFromSource("../src/workspace/missionControl/recorder.ts", {
+    "./recorderModel": M,
+    "../../appearance/agentIcon": { agentKind: () => "claude", agentProgram: () => true },
+    "../../app/state": { S: { projects: [] }, sessions },
+    "../../app/skiffAgent": { skiffAgentName: () => "Admiral" },
+    "../../ui/dom": {
+      h: (_tag: string, cls?: string, text?: string) => new Element(cls, text),
+      setAttr() {},
+      setText() {},
+    },
+    "../../ui/motion": { still: () => true },
+    "../../i18n": { t: (key: string) => key, tn: (key: string) => key },
+    "../../i18n/time": { zoneOffset: () => 0, shortDate: () => "", axisTime: () => "", clockTime: () => "" },
+    "../ledgerStore": { ledgerRows: () => [], generation: 0 },
+    "../model": { locate: () => null },
+    "../skippersView": { skipperStateWord: () => null },
+    "../skipperFace": {
+      faceSig: (scope: string) => [bound, scope],
+      skipperFace: (scope: string) => new Element("face", `${bound}:${scope}`),
+    },
+    "../tree": { treeSections: () => [{ projects: [{ name: "web" }] }] },
+  }, { document: { createElement: () => ({ getContext: () => null }) }, requestAnimationFrame: () => 1, localStorage: { getItem: () => null } }, "");
+  const parent = new Element();
+  const recorder = createRecorder({ parent, search: new Element(), appZoom: () => 1, hosts: () => hosts, focusBoard() {} });
+  recorder.show(null);
+  const faces = () => parent.findAll("face").map((face) => face.textContent);
+  const initial = faces();
+  for (const selected of ["1", "0"]) {
+    bound = selected;
+    // Invalidate the headers as a live session update would.
+    sessions.get("same").title = selected;
+    recorder.draw();
+    assert.deepEqual(faces(), initial);
+    assert.equal(bound, selected);
+  }
+  assert.deepEqual(initial, ["0:web", "1:web"]);
 });

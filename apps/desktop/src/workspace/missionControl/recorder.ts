@@ -27,6 +27,7 @@
  * Skipper's lane. Enter and Shift+Enter on a lit bracket do what the Ledger
  * row's click and icon do.
  */
+import { pageRoute } from "../../platform/invoke";
 import type { SessionInfo } from "../../platform/types";
 import { agentIcon, agentKind, agentProgram, programIcon } from "../../appearance/agentIcon";
 import { skiffAgentName, skipperWord } from "../../app/skiffAgent";
@@ -39,7 +40,7 @@ import { generation as ledgerGen, ledgerRows, titleOf, type Entry } from "../led
 import { needWord, taskLook, taskTargets, type Look, type Target } from "../ledgerModel";
 import { openLedgerResult } from "../../terminal/peek";
 import { fuzzy, locate, scopeName, taskTitle } from "../model";
-import { skipperFace } from "../skipperFace";
+import { faceSig, skipperFace } from "../skipperFace";
 import { skipperStateWord } from "../skippersView";
 import { treeSections } from "../tree";
 import { closeMission } from "../missionMotion";
@@ -117,7 +118,7 @@ const keepSpan = (span: number) => localStorage.setItem(SPAN_KEY, Number.isFinit
 const SWEEP = 60_000;
 const MSG_MAX = 120;
 
-type Line = { kind: "host"; key: string; host: string } | { kind: "lane"; key: string; lane: M.Lane };
+type Line = { kind: "host"; key: string; host: string } | { kind: "lane"; key: string; lane: M.Lane; host: RecHost };
 
 /** A bracket's row as the Ledger sees it, and its Host. */
 interface MarkInfo {
@@ -468,7 +469,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     const read = c?.log?.tasks;
     if (!read?.length) return panel;
     const have = new Set(panel.map((r) => r.uid));
-    const hostId = panel[0]?.hostId;
+    const hostId = pageRoute()?.host ?? undefined;
     const more = read.filter((r) => !have.has(r.uid)).map((r) => ({ ...r, hostId }));
     return more.length ? [...panel, ...more] : panel;
   }
@@ -546,7 +547,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       const own = shownLanes.filter((l) => l.host === key);
       // A Host shows its head when one of its lanes shows, or while it is not up.
       if (framed && (own.length || !hst.up)) out.push({ kind: "host", key: `host:${hst.key}`, host: hst.key });
-      for (const l of own) out.push({ kind: "lane", key: l.key, lane: l });
+      for (const l of own) out.push({ kind: "lane", key: l.key, lane: l, host: hst });
     }
     return out;
   }
@@ -632,9 +633,10 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
 
   const FACE: Record<string, number> = { admiral: 40, fleet: 28, project: 20 };
 
-  function laneSig(l: M.Lane): string {
+  function laneSig(l: M.Lane, hostKey: string): string {
     const s = l.live;
-    return JSON.stringify([l.kind, laneName(l), l.agent, l.face, s?.id, s?.state, s?.foreground_program, s?.title, s?.label, l.scope && s ? skipperStateWord(l.scope) : null, thin, z(), narrow()]);
+    const face = l.face ? faceSig(l.kind === "admiral" ? null : l.scope) : null;
+    return JSON.stringify([hostKey, l.kind, laneName(l), l.agent, face, s?.id, s?.state, s?.foreground_program, s?.title, s?.label, l.scope && s ? skipperStateWord(l.scope) : null, thin, z(), narrow()]);
   }
 
   function drawLane(el: HTMLElement, l: M.Lane) {
@@ -878,11 +880,20 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
         nodes.set(l.key, n);
         body.append(el);
       }
-      const sig = l.kind === "host" ? JSON.stringify(["host", l.key, z(), framed]) : laneSig(l.lane);
-      if (sig !== n.sig) {
-        n.sig = sig;
-        if (l.kind === "host") drawHost(n.el, l);
-        else Object.assign(n, { track: drawLane(n.el, l.lane), segs: [], labels: [], marks: [], tasks: [], tlabels: [] });
+      if (l.kind === "host") {
+        const sig = JSON.stringify(["host", l.key, z(), framed]);
+        if (sig !== n.sig) {
+          n.sig = sig;
+          drawHost(n.el, l);
+        }
+      } else {
+        const node = n;
+        l.host.within(() => {
+          const sig = laneSig(l.lane, l.host.key);
+          if (sig === node.sig) return;
+          node.sig = sig;
+          Object.assign(node, { track: drawLane(node.el, l.lane), segs: [], labels: [], marks: [], tasks: [], tlabels: [] });
+        });
       }
       n.el.style.top = `${tops[i]}px`;
       n.el.style.height = `${heights[i]}px`;
