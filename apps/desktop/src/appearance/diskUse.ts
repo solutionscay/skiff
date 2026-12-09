@@ -81,9 +81,11 @@ interface DiskState {
   open: Set<string> | null;
   /** The current row's path. */
   cur: string;
+  /** Room under the tree, in pixels: a fold near the end leaves the row it folds where it was. */
+  slack: number;
 }
 
-export const diskState = (): DiskState => ({ usage: null, counting: false, progress: null, paint: null, pending: null, flushing: null, removed: null, error: null, open: null, cur: "" });
+export const diskState = (): DiskState => ({ usage: null, counting: false, progress: null, paint: null, pending: null, flushing: null, removed: null, error: null, open: null, cur: "", slack: 0 });
 
 /** A count or a flush runs: the page shows the last numbers, and Flush waits. */
 const busy = (s: DiskState) => s.counting || s.flushing !== null;
@@ -138,7 +140,8 @@ export function countDisk(s: DiskState, redraw: () => void, keepError = false): 
       s.counting = false;
       s.progress = null;
       s.pending = null;
-      redraw();
+      // A new count can sort the rows again: the current row stays where it was on screen.
+      keepRow(s, s.cur, redraw);
     }
   })();
   return s.pending;
@@ -246,6 +249,37 @@ function revealFolder(s: DiskState, n: DiskNode, redraw: () => void) {
   });
 }
 
+const rowAt = (path: string) => document.querySelector<HTMLElement>(`.set-disk-row[data-path="${CSS.escape(path)}"]`);
+
+/**
+ * Draws again and keeps the row at `path` where it was on screen: an open
+ * pushes only the rows below it down, a fold pulls them up. Near the end of
+ * the tree, `slack` adds the room the scroll needs for that.
+ */
+function keepRow(s: DiskState, path: string, redraw: () => void) {
+  const before = rowAt(path)?.getBoundingClientRect().top;
+  redraw();
+  const main = document.querySelector<HTMLElement>(".set-main");
+  const r = rowAt(path);
+  if (before === undefined || !main || !r) return;
+  const want = main.scrollTop + r.getBoundingClientRect().top - before;
+  s.slack = Math.max(0, s.slack + want - (main.scrollHeight - main.clientHeight));
+  const pad = main.querySelector<HTMLElement>(".disk-slack");
+  if (pad) pad.style.height = `${s.slack}px`;
+  main.scrollTop = want;
+}
+
+/** Scrolls the least that shows the row at `path` between the column heads and the foot. */
+function reveal(path: string) {
+  const main = document.querySelector<HTMLElement>(".set-main");
+  const r = rowAt(path)?.getBoundingClientRect();
+  if (!main || !r) return;
+  const top = main.querySelector(".set-disk .set-cols")?.getBoundingClientRect().bottom ?? main.getBoundingClientRect().top;
+  const end = main.querySelector(".set-disk-foot")?.getBoundingClientRect().top ?? main.getBoundingClientRect().bottom;
+  if (r.top < top) main.scrollTop -= top - r.top;
+  else if (r.bottom > end) main.scrollTop += r.bottom - end;
+}
+
 const CHEVRON = '<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>';
 
 /**
@@ -302,7 +336,7 @@ export function diskUseSection(s: DiskState, redraw: () => void, setDays: (days:
       if (s.open!.has(n.path)) s.open!.delete(n.path);
       else s.open!.add(n.path);
       s.cur = n.path;
-      redraw();
+      keepRow(s, n.path, redraw);
     };
     for (const { node: n, depth } of rows) {
       const cur = n.path === s.cur;
@@ -321,6 +355,11 @@ export function diskUseSection(s: DiskState, redraw: () => void, setDays: (days:
         chev.tabIndex = -1;
         chev.innerHTML = CHEVRON;
         chev.setAttribute("aria-label", t(s.open.has(n.path) ? "disk.fold" : "menu.open"));
+        // The keys go to the row, not to the chevron.
+        chev.addEventListener("mousedown", (e) => {
+          e.preventDefault();
+          r.focus({ preventScroll: true });
+        });
         chev.addEventListener("click", (e) => {
           e.stopPropagation();
           toggle(n);
@@ -352,7 +391,7 @@ export function diskUseSection(s: DiskState, redraw: () => void, setDays: (days:
           const moved = s.cur !== n.path;
           s.cur = n.path;
           revealFolder(s, n, redraw);
-          if (moved) redraw();
+          if (moved) keepRow(s, n.path, redraw);
         });
         acts.append(b);
       }
@@ -361,11 +400,15 @@ export function diskUseSection(s: DiskState, redraw: () => void, setDays: (days:
         const moved = s.cur !== n.path;
         s.cur = n.path;
         if (!n.dir && opener.local) void openFile(s, n, redraw, opener);
-        if (moved) redraw();
+        if (moved) keepRow(s, n.path, redraw);
       });
       r.addEventListener("dblclick", () => toggle(n));
       table.append(r);
     }
+    const slack = h("div", "disk-slack");
+    slack.setAttribute("aria-hidden", "true");
+    slack.style.height = `${s.slack}px`;
+    table.append(slack);
     // Up and Down move the current row. Right opens, Left closes or goes up.
     // Space opens or closes. Enter opens the flush dialog.
     table.addEventListener("keydown", (e: KeyboardEvent) => {
@@ -375,6 +418,7 @@ export function diskUseSection(s: DiskState, redraw: () => void, setDays: (days:
         e.preventDefault();
         s.cur = to;
         redraw();
+        reveal(to);
       };
       if (e.key === "ArrowDown") go(rows[Math.min(rows.length - 1, i + 1)].node.path);
       else if (e.key === "ArrowUp") go(rows[Math.max(0, i - 1)].node.path);

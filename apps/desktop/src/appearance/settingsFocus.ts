@@ -6,7 +6,14 @@
 /** The card finder of the theme grid. settings.ts passes it in. */
 type NextCard = (stops: HTMLElement[], at: number, dir: "up" | "down" | "left" | "right", top: (c: HTMLElement) => number) => number;
 
-/** Draws the page again and keeps the scroll, the focused field, button and row. */
+/** A focus that leaves the scroll where it is. */
+const still: FocusOptions = { preventScroll: true };
+
+/**
+ * Draws the page again and keeps the scroll, the focused field, button and row.
+ * The focus does not scroll: WebKit scrolls to a focused element at the next
+ * frame, after the scroll is put back.
+ */
 export function redrawKeeping(root: HTMLElement, tab: string, draw: () => void) {
   // A rebuild keeps the list where it was scrolled.
   const scroll = root.querySelector(".set-main")?.scrollTop ?? 0;
@@ -21,17 +28,17 @@ export function redrawKeeping(root: HTMLElement, tab: string, draw: () => void) 
   // A Disk use tree row keeps the keys on the current row: a move, an open or a count.
   const diskRow = a instanceof HTMLElement && a.classList.contains("set-disk-row") && tab === "disk";
   draw();
-  if (row !== null) (root.querySelector<HTMLElement>(`.set-daemon-row[data-id="${CSS.escape(row)}"]`) ?? root.querySelector<HTMLElement>(`.set-daemon-row[tabindex="0"]`))?.focus();
-  if (diskRow) root.querySelector<HTMLElement>(`.set-disk-row[tabindex="0"]`)?.focus();
+  if (row !== null) (root.querySelector<HTMLElement>(`.set-daemon-row[data-id="${CSS.escape(row)}"]`) ?? root.querySelector<HTMLElement>(`.set-daemon-row[tabindex="0"]`))?.focus(still);
+  if (diskRow) root.querySelector<HTMLElement>(`.set-disk-row[tabindex="0"]`)?.focus(still);
   if (button !== null) {
     const stops = [...root.querySelectorAll<HTMLButtonElement>(".set-main button:not(:disabled, .set-x)")];
-    (stops.find((b) => (b.dataset.key ?? b.textContent) === button) ?? stops[0])?.focus();
+    (stops.find((b) => (b.dataset.key ?? b.textContent) === button) ?? stops[0])?.focus(still);
   }
   const main = root.querySelector(".set-main");
   if (main) main.scrollTop = scroll;
   if (field?.label) {
     const next = [...root.querySelectorAll<HTMLInputElement>("input")].find((i) => i.getAttribute("aria-label") === field.label);
-    next?.focus();
+    next?.focus(still);
     if (next && field.at !== null && field.to !== null) next.setSelectionRange(field.at, field.to);
   }
 }
