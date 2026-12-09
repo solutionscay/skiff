@@ -714,6 +714,65 @@ export function passLight(before: Lane[], set: ReadonlySet<string>, lit: string)
   return set.has(group) ? group : null;
 }
 
+// ---- Quiet lanes ----
+
+/** The marks a lane's activity reads: where a bracket draws, its send tick's lane, and its span. */
+export type MarkSpan = Pick<TaskMark, "lane" | "from" | "start" | "end">;
+
+const BUSY: ReadonlySet<string> = new Set(["working", "waiting"]);
+
+/** The lane runs or waits now. */
+export const busyNow = (l: Lane) => !!l.live && BUSY.has(l.live.state);
+
+/**
+ * The lane has activity in `[start, end]`: a working or waiting span of one
+ * of its sessions, a bracket on it, or a send tick from it. A lane that is
+ * working or waiting now has activity in every window.
+ */
+export function activeIn(l: Lane, marks: readonly MarkSpan[], start: number, end: number, now: number): boolean {
+  if (busyNow(l)) return true;
+  for (const r of l.runs) {
+    const stop = runEnd(r, now);
+    if (r.start > end || stop < start) continue;
+    const pts = r.points;
+    for (let i = Math.max(0, after(pts, start) - 1); i < pts.length; i++) {
+      const a = Math.max(pts[i].at, r.start);
+      if (a > end || a > stop) break;
+      const b = Math.min(pts[i + 1]?.at ?? stop, stop);
+      if (BUSY.has(pts[i].state) && b >= start) return true;
+    }
+  }
+  return marks.some((m) => (m.lane === l.key ? m.start <= end && (m.end ?? now) >= start : m.from === l.key && m.start >= start && m.start <= end));
+}
+
+/**
+ * The lanes of `set` with no activity in `[start, end]`: each worker with
+ * none, and each head with none whose workers in the set are all quiet. A
+ * head with a worker that shows stays, so the worker keeps its place.
+ */
+export function quietLanes(lanes: readonly Lane[], set: ReadonlySet<string>, marks: readonly MarkSpan[], start: number, end: number, now: number): Set<string> {
+  const near = new Map<string, MarkSpan[]>();
+  const put = (k: string | null, m: MarkSpan) => {
+    if (k) near.set(k, [...(near.get(k) ?? []), m]);
+  };
+  for (const m of marks) {
+    put(m.lane, m);
+    if (m.from !== m.lane) put(m.from, m);
+  }
+  const out = new Set<string>();
+  const kept = new Set<string>();
+  for (const l of lanes) {
+    if (!set.has(l.key) || l.kind !== "worker") continue;
+    if (activeIn(l, near.get(l.key) ?? [], start, end, now)) kept.add(l.group);
+    else out.add(l.key);
+  }
+  for (const l of lanes) {
+    if (!set.has(l.key) || l.kind === "worker" || kept.has(l.key)) continue;
+    if (!activeIn(l, near.get(l.key) ?? [], start, end, now)) out.add(l.key);
+  }
+  return out;
+}
+
 // ---- Thin lanes ----
 
 /** A worker lane's height, and a thin one's, in px at zoom 1. A thin lane holds one line of its name at 11 px. */

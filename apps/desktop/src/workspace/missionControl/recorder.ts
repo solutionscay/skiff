@@ -115,6 +115,11 @@ function keptSpan(): number | null {
 }
 const keepSpan = (span: number) => localStorage.setItem(SPAN_KEY, Number.isFinite(span) ? String(span) : "all");
 /** The sweep runs at most once a minute. */
+const QUIET_KEY = "skiff.recorder.quiet";
+/** The quiet lanes show: the person picked it in the footer. Default: they hide. */
+const keptQuiet = () => localStorage.getItem(QUIET_KEY) === "show";
+const keepQuiet = (show: boolean) => (show ? localStorage.setItem(QUIET_KEY, "show") : localStorage.removeItem(QUIET_KEY));
+
 const SWEEP = 60_000;
 const MSG_MAX = 120;
 
@@ -186,7 +191,10 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     b.dataset.span = String(v);
     return b;
   });
-  rangeBar.append(earlier, ...spanBtns, later);
+  // The quiet lanes: how many hide, a press shows them, the next hides them.
+  const quietBtn = h("button", "rec-quiet");
+  quietBtn.type = "button";
+  rangeBar.append(earlier, ...spanBtns, later, quietBtn);
   footName.append(label, rangeBar);
   const strip = h("div", "rec-strip");
   // The time scale (hour or day ticks with their labels), the session starts, the dimmed reach outside the window, now, and the window.
@@ -216,6 +224,13 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   /** The lanes that show: the set changes only at a window move, a session start and the sweep. */
   let set = new Set<string>();
   let lines: Line[] = [];
+  /** The quiet lanes show, as the footer's control says. */
+  let showQuiet = keptQuiet();
+  /** The quiet lanes of the window, and how many of them hide in each Host block. */
+  let quietCount = 0;
+  let hiddenBy = new Map<string, number>();
+  /** The pointer's y over the lanes, in client px; `null`: it is elsewhere. A new set keeps the lane under it in place. */
+  let pointerY: number | null = null;
   let thin = false;
   let lastRoom = -1;
   /** The Hosts of the last rebuild, by key; `framed`: each block has its head. */
@@ -533,7 +548,14 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   function updateSet(now: number) {
     const { start, end } = M.range(win, now);
     const known = new Set(lanes.map((l) => l.key));
-    const next = full ? M.laneSet(lanes, start, end, now) : M.joinSet(new Set([...set].filter((k) => known.has(k))), lanes, start, end, now);
+    const base = full ? M.laneSet(lanes, start, end, now) : M.joinSet(new Set([...set].filter((k) => known.has(k))), lanes, start, end, now);
+    // The quiet lanes hide. Between sweeps a quiet lane that shows stays, so no lane leaves while the window holds still.
+    const quiet = M.quietLanes(lanes, base, [...marks.values()].map((x) => x.mark), start, end, now);
+    const hide = showQuiet ? new Set<string>() : full ? quiet : new Set([...quiet].filter((k) => !set.has(k)));
+    quietCount = showQuiet ? quiet.size : hide.size;
+    hiddenBy = new Map();
+    for (const l of lanes) if (hide.has(l.key)) hiddenBy.set(l.host, (hiddenBy.get(l.host) ?? 0) + 1);
+    const next = hide.size ? new Set([...base].filter((k) => !hide.has(k))) : base;
     if (full) lastSweep = now;
     full = false;
     applySet(next);
@@ -545,8 +567,8 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     for (const hst of hostsNow.values()) {
       const key = framed ? hst.key : "";
       const own = shownLanes.filter((l) => l.host === key);
-      // A Host shows its head when one of its lanes shows, or while it is not up.
-      if (framed && (own.length || !hst.up)) out.push({ kind: "host", key: `host:${hst.key}`, host: hst.key });
+      // A Host shows its head when one of its lanes shows or hides as quiet, or while it is not up.
+      if (framed && (own.length || hiddenBy.get(key) || !hst.up)) out.push({ kind: "host", key: `host:${hst.key}`, host: hst.key });
       for (const l of own) out.push({ kind: "lane", key: l.key, lane: l, host: hst });
     }
     return out;
@@ -562,11 +584,19 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     const before = lines;
     const oldTops = new Map(before.map((l, i) => [l.key, tops[i] ?? 0]));
     const top0 = scroll.scrollTop;
-    const anchorAt = before.findIndex((_, i) => tops[i] + heights[i] > top0);
-    const anchor = anchorAt >= 0 ? before[anchorAt].key : null;
-    const anchorOff = anchorAt >= 0 ? top0 - tops[anchorAt] : 0;
     set = next;
     lines = linesFor(next);
+    // The scroll anchor: the lane under the pointer, else the first lane in view. When it leaves, the nearest lane that stays, below it first.
+    const ref = pointerY !== null ? pointerY - body.getBoundingClientRect().top : top0;
+    const at = before.findIndex((_, i) => tops[i] + heights[i] > ref);
+    const stays = new Set(lines.map((l) => l.key));
+    let anchorAt = -1;
+    if (at >= 0) {
+      for (let i = at; i < before.length && anchorAt < 0; i++) if (stays.has(before[i].key)) anchorAt = i;
+      for (let i = at - 1; i >= 0 && anchorAt < 0; i--) if (stays.has(before[i].key)) anchorAt = i;
+    }
+    const anchor = anchorAt >= 0 ? before[anchorAt].key : null;
+    const anchorOff = anchorAt >= 0 ? top0 - tops[anchorAt] : 0;
     const changed = before.map((l) => l.key).join("\n") !== lines.map((l) => l.key).join("\n");
     // A lit bracket whose row went passes the light to its lane; one whose lane leaves passes it as the lane would.
     const litMark = lit ? marks.get(lit) : undefined;
@@ -675,6 +705,8 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     el.setAttribute("aria-level", "1");
     const name = h("div", "rec-name mission-host-head");
     name.append(...(hostsNow.get(l.host)?.head() ?? []));
+    const hid = hiddenBy.get(l.host) ?? 0;
+    if (hid) name.append(h("span", "rec-host-quiet", tn("recorder.quietHost", hid)));
     el.setAttribute("aria-label", name.textContent ?? "");
     el.replaceChildren(name, h("div", "rec-time"));
   }
@@ -881,7 +913,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
         body.append(el);
       }
       if (l.kind === "host") {
-        const sig = JSON.stringify(["host", l.key, z(), framed]);
+        const sig = JSON.stringify(["host", l.key, z(), framed, hiddenBy.get(l.host) ?? 0]);
         if (sig !== n.sig) {
           n.sig = sig;
           drawHost(n.el, l);
@@ -1213,6 +1245,18 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     else pickSpan(Number(b.dataset.span));
     dom.focusBoard();
   });
+  quietBtn.addEventListener("click", () => {
+    showQuiet = !showQuiet;
+    keepQuiet(showQuiet);
+    moved();
+    dom.focusBoard();
+  });
+  scroll.addEventListener("pointermove", (e) => {
+    pointerY = e.clientY;
+  });
+  scroll.addEventListener("pointerleave", () => {
+    pointerY = null;
+  });
   /** The room at each end of the strip for an edge handle, and the least width of the window box, in px at zoom 1. */
   const NAV_ROOM = 16;
   const NAV_LEAST = 12;
@@ -1284,6 +1328,11 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       setAttr(b, "aria-pressed", String(v === span));
       b.classList.toggle("on", v === span);
     }
+    const qText = tn(showQuiet ? "recorder.quietShown" : "recorder.quietHidden", quietCount);
+    setText(quietBtn, qText);
+    setAttr(quietBtn, "aria-pressed", String(showQuiet));
+    quietBtn.disabled = !quietCount;
+    quietBtn.classList.toggle("on", showQuiet && quietCount > 0);
     earlier.disabled = to.s <= reachStart + 1;
     later.disabled = tail;
     stripNow.style.left = `${px(now)}px`;

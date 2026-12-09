@@ -936,3 +936,43 @@ test("Recorder keeps each Host's face when selection changes and lanes redraw", 
   }
   assert.deepEqual(initial, ["0:web", "1:web"]);
 });
+
+test("quiet lanes: a lane with no working, waiting or task in the window hides; a busy lane and a head with a busy worker stay", () => {
+  const log: M.SessionLog = {
+    sessions: [
+      sess("skweb", NOW - 5 * HOUR, { actor: "skipper:web" }),
+      sess("skapi", NOW - 5 * HOUR, { actor: "skipper:api", cwd: "/src/api" }),
+      sess("idle", NOW - 4 * HOUR),
+      sess("old", NOW - 4 * HOUR),
+      sess("now", NOW - 4 * HOUR),
+      sess("tasked", NOW - 4 * HOUR, { cwd: "/src/api", project: "api" }),
+    ],
+    transitions: [
+      tr("skweb", NOW - 5 * HOUR, "idle"), tr("skapi", NOW - 5 * HOUR, "idle"),
+      tr("idle", NOW - 4 * HOUR, "idle"),
+      tr("old", NOW - 4 * HOUR, "working"), tr("old", NOW - 30 * MIN, "idle"),
+      tr("now", NOW - 4 * HOUR, "idle"),
+      tr("tasked", NOW - 4 * HOUR, "idle"),
+    ],
+  };
+  const ls = lanes({ log, live: [
+    live("skweb", NOW - 5 * HOUR, { skipper: "web", state: "idle" }), live("skapi", NOW - 5 * HOUR, { skipper: "api", state: "idle", cwd: "/src/api" }),
+    live("idle", NOW - 4 * HOUR, { state: "idle" }), live("old", NOW - 4 * HOUR, { state: "idle" }), live("now", NOW - 4 * HOUR, { state: "waiting" }),
+    live("tasked", NOW - 4 * HOUR, { state: "idle", cwd: "/src/api" }),
+  ] });
+  const w = (id: string) => `w:${id}@${NOW - 4 * HOUR}`;
+  const set = M.laneSet(ls, NOW - 15 * MIN, NOW, NOW);
+  // The task on `tasked` is open: it ends at now.
+  const marks: M.MarkSpan[] = [{ lane: w("tasked"), from: "scope:api", start: NOW - 2 * HOUR, end: null }];
+  const quiet = M.quietLanes(ls, set, marks, NOW - 15 * MIN, NOW, NOW);
+  // `idle` is idle all through; `old` worked before the window; the web head is quiet, but its worker `now` waits now.
+  assert.deepEqual([...quiet].sort(), [w("idle"), w("old")].sort());
+  // An hour back, `old` worked: it shows. The task still holds `tasked` and its api head.
+  const back = M.quietLanes(ls, M.laneSet(ls, NOW - 2 * HOUR, NOW - HOUR, NOW), marks, NOW - 2 * HOUR, NOW - HOUR, NOW);
+  assert.deepEqual([...back].sort(), [w("idle")]);
+  // With no task, the api head and its worker are both quiet: the head goes too.
+  assert.deepEqual([...M.quietLanes(ls, set, [], NOW - 15 * MIN, NOW, NOW)].sort(), ["scope:api", w("idle"), w("old"), w("tasked")].sort());
+  // A send tick from a head in the window is activity of the head.
+  const sent = M.quietLanes(ls, set, [{ lane: w("idle"), from: "scope:api", start: NOW - 5 * MIN, end: NOW - 4 * MIN }], NOW - 15 * MIN, NOW, NOW);
+  assert.ok(!sent.has("scope:api") && !sent.has(w("idle")));
+});

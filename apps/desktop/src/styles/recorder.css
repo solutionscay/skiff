@@ -128,6 +128,11 @@ body.kbd .rec-line.lit:focus-within, body.kbd .mission:focus .rec-line.lit { out
 .rec-range-btn.on { font-weight: 600; color: var(--text); background: var(--sel); box-shadow: inset 0 -2px 0 var(--sel-bar); }
 .rec-range-btn:disabled { color: var(--text-dim); cursor: default; }
 .rec-range-btn svg { width: calc(10 * var(--u)); height: calc(10 * var(--u)); }
+/* The quiet control: how many lanes with no activity in the window hide. Pressed: they show. */
+.rec-quiet { flex: 0 0 auto; padding: 0 calc(10 * var(--u)); border: 0; background: var(--item); color: var(--text-3); font: 400 calc(12px * var(--zoom, 1)) var(--font); white-space: nowrap; cursor: pointer; }
+.rec-quiet:hover { color: var(--text); }
+.rec-quiet.on { color: var(--text); background: var(--sel); box-shadow: inset 0 -2px 0 var(--sel-bar); }
+.rec-quiet:disabled { color: var(--text-dim); cursor: default; }
 .rec-strip { position: relative; flex: 1; min-width: 0; overflow: hidden; cursor: crosshair; touch-action: none; background: var(--item); }
 /* The scale: a 1px line down the strip at each tick, its time or date in the top 20px. A day tick is stronger. */
 .rec-strip-scale { position: absolute; inset: 0; pointer-events: none; transform-origin: 0 0; }
@@ -173,6 +178,9 @@ body.kbd .rec-box:focus { outline: 1px solid var(--text); outline-offset: 2px; }
 .rec-host:hover { background-image: none; }
 .rec-host .rec-name { width: 100%; border-right: 0; gap: calc(8 * var(--u)); color: var(--text); }
 .rec-host .rec-name .mission-roll { margin-left: auto; }
+/* How many of the Host's lanes hide as quiet: at the row's end, after the rollup. */
+.rec-host-quiet { margin-left: auto; font: 400 calc(12px * var(--zoom, 1)) var(--font); color: var(--text-3); white-space: nowrap; }
+.rec-host .mission-roll ~ .rec-host-quiet { margin-left: 0; }
 .rec-host .rec-time { display: none; }
 .rec-lane:first-child, .rec-host + .rec-lane { border-top: 0; }
 
