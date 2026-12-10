@@ -51,7 +51,7 @@ use skiff_core::session::SessionState;
 use state::*;
 #[cfg(test)]
 use std::fs::File;
-pub use terminal::{desktop_notify, input_box_rows, read_rows, rows_of};
+pub use terminal::{desktop_notify, input_box_rows, read_rows, rows_above, rows_of};
 
 /// How often the ledger and the session list are read again without an event.
 const TICK: Duration = Duration::from_secs(2);

@@ -474,7 +474,7 @@ mod tests {
     use std::path::Path;
 
     use super::{agent_line, held, is_coordinator, numbered, skipper_question, unblock_failed, unblock_refusal, New};
-    use super::send::{paste_left, paste_seen, refusal, Miss, Seen};
+    use super::send::{self, empty_box, paste_left, refusal, Miss, Seen};
     use skiff_core::{
         config::{TaskRow, TaskTypes},
         project::AgentInfo,
@@ -702,6 +702,11 @@ mod tests {
         };
     }
 
+    /// What a paste shows when Claude Code's input box was empty before it.
+    fn paste_seen(before: &[String], after: &[String], text: &str) -> Seen {
+        send::paste_seen(before, after, text, true)
+    }
+
     fn exact(seen: &Seen) -> Option<bool> {
         match seen {
             Seen::Shown { exact, .. } => Some(*exact),
@@ -811,6 +816,96 @@ mod tests {
         let mut above = screen(&["each day. Draw one line for each day. Draw one line for each day. Write your result to result.md."]);
         above.extend(short);
         assert_eq!(paste_seen(&before, &above, &long), changed);
+    }
+
+    /// The same text in a pane of 40x24, where the count and the session's
+    /// name take most of the top border.
+    #[test]
+    fn a_paste_in_a_scrolled_box_of_a_narrow_pane_is_confirmed() {
+        let text = include_str!("../tests/fixtures/paste/claude-scrolled.txt");
+        let lines = |s: &str| screen(&s.lines().collect::<Vec<_>>());
+        let before = lines(include_str!("../tests/fixtures/paste/claude-scrolled-narrow.before"));
+        let after = lines(include_str!("../tests/fixtures/paste/claude-scrolled-narrow.after"));
+        let top = after.iter().find(|r| r.contains('↑')).unwrap();
+        assert_eq!(top, "─── ↑ 14 more ────────────── demo name ─");
+        let seen = paste_seen(&before, &after, text);
+        assert!(matches!(&seen, Seen::Shown { rows, exact: false } if rows.len() == 7), "{seen:?}");
+        let unnamed: Vec<String> = after.iter().map(|r| r.replace(" demo name ", "───────────")).collect();
+        assert!(matches!(paste_seen(&before, &unnamed, text), Seen::Shown { exact: false, .. }));
+    }
+
+    /// #366: only the last box on the screen confirms a scrolled paste.
+    /// Output that looks like its border does not confirm one, and does not
+    /// hide a real one.
+    #[test]
+    fn only_the_input_box_itself_confirms_a_scrolled_paste() {
+        let changed = Seen::Missed(Miss::BoxChanged);
+        let rule = "─".repeat(80);
+        let top = format!("─── ↑ 3 more {}", "─".repeat(67));
+        let tail = "B".repeat(64);
+        let text = format!("{}{tail}", "A".repeat(64));
+        let before = screen(&[&rule, "❯", &rule, "  ? for shortcuts"]);
+        let row = format!("  {tail}");
+        let confirmed = Seen::Shown { rows: screen(&[&row]), exact: false };
+        let real = [top.as_str(), &row, &rule, "  ? for shortcuts"];
+        assert_eq!(paste_seen(&before, &screen(&real), &text), confirmed);
+        // Output above the real box, which did not take the text: rows that
+        // only start as borders do, and a whole box.
+        let loose = ["─ ↑ +1 more ordinary tool output", &tail, "─ extra content, not a bottom border"];
+        for fake in [loose, [&top, &row, &rule]] {
+            let mut all = screen(&fake);
+            all.extend(screen(&[&rule, "❯ old draft", &rule]));
+            assert_eq!(paste_seen(&before, &all, &text), changed);
+        }
+        // Two matching borders: the real box is the lower one.
+        let mut two = screen(&[&top, "  other output"]);
+        two.extend(screen(&real));
+        assert_eq!(paste_seen(&before, &two, &text), confirmed);
+        // A border below the box does not stand in for it.
+        for below in ["─ ↑ 999 more later status", &top] {
+            let mut all = screen(&real);
+            all.push(below.to_string());
+            assert_eq!(paste_seen(&before, &all, &text), confirmed, "{below}");
+        }
+        // A row of the text that starts with `─` is no bottom border, and one
+        // that is missing at the end is missed.
+        let ruled = format!("{text}\n{}", "─".repeat(70));
+        assert_eq!(paste_seen(&before, &screen(&real), &ruled), changed);
+        let line = format!("  {}", "─".repeat(70));
+        let whole = screen(&[&top, &row, &line, &rule]);
+        assert!(matches!(paste_seen(&before, &whole, &ruled), Seen::Shown { .. }));
+        assert_eq!(paste_seen(&before, &screen(&[&top, &row, &line, "  more", &rule]), &text), changed);
+        // Rows are hidden below too, so the end does not show.
+        let bottom = top.replace('↑', "↓");
+        assert_eq!(paste_seen(&before, &screen(&[&top, &row, &bottom]), &text), changed);
+    }
+
+    /// #366: the hidden rows of a scrolled box can show a draft in front of
+    /// the text, so the box must be empty before the paste. Claude Code's dim
+    /// suggestion is no draft.
+    #[test]
+    fn a_scrolled_box_that_held_text_before_the_paste_is_not_confirmed() {
+        let claude = s("agent", SessionState::Idle, Some("claude"));
+        // The rows of real screens: 40 columns, in a session with a name.
+        let at = |mark: &str, input: &str| format!("\x1bc● Done.\r\n\x1b[38;2;136;136;136m{} demo name ─\x1b[0m\r\n{mark}\u{a0}{input}\x1b[0m\r\n{}\r\n  ? for shortcuts", "─".repeat(28), "─".repeat(40));
+        let empty = |s: &SessionInfo, screen: &str| empty_box(s, screen.as_bytes(), 40, 8);
+        let suggestion = "\x1b[0;2mTry \"create a util logging.py that…\"";
+        assert!(empty(&claude, &at("❯", "")));
+        assert!(empty(&claude, &at("❯", suggestion)));
+        // What an earlier send left: no key of the person, so no draft flag.
+        assert!(!empty(&claude, &at("❯", "old draft")));
+        assert!(!empty(&claude, &at("❯", "[Pasted text #1 +12 lines]")));
+        assert!(!empty(&claude, &at("!", suggestion)));
+        assert!(!empty(&claude, "\x1bc● Done."));
+        // The person's keys, and another agent.
+        assert!(!empty(&SessionInfo { draft: true, ..claude.clone() }, &at("❯", "")));
+        let plain = at("❯", "").replace(" demo name ─", &"─".repeat(12));
+        assert!(empty(&claude, &plain));
+        assert!(!empty(&s("agent", SessionState::Idle, Some("grok")), &plain));
+        // The same screens confirm the paste only after an empty box.
+        let (before, after, text) = capture!("claude-scrolled");
+        assert!(matches!(send::paste_seen(&before, &after, text, true), Seen::Shown { .. }));
+        assert_eq!(send::paste_seen(&before, &after, text, false), Seen::Missed(Miss::BoxChanged));
     }
 
     /// Each Claude Code capture of the repro (#300) is confirmed, and the box
