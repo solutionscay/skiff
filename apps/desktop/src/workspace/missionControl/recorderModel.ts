@@ -1151,6 +1151,12 @@ export interface LabelSizes {
   space: number;
 }
 
+/** A span of a lane that no label may cover, in px from the window's start. */
+export type Span = Pick<Seg, "x0" | "x1">;
+
+/** The spans that a lane's bars and brackets take. Idle is the thin line a label sits on, and a range not read yet holds no state: both are clear. */
+export const takenSpans = (segs: readonly Seg[], brackets: readonly Span[]): Span[] => [...segs.filter((s) => s.state !== "idle" && s.state !== "unread"), ...brackets];
+
 /**
  * The labels of one lane. All or nothing: a label draws only where its title
  * fits whole, or, for a long title, with at least `cutMin` px of it before
@@ -1158,23 +1164,28 @@ export interface LabelSizes {
  * the lit one first, then waits and "stalled", then tasks newest first, and
  * a label that would touch one already placed does not draw. Its bracket
  * stays. Each placed label then takes the room up to the next one, and the
- * other words fill it, tier 1 before tier 2, each whole or not at all.
+ * other words fill it, tier 1 before tier 2, each whole or not at all. A
+ * label's room ends where the next of the `spans` (`takenSpans`) starts.
  */
-export function planLabels(cands: readonly LabelCand[], tw: number, sz: LabelSizes): LabelPlan[] {
+export function planLabels(cands: readonly LabelCand[], tw: number, sz: LabelSizes, spans: readonly Span[] = []): LabelPlan[] {
+  // Where the clear room after a mark ends. A span that ends at the mark is before it.
+  const clear = (x: number) => spans.reduce((to, s) => (s.x1 > x + 0.01 ? Math.min(to, Math.max(x, s.x0)) : to), tw);
   const need = (c: LabelCand) => sz.pad + (c.parts[0].w <= sz.cutMin ? c.parts[0].w : sz.cutMin);
   const order = [...cands].filter((c) => c.parts.length && c.parts[0].tier === 0).sort((a, b) => b.prio - a.prio || b.order - a.order || b.x - a.x);
-  const taken: { c: LabelCand; x0: number; x1: number }[] = [];
+  const taken: { c: LabelCand; x0: number; x1: number; to: number }[] = [];
   for (const c of order) {
     const x0 = c.x;
     const x1 = c.x + need(c);
     if (x0 < 0 || x1 > tw) continue;
+    const to = clear(x0);
+    if (x1 > to) continue;
     if (taken.some((t) => x0 < t.x1 + sz.space && t.x0 < x1 + sz.space)) continue;
-    taken.push({ c, x0, x1 });
+    taken.push({ c, x0, x1, to });
   }
   taken.sort((a, b) => a.x0 - b.x0);
-  return taken.map(({ c }, i) => {
+  return taken.map(({ c, to }, i) => {
     const next = taken[i + 1];
-    const room = Math.min(next ? next.x0 - sz.space : tw, tw) - c.x;
+    const room = Math.min(next ? next.x0 - sz.space : to, to) - c.x;
     const avail = room - sz.pad;
     const title = c.parts[0];
     if (title.w > avail) return { key: c.key, x: c.x, room, parts: [title], cut: true };
