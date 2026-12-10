@@ -1132,6 +1132,8 @@ export interface LabelCand {
   order: number;
   /** The title first, then the other words in the order they show. */
   parts: LabelPart[];
+  /** A finished task's icon, in px wide: it draws alone where the title does not fit. */
+  icon?: number;
 }
 
 /** A label as it draws: its room, the words that fit, and whether the title is cut with an ellipsis. */
@@ -1141,6 +1143,8 @@ export interface LabelPlan {
   room: number;
   parts: LabelPart[];
   cut: boolean;
+  /** The icon alone, with no words. */
+  icon?: boolean;
 }
 
 /** The label's sizes in px: its side padding in all, the gap between words, the least room for a cut title, the space between labels. */
@@ -1151,11 +1155,25 @@ export interface LabelSizes {
   space: number;
 }
 
-/** A span of a lane that no label may cover, in px from the window's start. */
-export type Span = Pick<Seg, "x0" | "x1">;
+/** A span of a lane that no label's words may cover, in px from the window's start. A bar has its state. */
+export type Span = Pick<Seg, "x0" | "x1"> & Partial<Pick<Seg, "state">>;
 
 /** The spans that a lane's bars and brackets take. Idle is the thin line a label sits on, and a range not read yet holds no state: both are clear. */
 export const takenSpans = (segs: readonly Seg[], brackets: readonly Span[]): Span[] => [...segs.filter((s) => s.state !== "idle" && s.state !== "unread"), ...brackets];
+
+/**
+ * Where a finished task's icon, `w` px wide, goes: from the task's end at
+ * `x`, over the bar that goes on there. It covers no wait: before a wait that
+ * starts in its slot it moves back to end at the wait's start. `null`: there
+ * is no such place, as for a task that ended in a wait.
+ */
+function iconSlot(x: number, w: number, spans: readonly Span[]): number | null {
+  const waits = (at: number) => spans.filter((s) => s.state === "waiting" && s.x1 > at + 0.01 && s.x0 < at + w - 0.01);
+  const hit = waits(x);
+  if (!hit.length) return x;
+  const first = Math.min(...hit.map((s) => s.x0));
+  return first < x - 0.01 || waits(first - w).length ? null : first - w;
+}
 
 /**
  * The labels of one lane. All or nothing: a label draws only where its title
@@ -1165,25 +1183,30 @@ export const takenSpans = (segs: readonly Seg[], brackets: readonly Span[]): Spa
  * a label that would touch one already placed does not draw. Its bracket
  * stays. Each placed label then takes the room up to the next one, and the
  * other words fill it, tier 1 before tier 2, each whole or not at all. A
- * label's room ends where the next of the `spans` (`takenSpans`) starts.
+ * label's room ends where the next of the `spans` (`takenSpans`) starts. A
+ * finished task whose title does not draw tries its icon (`iconSlot`), in
+ * the same order and with the same space to the others.
  */
 export function planLabels(cands: readonly LabelCand[], tw: number, sz: LabelSizes, spans: readonly Span[] = []): LabelPlan[] {
   // Where the clear room after a mark ends. A span that ends at the mark is before it.
   const clear = (x: number) => spans.reduce((to, s) => (s.x1 > x + 0.01 ? Math.min(to, Math.max(x, s.x0)) : to), tw);
   const need = (c: LabelCand) => sz.pad + (c.parts[0].w <= sz.cutMin ? c.parts[0].w : sz.cutMin);
   const order = [...cands].filter((c) => c.parts.length && c.parts[0].tier === 0).sort((a, b) => b.prio - a.prio || b.order - a.order || b.x - a.x);
-  const taken: { c: LabelCand; x0: number; x1: number; to: number }[] = [];
+  const taken: { c: LabelCand; x0: number; x1: number; to: number; icon: boolean }[] = [];
+  const free = (x0: number, x1: number) => x0 >= 0 && x1 <= tw && !taken.some((t) => x0 < t.x1 + sz.space && t.x0 < x1 + sz.space);
   for (const c of order) {
-    const x0 = c.x;
+    const to = clear(c.x);
     const x1 = c.x + need(c);
-    if (x0 < 0 || x1 > tw) continue;
-    const to = clear(x0);
-    if (x1 > to) continue;
-    if (taken.some((t) => x0 < t.x1 + sz.space && t.x0 < x1 + sz.space)) continue;
-    taken.push({ c, x0, x1, to });
+    if (x1 <= to && free(c.x, x1)) {
+      taken.push({ c, x0: c.x, x1, to, icon: false });
+      continue;
+    }
+    const at = c.icon ? iconSlot(c.x, c.icon, spans) : null;
+    if (at !== null && free(at, at + c.icon!)) taken.push({ c, x0: at, x1: at + c.icon!, to: at + c.icon!, icon: true });
   }
   taken.sort((a, b) => a.x0 - b.x0);
-  return taken.map(({ c, to }, i) => {
+  return taken.map(({ c, x0, to, icon }, i) => {
+    if (icon) return { key: c.key, x: x0, room: to - x0, parts: [], cut: false, icon };
     const next = taken[i + 1];
     const room = Math.min(next ? next.x0 - sz.space : to, to) - c.x;
     const avail = room - sz.pad;

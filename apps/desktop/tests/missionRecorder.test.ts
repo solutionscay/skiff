@@ -432,6 +432,24 @@ test("a past wait's label keeps off the work and the bracket after it, and draws
   assert.deepEqual(plan("idle", [M.bracketOf({ start: since, end: null }, start, end, NOW, tw, least)!]), [], "not over a task bracket");
 });
 
+test("a finished task shows its name over the idle line after it, and its icon alone where the session works on; the icon covers no wait (#364)", () => {
+  const start = NOW - 40 * MIN;
+  const ended = NOW - 20 * MIN;
+  const tw = 1680;
+  const plan = (points: M.Point[]) => {
+    const run: M.Run = { key: "r", id: "r", gen: start, start, end: null, lost: false, points: [{ at: start, state: "working" }, ...points] };
+    const { segs } = M.barOf(run, start, NOW, NOW, tw, M.minBar(40 * MIN))!;
+    const x = M.bracketOf({ start: start + MIN, end: ended }, start, NOW, NOW, tw, 4)!;
+    const cand: M.LabelCand = { key: "t", x: x.x1, prio: 1, order: start, parts: [part("title", "Deploy API 3.0", 0)], icon: 10 };
+    return M.planLabels([cand], tw, SZ, M.takenSpans(segs, [x])).map((p) => [p.icon ? "icon" : p.parts[0].text, Math.round(p.x), p.icon ? p.room : 0]);
+  };
+  assert.deepEqual(plan([{ at: ended, state: "idle" }]), [["Deploy API 3.0", 840, 0]]);
+  assert.deepEqual(plan([]), [["icon", 840, 10]], "at the seam, over the work that goes on");
+  // A wait 5 s (3.5 px) after the end: the slot ends at the wait. A wait over the end: no icon.
+  assert.deepEqual(plan([{ at: ended + 5000, state: "waiting" }]), [["icon", 834, 10]]);
+  assert.deepEqual(plan([{ at: ended - 5000, state: "waiting" }]), []);
+});
+
 test("labels: a short title fits whole or does not draw; tier 2 words drop before tier 1; the lit label claims its room first", () => {
   const c = (key: string, x: number, parts: M.LabelPart[], prio = 1, order = x): M.LabelCand => ({ key, x, prio, order, parts });
   // "repo" needs 12 + 28 px: with 30 px before the next label, it does not draw.
