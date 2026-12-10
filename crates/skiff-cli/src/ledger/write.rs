@@ -533,7 +533,7 @@ pub(super) async fn send_row(socket: &Path, db: &Connection, row: &Row, o: SendO
     let (bytes, sha) = delivery::identity(&text);
     let held = match sent.exact {
         Some(true) => ", box: exact",
-        Some(false) => ", box: start",
+        Some(false) => ", box: not exact",
         None => "",
     };
     println!("delivery {attempt}: {bytes} bytes, sha256 {}, {}{held}", &sha[..12], e.word());

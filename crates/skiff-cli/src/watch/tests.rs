@@ -115,6 +115,19 @@ fn finds_the_input_box() {
     assert_eq!(found(&["done.", &rule, "❯ fix the", "  tests", &rule], "claude"), Some(2..4));
     assert_eq!(found(&["$ ls", "a b"], "claude"), None);
     assert_eq!(found(&["text", "› hello", ""], "codex"), Some(1..2));
+    // Claude Code in 40 columns: the count and the session's name in the top
+    // border, and a pasted rule in the box.
+    let named = "──────────────────── a longer demo name ─";
+    assert_eq!(found(&["done.", named, "❯", &rule, "  ? for shortcuts"], "claude"), Some(2..3));
+    let counted = "─── ↑ 14 more ────────────── demo name ─";
+    let pasted = format!("  {}", "─".repeat(36));
+    assert_eq!(found(&["done.", counted, "  one", &pasted, "  two", &rule], "claude"), Some(2..5));
+    // A scrolled box of 17 rows in a pane of 44.
+    let mut tall = vec![""; 24];
+    tall.push(counted);
+    tall.extend(["  text"; 17]);
+    tall.extend([rule.as_str(), "  ? for shortcuts"]);
+    assert_eq!(found(&tall, "claude"), Some(25..42));
 }
 
 /// A line that waits is logged once per reason, and shows as the failure

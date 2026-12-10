@@ -4,7 +4,7 @@ use anyhow::{bail, Context, Result};
 use skiff_client::Client;
 use skiff_core::session::{Gate, Refusal, Role, SessionInfo, SessionState};
 
-use crate::{print, resolve, watch};
+use crate::{peek, print, resolve, watch};
 
 /// Why `send` must not type into `s`, as an exit code and a message.
 /// `here` is `SKIFF_SESSION`; `caller_shell` is the caller's `SHELL`.
@@ -149,6 +149,7 @@ pub struct Outcome {
     pub unconfirmed: Option<Unconfirmed>,
     /// A confirmed paste: true when the input box held all of the text and
     /// nothing else, or one paste placeholder whose line count fits it.
+    /// False when Skiff did not see that, as in a scrolled input box.
     pub exact: Option<bool>,
 }
 
@@ -175,8 +176,9 @@ pub async fn send(c: &Client, arg: &str, o: Send<'_>) -> Result<i32> {
 /// the paste and the Enter.
 ///
 /// To a known agent, a send has two steps, each confirmed before the next:
-/// the paste shows on the screen, then Enter starts a turn. Skiff does not
-/// guess whether the input box holds text before it pastes.
+/// the paste shows on the screen, then Enter starts a turn. Text in the input
+/// box before the paste refuses nothing. It only limits what confirms the
+/// paste: see [`empty_box`].
 pub async fn send_to(c: &Client, s: &SessionInfo, o: Send<'_>) -> Result<i32> {
     Ok(send_to_outcome(c, s, o).await?.code)
 }
@@ -237,7 +239,9 @@ pub async fn agent_send(c: &Client, s: &SessionInfo, data: Vec<u8>, text: &str, 
 /// [`agent_send`], with what its screen checks found.
 pub async fn agent_send_outcome(c: &Client, s: &SessionInfo, data: Vec<u8>, text: &str, enter: bool) -> Result<Outcome> {
     let who = format!("{} ({})", resolve::display_name(s), print::short_id(&s.id));
-    let before = watch::read_rows(c, &s.id).await?;
+    let (data_before, cols, rows) = peek::snapshot(c, &s.id).await?;
+    let before = watch::rows_of(&data_before, cols, rows);
+    let empty = empty_box(s, &data_before, cols, rows);
     // 1. The paste, alone. Enter waits for the screen to show it. skiffd
     // types it only into a session that can take a task now.
     let typed = !data.is_empty();
@@ -249,7 +253,7 @@ pub async fn agent_send_outcome(c: &Client, s: &SessionInfo, data: Vec<u8>, text
         }
     }
     let (pasted, after, exact) = if typed {
-        match paste_shows(c, &s.id, &before, text).await? {
+        match paste_shows(c, &s.id, &before, text, empty).await? {
             (Seen::Shown { rows, exact }, after) => (rows, after, Some(exact)),
             (Seen::Missed(miss), _) => {
                 let what = match miss {
@@ -315,13 +319,14 @@ const ENTER_WAIT: Duration = Duration::from_secs(10);
 const SCREEN_POLL: Duration = Duration::from_millis(250);
 
 /// Reads the screen until the paste of `text` shows, or [`PASTE_WAIT`]
-/// ends. Returns what the last read showed, and that screen.
-async fn paste_shows(c: &Client, id: &str, before: &[String], text: &str) -> Result<(Seen, Vec<String>)> {
+/// ends. Returns what the last read showed, and that screen. `empty`: see
+/// [`paste_seen`].
+async fn paste_shows(c: &Client, id: &str, before: &[String], text: &str, empty: bool) -> Result<(Seen, Vec<String>)> {
     let deadline = tokio::time::Instant::now() + PASTE_WAIT;
     loop {
         tokio::time::sleep(SCREEN_POLL).await;
         let now = watch::read_rows(c, id).await?;
-        let seen = paste_seen(before, &now, text);
+        let seen = paste_seen(before, &now, text, empty);
         if matches!(seen, Seen::Shown { .. }) || tokio::time::Instant::now() >= deadline {
             return Ok((seen, now));
         }
@@ -341,20 +346,46 @@ pub(super) enum Seen {
 /// tell it from a suggestion or a hint.
 const HEAD: usize = 64;
 
-/// What `after` shows of the paste of `text`, against `before`. It reads
-/// the whole screen, the same for every program: Skiff looks for the change
-/// it caused, and needs no knowledge of where a program draws its input.
+/// The input box of Claude Code in `s` held nothing on this snapshot, taken
+/// before a paste. Only then can a scrolled box confirm the paste: its hidden
+/// rows could show a draft in front of the text.
+///
+/// [`SessionInfo::draft`] knows what a person typed. The screen also shows
+/// text that a program left, as a send that stopped before its Enter. Claude
+/// Code draws a suggestion in an empty box dim, and a draft or a paste
+/// placeholder not: [`peek::render`] leaves the dim text out. False when the
+/// box is not found.
+pub(super) fn empty_box(s: &SessionInfo, data: &[u8], cols: u16, rows: u16) -> bool {
+    let agent = s.foreground_program.as_deref().map(basename).unwrap_or("");
+    if agent != CLAUDE || s.draft {
+        return false;
+    }
+    let Some(range) = watch::input_box_rows(&watch::rows_of(data, cols, rows), agent) else { return false };
+    let shown = peek::render(data, cols, rows, None, Some(agent));
+    shown.get(range).is_some_and(|rows| solid(&rows.concat()) == "❯")
+}
+
+/// The one agent whose scrolled input box Skiff can read.
+const CLAUDE: &str = "claude";
+
+/// What `after` shows of the paste of `text`, against `before`. The start of
+/// the text and a placeholder count anywhere on the screen, the same for
+/// every program: Skiff looks for the change it caused, and needs no
+/// knowledge of where a program draws its input.
 ///
 /// Each screen is joined into one string without whitespace and box-drawing
 /// characters, so a wrap at any column, an indent and a frame do not count;
 /// the text is flattened the same way. The paste shows when the screen
 /// holds the text's first [`HEAD`] characters more times than before, or
-/// more paste placeholders than before.
+/// more paste placeholders than before. An input box that scrolled hides
+/// the start: there, its end counts (see [`scrolled_rows`]), only with
+/// `empty`, when Claude Code's box held nothing before (see [`empty_box`]).
 ///
 /// `rows`: the new rows that hold a part of the text, or the placeholder.
 /// `exact`: those rows, joined, are the text and no other new row holds
-/// part of it twice; or the placeholder's count fits the text.
-pub(super) fn paste_seen(before: &[String], after: &[String], text: &str) -> Seen {
+/// part of it twice; or the placeholder's count fits the text. Never for a
+/// scrolled box: its hidden rows can hold other text.
+pub(super) fn paste_seen(before: &[String], after: &[String], text: &str, empty: bool) -> Seen {
     let want = flat(text);
     let head: String = want.chars().take(HEAD).collect();
     let (was, now) = (flat_rows(before), flat_rows(after));
@@ -362,6 +393,9 @@ pub(super) fn paste_seen(before: &[String], after: &[String], text: &str) -> See
     let holds = !head.is_empty() && now.matches(head.as_str()).count() > was.matches(head.as_str()).count();
     let token = (placeholders(&now).len() > placeholders(&was).len()).then(|| new.iter().find_map(|r| placeholders(&flat(r)).into_iter().next())).flatten();
     if !holds && token.is_none() {
+        if let Some(rows) = empty.then(|| scrolled_rows(after, &new, text, &was, &now)).flatten() {
+            return Seen::Shown { rows, exact: false };
+        }
         return Seen::Missed(if now != was { Miss::BoxChanged } else { Miss::NoChange });
     }
     // The rows the paste drew: a part of the text, or the placeholder.
@@ -380,6 +414,44 @@ pub(super) fn paste_seen(before: &[String], after: &[String], text: &str) -> See
         rows = new;
     }
     Seen::Shown { rows, exact }
+}
+
+/// The visible rows of Claude Code's input box that scrolled to the end of
+/// the paste of `text`. Its top border counts the rows above them:
+/// `─── ↑ 2 more ───`. All of this must hold:
+///
+/// - the last box on the screen has that count in its top border, and the
+///   border is new. Its bottom border is a full rule: one with a count of
+///   rows below (`─── ↓ 2 more ───`) does not show the end;
+/// - all the visible rows, joined without whitespace, are the end of the
+///   text, with [`HEAD`] characters or more that are not box-drawing;
+/// - the screen holds the text's last [`HEAD`] characters more times than before;
+/// - the rest of the text fits in the hidden rows. If it does not, a part is missing.
+///
+/// Skiff cannot read the hidden rows. A small part of the text that is
+/// missing there, when the rest still fits the count, is not seen.
+///
+/// `was` and `now` are the flattened screens, `new` the new rows of `after`.
+fn scrolled_rows(after: &[String], new: &[String], text: &str, was: &str, now: &str) -> Option<Vec<String>> {
+    let end: Vec<char> = flat(text).chars().collect();
+    let tail: String = end[end.len().saturating_sub(HEAD)..].iter().collect();
+    if tail.is_empty() || now.matches(tail.as_str()).count() <= was.matches(tail.as_str()).count() {
+        return None;
+    }
+    let range = watch::input_box_rows(after, CLAUDE)?;
+    let (top, bottom) = (&after[range.start - 1], &after[range.end]);
+    let hidden = watch::rows_above(top)?;
+    let width = bottom.chars().count();
+    if !new.contains(top) || width < top.chars().count() || !bottom.chars().all(|c| c == '─') {
+        return None;
+    }
+    let rows = &after[range];
+    // Box-drawing characters count here: this box has no frame at its sides,
+    // so they are the text's.
+    let (want, seen) = (solid(text), solid(&rows.concat()));
+    let rest = want.strip_suffix(seen.as_str())?;
+    let shown = flat(&seen).chars().count() >= HEAD && rest.chars().count() <= hidden.saturating_mul(width);
+    shown.then(|| rows.iter().filter(|r| !flat(r).is_empty()).cloned().collect())
 }
 
 /// Each new occurrence of a non-blank row of `after`, in order: a row that
@@ -411,6 +483,11 @@ fn unmarked(flat: &str) -> &str {
 /// it however a program wraps, indents or frames it.
 fn flat(s: &str) -> String {
     s.chars().filter(|c| !c.is_whitespace() && !('\u{2500}'..='\u{259f}').contains(c)).collect()
+}
+
+/// The text without whitespace.
+fn solid(s: &str) -> String {
+    s.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
 /// A paste placeholder: Claude Code's `[Pasted text #1 +12 lines]`,
