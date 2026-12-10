@@ -385,6 +385,29 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     return out;
   }
 
+  /**
+   * A finished task's icon, where its label has no room: the result icon,
+   * dashed with no result file, with the bracket's words. `words`: write them
+   * again; a new icon always has them.
+   */
+  function taskIcon(el: HTMLElement, x: MarkInfo, now: number, words: boolean) {
+    const file = !!x.r.result_exists;
+    const sig = JSON.stringify(["icon", x.mark.key, file]);
+    if (el.dataset.sig !== sig) {
+      el.dataset.sig = sig;
+      const b = h("button", file ? "rec-result" : "rec-nofile");
+      b.type = "button";
+      b.tabIndex = -1;
+      b.innerHTML = RESULT_ICON;
+      b.dataset.key = x.mark.key;
+      el.replaceChildren(b);
+    } else if (!words) return;
+    const said = markSaid(x, now);
+    const b = el.firstElementChild as HTMLElement;
+    setAttr(b, "aria-label", said.join(", "));
+    setAttr(b, "title", said.join(" · "));
+  }
+
   /** A task's label after its bracket: the words its plan keeps. Built again only when they change. */
   function taskLabel(el: HTMLElement, x: MarkInfo, plan: M.LabelPlan) {
     const parts = plan.parts as Part[];
@@ -805,21 +828,24 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       setAttr(el, "title", said.join(" · "));
     });
     // Labels: none on a thin lane. A wait's kind after its span; a task's words after its bracket; "stalled" after a working bar, now only.
-    // All or nothing, and one label for each span of room (`planLabels`).
+    // All or nothing, one label for each span of room, and none over a bar or a bracket. A finished task with no room has its icon (`planLabels`).
     const cands: (M.LabelCand & { cls: string; mark?: MarkInfo })[] = [];
+    const spans = M.takenSpans(segs, placed.map((p) => p.x));
     const one = (text: string, cls: string): Part[] => [{ id: "text", text, tier: 0, w: textW(text), cls }];
     if (!(l.kind === "worker" && thin) && !margin) {
       const liveBar = l.live ? bars.find((b) => b.run.end === null && b.run.id === l.live!.id) : null;
       const lastSeg = liveBar?.segs[liveBar.segs.length - 1];
-      if (liveBar && lastSeg?.state === "working" && l.live?.program_status?.stalled) cands.push({ key: "stalled", x: liveBar.x1, prio: 2, order: now, parts: one(t("recorder.stalled"), "rec-label"), cls: "rec-label" });
-      for (const b of bars) for (const sg of b.segs) if (sg.state === "waiting") cands.push({ key: `w:${sg.from}`, x: sg.x1, prio: 2, order: sg.from, parts: one(waitText(sg), "rec-label w"), cls: "rec-label w" });
+      // What is open now has its label after all the lane's marks: a bar or a bracket at its least width ends a few px after now.
+      const tip = Math.max(0, ...spans.map((s) => s.x1));
+      if (liveBar && lastSeg?.state === "working" && l.live?.program_status?.stalled) cands.push({ key: "stalled", x: tip, prio: 2, order: now, parts: one(t("recorder.stalled"), "rec-label"), cls: "rec-label" });
+      for (const b of bars) for (const sg of b.segs) if (sg.state === "waiting") cands.push({ key: `w:${sg.from}`, x: sg === lastSeg ? tip : sg.x1, prio: 2, order: sg.from, parts: one(waitText(sg), "rec-label w"), cls: "rec-label w" });
       for (const { m, x } of placed) {
         const info = marks.get(m.key);
-        if (info && !x.open1) cands.push({ key: m.key, x: x.x1, prio: m.key === lit ? 3 : 1, order: m.start, parts: markParts(info), cls: "rec-label t", mark: info });
+        if (info && !x.open1) cands.push({ key: m.key, x: m.end === null ? tip : x.x1, prio: m.key === lit ? 3 : 1, order: m.start, parts: markParts(info), cls: "rec-label t", mark: info, icon: m.end === null ? undefined : 10 * z() });
       }
     }
     const byKey = new Map(cands.map((c) => [c.key, c]));
-    const fit = M.planLabels(cands, tw, labelSizes());
+    const fit = M.planLabels(cands, tw, labelSizes(), spans);
     const tplaces = fit.filter((p) => byKey.get(p.key)!.mark);
     const places = fit.filter((p) => !byKey.get(p.key)!.mark);
     pool(n.tlabels, tplaces.length, n.track, "rec-label t");
@@ -827,7 +853,10 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       const el = n.tlabels[i];
       el.style.left = `${p.x}px`;
       el.style.maxWidth = `${p.room}px`;
-      taskLabel(el, byKey.get(p.key)!.mark!, p);
+      const cls = p.icon ? "rec-label t icon" : "rec-label t";
+      if (el.className !== cls) el.className = cls;
+      if (p.icon) taskIcon(el, byKey.get(p.key)!.mark!, now, words);
+      else taskLabel(el, byKey.get(p.key)!.mark!, p);
     });
     pool(n.labels, places.length, n.track, "rec-label");
     places.forEach((p, i) => {
@@ -1568,9 +1597,9 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   body.addEventListener("pointerleave", () => (hover = false));
   body.addEventListener("click", (e) => {
     const target = e.target as HTMLElement;
-    // The result chip opens the result; a bracket lights and does its row's click.
+    // The result chip opens the result; a bracket, or a task's icon with no file, lights and does its row's click.
     const chip = target.closest<HTMLElement>(".rec-result");
-    const task = chip ?? target.closest<HTMLElement>(".rec-task");
+    const task = chip ?? target.closest<HTMLElement>(".rec-task, .rec-nofile");
     if (task?.dataset.key && marks.has(task.dataset.key)) {
       e.stopPropagation();
       dom.focusBoard();

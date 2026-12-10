@@ -110,8 +110,6 @@ test("past waits come from the log at their true length, with their kind; a lane
   assert.ok(Math.abs(wait.x1 - wait.x0 - (7 * MIN / (end - start)) * tw) < 0.01);
   assert.equal(bar.lost, true);
   assert.ok(Math.abs(bar.x1 - (1.5 * HOUR / (end - start)) * tw) < 0.01, "the bar ends at the exit");
-  const waitCands = bar.segs.filter((x) => x.state === "waiting").map((x) => ({ key: "w", x: x.x1, prio: 2, order: x.from, parts: [{ id: "text", text: "permission: Bash", tier: 0 as const, w: 112 }] }));
-  assert.deepEqual(M.planLabels(waitCands, tw, { pad: 12, gap: 6, cutMin: 80, space: 8 }).map((p) => p.key), ["w"]);
 });
 
 test("minimum widths: a 5-second session shows in a 10-hour window, a short wait keeps 2 px, a short span merges into the stronger neighbor", () => {
@@ -413,6 +411,43 @@ test("an 11-day window with dense tasks: no two labels overlap on a lane, and no
     else assert.equal(p.parts[0], c.parts[0]);
     for (const x of p.parts) assert.ok(c.parts.includes(x), "each word whole");
   }
+});
+
+test("a past wait's label keeps off the work and the bracket after it, and draws over the idle line (#364)", () => {
+  const since = NOW - 3 * MIN;
+  const resumed = NOW - MIN;
+  const { start, end } = M.range({ follow: true, len: 40 * MIN, at: NOW }, NOW);
+  const tw = 1780;
+  const least = M.minBar(end - start);
+  const plan = (next: "working" | "idle", brackets: M.BracketX[] = []) => {
+    const log: M.SessionLog = { sessions: [sess("w", NOW - HOUR)], transitions: [tr("w", NOW - HOUR, "working"), tr("w", since, "waiting", { kind: "permission" }), tr("w", resumed, next)] };
+    const lane = lanes({ log, asOf: NOW, live: [live("w", NOW - HOUR, { state: next })] }).find((l) => l.kind === "worker")!;
+    const { segs } = M.barOf(lane.runs[0], start, end, NOW, tw, least)!;
+    assert.deepEqual(segs.map((s) => s.state), ["working", "waiting", next]);
+    const cand: M.LabelCand = { key: "w", x: segs[1].x1, prio: 2, order: since, parts: [part("text", "permission: permission prompt", 0)] };
+    return M.planLabels([cand], tw, SZ, M.takenSpans(segs, brackets)).map((p) => p.key);
+  };
+  assert.deepEqual(plan("working"), [], "not over the working bar");
+  assert.deepEqual(plan("idle"), ["w"], "the idle line is clear room");
+  assert.deepEqual(plan("idle", [M.bracketOf({ start: since, end: null }, start, end, NOW, tw, least)!]), [], "not over a task bracket");
+});
+
+test("a finished task shows its name over the idle line after it, and its icon alone where the session works on; the icon covers no wait (#364)", () => {
+  const start = NOW - 40 * MIN;
+  const ended = NOW - 20 * MIN;
+  const tw = 1680;
+  const plan = (points: M.Point[]) => {
+    const run: M.Run = { key: "r", id: "r", gen: start, start, end: null, lost: false, points: [{ at: start, state: "working" }, ...points] };
+    const { segs } = M.barOf(run, start, NOW, NOW, tw, M.minBar(40 * MIN))!;
+    const x = M.bracketOf({ start: start + MIN, end: ended }, start, NOW, NOW, tw, 4)!;
+    const cand: M.LabelCand = { key: "t", x: x.x1, prio: 1, order: start, parts: [part("title", "Deploy API 3.0", 0)], icon: 10 };
+    return M.planLabels([cand], tw, SZ, M.takenSpans(segs, [x])).map((p) => [p.icon ? "icon" : p.parts[0].text, Math.round(p.x), p.icon ? p.room : 0]);
+  };
+  assert.deepEqual(plan([{ at: ended, state: "idle" }]), [["Deploy API 3.0", 840, 0]]);
+  assert.deepEqual(plan([]), [["icon", 840, 10]], "at the seam, over the work that goes on");
+  // A wait 5 s (3.5 px) after the end: the slot ends at the wait. A wait over the end: no icon.
+  assert.deepEqual(plan([{ at: ended + 5000, state: "waiting" }]), [["icon", 834, 10]]);
+  assert.deepEqual(plan([{ at: ended - 5000, state: "waiting" }]), []);
 });
 
 test("labels: a short title fits whole or does not draw; tier 2 words drop before tier 1; the lit label claims its room first", () => {
