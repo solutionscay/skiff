@@ -149,6 +149,7 @@ pub struct Outcome {
     pub unconfirmed: Option<Unconfirmed>,
     /// A confirmed paste: true when the input box held all of the text and
     /// nothing else, or one paste placeholder whose line count fits it.
+    /// False when Skiff did not see that, as in a scrolled input box.
     pub exact: Option<bool>,
 }
 
@@ -349,11 +350,13 @@ const HEAD: usize = 64;
 /// characters, so a wrap at any column, an indent and a frame do not count;
 /// the text is flattened the same way. The paste shows when the screen
 /// holds the text's first [`HEAD`] characters more times than before, or
-/// more paste placeholders than before.
+/// more paste placeholders than before. An input box that scrolled hides
+/// the start: there, its end counts (see [`scrolled_rows`]).
 ///
 /// `rows`: the new rows that hold a part of the text, or the placeholder.
 /// `exact`: those rows, joined, are the text and no other new row holds
-/// part of it twice; or the placeholder's count fits the text.
+/// part of it twice; or the placeholder's count fits the text. Never for a
+/// scrolled box: its hidden rows can hold other text.
 pub(super) fn paste_seen(before: &[String], after: &[String], text: &str) -> Seen {
     let want = flat(text);
     let head: String = want.chars().take(HEAD).collect();
@@ -362,6 +365,9 @@ pub(super) fn paste_seen(before: &[String], after: &[String], text: &str) -> See
     let holds = !head.is_empty() && now.matches(head.as_str()).count() > was.matches(head.as_str()).count();
     let token = (placeholders(&now).len() > placeholders(&was).len()).then(|| new.iter().find_map(|r| placeholders(&flat(r)).into_iter().next())).flatten();
     if !holds && token.is_none() {
+        if let Some(rows) = scrolled_rows(after, &new, &want, &was, &now) {
+            return Seen::Shown { rows, exact: false };
+        }
         return Seen::Missed(if now != was { Miss::BoxChanged } else { Miss::NoChange });
     }
     // The rows the paste drew: a part of the text, or the placeholder.
@@ -380,6 +386,43 @@ pub(super) fn paste_seen(before: &[String], after: &[String], text: &str) -> See
         rows = new;
     }
     Seen::Shown { rows, exact }
+}
+
+/// The visible rows of an input box that scrolled to the end of the paste
+/// `want`. Claude Code counts the rows above them in the top border:
+/// `─── ↑ 2 more ───`. All of this must hold:
+///
+/// - the border with the count is new, and the box has its bottom border;
+/// - all the visible rows, joined, are the end of the text, with [`HEAD`]
+///   characters or more;
+/// - the screen holds the text's last [`HEAD`] characters more times than before;
+/// - the rest of the text fits in the hidden rows. If it does not, a part is missing.
+///
+/// `was` and `now` are the flattened screens, `new` the new rows of `after`.
+fn scrolled_rows(after: &[String], new: &[String], want: &str, was: &str, now: &str) -> Option<Vec<String>> {
+    let len = want.chars().count();
+    let tail: String = want.chars().skip(len.saturating_sub(HEAD)).collect();
+    if tail.is_empty() || now.matches(tail.as_str()).count() <= was.matches(tail.as_str()).count() {
+        return None;
+    }
+    let (top, hidden) = after.iter().enumerate().rev().find_map(|(i, r)| Some((i, rows_above(r)?)))?;
+    if !new.contains(&after[top]) {
+        return None;
+    }
+    let below = &after[top + 1..];
+    let rows = &below[..below.iter().position(|r| r.starts_with('─'))?];
+    let seen = flat_rows(rows);
+    let shown = seen.chars().count();
+    let room = hidden.saturating_mul(after[top].chars().count());
+    let end = shown >= HEAD && want.ends_with(&seen) && len - shown <= room;
+    end.then(|| rows.iter().filter(|r| !flat(r).is_empty()).cloned().collect())
+}
+
+/// The count in the top border of a scrolled input box: `─── ↑ 2 more ───`.
+/// The border can also hold the session's name.
+fn rows_above(row: &str) -> Option<usize> {
+    let (count, _) = row.strip_prefix('─')?.trim_start_matches('─').strip_prefix(" ↑ ")?.split_once(" more ")?;
+    count.parse().ok()
 }
 
 /// Each new occurrence of a non-blank row of `after`, in order: a row that

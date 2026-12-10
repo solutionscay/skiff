@@ -750,6 +750,69 @@ mod tests {
         assert_eq!(rows[0], "❯\u{a0}Read the rules in");
     }
 
+    /// Claude Code scrolls its input box in a short pane: the top border
+    /// counts the rows above, and the start of the text is not on the screen.
+    /// A 671-character line in a pane of 113x20. The capture is without its
+    /// first 4 rows, the start banner. No other text of it is edited.
+    #[test]
+    fn a_paste_in_a_scrolled_box_is_confirmed_by_its_end() {
+        let (before, after, text) = capture!("claude-scrolled");
+        assert_eq!(text.chars().count(), 671);
+        assert!(after.iter().any(|r| r.starts_with("─── ↑ 3 more ─")));
+        let Seen::Shown { rows, exact } = paste_seen(&before, &after, text) else { panic!("not confirmed") };
+        // Three rows of the box are hidden: Skiff cannot say it holds only the text.
+        assert!(!exact);
+        // The Enter step gets the visible rows, and sees them leave.
+        assert_eq!(rows.len(), 5);
+        assert!(rows[0].starts_with("  /home/u/demo/harbor-tools/shared/"));
+        assert!(paste_left(&after, &before, &rows));
+        assert!(!paste_left(&after, &after, &rows));
+        // A session with a name has it in the same border.
+        let named: Vec<String> = after.iter().map(|r| if r.contains('↑') { format!("{} demo name ─", r.chars().take(101).collect::<String>()) } else { r.clone() }).collect();
+        assert!(matches!(paste_seen(&before, &named, text), Seen::Shown { exact: false, .. }));
+    }
+
+    /// A scrolled box confirms a paste only by new rows that are the end of
+    /// the text, below a border that counts enough hidden rows for the rest.
+    #[test]
+    fn a_scrolled_box_that_does_not_show_the_end_of_the_paste_is_not_confirmed() {
+        let (before, after, text) = capture!("claude-scrolled");
+        let changed = Seen::Missed(Miss::BoxChanged);
+        let edit = |from: &str, to: &str| -> Vec<String> {
+            assert!(after.iter().any(|r| r.contains(from)), "{from}");
+            after.iter().map(|r| r.replace(from, to)).collect()
+        };
+        // The end was on the screen before the paste: unchanged, or the box
+        // scrolled for other text.
+        assert_eq!(paste_seen(&after, &after, text), Seen::Missed(Miss::NoChange));
+        assert_eq!(paste_seen(&after, &edit("↑ 3 more", "↑ 5 more"), text), changed);
+        // The same, after a resize wrapped the text at another column.
+        let resized: Vec<String> = after.iter().filter(|r| !r.contains("/shared/styles/")).map(|r| r.replace("↑ 3 more", "↑ 4 more")).collect();
+        assert_eq!(paste_seen(&after, &resized, text), changed);
+        // The border is not new: the box had scrolled as far for other text.
+        let drafted = edit("/result.md.", "/draft.md.");
+        assert_eq!(paste_seen(&drafted, &after, text), changed);
+        // Cut at its end, and a part missing from the visible rows.
+        assert_eq!(paste_seen(&before, &edit("/result.md.", "/resu"), text), changed);
+        assert_eq!(paste_seen(&before, &edit("scratch copies ", ""), text), changed);
+        // The start is missing: the hidden row has no room for the rest.
+        assert_eq!(paste_seen(&before, &edit("↑ 3 more", "↑ 1 more"), text), changed);
+        // Nothing shows that the box scrolled, so the start can be missing.
+        assert_eq!(paste_seen(&before, &edit(" ↑ 3 more ", "──────────"), text), changed);
+        // The bottom border is not on the screen: there can be more rows.
+        let bottom = after.iter().rposition(|r| r.starts_with('─')).unwrap();
+        assert_eq!(paste_seen(&before, &after[..bottom], text), changed);
+        // A short end that other texts have too: alone, and with the whole
+        // end new higher on the screen.
+        let rule = "─".repeat(100);
+        let short = screen(&[&format!("─── ↑ 2 more {rule}"), "  Write your result to result.md.", &rule]);
+        let long = format!("{} Write your result to result.md.", "Draw one line for each day. ".repeat(5));
+        assert_eq!(paste_seen(&before, &short, &long), changed);
+        let mut above = screen(&["each day. Draw one line for each day. Draw one line for each day. Write your result to result.md."]);
+        above.extend(short);
+        assert_eq!(paste_seen(&before, &above, &long), changed);
+    }
+
     /// Each Claude Code capture of the repro (#300) is confirmed, and the box
     /// holds exactly the text: word wraps inside the start (B, L), a narrow
     /// pane (J), a long word cut in place (B0, E, I), one short row (F), a
