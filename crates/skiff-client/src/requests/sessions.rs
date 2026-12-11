@@ -13,10 +13,17 @@ impl SessionList {
     /// `None`: a missing session means it closed. Else the one line that says
     /// why it does not. A daemon with no report may have lost sessions and
     /// not know, so it counts the same as a failed load: nothing closes.
+    /// The line goes to a person's shell and to a Skipper's pane: the repair
+    /// is the person's, and an agent only passes the line on. It names the
+    /// file also when the error does not.
     pub fn gap(&self) -> Option<String> {
         match &self.workspace_load {
             Some(WorkspaceLoad::Loaded) => None,
-            Some(WorkspaceLoad::Failed { error }) => Some(format!("skiffd could not load its workspace: {error}. No task closes for a missing session. Clear the fault, or repair or remove the file, then restart skiffd")),
+            Some(WorkspaceLoad::Failed { error }) => {
+                let file = skiff_core::state::workspace_path().display().to_string();
+                let file = if error.contains(&file) { String::new() } else { format!(" (file {file})") };
+                Some(format!("skiffd could not load its workspace{file}: {error}. No task closes for a missing session. An agent tells the person, and does not repair this. The person clears the fault, or repairs or removes the file, then restarts skiffd"))
+            }
             None => Some("this skiffd is older and does not report its workspace load. No task closes for a missing session until it updates".into()),
         }
     }

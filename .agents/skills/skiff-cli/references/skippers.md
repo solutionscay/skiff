@@ -13,10 +13,6 @@ A project or a fleet can have one Skipper. It starts only when a person or a han
 - `ledger report` on the hand-off also reports the done tasks under it.
 - A refusal names what to do: hand off to the fleet, or to one project. Only the person starts a fleet Skipper over running project Skippers.
 
-## When a Skipper stops
-
-Do not start it yourself. When the person or your next hand-off starts it, its open hand-offs go back to `pending`: send each with `skiff ledger send UID --enter`.
-
 ## Take a Skipper over
 
 Do this only when the person asks. Do not `skiff kill` the Skipper.

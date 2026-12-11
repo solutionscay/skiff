@@ -398,7 +398,7 @@ fn a_skipper_tells_its_exit_its_restart_and_its_wait() {
     assert_eq!(keys(&f), ["skipper-exited:s1:5"]);
     assert_eq!(
         f.tell[0].text,
-        "The gesher Skipper exited: hand-off h1 is open. Tell the person. Start it again with skiff skipper --project gesher --no-attach, then resend it with skiff ledger send h1 --enter."
+        "The gesher Skipper exited: hand-off h1 is open. Tell the person. Do not start it: the person does, with skiff skipper --project gesher, or your next hand-off does. After that, resend it with skiff ledger send h1 --enter."
     );
 }
 

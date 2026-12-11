@@ -37,4 +37,3 @@ Work is a plan with its tasks, or a task with no plan. Done is not closed.
 
 - A gone pane cannot be marked seen.
 - `Closed KIND UID with no report` comes once. Tell the person what it names.
-- `skiffd could not load its workspace`: tell the person. Do not repair or remove the file or restart skiffd yourself, also when the bullet says how.
