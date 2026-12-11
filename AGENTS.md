@@ -29,6 +29,7 @@ UI text states what something is or does: no commentary, caveats or predictions.
   offer a picker. A field beside the picker can also take typed text.
 - Change the ledger format in one step, in the migration that runs when `skiff` opens the
   ledger. Add no other code for the old format.
+- Skiff never installs hooks in an agent and never changes an agent's own settings.
 
 ## README hero
 
