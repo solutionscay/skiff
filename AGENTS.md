@@ -21,6 +21,15 @@ themes. Claude Code and Codex load the same rules as the `skiff-design` skill
 
 UI text states what something is or does: no commentary, caveats or predictions. The skill's Words section has the rule.
 
+## Product rules
+
+- Skiff wraps any terminal program. Do not add key tables or screen parsing for one agent
+  to new features.
+- A new feature never makes a person type a path, an ID or a command. Find the value or
+  offer a picker. A field beside the picker can also take typed text.
+- Change the ledger format in one step, in the migration that runs when `skiff` opens the
+  ledger. Add no other code for the old format.
+
 ## README hero
 
 The README hero has the same headline and tagline as the website home hero. When you
@@ -47,6 +56,9 @@ A full test run uses too much CPU and takes too long. Run it only at release tim
 - Run the full suite only when the operator asks for a release. Run it one time, on the
   release commit: `cargo test --workspace` on v2, all page tests (`pnpm test` in
   `apps/desktop`) and the host-boundary check.
+- A release raises only the patch number, unless the operator names a version.
+- Never stop, reload or replace the running skiffd, and never replace the installed `skiff`
+  command. Test on your own `SKIFF_SOCKET`. Stop only processes you started, by process ID.
 - Set `CARGO_BUILD_JOBS=8` for every cargo command.
 - Use one worktree target for each task. Do not build a second target for v2 unless the
   change touches code that is only on v2.
