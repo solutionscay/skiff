@@ -13,6 +13,9 @@ const TEMPLATE: &str = include_str!("../../agent-template/AGENTS.md.tmpl");
 /// `skill_files_match_the_repo` keeps this list in step with the folder.
 const SKILL: &[(&str, &[u8], bool)] = &[
     ("SKILL.md", include_bytes!("../../../../.agents/skills/skiff-cli/SKILL.md"), false),
+    ("references/ledger.md", include_bytes!("../../../../.agents/skills/skiff-cli/references/ledger.md"), false),
+    ("references/send-back.md", include_bytes!("../../../../.agents/skills/skiff-cli/references/send-back.md"), false),
+    ("references/skippers.md", include_bytes!("../../../../.agents/skills/skiff-cli/references/skippers.md"), false),
     ("scripts/session_report.py", include_bytes!("../../../../.agents/skills/skiff-cli/scripts/session_report.py"), true),
 ];
 
