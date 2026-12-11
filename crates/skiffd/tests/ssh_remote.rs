@@ -231,6 +231,19 @@ async fn until_seen(output: &mut skiff_client::host::TerminalOutput, needle: &st
     }
 }
 
+/// Reads the output that is left, then requires that the stream ends as closed.
+async fn until_closed(output: &mut skiff_client::host::TerminalOutput) {
+    let until = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        match tokio::time::timeout_at(until, output.recv()).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(OutputGap::Closed)) => return,
+            Ok(Err(e)) => panic!("the output ended with {e:?}, not Closed"),
+            Err(_) => panic!("the output did not end after the link dropped"),
+        }
+    }
+}
+
 fn ssh_error(e: &anyhow::Error) -> Option<&SshError> {
     e.downcast_ref::<SshError>()
 }
@@ -275,7 +288,8 @@ async fn a_remote_terminal_over_a_real_forward_survives_a_dropped_link() {
         assert!(Instant::now() < until, "the dropped link was not noticed");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert_eq!(output.recv().await.err(), Some(OutputGap::Closed));
+    // Frames that came before the drop, such as the prompt, can still be queued.
+    until_closed(&mut output).await;
     assert!(skiff_client::host::local::legacy_input(&conn, &shell.id, b"echo LOST\n".to_vec(), skiff_host_api::InputOrigin::Terminal).is_err());
     // The remote session runs on, the same child.
     let same = host_side.list_sessions().await.unwrap().into_iter().find(|s| s.id == shell.id).unwrap();
