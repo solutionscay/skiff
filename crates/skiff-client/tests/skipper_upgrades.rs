@@ -134,7 +134,7 @@ fn an_untouched_v2_2_2_file_upgrades_and_an_edited_one_stays() {
         w.agents_file(&V2_2_2.replace("{{name}}", name), Some("1\n"));
         assert_eq!(w.status(), Status::Template, "{name}");
         skipper::ensure(&w.cfg).unwrap();
-        assert!(w.agents().contains("skiff skill path") && w.agents().contains("ledger stale"), "{name}");
+        assert!(w.agents().contains("skiff skill path") && w.agents().contains("references/ledger.md"), "{name}");
         assert!(w.marker().lines().any(|l| l.ends_with(" AGENTS.md")), "{name}");
 
         let edited = V2_2_2.replace("{{name}}", name) + "\nMy rule.\n";
