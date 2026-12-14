@@ -72,8 +72,9 @@ pub(super) fn tasks(uids: &[String]) -> (String, &'static str) {
 }
 
 /// The sentence for a Skipper that exited, restarted or waits with
-/// hand-offs at work. The person decides on the restart; the restart moves
-/// the hand-offs back to pending. Only the person answers a wait.
+/// hand-offs at work. The person or the next hand-off starts the Skipper,
+/// not the agent that reads this; the start moves the hand-offs back to
+/// pending. Only the person answers a wait.
 pub(super) fn skipper_line(name: &str, phrase: &str, waits: bool, scope: &str, handoffs: &[String]) -> String {
     let open = match handoffs {
         [] => String::new(),
@@ -92,7 +93,7 @@ pub(super) fn skipper_line(name: &str, phrase: &str, waits: bool, scope: &str, h
         [one] => format!("resend it with skiff ledger send {one} --enter"),
         _ => "resend each with skiff ledger send <uid> --enter".to_string(),
     };
-    format!("The {name} {phrase}{open}. Tell the person. Start it again with skiff skipper {start} --no-attach, then {send}.")
+    format!("The {name} {phrase}{open}. Tell the person. Do not start it: the person does, with skiff skipper {start}, or your next hand-off does. After that, {send}.")
 }
 
 /// A message holds at most this many lines and bytes. The rows past it

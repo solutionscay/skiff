@@ -107,11 +107,22 @@ During a task, run only the tests for the code you changed. See
 [AGENTS.md](AGENTS.md#testing). The [Glossary](https://github.com/solutionscay/skiff/wiki/Glossary)
 names the parts of the screen and the session tree.
 
-A rebuild does not replace the running daemon. Run `skiff daemon reload` after
-`cargo build -p skiffd`. When the daemon changes, raise the skiffd version in
-`crates/skiffd/Cargo.toml` and `crates/skiff-core/Cargo.toml`. When the reload handover
-metadata changes, raise `HANDOVER` in `crates/skiffd/src/session/reload.rs`. Set
-`SKIFF_SOCKET` to another path for a test daemon with its own state. See
+Test a daemon build on its own `SKIFF_SOCKET`. It gets its own state, and the running
+daemon is not touched:
+
+```
+export SKIFF_SOCKET=/tmp/skiff-dev/skiffd.sock
+cargo build -p skiffd -p skiff-cli
+target/debug/skiffd &               # start the test daemon
+target/debug/skiff daemon reload    # after a rebuild: move it to the new build
+target/debug/skiff daemon stop      # end it and its sessions
+```
+
+Without `SKIFF_SOCKET`, `reload` and `stop` act on the running daemon.
+
+When the daemon changes, raise the skiffd version in `crates/skiffd/Cargo.toml` and
+`crates/skiff-core/Cargo.toml`. When the reload handover metadata changes, raise
+`HANDOVER` in `crates/skiffd/src/session/reload.rs`. See
 [skiffd › Development](https://github.com/solutionscay/skiff/wiki/skiffd#development).
 
 To try a Host feature from your build (Settings › Usage, for example), run the dev
