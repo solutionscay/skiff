@@ -18,9 +18,11 @@ A `v*` tag triggers `.github/workflows/release.yml`. CI builds the Linux package
    Add `<release version="X.Y.Z" date="YYYY-MM-DD"/>` at the top of `<releases>` in
    `apps/desktop/src-tauri/linux/com.solutionscay.skiff.metainfo.xml`.
 4. Bump skiffd only if the daemon changed. Find the last tag: `git describe --tags --abbrev=0`.
-   If `git diff --quiet <tag> -- crates/skiffd crates/skiff-core` fails and the skiffd
-   version is still the one at that tag (`git show <tag>:crates/skiffd/Cargo.toml`), raise
-   the patch number of `version` in `crates/skiffd/Cargo.toml` and `crates/skiff-core/Cargo.toml`.
+   A change only in `crates/skiffd/tests` or `crates/skiff-core/tests` does not count. If
+   `git diff --quiet <tag> -- crates/skiffd crates/skiff-core ':(exclude)crates/skiffd/tests' ':(exclude)crates/skiff-core/tests'`
+   fails and the skiffd version is still the one at that tag
+   (`git show <tag>:crates/skiffd/Cargo.toml`), raise the patch number of `version` in
+   `crates/skiffd/Cargo.toml` and `crates/skiff-core/Cargo.toml`.
    Keep the two the same. Tell the operator the new skiffd version. A release with no
    skiffd bump asks no user to restart the daemon.
    Do not raise `PROTOCOL` in `crates/skiff-core/src/lib.rs` in a release. The change that
@@ -35,6 +37,11 @@ A `v*` tag triggers `.github/workflows/release.yml`. CI builds the Linux package
    `unset SKIFF_SOCKET SKIFF_SESSION SKIFF_SHELL XDG_RUNTIME_DIR`, so no test reaches a live
    daemon. Run `cargo test --workspace --no-fail-fast`, all page tests (`cd apps/desktop &&
    pnpm test`) and, on v2, `python3 scripts/host-boundary/check.py`.
+   The suite needs the `sqlite3` program. It must run outside a Skiff session
+   (`skiff-sessions.slice`), or two install tests fail. From a Skiff pane on Linux, put the
+   commands in a script that does the `unset`, and start it with
+   `systemd-run --user --scope --slice=app.slice --collect bash SCRIPT`. Do not unset the
+   variables before `systemd-run`: it needs `XDG_RUNTIME_DIR`.
    With a separate `CARGO_TARGET_DIR`, also set `SKIFF_TEST_DAEMON=$CARGO_TARGET_DIR/debug/skiffd`
    and `SKIFF_TEST_CLI=$CARGO_TARGET_DIR/debug/skiff`, each an absolute path. The app's reload
    tests look in the default target directory without them.
