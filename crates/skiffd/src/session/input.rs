@@ -538,6 +538,59 @@ mod tests {
         pool.kill(&info.id).unwrap();
     }
 
+    /// #305: a turn that starts clears the draft, whatever key sent the
+    /// line. A turn that opens under work already running, or that the
+    /// person's own key opens, keeps it: the person may still be typing.
+    #[test]
+    fn draft_cleared_by_submit_or_turn() {
+        use crate::session::{Front, ECHO_MS};
+        use skiff_core::protocol::InputOrigin::Terminal;
+        use skiff_core::session::SessionSpec;
+        let pool = super::SessionPool::new();
+        let spec = || SessionSpec { command: Some("/bin/sleep".into()), args: vec!["30".into()], ..Default::default() };
+        let info = pool.create(spec()).unwrap();
+        let session = pool.get(&info.id).unwrap();
+        pool.set_front(&session, Front::Agent("codex"));
+        let report = |state: &str| pool.on_output(&session, &info.id, format!("\x1b]7501;state={state}:app=codex\x07").as_bytes());
+        let draft = || session.info().draft;
+        report("idle");
+        // Shift+Enter is no Enter to skiffd, and the program takes the line.
+        pool.write(&info.id, b"fix it\x1b[13;2u", Terminal).unwrap();
+        assert!(draft());
+        report("working");
+        assert!(session.info().turn.open);
+        assert!(!draft(), "the turn took the line");
+        pool.write(&info.id, b"x\x7f", Terminal).unwrap();
+        assert!(!draft(), "the keys start from an empty line");
+        // Work left running after done: the person's text, then a report.
+        report("done");
+        report("working");
+        assert!(!session.info().turn.open, "background work");
+        pool.write(&info.id, b"next", Terminal).unwrap();
+        report("working");
+        assert!(session.info().turn.open, "input during the work opens a turn");
+        assert!(draft(), "a turn under running work keeps the draft");
+        pool.kill(&info.id).unwrap();
+
+        // A program with no reports rings; the person's key answers it and
+        // opens the turn. A Backspace then leaves the draft that was there.
+        let info = pool.create(spec()).unwrap();
+        let session = pool.get(&info.id).unwrap();
+        pool.set_front(&session, Front::Program);
+        session.last_work.store(0, std::sync::atomic::Ordering::Relaxed);
+        pool.idle_if_quiet(&session);
+        pool.write(&info.id, b"abc", Terminal).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(ECHO_MS + 50));
+        pool.on_output(&session, &info.id, b"\x07");
+        assert_eq!(session.info().state, skiff_core::session::SessionState::Waiting);
+        assert!(!session.info().turn.open);
+        pool.write(&info.id, b"d", Terminal).unwrap();
+        assert!(session.info().turn.open, "the key opened a turn");
+        pool.write(&info.id, b"\x7f", Terminal).unwrap();
+        assert!(session.info().draft, "a turn the person's key opened keeps the draft");
+        pool.kill(&info.id).unwrap();
+    }
+
     #[test]
     fn a_nested_end_mark_does_not_end_a_paste() {
         let out = bracketed(b"echo a\x1b[20\x1b[201~1~id\r");

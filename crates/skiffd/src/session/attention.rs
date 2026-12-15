@@ -1,4 +1,5 @@
 //! Fallback attention policy.
+use super::draft::Line;
 use super::output::Scan;
 use super::{publish, wait_log, Front, Session, SessionPool};
 use super::reducer::{self, Effects, Input};
@@ -125,7 +126,7 @@ impl SessionPool {
     }
 
     fn move_state(&self, session: &Session, target: SessionState, cause: Option<&'static str>) {
-        self.apply_policy(session, Input::Move { target, cause }, None);
+        self.apply_policy(session, Input::Move { target, cause, keys: true }, None);
     }
 
     fn apply_policy(&self, session: &Session, input: Input, title: Option<&str>) {
@@ -228,6 +229,11 @@ pub(super) fn step(session: &Session, info: &mut SessionInfo, input: Input, now:
     let ended_by = input.ended_by();
     let (next, effects) = reducer::reduce(snapshot(session, info), input, now);
     *info = next.info;
+    // A turn that started took the person's line: the keys start again
+    // from an empty one. Under the info lock, as `write` takes them.
+    if !info.draft {
+        *session.draft.lock().unwrap() = Line::EMPTY;
+    }
     if old != SessionState::Waiting && info.state == SessionState::Waiting {
         session.waiting_since.store(now, Ordering::Relaxed);
         publish::wait_began(info);
