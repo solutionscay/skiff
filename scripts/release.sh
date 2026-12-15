@@ -43,7 +43,7 @@ sed -i "0,/\"version\": \"$old\"/s//\"version\": \"$new\"/" apps/desktop/package
 last="$(git describe --tags --abbrev=0)"
 dold="$(sed -n 's/^version = "\(.*\)"$/\1/p' crates/skiffd/Cargo.toml | head -n1)"
 dlast="$(git show "$last:crates/skiffd/Cargo.toml" | sed -n 's/^version = "\(.*\)"$/\1/p' | head -n1)"
-if ! git diff --quiet "$last" HEAD -- crates/skiffd crates/skiff-core && [[ "$dold" == "$dlast" ]]; then
+if ! git diff --quiet "$last" HEAD -- crates/skiffd crates/skiff-core ':(exclude)crates/skiffd/tests' ':(exclude)crates/skiff-core/tests' && [[ "$dold" == "$dlast" ]]; then
   IFS=. read -r dmaj dmin dpat <<<"$dold"
   dnew="$dmaj.$dmin.$((dpat + 1))"
   sed -i "0,/^version = \"$dold\"$/s//version = \"$dnew\"/" crates/skiffd/Cargo.toml crates/skiff-core/Cargo.toml
