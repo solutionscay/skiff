@@ -26,6 +26,9 @@ pub(super) enum Input {
     Move {
         target: SessionState,
         cause: Option<&'static str>,
+        /// A person's key moved it (see `SessionPool::write`), not the
+        /// program's output.
+        keys: bool,
     },
     Report {
         claim: Option<Claim>,
@@ -110,11 +113,18 @@ fn auth_held(info: &SessionInfo, now: u64) -> bool {
 }
 
 /// Opens the session's turn, if none is open. With [`close_turn`], the only
-/// code that writes [`SessionInfo::turn`].
-fn open_turn(info: &mut SessionInfo, now: u64) {
+/// code that writes [`SessionInfo::turn`]. `start`: the turn opens because
+/// the program starts work, so the program took the person's line, by
+/// whatever key, and the draft is gone (#305). Not for a turn that a
+/// person's key opens, or one that opens under work already running: the
+/// person may still be typing.
+fn open_turn(info: &mut SessionInfo, now: u64, start: bool) {
     if !info.turn.open {
         info.turn.open = true;
         info.turn.started_at = now;
+        if start {
+            info.draft = false;
+        }
     }
 }
 
@@ -135,7 +145,7 @@ pub(super) fn reduce(state: State, input: Input, now: u64) -> (State, Effects) {
 }
 
 fn move_with_effects(state: State, target: SessionState, cause: Option<&'static str>, now: u64, mut effects: Effects) -> (State, Effects) {
-    let (next, result) = reduce(state, Input::Move { target, cause }, now);
+    let (next, result) = reduce(state, Input::Move { target, cause, keys: false }, now);
     effects.state = result.state;
     effects.update = result.update;
     effects.work_started = result.work_started;
@@ -149,6 +159,7 @@ fn reduce_step(mut state: State, input: Input, now: u64) -> (State, Effects) {
         Input::Move {
             target,
             cause,
+            keys,
         } => {
             if state.info.state == target && cause.is_some() && state.info.waiting_cause.is_none() {
                 state.info.waiting_cause = cause.map(str::to_owned);
@@ -159,7 +170,7 @@ fn reduce_step(mut state: State, input: Input, now: u64) -> (State, Effects) {
                     target == SessionState::Working && state.info.state == SessionState::Idle;
                 // With no report, work is the turn. A report opens its own.
                 if target == SessionState::Working && !live(&state.info) {
-                    open_turn(&mut state.info, now);
+                    open_turn(&mut state.info, now, !keys);
                 }
                 state.info.state = target;
                 state.info.waiting_cause = cause
@@ -180,9 +191,10 @@ fn reduce_step(mut state: State, input: Input, now: u64) -> (State, Effects) {
                 return (state, effects);
             }
             // The turn first: input can open one under a report that stays the same.
+            let was_working = live(&state.info) && state.info.program_status.as_ref().is_some_and(|p| p.state == "working");
             match turn {
                 TurnStep::None => {}
-                TurnStep::Opened => open_turn(&mut state.info, now),
+                TurnStep::Opened => open_turn(&mut state.info, now, !was_working),
                 TurnStep::Closed(end) => close_turn(&mut state.info, end, now),
             }
             // A program that says it stopped has no open turn, whoever opened it.
@@ -226,7 +238,7 @@ fn reduce_step(mut state: State, input: Input, now: u64) -> (State, Effects) {
             }
             // The reports ended and the state rules take over: work goes on as a turn.
             if claim.is_none() && target == SessionState::Working {
-                open_turn(&mut state.info, now);
+                open_turn(&mut state.info, now, false);
             }
             effects.state = changed.then_some(target);
             effects.update = turn != TurnStep::None || !minor || now.saturating_sub(state.status_sent_at) >= STATUS_EVERY_MS;
@@ -271,7 +283,7 @@ fn reduce_step(mut state: State, input: Input, now: u64) -> (State, Effects) {
             // The program that opened the turn left. Work that goes on is
             // the next program's, and the state rules close it.
             if target == SessionState::Working {
-                open_turn(&mut state.info, now);
+                open_turn(&mut state.info, now, false);
             } else {
                 close_turn(&mut state.info, None, now);
             }
@@ -291,7 +303,7 @@ fn reduce_step(mut state: State, input: Input, now: u64) -> (State, Effects) {
             {
                 let (next, transition) = reduce(
                     state,
-                    Input::Move { target: SessionState::Waiting, cause: Some(REPORT) },
+                    Input::Move { target: SessionState::Waiting, cause: Some(REPORT), keys: false },
                     now,
                 );
                 effects.state = transition.state;
@@ -329,6 +341,7 @@ fn reduce_step(mut state: State, input: Input, now: u64) -> (State, Effects) {
                     Input::Move {
                         target: SessionState::Waiting,
                         cause: Some(PROMPT),
+                        keys: false,
                     },
                     now,
                 );
@@ -348,6 +361,7 @@ fn reduce_step(mut state: State, input: Input, now: u64) -> (State, Effects) {
                     Input::Move {
                         target: SessionState::Waiting,
                         cause: Some(BELL),
+                        keys: false,
                     },
                     now,
                 );
