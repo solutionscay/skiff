@@ -35,8 +35,7 @@ const faceHost = () => pageRoute()?.endpoint ?? null;
 const faceKey = (host: string | null, scope: string) => JSON.stringify([host, scope]);
 
 /** The face of `scope` on the drawing Host: its choice, else on a remote Host a seed from the Host and the scope. */
-function choiceOf(scope: string | null): Choice | undefined {
-  const host = faceHost();
+function choiceOf(scope: string | null, host = faceHost()): Choice | undefined {
   const own = chosen.get(faceKey(host, scope ?? ""));
   if (own || host === null || scope === null) return own;
   return { seed: 1 + (hash(`${host}\0${scope}`) % 9999), color: null };
@@ -242,6 +241,17 @@ export function skipperFace(scope: string | null, px: number, seed?: number, pai
   ensureDefs();
   face.appendChild(faceDrawing(scope, n ?? 0, color, seed !== undefined));
   return face;
+}
+
+/**
+ * The face of a Skipper whose Host has not answered yet, so no Host is bound
+ * for it. Its shape is the Host's own. Its color is the picked one, else the
+ * app theme's, because its session and its project are not known.
+ */
+export function awayFace(host: string | null, scope: string | null, px: number): HTMLElement {
+  const choice = choiceOf(scope, host);
+  const own = appThemeOf(null) ?? S.themes.find((x) => x.id === DEFAULT_THEME);
+  return skipperFace(scope, px, choice?.seed ?? 0, avatarColor(scope ?? "Admiral", choice?.color ?? null, own ? signatureColor(own) : STYLESHEET_ACCENT));
 }
 
 /**

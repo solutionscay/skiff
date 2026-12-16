@@ -17,7 +17,7 @@ import type { Appearance } from "./platform/types";
 import { invoke, pageRoute } from "./platform/invoke";
 import { switcher } from "./app/commands";
 import { followDataPlane, refreshSessions } from "./app/daemon";
-import { loadHosts, onHostsChanged, onManageHosts, watchHosts } from "./app/hosts";
+import { knownHosts, loadHosts, onHostsChanged, onManageHosts, watchHosts } from "./app/hosts";
 import { openPane, panesDrawn, warmPanes } from "./terminal/terminalRuntime";
 import { onUsage, startUsage, usage } from "./app/usage";
 import { $ } from "./ui/dom";
@@ -44,6 +44,7 @@ import { watchNotificationClicks } from "./app/notify";
 import "./terminal/fileDrop";
 import "./platform/noPinch";
 import { startImages } from "./terminal/images";
+import { prunePins } from "./workspace/skipperPins";
 import { startWorkspaces } from "./workspace/profile";
 import { startUpdates } from "./app/updater";
 
@@ -57,6 +58,7 @@ configureCommandUi(switcher);
 // call there runs before hosts.ts has its `manage` and `changed`.
 onManageHosts((page) => void settings.open(page));
 onHostsChanged(() => settings.hostsChanged());
+onHostsChanged(() => prunePins(knownHosts().map((h) => h.id)));
 
 // Skiff owns right-click. The webview's own menu (Back, Reload, Inspect)
 // never shows; text fields keep theirs for cut, copy and paste.

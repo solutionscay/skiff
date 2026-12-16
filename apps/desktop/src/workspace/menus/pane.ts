@@ -54,14 +54,15 @@ export function paneMenu(id: string, x: number, y: number) {
 /**
  * The Skiff agent's row and pane menu: no splits, groups or rename. Its name is in Settings.
  * With no session, the row shows only its folder entries.
+ * `first`: the entries of the list the row is in, such as Pin in the Skippers list.
  */
-export function skiffAgentMenu(s: SessionInfo | null, x: number, y: number) {
+export function skiffAgentMenu(s: SessionInfo | null, x: number, y: number, first: MenuEntry[] = []) {
   const folder = skiffAgentFolder();
   // A remote Host's folder stays there. Its log is served as a Host preview.
   const local = !isRemote();
-  const entries: MenuEntry[] = folder && local
+  const entries: MenuEntry[] = [...first, ...(folder && local
     ? [revealEntry(() => openFolder(folder))]
-    : [];
+    : [])];
   if (s) {
     // Only while the row's icon is red: no watcher runs, or its last line failed.
     const watch = skiffWatch(s).state;

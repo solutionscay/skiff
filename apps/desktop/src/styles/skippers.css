@@ -26,6 +26,16 @@
 .sk-top > .agent-icon { align-self: center; }
 .sk-name { font-size: calc(13px * var(--zoom, 1)); color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sk-tag { font: calc(10px * var(--zoom, 1)) var(--mono); color: var(--text-dim); flex-shrink: 0; }
+/* The Pinned section: above the Hosts, with a head like theirs. Its rows are
+   Skippers rows, and each shows its Host when the app knows more than one.
+   In a narrow panel the Host's name gives way before the Skipper's. */
+.sk-pinned-head { display: flex; align-items: center; height: var(--row); padding-inline: calc(12 * var(--u)); border-bottom: 1px solid var(--rule); background: var(--bg-raised); color: var(--text-2); font-weight: 600; }
+.sk-host { margin-left: auto; padding-left: calc(4 * var(--u)); flex: 0 1000 auto; min-width: calc(16 * var(--u)); align-self: center; display: inline-flex; align-items: center; gap: calc(4 * var(--u)); font-size: calc(11px * var(--zoom, 1)); color: var(--text-3); }
+.sk-host .host-icon svg { width: calc(12 * var(--u)); height: calc(12 * var(--u)); }
+.sk-host-name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sk-row.offline > * { opacity: .45; }
+/* With one Host there is no Host head: a gutter parts the pins from the list. */
+.sk-pinned + .host-section > .host-head[hidden] + .host-tree:not(:empty) { border-top: calc(8 * var(--u)) solid var(--frame); }
 /* The number key: only while Ctrl+Shift is held. */
 .sk-num { display: none; align-self: center; flex-shrink: 0; padding: 0 calc(3 * var(--u)); border: 1px solid var(--rule-strong); font: calc(11px * var(--zoom, 1)) var(--mono); line-height: calc(14 * var(--u)); color: var(--text-2); font-variant-numeric: tabular-nums; }
 body.mods-held .sk-num { display: inline-block; }
@@ -79,7 +89,7 @@ body.mods-held .sk-num { display: inline-block; }
   63.6%, 66.5% { transform: translate(calc(var(--dir, 1) * -1.5px), 0) scaleX(0.92); }
   95.6%, 98.5% { transform: translate(0, -1px) scaleX(1); }
 }
-:is(.st-done, .sk-row:not([data-session]), .skiff-agent-row:not([data-session])) .skipper-face :is(.sk-eyes, .sk-look, .sk-front, .sk-cap, .sk-turn) { animation: none; }
+:is(.st-done, .sk-row:not([data-session]), .sk-row.offline, .skiff-agent-row:not([data-session])) .skipper-face :is(.sk-eyes, .sk-look, .sk-front, .sk-cap, .sk-turn) { animation: none; }
 @media (prefers-reduced-motion: reduce) { .skipper-face :is(.sk-eyes, .sk-look, .sk-front, .sk-cap, .sk-turn) { animation: none; } }
 .mission-face .skipper-face { width: calc(var(--face) * 1px); height: calc(var(--face) * 1px); }
 /* On the board, a waiting face holds a turn toward the task it waits on (--look), and a done face shuts its eyes. */

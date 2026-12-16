@@ -23,7 +23,7 @@ import { renderWorkspaceStatus, shows, workspaceOpen } from "./profile";
 import { fleetScope, fleetSkipperOf, skiffAgentFolder, syncSkiffAgent } from "../app/skiffAgent";
 import { step, tally } from "../diagnostics/stalls";
 import { t } from "../i18n";
-import { renderSkippers, renderViewToggle, skippersOn } from "./skippersView";
+import { renderPinned, renderSkippers, renderViewToggle, skippersOn } from "./skippersView";
 import { anchorOf, keepAnchor, restoreFocus, type Anchor, type Caret } from "./sidebarFocus";
 import { applyLook, look, sessionBlock, setChildren } from "./sessionRows";
 import { projectSkipperRow, skiffAgentRow, skipperSig, syncSkipperRow } from "./skipperRows";
@@ -49,6 +49,9 @@ export function renderSidebar() {
   if (!hosts.length) return drawTree(side, true);
   const active = pageRoute()?.entry;
   const nodes: HTMLElement[] = [];
+  // Only the Skippers list has pins. Their section is above every Host.
+  const pinned = skippersOn() ? renderPinned() : null;
+  if (pinned) nodes.push(pinned);
   for (const c of hosts) {
     const route = routeOf(c.entry)!;
     let section = sections.get(c.entry);

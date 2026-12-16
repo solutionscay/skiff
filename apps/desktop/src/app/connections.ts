@@ -128,7 +128,7 @@ export function focusConnection(c: Connection, restoreView = true) {
   view.sync(null);
   showRoute(next);
   document.querySelector(".focused-host")?.classList.remove("focused-host");
-  document.querySelector('[data-host-entry="' + c.entry + '"]')?.classList.add("focused-host");
+  document.querySelector('.host-section[data-host-entry="' + c.entry + '"]')?.classList.add("focused-host");
   c.visited = ++visit;
   trackPlace(c.endpoint, next.host);
   muteInput(c.phase !== "up");

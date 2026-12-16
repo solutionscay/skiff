@@ -12,10 +12,11 @@ import { keepRow } from "../workspace/selection";
 import { revealSession } from "../workspace/view";
 import { openSkipperWatchLog } from "../terminal/peek";
 import { hostCan, hostInvoke } from "./hostCaps";
-import { checkShownHost, hostName, isRemote } from "./hosts";
+import { checkShownHost, hostName, isRemote, shownHost } from "./hosts";
 import { actionDialog } from "../ui/dialogParts";
 import { h } from "../ui/dom";
 import { scopeName, setMainSkipperName } from "../workspace/model";
+import { renamePin } from "../workspace/skipperPins";
 import { t, tn } from "../i18n";
 import { clockTime } from "../i18n/time";
 
@@ -187,6 +188,8 @@ type ProjectStart = { kind: "started"; id: string } | { kind: "daemon_older"; ve
 export function startProjectSkipper(project: string) {
   const s = projectSkipperOf(project);
   if (s) return show(s.id);
+  // A second click on a pinned row while the first one starts it.
+  if (awaited === project) return;
   // A remote Host starts it there, through its skiff-host (skipper_run@1).
   const start = (): Promise<ProjectStart> => isRemote()
     ? hostInvoke<string>("skipper_run", "start_project_skipper", { project }).then((id) => ({ kind: "started", id }))
@@ -289,15 +292,18 @@ export const fleetSkippersHere = () => !isRemote() || hostCan("skipper_fleets");
 
 /** Rename fleet…: with fleet Skippers, the Host moves the fleet's Skipper
  *  folder, rows and session too; else the projects take the new name. */
-export function renameFleetOn(old: string, name: string, members: string[]): Promise<void> {
-  if (fleetSkippersHere()) return hostInvoke<void>("skipper_fleets", "rename_fleet", { old, new: name });
-  return hostInvoke<void>("project_config", "reorder_projects", { order: S.projects.map((x) => x.name), fleets: members.map((p) => [p, name]) });
+export async function renameFleetOn(old: string, name: string, members: string[]): Promise<void> {
+  const host = shownHost();
+  if (fleetSkippersHere()) await hostInvoke<void>("skipper_fleets", "rename_fleet", { old, new: name });
+  else await hostInvoke<void>("project_config", "reorder_projects", { order: S.projects.map((x) => x.name), fleets: members.map((p) => [p, name]) });
+  renamePin(host, fleetScope(old), fleetScope(name));
 }
 
 /** Fleet menu › Start fleet Skipper, or Open fleet Skipper while it runs. Project Skippers in the fleet are taken over after one confirm. */
 export async function startFleetSkipper(fleet: string) {
   const s = fleetSkipperOf(fleet);
   if (s) return show(s.id);
+  if (awaited === fleetScope(fleet)) return;
   try {
     const taken = await hostInvoke<Taken[]>("skipper_fleets", "fleet_takeover_preview", { fleet, join: null });
     if (!(await confirmTakeover(t("skiffAgent.startFleetTitle", { fleet }), t("menu.startFleetSkipper"), taken))) return;
@@ -365,6 +371,15 @@ export function openSkiffAgent() {
     return;
   }
   start(s);
+}
+
+/**
+ * Starts the Skiff agent of the shown Host with no question, on a remote Host
+ * too: the click on its pinned row asked for it. The Host picks the agent and
+ * says why when it has none.
+ */
+export function startSkiffAgent() {
+  start(skiffAgentSession());
 }
 
 /** Starts the Skiff agent, or gives its bare shell the agent again, and shows its pane. */

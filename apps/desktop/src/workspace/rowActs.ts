@@ -35,7 +35,7 @@ export function rowActs(key: string | null | undefined): RowActs | undefined {
   if (!key) return;
   const side = document.getElementById("sidebar-scroll");
   const route = pageRoute();
-  const tree = route && side?.querySelector(`[data-host-entry="${route.entry}"]`);
+  const tree = route && side?.querySelector(`.host-section[data-host-entry="${route.entry}"]`);
   const row = (tree || side)?.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`);
   return row ? acts.get(row) : undefined;
 }

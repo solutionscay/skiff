@@ -62,6 +62,8 @@ export function keepRow(id: string, group?: string | null) {
 /** Shift+Up/Down: the selection is the rows from the anchor to the row the cursor moves to. */
 export function extendSelection(dir: 1 | -1, el: HTMLElement) {
   const order = [...document.querySelectorAll<HTMLElement>("#sidebar-scroll .focused-host button.session-row")].filter((r) => r.dataset.session);
+  // A pinned Skipper's row is in no Host section: a range cannot start there.
+  if (!order.includes(el)) return;
   const to = order.indexOf(el) + dir;
   if (to < 0 || to >= order.length) return;
   const anchor = selectAnchor && order.some((r) => r.dataset.session === selectAnchor) ? selectAnchor : el.dataset.session!;

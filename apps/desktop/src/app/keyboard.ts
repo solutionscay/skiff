@@ -1,4 +1,4 @@
-import { connection, focusConnection } from "./connections";
+import { activeEntry, connection, focusConnection } from "./connections";
 /** App keys, Tab order, F6 regions, arrows in the lists. */
 import { isSkiffAgent, projectSkipperOf } from "./skiffAgent";
 import { pickSkipperRow, skippersOn } from "../workspace/skippersView";
@@ -113,6 +113,12 @@ export function listItems(): HTMLElement[] {
   return [...document.querySelectorAll<HTMLElement>("#sidebar-scroll .fleet-pick, #sidebar-scroll .project-pick, #sidebar-scroll .wt-pick, #sidebar-scroll .group-pick, #sidebar-scroll button.session-row, #sidebar-scroll .files-head, #sidebar-scroll .file-row")];
 }
 
+/** A row of the focused Host. A pinned Skipper's row (skippersView.ts) is in no Host section and names its Host. */
+function onFocusedHost(x: HTMLElement): boolean {
+  if (x.closest(".sk-pinned")) return !x.dataset.hostEntry || Number(x.dataset.hostEntry) === activeEntry();
+  return !x.closest(".host-section") || !!x.closest(".focused-host");
+}
+
 /**
  * The row with this key. A Skipper (or the Skiff agent) in a group has two
  * rows with one key, its own row and its line in the group: the one in the
@@ -120,7 +126,7 @@ export function listItems(): HTMLElement[] {
  */
 export function findRow(items: HTMLElement[], key: string | null | undefined): HTMLElement | undefined {
   if (!key) return undefined;
-  const rows = items.filter((x) => itemKey(x) === key && (!x.closest(".host-section") || x.closest(".focused-host")));
+  const rows = items.filter((x) => itemKey(x) === key && onFocusedHost(x));
   if (rows.length < 2) return rows[0];
   const group = S.roveAt?.key === key ? S.roveAt.group : null;
   return rows.find((x) => (x.dataset.inGroup ?? null) === group) ?? rows[0];
@@ -138,13 +144,14 @@ export function roveTo(el: HTMLElement) {
 export function currentRow(items = listItems()): HTMLElement | undefined {
   const roved = findRow(items, S.roveKey);
   if (roved) return roved;
-  if (S.groupPicked) return items.find((x) => x.dataset.group === S.groupPicked && (!x.closest(".host-section") || x.closest(".focused-host")));
+  if (S.groupPicked) return items.find((x) => x.dataset.group === S.groupPicked && onFocusedHost(x));
   return findRow(items, S.focused);
 }
 
-/** The roving tab stop: the current row, else the first row. */
+/** The roving tab stop: the current row, else the first row, of the focused Host when it has one. */
 function roveTarget(): HTMLElement | undefined {
-  return currentRow() ?? listItems()[0];
+  const items = listItems();
+  return currentRow(items) ?? items.find(onFocusedHost) ?? items[0];
 }
 
 /** Moves the one highlight to the current row. The row of the pane on screen, when it is another one, carries `shown`. */
@@ -155,7 +162,7 @@ export function markCurrent() {
   const cur = editing ? undefined : currentRow(items);
   for (const x of items) x.classList.toggle("current", x === cur);
   editing?.classList.add("current");
-  for (const x of document.querySelectorAll<HTMLElement>("#sidebar-scroll [data-session]")) x.classList.toggle("shown", !!S.focused && x.dataset.session === S.focused && x !== cur && (!x.closest(".host-section") || !!x.closest(".focused-host")));
+  for (const x of document.querySelectorAll<HTMLElement>("#sidebar-scroll [data-session]")) x.classList.toggle("shown", !!S.focused && x.dataset.session === S.focused && x !== cur && onFocusedHost(x));
   // The worktree marker goes with it: on the project row, no worktree is marked.
   const mark = editing ?? cur;
   if (mark) for (const w of document.querySelectorAll("#sidebar-scroll .wt")) w.classList.toggle("selected", w.contains(mark));
@@ -374,8 +381,8 @@ $("sidebar-scroll").addEventListener("keydown", (e) => {
     const p = S.projects.find((x) => `project:${x.name}` === el.dataset.key);
     const r = el.getBoundingClientRect();
     if (p) ctxMenu.open(r.left + 24, r.bottom, p.name, closeEntries(p));
-  } else if (el.dataset.key === "skiff-agent" && e.key === "Enter") {
-    // The Skiff agent row with no session: Enter starts it, as a click does.
+  } else if ((el.dataset.key === "skiff-agent" || (el.dataset.key && el.classList.contains("sk-row"))) && e.key === "Enter") {
+    // The Skiff agent row or a pinned Skipper with no session: Enter starts it, as a click does.
     el.click();
   } else if (isSection(el) && e.key === "Enter" && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
     // Shift+Enter on a change opens the file itself.
