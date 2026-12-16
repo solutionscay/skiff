@@ -40,7 +40,7 @@ import { ctxMenu } from "../ui/contextMenu";
 import type { MenuEntry } from "../ui/menu";
 import { showError } from "../ui/alerts";
 import { mainName, openSkiffAgent, projectWatch, SKIFF_AGENT_KEY, skiffAgentChoice, skiffAgentFolder, skiffAgentName, skiffWatch, startFleetSkipper, startProjectSkipper, startSkiffAgent, watcherFailed, type WatchState } from "../app/skiffAgent";
-import { dragSkipper } from "./skipperDrag";
+import { dragPin, dragSkipper } from "./skipperDrag";
 import { skipperEntries, type Entry } from "./skipperOrder";
 import { accent } from "../app/stateQueries";
 import { DEFAULT_ACCENT, S } from "../app/state";
@@ -215,6 +215,7 @@ function skipperRow(e: Entry, watch: { state: WatchState; text: string } | null,
   row.style.setProperty("--pc", color);
   if (s) row.dataset.session = s.id;
   else row.dataset.key = p ? pinKey(p.pin) : SKIFF_AGENT_KEY;
+  if (p) row.dataset.pin = pinKey(p.pin);
   if (p?.route) row.dataset.hostEntry = String(p.route.entry);
   const name = h("span", "sk-name", e.kind === "fleet" ? scopeName(e.scope!) : e.name);
   const top = h("span", "sk-top");
@@ -254,8 +255,12 @@ function skipperRow(e: Entry, watch: { state: WatchState; text: string } | null,
   const tip = [last ? t("skippers.lastOutput", { time: last }) : "", watch?.text ?? ""].filter(Boolean).join("\n");
   if (tip) row.title = tip;
   row.addEventListener("mousedown", (ev) => {
-    if (ev.button === 0) row.focus();
-    if (e.scope && !p) dragSkipper(ev, row, e.scope, name.textContent ?? "");
+    // A press on a pin of another Host can become a drag, which stays on this Host:
+    // the keys stay where they are, and the click switches.
+    if (ev.button === 0 && p?.route && p.route.entry !== pageRoute()?.entry) ev.preventDefault();
+    else if (ev.button === 0) row.focus();
+    if (p) dragPin(ev, row, pinKey(p.pin), name.textContent ?? "");
+    else if (e.scope) dragSkipper(ev, row, e.scope, name.textContent ?? "");
   });
   row.addEventListener("click", () => (p ? openPin(p.pin) : openEntry(e)));
   row.addEventListener("contextmenu", (ev) => {
@@ -346,9 +351,11 @@ function pinSection() {
   const el = h("section", "sk-pinned");
   el.setAttribute("aria-label", t("skippers.pinned"));
   const list = h("div", "sk-pinned-rows");
-  // As in a Host's tree: the Host of the row you press or move the keys into becomes the focused one.
-  for (const event of ["pointerdown", "focusin", "contextmenu", "click"]) {
+  // As in a Host's tree: the Host of the row you right-click or move the keys into becomes
+  // the focused one. A left press waits for its click (openPin), because it can be a drag.
+  for (const event of ["pointerdown", "focusin", "contextmenu"]) {
     list.addEventListener(event, (ev) => {
+      if (event === "pointerdown" && (ev as PointerEvent).button === 0) return;
       const row = (ev.target as Element).closest<HTMLElement>("[data-host-entry]");
       const c = row && connection(Number(row.dataset.hostEntry));
       if (c) focusConnection(c, false);

@@ -468,6 +468,8 @@ window.addEventListener("keydown", (e) => {
 $("sidebar-scroll").addEventListener("mousedown", (e) => {
   const el = (e.target as HTMLElement).closest<HTMLElement>(".wt-pick, .group-pick, button.session-row, .files-head, .file-row");
   if (!el) return;
+  // A left press on a pinned Skipper of another Host is not yet a click: it can be a drag.
+  if (!onFocusedHost(el)) return;
   const key = itemKey(el);
   const preview = !!rowActs(key)?.preview;
   if (e.button !== 0 && !(e.button === 2 && preview)) return;
