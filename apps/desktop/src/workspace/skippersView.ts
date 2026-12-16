@@ -22,6 +22,7 @@ import { awayFace, faceSig, skipperFace } from "./skipperFace";
 import { isPinned, pinKey, pins, togglePin, type Pin } from "./skipperPins";
 import { keepPressedClick } from "./pressClick";
 import { restoreFocus } from "./sidebarFocus";
+import { setChildren } from "./sessionRows";
 import { BELL, FAILED, FLAG, workingIcon } from "../appearance/stateIcon";
 import { icon } from "../ui/icons";
 import { agentIcon, launchIcon } from "../appearance/agentIcon";
@@ -381,7 +382,7 @@ export function renderPinned(): HTMLElement | null {
   pinKept = next;
   const drawn = [...next.values()].map(([, row]) => row);
   if (list.children.length !== drawn.length || drawn.some((row, i) => list.children[i] !== row)) {
-    list.replaceChildren(...drawn);
+    setChildren(list, drawn);
     // Only the focused Host's row takes the keys back: focus on another one would switch Hosts.
     if (key && active?.dataset.hostEntry === String(pageRoute()?.entry)) restoreFocus(list, key, null, []);
   }

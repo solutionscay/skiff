@@ -39,6 +39,8 @@ interface TreeCache {
 }
 const trees = new WeakMap<HTMLElement, TreeCache>();
 const sections = new Map<number, HTMLElement>();
+/** With pins, the Hosts scroll in their own box, under the Pinned section. */
+const hostBox = h("div", "sk-hosts");
 export function renderSidebar() {
   if (treeDrag.active) return;
   renderWorkspaceStatus();
@@ -49,9 +51,8 @@ export function renderSidebar() {
   if (!hosts.length) return drawTree(side, true);
   const active = pageRoute()?.entry;
   const nodes: HTMLElement[] = [];
-  // Only the Skippers list has pins. Their section is above every Host.
+  // Only the Skippers list has pins. Their section stays above every Host.
   const pinned = skippersOn() ? renderPinned() : null;
-  if (pinned) nodes.push(pinned);
   for (const c of hosts) {
     const route = routeOf(c.entry)!;
     let section = sections.get(c.entry);
@@ -104,7 +105,15 @@ export function renderSidebar() {
     nodes.push(section);
   }
   for (const id of sections.keys()) if (!connection(id)) sections.delete(id);
-  setChildren(side,nodes);
+  // The list that scrolls is the side panel itself, or the Hosts' box under the pins. A change of one for the other keeps the place.
+  const before = hostBox.isConnected ? hostBox : side;
+  const scroll = before === (pinned ? hostBox : side) ? null : before.scrollTop;
+  side.classList.toggle("pins",!!pinned);
+  if (pinned) {
+    setChildren(side,[pinned,hostBox]);
+    setChildren(hostBox,nodes);
+  } else setChildren(side,nodes);
+  if (scroll) (pinned ? hostBox : side).scrollTop = scroll;
 }
 
 function drawTree(side: HTMLElement, foreground: boolean) {
