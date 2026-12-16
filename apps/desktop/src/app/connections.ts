@@ -20,6 +20,7 @@ import { reloadDaemon, shownSession, onEvent, loadProjects, setDaemon, subscribe
 import { setHostConnected, hostLabel, knownHosts, loadHosts } from "./hosts";
 import { render, scheduleRender } from "./render";
 import { hostCan, loadHostCaps, setHostCaps } from "./hostCaps";
+import { resumeSessionRow } from "../workspace/selection";
 import { restoreWorkspace } from "../workspace/profile";
 import { loadLedger, storeLedgerRows, type Entry } from "../workspace/ledgerStore";
 import { view } from "../terminal/terminal";
@@ -127,6 +128,7 @@ export function focusConnection(c: Connection, restoreView = true) {
   for (const [id, p] of panes) parkPane(id, p);
   view.sync(null);
   showRoute(next);
+  resumeSessionRow();
   document.querySelector(".focused-host")?.classList.remove("focused-host");
   document.querySelector('.host-section[data-host-entry="' + c.entry + '"]')?.classList.add("focused-host");
   c.visited = ++visit;

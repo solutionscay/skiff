@@ -88,9 +88,6 @@ export function skiffAgentRow(): HTMLElement {
   const needs = ledgerNeeds();
   appendNeeds(row, needs);
   row.append(unreadMark(row, s));
-  row.addEventListener("mousedown", (e) => {
-    if (e.button === 0) row.focus();
-  });
   row.addEventListener("click", () => {
     clearSelection();
     openSkiffAgent();
@@ -153,13 +150,10 @@ export function projectSkipperRow(scope: string, s: SessionInfo): HTMLElement {
   // One amber count, only while its ledger tasks need the person, as on the Skiff agent's row.
   appendNeeds(row, need);
   row.append(unreadMark(row, s));
-  row.addEventListener("mousedown", (e) => {
-    if (e.button === 0) row.focus();
-  });
   row.addEventListener("click", () => {
     clearSelection();
     revealSession(s.id);
-    requestAnimationFrame(() => keepRow(s.id, null));
+    requestAnimationFrame(() => keepRow(s.id));
   });
   row.addEventListener("contextmenu", (e) => {
     e.preventDefault();

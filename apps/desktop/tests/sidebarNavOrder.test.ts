@@ -41,6 +41,7 @@ const tree = (): Row[] => [
 function keyboard(rows: Row[]) {
   const S: any = { roveKey: null, roveAt: null, focused: null, groupPicked: null, activeGroup: null, selection: [] };
   const target = () => ({ addEventListener() {} });
+  const side = new EventTarget();
   const globals = {
     window: target(),
     document: {
@@ -71,14 +72,14 @@ function keyboard(rows: Row[]) {
   const mod = moduleFromSource("../src/app/keyboard.ts", {
     "./state": { S, sessions: new Map(), collapsed: new Set() },
     "./keys": { isMac: true, actionFor: () => null },
-    "../ui/dom": { $: target, modalOpen: () => false },
+    "../ui/dom": { $: () => side, modalOpen: () => false },
     "../ui/contextMenu": { ctxMenu: noMenu },
     "./panels": { launchMenu: noMenu },
     "../workspace/view": view,
     "../workspace/rowActs": { rowActs: () => undefined },
     "../terminal/peek": { startPreview() {}, previewOnScreen: () => false },
   }, globals, "");
-  return { S, mod };
+  return { S, mod, side };
 }
 
 test("Cmd+Shift+Down visits every row in the order the tree shows, past a Skipper that is also in a group", () => {
@@ -114,4 +115,17 @@ test("a Skipper shown in its pane, not reached through the list, stands on its o
   S.roveKey = "run";
   mod.stepList(-1);
   assert.equal(mod.currentRow().label, "Skipper (in claude + zsh)");
+});
+
+test("a press that becomes a Skipper drag leaves the open session current", () => {
+  const admiral = row("Admiral", "session-row", { session: "admiral" });
+  const skipper = row("dacw", "session-row", { session: SKIPPER });
+  const { S, mod, side } = keyboard([admiral, skipper]);
+  mod.stepList(1);
+  // A Host switch has restored Admiral. The drag consumes the click.
+  const press = new Event("mousedown", { cancelable: true });
+  Object.defineProperties(press, { button: { value: 0 }, target: { value: { closest: () => skipper } } });
+  side.dispatchEvent(press);
+  assert.equal(S.focused, "admiral");
+  assert.equal(mod.currentRow(), admiral);
 });

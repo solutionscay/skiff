@@ -19,6 +19,14 @@ export function clearSelection() {
   selectAnchor = null;
 }
 
+/** After a range selection ends, its cursor belongs to the list only.
+ * Returning to the Host or its terminal resumes the open session. */
+export function resumeSessionRow(): boolean {
+  if (!S.focused || !S.roveKey || S.roveKey === S.focused || S.selection.length || S.groupPicked || !sessions.has(S.roveKey)) return false;
+  S.roveKey = S.focused;
+  return true;
+}
+
 /** The first Ctrl+click starts from what is open: a picked group's members, else the open session. */
 function seedSelection(except: string[]) {
   if (S.selection.length) return;
@@ -47,13 +55,9 @@ export function toggleSelectGroup(g: Group) {
   render();
 }
 
-/**
- * A selection gesture leaves the keys on the row, so Shift+Up/Down and Esc carry on from it.
- * `group`: the group of the row's line (null: its row in no group), for a session with two rows.
- */
-export function keepRow(id: string, group?: string | null) {
+/** A selection gesture leaves the keys on the row, so Shift+Up/Down and Esc carry on from it. */
+export function keepRow(id: string) {
   S.roveKey = id;
-  if (group !== undefined) S.roveAt = { key: id, group };
   // The row claims the keys: a terminal still attaching must not take them when it opens.
   S.grab = null;
   findRow(listItems(), id)?.focus();

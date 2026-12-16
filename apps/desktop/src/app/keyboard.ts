@@ -16,7 +16,7 @@ import { render } from "./render";
 import { launchMenu } from "./panels";
 import { closeEntries } from "../workspace/projectClose";
 import { renameListItem } from "../workspace/rename";
-import { clearSelection, extendSelection, keepRow, splitSelection } from "../workspace/selection";
+import { clearSelection, extendSelection, keepRow, resumeSessionRow, splitSelection } from "../workspace/selection";
 import { collapsed, S, selectedWorktree, sessions } from "./state";
 
 import { panes } from "../terminal/terminalState";
@@ -462,14 +462,22 @@ window.addEventListener("keydown", (e) => {
   e.stopPropagation();
 });
 
-// A pressed row is where we are. Not on focus: a render puts focus back on the
-// row that had it, which may no longer be the current one.
+window.addEventListener("focusin", (e) => {
+  if (S.focused && panes.get(S.focused)?.term.element?.contains(e.target as Node) && resumeSessionRow()) applyTabOrder();
+});
+
 // A right-click on a file, folder or change selects it too, so its menu acts on what shows.
 $("sidebar-scroll").addEventListener("mousedown", (e) => {
   const el = (e.target as HTMLElement).closest<HTMLElement>(".wt-pick, .group-pick, button.session-row, .files-head, .file-row");
   if (!el) return;
-  // A left press on a pinned Skipper of another Host is not yet a click: it can be a drag.
-  if (!onFocusedHost(el)) return;
+  if ((el.dataset.session || el.dataset.pin) && e.button === 0) {
+    // A drag or a release outside the row has no click to open the session.
+    // Keep the keys on this Host's current row until the click. A pinned
+    // Skipper waits too when it has no session, or is on another Host.
+    e.preventDefault();
+    currentRow()?.focus({ preventScroll: true });
+    return;
+  }
   const key = itemKey(el);
   const preview = !!rowActs(key)?.preview;
   if (e.button !== 0 && !(e.button === 2 && preview)) return;
@@ -478,6 +486,13 @@ $("sidebar-scroll").addEventListener("mousedown", (e) => {
   // WebKit does not focus a clicked button. The row keeps the keys for Enter and Space.
   if (preview) el.focus();
 });
+
+// Record the exact row before its click handler renders the pane. A Skipper
+// can have both its own row and a line in a group.
+$("sidebar-scroll").addEventListener("click", (e) => {
+  const row = (e.target as HTMLElement).closest<HTMLElement>("button.session-row[data-session]");
+  if (row && onFocusedHost(row)) roveTo(row);
+}, true);
 
 // Tab from the list goes into a preview on screen, not to a pane under it.
 window.addEventListener("keydown", (e) => {

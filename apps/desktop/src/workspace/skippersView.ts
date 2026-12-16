@@ -255,10 +255,6 @@ function skipperRow(e: Entry, watch: { state: WatchState; text: string } | null,
   const tip = [last ? t("skippers.lastOutput", { time: last }) : "", watch?.text ?? ""].filter(Boolean).join("\n");
   if (tip) row.title = tip;
   row.addEventListener("mousedown", (ev) => {
-    // A press on a pin of another Host can become a drag, which stays on this Host:
-    // the keys stay where they are, and the click switches.
-    if (ev.button === 0 && p?.route && p.route.entry !== pageRoute()?.entry) ev.preventDefault();
-    else if (ev.button === 0) row.focus();
     if (p) dragPin(ev, row, pinKey(p.pin), name.textContent ?? "");
     else if (e.scope) dragSkipper(ev, row, e.scope, name.textContent ?? "");
   });

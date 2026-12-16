@@ -135,10 +135,6 @@ function sessionRow(s: SessionInfo, color: string, o: RowOpts): HTMLElement {
   row.dataset.session = s.id;
   if (o.in) row.dataset.inGroup = o.in.id;
   row.addEventListener("mousedown", (e) => {
-    // dragSessions prevents the browser's default mousedown behavior to avoid
-    // text selection, so focus the row explicitly before starting the drag.
-    // Otherwise Delete stays in the terminal after a mouse selection.
-    if (e.button === 0) row.focus();
     dragSessions(e, S.selection.length > 1 && S.selection.includes(s.id) ? [...S.selection] : [s.id]);
   });
   row.addEventListener("click", (e) => {
@@ -152,7 +148,7 @@ function sessionRow(s: SessionInfo, color: string, o: RowOpts): HTMLElement {
       revealSession(s.id);
       // The keys stay on the row, as on a picked group's, so Delete can end it.
       // Typing still reaches the terminal: see passToTerminal in keyboard.ts.
-      requestAnimationFrame(() => keepRow(s.id, o.in?.id ?? null));
+      requestAnimationFrame(() => keepRow(s.id));
     }
   });
   row.addEventListener("contextmenu", (e) => {
