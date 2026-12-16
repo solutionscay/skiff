@@ -3,13 +3,16 @@
 //! windows are text lines in `result`:
 //!
 //! ```text
-//! Current week (all models): 5% used · resets Nov 23 at 9am (America/Chicago)
-//! Current week (Fable): 0% used · resets Nov 23 at 9am (America/Chicago)
+//! Current week (all models): 12% used · day 3 of 7 · resets Dec 21, 9am (America/Chicago)
+//! Current week (Fable): 0% used · resets Dec 21, 9am (America/Chicago)
 //! ```
 //!
+//! Older versions have no "day N of M" part and write "Nov 23 at 9am".
+//!
 //! "N% used" is percent **spent**. A changed format is a failed read, never a
-//! number: no line that matches, or a matched line that does not parse in
-//! full.
+//! number: no line that matches, or a matched line whose window, percent or
+//! reset does not parse. Only a part between the percent and the reset is
+//! ignored (`parse_line`).
 use jiff::{civil, tz::TimeZone, Timestamp, ToSpan};
 use serde_json::Value;
 
@@ -55,8 +58,14 @@ pub fn parse(out: &Value, now: u64) -> Result<Read, String> {
     Ok(Read { plan: None, windows, credits: None })
 }
 
-/// `Current <period> (<scope>): <n>% used · resets <date> at <time> (<zone>)`.
-/// "all models" is the main window; another scope is its group.
+/// `Current <period> (<scope>): <n>% used[ · <part>]...[ · resets <when> (<zone>)]`,
+/// `<when>` as in [`reset_time`]. "all models" is the main window; another
+/// scope is its group.
+///
+/// The line ends after "% used", or its last part is the reset. The parts
+/// before the reset are ignored: Claude Code adds them ("day 3 of 7"). A line
+/// with parts and no reset at the end is refused: its reset can be there in
+/// new words, and the window would show as one with no reset.
 fn parse_line(line: &str, now: u64) -> Option<skiff_host_api::UsageWindow> {
     let rest = line.strip_prefix("Current ")?;
     let (head, rest) = rest.split_once(": ")?;
@@ -73,8 +82,13 @@ fn parse_line(line: &str, now: u64) -> Option<skiff_host_api::UsageWindow> {
     let resets_at = if rest.is_empty() {
         None
     } else {
-        let rest = rest.strip_prefix('·')?.trim().strip_prefix("resets ")?;
-        let (when, zone) = rest.strip_suffix(')')?.rsplit_once(" (")?;
+        let rest = rest.strip_prefix('·')?;
+        let (ignored, reset) = rest.rsplit_once('·').unwrap_or(("", rest));
+        // Two resets: which one is true is not known.
+        if ignored.split('·').any(|p| p.trim().starts_with("resets")) {
+            return None;
+        }
+        let (when, zone) = reset.trim().strip_prefix("resets ")?.strip_suffix(')')?.rsplit_once(" (")?;
         Some(reset_time(when, zone, now)?)
     };
     Some(window(group, minutes, used, resets_at))
@@ -231,6 +245,34 @@ mod tests {
         let w = &read.windows[0];
         assert_eq!((w.group.as_deref(), w.minutes, w.used), (None, WEEK, 9));
         assert_eq!(w.resets_at, Some(at("2026-11-23T08:59[America/Chicago]")));
+    }
+
+    /// Claude Code 2.1.349 adds "day N of M" to a line.
+    #[test]
+    fn parts_before_the_reset_are_ignored() {
+        let dec = at("2026-12-16T10:32[America/Chicago]");
+        let reset = Some(at("2026-12-21T09:00[America/Chicago]"));
+        let text = "Current week (all models): 12% used · day 3 of 7 · resets Dec 21, 9am (America/Chicago)\n\
+                    Current week (Fable): 0% used · resets Dec 21, 9am (America/Chicago)";
+        let read = parse(&with_result(text), dec).unwrap();
+        let shape: Vec<_> = read.windows.iter().map(|w| (w.group.as_deref(), w.minutes, w.used, w.resets_at)).collect();
+        assert_eq!(shape, [(None, WEEK, 12, reset), (Some("Fable"), WEEK, 0, reset)]);
+
+        let line = |parts: &str| parse(&with_result(&format!("Current week (all models): 12% used{parts}")), dec);
+        let w = &line(" · day 3 of 7 · some new part · resets Dec 21, 9am (America/Chicago)").unwrap().windows[0];
+        assert_eq!((w.used, w.resets_at), (12, reset));
+        for parts in [
+            // Parts and no reset: the reset can be there in new words.
+            " · day 3 of 7",
+            " · day 3 of 7 · renews Dec 21, 9am (America/Chicago)",
+            // A reset that does not parse, last or not.
+            " · day 3 of 7 · resets soon",
+            " · resets soon · resets Dec 21, 9am (America/Chicago)",
+            // Text that no "·" divides from the percent.
+            " day 3 of 7 · resets Dec 21, 9am (America/Chicago)",
+        ] {
+            assert!(line(parts).is_err(), "{parts}");
+        }
     }
 
     #[test]
