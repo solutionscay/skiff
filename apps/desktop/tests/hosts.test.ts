@@ -291,6 +291,7 @@ test("disconnect removes only that Host's panes and protects the remaining conne
       withinHost(route: typeof shown, run: () => void) { const old = shown; shown = route; try { run(); } finally { shown = old; } },
       forgetRoute() {},
     },
+    "../terminal/terminalRuntime": { forgetWebgl() {} },
     "../terminal/terminalState": { panes: new Map([["same-id", {stream: 0, term: { dispose: () => disposed.push(shown.entry) }, el: { remove() {} }}]]) },
     "./render": { scheduleRender() {} },
   }, { clearTimeout, window: { dispatchEvent() {} }, Event }, "\nexports.add = add;");

@@ -12,7 +12,7 @@ import { showError } from "../ui/alerts";
 import { render } from "../app/renderRequest";
 import { S, sessions } from "../app/state";
 import { currentProject, place } from "../app/stateQueries";
-import { panes } from "../terminal/terminalState";
+import { panes, type Pane } from "../terminal/terminalState";
 import { skiffAgentSession } from "../app/skiffAgent";
 import { t } from "../i18n";
 import { hostInvoke } from "../app/hostCaps";
@@ -171,17 +171,22 @@ export function xtermTheme(t: TerminalTheme) {
 /** Give every open terminal its project's theme. Only changed panes repaint. */
 export function applyThemes() {
   for (const [id, pane] of panes) {
-    const want = themeIdFor(sessions.get(id));
-    if (pane.theme === want) continue;
-    const t = S.themes.find((x) => x.id === want) ?? S.themes.find((x) => x.id === DEFAULT_THEME);
-    if (!t) continue;
-    pane.theme = want;
-    pane.term.options.theme = xtermTheme(t);
-    // xterm halves this target for ANSI dim text, which light themes use often.
-    pane.term.options.minimumContrastRatio = isLight(t.background) ? 7 : 1;
-    pane.el.style.background = t.background;
-    pane.el.style.colorScheme = isLight(t.background) ? "light" : "dark";
+    applyPaneTheme(id, pane);
   }
+}
+
+/** Set the first theme before xterm opens and builds its DOM rows. */
+export function applyPaneTheme(id: string, pane: Pane) {
+  const want = themeIdFor(sessions.get(id));
+  if (pane.theme === want) return;
+  const t = S.themes.find((x) => x.id === want) ?? S.themes.find((x) => x.id === DEFAULT_THEME);
+  if (!t) return;
+  pane.theme = want;
+  pane.term.options.theme = xtermTheme(t);
+  // xterm halves this target for ANSI dim text, which light themes use often.
+  pane.term.options.minimumContrastRatio = isLight(t.background) ? 7 : 1;
+  pane.el.style.background = t.background;
+  pane.el.style.colorScheme = isLight(t.background) ? "light" : "dark";
 }
 
 /**

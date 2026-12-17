@@ -63,7 +63,7 @@ test("pane fits share one frame, read before writes and reuse observer sizes and
         panes.set(id, p);
         return p;
       },
-      webglBeforeShow() {},
+      queueWebgl() {},
       coverPanes() {},
     },
     "../workspace/layoutView": { createLayoutView: (_: unknown, h: unknown) => { hooks = h; return {}; } },
@@ -136,4 +136,50 @@ test("pane fits share one frame, read before writes and reuse observer sizes and
   p.term.resize = () => { throw new Error("resize failed"); };
   assert.throws(() => fitter.resizeTerminal(p.term, { cols: 90, rows: 24 }), /resize failed/);
   assert.equal(p.term._core._charSizeService.measure, measure);
+});
+
+test("WebGL waits for the whole split and a typing pause, then loads the focused pane first", () => {
+  const loads: string[] = [];
+  const pane = (name: string) => ({
+    stream: 1, parked: false, term: { loadAddon() { loads.push(name); } },
+  });
+  const a = pane("a"), b = pane("b"), other = pane("other Host");
+  const panes = new Map([["a", a], ["b", b]]);
+  let now = 0;
+  let key!: () => void;
+  const work: (() => void)[] = [];
+  const runtime = moduleFromSource("../src/terminal/terminalRuntime.ts", {
+    "../app/state": { S: { focused: "b" } },
+    "../app/stateQueries": { shownIds: () => ["a", "b"] },
+    "../workspace/layoutSlots": { isSlot: () => false },
+    "./terminalState": { panes },
+    "@xterm/addon-webgl": { WebglAddon: class { onContextLoss() {} } },
+    "../diagnostics/latency": { traceGl() {} },
+  }, {
+    document: { fonts: { load: () => Promise.resolve([]) } },
+    window: {
+      addEventListener(type: string, fn: () => void) { if (type === "keydown") key = fn; },
+      requestIdleCallback: (fn: () => void) => fn(),
+    },
+    performance: { now: () => now },
+    requestAnimationFrame: (fn: () => void) => fn(),
+    setTimeout: (fn: () => void) => work.push(fn),
+  }, "\nexports.painted = painted;");
+  runtime.queueWebgl(other);
+  runtime.forgetWebgl(other);
+  runtime.queueWebgl(a);
+  runtime.queueWebgl(b);
+  runtime.painted.set(b, 1);
+  work.shift()!();
+  assert.deepEqual(loads, []);
+  runtime.painted.set(a, 1);
+  runtime.queueWebgl(a);
+  key();
+  work.shift()!();
+  assert.deepEqual(loads, []);
+  now += 1001;
+  work.shift()!();
+  assert.deepEqual(loads, ["b"]);
+  work.shift()!();
+  assert.deepEqual(loads, ["b", "a"]);
 });

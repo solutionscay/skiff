@@ -1,4 +1,4 @@
-import { coverPanes, openPane, parkPane, unparkPane, webglBeforeShow } from "./terminalRuntime";
+import { coverPanes, openPane, parkPane, unparkPane, queueWebgl } from "./terminalRuntime";
 import { paneHead } from "./paneHeader";
 import { applyZoom } from "./terminalFont";
 import { TerminalFitter, resizeTerminal } from "./terminalFit";
@@ -33,14 +33,14 @@ export const view = createLayoutView(host, {
     const pane = panes.get(id);
     if (pane) {
       unparkPane(id, pane);
-      webglBeforeShow(id, pane);
+      queueWebgl(pane);
       body.appendChild(pane.el);
       return;
     }
     openPane(id)
       .then((p) => {
         if (!body.isConnected) return;
-        webglBeforeShow(id, p);
+        queueWebgl(p);
         body.appendChild(p.el);
         fitWithLayout();
         const grab = S.grab === id;

@@ -42,7 +42,13 @@ export function createLayoutView(host: HTMLElement, o: ViewOpts) {
   // A pane can change size while the terminal area's outer size stays fixed.
   const resize = new ResizeObserver(() => o.resized());
 
-  const basis = (r: number) => `0 0 ${(r * 100).toFixed(3)}%`;
+  // DOM text and the WebGL canvas round fractional pane origins differently.
+  // Let the second child take the remaining pixel on odd-sized splits.
+  const snap = typeof CSS !== "undefined" && CSS.supports?.("flex", "0 0 round(nearest, 50%, 1px)");
+  function basis(r: number): string {
+    const size = `${(r * 100).toFixed(3)}%`;
+    return snap ? `0 0 round(nearest, ${size}, 1px)` : `0 0 ${size}`;
+  }
 
   function node(l: Layout, path: string): HTMLElement {
     if (l.type === "pane") {

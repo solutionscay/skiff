@@ -12,6 +12,7 @@ import { park } from "./terminalHost";
 
 import { toBytes } from "../platform/ipcBytes";
 
+import { applyPaneTheme } from "../appearance/themes";
 import { appKey } from "../app/keyboard";
 import { scheduleRender } from "../app/render";
 import { traceEcho, traceGl, traceKey, traceOutput, traceRender, traceSend } from "../diagnostics/latency";
@@ -85,6 +86,7 @@ export function coverPanes(covered: boolean, by = "preview") {
   if (covered) covers.add(by);
   else covers.delete(by);
   panesCovered = covers.size > 0;
+  if (!panesCovered && (glWanted.size || warming)) scheduleWebgl();
 }
 
 /**
@@ -165,6 +167,8 @@ async function createPane(id: string): Promise<Pane> {
   const box = document.createElement("div");
   box.className = "term-box";
   el.appendChild(box);
+  const pane: Pane = { hostId: info?.hostId, el, term, fit, search, parked: false, stream: 0, wrote: 0, unacked: 0, acking: false, sub: Promise.resolve() };
+  applyPaneTheme(id, pane);
   term.open(box);
   guardPasteEvents(term, box);
   watchSelection(id, term);
@@ -203,9 +207,16 @@ async function createPane(id: string): Promise<Pane> {
   } else {
     term.onData(send);
   }
-  term.onRender(() => traceRender(id));
+  term.onRender(() => {
+    traceRender(id);
+    if (!pane.parked && pane.wrote === pane.stream && el.parentElement !== park) {
+      if (painted.get(pane) === pane.stream) return;
+      painted.set(pane, pane.stream);
+      deferWebgl(QUIET_MS);
+      if (glWanted.size || warming) scheduleWebgl();
+    }
+  });
 
-  const pane: Pane = { hostId: info?.hostId, el, term, fit, search, parked: false, stream: 0, wrote: 0, unacked: 0, acking: false, sub: Promise.resolve() };
   const drop = () => {
     term.dispose();
     el.remove();
@@ -250,6 +261,7 @@ function streamOutput(id: string, pane: Pane, fromBottom = 0): Promise<void> {
     // The first chunk of a stream is the snapshot, which redraws the screen.
     if (first) markClear(pane.term, "snapshot");
     first = false;
+    if (pane.el.parentElement !== park) deferWebgl(QUIET_MS);
     const traced = traceOutput(id, bytes.length);
     parsing++;
     const queued = performance.now();
@@ -265,6 +277,7 @@ function streamOutput(id: string, pane: Pane, fromBottom = 0): Promise<void> {
       }
       ackOutput(id, pane, n, bytes.length);
       pane.wrote = n;
+      if (pane.el.parentElement !== park) deferWebgl(QUIET_MS);
     });
     const now = Date.now();
     if ((s.skipper || s.coordinator) && !s.retiring && s.state !== "done" &&
@@ -296,6 +309,7 @@ function ackOutput(id: string, pane: Pane, stream: number, bytes: number) {
 
 /** A pane out of the layout stops its stream; showing it again redraws it from a snapshot. */
 export function parkPane(id: string, pane: Pane) {
+  glWanted.delete(pane);
   park.appendChild(pane.el);
   if (pane.parked) return;
   pane.parked = true;
@@ -312,6 +326,7 @@ export function disposePane(id: string) {
   const pane = panes.get(id);
   if (!pane) return;
   if (!pane.parked) stopOutput(id, pane);
+  forgetWebgl(pane);
   panes.delete(id);
   pane.term.dispose();
   pane.el.remove();
@@ -339,37 +354,57 @@ export function unparkPane(id: string, pane: Pane) {
   pane.sub = pane.sub.then(() => streamOutput(id, pane)).catch(console.error);
 }
 
-/**
- * WebGL contexts are few (WebKit drops the oldest past 16) and slow to make.
- * A pane gets its context before it shows, in the park, so its first frame on
- * screen comes from the renderer it keeps: no swap and no second paint in
- * view. Only a lost context takes the queue, one per frame. The panes shown
- * most recently keep their context, so switching back to a group is cheap;
- * older parked panes lose theirs and draw nothing while hidden. warmPanes
- * makes most contexts ahead of time. The limit sits just under WebKit's 16.
- */
+// WebKit drops contexts past 16. Count actual panes across Hosts, even
+// when two Hosts use the same session id.
 const GL_KEEP = 14;
-/** Pane ids with a WebGL renderer, least recently shown first. */
-const glOrder: string[] = [];
-/** Pane ids that wait for a context, in the order they asked. */
-const glWanted: string[] = [];
-let glFrame = 0;
+const glOrder = new Set<Pane>();
+const glWanted = new Set<Pane>();
+const painted = new WeakMap<Pane, number>();
+// A key often starts a burst. Leave a longer gap before resuming work
+// than after a click or a screen update.
+const QUIET_MS = 500;
+const TYPING_MS = 1000;
+let idleAfter = 0;
+let scheduled = false;
 
-/** Gives a pane its WebGL renderer now, before it goes on screen. */
-export function webglBeforeShow(id: string, pane: Pane) {
-  const queued = glWanted.indexOf(id);
-  if (queued >= 0) glWanted.splice(queued, 1);
-  if (!pane.webgl) return attachWebgl(id, pane);
-  const i = glOrder.indexOf(id);
-  if (i >= 0) glOrder.splice(i, 1);
-  glOrder.push(id);
+function deferWebgl(ms: number) {
+  idleAfter = Math.max(idleAfter, performance.now() + ms);
 }
 
-/** Asks for a WebGL renderer again after a lost context. It arrives a frame or more later. */
-function useWebgl(id: string, pane: Pane) {
-  if (pane.webgl) return;
-  if (!glWanted.includes(id)) glWanted.push(id);
-  if (!glFrame) glFrame = requestAnimationFrame(drainWebgl);
+for (const type of ["keydown", "pointerdown", "wheel"]) {
+  window.addEventListener(type, () => deferWebgl(type === "keydown" ? TYPING_MS : QUIET_MS), { capture: true, passive: true });
+}
+
+window.addEventListener("visibilitychange", () => {
+  if (!document.hidden && (glWanted.size || warming)) scheduleWebgl();
+});
+
+export function forgetWebgl(pane: Pane) {
+  glWanted.delete(pane);
+  glOrder.delete(pane);
+}
+
+/** Keep a warm context or request one after the first picture. */
+export function queueWebgl(pane: Pane) {
+  if (pane.webgl) {
+    glOrder.delete(pane);
+    glOrder.add(pane);
+    return;
+  }
+  glWanted.add(pane);
+  scheduleWebgl();
+}
+
+// Yield a paint and an input turn between loads. Check activity again
+// inside the callback: a keystroke may have arrived during the wait.
+function scheduleWebgl() {
+  if (scheduled) return;
+  scheduled = true;
+  const delay = Math.max(0, idleAfter - performance.now());
+  setTimeout(() => requestAnimationFrame(() => {
+    if (window.requestIdleCallback) window.requestIdleCallback(drainWebgl);
+    else setTimeout(drainWebgl, 0);
+  }), delay);
 }
 
 /** True when each shown pane has written its screen. The board closes on that, or after a few frames. */
@@ -380,22 +415,34 @@ export function panesDrawn(): boolean {
   });
 }
 
-/** Attaches one context per frame. The focused pane goes first: its echo is what the user waits for. */
-function drainWebgl() {
-  glFrame = 0;
-  const shown = shownIds();
-  let k = S.focused ? glWanted.indexOf(S.focused) : -1;
-  if (k < 0) k = 0;
-  while (glWanted.length) {
-    const [id] = glWanted.splice(k, 1);
-    k = 0;
+function nextWebgl(shown: string[]) {
+  const waiting = (id: string) => {
     const pane = panes.get(id);
-    // Parked or gone since it asked: it asks again when it shows.
-    if (!pane || pane.parked || pane.webgl || !shown.includes(id)) continue;
-    attachWebgl(id, pane);
-    break;
+    return pane && !pane.parked && glWanted.has(pane);
+  };
+  if (S.focused && shown.includes(S.focused) && waiting(S.focused)) return S.focused;
+  return shown.find(waiting);
+}
+
+function drainWebgl() {
+  scheduled = false;
+  if (performance.now() < idleAfter) return scheduleWebgl();
+  if (document.hidden || panesCovered) return;
+  const shown = shownIds();
+  // The last pane to draw wakes the queue. An attach reply alone does
+  // not mean the snapshot has reached the screen.
+  for (const id of shown) {
+    if (isSlot(id)) continue;
+    const p = panes.get(id);
+    if (!p || p.parked || painted.get(p) !== p.stream) return;
   }
-  if (glWanted.length) glFrame = requestAnimationFrame(drainWebgl);
+  const id = nextWebgl(shown);
+  if (id) {
+    const pane = panes.get(id)!;
+    glWanted.delete(pane);
+    attachWebgl(id, pane);
+    if (glWanted.size || warming) scheduleWebgl();
+  } else if (warming) warmNext();
 }
 
 /** Gives the pane a WebGL renderer now, and drops the oldest contexts past the limit. */
@@ -406,11 +453,12 @@ function attachWebgl(id: string, pane: Pane, warm = false) {
     // drawing buffer is kept. Echo drops from ~600 ms to ~30 ms.
     const gl = new WebglAddon(true);
     gl.onContextLoss(() => {
-      gl.dispose();
       if (pane.webgl !== gl) return;
+      glOrder.delete(pane);
+      gl.dispose();
       pane.webgl = undefined;
       // A shown pane gets a new context; a parked one when it shows again.
-      if (panes.get(id) === pane && shownIds().includes(id)) setTimeout(() => useWebgl(id, pane), 100);
+      if (panes.get(id) === pane && !pane.parked && shownIds().includes(id)) queueWebgl(pane);
     });
     const t1 = performance.now();
     pane.term.loadAddon(gl);
@@ -420,62 +468,44 @@ function attachWebgl(id: string, pane: Pane, warm = false) {
     console.warn("WebGL renderer unavailable, using DOM renderer", e);
     return;
   }
-  const i = glOrder.indexOf(id);
-  if (i >= 0) glOrder.splice(i, 1);
-  glOrder.push(id);
-  const shown = shownIds();
-  for (let j = 0; glOrder.length > GL_KEEP && j < glOrder.length; ) {
-    const old = glOrder[j];
-    const p = panes.get(old);
-    if (p && shown.includes(old)) {
-      j++;
-      continue;
-    }
-    glOrder.splice(j, 1);
-    p?.webgl?.dispose();
-    if (p) p.webgl = undefined;
+  glOrder.add(pane);
+  for (const old of glOrder) {
+    if (glOrder.size <= GL_KEEP) break;
+    if (!old.parked) continue;
+    glOrder.delete(old);
+    const addon = old.webgl;
+    old.webgl = undefined;
+    addon?.dispose();
   }
 }
 
-/** The last key or pointer press. Warming waits for a quiet moment, so it never lands under one. */
-let lastInput = 0;
-for (const type of ["keydown", "pointerdown", "wheel"] as const) {
-  window.addEventListener(type, () => (lastInput = performance.now()), { capture: true, passive: true });
+let warming = false;
+const warmed = new WeakSet<Pane>();
+const failed = new WeakSet<SessionInfo>();
+
+/** Startup warming takes the same idle turns, after visible panes. */
+export function warmPanes() {
+  warming = true;
+  scheduleWebgl();
 }
 
-/** Sessions warming tried: opened and given a context, or found gone. */
-const warmed = new Set<string>();
-
-/**
- * Warms the panes the user is likely to open next, after the app starts: a
- * terminal and then a WebGL context each, one step every few idle frames, so
- * a first visit costs nothing. Projects in saved order from the selected one,
- * Other last. It stops at the context limit; the queue takes over from there.
- */
-export function warmPanes() {
-  let frames = 0;
-  const step = () => {
-    if (++frames < 3 || performance.now() - lastInput < 500) return void requestAnimationFrame(step);
-    frames = 0;
-    if (glOrder.length >= GL_KEEP) return;
-    const id = nextToWarm();
-    if (!id) return;
-    const pane = panes.get(id);
-    if (!pane) {
-      openPane(id)
-        .then((p) => {
-          // Not shown: no stream. The snapshot comes again when it shows.
-          if (!shownIds().includes(id)) parkPane(id, p);
-        })
-        .catch(() => warmed.add(id))
-        .finally(() => requestAnimationFrame(step));
-      return;
-    }
-    if (!pane.webgl && !glWanted.includes(id)) attachWebgl(id, pane, true);
-    warmed.add(id);
-    requestAnimationFrame(step);
-  };
-  requestAnimationFrame(step);
+function warmNext() {
+  const id = glOrder.size < GL_KEEP && nextToWarm();
+  if (!id) {
+    warming = false;
+    return;
+  }
+  const pane = panes.get(id);
+  if (pane) {
+    if (pane.parked && !pane.webgl) attachWebgl(id, pane, true);
+    warmed.add(pane);
+    scheduleWebgl();
+    return;
+  }
+  const session = sessions.get(id)!;
+  openPane(id).then(p => {
+    if (panes.get(id) === p && !shownIds().includes(id)) parkPane(id, p);
+  }).catch(() => failed.add(session)).finally(scheduleWebgl);
 }
 
 /** The next session with no warm pane, nearest project first. */
@@ -488,9 +518,9 @@ function nextToWarm(): string | null {
   };
   const list = [...sessions.values()].sort((a, b) => rank(a) - rank(b) || bySessionPriority(a, b));
   for (const s of list) {
-    if (warmed.has(s.id)) continue;
+    if (failed.has(s)) continue;
     const p = panes.get(s.id);
-    if (!p || !p.webgl) return s.id;
+    if (!p || (p.parked && !p.webgl && !warmed.has(p))) return s.id;
   }
   return null;
 }

@@ -24,7 +24,7 @@ import { resumeSessionRow } from "../workspace/selection";
 import { restoreWorkspace } from "../workspace/profile";
 import { loadLedger, storeLedgerRows, type Entry } from "../workspace/ledgerStore";
 import { view } from "../terminal/terminal";
-import { muteInput, disposePane, parkPane, reattachPanes } from "../terminal/terminalRuntime";
+import { muteInput, forgetWebgl, disposePane, parkPane, reattachPanes } from "../terminal/terminalRuntime";
 import { panes } from "../terminal/terminalState";
 import { closePreview, reattachPeeks } from "../terminal/peek";
 import { trackPlace } from "./stored";
@@ -105,6 +105,7 @@ export async function disconnect(c: Connection) {
   if (activeEntry() === c.entry && next) focusConnection(next);
   withinHost(route, () => {
     for (const p of panes.values()) {
+      forgetWebgl(p);
       p.stream++;
       p.term.dispose();
       p.el.remove();
