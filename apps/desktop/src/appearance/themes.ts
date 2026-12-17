@@ -7,7 +7,7 @@ import { shows } from "../workspace/profile";
 import { scopeFleet, taskTitle } from "../workspace/model";
 import { pickTheme } from "./themeCards";
 import type { Group, Project, SessionInfo, TerminalTheme } from "../platform/types";
-import { accepts, invoke, pageRoute } from "../platform/invoke";
+import { accepts, hostStore, invoke, invokeAt, pageRoute, routeOf, withinHost, type InvokeArgs } from "../platform/invoke";
 import { showError } from "../ui/alerts";
 import { render } from "../app/renderRequest";
 import { S, sessions } from "../app/state";
@@ -26,10 +26,14 @@ export async function loadThemes() {
   render("themes");
 }
 
-/** Projects with a `theme` in projects.toml: name to theme id. */
-const projectThemes = new Map<string, string>();
+/**
+ * Projects with a `theme` in projects.toml: name to theme id. Each Host has its
+ * own, also while another one is on screen: two Hosts can have a project of one name.
+ */
+let projectThemes: Map<string, string>;
+hostStore(() => new Map<string, string>(), (store) => { projectThemes = store; });
 
-/** Each project's own theme, from the Host's rows. Called with every project read. */
+/** Each project's own theme, from the bound Host's rows. Called with every project read, on screen or not. */
 export function projectThemesFrom(list: Project[]) {
   projectThemes.clear();
   for (const p of list) if (p.theme) projectThemes.set(p.name, p.theme);
@@ -180,34 +184,48 @@ export function applyThemes() {
   }
 }
 
+/**
+ * The Host on screen when a theme dialog opens. Its pick stays that Host's if
+ * another one comes on screen meanwhile. `on` reads and changes its state, `send` writes there.
+ */
+function dialogHost() {
+  const route = pageRoute();
+  const on = <T>(run: () => T): T => (route ? withinHost(route, run) : run());
+  const send = (cap: "session_lifecycle" | "project_config", cmd: string, args: InvokeArgs) =>
+    void (route && pageRoute()?.entry !== route.entry ? invokeAt(routeOf(route.entry) ?? route, cmd, args) : hostInvoke(cap, cmd, args)).catch(showError);
+  return { on, send };
+}
+
 /** Right-click a terminal, Session theme: this terminal only. */
 export async function sessionThemeMenu(s: SessionInfo) {
+  const host = dialogHost();
   await loadThemes();
-  const app = S.themes.find((t) => t.id === themeFor(place(s)?.project));
+  const app = S.themes.find((t) => t.id === host.on(() => themeFor(place(s)?.project)));
   pickTheme(t("theme.sessionTitle", { name: taskTitle(s) }), t("theme.sessionScope"), S.themes, {
     active: s.theme,
     reload: async () => { await loadThemes(); return S.themes; },
     none: { label: t("theme.sameAsProject"), theme: app },
     pick: (id) => {
-      const live = sessions.get(s.id);
+      const live = host.on(() => sessions.get(s.id));
       if (!live) return;
       live.theme = id;
       applyThemes();
       applyApp();
       render();
-      hostInvoke<SessionInfo>("session_lifecycle", "set_session_theme", { session: s.id, theme: id }).catch(showError);
+      host.send("session_lifecycle", "set_session_theme", { session: s.id, theme: id });
     },
   });
 }
 
 /** Right-click a group, Group theme: every terminal in it. */
 export async function groupThemeMenu(g: Group) {
+  const host = dialogHost();
   await loadThemes();
   const ids = sessionsOf(g.layout);
-  const members = ids.map((id) => sessions.get(id)).filter((s): s is SessionInfo => !!s);
+  const members = host.on(() => ids.map((id) => sessions.get(id)).filter((s): s is SessionInfo => !!s));
   const first = members[0]?.theme ?? null;
   const shared = members.every((s) => s.theme === first) ? first : null;
-  const app = S.themes.find((t) => t.id === themeFor(members[0] && place(members[0])?.project));
+  const app = S.themes.find((t) => t.id === host.on(() => themeFor(members[0] && place(members[0])?.project)));
   pickTheme(t("theme.groupTitle", { name: g.name }), t("theme.groupScope"), S.themes, {
     active: shared,
     reload: async () => { await loadThemes(); return S.themes; },
@@ -215,10 +233,10 @@ export async function groupThemeMenu(g: Group) {
     pick: (id) => {
       // Look sessions up now: one may have ended while the picker was open.
       for (const sid of ids) {
-        const s = sessions.get(sid);
+        const s = host.on(() => sessions.get(sid));
         if (!s) continue;
         s.theme = id;
-        hostInvoke<SessionInfo>("session_lifecycle", "set_session_theme", { session: sid, theme: id }).catch(showError);
+        host.send("session_lifecycle", "set_session_theme", { session: sid, theme: id });
       }
       applyThemes();
       applyApp();
@@ -247,19 +265,19 @@ export function ownTheme(s: SessionInfo): TerminalTheme | null {
 
 /** Right-click a project, Project theme: its chrome and every terminal without its own. */
 export async function projectThemeMenu(p: Project) {
+  const host = dialogHost();
   await loadThemes();
   const app = S.themes.find((t) => t.id === (knownTheme(S.appTheme)));
   pickTheme(t("theme.projectTitle", { name: p.name }), t("theme.projectScope"), S.themes, {
-    active: projectTheme(p),
+    active: host.on(() => projectTheme(p)),
     reload: async () => { await loadThemes(); return S.themes; },
     none: { label: t("theme.sameAsApp"), theme: app },
     pick: (id) => {
-      if (id) projectThemes.set(p.name, id);
-      else projectThemes.delete(p.name);
+      host.on(() => (id ? projectThemes.set(p.name, id) : projectThemes.delete(p.name)));
       applyThemes();
       applyApp();
       render();
-      hostInvoke("project_config", "set_project_theme", { project: p.name, theme: id }).catch(showError);
+      host.send("project_config", "set_project_theme", { project: p.name, theme: id });
     },
   });
 }

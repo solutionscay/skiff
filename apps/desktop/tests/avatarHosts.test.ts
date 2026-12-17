@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as avatar from "../src/appearance/skipperAvatar.ts";
+import * as hostRoute from "../src/platform/hostRoute.ts";
 import { moduleFromSource } from "./workspaceHarness.ts";
 
 // A face is its own Host's: switching the selected Host changes no seed and no color.
@@ -67,4 +68,25 @@ test("switching the selected Host leaves every face's seed and color the same", 
   assert.ok(theirs[1][0] >= 1 && theirs[3][0] >= 1);
   assert.notEqual(theirs[0][1], "#123456");
   assert.notEqual(theirs[2][1], "#abcdef");
+});
+
+// Each Host keeps its own project themes, so a project of one name on two Hosts has two themes.
+test("a project's theme is its own Host's, on screen or not", () => {
+  const local = { entry: 1, endpoint: null, host: "h-local", generation: 1 };
+  const remote = { entry: 2, endpoint: "srv", host: "h-srv", generation: 1 };
+  const platform = moduleFromSource("../src/platform/invoke.ts", { "./hostRoute": hostRoute }, {}, "");
+  const themes = moduleFromSource("../src/appearance/themes.ts", {
+    "../platform/invoke": platform,
+    "./colors": { DEFAULT_THEME: "app" },
+    "../app/state": { S: { appTheme: "app", themes: ["app", "sea", "ember"].map((id) => ({ id })) }, sessions: new Map() },
+  }, {}, "");
+  const web = () => [local, remote].map((r) => platform.withinHost(r, () => themes.appThemeOf({ name: "web" }).id)).join();
+
+  platform.showRoute(local);
+  themes.projectThemesFrom([{ name: "web", theme: "sea" }]);
+  platform.withinHost(remote, () => themes.projectThemesFrom([{ name: "web", theme: "ember" }]));
+  assert.equal(web(), "sea,ember");
+  platform.showRoute(remote);
+  themes.projectThemesFrom([{ name: "web", theme: "ember" }]); // loadProjects runs on a Host switch.
+  assert.equal(web(), "sea,ember");
 });

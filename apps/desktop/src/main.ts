@@ -16,7 +16,7 @@ import { bySessionPriority } from "./workspace/model";
 import type { Appearance } from "./platform/types";
 import { invoke, pageRoute } from "./platform/invoke";
 import { switcher } from "./app/commands";
-import { followDataPlane, refreshSessions } from "./app/daemon";
+import { followDataPlane, loadAppTheme, refreshSessions } from "./app/daemon";
 import { knownHosts, loadHosts, onHostsChanged, onManageHosts, watchHosts } from "./app/hosts";
 import { openPane, panesDrawn, warmPanes } from "./terminal/terminalRuntime";
 import { onUsage, startUsage, usage } from "./app/usage";
@@ -119,6 +119,8 @@ async function boot() {
   startMemory();
   startImages();
   watchStatusbar();
+  // The themes before the first row: a Skipper's face takes its color from them.
+  await Promise.all([loadThemes(), loadAppTheme()]);
   await startConnections(restorePlace);
   // Agent usage on the shown Host: the top bar cell near a limit (#276).
   onUsage(() => renderUsage(usage, toggleUsage));
@@ -129,7 +131,6 @@ async function boot() {
 
 
   await Promise.all([
-    loadThemes(),
     invoke<Appearance>("get_appearance")
       .then((a) => {
         S.appTheme = a.theme;

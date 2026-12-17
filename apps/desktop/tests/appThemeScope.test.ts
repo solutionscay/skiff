@@ -113,7 +113,7 @@ test("apply clears workspace project and session overrides after a project refus
   const route = { host: "host", entry: 1 };
   const calls: string[] = [];
   const mod = moduleFromSource("../src/appearance/themes.ts", {
-    "../platform/invoke": { pageRoute: () => route, accepts: (r: unknown) => r === route },
+    "../platform/invoke": { pageRoute: () => route, accepts: (r: unknown) => r === route, hostStore: (make: () => unknown, use: (store: unknown) => void) => use(make()) },
     "../workspace/profile": { shows: (p: any) => p.name !== "outside" },
     "../app/hostCaps": { hostInvoke: async (_: string, cmd: string, args: any) => {
       calls.push(args.project ?? args.session);

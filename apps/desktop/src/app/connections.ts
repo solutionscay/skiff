@@ -29,6 +29,7 @@ import { panes } from "../terminal/terminalState";
 import { closePreview, reattachPeeks } from "../terminal/peek";
 import { trackPlace } from "./stored";
 import { filesFrom } from "../workspace/files";
+import { projectThemesFrom } from "../appearance/themes";
 import { type SkiffAgentSettings } from "./skiffAgent";
 import { t } from "../i18n";
 
@@ -215,6 +216,7 @@ async function readBackground(c: Connection, route: HostRoute) {
         }
       }
       filesFrom(projects);
+      projectThemesFrom(projects);
     }
     if (ledger && storeLedgerRows(ledger, null, route.host)) dirty = true;
     if (agent && JSON.stringify(agent) !== JSON.stringify(S.skiffAgent)) {

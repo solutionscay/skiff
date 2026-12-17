@@ -230,7 +230,7 @@ function pidCopy(pid: number): HTMLButtonElement {
 let projectsSeq = 0;
 
 /** The app theme from projects.toml. The `skiff` CLI can change it while the app runs. */
-async function loadAppTheme() {
+export async function loadAppTheme() {
   const a = await invoke<Appearance>("get_appearance").catch(() => null);
   if (a) S.appTheme = a.theme;
 }

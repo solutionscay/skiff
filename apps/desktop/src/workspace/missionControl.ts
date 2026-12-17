@@ -66,6 +66,8 @@ import { createPersistence } from "./missionControl/persistence";
 import { createRenderer } from "./missionControl/render";
 import { createPanel } from "./missionControl/panel";
 import { createRecorder, type RecHost } from "./missionControl/recorder";
+import { themeIdFor } from "../appearance/themes";
+import { faceSig } from "./skipperFace";
 import type { SessionLog } from "./missionControl/recorderModel";
 import { attachPointer, createNavigation, createKeyboard, type Pan } from "./missionControl/interact";
 
@@ -551,7 +553,9 @@ function boardSignature(now: number, multi: boolean, c: Connection, generation: 
   const secs = treeSections(multi).map((sec) => [sec.fleet ?? "", sec.projects.map((p) => p.name)]);
   const ledger = hostCan("ledger") ? ledgerRows() : [];
   const since = [...sessions.values()].map((s) => sinceText(s, now));
-  return JSON.stringify([[...sessions.values()], ledger, secs, since, search.value, hostCan("ledger"), hostName(), multi, c.phase, generation, missionState.numbered.length, S.skiffAgent?.skippers_order]);
+  // A window wears its pane's theme and its Skipper's face.
+  const looks = [...sessions.values()].filter((s) => s.coordinator || s.skipper).map((s) => [themeIdFor(s), faceSig(s.coordinator ? null : s.skipper!)]);
+  return JSON.stringify([[...sessions.values()], ledger, secs, since, looks, search.value, hostCan("ledger"), hostName(), multi, c.phase, generation, missionState.numbered.length, S.skiffAgent?.skippers_order]);
 }
 
 function tick() {

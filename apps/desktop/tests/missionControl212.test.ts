@@ -74,6 +74,7 @@ function harness() {
     "./tree": { treeSections: () => [{ projects: [project] }] },
     "./sidebarLines": { worktreeLines: () => [{ session }] },
     "../app/skiffAgent": { skiffAgentSession: () => admiral, skiffAgentName: () => "Admiral" },
+    "../appearance/themes": { themeIdFor: () => "" }, "./skipperFace": { faceSig: () => null },
     "./missionControl/state": { indexLedger: () => ({}) },
     "./missionControl/terminal": { createFaces: () => ({faceLayer: new El()}) },
     "./missionControl/edges": { mountEdges() {}, drawEdges() {} },
