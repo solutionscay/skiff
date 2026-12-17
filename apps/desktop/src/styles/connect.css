@@ -54,7 +54,6 @@
 .host-head button { display: flex; align-items: center; gap: calc(8 * var(--u)); padding-inline: calc(12 * var(--u)); height: var(--row); }
 .host-head .host-fold { flex: 1; text-align: left; }
 .host-tree.offline { opacity: .45; }
-.host-tree.offline :is(.state-mark,.unread-flag,.working-skiff) { visibility: hidden; }
 .hosts-panel { background: var(--bg-raised); box-shadow: 0 calc(12 * var(--u)) calc(32 * var(--u)) var(--scrim); }
 .hosts-panel button, .host-head button { appearance: none; background: transparent; color: var(--text-2); font: inherit; border: 0; }
 .hosts-panel .hp-act { width: calc(108 * var(--u)); flex-shrink: 0; border-left: 1px solid var(--rule); }

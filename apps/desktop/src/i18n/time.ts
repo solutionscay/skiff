@@ -73,14 +73,6 @@ export function zoneOffset(ms: number): number {
   return wall - Math.floor(ms / 1000) * 1000;
 }
 
-/** The start of the day of `ms`, in the shown zone. */
-export function localMidnight(ms: number): number {
-  const off = zoneOffset(ms);
-  const day = Math.floor((ms + off) / 86400000) * 86400000 - off;
-  // A change of offset during the day: take the offset at that midnight.
-  return day + off - zoneOffset(day);
-}
-
 /**
  * A time axis label. With a 12-hour clock the hour shows with its period
  * ("9 AM") and the rest without ("9:15"); a 24-hour clock shows "09:15".
