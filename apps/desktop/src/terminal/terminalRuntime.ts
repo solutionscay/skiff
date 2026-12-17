@@ -210,10 +210,7 @@ async function createPane(id: string): Promise<Pane> {
   term.onRender(() => {
     traceRender(id);
     if (!pane.parked && pane.wrote === pane.stream && el.parentElement !== park) {
-      if (painted.get(pane) === pane.stream) return;
-      painted.set(pane, pane.stream);
-      deferWebgl(QUIET_MS);
-      if (glWanted.size || warming) scheduleWebgl();
+      notePicture(pane);
     }
   });
 
@@ -261,7 +258,6 @@ function streamOutput(id: string, pane: Pane, fromBottom = 0): Promise<void> {
     // The first chunk of a stream is the snapshot, which redraws the screen.
     if (first) markClear(pane.term, "snapshot");
     first = false;
-    if (pane.el.parentElement !== park) deferWebgl(QUIET_MS);
     const traced = traceOutput(id, bytes.length);
     parsing++;
     const queued = performance.now();
@@ -277,7 +273,6 @@ function streamOutput(id: string, pane: Pane, fromBottom = 0): Promise<void> {
       }
       ackOutput(id, pane, n, bytes.length);
       pane.wrote = n;
-      if (pane.el.parentElement !== park) deferWebgl(QUIET_MS);
     });
     const now = Date.now();
     if ((s.skipper || s.coordinator) && !s.retiring && s.state !== "done" &&
@@ -360,19 +355,31 @@ const GL_KEEP = 14;
 const glOrder = new Set<Pane>();
 const glWanted = new Set<Pane>();
 const painted = new WeakMap<Pane, number>();
-// A key often starts a burst. Leave a longer gap before resuming work
-// than after a click or a screen update.
-const QUIET_MS = 500;
-const TYPING_MS = 1000;
-let idleAfter = 0;
+// A synchronous context load can block a key for 200 ms. Give the first
+// burst of typing a head start. Only input can extend the wait after the
+// first picture: a working agent can redraw every 100 ms indefinitely.
+const FIRST_PICTURE_MS = 2000;
+const WARM_DELAY_MS = 5000;
+let visibleAfter = 0;
+let warmAfter = performance.now() + WARM_DELAY_MS;
 let scheduled = false;
+let retry: ReturnType<typeof setTimeout> | undefined;
 
-function deferWebgl(ms: number) {
-  idleAfter = Math.max(idleAfter, performance.now() + ms);
+function notePicture(pane: Pane) {
+  if (painted.get(pane) === pane.stream) return;
+  painted.set(pane, pane.stream);
+  const now = performance.now();
+  visibleAfter = Math.max(visibleAfter, now + FIRST_PICTURE_MS);
+  warmAfter = now + WARM_DELAY_MS;
+  if (glWanted.size || warming) scheduleWebgl();
 }
 
 for (const type of ["keydown", "pointerdown", "wheel"]) {
-  window.addEventListener(type, () => deferWebgl(type === "keydown" ? TYPING_MS : QUIET_MS), { capture: true, passive: true });
+  window.addEventListener(type, () => {
+    const now = performance.now();
+    visibleAfter = Math.max(visibleAfter, now + (type === "keydown" ? 1000 : 500));
+    warmAfter = now + WARM_DELAY_MS;
+  }, { capture: true, passive: true });
 }
 
 window.addEventListener("visibilitychange", () => {
@@ -399,12 +406,16 @@ export function queueWebgl(pane: Pane) {
 // inside the callback: a keystroke may have arrived during the wait.
 function scheduleWebgl() {
   if (scheduled) return;
+  // A visible pane must not inherit a pending warm-up timer.
+  if (retry !== undefined) {
+    clearTimeout(retry);
+    retry = undefined;
+  }
   scheduled = true;
-  const delay = Math.max(0, idleAfter - performance.now());
-  setTimeout(() => requestAnimationFrame(() => {
-    if (window.requestIdleCallback) window.requestIdleCallback(drainWebgl);
+  requestAnimationFrame(() => {
+    if (window.requestIdleCallback) window.requestIdleCallback(drainWebgl, { timeout: 100 });
     else setTimeout(drainWebgl, 0);
-  }), delay);
+  });
 }
 
 /** True when each shown pane has written its screen. The board closes on that, or after a few frames. */
@@ -426,7 +437,6 @@ function nextWebgl(shown: string[]) {
 
 function drainWebgl() {
   scheduled = false;
-  if (performance.now() < idleAfter) return scheduleWebgl();
   if (document.hidden || panesCovered) return;
   const shown = shownIds();
   // The last pane to draw wakes the queue. An attach reply alone does
@@ -437,6 +447,15 @@ function drainWebgl() {
     if (!p || p.parked || painted.get(p) !== p.stream) return;
   }
   const id = nextWebgl(shown);
+  if (!id && !warming) return;
+  const delay = (id ? visibleAfter : warmAfter) - performance.now();
+  if (delay > 0) {
+    retry = setTimeout(() => {
+      retry = undefined;
+      scheduleWebgl();
+    }, delay);
+    return;
+  }
   if (id) {
     const pane = panes.get(id)!;
     glWanted.delete(pane);

@@ -138,23 +138,43 @@ test("pane fits share one frame, read before writes and reuse observer sizes and
   assert.equal(p.term._core._charSizeService.measure, measure);
 });
 
-test("WebGL waits for the whole split and a typing pause, then loads the focused pane first", () => {
+test("WebGL waits for the split and keys, but live draws cannot delay visible panes or warm-up", () => {
   const loads: string[] = [];
+  let output!: { onmessage(data: Uint8Array): void };
   const pane = (name: string) => ({
-    stream: 1, parked: false, term: { loadAddon() { loads.push(name); } },
+    stream: 1, parked: false, el: { parentElement: {} },
+    term: {
+      loadAddon() { loads.push(name); },
+      write(_bytes: Uint8Array, parsed: () => void) { parsed(); },
+    },
   });
   const a = pane("a"), b = pane("b"), other = pane("other Host");
   const panes = new Map([["a", a], ["b", b]]);
+  panes.set("cold", { ...pane("cold"), parked: true });
   let now = 0;
+  let timer: { run(): void; at: number } | undefined;
   let key!: () => void;
   const work: (() => void)[] = [];
   const runtime = moduleFromSource("../src/terminal/terminalRuntime.ts", {
-    "../app/state": { S: { focused: "b" } },
-    "../app/stateQueries": { shownIds: () => ["a", "b"] },
+    "../app/state": {
+      S: { focused: "b", projects: [] },
+      sessions: new Map(["cold", "b"].map(id => [id, { id }])),
+    },
+    "../app/stateQueries": { shownIds: () => ["a", "b"], place() {} },
+    "../workspace/model": { bySessionPriority: () => 0 },
+    "@tauri-apps/api/core": { Channel: class {} },
+    "../app/hostCaps": {
+      async hostInvoke(_cap: string, cmd: string, args: { onOutput: typeof output }) {
+        if (cmd === "subscribe_output") output = args.onOutput;
+      },
+    },
+    "../platform/ipcBytes": { toBytes: (bytes: Uint8Array) => bytes },
+    "../diagnostics/stalls": { work() {} },
+    "../diagnostics/clipTrace": { markClear() {} },
     "../workspace/layoutSlots": { isSlot: () => false },
     "./terminalState": { panes },
     "@xterm/addon-webgl": { WebglAddon: class { onContextLoss() {} } },
-    "../diagnostics/latency": { traceGl() {} },
+    "../diagnostics/latency": { traceGl() {}, traceOutput() {}, traceEcho() {} },
   }, {
     document: { fonts: { load: () => Promise.resolve([]) } },
     window: {
@@ -162,24 +182,50 @@ test("WebGL waits for the whole split and a typing pause, then loads the focused
       requestIdleCallback: (fn: () => void) => fn(),
     },
     performance: { now: () => now },
-    requestAnimationFrame: (fn: () => void) => fn(),
-    setTimeout: (fn: () => void) => work.push(fn),
-  }, "\nexports.painted = painted;");
+    requestAnimationFrame: (fn: () => void) => work.push(fn),
+    setTimeout(run: () => void, delay: number) {
+      assert.equal(timer, undefined);
+      timer = { run, at: now + delay };
+      return 1;
+    },
+    clearTimeout() { timer = undefined; },
+  }, "\nexports.notePicture = notePicture; exports.streamOutput = streamOutput;");
+  function tick() {
+    now += 100;
+    output.onmessage(new Uint8Array([13, 42])); // spinner
+    runtime.notePicture(b);
+    if (timer && timer.at <= now) {
+      const { run } = timer;
+      timer = undefined;
+      run();
+    }
+    work.shift()?.();
+  }
+  function advance(ms: number) {
+    const end = now + ms;
+    while (now < end) tick();
+  }
+  runtime.streamOutput("b", b);
+  runtime.warmPanes();
   runtime.queueWebgl(other);
   runtime.forgetWebgl(other);
   runtime.queueWebgl(a);
   runtime.queueWebgl(b);
-  runtime.painted.set(b, 1);
-  work.shift()!();
-  assert.deepEqual(loads, []);
-  runtime.painted.set(a, 1);
-  runtime.queueWebgl(a);
+  advance(2200);
+  assert.deepEqual(loads, []); // still missing a
+  runtime.notePicture(a);
+  advance(1800);
   key();
-  work.shift()!();
+  advance(900);
   assert.deepEqual(loads, []);
-  now += 1001;
-  work.shift()!();
+  tick();
   assert.deepEqual(loads, ["b"]);
-  work.shift()!();
+  tick();
   assert.deepEqual(loads, ["b", "a"]);
+  tick();
+  key(); // extend the warm-up timer while it is pending
+  advance(4900);
+  assert.deepEqual(loads, ["b", "a"]);
+  tick();
+  assert.deepEqual(loads, ["b", "a", "cold"]);
 });
