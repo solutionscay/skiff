@@ -40,10 +40,10 @@ const tree = (): Row[] => [
 
 function keyboard(rows: Row[]) {
   const S: any = { roveKey: null, roveAt: null, focused: null, groupPicked: null, activeGroup: null, selection: [] };
-  const target = () => ({ addEventListener() {} });
+  const win = new EventTarget();
   const side = new EventTarget();
   const globals = {
-    window: target(),
+    window: win,
     document: {
       body: { classList: { add() {}, remove() {}, toggle() {} } },
       querySelector: () => null,
@@ -79,7 +79,7 @@ function keyboard(rows: Row[]) {
     "../workspace/rowActs": { rowActs: () => undefined },
     "../terminal/peek": { startPreview() {}, previewOnScreen: () => false },
   }, globals, "");
-  return { S, mod, side };
+  return { S, mod, side, win };
 }
 
 test("Cmd+Shift+Down visits every row in the order the tree shows, past a Skipper that is also in a group", () => {
@@ -128,4 +128,18 @@ test("a press that becomes a Skipper drag leaves the open session current", () =
   side.dispatchEvent(press);
   assert.equal(S.focused, "admiral");
   assert.equal(mod.currentRow(), admiral);
+});
+
+test("a key during a session press cannot reach the last pane on the selected Host", () => {
+  const { S, side, win } = keyboard(tree());
+  S.focused = S.roveKey = "run";
+  const press = new Event("pointerdown");
+  Object.defineProperties(press, { button: { value: 0 }, target: { value: { closest: () => tree()[1] } } });
+  side.dispatchEvent(press);
+  for (const key of ["x", "Enter"]) {
+    const event = new Event("keydown", { cancelable: true });
+    Object.defineProperty(event, "key", { value: key });
+    assert.equal(win.dispatchEvent(event), false);
+  }
+  assert.equal(S.focused, "run");
 });

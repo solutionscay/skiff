@@ -172,6 +172,12 @@ async function createPane(id: string): Promise<Pane> {
 
   // Returning false keeps the key out of the PTY. The window listener acts on it.
   term.attachCustomKeyEventHandler((e) => {
+    // A key can reach the old textarea before focus catches up with a
+    // keyboard jump. Check the pane itself, even for equal ids on two Hosts.
+    if (S.focused !== id || panes.get(id) !== pane || pane.parked || S.groupPicked) {
+      e.preventDefault();
+      return false;
+    }
     traceKey(id, e);
     // Ctrl+Backspace deletes a word, as in VS Code: ^W works in bash, zsh,
     // fish, vim and the agents. xterm.js would send ^H, one character.

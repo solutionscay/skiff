@@ -41,7 +41,35 @@ export function appKey(e: KeyboardEvent): Action | number | null {
   return actionFor(e) ?? projectKey(e);
 }
 
+// A press can switch Hosts before the click selects a session. Neither the
+// previous row nor a terminal that still has DOM focus owns those keys.
+let rowPress: PointerEvent | null = null;
+$("sidebar-scroll").addEventListener("pointerdown", (e) => {
+  if (e.button === 0 && (e.target as Element).closest("button.session-row")) rowPress = e;
+}, true);
+function endPress() {
+  rowPress = null;
+}
+window.addEventListener("click", endPress, true);
+window.addEventListener("pointercancel", endPress, true);
+window.addEventListener("blur", endPress);
+window.addEventListener("pointerup", (e) => {
+  const press = rowPress;
+  if (press && press.pointerId === e.pointerId) {
+    // A drag or a release outside the row can end without a click.
+    setTimeout(() => { if (rowPress === press) endPress(); }, 0);
+  }
+}, true);
+window.addEventListener("pointermove", (e) => {
+  if (rowPress && e.buttons === 0) endPress();
+}, true);
+
 window.addEventListener("keydown", (e) => {
+  if (rowPress) {
+    e.preventDefault();
+    e.stopPropagation(); // The drag's Escape handler on window still runs.
+    return;
+  }
   // Select text fields before app or dialog key handlers run.
   // Leave xterm's helper textarea to the terminal.
   if ((isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) &&
@@ -354,6 +382,12 @@ const isSection = (el: HTMLElement) =>
 $("sidebar-scroll").addEventListener("keydown", (e) => {
   const el = document.activeElement as HTMLElement | null;
   if (!el || el.tagName === "INPUT") return;
+  // A click or keyboard jump can change the current row one frame before
+  // DOM focus moves. Enter must not activate the previous button again.
+  if (!onFocusedHost(el) || (el.dataset.session && el.dataset.session !== S.focused && el.dataset.session !== S.roveKey)) {
+    e.preventDefault();
+    return;
+  }
   const items = listItems();
   const i = items.indexOf(el);
   if (i < 0) return;
@@ -438,7 +472,8 @@ $("sidebar-scroll").addEventListener("keydown", (e) => {
 const ARROWS: Record<string, string> = { ArrowUp: "A", ArrowDown: "B", ArrowRight: "C", ArrowLeft: "D" };
 
 function passToTerminal(e: KeyboardEvent, id: string): boolean {
-  const term = S.focused === id ? panes.get(id)?.term : undefined;
+  const pane = S.focused === id ? panes.get(id) : undefined;
+  const term = pane && !pane.parked ? pane.term : undefined;
   if (!term || e.altKey || e.metaKey) return false;
   let data = "";
   const arrow = ARROWS[e.key];
