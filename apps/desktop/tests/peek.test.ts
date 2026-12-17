@@ -220,6 +220,7 @@ test("covered panes skip queued and direct draws through renderer changes and la
   const runtime = moduleFromSource("../src/terminal/terminalRuntime.ts", {}, {
     document: { fonts: { load: () => Promise.resolve([]) } },
     window: { addEventListener() {} },
+    performance,
   }, "\nexports.gatePaneRendering = gatePaneRendering;");
   let draws = 0;
   let events = 0;
