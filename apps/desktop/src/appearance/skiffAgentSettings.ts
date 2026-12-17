@@ -290,18 +290,13 @@ export function skippersPage(set: SkiffAgentSettings, agents: AgentInfo[], a: Sk
     const name = t(scope.startsWith("fleet:") ? "skipper.avatarFleet" : "skipper.avatarProject", { scope: scopeName(scope), skipper: word });
     const face = skipperFace(scope, 28);
     const label = h("span", "c-who-name", name);
-    // The faces are kept in those folders on this computer: a remote Host's row has no picker.
-    let cell: HTMLElement = who(face, label);
-    if (!isRemote()) {
-      const title = t("skipper.avatarTitle", { name });
-      const b = h("button", "c-who");
-      b.type = "button";
-      b.title = title;
-      b.setAttribute("aria-label", title);
-      b.append(face, label);
-      b.addEventListener("click", () => setAvatarDialog(scope, name, a.redraw));
-      cell = b;
-    }
+    const title = t("skipper.avatarTitle", { name });
+    const cell = h("button", "c-who");
+    cell.type = "button";
+    cell.title = title;
+    cell.setAttribute("aria-label", title);
+    cell.append(face, label);
+    cell.addEventListener("click", () => setAvatarDialog(scope, name, a.redraw));
     const f = fileOf(scope);
     const r = h("div", "set-row set-agent on");
     r.append(cell, ...ownAgentCells(scope, name, set, choices, agents, shared, a.save), fileCell(f), fileActs(f, a.files));

@@ -17,6 +17,7 @@ import { actionDialog } from "../ui/dialogParts";
 import { h } from "../ui/dom";
 import { scopeName, setMainSkipperName } from "../workspace/model";
 import { renamePin } from "../workspace/skipperPins";
+import { renameRemoteAvatar } from "../workspace/remoteAvatars";
 import { t, tn } from "../i18n";
 import { clockTime } from "../i18n/time";
 
@@ -297,6 +298,7 @@ export async function renameFleetOn(old: string, name: string, members: string[]
   if (fleetSkippersHere()) await hostInvoke<void>("skipper_fleets", "rename_fleet", { old, new: name });
   else await hostInvoke<void>("project_config", "reorder_projects", { order: S.projects.map((x) => x.name), fleets: members.map((p) => [p, name]) });
   renamePin(host, fleetScope(old), fleetScope(name));
+  renameRemoteAvatar(host, fleetScope(old), fleetScope(name));
 }
 
 /** Fleet menu › Start fleet Skipper, or Open fleet Skipper while it runs. Project Skippers in the fleet are taken over after one confirm. */

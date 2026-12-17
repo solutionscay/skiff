@@ -7,9 +7,10 @@
  * none, the face takes a swatch near the color of the theme its Skipper's
  * pane wears (`avatarColor`), so the body follows a theme change.
  *
- * The choices are this computer's, as project icons are, and are read on its
- * own route whichever Host is selected. A remote Host's Skippers have a face
- * generated from the Host and the scope. A face is the Host's that draws it:
+ * Those choices are read on this computer's own route whichever Host is
+ * selected. A remote Host's Skippers have a face generated from the Host and
+ * the scope, until one is picked: this computer keeps that choice
+ * (remoteAvatars.ts). A face is the Host's that draws it:
  * the bound route (`withinHost`) gives the Host, its session and its theme.
  * So a Host switch changes no face.
  */
@@ -17,28 +18,28 @@ import { allRoutes, invoke, invokeAt, pageRoute } from "../platform/invoke";
 import { admiralAvatar, AVATAR_SWATCHES, avatarColor, hash, avatarStyle, DEFAULT_FINISH, FINISH_DEFS_ID, finishDefs, parseFinish, skipperAvatar, type Finish } from "../appearance/skipperAvatar";
 import { place } from "../app/stateQueries";
 import { S } from "../app/state";
+import type { TerminalTheme } from "../platform/types";
 import { projectSkipperOf, skiffAgentSession } from "../app/skiffAgent";
 import { appThemeOf, signatureColor, themeIdFor } from "../appearance/themes";
 import { DEFAULT_THEME } from "../appearance/colors";
 import { render } from "../app/renderRequest";
 import { closeOnBackdropOrEscape, dialogFrame, dialogHeader } from "../ui/dialogParts";
 import { pickColor } from "../appearance/colorPicker";
+import { remoteAvatar, setRemoteAvatar, type Choice } from "./remoteAvatars";
 import { button, h } from "../ui/dom";
 import { t } from "../i18n";
 
-type Choice = { seed: number; color: string | null };
-/** Choices by Host and scope (`faceKey`). Only this computer's are read. */
+/** This computer's own choices, by scope: "" for the Admiral. */
 let chosen = new Map<string, Choice>();
 
 /** The Host of the face being drawn: the bound route's endpoint. `null`: this computer. */
 const faceHost = () => pageRoute()?.endpoint ?? null;
-const faceKey = (host: string | null, scope: string) => JSON.stringify([host, scope]);
 
-/** The face of `scope` on the drawing Host: its choice, else on a remote Host a seed from the Host and the scope. */
+/** The face of `scope` on `host`: its choice, else on a remote Host a seed from the Host and the scope. */
 function choiceOf(scope: string | null, host = faceHost()): Choice | undefined {
-  const own = chosen.get(faceKey(host, scope ?? ""));
-  if (own || host === null || scope === null) return own;
-  return { seed: 1 + (hash(`${host}\0${scope}`) % 9999), color: null };
+  if (host === null) return chosen.get(scope ?? "");
+  if (scope === null) return undefined;
+  return remoteAvatar(host, scope) ?? { seed: 1 + (hash(`${host}\0${scope}`) % 9999), color: null };
 }
 
 /** Face geometry and static finish images. Bound the cache for Avatar… shuffles. */
@@ -136,8 +137,8 @@ function faceDrawing(scope: string | null, seed: number, color: string, sample =
 const asked = new Set<string>();
 let reading = false;
 
-/** Every Skipper with a folder on this computer: "" for the Admiral, then fleets and projects. */
-export const avatarScopes = () => [...chosen.keys()].map((k) => JSON.parse(k) as [string | null, string]).filter(([host]) => host === null).map(([, scope]) => scope);
+/** Every Skipper with a folder on this computer: "" for the Admiral, then fleets and projects. None for a remote Host. */
+export const avatarScopes = () => (faceHost() === null ? [...chosen.keys()] : []);
 
 type Avatar = { scope: string; seed: number; color?: string | null };
 
@@ -150,7 +151,7 @@ export async function loadSkipperAvatars() {
   const read = local ? invokeAt<Avatar[]>(local, "skipper_avatars") : pageRoute() ? null : invoke<Avatar[]>("skipper_avatars");
   const list = await read?.catch(() => null);
   if (!list) return;
-  const next = new Map(list.map((a): [string, Choice] => [faceKey(null, a.scope), { seed: a.seed, color: a.color ?? null }]));
+  const next = new Map(list.map((a): [string, Choice] => [a.scope, { seed: a.seed, color: a.color ?? null }]));
   if (JSON.stringify([...next]) === JSON.stringify([...chosen])) return;
   chosen = next;
   render("skipper-avatars");
@@ -170,12 +171,20 @@ const projectOf = (scope: string) => S.projects.find((p) => p.name === scope) ??
  * Each face resolves its own Skipper and sets --pc on itself, so it never
  * takes the focused pane's theme or a color an ancestor sets.
  */
-function faceColor(scope: string | null): string {
+const faceColor = (scope: string | null) => colorOf(scope, choiceOf(scope), themeColor(scope));
+
+const colorOf = (scope: string | null, choice: Choice | undefined, theme: string) => avatarColor(scope ?? "Admiral", choice?.color ?? null, theme);
+
+function themeColor(scope: string | null): string {
   const s = scope === null ? skiffAgentSession() : projectSkipperOf(scope);
   const t = s && (s.theme || place(s)) ? S.themes.find((x) => x.id === themeIdFor(s)) : appThemeOf(scope === null ? null : projectOf(scope));
-  const own = t ?? S.themes.find((x) => x.id === DEFAULT_THEME);
+  return signatureOf(t);
+}
+
+function signatureOf(theme: TerminalTheme | null | undefined): string {
+  const own = theme ?? S.themes.find((x) => x.id === DEFAULT_THEME);
   // A literal, never var(--accent): an ancestor (a Mission control lane, the app in a pane's theme) may set that.
-  return avatarColor(scope ?? "Admiral", choiceOf(scope)?.color ?? null, own ? signatureColor(own) : STYLESHEET_ACCENT);
+  return own ? signatureColor(own) : STYLESHEET_ACCENT;
 }
 
 /** The stylesheet's accent, before any theme loads. */
@@ -249,9 +258,14 @@ export function skipperFace(scope: string | null, px: number, seed?: number, pai
  * app theme's, because its session and its project are not known.
  */
 export function awayFace(host: string | null, scope: string | null, px: number): HTMLElement {
+  const [seed, color] = awaySig(host, scope);
+  return skipperFace(scope, px, seed ?? 0, color);
+}
+
+/** What an `awayFace` shows, for the row signatures. */
+export function awaySig(host: string | null, scope: string | null): [seed: number | null, color: string, finish: Finish] {
   const choice = choiceOf(scope, host);
-  const own = appThemeOf(null) ?? S.themes.find((x) => x.id === DEFAULT_THEME);
-  return skipperFace(scope, px, choice?.seed ?? 0, avatarColor(scope ?? "Admiral", choice?.color ?? null, own ? signatureColor(own) : STYLESHEET_ACCENT));
+  return [choice?.seed ?? null, colorOf(scope, choice, signatureOf(appThemeOf(null))), finish];
 }
 
 /**
@@ -260,6 +274,9 @@ export function awayFace(host: string | null, scope: string | null, px: number):
  * sets the color and stays open, so the faces show it; Custom color… opens
  * the color picker, and Reset color goes back to the theme's swatch. Esc or a
  * click outside closes. The keys go back to what held them.
+ *
+ * The dialog is the bound Host's, also if another one comes on screen while it
+ * is open: it keeps that Host and its theme's color from the start.
  */
 export function setAvatarDialog(scope: string | null, name: string, done: () => void) {
   const title = t("skipper.avatarTitle", { name });
@@ -269,7 +286,21 @@ export function setAvatarDialog(scope: string | null, name: string, done: () => 
     overlay.remove();
     back?.focus?.();
   };
-  const now = choiceOf(scope)?.seed ?? 1;
+  const host = faceHost();
+  const theme = themeColor(scope);
+  const choice = () => choiceOf(scope, host);
+  const color = () => colorOf(scope, choice(), theme);
+  /** A remote Host's choice stays on this computer. This computer's own goes to the Skipper's folder, on its own route. */
+  const save = async (next: Partial<Choice>) => {
+    if (host !== null) return setRemoteAvatar(host, scope ?? "", { ...choice()!, ...next });
+    const [cmd, args] = next.seed === undefined
+      ? ["set_skipper_avatar_color", { scope: scope ?? "", color: next.color }] as const
+      : ["set_skipper_avatar", { scope: scope ?? "", seed: next.seed }] as const;
+    const local = allRoutes().find((r) => r.endpoint === null);
+    await (local ? invokeAt(local, cmd, args) : invoke(cmd, args));
+    await loadSkipperAvatars();
+  };
+  const now = choice()?.seed ?? 1;
   let base = Math.floor((now - 1) / 12) * 12;
   const grid = h("div", "av-grid");
   const error = h("div", "prompt-error");
@@ -280,8 +311,7 @@ export function setAvatarDialog(scope: string | null, name: string, done: () => 
         const seed = base + i + 1;
         const b = button("av-opt", "", async () => {
           try {
-            await invoke("set_skipper_avatar", { scope: scope ?? "", seed });
-            await loadSkipperAvatars();
+            await save({ seed });
             close();
             done();
           } catch (e) {
@@ -290,7 +320,7 @@ export function setAvatarDialog(scope: string | null, name: string, done: () => 
         });
         b.setAttribute("aria-label", t("avatar.seed", { seed }));
         b.setAttribute("aria-pressed", String(seed === now));
-        b.appendChild(skipperFace(scope, 32, seed));
+        b.appendChild(skipperFace(scope, 32, seed, color()));
         return b;
       }),
     );
@@ -302,17 +332,16 @@ export function setAvatarDialog(scope: string | null, name: string, done: () => 
   });
   const swatches = h("div", "av-swatches");
   const custom = button("av-act", t("avatar.customColor"), () =>
-    pickColor({ title: t("avatar.colorTitle", { name }), start: faceColor(scope), action: t("color.action"), submit: (hex) => setColor(hex) }));
+    pickColor({ title: t("avatar.colorTitle", { name }), start: color(), action: t("color.action"), submit: (hex) => setColor(hex) }));
   const reset = button("av-act", t("avatar.resetColor"), () => void setColor(null).then(() => swatches.querySelector<HTMLButtonElement>(".av-swatch")?.focus()).catch((e) => (error.textContent = String(e))));
   const setColor = async (color: string | null) => {
-    await invoke("set_skipper_avatar_color", { scope: scope ?? "", color });
-    await loadSkipperAvatars();
+    await save({ color });
     paintColors();
     draw();
     done();
   };
   const paintColors = () => {
-    const own = choiceOf(scope)?.color ?? null;
+    const own = choice()?.color ?? null;
     reset.disabled = !own;
     swatches.replaceChildren(
       ...AVATAR_SWATCHES.map((c) => {

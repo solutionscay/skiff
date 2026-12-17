@@ -3,7 +3,7 @@ import { canRestartWatch, isSkiffAgent, restartWatch, skipperWord, watcherFailed
 import { keyLabel } from "../../app/keys";
 import { t, tn } from "../../i18n";
 import { type MenuEntry } from "../../ui/menu";
-import { isRemote } from "../../app/hosts";
+import { pageRoute, withinHost } from "../../platform/invoke";
 import { isProjectSkipper, scopeName } from "../model";
 import { setAvatarDialog } from "../skipperFace";
 import type { SessionInfo } from "../../platform/types";
@@ -90,7 +90,9 @@ export function deleteKeyMenu(el: HTMLElement) {
   ]);
 }
 
-/** A Skipper's face: `scope` "fleet:<name>" or a project. Kept in its folder on this Mac. The Admiral wears the mascot's head. */
+/** A Skipper's face: `scope` "fleet:<name>" or a project, on the row's Host. The Admiral wears the mascot's head. */
 function avatarEntry(scope: string, name: string): MenuEntry {
-  return { icon: "playback-image", label: t("menu.avatar"), disabled: isRemote(), run: () => setAvatarDialog(scope, name, () => {}) };
+  const route = pageRoute();
+  const open = () => setAvatarDialog(scope, name, () => {});
+  return { icon: "playback-image", label: t("menu.avatar"), run: () => (route ? withinHost(route, open) : open()) };
 }

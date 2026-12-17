@@ -29,6 +29,7 @@ test("switching the selected Host leaves every face's seed and color the same", 
   const face = moduleFromSource("../src/workspace/skipperFace.ts", {
     "../appearance/skipperAvatar": avatar,
     "../app/renderRequest": { render() {} },
+    "./remoteAvatars": { remoteAvatar: () => undefined },
     "../platform/invoke": {
       pageRoute: () => current, allRoutes: () => [local, remote],
       invokeAt: read, invoke: (cmd: string) => read(current, cmd),
@@ -89,4 +90,24 @@ test("a project's theme is its own Host's, on screen or not", () => {
   platform.showRoute(remote);
   themes.projectThemesFrom([{ name: "web", theme: "ember" }]); // loadProjects runs on a Host switch.
   assert.equal(web(), "sea,ember");
+});
+
+// A remote Skipper's pick is this computer's, by Host and scope: it lasts across a restart, follows a fleet rename and goes with its Host.
+test("a remote Skipper's picked face stays with its Host and scope", () => {
+  const disk = new Map<string, string>();
+  const localStorage = { getItem: (k: string) => disk.get(k) ?? null, setItem: (k: string, v: string) => void disk.set(k, v) };
+  const start = () => moduleFromSource("../src/workspace/remoteAvatars.ts", {
+    "../appearance/skipperAvatar": avatar, "../app/renderRequest": { render() {} },
+  }, { localStorage }, "");
+  const A = start();
+  A.setRemoteAvatar("box", "web", { seed: 7, color: "#123456" });
+  A.setRemoteAvatar("srv", "web", { seed: 8, color: null });
+  A.setRemoteAvatar("box", "fleet:Sage", { seed: 9, color: null });
+  A.renameRemoteAvatar(null, "fleet:Sage", "fleet:Mint"); // This computer's own fleet of that name.
+  A.renameRemoteAvatar("box", "fleet:Sage", "fleet:Mint");
+  A.pruneRemoteAvatars(["box"]);
+  const B = start();
+  const all = [["box", "web"], ["srv", "web"], ["box", "fleet:Sage"], ["box", "fleet:Mint"]].map(([host, scope]) => B.remoteAvatar(host, scope)?.seed ?? null);
+  assert.deepEqual(all, [7, null, null, 9]);
+  assert.equal(B.remoteAvatar("box", "web").color, "#123456");
 });

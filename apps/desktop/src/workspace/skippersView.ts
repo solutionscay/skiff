@@ -18,7 +18,7 @@ import { hostFields, pageRoute, routeOf, withinHost, type HostRoute } from "../p
  * its rows names its own Host in `data-host-entry`.
  */
 import { agentName, scopeName } from "./model";
-import { awayFace, faceSig, skipperFace } from "./skipperFace";
+import { awayFace, awaySig, faceSig, skipperFace } from "./skipperFace";
 import { isPinned, pinKey, pins, togglePin, type Pin } from "./skipperPins";
 import { keepPressedClick } from "./pressClick";
 import { restoreFocus } from "./sidebarFocus";
@@ -160,12 +160,12 @@ function watchOf(e: Entry): { state: WatchState; text: string } | null {
 }
 
 /** What a row shows, so an unchanged row is kept and its loops keep their phase. */
-function rowSig(e: Entry, watch: { state: WatchState; text: string } | null, num: number): string {
+function rowSig(e: Entry, watch: { state: WatchState; text: string } | null, num: number, face = faceSig(e.scope)): string {
   const s = e.s;
   return JSON.stringify([
     e.kind, e.name, s?.id ?? null, s?.state ?? null, s?.unread ?? false, s?.exit_code ?? null, s?.agent_exit ?? null,
     latestLine(e), wordOf(e, watch).text, when(s?.last_output_at ?? 0), watch, s ? S.selection.includes(s.id) : false,
-    faceSig(e.kind === "admiral" ? null : e.scope), num,
+    face, num,
   ]);
 }
 
@@ -376,7 +376,7 @@ export function renderPinned(): HTMLElement | null {
     const num = nums.indexOf(id) + 1;
     const build = (): [string, HTMLElement] => {
       const watch = p.route && p.c?.phase === "up" ? watchOf(p.e) : null;
-      const sig = JSON.stringify([rowSig(p.e, watch, num), p.route?.entry ?? null, p.c?.phase ?? null, knownHosts().length ? hostPrefix(p.pin.host) : null]);
+      const sig = JSON.stringify([rowSig(p.e, watch, num, p.route ? undefined : awaySig(p.pin.host, p.e.scope)), p.route?.entry ?? null, p.c?.phase ?? null, knownHosts().length ? hostPrefix(p.pin.host) : null]);
       const old = pinKept.get(id);
       return old && old[0] === sig ? old : [sig, (tally("sidebar.row"), skipperRow(p.e, watch, num, p))];
     };
