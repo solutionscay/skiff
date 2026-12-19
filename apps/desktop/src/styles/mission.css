@@ -2,6 +2,8 @@
 /* Under the app's top bar, which stays: the board's search sits in it. */
 .mission { transform: translateZ(0); isolation: isolate; position: fixed; inset: calc(48 * var(--u)) 0 0 0; z-index: 60; display: flex; flex-direction: column; background: var(--bg); outline: none; }
 .mission[hidden] { display: none; }
+/* Crew and the Recorder end at the status bar's top edge, so the skiffd footer stays; its 1px top rule parts them. Focus mode hides the bar: the board then runs to the foot. */
+body:not(.focus-mode) .mission { bottom: calc(32 * var(--u)); }
 
 /* One error line under the top bar: the Host has no ledger. */
 .mission-fault { height: calc(20 * var(--u)); flex-shrink: 0; display: flex; align-items: center; padding: 0 calc(16 * var(--u)); border-bottom: 1px solid var(--rule); background: var(--bg-panel); font-size: calc(11px * var(--zoom, 1)); color: var(--error); }
