@@ -121,6 +121,8 @@ const keptQuiet = () => localStorage.getItem(QUIET_KEY) === "show";
 const keepQuiet = (show: boolean) => (show ? localStorage.setItem(QUIET_KEY, "show") : localStorage.removeItem(QUIET_KEY));
 
 const SWEEP = 60_000;
+/** The least width of a working or waiting span on a Skipper lane (fleet, project, Other), in px at zoom 1. */
+const SKIPPER_TICK = 6;
 const MSG_MAX = 120;
 
 type Line = { kind: "host"; key: string; host: string } | { kind: "lane"; key: string; lane: M.Lane; host: RecHost };
@@ -266,7 +268,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
 
   const z = () => appZoom();
   const narrow = () => root.clientWidth > 0 && root.clientWidth < 600 * z();
-  const nameW = () => (narrow() ? 72 : 320) * z();
+  const nameW = () => (narrow() ? 72 : 400) * z();
   const timeW = () => Math.max(1, scroll.clientWidth - nameW());
 
   // ---- Words ----
@@ -347,12 +349,12 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   /** A label's word, with the class it draws with. */
   type Part = M.LabelPart & { cls: string };
 
-  // Label widths: the label font (11px mono, at the zoom), measured once for each text.
+  // Label widths: the label font (15px mono, at the zoom), measured once for each text.
   const measureCtx = document.createElement("canvas").getContext("2d");
   const widths = new Map<string, number>();
   let measureFont = "";
   function textW(text: string): number {
-    const font = `${11 * z()}px ${getComputedStyle(document.documentElement).getPropertyValue("--mono").trim() || "monospace"}`;
+    const font = `${15 * z()}px ${getComputedStyle(document.documentElement).getPropertyValue("--mono").trim() || "monospace"}`;
     if (font !== measureFont) {
       measureFont = font;
       widths.clear();
@@ -361,12 +363,12 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     if (w === undefined) {
       if (measureCtx) measureCtx.font = font;
       // One px of slack, so a measured fit is never cut by rounding.
-      w = Math.ceil((measureCtx?.measureText(text).width ?? text.length * 6.6 * z()) + 1);
+      w = Math.ceil((measureCtx?.measureText(text).width ?? text.length * 9 * z()) + 1);
       widths.set(text, w);
     }
     return w;
   }
-  const labelSizes = (): M.LabelSizes => ({ pad: 12 * z(), gap: 6 * z(), cutMin: 80 * z(), space: 8 * z() });
+  const labelSizes = (): M.LabelSizes => ({ pad: 16 * z(), gap: 8 * z(), cutMin: 100 * z(), space: 10 * z() });
 
   /** A task's words: the title, the tier 1 words and the result chip, then the tier 2 words and the commit chip. */
   function markParts(x: MarkInfo): Part[] {
@@ -381,7 +383,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     markWords(x).forEach(([cls, text, tier], i) => out.push({ id: `w${i}`, text, tier, w: textW(text), cls }));
     const commit = x.r.commit_ref ?? null;
     if (commit) out.push({ id: "commit", text: commit.slice(0, 7), tier: 2, w: textW(commit.slice(0, 7)), cls: "rec-commit" });
-    if (x.r.result_exists) out.push({ id: "result", text: "", tier: 1, w: 10 * z(), cls: "rec-result" });
+    if (x.r.result_exists) out.push({ id: "result", text: "", tier: 1, w: 20 * z(), cls: "rec-result" });
     return out;
   }
 
@@ -632,7 +634,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     if (!lit || !marks.has(lit)) litLane = null;
     const workers = lines.filter((l) => l.kind === "lane" && l.lane.kind === "worker").length;
     const others = lines.reduce((a, l) => a + (l.kind === "lane" && l.lane.kind === "worker" ? 0 : heightOf(l)), 0);
-    const room = Math.floor(((scroll.clientHeight || 800) - (head.offsetHeight || 20 * z()) - others) / (M.LANE_H * z()));
+    const room = Math.floor(((scroll.clientHeight || 800) - (head.offsetHeight || 28 * z()) - others) / (M.LANE_H * z()));
     // Thin or back only when the set changes, or the view's room does.
     if (changed || room !== lastRoom) thin = M.thinNext(thin, workers, room);
     lastRoom = room;
@@ -661,10 +663,10 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   // ---- Layout ----
 
   function heightOf(l: Line): number {
-    if (l.kind === "host") return 30 * z();
+    if (l.kind === "host") return 40 * z();
     const k = l.lane.kind;
     if (k === "worker") return (thin ? M.THIN_H : M.LANE_H) * z();
-    return (k === "admiral" ? 60 : k === "fleet" ? 40 : 30) * z();
+    return (k === "admiral" ? 72 : k === "fleet" ? 68 : 64) * z();
   }
 
   function layout() {
@@ -684,7 +686,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
 
   // ---- Lines ----
 
-  const FACE: Record<string, number> = { admiral: 40, fleet: 28, project: 20 };
+  const FACE: Record<string, number> = { admiral: 48, fleet: 48, project: 44 };
 
   function laneSig(l: M.Lane, hostKey: string): string {
     const s = l.live;
@@ -698,7 +700,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     el.setAttribute("aria-level", String((framed ? 2 : 1) + (worker ? 1 : 0)));
     const name = h("div", "rec-name");
     if (worker) {
-      name.append(l.live ? agentIcon(l.live, thin ? 10 : 12) : programIcon(l.agent, thin ? 10 : 12), h("span", "rec-lane-name", workerName(l)));
+      name.append(l.live ? agentIcon(l.live, thin ? 18 : 24) : programIcon(l.agent, thin ? 18 : 24), h("span", "rec-lane-name", workerName(l)));
       // A thin lane shows the mark and the name; the id drops.
       if (!thin) name.append(h("span", "rec-id", (l.id ?? "").slice(0, 8)));
     } else {
@@ -758,13 +760,15 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       if (b) bars.push(b);
     }
     const segs = bars.flatMap((b) => b.segs);
+    // A Skipper's short turns read as ticks: a working or waiting span on a fleet, project or Other lane is at least 6 px wide.
+    const tick = l.kind === "worker" || l.kind === "admiral" ? 1 : SKIPPER_TICK * z();
     pool(n.segs, segs.length, n.track, "rec-seg");
     segs.forEach((s, i) => {
       const el = n.segs[i];
       const cls = `rec-seg s-${s.state}${s.state === "working" && s.cause === "stalled" ? " stalled" : ""}`;
       if (el.className !== cls) el.className = cls;
       el.style.left = `${s.x0}px`;
-      el.style.width = `${Math.max(1, s.x1 - s.x0)}px`;
+      el.style.width = `${Math.max(s.state === "working" || s.state === "waiting" ? tick : 1, s.x1 - s.x0)}px`;
       if (!words) return;
       if (s.state === "waiting") {
         const text = waitText(s);
@@ -841,7 +845,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       for (const b of bars) for (const sg of b.segs) if (sg.state === "waiting") cands.push({ key: `w:${sg.from}`, x: sg === lastSeg ? tip : sg.x1, prio: 2, order: sg.from, parts: one(waitText(sg), "rec-label w"), cls: "rec-label w" });
       for (const { m, x } of placed) {
         const info = marks.get(m.key);
-        if (info && !x.open1) cands.push({ key: m.key, x: m.end === null ? tip : x.x1, prio: m.key === lit ? 3 : 1, order: m.start, parts: markParts(info), cls: "rec-label t", mark: info, icon: m.end === null ? undefined : 10 * z() });
+        if (info && !x.open1) cands.push({ key: m.key, x: m.end === null ? tip : x.x1, prio: m.key === lit ? 3 : 1, order: m.start, parts: markParts(info), cls: "rec-label t", mark: info, icon: m.end === null ? undefined : 20 * z() });
       }
     }
     const byKey = new Map(cands.map((c) => [c.key, c]));
@@ -980,8 +984,8 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
 
   // ---- Send ticks ----
 
-  /** A lane's bar height in px: 14 on Admiral, 10 on a Skipper, 8 on a worker, 4 on a thin one. */
-  const barH = (l: M.Lane) => (l.kind === "admiral" ? 14 : l.kind === "worker" ? (thin ? 4 : 8) : 10) * z();
+  /** A lane's bar height in px: 18 on Admiral, 24 on a Skipper and a worker, 16 on a thin one. */
+  const barH = (l: M.Lane) => (l.kind === "admiral" ? 18 : l.kind === "worker" && thin ? 16 : 24) * z();
   const sendEls: HTMLElement[] = [];
 
   /**
@@ -1338,7 +1342,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       }));
       // The time scale: hour ticks with their times, day ticks with their dates.
       const inner = w - 2 * NAV_ROOM * z();
-      stripScale.replaceChildren(...M.navTicks(tm.s, tm.e, inner, 56 * z(), zoneOffset(tm.s)).map(({ at, day }) => {
+      stripScale.replaceChildren(...M.navTicks(tm.s, tm.e, inner, 64 * z(), zoneOffset(tm.s)).map(({ at, day }) => {
         const tk = h("span", "rec-strip-mark" + (day ? " day" : ""), day ? shortDate(at) : axisTime(at, false));
         tk.style.left = `${Math.round(tm.x(at))}px`;
         return tk;
@@ -1374,7 +1378,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     box.style.width = `${bw}px`;
     const lenText = dur(win.len);
     setText(boxLen, lenText);
-    boxLen.hidden = !M.lenFits(bw, lenText.length, 11 * z());
+    boxLen.hidden = !M.lenFits(bw, lenText.length, 13 * z());
     shadeL.style.left = "0px";
     shadeL.style.width = `${Math.max(0, bx)}px`;
     shadeR.style.left = `${bx + bw}px`;

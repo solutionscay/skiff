@@ -12,17 +12,17 @@
 .mission.recording .mission-panel { display: none; }
 .mission-canvas[hidden] { display: none; }
 
-.rec { flex: 1; min-height: 0; display: flex; --name-w: calc(320 * var(--u)); font-size: calc(12px * var(--zoom, 1)); }
+.rec { flex: 1; min-height: 0; display: flex; --name-w: calc(400 * var(--u)); font-size: calc(14px * var(--zoom, 1)); }
 .rec[hidden] { display: none; }
 /* The name column, the timeline and the navigator. */
 .rec-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 /* The name column and the timeline scroll up and down together. The axis head stays. No scrollbar: the wheel and the keys scroll. */
 .rec-scroll { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; scrollbar-width: none; position: relative; }
 .rec-scroll::-webkit-scrollbar { display: none; }
-.rec-head { position: sticky; top: 0; z-index: 3; height: calc(20 * var(--u)); display: flex; background: var(--head); border-bottom: 1px solid var(--rule); }
+.rec-head { position: sticky; top: 0; z-index: 3; height: calc(28 * var(--u)); display: flex; background: var(--head); border-bottom: 1px solid var(--rule); }
 .rec-head-name { width: var(--name-w); flex-shrink: 0; border-right: 1px solid var(--rule); }
 .rec-axis { position: relative; flex: 1; overflow: hidden; }
-.rec-tick { position: absolute; top: 0; height: 100%; display: flex; align-items: center; padding-left: calc(4 * var(--u)); border-left: 1px solid var(--rule); font: calc(11px * var(--zoom, 1)) var(--mono); color: var(--text-3); white-space: nowrap; }
+.rec-tick { position: absolute; top: 0; height: 100%; display: flex; align-items: center; padding-left: calc(6 * var(--u)); border-left: 1px solid var(--rule); font: calc(13px * var(--zoom, 1)) var(--mono); color: var(--text-3); white-space: nowrap; }
 .rec-tick[hidden] { display: none; }
 
 .rec-body { position: relative; }
@@ -36,31 +36,38 @@
 .rec-line.lit { background: var(--sel); box-shadow: inset 2px 0 0 var(--sel-bar); }
 body.kbd .rec-line.lit:focus-within, body.kbd .mission:focus .rec-line.lit { outline: 1px solid var(--text-3); outline-offset: -1px; }
 .rec-line.dim { opacity: 0.35; }
-.rec-name { position: relative; width: var(--name-w); flex-shrink: 0; display: flex; align-items: center; gap: calc(8 * var(--u)); padding: 0 calc(16 * var(--u)); border-right: 1px solid var(--rule); box-sizing: border-box; min-width: 0; overflow: hidden; white-space: nowrap; }
+.rec-name { position: relative; width: var(--name-w); flex-shrink: 0; display: flex; align-items: center; gap: calc(10 * var(--u)); padding: 0 calc(16 * var(--u)); border-right: 1px solid var(--rule); box-sizing: border-box; min-width: 0; overflow: hidden; white-space: nowrap; }
 .rec-time { position: relative; flex: 1; min-width: 0; overflow: hidden; }
 /* Waiting now is the one lit band: the lane's name cell, as a waiting row in the tree. A past wait fills no band. */
 .rec-line.band .rec-name { background: var(--state-waiting-bg); }
 .rec-line.band.lit .rec-name { background: color-mix(in srgb, var(--state-waiting-bg) 80%, var(--sel-bar)); }
 
 /* A head: Admiral, a fleet, a project or Other, with the Skipper's face, the name and the Skippers list's word. A rule parts the groups. */
-.rec-lane { --bar: calc(10 * var(--u)); }
+.rec-lane { --bar: calc(24 * var(--u)); }
 .rec-lane:not(.k-worker) { border-top: 1px solid var(--rule); box-sizing: border-box; }
-.rec-lane.k-admiral { --bar: calc(14 * var(--u)); }
-.rec-lane:not(.k-worker) .rec-name { gap: calc(10 * var(--u)); }
-.rec-lane-name { font-size: calc(13px * var(--zoom, 1)); color: var(--text); overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.rec-lane:is(.k-project, .k-other) .rec-lane-name { font-size: calc(12px * var(--zoom, 1)); }
-.rec-lane .sk-state { margin-left: auto; }
+.rec-lane.k-admiral { --bar: calc(18 * var(--u)); }
+.rec-lane:not(.k-worker) .rec-name { gap: calc(12 * var(--u)); }
+.rec-lane-name { font-size: calc(16px * var(--zoom, 1)); color: var(--text); overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.rec-lane.k-fleet .rec-lane-name { font-size: calc(18px * var(--zoom, 1)); }
+.rec-lane:is(.k-project, .k-other) .rec-lane-name { font-size: calc(17px * var(--zoom, 1)); }
+.rec-lane .sk-state { margin-left: auto; font-size: calc(14px * var(--zoom, 1)); }
+.rec-lane .sk-state > svg { width: calc(14 * var(--u)); height: calc(14 * var(--u)); }
+.rec-lane:not(.k-admiral) .sk-state { font-size: calc(16px * var(--zoom, 1)); }
+.rec-lane:not(.k-admiral) .sk-state > svg { width: calc(16 * var(--u)); height: calc(16 * var(--u)); }
 /* A face that has no running Skipper, or a done one, does not move. */
 .skipper-face.still :is(.sk-eyes, .sk-look, .sk-front, .sk-cap, .sk-turn) { animation: none; }
 
-/* A worker: one step in, the agent mark, the pane name and the first 8 characters of the session id. Thin: 14px, the mark and the name at 11px, no id. */
-.rec-lane.k-worker { --bar: calc(8 * var(--u)); }
-.rec-lane.k-worker .rec-name { padding-left: calc(36 * var(--u)); gap: calc(6 * var(--u)); }
-.rec-lane.k-worker .rec-lane-name { font-size: calc(12px * var(--zoom, 1)); color: var(--text-2); flex-shrink: 1; }
-.rec-id { flex-shrink: 0; font: calc(11px * var(--zoom, 1)) var(--mono); color: var(--text-3); }
-.rec-lane .agent-icon { flex-shrink: 0; display: flex; }
-.rec-lane.k-worker.thin { --bar: calc(4 * var(--u)); }
-.rec-lane.k-worker.thin .rec-lane-name { font-size: calc(11px * var(--zoom, 1)); line-height: calc(14 * var(--u)); }
+/* A worker: one step in, the agent mark, the pane name and the first 8 characters of the session id. Thin: 32px, a 16px bar, the mark and the name at 15px, no id. */
+.rec-lane.k-worker { --bar: calc(24 * var(--u)); }
+.rec-lane.k-worker .rec-name { padding-left: calc(60 * var(--u)); gap: calc(12 * var(--u)); }
+.rec-lane.k-worker .rec-lane-name { font-size: calc(17px * var(--zoom, 1)); color: var(--text-2); flex-shrink: 1; }
+.rec-id { flex-shrink: 0; font: calc(15px * var(--zoom, 1)) var(--mono); color: var(--text-3); }
+/* The agent mark: 24px, 18px on a thin lane. The tree's .agent-icon box is 14px, so the Recorder sets its own. */
+.rec-lane .agent-icon { flex-shrink: 0; display: flex; width: calc(24 * var(--u)); height: calc(24 * var(--u)); }
+.rec-lane.k-worker.thin .agent-icon { width: calc(18 * var(--u)); height: calc(18 * var(--u)); }
+.rec-lane .agent-icon svg { width: 100%; height: 100%; }
+.rec-lane.k-worker.thin { --bar: calc(16 * var(--u)); }
+.rec-lane.k-worker.thin .rec-lane-name { font-size: calc(15px * var(--zoom, 1)); line-height: calc(32 * var(--u)); }
 
 /* The states: spans on one bar, centered in the lane. Working and waiting fill the bar. Idle is a solid 2px line in the rule
    color (1px on a thin lane), so it stays quiet in every theme. Shell (the agent exited, the shell runs) is a dashed 2px line
@@ -70,6 +77,8 @@ body.kbd .rec-line.lit:focus-within, body.kbd .mission:focus .rec-line.lit { out
 /* Working with no output for 5 minutes (stalled): the working colour as a diagonal hatch, 2px lines 3px apart. */
 .rec-seg.s-working.stalled { background: repeating-linear-gradient(135deg, var(--state-working) 0 2px, transparent 2px 5px); }
 .rec-seg.s-waiting { background: var(--state-waiting); z-index: 1; }
+/* On a Skipper lane a turn takes at least 6px (recorder.ts), so it reads as a tick: it draws over the idle line after it. */
+.rec-lane:not(.k-worker, .k-admiral) .rec-seg.s-working { z-index: 1; }
 .rec-seg.s-idle { top: calc(50% - 1px); height: 2px; background: var(--rule-strong); }
 .rec-lane.k-worker.thin .rec-seg.s-idle { top: calc(50% - 0.5px); height: 1px; }
 .rec-seg.s-shell { top: calc(50% - 1px); height: 2px; background: repeating-linear-gradient(90deg, var(--text-3) 0 4px, transparent 4px 8px); }
@@ -79,13 +88,13 @@ body.kbd .rec-line.lit:focus-within, body.kbd .mission:focus .rec-line.lit { out
 /* A session lost with the daemon: a 1px dotted end. */
 .rec-lost { position: absolute; top: calc(50% - var(--bar)); height: calc(var(--bar) * 2); width: 0; border-left: 1px dotted var(--text-3); }
 /* A wait's kind after its span, and "stalled" after a working bar: on the lane's ground, cut with an ellipsis. */
-.rec-label { position: absolute; top: 50%; translate: 0 -50%; z-index: 1; box-sizing: border-box; padding: 0 calc(6 * var(--u)); line-height: calc(14 * var(--u)); background: var(--item); font: calc(11px * var(--zoom, 1)) var(--mono); color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transform-origin: 0 50%; }
+.rec-label { position: absolute; top: 50%; translate: 0 -50%; z-index: 1; box-sizing: border-box; padding: 0 calc(8 * var(--u)); line-height: calc(20 * var(--u)); background: var(--item); font: calc(15px * var(--zoom, 1)) var(--mono); color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transform-origin: 0 50%; }
 .rec-label.w { color: var(--state-waiting-text); }
 .rec-line.lit .rec-label { background: var(--sel); }
 
 /* A task: a 1px bracket under the bar, from its send to its end. Each bracket takes the first of three lines free at its send. Pending: dotted. */
-.rec-lane { --gap: calc(2 * var(--u)); }
-.rec-lane.k-worker.thin { --gap: calc(1 * var(--u)); }
+.rec-lane { --gap: calc(3 * var(--u)); }
+.rec-lane.k-worker.thin { --gap: calc(2 * var(--u)); }
 .rec-task { position: absolute; top: calc(50% + var(--bar) / 2); height: var(--gap); box-sizing: border-box; border: 1px solid var(--rule-strong); border-top: 0; }
 .rec-task.lv-1 { height: calc(var(--gap) * 2); }
 .rec-task.lv-2 { height: calc(var(--gap) * 3); }
@@ -102,16 +111,16 @@ body.kbd .rec-line.lit:focus-within, body.kbd .mission:focus .rec-line.lit { out
 /* Lit: the stretches keep their colours and are 2px, as the base line is the lit mark of a bracket. */
 .rec-task.lit .rec-st { border-bottom-width: 2px; }
 /* A task's words after its bracket: the title, the outcome, the commit chip and the result chip. */
-.rec-label.t { display: flex; align-items: center; gap: calc(6 * var(--u)); }
+.rec-label.t { display: flex; align-items: center; gap: calc(8 * var(--u)); }
 .rec-label.t > * { flex-shrink: 0; }
 .rec-label.t > .rec-w.t { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-2); }
 .rec-w.f { color: var(--error); }
 .rec-commit { color: var(--text-3); }
-:is(.rec-result, .rec-nofile) { display: flex; align-items: center; padding: 0; border: 0; background: none; color: var(--text-2); cursor: pointer; width: calc(10 * var(--u)); height: calc(10 * var(--u)); }
+:is(.rec-result, .rec-nofile) { display: flex; align-items: center; padding: 0; border: 0; background: none; color: var(--text-2); cursor: pointer; width: calc(20 * var(--u)); height: calc(20 * var(--u)); }
 .rec-result:hover { color: var(--text); }
 :is(.rec-result, .rec-nofile) svg { width: 100%; height: 100%; }
 /* A finished task with no room for its words: the result icon alone, in a slot on the lane's ground. The slot cuts the bar and ends at the bar's foot, so the brackets stay whole. No result file: the icon is dashed and quiet. */
-.rec-label.t.icon { top: auto; bottom: calc(50% - var(--bar) / 2); translate: none; width: calc(10 * var(--u)); height: max(var(--bar), calc(10 * var(--u))); padding: 0; }
+.rec-label.t.icon { top: auto; bottom: calc(50% - var(--bar) / 2); translate: none; width: calc(20 * var(--u)); height: max(var(--bar), calc(20 * var(--u))); padding: 0; }
 .rec-nofile { color: var(--text-3); }
 .rec-nofile path { stroke-dasharray: 1.5 1.5; }
 /* The send ticks: a 1px line at the send, from the sender's bar to the task's bar. Pending: dotted. */
@@ -120,47 +129,47 @@ body.kbd .rec-line.lit:focus-within, body.kbd .mission:focus .rec-line.lit { out
 .rec-send { position: absolute; width: 0; border-left: 1px solid var(--rule-strong); }
 .rec-send.pending { border-left-style: dotted; }
 
-/* The navigator: a strip of 6 h, 1 d, 7 d or the whole reach, as the range control says, with the window as a box to grab. 60px: a 20px scale of hour or day ticks over a 40px track. Under the name column: the window's label (20px) over the range control (40px). */
-.rec-foot { flex-shrink: 0; height: calc(60 * var(--u)); display: flex; background: var(--head); border-top: 1px solid var(--rule-strong); }
+/* The navigator: a strip of 6 h, 1 d, 7 d or the whole reach, as the range control says, with the window as a box to grab. 80px: a 28px scale of hour or day ticks over a 52px track. Under the name column: the window's label (28px) over the range control (52px). */
+.rec-foot { flex-shrink: 0; height: calc(80 * var(--u)); display: flex; background: var(--head); border-top: 1px solid var(--rule-strong); }
 .rec-foot-name { width: var(--name-w); flex-shrink: 0; display: flex; flex-direction: column; border-right: 1px solid var(--rule); box-sizing: border-box; }
-.rec-window { flex: 0 0 calc(20 * var(--u)); display: flex; align-items: center; padding: 0 calc(16 * var(--u)); font: calc(11px * var(--zoom, 1)) var(--mono); color: var(--text-2); white-space: nowrap; overflow: hidden; }
+.rec-window { flex: 0 0 calc(28 * var(--u)); display: flex; align-items: center; padding: 0 calc(16 * var(--u)); font: calc(13px * var(--zoom, 1)) var(--mono); color: var(--text-2); white-space: nowrap; overflow: hidden; }
 /* The range control: an arrow at each end, the spans between them. The strip's span takes the selection mark, as a tab does. */
 .rec-range { flex: 1; min-height: 0; display: flex; border-top: 1px solid var(--rule); }
-.rec-range-btn { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; padding: 0; border: 0; border-right: 1px solid var(--rule); background: var(--item); color: var(--text-3); font: 400 calc(12px * var(--zoom, 1)) var(--font); white-space: nowrap; cursor: pointer; }
+.rec-range-btn { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; padding: 0; border: 0; border-right: 1px solid var(--rule); background: var(--item); color: var(--text-3); font: 400 calc(14px * var(--zoom, 1)) var(--font); white-space: nowrap; cursor: pointer; }
 .rec-range-btn:last-child { border-right: 0; }
 .rec-range-btn:hover { color: var(--text); }
 .rec-range-btn.on { font-weight: 600; color: var(--text); background: var(--sel); box-shadow: inset 0 -2px 0 var(--sel-bar); }
 .rec-range-btn:disabled { color: var(--text-dim); cursor: default; }
-.rec-range-btn svg { width: calc(10 * var(--u)); height: calc(10 * var(--u)); }
+.rec-range-btn svg { width: calc(14 * var(--u)); height: calc(14 * var(--u)); }
 /* The quiet control: how many lanes with no activity in the window hide. Pressed: they show. */
-.rec-quiet { flex: 0 0 auto; padding: 0 calc(10 * var(--u)); border: 0; background: var(--item); color: var(--text-3); font: 400 calc(12px * var(--zoom, 1)) var(--font); white-space: nowrap; cursor: pointer; }
+.rec-quiet { flex: 0 0 auto; padding: 0 calc(12 * var(--u)); border: 0; background: var(--item); color: var(--text-3); font: 400 calc(14px * var(--zoom, 1)) var(--font); white-space: nowrap; cursor: pointer; }
 .rec-quiet:hover { color: var(--text); }
 .rec-quiet.on { color: var(--text); background: var(--sel); box-shadow: inset 0 -2px 0 var(--sel-bar); }
 .rec-quiet:disabled { color: var(--text-dim); cursor: default; }
 .rec-strip { position: relative; flex: 1; min-width: 0; overflow: hidden; cursor: crosshair; touch-action: none; background: var(--item); }
-/* The scale: a 1px line down the strip at each tick, its time or date in the top 20px. A day tick is stronger. */
+/* The scale: a 1px line down the strip at each tick, its time or date in the top 28px. A day tick is stronger. */
 .rec-strip-scale { position: absolute; inset: 0; pointer-events: none; transform-origin: 0 0; }
-.rec-strip-mark { position: absolute; top: 0; bottom: 0; transform-origin: 0 0; display: flex; align-items: flex-start; padding: calc(3 * var(--u)) 0 0 calc(4 * var(--u)); border-left: 1px solid var(--rule); font: calc(11px * var(--zoom, 1)) var(--mono); line-height: calc(14 * var(--u)); color: var(--text-3); white-space: nowrap; box-sizing: border-box; }
+.rec-strip-mark { position: absolute; top: 0; bottom: 0; transform-origin: 0 0; display: flex; align-items: flex-start; padding: calc(5 * var(--u)) 0 0 calc(6 * var(--u)); border-left: 1px solid var(--rule); font: calc(13px * var(--zoom, 1)) var(--mono); line-height: calc(18 * var(--u)); color: var(--text-3); white-space: nowrap; box-sizing: border-box; }
 .rec-strip-mark.day { border-left-color: var(--rule-strong); color: var(--text-2); }
 /* A mark at each session's start, at the foot of the track. */
 .rec-strip-ticks { position: absolute; inset: 0; pointer-events: none; transform-origin: 0 0; }
-.rec-strip-tick { position: absolute; bottom: calc(6 * var(--u)); height: calc(10 * var(--u)); width: 1px; background: var(--text-dim); }
+.rec-strip-tick { position: absolute; bottom: calc(8 * var(--u)); height: calc(14 * var(--u)); width: 1px; background: var(--text-dim); }
 /* Outside the window, the reach is dimmed, so the window stands out. */
-.rec-strip-shade { position: absolute; top: calc(20 * var(--u)); bottom: 0; background: color-mix(in srgb, var(--frame) 55%, transparent); pointer-events: none; }
-/* Now: a 2px line of the text color down the track, with a 8px cap at its top. */
-.rec-strip-now { position: absolute; top: calc(16 * var(--u)); bottom: 0; width: 2px; margin-left: -1px; background: var(--text); pointer-events: none; z-index: 2; }
-.rec-strip-now::before { content: ""; position: absolute; top: 0; left: calc(-3 * var(--u) + 1px); width: calc(8 * var(--u)); height: calc(8 * var(--u)); border-radius: 50%; background: var(--text); }
-/* The window: a filled box in the selection's color with 2px edges, over the 40px track. */
-.rec-box { position: absolute; top: calc(22 * var(--u)); bottom: calc(2 * var(--u)); box-sizing: border-box; border: 2px solid var(--sel-bar); background: color-mix(in srgb, var(--sel-bar) 22%, transparent); cursor: grab; outline: none; z-index: 1; }
+.rec-strip-shade { position: absolute; top: calc(28 * var(--u)); bottom: 0; background: color-mix(in srgb, var(--frame) 55%, transparent); pointer-events: none; }
+/* Now: a 2px line of the text color down the track, with a 10px cap at its top. */
+.rec-strip-now { position: absolute; top: calc(23 * var(--u)); bottom: 0; width: 2px; margin-left: -1px; background: var(--text); pointer-events: none; z-index: 2; }
+.rec-strip-now::before { content: ""; position: absolute; top: 0; left: calc(-4 * var(--u) + 1px); width: calc(10 * var(--u)); height: calc(10 * var(--u)); border-radius: 50%; background: var(--text); }
+/* The window: a filled box in the selection's color with 2px edges, over the 52px track. */
+.rec-box { position: absolute; top: calc(30 * var(--u)); bottom: calc(2 * var(--u)); box-sizing: border-box; border: 2px solid var(--sel-bar); background: color-mix(in srgb, var(--sel-bar) 22%, transparent); cursor: grab; outline: none; z-index: 1; }
 .rec.dragging :is(.rec-box, .rec-strip, .rec-body, .rec-line) { cursor: grabbing; }
 /* The window's length, centered in the box. */
-.rec-box-len { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font: calc(11px * var(--zoom, 1)) var(--mono); color: var(--text); white-space: nowrap; overflow: hidden; pointer-events: none; }
+.rec-box-len { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font: calc(13px * var(--zoom, 1)) var(--mono); color: var(--text); white-space: nowrap; overflow: hidden; pointer-events: none; }
 .rec-box-len[hidden] { display: none; }
 body.kbd .rec-box:focus { outline: 1px solid var(--text); outline-offset: 2px; }
 /* The edges: a 6px solid bar with two grip lines outside each side, in a 14px target. Drag one to widen or narrow the window. They sit outside the box, so a short window still moves from its middle. */
 .rec-handle { position: absolute; top: -2px; bottom: -2px; width: calc(14 * var(--u)); cursor: ew-resize; }
 .rec-handle::before { content: ""; position: absolute; top: 0; bottom: 0; width: calc(6 * var(--u)); background: var(--sel-bar); }
-.rec-handle::after { content: ""; position: absolute; top: 50%; height: calc(12 * var(--u)); margin-top: calc(-6 * var(--u)); width: calc(4 * var(--u)); border-left: 1px solid var(--sel); border-right: 1px solid var(--sel); box-sizing: border-box; }
+.rec-handle::after { content: ""; position: absolute; top: 50%; height: calc(16 * var(--u)); margin-top: calc(-8 * var(--u)); width: calc(4 * var(--u)); border-left: 1px solid var(--sel); border-right: 1px solid var(--sel); box-sizing: border-box; }
 .rec-handle.l { left: calc(-14 * var(--u)); }
 .rec-handle.l::before { right: 0; }
 .rec-handle.l::after { right: calc(1 * var(--u)); }
@@ -171,7 +180,7 @@ body.kbd .rec-box:focus { outline: 1px solid var(--text); outline-offset: 2px; }
 /* Narrow: the name column keeps the face or the agent mark. The foot puts the label over the strip. */
 .rec.narrow :is(.rec-lane-name, .rec-id, .sk-state) { display: none; }
 .rec.narrow .rec-lane.k-worker .rec-name { padding-left: calc(16 * var(--u)); }
-.rec.narrow .rec-foot { height: calc(100 * var(--u)); flex-direction: column; }
+.rec.narrow .rec-foot { height: calc(120 * var(--u)); flex-direction: column; }
 .rec.narrow .rec-foot-name { flex: 0 0 calc(40 * var(--u)); }
 .rec.narrow .rec-foot-name { width: 100%; flex-direction: row; border-right: 0; border-bottom: 1px solid var(--rule); }
 .rec.narrow .rec-window { flex: 1; min-width: 0; }
@@ -180,10 +189,14 @@ body.kbd .rec-box:focus { outline: 1px solid var(--text); outline-offset: 2px; }
 /* A Host block's head, as Crew frames a Host: on --head, a rule above it. */
 .rec-host { background: var(--head); border-top: 1px solid var(--rule-strong); border-bottom: 1px solid var(--rule); box-sizing: border-box; cursor: default; }
 .rec-host:hover { background-image: none; }
-.rec-host .rec-name { width: 100%; border-right: 0; gap: calc(8 * var(--u)); color: var(--text); }
+.rec-host .rec-name { width: 100%; border-right: 0; gap: calc(10 * var(--u)); color: var(--text); }
+/* Crew's frame head is 40px at 13px; the Recorder's Host head is its own row, at 15px with a 20px icon. */
+.rec-host .mission-host-head { height: auto; border-bottom: 0; font-size: calc(15px * var(--zoom, 1)); }
+.rec-host .mission-host-head svg { width: calc(20 * var(--u)); height: calc(20 * var(--u)); }
+.rec-host .mission-host-head .mission-roll { font-size: calc(14px * var(--zoom, 1)); }
 .rec-host .rec-name .mission-roll { margin-left: auto; }
 /* How many of the Host's lanes hide as quiet: at the row's end, after the rollup. */
-.rec-host-quiet { margin-left: auto; font: 400 calc(12px * var(--zoom, 1)) var(--font); color: var(--text-3); white-space: nowrap; }
+.rec-host-quiet { margin-left: auto; font: 400 calc(14px * var(--zoom, 1)) var(--font); color: var(--text-3); white-space: nowrap; }
 .rec-host .mission-roll ~ .rec-host-quiet { margin-left: 0; }
 .rec-host .rec-time { display: none; }
 .rec-lane:first-child, .rec-host + .rec-lane { border-top: 0; }
