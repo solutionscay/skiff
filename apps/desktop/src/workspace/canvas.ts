@@ -120,7 +120,7 @@ function removeSlot(id: string) {
   else unfocus();
 }
 
-/** An empty pane: Shell, then every enabled agent, as one flush list. Digits pick. */
+/** An empty pane: Shell, then every enabled agent, as a grid of flush tiles, left to right, then down. Digits pick. */
 export function slotBody(id: string, body: HTMLElement) {
   const box = h("div", "slot");
   box.dataset.slot = id;
@@ -129,22 +129,34 @@ export function slotBody(id: string, body: HTMLElement) {
     box.append(h("div", "slot-wait", t("pane.starting", { name: pending })));
     return void body.replaceChildren(box);
   }
-  const list = h("div", "slot-list");
+  const grid = h("div", "slot-grid");
   launchChoices().forEach((a, i) => {
-    const b = button("slot-item", "", () => void fill(id, a, body));
-    b.append(h("span", "slot-key mono", launchDigit(i)), launchIcon(a), h("span", "slot-name", a ? a.id : "shell"), h("span", "slot-cmd mono", a?.command ?? "$SHELL"));
-    list.appendChild(b);
+    const name = a ? a.id : "shell";
+    const b = button("slot-tile", "", () => void fill(id, a, body));
+    b.title = `${name}\n${a?.command ?? "$SHELL"}`;
+    b.append(h("span", "slot-key mono", launchDigit(i)), launchIcon(a, 32), h("span", "slot-name", name));
+    grid.appendChild(b);
   });
-  box.append(list);
+  box.append(grid);
   box.addEventListener("keydown", (e) => {
-    const bs = [...list.querySelectorAll<HTMLButtonElement>("button")];
+    const bs = [...grid.querySelectorAll<HTMLButtonElement>("button")];
     const i = bs.indexOf(document.activeElement as HTMLButtonElement);
+    const cols = Number(grid.dataset.cols) || 1;
     const slots = [...document.querySelectorAll<HTMLElement>("#terminal-host .slot")];
     const k = slots.indexOf(box);
     const toSlot = (n: number) => slots[(n + slots.length) % slots.length]?.querySelector<HTMLElement>("button")?.focus();
+    // Up and Down keep the column. Down into the short last row lands on its last tile.
+    const vertical = (d: number) => {
+      if (i < 0) return bs[0]?.focus();
+      const row = Math.floor(i / cols) + d;
+      if (row < 0 || row * cols >= bs.length) return;
+      bs[Math.min(row * cols + (i % cols), bs.length - 1)]?.focus();
+    };
     if (/^[1-9]$/.test(e.key)) bs[Number(e.key) - 1]?.click();
-    else if (e.key === "ArrowDown") bs[(i + 1) % bs.length]?.focus();
-    else if (e.key === "ArrowUp") bs[(i - 1 + bs.length) % bs.length]?.focus();
+    else if (e.key === "ArrowRight") bs[(i + 1) % bs.length]?.focus();
+    else if (e.key === "ArrowLeft") bs[(i - 1 + bs.length) % bs.length]?.focus();
+    else if (e.key === "ArrowDown") vertical(1);
+    else if (e.key === "ArrowUp") vertical(-1);
     else if (e.key === "Tab") toSlot(k + (e.shiftKey ? -1 : 1));
     else if (e.key === "Delete") removeSlot(id);
     else return;
@@ -152,6 +164,55 @@ export function slotBody(id: string, body: HTMLElement) {
     e.stopPropagation();
   });
   body.replaceChildren(box);
+  fitSlot(box, grid);
+  new ResizeObserver((_, ro) => (box.isConnected ? fitSlot(box, grid) : ro.disconnect())).observe(box);
+}
+
+/** Tile sizes, at zoom 1: the tallest tile, the shortest full tile (icon over name), and a short tile (icon beside name). */
+const TILE_MAX = 150, TILE_FULL = 80, TILE_SHORT = 40;
+
+/** Pick the columns for the pane's size. Every choice shows without a scroll where it can: the tile must hold its
+ *  name on one line. Of the splits that fit, the one with the most nearly square tiles and the fewest empty cells wins.
+ *  Panes of one size get the same split, so their tile lines align. */
+function fitSlot(box: HTMLElement, grid: HTMLElement) {
+  const tiles = [...grid.querySelectorAll<HTMLElement>(".slot-tile")];
+  const W = box.clientWidth, H = box.clientHeight;
+  const n = tiles.length;
+  if (!n || !W || !H) return;
+  const u = parseFloat(getComputedStyle(box).getPropertyValue("--zoom")) || 1;
+  // The longest name, in each tile's font. A full tile pads it by 8 each side; a short tile adds the number,
+  // the icon and their gaps (22 + 16 + 6 + 6). One pixel spare for rounding.
+  const longest = () => Math.max(...tiles.map((b) => b.querySelector<HTMLElement>(".slot-name")!.scrollWidth));
+  grid.classList.add("short");
+  const shortW = longest() + 51 * u;
+  grid.classList.remove("short");
+  const fullW = longest() + 17 * u;
+  type Fit = { cols: number; rows: number; h: number; short: boolean; cost: number };
+  let best: Fit | null = null;
+  for (let cols = 1; cols <= n; cols++) {
+    const rows = Math.ceil(n / cols);
+    const w = (W - (cols - 1)) / cols;
+    const h = Math.floor(Math.min((H - rows) / rows, TILE_MAX * u));
+    const short = h < TILE_FULL * u;
+    if (h < TILE_SHORT * u || w < (short ? shortW : fullW)) continue;
+    // Tiles a bit wider than tall read best; a short tile is a last resort.
+    const cost = Math.abs(Math.log(w / h / 1.25)) + (rows * cols - n) / n + (short ? 2 : 0);
+    if (!best || cost < best.cost) best = { cols, rows, h, short, cost };
+  }
+  if (!best) {
+    // Nothing fits: short tiles, as many columns as hold a name, and the pane scrolls.
+    const cols = Math.max(1, Math.min(n, Math.floor((W + 1) / (shortW + 1))));
+    best = { cols, rows: Math.ceil(n / cols), h: Math.round(TILE_SHORT * u), short: true, cost: 0 };
+  }
+  const { cols, rows, h: th, short } = best;
+  grid.dataset.cols = String(cols);
+  grid.classList.toggle("short", short);
+  grid.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+  grid.style.gridTemplateRows = `repeat(${rows}, ${th}px)`;
+  grid.style.setProperty("--ico", `${Math.round(short ? 16 * u : Math.min(36 * u, Math.max(20 * u, th * 0.3)))}px`);
+  // The short last row: empty cells of the ground, so the grid stays one rectangle.
+  grid.querySelectorAll(".slot-empty").forEach((x) => x.remove());
+  for (let i = n; i < rows * cols; i++) grid.appendChild(h("div", "slot-empty"));
 }
 
 /** The head of an empty pane: what it is, and × to drop it. */

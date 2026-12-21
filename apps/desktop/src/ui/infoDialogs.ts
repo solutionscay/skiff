@@ -109,7 +109,7 @@ const FIXED_SHORTCUTS: FixedShortcut[] = [
   ["section.startMenu", "fixed.startMenu.skipper", "1"],
   ["section.startMenu", "fixed.startMenu.start", "2…9"],
   ["section.startMenu", "fixed.startMenu.close", "Esc"],
-  ["section.emptyPane", "fixed.emptyPane.move", "↑ / ↓"],
+  ["section.emptyPane", "fixed.emptyPane.move", "↑ / ↓ / ← / →"],
   ["section.emptyPane", "fixed.emptyPane.start", "1…9"],
   ["section.emptyPane", "fixed.emptyPane.next", "Tab / Shift+Tab"],
   ["section.emptyPane", "fixed.emptyPane.remove", "Delete"],

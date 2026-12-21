@@ -1,10 +1,20 @@
-/* Split canvas: an empty pane lists every agent as flush 40px rows, like the + menu. */
-.slot { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: calc(16 * var(--u)); background: var(--bg-deep); }
-.slot-list { width: min(320px, 100%); display: flex; flex-direction: column; border: 1px solid var(--rule-strong); background: var(--bg-panel); }
-.slot-item { height: var(--row); flex-shrink: 0; display: flex; align-items: center; gap: calc(12 * var(--u)); padding: 0 calc(16 * var(--u)); border: 0; background: transparent; color: var(--text); text-align: left; }
-.slot-key { width: calc(10 * var(--u)); flex-shrink: 0; font-size: calc(11px * var(--zoom, 1)); color: var(--text-dim); }
-.slot-name { flex-grow: 1; min-width: 0; font: calc(13px * var(--zoom, 1)) var(--mono); }
-.slot-cmd { flex-shrink: 1; min-width: 0; max-width: 45%; font-size: calc(11px * var(--zoom, 1)); color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.slot-wait { font-size: calc(12px * var(--zoom, 1)); color: var(--text-3); }
+/* Split canvas: an empty pane shows Shell and every agent as a grid of flush tiles, left to right, then down.
+   1px rules between tiles are the grid's own color through a 1px gap. canvas.ts (fitSlot) sets the columns,
+   the rows and the icon size from the pane size. */
+.slot { position: absolute; inset: 0; overflow-x: hidden; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--rule-strong) transparent; background: var(--bg-deep); }
+.slot-grid { display: grid; gap: 1px; background: var(--rule); border-bottom: 1px solid var(--rule); }
+.slot-tile { position: relative; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: calc(8 * var(--u)); padding: 0 calc(8 * var(--u)); border: 0; background: var(--bg-panel); color: var(--text); }
+.slot-tile .agent-icon { width: var(--ico, 28px); height: var(--ico, 28px); }
+.slot-tile .agent-icon svg { width: 100%; height: 100%; }
+.slot-key { position: absolute; top: calc(6 * var(--u)); left: calc(8 * var(--u)); font-size: calc(11px * var(--zoom, 1)); line-height: 1; color: var(--text-dim); }
+.slot-name { max-width: 100%; font: calc(12px * var(--zoom, 1)) var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* The tile with the keys, or under the pointer: the menu's lit shade and bar, over the tile's own ground. */
+.slot-tile:hover, .slot-tile:focus { background: color-mix(in srgb, var(--pc, var(--project-default)) 22%, var(--bg-panel)); box-shadow: inset 2px 0 0 var(--pc, var(--project-default)); }
+.slot-empty { background: var(--bg-deep); }
+/* A short tile: the icon beside the name, the number before them. */
+.slot-grid.short .slot-tile { flex-direction: row; justify-content: flex-start; gap: calc(6 * var(--u)); padding: 0 calc(6 * var(--u)) 0 calc(22 * var(--u)); }
+.slot-grid.short .slot-key { top: 50%; transform: translateY(-50%); }
+.slot-grid.short .slot-name { font-size: calc(11px * var(--zoom, 1)); }
+.slot-wait { height: var(--row); display: flex; align-items: center; padding: 0 calc(16 * var(--u)); font-size: calc(12px * var(--zoom, 1)); color: var(--text-3); }
 .lm-glyph { width: calc(18 * var(--u)); flex-shrink: 0; display: flex; align-items: center; }
 .lm-glyph .glyph { color: var(--text-2); }
