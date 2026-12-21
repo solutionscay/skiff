@@ -1,3 +1,4 @@
+import { closeSession } from "../workspace/sessionClose";
 import { hostCan, hostInvoke } from "../app/hostCaps";
 import { smallButton } from "../ui/controls";
 import { isMac } from "../app/keys";
@@ -209,7 +210,7 @@ export function daemonActivitySection(s: ActivityState, redraw: () => void, reve
     // A refresh can rebuild the list while the dialog is open: the keys go to the new copy.
     const back = (sel: string) => document.querySelector<HTMLElement>(sel)?.focus();
     if (!ok) return back(".set-daemon-band .set-sink");
-    const results = await Promise.allSettled(ids.map((id) => hostInvoke("session_lifecycle", "kill_session", { session: id })));
+    const results = await Promise.allSettled(ids.map((id) => closeSession(id)));
     const failed = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
     p.sel.clear();
     await refreshActivity(s, redraw);

@@ -10,7 +10,8 @@ import { clearSelection } from "../selection";
 import { render } from "../../app/render";
 import { sessionThemeMenu } from "../../appearance/themes";
 import { refocusTerminal } from "../view";
-import { hostCan, hostInvoke } from "../../app/hostCaps";
+import { hostCan } from "../../app/hostCaps";
+import { closeSession } from "../sessionClose";
 import { skipperEndConfirm, skipperEndLines } from "../skipperEnd";
 
 export function sessionLabel(s: SessionInfo) {
@@ -96,7 +97,7 @@ function endManyEntry(ids: string[], label: string, title: string): MenuEntry {
 
 export async function endSession(id: string) {
   try {
-    await hostInvoke("session_lifecycle", "kill_session", { session: id });
+    await closeSession(id);
   } catch (e) {
     showError(e);
   }

@@ -1,3 +1,4 @@
+import { closeSession } from "../sessionClose";
 import { ctxMenu } from "../../ui/contextMenu";
 import { launchEntries } from "./launch";
 import { confirmAction } from "../../ui/confirm";
@@ -20,7 +21,7 @@ import { MAX_PANES, S, sessions } from "../../app/state";
 import { groupThemeMenu } from "../../appearance/themes";
 import { refocusTerminal, showGroup, unsplit } from "../view";
 import { resumeAllEntry } from "../../terminal/resume";
-import { hostCan, hostInvoke } from "../../app/hostCaps";
+import { hostCan } from "../../app/hostCaps";
 
 export function groupMenu(g: Group, x: number, y: number) {
   const resume = resumeAllEntry(sessionsOf(g.layout));
@@ -80,7 +81,7 @@ export async function killGroup(id: string) {
     if (!ok) return refocusTerminal();
   }
   clearSelection();
-  const results = await Promise.allSettled(ids.filter((id) => sessions.has(id)).map((id) => hostInvoke("session_lifecycle", "kill_session", { session: id })));
+  const results = await Promise.allSettled(ids.filter((id) => sessions.has(id)).map((id) => closeSession(id)));
   for (const result of results) {
     if (result.status === "rejected") {
       showError(result.reason);

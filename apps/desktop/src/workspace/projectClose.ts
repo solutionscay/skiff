@@ -3,6 +3,7 @@
  * settings, out of the tree; Remove drops it. Both end its sessions and leave
  * the folder on disk.
  */
+import { closeSession } from "./sessionClose";
 import { projectOrder } from "./fleets";
 import { confirmAction } from "../ui/confirm";
 import type { MenuEntry } from "../ui/menu";
@@ -42,7 +43,7 @@ function projectSessions(p: Project) {
 /** Ends the sessions. False when one would not end: the project stays as it was. */
 async function endAll(ids: string[]): Promise<boolean> {
   clearSelection();
-  const results = await Promise.allSettled(ids.filter((id) => sessions.has(id)).map((id) => hostInvoke("session_lifecycle", "kill_session", { session: id })));
+  const results = await Promise.allSettled(ids.filter((id) => sessions.has(id)).map((id) => closeSession(id)));
   let ok = true;
   for (const r of results) {
     if (r.status === "rejected") {

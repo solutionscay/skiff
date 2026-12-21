@@ -2,8 +2,11 @@
  * The pins of the Skippers list: localStorage on this computer, in their own
  * order. A new pin goes last, and a drag moves it. A pin is a Host entry and a scope. The entry is `null` for
  * this computer, else the hosts.toml id, which a Host rename keeps. The scope
- * is `null` for Admiral, else a project's name or `fleet:<name>`, so a pin
- * outlives the session. Only the Skippers list reads them: the tree does not.
+ * is `null` for Admiral, else a project's name or `fleet:<name>`. A pin
+ * outlives a session that ends by itself: an agent exit, a restart of skiffd
+ * or the app, a Host that disconnects, a Skipper restart or takeover. When the
+ * person closes the Skipper's session in the app, its pin goes too
+ * (sessionClose.ts). Only the Skippers list reads them: the tree does not.
  */
 import { render } from "../app/renderRequest";
 import { storedSet } from "../app/stored";
@@ -35,6 +38,11 @@ export const isPinned = (pin: Pin) => stored.has(pinKey(pin));
 export function togglePin(pin: Pin) {
   if (!stored.delete(pinKey(pin))) stored.add(pinKey(pin));
   render("skipper-pins");
+}
+
+/** The person closed the Skipper's session: its pin goes. */
+export function unpin(pin: Pin) {
+  if (stored.delete(pinKey(pin))) render("skipper-pins");
 }
 
 /** Stores the pins in this order. */
