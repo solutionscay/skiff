@@ -172,6 +172,20 @@ export const fleetSkipperOf = (fleet: string) => projectSkipperOf(fleetScope(fle
 /** A fleet's scope, as its Skipper's mark and its rows' owner carry it. */
 export const fleetScope = (fleet: string) => `fleet:${fleet}`;
 
+/**
+ * The scope a session carries as its mark, live or ended: "grand" for the
+ * Skiff agent, else a project's name or "fleet:<fleet>", else null. A close
+ * reads it for the pin, which a done or retiring Skipper also has.
+ */
+export function markedScope(s: SessionInfo): string | null {
+  return s.coordinator ? "grand" : s.skipper ?? null;
+}
+
+/** True while a live Skipper other than `id` carries `scope`: its successor. */
+export function liveSkipperBesides(scope: string, id: string): boolean {
+  return [...sessions.values()].some((s) => s.id !== id && s.state !== "done" && !s.retiring && markedScope(s) === scope);
+}
+
 /** The coordinator whose session `id` is: "grand" for the Skiff agent, a scope for a project or fleet Skipper, else null. */
 export function coordinatorOf(id: string | null | undefined): string | null {
   if (!id) return null;

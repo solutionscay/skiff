@@ -1,19 +1,26 @@
 /**
  * The one close of a session: each close action in the app ends here, from
  * the tree, the Skippers list, a pane, a key, the palette, a group, a project
- * or Settings. A Skipper that the person closes also loses its pin. A session
- * that ends in any other way keeps its pin: the agent exits, skiffd or the
- * app restarts, a Host disconnects, a Skipper restarts or is taken over.
+ * or Settings. A Skipper that the person closes also loses its pin, a done one
+ * too (Remove from list). A session that ends in any other way keeps its pin:
+ * the agent exits, skiffd or the app restarts, a Host disconnects, a Skipper
+ * restarts or is taken over.
  */
-import { coordinatorOf } from "../app/skiffAgent";
+import { liveSkipperBesides, markedScope } from "../app/skiffAgent";
 import { hostInvoke } from "../app/hostCaps";
+import { sessions } from "../app/state";
 import { pageRoute } from "../platform/invoke";
 import { unpin, type Pin } from "./skipperPins";
 
-/** The pin of a Skipper session on the bound Host, else null. Admiral's scope is null. */
+/**
+ * The pin of a Skipper session on the bound Host, else null. Admiral's scope
+ * is null. An old or retiring session whose scope has a live successor has
+ * no pin to take: the pin is the successor's.
+ */
 function pinOf(id: string): Pin | null {
-  const scope = coordinatorOf(id);
-  if (!scope) return null;
+  const s = sessions.get(id);
+  const scope = s ? markedScope(s) : null;
+  if (!scope || liveSkipperBesides(scope, id)) return null;
   return { host: pageRoute()?.endpoint ?? null, scope: scope === "grand" ? null : scope };
 }
 
