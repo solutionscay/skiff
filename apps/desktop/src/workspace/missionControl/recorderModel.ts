@@ -775,15 +775,15 @@ export function quietLanes(lanes: readonly Lane[], set: ReadonlySet<string>, mar
 
 // ---- Thin lanes ----
 
-/** A worker lane's height, and a thin one's, in px at zoom 1. A thin lane holds one line of its name at 15 px. */
-export const LANE_H = 48;
-export const THIN_H = 32;
-/** The workers go back to 48 px only with this many lanes to spare. */
+/** A worker lane's height, and a thin one's, in px at zoom 1. A thin lane holds one line of its name at 13 px. */
+export const LANE_H = 28;
+export const THIN_H = 20;
+/** The workers go back to 28 px only with this many lanes to spare. */
 const SPARE = 4;
 
 /**
  * All workers go thin when more of them show than fit in the scroll view at
- * 48 px (`room`), and back only when they fit with four lanes to spare, so it
+ * 28 px (`room`), and back only when they fit with four lanes to spare, so it
  * does not flip. The caller asks only when the set of lanes changes.
  */
 export const thinNext = (prev: boolean, workers: number, room: number) => (prev ? workers + SPARE > room : workers > room);

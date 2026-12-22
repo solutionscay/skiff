@@ -349,12 +349,12 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   /** A label's word, with the class it draws with. */
   type Part = M.LabelPart & { cls: string };
 
-  // Label widths: the label font (15px mono, at the zoom), measured once for each text.
+  // Label widths: the label font (13px mono, at the zoom), measured once for each text.
   const measureCtx = document.createElement("canvas").getContext("2d");
   const widths = new Map<string, number>();
   let measureFont = "";
   function textW(text: string): number {
-    const font = `${15 * z()}px ${getComputedStyle(document.documentElement).getPropertyValue("--mono").trim() || "monospace"}`;
+    const font = `${13 * z()}px ${getComputedStyle(document.documentElement).getPropertyValue("--mono").trim() || "monospace"}`;
     if (font !== measureFont) {
       measureFont = font;
       widths.clear();
@@ -363,7 +363,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     if (w === undefined) {
       if (measureCtx) measureCtx.font = font;
       // One px of slack, so a measured fit is never cut by rounding.
-      w = Math.ceil((measureCtx?.measureText(text).width ?? text.length * 9 * z()) + 1);
+      w = Math.ceil((measureCtx?.measureText(text).width ?? text.length * 7.8 * z()) + 1);
       widths.set(text, w);
     }
     return w;
@@ -383,7 +383,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     markWords(x).forEach(([cls, text, tier], i) => out.push({ id: `w${i}`, text, tier, w: textW(text), cls }));
     const commit = x.r.commit_ref ?? null;
     if (commit) out.push({ id: "commit", text: commit.slice(0, 7), tier: 2, w: textW(commit.slice(0, 7)), cls: "rec-commit" });
-    if (x.r.result_exists) out.push({ id: "result", text: "", tier: 1, w: 20 * z(), cls: "rec-result" });
+    if (x.r.result_exists) out.push({ id: "result", text: "", tier: 1, w: 14 * z(), cls: "rec-result" });
     return out;
   }
 
@@ -666,7 +666,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     if (l.kind === "host") return 40 * z();
     const k = l.lane.kind;
     if (k === "worker") return (thin ? M.THIN_H : M.LANE_H) * z();
-    return (k === "admiral" ? 72 : k === "fleet" ? 68 : 64) * z();
+    return (k === "admiral" ? 72 : k === "fleet" ? 48 : 40) * z();
   }
 
   function layout() {
@@ -686,7 +686,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
 
   // ---- Lines ----
 
-  const FACE: Record<string, number> = { admiral: 48, fleet: 48, project: 44 };
+  const FACE: Record<string, number> = { admiral: 48, fleet: 32, project: 28 };
 
   function laneSig(l: M.Lane, hostKey: string): string {
     const s = l.live;
@@ -700,7 +700,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     el.setAttribute("aria-level", String((framed ? 2 : 1) + (worker ? 1 : 0)));
     const name = h("div", "rec-name");
     if (worker) {
-      name.append(l.live ? agentIcon(l.live, thin ? 18 : 24) : programIcon(l.agent, thin ? 18 : 24), h("span", "rec-lane-name", workerName(l)));
+      name.append(l.live ? agentIcon(l.live, thin ? 13 : 16) : programIcon(l.agent, thin ? 13 : 16), h("span", "rec-lane-name", workerName(l)));
       // A thin lane shows the mark and the name; the id drops.
       if (!thin) name.append(h("span", "rec-id", (l.id ?? "").slice(0, 8)));
     } else {
@@ -845,7 +845,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       for (const b of bars) for (const sg of b.segs) if (sg.state === "waiting") cands.push({ key: `w:${sg.from}`, x: sg === lastSeg ? tip : sg.x1, prio: 2, order: sg.from, parts: one(waitText(sg), "rec-label w"), cls: "rec-label w" });
       for (const { m, x } of placed) {
         const info = marks.get(m.key);
-        if (info && !x.open1) cands.push({ key: m.key, x: m.end === null ? tip : x.x1, prio: m.key === lit ? 3 : 1, order: m.start, parts: markParts(info), cls: "rec-label t", mark: info, icon: m.end === null ? undefined : 20 * z() });
+        if (info && !x.open1) cands.push({ key: m.key, x: m.end === null ? tip : x.x1, prio: m.key === lit ? 3 : 1, order: m.start, parts: markParts(info), cls: "rec-label t", mark: info, icon: m.end === null ? undefined : 14 * z() });
       }
     }
     const byKey = new Map(cands.map((c) => [c.key, c]));
@@ -984,8 +984,8 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
 
   // ---- Send ticks ----
 
-  /** A lane's bar height in px: 18 on Admiral, 24 on a Skipper and a worker, 16 on a thin one. */
-  const barH = (l: M.Lane) => (l.kind === "admiral" ? 18 : l.kind === "worker" && thin ? 16 : 24) * z();
+  /** A lane's bar height in px: 18 on Admiral, 14 on a Skipper, 12 on a worker, 6 on a thin one. */
+  const barH = (l: M.Lane) => (l.kind === "admiral" ? 18 : l.kind === "worker" ? (thin ? 6 : 12) : 14) * z();
   const sendEls: HTMLElement[] = [];
 
   /**
