@@ -62,6 +62,17 @@ fn remove_keeps_results_and_refuses_running_open_and_bad_scopes() {
     std::os::unix::fs::symlink(base.join("outside"), p("linked")).unwrap();
     write(&base.join("secret"), "keep me");
 
+    // #307: Last used's fallback is the newest of the Skipper's own file and
+    // each entry directly in its results/; a file deeper down does not count.
+    let at = |path: &Path, secs: u64| std::fs::File::options().write(true).open(path).or_else(|_| std::fs::File::open(path)).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs)).unwrap();
+    at(&p("kept/SKIPPER.md"), 1_000);
+    at(&p("kept/results/a1b2c3d4-t/result.md"), 9_000);
+    at(&p("kept/results/a1b2c3d4-t"), 2_000);
+    assert_eq!(files_newest(&p("kept/SKIPPER.md"), &p("kept")), Some(2_000_000));
+    at(&p("kept/SKIPPER.md"), 3_000);
+    assert_eq!(files_newest(&p("kept/SKIPPER.md"), &p("kept")), Some(3_000_000));
+    assert_eq!(files_newest(&p("linked/SKIPPER.md"), &p("linked")), None, "a Skipper folder that is a link gives no date");
+
     let sessions = [session("live", "working"), session("kept", "done")];
     let rows = ledger(&[
         ("t1", "busy", None, false),

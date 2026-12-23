@@ -201,6 +201,28 @@ fn log_newest() -> HashMap<String, u64> {
     read().unwrap_or_default()
 }
 
+/// The newest change of a Skipper's own files, in Unix ms: its instruction
+/// file, and each entry directly in its `results/` (never deeper, never
+/// through a link). The fallback of Last used when neither the ledger nor the
+/// session log has a date: it is never earlier than the true last use.
+fn files_newest(file: &Path, dir: &Path) -> Option<u64> {
+    let ms = |m: std::fs::Metadata| m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_millis() as u64);
+    // A Skipper folder that is a link is not the Skipper's: no date from it, as Remove takes nothing from it.
+    if !real_dir(dir) {
+        return None;
+    }
+    let own = std::fs::symlink_metadata(file).ok().filter(|m| m.is_file()).and_then(ms);
+    let results = dir.join("results");
+    let entries = real_dir(&results)
+        .then(|| std::fs::read_dir(&results).ok())
+        .flatten()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.path().symlink_metadata().ok().and_then(ms));
+    own.into_iter().chain(entries).max()
+}
+
 /// Each project and fleet Skipper with a setup: an instruction file, or its
 /// own `[skiff_agent.skippers]` row. `sessions`: the Host's sessions, for
 /// running; without them no row runs. Reads once; changes nothing.
@@ -221,13 +243,14 @@ pub fn rows(cfg: &Config, sessions: Option<&[SessionInfo]>) -> Result<Vec<HostSk
     let live = sessions.unwrap_or(none);
     Ok(found
         .into_iter()
-        .filter_map(|(scope, project, _, file)| {
+        .filter_map(|(scope, project, dir, file)| {
             let status = status(&top, &file, &marks);
             let running = runs(live, &scope);
             if status == "none" && !cfg.skiff_agent.skippers.contains_key(&scope) && !running {
                 return None;
             }
-            let last_used = [work.newest.get(&scope), log.get(&scope)].into_iter().flatten().copied().max();
+            // The ledger and the session log; only when both have none, the Skipper's own files.
+            let last_used = [work.newest.get(&scope), log.get(&scope)].into_iter().flatten().copied().max().or_else(|| files_newest(&top.join(&file), &dir));
             Some(HostSkipperRow { open_work: work.open.contains(&scope), scope, project: project.into(), status: status.into(), file, running, last_used })
         })
         .collect())
