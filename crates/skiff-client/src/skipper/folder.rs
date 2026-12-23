@@ -443,7 +443,7 @@ pub(super) fn written(dir: &Path) -> std::collections::BTreeMap<String, String> 
 }
 
 /// Puts the hash of `rel` in the marker of `dir`, or takes it out with `None`.
-fn record(dir: &Path, rel: &str, h: Option<&str>) -> Result<()> {
+pub(super) fn record(dir: &Path, rel: &str, h: Option<&str>) -> Result<()> {
     let mut all = written(dir);
     match h {
         Some(h) => all.insert(rel.to_string(), h.to_string()),

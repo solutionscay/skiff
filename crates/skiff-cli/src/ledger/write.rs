@@ -7,7 +7,7 @@ use crate::{resolve, sessions};
 use anyhow::Context;
 use anyhow::{bail, Result};
 use rusqlite::{params, Connection, TransactionBehavior};
-use skiff_client::ledger::{gen, heads, main_name, path, rows, skipper_name, stored, Row, GRAND, INTERRUPTED_OUTCOME, UNOBSERVED};
+use skiff_client::ledger::{gen, main_name, path, rows, skipper_name, stored, Row, GRAND, INTERRUPTED_OUTCOME, UNOBSERVED};
 use skiff_core::{
     session::{Role, SessionInfo},
     state,
@@ -751,26 +751,10 @@ pub(super) fn age(s: &str) -> Result<i64> {
 }
 
 /// The rows `prune` takes: the work `caller` owns closed at least `secs`
-/// ago, each with its tasks. Open work never goes. `yes`: delete them.
+/// ago, each with its tasks. Open work never goes. `yes`: delete them. The
+/// rule is [`skiff_client::ledger::prune_closed`], which the app runs too.
 pub(super) fn prune(db: &mut Connection, caller: &Caller, secs: i64, yes: bool) -> Result<Vec<Row>> {
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let cutoff: String = tx.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?1)", [format!("-{secs} seconds")], |r| r.get(0))?;
-    let all = rows(&tx, "", None)?;
-    let head = heads(&all);
-    let old: std::collections::HashSet<&str> = all
-        .iter()
-        .filter(|r| caller.owns(r) && r.closed_at.as_deref().is_some_and(|t| t <= cutoff.as_str()))
-        .map(|r| r.uid.as_str())
-        .collect();
-    let gone: Vec<Row> = all.iter().filter(|r| old.contains(head[&r.uid].as_str())).cloned().collect();
-    if yes {
-        for r in &gone {
-            // The row only: a result file stays where it is.
-            tx.execute("DELETE FROM tasks WHERE id = ?1", [r.id])?;
-        }
-        tx.commit()?;
-    }
-    Ok(gone)
+    skiff_client::ledger::prune_closed(db, |r| caller.owns(r), secs, yes)
 }
 
 /// Flushes the work folders `dirs` by the Disk use rule (see

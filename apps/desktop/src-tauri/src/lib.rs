@@ -97,6 +97,8 @@ pub fn run() {
                 skiff_agent::make_folder();
                 disk::auto_flush();
             });
+            // The ledger's auto prune, at most once a day: off by default.
+            std::thread::spawn(disk::auto_prune);
             // This Mac's Skipper skill. A remote Host syncs its own copy in
             // skiff-host when that service starts.
             let handle = app.handle().clone();
@@ -186,6 +188,9 @@ pub fn run() {
             skiff_agent::skipper_file_errors,
             skiff_agent::edit_skipper_file,
             skiff_agent::reset_skipper_file,
+            skiff_agent::skipper_rows,
+            skiff_agent::remove_skippers,
+            skiff_agent::add_skipper,
             skiff_agent::start_fleet_skipper,
             skiff_agent::fleet_takeover_preview,
             skiff_agent::fleet_takeover,
@@ -202,6 +207,10 @@ pub fn run() {
             disk::disk_usage,
             disk::flush_disk,
             disk::set_cache_days,
+            disk::set_host_log_days,
+            disk::set_ledger_days,
+            disk::prune_count,
+            disk::prune_ledger,
             disk::set_log_days,
             disk::cache_max_mb,
             disk::set_cache_max_mb,
@@ -377,7 +386,7 @@ mod tests {
         // gated by its capabilities instead.
         for host in ["list_sessions", "daemon_metrics", "subscribe_events", "subscribe_output", "pty_write", "pty_resize", "session_screen", "create_session", "kill_session", "rename_session", "list_groups", "save_group", "delete_group", "order_groups", "list_agents", "daemon_status", "host_capabilities", "list_hosts", "host_routes", "connect_host", "disconnect_host", "remember_hosts", "list_projects", "get_project", "git_changes", "git_diff", "data_plane_status", "list_files", "read_file", "open_file_copy", "project_background", "project_image_upload",
             "ledger_rows", "ledger_result", "session_log", "schedule_list", "cron_preview", "schedule_call", "get_skiff_agent", "add_worktree", "list_branches", "remove_worktree", "add_project", "inspect_folder", "init_host_repository", "folder_home", "folder_list", "folder_create", "folder_places", "set_project_short", "set_project_fleet", "set_project_color", "set_project_closed", "remove_project", "set_project_background_opacity", "set_project_changes", "set_project_files", "set_project_theme", "reorder_projects",
-            "set_skiff_agent", "move_skiff_folder", "open_skiff_agent", "start_skiff_watch", "restart_skiff_watch", "start_project_skipper", "start_fleet_skipper", "skipper_files", "skipper_file_errors", "edit_skipper_file", "edit_task_type_file", "edit_schedule_prompt", "reset_skipper_file", "fleet_takeover_preview", "fleet_takeover", "rename_fleet",
+            "set_skiff_agent", "move_skiff_folder", "open_skiff_agent", "start_skiff_watch", "restart_skiff_watch", "start_project_skipper", "start_fleet_skipper", "skipper_files", "skipper_file_errors", "edit_skipper_file", "edit_task_type_file", "edit_schedule_prompt", "reset_skipper_file", "skipper_rows", "remove_skippers", "add_skipper", "set_host_log_days", "fleet_takeover_preview", "fleet_takeover", "rename_fleet",
             "agent_config", "set_agents", "set_agent_command", "rename_agent", "remove_agent", "restore_agents"] {
             assert!(!super::LOCAL_ONLY.contains(&host), "{host}");
         }
@@ -396,14 +405,14 @@ mod tests {
             "peek_owner", "daemon_status", "host_capabilities", "list_hosts", "add_host", "edit_host", "rename_host", "remove_host", "uninstall_preview", "ssh_aliases", "resolve_ssh", "check_host", "host_key_scan", "host_key_trust", "make_key", "unlock_key", "show_public_key", "install_key", "fix_permissions", "install_skiff", "cancel_install", "start_skiff", "turn_on_linger", "update_skiff", "set_host_auto_update", "host_routes", "connect_host", "disconnect_host", "remember_hosts", "set_host_clipboard", "host_clipboard", "accept_host_identity",
             "list_sessions", "daemon_metrics", "create_session", "pty_write", "pty_resize", "session_seen", "kill_session", "rename_session", "set_session_theme", "list_agents", "list_projects", "get_project", "git_changes", "git_diff", "data_plane_status", "list_files", "read_file", "reveal_host_file", "open_file_copy", "project_background", "project_image_upload",
             "ledger_rows", "ledger_result", "session_log", "schedule_list", "cron_preview", "schedule_call", "skipper_watch_log", "get_skiff_agent", "add_worktree", "list_branches", "remove_worktree", "add_project", "inspect_folder", "init_host_repository", "folder_home", "folder_list", "folder_create", "folder_places", "set_project_short", "set_project_fleet", "set_project_color", "set_project_closed", "remove_project", "set_project_icon", "set_project_background", "set_project_background_opacity", "set_project_changes", "set_project_files", "set_project_theme", "reorder_projects",
-            "set_skiff_agent", "move_skiff_folder", "open_skiff_agent", "start_skiff_watch", "restart_skiff_watch", "start_project_skipper", "start_fleet_skipper", "skipper_files", "skipper_file_errors", "edit_skipper_file", "edit_task_type_file", "edit_schedule_prompt", "reset_skipper_file", "fleet_takeover_preview", "fleet_takeover", "rename_fleet",
+            "set_skiff_agent", "move_skiff_folder", "open_skiff_agent", "start_skiff_watch", "restart_skiff_watch", "start_project_skipper", "start_fleet_skipper", "skipper_files", "skipper_file_errors", "edit_skipper_file", "edit_task_type_file", "edit_schedule_prompt", "reset_skipper_file", "skipper_rows", "remove_skippers", "add_skipper", "set_host_log_days", "fleet_takeover_preview", "fleet_takeover", "rename_fleet",
             "agent_config", "set_agents", "set_agent_command", "rename_agent", "remove_agent", "restore_agents",
             "open_settings", "set_open", "set_open_command", "set_open_peek", "open_choices", "set_open_app", "program_list", "usage_read", "open_url", "list_themes", "import_themes", "open_theme_folder", "get_appearance",
             "memory_usage", "get_keys", "trace_info", "trace_write", "trace_set", "system_load", "set_appearance", "set_language", "set_time_zone", "set_clock", "set_font_size", "set_mission_view",
             "list_groups", "session_screen", "save_group", "delete_group", "order_groups", "subscribe_output", "ack_output", "unsubscribe_output", "subscribe_events", "subscribe_data_events",
             "workspace_read", "workspace_revision", "workspace_write", "workspace_launch_file", "workspace_took", "workspace_dir", "workspace_list", "workspace_rename",
             // This computer's Disk use and Files, whichever Host is shown. A drop or an Insert on a remote Host's pane goes to that Host.
-            "disk_usage", "flush_disk", "set_cache_days", "set_log_days", "cache_max_mb", "set_cache_max_mb",
+            "disk_usage", "flush_disk", "set_cache_days", "set_log_days", "cache_max_mb", "set_cache_max_mb", "set_ledger_days", "prune_count", "prune_ledger",
             "drop_files", "clipboard_image", "images", "image_thumb", "image_insert", "image_pin", "image_delete", "open_image", "agent_cache_flags",
             // This app's own updater and restart, whichever Host is shown.
             "update_off", "relaunch_app",

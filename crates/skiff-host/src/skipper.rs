@@ -37,6 +37,27 @@ const WATCH_EVERY: Duration = Duration::from_secs(15);
 /// One request of the three families. The caller checked the capability.
 pub async fn answer(request: Request) -> Result<Response, Error> {
     match request {
+        // `skipper_cleanup@1` (#307): the rows, read once; Remove checks again under the folder lock.
+        Request::SkipperRows => {
+            let sessions = crate::live_sessions().await.ok();
+            let rows = blocking(move || skipper::skipper_rows(&config::load().map_err(failed)?, sessions.as_deref()).map_err(failed)).await?;
+            Ok(Response::SkipperRows { rows })
+        }
+        Request::SkipperRemove { scopes } => {
+            let handle = tokio::runtime::Handle::current();
+            let removed = blocking(move || {
+                let cfg = config::load().map_err(failed)?;
+                // The sessions are read again under the lock, at the moment the files go.
+                let live = || handle.block_on(crate::live_sessions()).ok();
+                skipper::remove_skippers(&cfg, &scopes, live).map_err(failed)
+            })
+            .await?;
+            Ok(Response::SkipperRemoved { removed })
+        }
+        Request::SkipperAdd { scope } => {
+            blocking(move || skipper::add_skipper(&config::load().map_err(failed)?, &scope).map_err(invalid)).await?;
+            Ok(Response::Ok)
+        }
         Request::SkipperEdit { edit } => {
             let settings = blocking(move || {
                 skipper::apply(&edit).map_err(refused)?;

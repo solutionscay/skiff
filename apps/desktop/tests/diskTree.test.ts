@@ -279,8 +279,8 @@ test("while it counts, the page says what the count does with its running totals
   let v = view(parts);
   assert.equal(v.head, "Disk use Counting…");
   assert.equal(v.table.attrs["aria-busy"], "true");
-  const auto = parts.find((e) => e.className.includes("set-disk-auto"))!;
-  assert.ok(!auto.all().some((e) => e.tag === "button"), "Auto flush has no switch until the count says its setting");
+  const stores = parts.find((e) => e.className.includes("set-stores"))!;
+  assert.ok(!stores.all().some((e) => e.tag === "button"), "the stores have no picker and no button until the count says their settings");
 
   // The totals come: the drawn page changes in place, with no redraw.
   const totals = p.calls.find(([c]) => c === "disk_usage")![1].onProgress;
@@ -296,11 +296,11 @@ test("while it counts, the page says what the count does with its running totals
   count.settle(usage);
   await first;
   v = view(p.parts());
-  assert.match(v.head, /can flush/);
+  assert.doesNotMatch(v.head, /Count/);
   assert.equal(v.table.attrs["aria-busy"], "false");
   assert.ok(v.flush.length && v.flush.every((b) => !b.disabled));
   totals.onmessage({ shown: "~/skiff-agent", files: 1, bytes: 1, repos: 0, checked: 0, walked: false });
-  assert.match(view(p.parts()).head, /can flush/, "totals after the answer change nothing");
+  assert.doesNotMatch(view(p.parts()).head, /Count/, "totals after the answer change nothing");
 
   // Open again: the last tree shows dim, its Flush buttons wait.
   count = later<unknown>();
@@ -348,22 +348,17 @@ test("a flush shows Removing… with Flush off, then what went, then counts agai
   assert.equal(p.calls.at(-1)![0], "disk_usage", "the numbers come again after a failed flush too");
 });
 
-test("#306: the Session log row shows the log's size and days, and its switch sets keep all or the default (#308)", () => {
+test("#307: the Session log row shows its size, rows and days in a Kept picker, with no Prune; a value set before shows as it is", () => {
   const p = page(() => null);
-  const set: number[] = [];
-  const logRow = (days: number, default_days = 30) => {
-    p.s.usage.session_log = { bytes: 4096, days, default_days };
-    return p.P.diskUseSection(p.s, () => {}, () => {}, { local: true, peek: () => {} }, [], (d: number) => set.push(d)).find((e: El) => e.className.includes("set-disk-log"))!;
+  const acts = { setCacheDays: () => {}, setLedgerDays: () => {}, setLogDays: () => {} };
+  const logRow = (days: number) => {
+    p.s.usage.stores = { session_log: { bytes: 4096, count: 12, reserve: 0, days } };
+    const parts: El[] = p.P.diskUseSection(p.s, () => {}, acts, { local: true, peek: () => {} }, []);
+    return parts.find((e) => e.className.includes("set-stores"))!.children.find((r) => r.text().startsWith("Session log"))!;
   };
   const on = logRow(30);
-  assert.match(on.text(), /Session log 4096 B · 30 days/);
-  on.all().find((e) => e.attrs.role === "switch")!.fire("click");
-  const off = logRow(0);
-  assert.match(off.text(), /Session log 4096 B · Keep all/);
-  assert.equal(off.all().find((e) => e.attrs.role === "switch")!.attrs["aria-checked"], "false");
-  off.all().find((e) => e.attrs.role === "switch")!.fire("click");
-  assert.deepEqual(set, [0, 30]);
-  // #308: on again is the default this build has, not a number of the page's own.
-  logRow(0, 14).all().find((e) => e.attrs.role === "switch")!.fire("click");
-  assert.deepEqual(set, [0, 30, 14]);
+  assert.match(on.text(), /Session log 4096 B 30 days 12 rows/);
+  assert.ok(!on.all().some((e) => e.className.includes("ctl-btn")), "skiffd prunes the session log: no Prune");
+  assert.match(logRow(0).text(), /Keep all/);
+  assert.match(logRow(45).text(), /45 days/, "an age from before keeps its value");
 });

@@ -20,7 +20,7 @@ import { createHostsTab } from "./hostSettings";
 import { openWithPage, type OpenChoices, type OpenCommand, type OpenSettings, type OpenKey } from "./openWithSettings";
 import { hostCan, hostInvoke } from "../app/hostCaps";
 
-import { countDisk, diskState, diskUseSection } from "./diskUse";
+import { countDisk, diskState, diskUseSection, storesTotal } from "./diskUse";
 import { imagesSection, imagesState } from "./imagesPage";
 import { onImagesChanged } from "../terminal/images";
 import { activityState, daemonActivitySection, startActivity, stopActivity } from "./daemonActivity";
@@ -79,11 +79,12 @@ export function createSettings(onAgents: (a: AgentInfo[]) => void, onClose: () =
   const tabCount = (id: Tab): string => {
     if (id === "agents") return agents.length ? t("settings.ofCount", { on: agents.filter((a) => a.enabled).length, all: agents.length }) : "";
     if (id === "usage") return usageCount(agents);
-    if (id === "skippers") return fs.files.length ? String(fs.files.length) : "";
+    // The Admiral and each Skipper with a setup; on an older Host, each file.
+    if (id === "skippers") return fs.rows ? String(1 + fs.rows.length) : fs.files.length ? String(fs.files.length) : "";
     if (id === "task-types") return agentSet ? String((agentSet.tasks ?? []).length) : "";
     if (id === "schedules") return hostCan("schedules") ? String(schedules.length) : "";
     if (id === "activity") return String([...sessions.values()].filter((x) => !x.peek).length);
-    if (id === "disk") return disk.usage ? byteSize(disk.usage.tree.bytes) : "";
+    if (id === "disk") return disk.usage ? byteSize(storesTotal(disk.usage)) : "";
     if (id === "images") return String(imageCount());
     if (id === "hosts") return String(knownHosts().length + 1);
     return "";
@@ -101,7 +102,7 @@ export function createSettings(onAgents: (a: AgentInfo[]) => void, onClose: () =
   /** The random faces of Settings › Appearance › Finish: one set per open. */
   let sampleSeeds: number[] = [];
   // Settings › Skippers › Instructions, and one error line per row.
-  const fs: FilesState<InstructionFile> = { files: [], fileErrors: new Map(), typeErrors: new Map() };
+  const fs: FilesState<InstructionFile> = { files: [], rows: null, fileErrors: new Map(), typeErrors: new Map() };
   let error: string | null = null;
   let themeApplying = false;
   let themeResult: number | null = null;
@@ -293,7 +294,8 @@ export function createSettings(onAgents: (a: AgentInfo[]) => void, onClose: () =
         local: !isRemote(),
         peek: (script: string, cwd: string, name: string) => peekOver(script, cwd, `${cwd}/${name}`, () => countDisk(disk, renderOn("disk"))),
       };
-      main.append(...diskUseSection(disk, render, (days) => void setCacheDays(days), opener, agentSet && !(isRemote() && !hostCan("skipper_config")) ? folderRows(agentSet, hostCan("skipper_folder_move") ? moveFolder : null) : [], (days) => void setLogDays(days)));
+      const acts = { setCacheDays: (d: number) => void setCacheDays(d), setLedgerDays: (d: number) => void setLedgerDays(d), setLogDays: (d: number) => void setLogDays(d) };
+      main.append(...diskUseSection(disk, render, acts, opener, agentSet && !(isRemote() && !hostCan("skipper_config")) ? folderRows(agentSet, hostCan("skipper_folder_move") ? moveFolder : null) : []));
       root.replaceChildren(nav, pinClose(main));
       return;
     }
@@ -552,11 +554,23 @@ export function createSettings(onAgents: (a: AgentInfo[]) => void, onClose: () =
     render();
   }
 
-  /** Settings › Disk use › Session log: `[sessions] log_days`. */
+  /** Settings › Disk use › Ledger: `[skiff_agent] ledger_days`, the auto prune's age. */
+  async function setLedgerDays(days: number) {
+    try {
+      await invoke("set_ledger_days", { days });
+      if (disk.usage?.ledger) disk.usage.ledger.days = days;
+      disk.error = null;
+    } catch (e) {
+      disk.error = String(e);
+    }
+    render();
+  }
+
+  /** Settings › Disk use › Session log: the selected Host's `[sessions] log_days`. */
   async function setLogDays(days: number) {
     try {
-      await invoke("set_log_days", { days });
-      if (disk.usage?.session_log) disk.usage.session_log.days = days;
+      await invoke("set_host_log_days", { days });
+      if (disk.usage?.stores?.session_log) disk.usage.stores.session_log.days = days;
       disk.error = null;
     } catch (e) {
       disk.error = String(e);
@@ -605,6 +619,7 @@ export function createSettings(onAgents: (a: AgentInfo[]) => void, onClose: () =
       save: (e) => void setSkiffAgent(e),
       redraw: draw,
       files: { files: fs.files, errors: fs.fileErrors, editable: hostCan("skipper_file"), edit: (f) => void editFile(f), reset: (f) => void resetFile(f) },
+      cleanup: { rows: fs.rows, reload: loadFiles },
     }));
     return main;
   }
@@ -703,6 +718,8 @@ export function createSettings(onAgents: (a: AgentInfo[]) => void, onClose: () =
     if (e.target instanceof Element && e.target.closest(".peek")) return;
     // Esc in a command field with changed text or an error puts the saved text back, and Settings stays.
     if (e.key === "Escape" && e.target instanceof Element && e.target.closest(".ctl-combo.edited")) return;
+    // Esc in a confirm row (Prune, Remove) closes the row, and Settings stays.
+    if (e.key === "Escape" && e.target instanceof Element && e.target.closest(".set-row.confirm")) return;
     if (runKey(actionFor(e))) return e.preventDefault();
     // Cut on macOS. The webview needs an Edit menu item for it.
     const edit = fieldEditKey(e, isMac);

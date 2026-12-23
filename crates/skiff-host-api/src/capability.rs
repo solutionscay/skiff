@@ -32,6 +32,8 @@ pub const PROGRAM_STATUS: &str = "program_status";
 pub const DATA_EVENTS: &str = "data_events";
 pub const SCHEDULES: &str = "schedules";
 pub const SESSION_LOG: &str = "session_log";
+pub const DISK_USE: &str = "disk_use";
+pub const SKIPPER_CLEANUP: &str = "skipper_cleanup";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Capability {
@@ -137,6 +139,20 @@ impl Capability {
     /// no write and no path.
     pub fn session_log() -> Self {
         Self::new(SESSION_LOG, 1)
+    }
+    /// Read the size, count and age limit of the session log and the event
+    /// log that the Host's skiffd writes, and set `[sessions] log_days`.
+    /// Data plane; grants no other write and no path.
+    pub fn disk_use() -> Self {
+        Self::new(DISK_USE, 1)
+    }
+    /// List the Host's project and fleet Skippers with a setup, when each
+    /// was last used, and whether it runs or has open work; add one; and
+    /// remove a setup: the face, the agent row and the instruction files of
+    /// a Skipper that does not run and has no open work. Never a result,
+    /// never a ledger row, never a project. Data plane.
+    pub fn skipper_cleanup() -> Self {
+        Self::new(SKIPPER_CLEANUP, 1)
     }
     /// Read the Host's schedules with their newest runs, check a cron line,
     /// and change schedules through `skiff schedule` on the Host, its only

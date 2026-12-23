@@ -206,7 +206,7 @@ pub fn fleet_agent<'a>(cfg: &Config, agents: &'a [AgentInfo], fleet: &str) -> Op
 /// What a project or fleet Skipper with no row of its own starts:
 /// `[skiff_agent] project_agent`, else the main Skipper's agent, with
 /// `project_model`.
-fn shared_agent<'a>(cfg: &Config, agents: &'a [AgentInfo]) -> Option<(&'a AgentInfo, Option<String>)> {
+pub(super) fn shared_agent<'a>(cfg: &Config, agents: &'a [AgentInfo]) -> Option<(&'a AgentInfo, Option<String>)> {
     let a = usable(agents, cfg.skiff_agent.project_agent.as_deref()).or_else(|| choose(agents, cfg.skiff_agent.agent.as_deref()))?;
     Some((a, cfg.skiff_agent.project_model.clone()))
 }
