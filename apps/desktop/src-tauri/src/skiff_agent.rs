@@ -272,6 +272,61 @@ pub fn skipper_file_errors(app: Routed) -> Vec<crate::host_files::FileError> {
     crate::host_files::take_errors(app.route.host.as_ref())
 }
 
+/// Settings › Skippers: each project and fleet Skipper with a setup, when
+/// it was last used, and whether it runs or has open work, read once on the
+/// selected Host (`skipper_cleanup@1` for a remote one). `None`: a remote
+/// Host from before it, whose page shows the rows as before.
+#[tauri::command]
+pub async fn skipper_rows(app: Routed) -> Result<Option<Vec<skiff_host_api::HostSkipperRow>>, String> {
+    if app.remote() {
+        return data_read(&app, |c| async move {
+            if !c.hello().capabilities.contains(&skiff_host_api::Capability::skipper_cleanup()) {
+                return Ok(None);
+            }
+            data::skipper_rows(&c).await.map(Some)
+        })
+        .await;
+    }
+    let sessions = match ensure_client(&app).await {
+        Ok((c, _)) => c.list_sessions().await.ok(),
+        Err(_) => None,
+    };
+    blocking(move || skipper::skipper_rows(&config::load()?, sessions.as_deref()).map(Some)).await
+}
+
+/// Remove: the setup of each Skipper in `scopes` on the selected Host, each
+/// checked again there under the folder lock, with the sessions read again
+/// at that moment. One entry for each scope: a refused one names why.
+#[tauri::command]
+pub async fn remove_skippers(app: Routed, handle: AppHandle, scopes: Vec<String>) -> Result<Vec<skiff_host_api::SkipperRemoved>, String> {
+    let _own = OwnEdit::begin(&handle, &app);
+    if app.remote() {
+        return data_write(&app, |c| async move { data::skipper_remove(&c, scopes).await }).await;
+    }
+    let socket = skiff_core::state::socket();
+    blocking(move || {
+        let live = || {
+            tauri::async_runtime::block_on(async {
+                let c = skiff_client::Client::connect(&socket).await.ok()?;
+                c.list_sessions().await.ok()
+            })
+        };
+        skipper::remove_skippers(&config::load()?, &scopes, live)
+    })
+    .await
+}
+
+/// Add Skipper…: an open project's or fleet's Skipper, which never started,
+/// gets its own agent row on the selected Host.
+#[tauri::command]
+pub async fn add_skipper(app: Routed, handle: AppHandle, scope: String) -> Result<(), String> {
+    let _own = OwnEdit::begin(&handle, &app);
+    if app.remote() {
+        return data_write(&app, |c| async move { data::skipper_add(&c, &scope).await }).await;
+    }
+    blocking(move || skipper::add_skipper(&config::load()?, &scope)).await
+}
+
 /// Reset…: the template again, the old file in `<name>.bak`, on the
 /// selected Host.
 #[tauri::command]

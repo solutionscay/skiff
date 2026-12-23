@@ -45,7 +45,6 @@ body.kbd .rec-line.lit:focus-within, body.kbd .mission:focus .rec-line.lit { out
 /* A head: Admiral, a fleet, a project or Other, with the Skipper's face, the name and the Skippers list's word. A rule parts the groups. */
 .rec-lane { --bar: calc(14 * var(--u)); }
 .rec-lane:not(.k-worker) { border-top: 1px solid var(--rule); box-sizing: border-box; }
-.rec-lane.k-admiral { --bar: calc(18 * var(--u)); }
 .rec-lane:not(.k-worker) .rec-name { gap: calc(12 * var(--u)); }
 .rec-lane-name { font-size: calc(16px * var(--zoom, 1)); color: var(--text); overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .rec-lane:is(.k-project, .k-other) .rec-lane-name { font-size: calc(15px * var(--zoom, 1)); }

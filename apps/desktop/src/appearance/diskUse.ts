@@ -1,7 +1,7 @@
 import { accepts, pageRoute } from "../platform/invoke";
 import { Channel, invoke } from "../platform/invoke";
 import { h } from "../ui/dom";
-import { smallButton, switchButton } from "../ui/controls";
+import { picker, smallButton } from "../ui/controls";
 import { isRemote } from "../app/hosts";
 import { actionDialog } from "../ui/dialogParts";
 import { rune } from "../ui/runes";
@@ -11,7 +11,7 @@ import { locale, type PluralKey, sentences, t, tn,  } from "../i18n";
 import { dirname } from "../workspace/paths";
 
 /** `disk_usage`: the Skiff agent's folder as a tree, each file with the rule's verdict. */
-interface DiskUsage {
+export interface DiskUsage {
   /** The folder with `~` for home. */
   shown: string;
   tree: DiskNode;
@@ -23,8 +23,33 @@ interface DiskUsage {
   unreadable: number;
   /** Auto flush's age in days. 0: off. */
   cache_days: number;
-  /** skiffd's session state log: its size on disk, and `[sessions] log_days` (0: all rows stay). Absent from a remote Host. */
-  session_log?: { bytes: number; days: number; default_days: number };
+  /** The ledger: this computer's only. `null`: no ledger file. */
+  ledger?: { bytes: number; open: number; closed: number; days: number; error?: string } | null;
+  /** The selected Host's session log and event log. A Host without `disk_use@1` has neither. */
+  stores?: { session_log?: Store; event_log?: Store };
+  /** The tree's paths of Skipper folders whose project or fleet is gone. */
+  gone?: string[];
+}
+
+/** A store that skiffd writes: size with its side files, rows or events (`null`: unread), its reserve, its age limit (0: all stay). */
+interface Store {
+  bytes: number;
+  count?: number | null;
+  reserve: number;
+  days: number;
+}
+
+/** The ledger's Prune, open under its row: the age, and the rows it takes (`null` while it counts). */
+interface Confirm {
+  days: number;
+  rows: number | null;
+}
+
+/** What the page sets: each age, in days. 0: keep all. */
+export interface DiskActs {
+  setCacheDays: (days: number) => void;
+  setLedgerDays: (days: number) => void;
+  setLogDays: (days: number) => void;
 }
 
 /** `disk_usage`'s running totals, sent while it counts. */
@@ -83,9 +108,11 @@ interface DiskState {
   cur: string;
   /** Room under the tree, in pixels: a fold near the end leaves the row it folds where it was. */
   slack: number;
+  /** The ledger's Prune confirm, when it is open. */
+  confirm: Confirm | null;
 }
 
-export const diskState = (): DiskState => ({ usage: null, counting: false, progress: null, paint: null, pending: null, flushing: null, removed: null, error: null, open: null, cur: "", slack: 0 });
+export const diskState = (): DiskState => ({ usage: null, counting: false, progress: null, paint: null, pending: null, flushing: null, removed: null, error: null, open: null, cur: "", slack: 0, confirm: null });
 
 /** A count or a flush runs: the page shows the last numbers, and Flush waits. */
 const busy = (s: DiskState) => s.counting || s.flushing !== null;
@@ -290,7 +317,7 @@ const CHEVRON = '<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="tr
  * manager. `setDays` saves `[skiff_agent] cache_days`, `setLogDays`
  * `[sessions] log_days`.
  */
-export function diskUseSection(s: DiskState, redraw: () => void, setDays: (days: number) => void, opener: DiskOpen, folder: HTMLElement[] = [], setLogDays: (days: number) => void = () => {}): HTMLElement[] {
+export function diskUseSection(s: DiskState, redraw: () => void, acts: DiskActs, opener: DiskOpen, folder: HTMLElement[] = []): HTMLElement[] {
   const u = s.usage;
   const head = h("div", "set-head");
   const title = h("div", "set-h", t("settings.tab.disk"));
@@ -305,7 +332,7 @@ export function diskUseSection(s: DiskState, redraw: () => void, setDays: (days:
   };
   s.paint = s.counting ? () => live.forEach(([el, text]) => (el.textContent = text())) : null;
   if (s.counting) head.append(shows(h("span", "set-band-count"), () => countingLine(s.progress)));
-  else if (u) head.append(h("span", "set-band-count", t("disk.total", { size: size(u.tree.bytes), flush: size(canFlush(u.tree)) })));
+  else if (u) head.append(h("span", "set-band-count", size(storesTotal(u))));
 
   const table = h("div", "set-disk" + (u && busy(s) ? " busy" : ""));
   table.setAttribute("aria-busy", String(busy(s)));
@@ -369,7 +396,9 @@ export function diskUseSection(s: DiskState, redraw: () => void, setDays: (days:
       name.append(h("span", "disk-name mono", n.name));
       const st = rowState(n, u.now);
       const state = h("span", "c-state");
-      state.append(h("i", `disk-mk ${st.kind}`), h("span", "disk-state", st.text), h("span", "dim", st.label));
+      // A Skipper folder whose project or fleet is gone says so in the label's place.
+      const gone = u.gone?.includes(n.path) ? t(n.path.startsWith("fleets/") ? "disk.fleetGone" : "disk.projectGone") : "";
+      state.append(h("i", `disk-mk ${st.kind}`), h("span", "disk-state", st.text), h("span", "dim", gone || st.label));
       const flush = canFlush(n);
       const acts = h("span", "c-acts");
       if (flush > 0) {
@@ -456,29 +485,192 @@ export function diskUseSection(s: DiskState, redraw: () => void, setDays: (days:
       return el;
     });
 
-  const days = u?.cache_days ?? 0;
-  const on = days > 0;
-  const auto = h("div", "set-row set-open set-agent set-disk-auto" + (on ? " on" : ""));
-  // The setting comes with the count: until then the row has no switch.
-  auto.append(
-    h("span", "c-name", t("disk.auto")),
-    h("span", "c-cmd", on ? count("disk.days", days) : ""),
-    u ? switchButton({ label: t(on ? "disk.autoOn" : "disk.autoOff"), on, toggle: () => setDays(on ? 0 : 30) }) : h("span"),
-  );
-
-  // The session log: its size, and its days on the switch Auto flush uses.
-  const log = u?.session_log;
-  const logOn = (log?.days ?? 0) > 0;
-  const logRow = h("div", "set-row set-open set-agent set-disk-auto set-disk-log" + (logOn ? " on" : ""));
-  logRow.append(
-    h("span", "c-name", t("disk.sessionLog")),
-    h("span", "c-cmd", log ? `${size(log.bytes)} · ${logOn ? count("disk.days", log.days) : t("disk.keepAll")}` : ""),
-    log ? switchButton({ label: t("disk.sessionLog"), on: logOn, toggle: () => setLogDays(logOn ? 0 : log.default_days) }) : h("span"),
-  );
-
   // The status and the errors stay at the bottom as the tree scrolls.
   const foot = h("div", "set-disk-foot");
   foot.append(status, ...errors);
-  // Auto flush is this computer's setting: a remote Host's page has no such row.
-  return [head, ...folder, ...(isRemote() ? [] : [auto, logRow]), table, foot];
+  const stores = storesTable(s, u, acts, redraw);
+  // A remote Host: its stores only. Its cache is the File cache row.
+  if (isRemote()) return [head, stores, foot];
+  // The tree keeps its page: a head band names it, and the folder row sits on the tree's grid.
+  const band = h("div", "set-band");
+  band.append(h("span", "set-band-title", t("disk.workFolders")));
+  for (const f of folder) f.classList.add("on-tree");
+  return [head, stores, band, ...folder, table, foot];
+}
+
+
+/** The day choices of a Kept picker: Keep all, then the ages. A value set elsewhere shows too. */
+const DAYS = [7, 14, 30, 60, 90, 180, 365];
+
+function daysPicker(label: string, value: number, pick: (days: number) => void, choices = DAYS, keepAll = true): HTMLElement {
+  const list = [...new Set([...choices, ...(value > 0 ? [value] : [])])].sort((a, b) => a - b);
+  const cell = h("span", "c-field");
+  cell.append(picker({
+    label,
+    value: String(value),
+    entries: () => [...(keepAll ? [{ value: "0", label: t("disk.keepAll") }] : []), ...list.map((d) => ({ value: String(d), label: count("disk.days", d) }))],
+    pick: (v) => pick(Number(v)),
+  }));
+  return cell;
+}
+
+/** The ledger's files in the agent folder's top level: the tree counts them in the folder's size. */
+const LEDGER_FILES = ["ledger.db", "ledger.db-wal", "ledger.db-shm"];
+
+/** The work folders' size: the agent folder without the ledger, which has its own row. */
+function workBytes(u: DiskUsage): number {
+  const ledger = (u.tree.children ?? []).filter((c) => !c.dir && LEDGER_FILES.includes(c.name)).reduce((a, c) => a + c.bytes, 0);
+  return u.tree.bytes - ledger;
+}
+
+/** Each work folder: a folder right under a `results` folder. */
+function workFolders(n: DiskNode, inResults = false): DiskNode[] {
+  const kids = n.children ?? [];
+  if (inResults) return kids.filter((c) => c.dir);
+  return kids.filter((c) => c.dir).flatMap((c) => workFolders(c, c.name.replace(/\/$/, "") === "results"));
+}
+
+/** Every store's size, for the page's head and its tab. */
+export function storesTotal(u: DiskUsage): number {
+  const st = u.stores ?? {};
+  const local = isRemote() ? u.tree.bytes : workBytes(u) + (u.ledger?.bytes ?? 0);
+  return local + (st.session_log?.bytes ?? 0) + (st.event_log ? st.event_log.bytes + st.event_log.reserve : 0);
+}
+
+/** One store row: name, size, kept, count, and the action, if it has one. */
+function storeRow(name: string, bytes: number, kept: HTMLElement, counts: string[], action: HTMLElement | null): HTMLElement {
+  const r = h("div", "set-row set-agent on");
+  r.setAttribute("role", "row");
+  // The first count reads bright, the rest after it.
+  const c = h("span", "c-count");
+  if (counts.length) c.append(h("b", "", counts[0]));
+  if (counts.length > 1) c.append(h("span", "", ` · ${counts.slice(1).join(" · ")}`));
+  const end = h("span", "c-acts");
+  if (action) end.append(action);
+  r.append(h("span", "c-name", name), h("span", "c-num", size(bytes)), kept, c, end);
+  return r;
+}
+
+/** Kept as text: a store whose age is not set here. */
+const keptText = (text: string) => h("span", "c-kept", text);
+
+/** Opens the ledger's Prune under its row, at 7 days, and counts what it takes. */
+async function openPrune(s: DiskState, days: number, redraw: () => void) {
+  s.confirm = { days, rows: null };
+  redraw();
+  try {
+    const out = await invoke<{ rows: number }>("prune_count", { days });
+    if (s.confirm?.days === days) s.confirm.rows = out.rows;
+  } catch (e) {
+    s.error = String(e);
+    s.confirm = null;
+  }
+  redraw();
+  document.querySelector<HTMLElement>(".set-stores .confirm .act-danger, .set-stores .confirm .ctl-pick")?.focus();
+}
+
+/** Prune: the rows of the closed work at the age go. The line says how many went, read in the same step. */
+async function runPrune(s: DiskState, redraw: () => void) {
+  const c = s.confirm;
+  if (!c) return;
+  s.confirm = null;
+  s.flushing = t("disk.pruning");
+  s.removed = null;
+  s.error = null;
+  redraw();
+  try {
+    const out = await invoke<{ rows: number }>("prune_ledger", { days: c.days });
+    s.removed = tn("disk.pruned", out.rows, { count: out.rows.toLocaleString(locale()) });
+  } catch (e) {
+    s.error = String(e);
+  } finally {
+    s.flushing = null;
+  }
+  await countDisk(s, redraw, true);
+  document.querySelector<HTMLElement>('.set-stores [data-key="prune"]')?.focus();
+}
+
+/** The confirm row under the ledger: the rows it takes, the age, Cancel and Prune. Esc closes it. */
+function pruneRow(s: DiskState, redraw: () => void): HTMLElement {
+  const c = s.confirm!;
+  const r = h("div", "set-row set-agent on confirm");
+  r.setAttribute("role", "row");
+  const close = () => {
+    s.confirm = null;
+    redraw();
+    document.querySelector<HTMLElement>('.set-stores [data-key="prune"]')?.focus();
+  };
+  const age = daysPicker(t("disk.pruneAge"), c.days, (d) => void openPrune(s, d, redraw), [7, 14, 30, 60, 90], false);
+  const end = h("span", "c-acts");
+  end.append(smallButton(t("dialog.cancel"), close));
+  if (c.rows) {
+    const go = smallButton(t("disk.pruneAction"), () => void runPrune(s, redraw));
+    go.classList.add("act-danger");
+    end.append(go);
+  }
+  const n = h("span", "c-num", c.rows === null ? "" : tn("disk.rows", c.rows, { count: c.rows.toLocaleString(locale()) }));
+  r.append(h("span", "c-name", t("disk.pruneLedger")), n, age, h("span", "c-says"), end);
+  r.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+    }
+  });
+  return r;
+}
+
+/**
+ * The stores table: one row for each store Skiff keeps, with one pattern:
+ * Name | Size | Kept | Count | action. This computer: work folders, the
+ * ledger, the session log, the event log. A remote Host: its file cache,
+ * session log and event log; one without `disk_use@1` has the cache only.
+ */
+function storesTable(s: DiskState, u: DiskUsage | null, acts: DiskActs, redraw: () => void): HTMLElement {
+  const table = h("div", "set-table set-stores");
+  table.setAttribute("role", "table");
+  const cols = h("div", "set-row set-cols");
+  cols.setAttribute("role", "row");
+  cols.append(h("span", "", t("disk.colName")), h("span", "c-num", t("disk.colSize")), h("span", "", t("disk.colKept")), h("span", "", t("disk.colCount")), h("span"));
+  table.append(cols);
+  if (!u || s.counting) return table;
+  const busyNow = busy(s);
+  const st = u.stores ?? {};
+  if (isRemote()) {
+    table.append(storeRow(t("disk.fileCache"), u.tree.bytes, keptText(t("disk.keepAll")), [count("disk.files", u.tree.files)], null));
+  } else {
+    const folders = workFolders(u.tree);
+    const can = folders.filter((f) => canFlush(f) > 0).length;
+    let flush: HTMLElement | null = null;
+    if (canFlush(u.tree) > 0) {
+      const b = smallButton(t("disk.flushButton"), () => askFlush(s, u.tree, redraw), { danger: true });
+      b.dataset.key = "flush-all";
+      b.disabled = busyNow;
+      flush = b;
+    }
+    table.append(storeRow(t("disk.workFolders"), workBytes(u), daysPicker(t("disk.auto"), u.cache_days, acts.setCacheDays), [count("disk.folders", folders.length), tn("disk.canFlush", can, { count: can.toLocaleString(locale()) })], flush));
+    const l = u.ledger;
+    if (l) {
+      let prune: HTMLElement | null = null;
+      if (l.closed > 0 && !l.error) {
+        const b = smallButton(t("disk.pruneButton"), () => void openPrune(s, 7, redraw), { danger: true });
+        b.dataset.key = "prune";
+        b.disabled = busyNow || !!s.confirm;
+        prune = b;
+      }
+      const counts = l.error ? [] : [tn("disk.open", l.open, { count: l.open.toLocaleString(locale()) }), tn("disk.closed", l.closed, { count: l.closed.toLocaleString(locale()) })];
+      table.append(storeRow(t("disk.ledger"), l.bytes, daysPicker(t("disk.ledgerKept"), l.days, acts.setLedgerDays), counts, prune));
+      if (s.confirm) table.append(pruneRow(s, redraw));
+    }
+  }
+  if (st.session_log) {
+    const x = st.session_log;
+    table.append(storeRow(t("disk.sessionLog"), x.bytes, daysPicker(t("disk.sessionLogKept"), x.days, acts.setLogDays), x.count == null ? [] : [tn("disk.rows", x.count, { count: x.count.toLocaleString(locale()) })], null));
+  }
+  if (st.event_log) {
+    const x = st.event_log;
+    const counts = [...(x.count == null ? [] : [tn("disk.events", x.count, { count: x.count.toLocaleString(locale()) })]), ...(x.reserve ? [t("disk.reserve", { size: size(x.reserve) })] : [])];
+    table.append(storeRow(t("disk.eventLog"), x.bytes + x.reserve, keptText(count("disk.days", x.days)), counts, null));
+  }
+  return table;
 }

@@ -1,6 +1,6 @@
 use skiff_host_api::{
     AgentEdit, Error, FolderListing, FolderPlaces, HostBranches, HostCacheImage,
-    HostCacheUse, HostAgent, HostChanges, HostDiff, HostFile, HostFolder,
+    HostCacheUse, HostDiskStores, HostSkipperRow, SkipperRemoved, HostAgent, HostChanges, HostDiff, HostFile, HostFolder,
     HostImage, HostLedgerRow, HostSessionLog, HostFileScope, HostListing, HostProject, HostCronPreview,
     HostSchedule, HostSkipper, HostSkipperFile, HostWorktree, ProjectEdit, ProjectFleet,
     ReadPurpose, Request, Response, SkipperEdit, SkipperFolderMoved, SkipperOpened, InventorySession, TakenSkipper, AgentUsage, UsageRefresh,
@@ -133,6 +133,41 @@ pub async fn cache_use(c: &HostConnection) -> Result<HostCacheUse, Error> {
         Response::CacheUse { usage } => Ok(usage),
         _ => unreachable!("checked by Request::accepts"),
     }
+}
+
+/// The Host's session log and event log (`disk_use@1`).
+pub async fn disk_stores(c: &HostConnection) -> Result<HostDiskStores, Error> {
+    match c.request(Request::DiskStores).await? {
+        Response::DiskStores { stores } => Ok(stores),
+        _ => unreachable!("checked by Request::accepts"),
+    }
+}
+
+/// Sets the Host's `[sessions] log_days` (`disk_use@1`).
+pub async fn session_log_days(c: &HostConnection, days: u32) -> Result<(), Error> {
+    c.request(Request::SessionLogDays { days }).await.map(drop)
+}
+
+/// The Host's project and fleet Skippers with a setup (`skipper_cleanup@1`).
+pub async fn skipper_rows(c: &HostConnection) -> Result<Vec<HostSkipperRow>, Error> {
+    match c.request(Request::SkipperRows).await? {
+        Response::SkipperRows { rows } => Ok(rows),
+        _ => unreachable!("checked by Request::accepts"),
+    }
+}
+
+/// Removes the setups of `scopes` on the Host, each checked there again
+/// (`skipper_cleanup@1`). Not retried: some may have gone.
+pub async fn skipper_remove(c: &HostConnection, scopes: Vec<String>) -> Result<Vec<SkipperRemoved>, Error> {
+    match c.request(Request::SkipperRemove { scopes }).await? {
+        Response::SkipperRemoved { removed } => Ok(removed),
+        _ => unreachable!("checked by Request::accepts"),
+    }
+}
+
+/// Gives the Skipper of `scope` its own agent row on the Host (`skipper_cleanup@1`).
+pub async fn skipper_add(c: &HostConnection, scope: &str) -> Result<(), Error> {
+    c.request(Request::SkipperAdd { scope: scope.into() }).await.map(drop)
 }
 
 /// The Host's Ledger panel rows, oldest first (`ledger@1`).

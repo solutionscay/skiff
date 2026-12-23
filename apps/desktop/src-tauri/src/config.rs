@@ -209,9 +209,9 @@ pub(crate) struct SkipperAvatar {
     color: Option<String>,
 }
 
-/// In each Skipper's own folder: `avatar = "gen:N"`, and `color = "#rrggbb"`
-/// when a color is picked.
-const AVATAR_FILE: &str = "avatar.toml";
+// In each Skipper's own folder: `avatar = "gen:N"`, and `color = "#rrggbb"`
+// when a color is picked.
+use skiff_client::skipper::AVATAR_FILE;
 
 /// The Skipper's own folder: the Skiff agent's folder, `fleets/<fleet>/` or `projects/<project>/` in it.
 fn skipper_dir(cfg: &config::Config, scope: &str) -> anyhow::Result<PathBuf> {
@@ -250,7 +250,9 @@ fn random_seed(scope: &str) -> u32 {
 }
 
 /// This Mac only, as the icon: each Skipper's avatar from its own folder. A
-/// folder with none gets a random one, so its face stays.
+/// folder with none gets a random one, so its face stays: the Admiral's, and
+/// a project or fleet Skipper's with a setup (its SKIPPER.md or agent row).
+/// A folder that holds only results gets none, so a Remove's face stays gone.
 #[tauri::command]
 pub(crate) async fn skipper_avatars() -> Result<Vec<SkipperAvatar>, String> {
     blocking(|| {
@@ -269,7 +271,8 @@ pub(crate) async fn skipper_avatars() -> Result<Vec<SkipperAvatar>, String> {
             .into_iter()
             .filter_map(|scope| {
                 let dir = skipper_dir(&cfg, &scope).ok().filter(|d| d.is_dir())?;
-                if !dir.join(AVATAR_FILE).exists() {
+                let setup = scope.is_empty() || dir.join(skiff_client::skipper::SKIPPER_FILE).exists() || cfg.skiff_agent.skippers.contains_key(&scope);
+                if !dir.join(AVATAR_FILE).exists() && setup {
                     write_avatar(&dir, random_seed(&scope), None).ok()?;
                 }
                 let (seed, color) = read_avatar(&dir)?;

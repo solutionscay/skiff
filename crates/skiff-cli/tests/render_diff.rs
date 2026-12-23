@@ -198,9 +198,10 @@ fn winsize(cols: u16, rows: u16) -> libc::winsize {
 /// skiffd sets them.
 fn spawn(wt: &Path, plan: &Render, cols: u16, rows: u16, env: &[(&str, &str)]) -> Pty {
     let (mut m, mut s) = (0, 0);
-    let ws = winsize(cols, rows);
+    // `mut`: macOS declares the termios and winsize pointers `*mut`, Linux `*const`.
+    let mut ws = winsize(cols, rows);
     // SAFETY: openpty writes two fds.
-    assert_eq!(unsafe { libc::openpty(&mut m, &mut s, std::ptr::null_mut(), std::ptr::null(), &ws) }, 0);
+    assert_eq!(unsafe { libc::openpty(&mut m, &mut s, std::ptr::null_mut(), std::ptr::null_mut(), &mut ws) }, 0);
     let slave = unsafe { OwnedFd::from_raw_fd(s) };
     // The runner must not hold its own master, or a closed master never hangs it up.
     unsafe { libc::fcntl(m, libc::F_SETFD, libc::FD_CLOEXEC) };

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    FolderListing, FolderPlaces, Group, Hello, HostAgent, HostBranches, HostCacheImage, HostCacheUse, HostChange, HostDiff, HostFile, HostFolder, HostImage, HostLedgerRow, HostListing, HostSessionLog, HostSchedule, HostCronPreview, HostProject, HostSkipper, HostSkipperFile,
+    FolderListing, FolderPlaces, Group, Hello, HostAgent, HostBranches, HostCacheImage, HostCacheUse, HostDiskStores, HostSkipperRow, SkipperRemoved, HostChange, HostDiff, HostFile, HostFolder, HostImage, HostLedgerRow, HostListing, HostSessionLog, HostSchedule, HostCronPreview, HostProject, HostSkipper, HostSkipperFile,
     HostWorktree, InventorySession, AgentUsage, SkipperFolderMoved, SkipperOpened, TakenSkipper,
 };
 
@@ -42,6 +42,9 @@ pub enum Response {
     Image { image: HostImage },
     Images { images: Vec<HostCacheImage> },
     CacheUse { usage: HostCacheUse },
+    DiskStores { stores: HostDiskStores },
+    SkipperRows { rows: Vec<HostSkipperRow> },
+    SkipperRemoved { removed: Vec<SkipperRemoved> },
     /// A folder on the Host.
     Path { path: String },
     Folders { listing: FolderListing },

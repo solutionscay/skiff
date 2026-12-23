@@ -19,6 +19,45 @@ pub const INTERRUPTED: &str = "interrupted";
 /// `gone_at`).
 pub const GONE: &str = "gone";
 
+/// The rows a prune takes: each row whose work head closed at least `secs`
+/// ago, with the tasks under it, for the work `owns` accepts. Open work
+/// never goes, and a row goes only with its head. `yes`: delete them in the
+/// same transaction that read them, so the rows returned are the rows that
+/// went. Only the rows: result files and work folders stay. `skiff ledger
+/// prune` and Settings › Disk use › Prune run this one rule; the CLI limits
+/// an agent to its own rows through `owns`.
+pub fn prune_closed(db: &mut Connection, owns: impl Fn(&Row) -> bool, secs: i64, yes: bool) -> Result<Vec<Row>> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let cutoff: String = tx.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?1)", [format!("-{secs} seconds")], |r| r.get(0))?;
+    let all = rows(&tx, "", None)?;
+    let head = heads(&all);
+    let old: std::collections::HashSet<&str> = all
+        .iter()
+        .filter(|r| owns(r) && r.closed_at.as_deref().is_some_and(|t| t <= cutoff.as_str()))
+        .map(|r| r.uid.as_str())
+        .collect();
+    let gone: Vec<Row> = all.iter().filter(|r| old.contains(head[&r.uid].as_str())).cloned().collect();
+    if yes {
+        for r in &gone {
+            // The row only: a result file stays where it is.
+            tx.execute("DELETE FROM tasks WHERE id = ?1", [r.id])?;
+        }
+        tx.commit()?;
+    }
+    Ok(gone)
+}
+
+/// The ledger's rows by their work: `(open, closed)`. A row is closed when
+/// its work head has `closed_at`. Read-only.
+pub fn work_counts(file: &Path) -> Result<(u64, u64)> {
+    let db = open_read(file)?;
+    let all = rows(&db, "", None)?;
+    let head = heads(&all);
+    let closed: std::collections::HashSet<&str> = all.iter().filter(|r| r.closed_at.is_some()).map(|r| r.uid.as_str()).collect();
+    let shut = all.iter().filter(|r| closed.contains(head[&r.uid].as_str())).count() as u64;
+    Ok((all.len() as u64 - shut, shut))
+}
+
 /// The schema version, in `user_version`. 4 added `tasks.socket` and
 /// `owner`, 5 added `tasks.reported_at`, 6 added `tasks.title`, 7 added
 /// `tasks.closed_at`, 8 added `tasks.gone_at`, 9 added `tasks.owner` and the
@@ -935,6 +974,41 @@ mod tests {
         roll_up(&mut list);
         assert_eq!(list.iter().map(|r| r.state.as_str()).collect::<Vec<_>>(), ["done", "done"]);
         assert!(r.execute("DELETE FROM tasks", []).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// #307: one prune rule for `skiff ledger prune` and Disk use. Work goes
+    /// with its tasks once its head closed long enough ago; open and recent
+    /// work stays; `owns` limits an agent to its own rows; a dry run deletes
+    /// nothing and names the rows that a run then removes.
+    #[test]
+    fn the_shared_prune_rule_takes_old_closed_work_for_its_owner_only() {
+        let dir = std::env::temp_dir().join(format!("skiff-ledger-prune-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut db = Connection::open(dir.join("ledger.db")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE tasks (id INTEGER PRIMARY KEY, uid TEXT, kind TEXT, parent TEXT, pane_id TEXT, pane_gen INTEGER, project TEXT,
+               task TEXT, sent_at TEXT, state TEXT, result_path TEXT, ref TEXT, updated_at TEXT, type TEXT, socket TEXT, reported_at TEXT, title TEXT, closed_at TEXT, gone_at TEXT, owner TEXT NOT NULL DEFAULT 'grand', reopened_at TEXT);
+             INSERT INTO tasks (uid, kind, project, task, sent_at, state, updated_at, closed_at) VALUES ('p0000aaa', 'plan', '', 'p', 'x', 'done', 'x', strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-10 days'));
+             INSERT INTO tasks (uid, kind, parent, project, task, sent_at, state, updated_at) VALUES ('t0000aaa', 'task', 'p0000aaa', '', 't', 'x', 'done', 'x');
+             INSERT INTO tasks (uid, kind, project, task, sent_at, state, updated_at, closed_at, owner) VALUES ('q0000aaa', 'task', 'atlas', 'q', 'x', 'done', 'x', strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-10 days'), 'atlas');
+             INSERT INTO tasks (uid, kind, project, task, sent_at, state, updated_at, closed_at) VALUES ('r0000aaa', 'task', '', 'r', 'x', 'done', 'x', strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-1 hours'));
+             INSERT INTO tasks (uid, kind, project, task, sent_at, state, updated_at) VALUES ('o0000aaa', 'task', '', 'o', 'x', 'sent', 'x');",
+        )
+        .unwrap();
+        let uids = |v: Vec<Row>| { let mut u: Vec<String> = v.into_iter().map(|r| r.uid).collect(); u.sort(); u };
+        let week = 7 * 86_400;
+        assert_eq!(uids(prune_closed(&mut db, |_| true, week, false).unwrap()), ["p0000aaa", "q0000aaa", "t0000aaa"]);
+        // An agent's prune takes only its own work, with the tasks under it.
+        assert_eq!(uids(prune_closed(&mut db, |r| r.owner == GRAND, week, false).unwrap()), ["p0000aaa", "t0000aaa"]);
+        assert_eq!(work_counts(&dir.join("ledger.db")).unwrap(), (1, 4));
+        assert_eq!(uids(prune_closed(&mut db, |_| true, week, true).unwrap()), ["p0000aaa", "q0000aaa", "t0000aaa"]);
+        let left: Vec<String> = rows(&db, "", None).unwrap().into_iter().map(|r| r.uid).collect();
+        assert_eq!(left, ["r0000aaa", "o0000aaa"]);
+        // Any age: every closed row, never the open one.
+        assert_eq!(uids(prune_closed(&mut db, |_| true, 0, true).unwrap()), ["r0000aaa"]);
+        assert_eq!(work_counts(&dir.join("ledger.db")).unwrap(), (1, 0));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

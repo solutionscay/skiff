@@ -11,11 +11,16 @@ import { continueLine } from "../terminal/resume";
 import { rowTable, sectionHead, type RowTableState } from "./rowTable";
 import { t } from "../i18n";
 import { badTaskTypeName, fileSize, modelError, modelFlag, TASK_TYPE_NAME } from "./taskTypes";
-import { reveal } from "../platform/fileActions";
-import { isRemote } from "../app/hosts";
 import { avatarFinish, avatarScopes, setAvatarDialog, setAvatarFinish, skipperFace } from "../workspace/skipperFace";
 import { AVATAR_SWATCHES, FINISHES, parseFinish } from "./skipperAvatar";
 import { scopeName } from "../workspace/model";
+import type { SkipperRow } from "./settingsFiles";
+import { refusal } from "./skipperRefusal";
+import { invoke } from "../platform/invoke";
+import { ctxMenu } from "../ui/contextMenu";
+import { rune } from "../ui/runes";
+import { S, sessions } from "../app/state";
+import { locale, tn } from "../i18n";
 
 /** A task type row as `set_skiff_agent` takes it. Null model: the agent's default. */
 interface TaskEdit {
@@ -59,6 +64,8 @@ interface SkippersPageActs {
   /** Draws the page again after a face changes. */
   redraw: () => void;
   files: InstructionActs;
+  /** The rows of `skipper_rows`, and a read of them and the files again. `rows` null: a Host without the cleanup. */
+  cleanup?: { rows: SkipperRow[] | null; reload: () => Promise<void> };
 }
 
 /** What the Task types page does with its rows. */
@@ -307,25 +314,259 @@ export function skippersPage(set: SkiffAgentSettings, agents: AgentInfo[], a: Sk
   );
   table.append(sharedRow);
 
-  for (const scope of rows) {
+  /** One Skipper's row: its face and name, agent, model, instructions and actions. `extra` comes before the instructions cell. */
+  const skipperRow = (scope: string, f: InstructionFile | undefined, extra: HTMLElement[], files: InstructionActs, mark: [string, string] | null = null): HTMLElement[] => {
     const name = t(scope.startsWith("fleet:") ? "skipper.avatarFleet" : "skipper.avatarProject", { scope: scopeName(scope), skipper: word });
     const face = skipperFace(scope, 28);
     const label = h("span", "c-who-name", name);
     const title = t("skipper.avatarTitle", { name });
-    const cell = h("button", "c-who");
+    const cell = h("button", "c-who" + (mark ? " gone" : ""));
     cell.type = "button";
     cell.title = title;
     cell.setAttribute("aria-label", title);
     cell.append(face, label);
+    // The mark of a gone or closed project, and its short word for a narrow page.
+    if (mark) {
+      const g = h("span", "c-gone");
+      g.append(h("span", "long", mark[0]), h("span", "short", mark[1]));
+      cell.append(g);
+    }
     cell.addEventListener("click", () => setAvatarDialog(scope, name, a.redraw));
-    const f = fileOf(scope);
     const r = h("div", "set-row set-agent on");
-    r.append(cell, ...ownAgentCells(scope, name, set, choices, agents, shared, a.save), fileCell(f), fileActs(f, a.files));
-    table.append(r, ...errorsOf(f));
-  }
+    r.dataset.scope = scope;
+    r.append(cell, ...ownAgentCells(scope, name, set, choices, agents, shared, a.save), ...extra, fileCell(f), fileActs(f, files));
+    return [r, ...errorsOf(f)];
+  };
 
+  const list = a.cleanup?.rows;
+  if (!list || !a.cleanup) {
+    for (const scope of rows) table.append(...skipperRow(scope, fileOf(scope), [], a.files));
+    return table;
+  }
+  // #307: the Last used column, on every row.
+  table.classList.add("with-used");
+  cols.children[3].before(h("span", "", t("skipper.colLastUsed")));
+  const admiralRuns = [...sessions.values()].some((x) => x.coordinator && x.state !== "done");
+  admiral.children[3].before(usedCell(admiralRuns ? t("skipper.running") : ""));
+  sharedRow.children[3].before(h("span"));
+  table.querySelector(".set-band .set-band-count")!.textContent = String(list.length);
+  addSkipperButton(table.querySelector<HTMLElement>(".set-band")!, list, a);
+  cleanupRows(table, list, a, skipperRow, (r) => fileOf(r.scope) ?? fileOfRow(r));
   return table;
 }
+
+/** A Last used cell. */
+function usedCell(text: string, dim = false): HTMLElement {
+  return h("span", "c-used" + (dim ? " dim" : ""), text);
+}
+
+/** "Yesterday", "15 days ago", "5 weeks ago", "3 months ago". Today: "Today". */
+function lastUsed(ms: number | null | undefined, now = Date.now()): string {
+  if (!ms) return "—";
+  const d = Math.max(0, Math.floor((now - ms) / 86_400_000));
+  if (d === 0) return t("skipper.usedToday");
+  if (d === 1) return t("skipper.usedYesterday");
+  if (d < 30) return tn("skipper.usedDays", d, { count: d.toLocaleString(locale()) });
+  if (d < 60) return tn("skipper.usedWeeks", Math.round(d / 7), { count: Math.round(d / 7).toLocaleString(locale()) });
+  const m = Math.round(d / 30);
+  return tn("skipper.usedMonths", m, { count: m.toLocaleString(locale()) });
+}
+
+/** The instruction file of a row the files list does not have: a closed or gone project's Skipper. */
+function fileOfRow(r: SkipperRow): InstructionFile {
+  const fleet = r.scope.startsWith("fleet:");
+  return { scope: { kind: fleet ? "fleet" : "project", name: fleet ? r.scope.slice(6) : r.scope }, file: r.file, status: r.status, modified: null, size: null } as InstructionFile;
+}
+
+/** The Skippers page's own state: the fold, an open confirm, the last Remove's line and its refusals. */
+const cleanup = { open: false, one: null as string | null, bulk: null as string | null, line: null as string | null, errors: [] as string[] };
+
+/** A Skipper can go: it does not run and has no open work. The Host checks again when it removes. */
+const removable = (r: SkipperRow) => !r.running && !r.open_work;
+
+/** The Skippers the bulk Remove takes at `age`: not used for 30, 60 or 90 days, or with their project gone. */
+function bulkPick(list: SkipperRow[], age: string, now = Date.now()): SkipperRow[] {
+  return list.filter((r) => removable(r) && (age === "gone" ? r.project === "gone" : !!r.last_used && now - r.last_used >= Number(age) * 86_400_000));
+}
+
+
+/** Remove: the setups of `scopes` on the Host. The line says how many went, and each refusal has its own line. */
+async function removeSetups(scopes: string[], a: SkippersPageActs) {
+  cleanup.one = null;
+  cleanup.bulk = null;
+  cleanup.errors = [];
+  cleanup.line = null;
+  try {
+    const out = await invoke<{ scope: string; error?: string | null }[]>("remove_skippers", { scopes });
+    const done = out.filter((x) => !x.error).length;
+    cleanup.line = tn("skipper.removed", done, { count: done.toLocaleString(locale()) });
+    cleanup.errors = out.filter((x) => x.error).map((x) => refusal(x.scope, x.error!));
+  } catch (e) {
+    cleanup.errors = [String(e)];
+  }
+  await a.cleanup?.reload();
+  a.redraw();
+}
+
+/** The confirm row: what goes, Cancel and Remove. `pick`: the bulk age picker. Esc closes it. */
+function confirmRow(name: string, count: string | null, pick: HTMLElement | null, says: string, go: (() => void) | null, close: () => void): HTMLElement {
+  const r = h("div", "set-row set-agent on confirm" + (pick ? " bulk" : ""));
+  const end = h("span", "c-acts");
+  end.append(smallButton(t("dialog.cancel"), close));
+  if (go) {
+    const b = smallButton(t("skipper.removeAction"), go);
+    b.classList.add("act-danger");
+    end.append(b);
+  }
+  r.append(h("span", "c-name", name));
+  if (pick) r.append(h("span", "c-num", count ?? ""), pick);
+  r.append(h("span", "c-says", says), end);
+  r.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    e.preventDefault();
+    e.stopPropagation();
+    close();
+  });
+  return r;
+}
+
+/**
+ * The running Skippers in the order of the page, then one Not running
+ * group, folded at first, newest first. A row that can go has Remove; the
+ * band has Remove… for many at once, by age or with the project gone.
+ */
+function cleanupRows(
+  table: HTMLElement,
+  list: SkipperRow[],
+  a: SkippersPageActs,
+  skipperRow: (scope: string, f: InstructionFile | undefined, extra: HTMLElement[], files: InstructionActs, mark?: [string, string] | null) => HTMLElement[],
+  fileFor: (r: SkipperRow) => InstructionFile,
+) {
+  const redraw = a.redraw;
+  for (const r of list.filter((x) => x.running)) table.append(...skipperRow(r.scope, fileFor(r), [usedCell(t("skipper.running"))], a.files));
+  const idle = list.filter((x) => !x.running).sort((x, y) => (y.last_used ?? 0) - (x.last_used ?? 0));
+  if (!idle.length) return;
+  const open = cleanup.open;
+  const band = h("div", "set-band sk-fold");
+  const fold = h("button", "sk-fold-btn");
+  fold.type = "button";
+  fold.dataset.key = "sk-fold";
+  fold.setAttribute("aria-expanded", String(open));
+  fold.append(h("span", "set-band-title", t("skipper.notRunning")), h("span", "set-band-count", String(idle.length)));
+  const toggle = () => {
+    cleanup.open = !cleanup.open;
+    if (!cleanup.open) cleanup.one = cleanup.bulk = null;
+    redraw();
+  };
+  fold.addEventListener("click", toggle);
+  band.append(fold);
+  if (open && idle.some(removable)) {
+    const b = smallButton(t("skipper.removeMany"), () => {
+      cleanup.bulk = "60";
+      cleanup.one = null;
+      redraw();
+      document.querySelector<HTMLElement>(".g-skip .confirm.bulk .ctl-pick")?.focus();
+    }, { danger: true });
+    b.dataset.key = "sk-remove-many";
+    band.append(b);
+  }
+  const chev = h("button", "sk-chev" + (open ? " open" : ""));
+  chev.type = "button";
+  chev.tabIndex = -1;
+  chev.setAttribute("aria-hidden", "true");
+  chev.innerHTML = '<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>';
+  chev.addEventListener("click", toggle);
+  band.append(chev);
+  table.append(band);
+  if (!open) return;
+  if (cleanup.bulk) {
+    const age = cleanup.bulk;
+    const goes = bulkPick(idle, age);
+    const edited = goes.filter((r) => r.status === "edited").length;
+    const pick = fieldCell(picker({
+      label: t("skipper.removeAge"),
+      value: age,
+      entries: () => ["30", "60", "90"].map((d) => ({ value: d, label: t("skipper.notUsedFor", { count: d }) })).concat([{ value: "gone", label: t("skipper.projectGone") }]),
+      pick: (v) => {
+        cleanup.bulk = v;
+        redraw();
+      },
+    }));
+    const close = () => {
+      cleanup.bulk = null;
+      redraw();
+      document.querySelector<HTMLElement>('.g-skip [data-key="sk-remove-many"]')?.focus();
+    };
+    const says = edited ? tn("skipper.editedLost", edited, { count: edited.toLocaleString(locale()) }) : "";
+    table.append(confirmRow(t("skipper.removeSetup"), tn("skipper.count", goes.length, { count: goes.length.toLocaleString(locale()) }), pick, says, goes.length ? () => void removeSetups(goes.map((r) => r.scope), a) : null, close));
+  }
+  for (const r of idle) {
+    const f = fileFor(r);
+    const mark: [string, string] | null = r.project === "gone" ? [t("skipper.projectRemoved"), t("skipper.removedShort")] : r.project === "closed" ? [t("skipper.projectClosed"), t("skipper.closedShort")] : null;
+    // A gone project's file has no template: no Edit and no Reset….
+    const files = r.project === "gone" ? { ...a.files, editable: false } : a.files;
+    // A Skipper with no file and no session yet never started: Never. One whose dates are not known: —.
+    const used = !r.last_used && r.status === "none" ? t("skipper.usedNever") : lastUsed(r.last_used);
+    const [row, ...rest] = skipperRow(r.scope, f, [usedCell(used, !!r.last_used && Date.now() - r.last_used > 60 * 86_400_000)], files, mark);
+    const end = row.querySelector<HTMLElement>(".c-acts")!;
+    if (removable(r)) {
+      const b = smallButton(t("skipper.remove"), () => {
+        cleanup.one = r.scope;
+        cleanup.bulk = null;
+        redraw();
+        document.querySelector<HTMLElement>(".g-skip .confirm .act-danger")?.focus();
+      }, { icon: rune("tools-trash-2"), label: t("skipper.removeOf", { name: scopeName(r.scope) }) });
+      b.dataset.key = `sk-remove:${r.scope}`;
+      end.append(b);
+    } else end.append(h("span", "sk-gap"));
+    table.append(row, ...rest);
+    if (cleanup.one === r.scope) {
+      const close = () => {
+        cleanup.one = null;
+        redraw();
+        document.querySelector<HTMLElement>(`.g-skip [data-key="sk-remove:${CSS.escape(r.scope)}"]`)?.focus();
+      };
+      const says = t("skipper.removeSays") + (r.status === "edited" ? ` ${t("skipper.removeEdited")}` : "");
+      table.append(confirmRow(t("skipper.removeSetup"), null, null, says, () => void removeSetups([r.scope], a), close));
+    }
+  }
+  if (cleanup.line || cleanup.errors.length) {
+    const line = h("div", "set-hint", cleanup.line ?? "");
+    line.setAttribute("role", "status");
+    if (cleanup.line) line.dataset.kind = "added";
+    table.append(line, ...cleanup.errors.map(errorLine));
+  }
+}
+
+/** Add Skipper…: a menu of the open projects and fleets whose Skipper has no row. A pick gives it its own agent row. */
+function addSkipperButton(band: HTMLElement, list: SkipperRow[], a: SkippersPageActs) {
+  const have = new Set(list.map((r) => r.scope));
+  const open = S.projects.filter((p) => !p.error);
+  const fleets = [...new Set(open.flatMap((p) => (p.fleet ? [`fleet:${p.fleet}`] : [])))];
+  const free = [...fleets, ...open.map((p) => p.name)].filter((s) => !have.has(s));
+  if (!free.length) return;
+  const b = smallButton(t("skipper.add"), () => {
+    const r = b.getBoundingClientRect();
+    ctxMenu.open(r.left, r.bottom, t("skipper.add"), free.map((scope) => ({
+      label: t(scope.startsWith("fleet:") ? "skipper.avatarFleet" : "skipper.avatarProject", { scope: scopeName(scope), skipper: "Skipper" }),
+      run: () => void (async () => {
+        try {
+          await invoke("add_skipper", { scope });
+          cleanup.open = true;
+          cleanup.errors = [];
+          cleanup.line = null;
+        } catch (e) {
+          cleanup.errors = [String(e)];
+        }
+        await a.cleanup?.reload();
+        a.redraw();
+      })(),
+    })), () => b.focus(), { filter: free.length > 12 });
+  });
+  b.dataset.key = "sk-add";
+  band.append(b);
+}
+
 
 /**
  * A project or fleet Skipper's Agent and Model cells. With a row of its own,
@@ -468,7 +709,8 @@ export function taskTable(set: SkiffAgentSettings, agents: AgentInfo[], a: TaskT
 }
 
 /**
- * Settings › Disk use › Folder: the path, Show in file manager and Move….
+ * Settings › Disk use › Folder: the path and Move…. Show in file manager
+ * is on the folder's row in the tree under it.
  * A 40px error row under it says why only when the folder is not usable. The
  * path is a read-only text field, so it selects and copies as any field does,
  * with the keys and the field's own right-click menu. Only Move… changes the
@@ -484,8 +726,6 @@ export function folderRows(set: SkiffAgentSettings, move: (() => void) | null): 
   path.title = set.configured;
   path.setAttribute("aria-label", t("skipper.folderAria"));
   const acts = h("span", "c-acts");
-  // A remote Host's folder is on that Host: no file manager here opens it.
-  if (set.folder_status === "ready" && !isRemote()) acts.append(smallButton(t("menu.showInFileManager"), () => reveal(set.configured)));
   if (move) acts.append(smallButton(t("skipper.move"), move));
   row.append(h("span", "c-name", t("skipper.folder")), fieldCell(path), acts);
   const why =

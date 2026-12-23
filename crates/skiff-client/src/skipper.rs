@@ -12,6 +12,7 @@
 //!
 //! This module is the public compatibility facade; its implementation lives in child modules.
 
+mod cleanup;
 mod diff;
 mod folder;
 mod host;
@@ -26,6 +27,7 @@ pub use project::{commanding_fleet, find_fleet, find_project, is_bare, is_fleet,
 pub use watch::{build_of, detach, is_watch_command, outliving, stale_holder, start_watch, unit_for, watch_lock, watch_status, write_holder, WatchHolder, WatchLock, WatchOutcome, CLI_VERSION, RESTART_WAIT};
 #[cfg(unix)]
 pub use watch::{ensure_watch, restart_watch};
+pub use cleanup::{gone_folders, add as add_skipper, remove as remove_skippers, rows as skipper_rows, AVATAR_FILE, NO_LEDGER, NO_SESSIONS, OPEN_WORK, RUNNING};
 pub use host::{edit_host_file, host_file, host_instructions, host_read, host_write, scope_of, settings, Wrote, FILE_MAX};
 pub(crate) use folder::{lock, move_record, refusal, MARKER};
 pub use folder::real;
