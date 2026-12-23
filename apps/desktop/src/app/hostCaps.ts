@@ -30,6 +30,8 @@ type HostCap =
   | "drops"
   | "ledger"
   | "session_log"
+  | "disk_use"
+  | "skipper_cleanup"
   | "schedules"
   | "skipper"
   | "skipper_config"
@@ -66,6 +68,8 @@ const MAJOR: Record<HostCap, number> = {
   drops: 1,
   ledger: 1,
   session_log: 1,
+  disk_use: 1,
+  skipper_cleanup: 1,
   schedules: 2,
   skipper: 1,
   skipper_config: 1,
@@ -106,6 +110,8 @@ const OFFERS: Record<HostCap, MessageKey> = {
   drops: "hostCaps.project_assets",
   ledger: "hostCaps.ledger",
   session_log: "hostCaps.session_log",
+  disk_use: "hostCaps.disk_use",
+  skipper_cleanup: "hostCaps.skipper_cleanup",
   schedules: "hostCaps.schedules",
   skipper: "hostCaps.skipper",
   skipper_config: "hostCaps.skipper_config",

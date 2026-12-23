@@ -23,9 +23,25 @@ interface TypeRow {
   file: string;
 }
 
+/**
+ * One project or fleet Skipper with a setup, as `skipper_rows` gives it:
+ * `project` is `open`, `closed` or `gone`; `last_used` is Unix ms.
+ */
+export interface SkipperRow {
+  scope: string;
+  project: "open" | "closed" | "gone";
+  status: "none" | "template" | "edited";
+  file: string;
+  running: boolean;
+  open_work: boolean;
+  last_used?: number | null;
+}
+
 /** The state settings.ts reads to draw the pages. This module reads and writes it in place. */
 export interface FilesState<F extends FileRow = FileRow> {
   files: F[];
+  /** Settings › Skippers' rows, read once when the page opens. `null`: a Host without `skipper_cleanup@1`. */
+  rows: SkipperRow[] | null;
   fileErrors: Map<string, string>;
   /** Task types › Edit faults, by type. */
   typeErrors: Map<string, string>;
@@ -53,6 +69,7 @@ export function createSettingsFiles<F extends FileRow, A, T extends TypeRow>(env
   async function loadFiles() {
     try {
       st.files = await env.ask<F[]>("skipper_files");
+      st.rows = await env.ask<SkipperRow[] | null>("skipper_rows").catch(() => null);
       // A save of a remote Host's copy that did not go back: one line under its row.
       const host = env.hostName();
       for (const f of await env.ask<{ file: string; conflict: boolean; message: string }[]>("skipper_file_errors")) {
@@ -60,6 +77,7 @@ export function createSettingsFiles<F extends FileRow, A, T extends TypeRow>(env
       }
     } catch (e) {
       st.files = [];
+      st.rows = null;
       env.setError(String(e));
     }
     if (env.showing("skippers")) env.render();

@@ -79,7 +79,8 @@ export function createSettings(onAgents: (a: AgentInfo[]) => void, onClose: () =
   const tabCount = (id: Tab): string => {
     if (id === "agents") return agents.length ? t("settings.ofCount", { on: agents.filter((a) => a.enabled).length, all: agents.length }) : "";
     if (id === "usage") return usageCount(agents);
-    if (id === "skippers") return fs.files.length ? String(fs.files.length) : "";
+    // The Admiral and each Skipper with a setup; on an older Host, each file.
+    if (id === "skippers") return fs.rows ? String(1 + fs.rows.length) : fs.files.length ? String(fs.files.length) : "";
     if (id === "task-types") return agentSet ? String((agentSet.tasks ?? []).length) : "";
     if (id === "schedules") return hostCan("schedules") ? String(schedules.length) : "";
     if (id === "activity") return String([...sessions.values()].filter((x) => !x.peek).length);
@@ -101,7 +102,7 @@ export function createSettings(onAgents: (a: AgentInfo[]) => void, onClose: () =
   /** The random faces of Settings › Appearance › Finish: one set per open. */
   let sampleSeeds: number[] = [];
   // Settings › Skippers › Instructions, and one error line per row.
-  const fs: FilesState<InstructionFile> = { files: [], fileErrors: new Map(), typeErrors: new Map() };
+  const fs: FilesState<InstructionFile> = { files: [], rows: null, fileErrors: new Map(), typeErrors: new Map() };
   let error: string | null = null;
   let themeApplying = false;
   let themeResult: number | null = null;
@@ -618,6 +619,7 @@ export function createSettings(onAgents: (a: AgentInfo[]) => void, onClose: () =
       save: (e) => void setSkiffAgent(e),
       redraw: draw,
       files: { files: fs.files, errors: fs.fileErrors, editable: hostCan("skipper_file"), edit: (f) => void editFile(f), reset: (f) => void resetFile(f) },
+      cleanup: { rows: fs.rows, reload: loadFiles },
     }));
     return main;
   }
