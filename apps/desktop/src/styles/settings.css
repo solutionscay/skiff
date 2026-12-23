@@ -195,8 +195,25 @@ body.kbd .set-folder .ctl-field:focus { box-shadow: inset 0 -1px 0 var(--rule-st
 .set-remove-box .set-sub { font-size: calc(12px * var(--zoom, 1)); color: var(--text-3); }
 .set-remove-box .ctl-switch:hover:not(:disabled) { background: transparent; }
 
+/* Disk use: the stores. NAME | SIZE | KEPT | COUNT | action, on the tree's grid, so its lines run down the page. */
+.set-stores .set-row, .set-folder.on-tree { grid-template-columns: minmax(0, 1.3fr) calc(96 * var(--u)) calc(120 * var(--u)) minmax(0, 1fr) var(--set-acts); }
+.set-folder.on-tree > .c-field { grid-column: 2 / 5; }
+.set-stores .c-num { justify-content: flex-end; font-variant-numeric: tabular-nums; font-size: calc(13px * var(--zoom, 1)); }
+.set-stores .set-cols > .c-num { font-size: calc(12px * var(--zoom, 1)); }
+.set-stores .set-row > .c-count { display: block; line-height: calc(var(--row) - 1px); font-size: calc(12px * var(--zoom, 1)); color: var(--text-2); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.set-stores .c-count b { font-weight: 400; color: var(--text); }
+.set-stores .c-kept { font-size: calc(13px * var(--zoom, 1)); color: var(--text-2); }
+/* The Prune confirm under its store row. */
+.set-stores .set-row.confirm { background: var(--bg-raised); }
+.set-stores .set-row.confirm .c-name { font-weight: 600; }
+.set-row .ctl-btn.act-danger { border-color: var(--danger); background: var(--danger); color: var(--danger-text); font-weight: 600; }
+.set-row .ctl-btn.act-danger:is(:hover, :focus-visible) { background: var(--danger-hover); }
 /* Disk use: the agent folder as a tree. NAME | SIZE | CAN FLUSH | STATE | action. Numbers align right. */
 .set-disk .set-row { grid-template-columns: minmax(0, 1.3fr) calc(96 * var(--u)) calc(120 * var(--u)) minmax(0, 1fr) var(--set-acts); }
+/* A narrow page gives the count and state column the room: its words are longer than a name. */
+@container set-main (max-width: 800px) {
+  .set-stores .set-row, .set-folder.on-tree, .set-disk .set-row { grid-template-columns: minmax(0, 1fr) calc(96 * var(--u)) calc(120 * var(--u)) minmax(0, 1.3fr) var(--set-acts); }
+}
 .set-disk .c-num { justify-content: flex-end; font-variant-numeric: tabular-nums; font-size: calc(13px * var(--zoom, 1)); }
 .set-disk .set-cols > .c-num { font-size: calc(12px * var(--zoom, 1)); }
 .set-disk .c-num.disk-can { color: var(--text); font-weight: 600; }

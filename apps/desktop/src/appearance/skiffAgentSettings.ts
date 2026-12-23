@@ -9,8 +9,6 @@ import { continueLine } from "../terminal/resume";
 import { rowTable, sectionHead, type RowTableState } from "./rowTable";
 import { t } from "../i18n";
 import { badTaskTypeName, fileSize, modelError, modelFlag, TASK_TYPE_NAME } from "./taskTypes";
-import { reveal } from "../platform/fileActions";
-import { isRemote } from "../app/hosts";
 import { avatarFinish, avatarScopes, setAvatarDialog, setAvatarFinish, skipperFace } from "../workspace/skipperFace";
 import { AVATAR_SWATCHES, FINISHES, parseFinish } from "./skipperAvatar";
 import { scopeName } from "../workspace/model";
@@ -447,7 +445,8 @@ export function taskTable(set: SkiffAgentSettings, agents: AgentInfo[], a: TaskT
 }
 
 /**
- * Settings › Disk use › Folder: the path, Show in file manager and Move….
+ * Settings › Disk use › Folder: the path and Move…. Show in file manager
+ * is on the folder's row in the tree under it.
  * A 40px error row under it says why only when the folder is not usable. The
  * path is a read-only text field, so it selects and copies as any field does,
  * with the keys and the field's own right-click menu. Only Move… changes the
@@ -463,8 +462,6 @@ export function folderRows(set: SkiffAgentSettings, move: (() => void) | null): 
   path.title = set.configured;
   path.setAttribute("aria-label", t("skipper.folderAria"));
   const acts = h("span", "c-acts");
-  // A remote Host's folder is on that Host: no file manager here opens it.
-  if (set.folder_status === "ready" && !isRemote()) acts.append(smallButton(t("menu.showInFileManager"), () => reveal(set.configured)));
   if (move) acts.append(smallButton(t("skipper.move"), move));
   row.append(h("span", "c-name", t("skipper.folder")), fieldCell(path), acts);
   const why =

@@ -20,7 +20,7 @@ import { createHostsTab } from "./hostSettings";
 import { openWithPage, type OpenChoices, type OpenCommand, type OpenSettings, type OpenKey } from "./openWithSettings";
 import { hostCan, hostInvoke } from "../app/hostCaps";
 
-import { countDisk, diskState, diskUseSection } from "./diskUse";
+import { countDisk, diskState, diskUseSection, storesTotal } from "./diskUse";
 import { imagesSection, imagesState } from "./imagesPage";
 import { onImagesChanged } from "../terminal/images";
 import { activityState, daemonActivitySection, startActivity, stopActivity } from "./daemonActivity";
@@ -83,7 +83,7 @@ export function createSettings(onAgents: (a: AgentInfo[]) => void, onClose: () =
     if (id === "task-types") return agentSet ? String((agentSet.tasks ?? []).length) : "";
     if (id === "schedules") return hostCan("schedules") ? String(schedules.length) : "";
     if (id === "activity") return String([...sessions.values()].filter((x) => !x.peek).length);
-    if (id === "disk") return disk.usage ? byteSize(disk.usage.tree.bytes) : "";
+    if (id === "disk") return disk.usage ? byteSize(storesTotal(disk.usage)) : "";
     if (id === "images") return String(imageCount());
     if (id === "hosts") return String(knownHosts().length + 1);
     return "";
@@ -293,7 +293,8 @@ export function createSettings(onAgents: (a: AgentInfo[]) => void, onClose: () =
         local: !isRemote(),
         peek: (script: string, cwd: string, name: string) => peekOver(script, cwd, `${cwd}/${name}`, () => countDisk(disk, renderOn("disk"))),
       };
-      main.append(...diskUseSection(disk, render, (days) => void setCacheDays(days), opener, agentSet && !(isRemote() && !hostCan("skipper_config")) ? folderRows(agentSet, hostCan("skipper_folder_move") ? moveFolder : null) : [], (days) => void setLogDays(days)));
+      const acts = { setCacheDays: (d: number) => void setCacheDays(d), setLedgerDays: (d: number) => void setLedgerDays(d), setLogDays: (d: number) => void setLogDays(d) };
+      main.append(...diskUseSection(disk, render, acts, opener, agentSet && !(isRemote() && !hostCan("skipper_config")) ? folderRows(agentSet, hostCan("skipper_folder_move") ? moveFolder : null) : []));
       root.replaceChildren(nav, pinClose(main));
       return;
     }
@@ -552,11 +553,23 @@ export function createSettings(onAgents: (a: AgentInfo[]) => void, onClose: () =
     render();
   }
 
-  /** Settings › Disk use › Session log: `[sessions] log_days`. */
+  /** Settings › Disk use › Ledger: `[skiff_agent] ledger_days`, the auto prune's age. */
+  async function setLedgerDays(days: number) {
+    try {
+      await invoke("set_ledger_days", { days });
+      if (disk.usage?.ledger) disk.usage.ledger.days = days;
+      disk.error = null;
+    } catch (e) {
+      disk.error = String(e);
+    }
+    render();
+  }
+
+  /** Settings › Disk use › Session log: the selected Host's `[sessions] log_days`. */
   async function setLogDays(days: number) {
     try {
-      await invoke("set_log_days", { days });
-      if (disk.usage?.session_log) disk.usage.session_log.days = days;
+      await invoke("set_host_log_days", { days });
+      if (disk.usage?.stores?.session_log) disk.usage.stores.session_log.days = days;
       disk.error = null;
     } catch (e) {
       disk.error = String(e);
