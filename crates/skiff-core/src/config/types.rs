@@ -218,6 +218,11 @@ pub struct SkiffAgent {
     /// keeps its own path. Absent: [`CACHE_MAX_MB`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_max_mb: Option<u32>,
+    /// `ledger_days`: once a day, the ledger drops the work that closed more
+    /// than this many days ago, as `skiff ledger prune` does. `0` or absent:
+    /// the ledger keeps all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ledger_days: Option<u32>,
 }
 
 /// `[sessions]`: this Host's session state log, which skiffd writes.
@@ -295,6 +300,11 @@ impl SkiffAgent {
     /// The age in days at which auto flush removes a cache file. `0`: off.
     pub fn cache_days(&self) -> u32 {
         self.cache_days.unwrap_or(CACHE_DAYS)
+    }
+
+    /// The age in days at which the ledger's auto prune drops closed work. `0`: keep all.
+    pub fn ledger_days(&self) -> u32 {
+        self.ledger_days.unwrap_or(0)
     }
 
     /// The size limit, in MB, of one file the cache copies.
