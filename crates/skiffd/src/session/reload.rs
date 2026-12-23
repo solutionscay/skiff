@@ -471,6 +471,7 @@ impl SessionPool {
             shell: AtomicBool::new(m.shell),
             front: Mutex::new(front),
             group: AtomicU32::new(group),
+            line_until: AtomicU64::new(0),
             belled: AtomicBool::new(m.belled),
             records: Mutex::new(m.records),
             // Answers to queries before the reload count as input, as before.

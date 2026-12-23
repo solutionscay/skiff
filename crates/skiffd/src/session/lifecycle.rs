@@ -105,6 +105,7 @@ impl SessionPool {
             resume: None,
             unread: false,
             agent_exit: None,
+            at_prompt: Some(false),
             peek: spec.peek,
             peek_owner: spec.peek_owner.filter(|_| spec.peek),
             interactive: false,
@@ -149,6 +150,7 @@ impl SessionPool {
             // The foreground watcher names the agent within a second.
             front: Mutex::new(if is_shell { Front::Shell } else { Front::Program }),
             group: AtomicU32::new(0),
+            line_until: AtomicU64::new(0),
             belled: AtomicBool::new(false),
             records: Mutex::new(Records::default()),
             queries: AtomicU32::new(0),

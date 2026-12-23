@@ -217,6 +217,9 @@ pub struct Session {
     front: Mutex<Front>,
     /// The foreground process group `front` was read from. 0 before the first read.
     group: AtomicU32,
+    /// Unix ms until which a line typed at the shell's prompt may not have
+    /// started yet: `at_prompt` stays false until then. 0: none.
+    line_until: AtomicU64,
     /// `waiting` came from a bell, so input answers it.
     belled: AtomicBool,
     /// What the program in front reported with OSC 7501. Locked before `info`

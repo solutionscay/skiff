@@ -103,6 +103,7 @@ impl SessionPool {
             None => Front::Command,
         };
         let same_front = session.front() == front;
+        let holding = skiff_core::session::now_ms() < session.line_until.load(Ordering::Relaxed);
         // Reports made under the group before are its program's.
         self.status_group(session, group);
         self.set_front(session, front);
@@ -129,7 +130,12 @@ impl SessionPool {
                 info.was = was;
             }
             let same_program = info.foreground_program.as_deref() == Some(&program);
-            if same_program && !resumed {
+            // A typed line that may not have started yet holds the shell
+            // off its prompt.
+            let at_prompt = Some(front == Front::Shell && !holding);
+            let prompt_changed = info.at_prompt != at_prompt;
+            info.at_prompt = at_prompt;
+            if same_program && !resumed && !prompt_changed {
                 (None, was_changed, true)
             } else {
                 info.foreground_program = Some(program);
@@ -143,7 +149,8 @@ impl SessionPool {
         // make it look unchanged. One read can also land between a fork and
         // its exec, when the process still has its parent's name: the second
         // read corrects it.
-        session.group.store(if same_front && same_program { group } else { 0 }, Ordering::Relaxed);
+        // A hold reads the front again at each tick until it ends.
+        session.group.store(if same_front && same_program && !holding { group } else { 0 }, Ordering::Relaxed);
         if was_changed {
             self.dirty.notify_one();
         }

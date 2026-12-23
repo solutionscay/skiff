@@ -393,7 +393,7 @@ impl Watcher {
             };
             if let Some(scope) = &g.skipper {
                 // A Skipper ends many turns while it coordinates: idle is not told.
-                let bare = s.agent_exit.is_some() || s.resume.is_some();
+                let bare = skiff_client::skipper::is_bare(s);
                 let told = match now {
                     Now::Exit => Some(("exited", "exited", false)),
                     _ if g.restarted && bare => Some(("restarted", "restarted", false)),

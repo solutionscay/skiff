@@ -109,15 +109,19 @@ impl SessionPool {
     }
 
     /// Types the start or resume line into a coordinator that is a bare
-    /// shell at its prompt. True when it typed.
+    /// shell at its prompt, with no draft of the person's in it. True when
+    /// it typed.
     fn wake_coordinator(&self, s: &Session, typed_at: &mut Option<(String, Instant)>, ask: &Ask) -> Result<bool> {
         if s.front() != Front::Shell {
             return Ok(false);
         }
-        let (id, restored, gen) = {
+        let (id, restored, gen, draft) = {
             let i = s.info.lock().unwrap();
-            (i.id.clone(), i.resume.is_some(), i.input_gen)
+            (i.id.clone(), i.resume.is_some(), i.input_gen, i.draft)
         };
+        if draft {
+            return Ok(false);
+        }
         if typed_at.as_ref().is_some_and(|(t, at)| *t == id && at.elapsed() < STARTING) {
             return Ok(false);
         }

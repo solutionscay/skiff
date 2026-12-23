@@ -434,10 +434,18 @@ pub fn too_old_for_project(version: &str) -> bool {
     skiff_core::compare_versions(version, PROJECT_SKIPPER_SINCE).is_lt()
 }
 
-/// A Skipper whose agent exited, or that a restore brought back, is a bare
-/// shell: `agent_exit` or `resume` stays set until an agent is in front.
+/// A Skipper is a bare shell when its own shell is in front, at its prompt,
+/// with no draft of the person's: skiffd says so in `at_prompt`. An agent
+/// that boots or runs, or any program the shell runs, also one that has the
+/// shell's name, is not the shell. `agent_exit` does not decide: a client
+/// that sees the pane takes it away, so a crash at start in a pane the app
+/// showed left none. A skiffd older than `at_prompt` gets the old rule:
+/// `agent_exit` or `resume`, which stay set until an agent is in front.
 pub fn is_bare(s: &SessionInfo) -> bool {
-    s.agent_exit.is_some() || s.resume.is_some()
+    match s.at_prompt {
+        Some(at) => at && !s.draft,
+        None => s.agent_exit.is_some() || s.resume.is_some(),
+    }
 }
 
 /// Types the start line of `agent` into the bare shell of the Skipper `s`.
@@ -626,6 +634,35 @@ pub(super) fn spec(command: &str, name: &str, dir: PathBuf) -> SessionSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Skipper whose agent crashed at start gets the agent again at the
+    /// next start, even after a client saw the pane and took `agent_exit`
+    /// away. A pane where an agent boots or runs, another program is in
+    /// front, or the person has a draft gets nothing. An `env bash` script
+    /// runs as `bash`, the shell's own name: only skiffd's `at_prompt` tells
+    /// it from the shell. A skiffd without `at_prompt` gets the old rule.
+    #[test]
+    fn a_skipper_whose_agent_crashed_at_start_is_bare_once_seen() {
+        let pane = |fg: &str, at_prompt: Option<bool>, agent_exit: Option<i32>, draft: bool| -> SessionInfo {
+            serde_json::from_value(serde_json::json!({"id":"s1","label":"Halo Skipper","role":"agent","cwd":"/p","command":"bash",
+                "foreground_program":fg,"args":[],"state":"idle","cols":120,"rows":40,"pid":7,"exit_code":null,
+                "agent_exit":agent_exit,"at_prompt":at_prompt,"draft":draft,"input_gen":4}))
+            .unwrap()
+        };
+        // The wrapper handed the pane to bash; seen or not.
+        assert!(is_bare(&pane("bash", Some(true), Some(1), false)));
+        assert!(is_bare(&pane("bash", Some(true), None, false)), "seen: agent_exit is gone, the shell is at its prompt");
+        // A script that runs as bash, the agent after it, or any program.
+        assert!(!is_bare(&pane("bash", Some(false), None, false)), "an env bash script runs");
+        assert!(!is_bare(&pane("bash", Some(false), Some(1), false)), "the agent runs and agent_exit is still set");
+        assert!(!is_bare(&pane("pi", Some(false), None, false)));
+        assert!(!is_bare(&pane("vim", Some(false), None, false)));
+        // The person has text in the shell's line.
+        assert!(!is_bare(&pane("bash", Some(true), None, true)));
+        // An older skiffd: agent_exit or resume, as before.
+        assert!(is_bare(&pane("bash", None, Some(1), false)));
+        assert!(!is_bare(&pane("bash", None, None, false)));
+    }
 
     /// A project Skipper needs a skiffd that marks it. The check is by
     /// version, before anything starts.

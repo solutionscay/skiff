@@ -143,6 +143,12 @@ pub struct SessionInfo {
     /// client sees the pane or an agent runs there again.
     #[serde(default)]
     pub agent_exit: Option<i32>,
+    /// The session's own shell is in front, at its prompt: no program runs
+    /// in it, and no line typed into it runs yet. A program that has the
+    /// shell's name is not the shell. `None` from a skiffd older than this
+    /// field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_prompt: Option<bool>,
     /// Started for the app's peek. See [`SessionSpec::peek`].
     #[serde(default)]
     pub peek: bool,

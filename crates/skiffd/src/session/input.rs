@@ -2,7 +2,7 @@
 
 use super::draft::Line;
 use super::output::now_us;
-use super::{Session, SessionPool, ECHO_MS, REPLY_WINDOW_MS};
+use super::{Front, Session, SessionPool, ECHO_MS, REPLY_WINDOW_MS};
 use crate::pty::Pty;
 use anyhow::Context;
 use anyhow::{anyhow, bail, Result};
@@ -12,6 +12,10 @@ use std::io::Write;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+
+/// How long after its Enter a line typed at the shell's prompt has to start
+/// its program and take the front.
+const LINE_STARTS: Duration = Duration::from_secs(3);
 
 impl Session {
     // Charge each item for storage as well as payload. The reservation includes
@@ -176,6 +180,16 @@ impl SessionPool {
         info.input_gen += 1;
         *line = next;
         info.draft = line.draft();
+        // A line with Enter at the shell's prompt runs, and the program it
+        // starts takes the front a moment after the Enter. Until then the
+        // shell does not count as at its prompt, and the cleared group
+        // makes the watcher read the front again.
+        if enter && session.front() == Front::Shell {
+            info.at_prompt = Some(false);
+            let until = now_ms() + (ENTER_DELAY + LINE_STARTS).as_millis() as u64;
+            session.line_until.store(until, Ordering::Relaxed);
+            session.group.store(0, Ordering::Relaxed);
+        }
         Ok(None)
     }
 

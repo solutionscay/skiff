@@ -37,6 +37,7 @@ pub fn project_session(value: core::SessionInfo) -> Result<api::InventorySession
         resume,
         unread,
         agent_exit,
+        at_prompt: _,
         peek,
         peek_owner,
         interactive,
@@ -254,6 +255,9 @@ pub fn restore_session(value: api::InventorySession) -> core::SessionInfo {
         resume: resume.map(restore_was),
         unread,
         agent_exit,
+        // The Host API does not carry it: a client that reads an inventory
+        // gets the rule for an older skiffd.
+        at_prompt: None,
         peek,
         peek_owner,
         interactive,
