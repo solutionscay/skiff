@@ -126,6 +126,17 @@ impl Client {
         }
     }
 
+    /// Reads or changes `session`'s message queue. See [`Request::Queue`].
+    /// Returns the messages, why the line waits, and after `Next` the
+    /// delivery's exit code and words.
+    pub async fn queue(&self, session: &str, op: skiff_core::session::QueueOp) -> Result<(Vec<skiff_core::session::Queued>, Option<String>, Option<(i32, String)>)> {
+        match self.request(Request::Queue { session: session.to_string(), op }).await? {
+            Response::Queue { messages, wait, sent } => Ok((messages, wait, sent)),
+            Response::Error { message } => bail!(message),
+            other => bail!("unexpected reply: {other:?}"),
+        }
+    }
+
     /// Queues input and returns at once. Calls from one thread reach the PTY
     /// in call order. The reply has no waiter, so the reader drops it.
     pub fn write_now(&self, session: &str, data: Vec<u8>, origin: InputOrigin) -> Result<()> {

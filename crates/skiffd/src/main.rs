@@ -86,6 +86,7 @@ async fn run(start: Start) -> Result<()> {
         .init();
 
     let pool = SessionPool::new();
+    let restored = matches!(start, Start::Fresh);
     let (listener, socket) = match start {
         Start::Fresh => {
             let path = socket_path();
@@ -126,6 +127,7 @@ async fn run(start: Start) -> Result<()> {
     pool.spawn_foreground_watcher();
     skiffd::session_log::spawn(pool.clone());
     skiffd::schedule::spawn();
+    pool.spawn_queue(restored);
     skiffd::watcher::spawn(pool.clone());
     let path = paths::socket();
     tracing::info!("skiffd {} listening on {}", skiff_core::VERSION, path.display());

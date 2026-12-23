@@ -28,6 +28,8 @@ pub enum Target {
     /// The turn ended, a result to read: the program reported done or error
     /// (OSC 7501), or the pane's turn ended and is unread.
     Turn,
+    /// The message queue is empty and no turn is open.
+    Queue,
 }
 
 impl Target {
@@ -38,7 +40,7 @@ impl Target {
             Target::Done => s == SessionState::Done,
             Target::AnyNotWorking => s != SessionState::Working,
             // A state alone is no turn's end; see [`Now::Turned`].
-            Target::Turn => false,
+            Target::Turn | Target::Queue => false,
         }
     }
 
@@ -104,6 +106,9 @@ enum Now {
 /// only that session prints. 2 then means every session went away or
 /// exited first.
 pub async fn wait(c: &Client, args: &[String], target: Target, any: bool, timeout: Option<f64>) -> Result<i32> {
+    if matches!(target, Target::Queue) {
+        return queue(c, args, timeout).await;
+    }
     // Listen before the list, so no change falls between the two.
     let mut events = c.events();
     let all = sessions::sorted(c).await?;
@@ -257,6 +262,42 @@ pub async fn wait(c: &Client, args: &[String], target: Target, any: bool, timeou
         eprintln!("skiff: timed out");
     }
     Ok(code)
+}
+
+/// `--for queue`: 0 when each session's message queue is empty and no turn
+/// is open, 1 on timeout, 2 when a session is gone, 3 when one is waiting.
+/// Read from the session list: skiffd sends no event for a queue alone.
+async fn queue(c: &Client, args: &[String], timeout: Option<f64>) -> Result<i32> {
+    let all = c.list_sessions().await?;
+    let mut ids = Vec::new();
+    for a in args {
+        ids.push(resolve::session(&all, a)?.id.clone());
+    }
+    let deadline = timeout.and_then(|t| Duration::try_from_secs_f64(t.max(0.0)).ok()).and_then(|d| Instant::now().checked_add(d));
+    loop {
+        let all = c.list_sessions().await?;
+        let mut left = None;
+        for id in &ids {
+            let Some(s) = all.iter().find(|s| &s.id == id) else {
+                eprintln!("skiff: {} is gone", print::short_id(id));
+                return Ok(2);
+            };
+            if s.state == SessionState::Waiting {
+                return Ok(needs_person(&resolve::display_name(s), s));
+            }
+            if s.queue.is_some() || s.turn.open {
+                left = Some(s);
+            }
+        }
+        let Some(s) = left else { return Ok(0) };
+        if deadline.is_some_and(|d| Instant::now() >= d) {
+            let q = s.queue.as_ref();
+            let why = q.and_then(|q| q.wait.as_deref()).map(|w| format!(": {w}")).unwrap_or_default();
+            eprintln!("skiff: timed out. {} has {} in line{why}", resolve::display_name(s), q.map_or(0, |q| q.count));
+            return Ok(1);
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
 }
 
 /// What a session's line says.

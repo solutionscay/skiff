@@ -127,10 +127,11 @@ pub(super) enum Cmd {
         #[arg(last = true, value_name = "CMD")]
         command: Vec<String>,
     },
-    /// Type text into an idle session. `-` reads the text from stdin. Put
-    /// text that starts with `-` after `--`.
+    /// Type text into a session. `-` reads the text from stdin. Put text
+    /// that starts with `-` after `--`. With --enter, a message for a busy
+    /// agent waits in the session's queue.
     #[command(
-        after_help = "send checks the session before it types any bytes. skiffd refuses the keys itself if the session waits, has a turn open, or took input since the check (exit 3, 4, 9). To a known agent, send pastes the text, then confirms that the screen shows it. With --enter, it then presses Enter and confirms that a turn starts. A step not confirmed sets the pane to need you, with the step as its cause, and shows a desktop notification. Exit codes:\n  0  sent and confirmed\n  1  error\n  3  the session is waiting (approval prompt or bell). A person answers it in the pane. No flag overrides this. A wait that a send set ends with `skiff unblock`.\n  4  a turn is open in the session. Skiff does not type into a working session. skiffd decides it when it would type, with 3, 6 and 9: no screen is read. Work an agent reports after its turn ended (a shell it left running) opens no turn.\n  5  a shell or an unknown program is in front. Use --shell only to type a shell command. A program started with `skiff new -- CMD` or a custom agent shows its launch shell, so a send to it needs --shell.\n  6  the session is done\n  7  the session is your own ($SKIFF_SESSION)\n  8  send not confirmed: enter. Enter went to a known agent, but no turn started in 10 seconds. The text can be in its input box. Run `skiff peek` on the session.\n  9  the session took input after the check. Nothing was typed.\n  11 send not confirmed: paste. The agent's screen did not show the pasted text in 5 seconds. Skiff reads the whole screen for it, the same for every agent. In an input box of Claude Code that scrolled, the visible end of the text confirms the paste when the box held no text before. Enter was not pressed: it could answer a menu or a prompt. The cause names what the screen showed: (the input box changed) or (nothing showed). Run `skiff peek` on the session."
+        after_help = "A busy session has a turn open. With --enter, and without --raw and --shell, a message for a busy session joins its queue when the program in front reports its state (OSC 7501) and skiffd has the queue: send prints `queued: N in line` and exits 0. skiffd sends the first message when a turn ends with done, one message for each turn. See `skiff queue --help`. In every other case a busy session gets exit 4. --no-queue also gives exit 4. --interrupt stops the open turn as `skiff interrupt` does, then sends this message; the queue stays and goes on after it. If the turn does not stop (exit 12), nothing is sent.\nsend checks the session before it types any bytes. skiffd refuses the keys itself if the session waits, has a turn open, or took input since the check (exit 3, 4, 9). To a known agent, send pastes the text, then confirms that the screen shows it. With --enter, it then presses Enter and confirms that a turn starts. A step not confirmed sets the pane to need you, with the step as its cause, and shows a desktop notification. Exit codes:\n  0  sent and confirmed\n  1  error\n  3  the session is waiting (approval prompt or bell). A person answers it in the pane. No flag overrides this. A wait that a send set ends with `skiff unblock`.\n  4  a turn is open in the session. Skiff does not type into a working session. skiffd decides it when it would type, with 3, 6 and 9: no screen is read. Work an agent reports after its turn ended (a shell it left running) opens no turn.\n  5  a shell or an unknown program is in front. Use --shell only to type a shell command. A program started with `skiff new -- CMD` or a custom agent shows its launch shell, so a send to it needs --shell.\n  6  the session is done\n  7  the session is your own ($SKIFF_SESSION)\n  8  send not confirmed: enter. Enter went to a known agent, but no turn started in 10 seconds. The text can be in its input box. Run `skiff peek` on the session.\n  9  the session took input after the check. Nothing was typed.\n  11 send not confirmed: paste. The agent's screen did not show the pasted text in 5 seconds. Skiff reads the whole screen for it, the same for every agent. In an input box of Claude Code that scrolled, the visible end of the text confirms the paste when the box held no text before. Enter was not pressed: it could answer a menu or a prompt. The cause names what the screen showed: (the input box changed) or (nothing showed). Run `skiff peek` on the session."
     )]
     Send {
         session: String,
@@ -146,6 +147,24 @@ pub(super) enum Cmd {
         /// front. It does not override any other refusal.
         #[arg(long)]
         shell: bool,
+        /// Refuse a busy session with exit 4. Do not queue the message.
+        #[arg(long, conflicts_with = "interrupt")]
+        no_queue: bool,
+        /// Stop the open turn of a busy agent first, then send.
+        #[arg(long)]
+        interrupt: bool,
+    },
+    /// Show the messages that wait for a busy session, in order.
+    #[command(
+        args_conflicts_with_subcommands = true,
+        after_help = "`skiff send S TEXT --enter` to a busy agent adds a message. skiffd sends the first message when a turn of that agent ends with done. Each message gets its own turn.\nThe line waits, and `skiff queue S` says why, when: the last turn ended with an error or was stopped; the session waits for a person; the person has a draft or typed in the last 5 seconds; another program is in front, or the program exited; the first message is not confirmed (its send ended with exit 8 or 11); a send failed for another cause. The line goes on after the next turn that ends with done, or with `skiff queue next S`. A message that is not confirmed stays until `queue rm` or `queue next`.\nN is the number in the first column. It does not change while the message waits.\nnext sends the first message now, with every check of `skiff send`, and exits with the code of that send.\n--json prints {\"messages\":[{\"id\",\"text\",\"added_at\",\"by\",\"agent\",\"state\"}],\"wait\":WHY}. `skiff ls --json` has the count and the wait in `queue`.\nA closed session takes its messages with it. The queue is in queue.json beside skiffd's workspace file."
+    )]
+    Queue {
+        session: Option<String>,
+        #[arg(long)]
+        json: bool,
+        #[command(subcommand)]
+        cmd: Option<QueueCmd>,
     },
     /// Rename a session. An empty name clears it.
     Rename { session: String, name: String },
@@ -206,7 +225,7 @@ pub(super) enum Cmd {
     /// 2 when one closes or exits first, 3 when one is waiting, 4 when a
     /// turn ended in an error.
     #[command(
-        after_help = "Exit codes:\n  0  every session reached the state. With --any: one session reached it. Its id, name and state print on stdout.\n  1  timeout\n  2  a session closed or exited before it reached the state. With --any: every session did. Also a name that matches no session, or more than one: stderr starts with `skiff: wait:` and nothing was waited for.\n  3  a session is waiting (approval prompt or bell). A person answers it in its pane.\n  4  with --for turn: a turn ended in an error the program reported.\n--for turn waits until each turn ends, a result to read: the program reported done or error (OSC 7501), or the pane's turn ended and is unread. A session whose turn ended and is not read counts at once.\nWith --for idle, done, any-not-working or turn, wait stops at once when any session is waiting. --for waiting is not changed.\n--for idle reads the session state from skiffd. skiffd keeps a known agent working while its busy line (\"esc to interrupt\") shows and the agent printed in the last 30 seconds.\nIn a Skiff pane ($SKIFF_SESSION), or with no terminal on stdout, the timeout defaults to 45 seconds and is at most 60.\nAfter exit 0, read the screen with `skiff peek`: idle does not prove that an agent finished."
+        after_help = "Exit codes:\n  0  every session reached the state. With --any: one session reached it. Its id, name and state print on stdout.\n  1  timeout\n  2  a session closed or exited before it reached the state. With --any: every session did. Also a name that matches no session, or more than one: stderr starts with `skiff: wait:` and nothing was waited for.\n  3  a session is waiting (approval prompt or bell). A person answers it in its pane.\n  4  with --for turn: a turn ended in an error the program reported.\n--for queue waits until the message queue of each session is empty and no turn is open.\n--for turn waits until each turn ends, a result to read: the program reported done or error (OSC 7501), or the pane's turn ended and is unread. A session whose turn ended and is not read counts at once.\nWith --for idle, done, any-not-working or turn, wait stops at once when any session is waiting. --for waiting is not changed.\n--for idle reads the session state from skiffd. skiffd keeps a known agent working while its busy line (\"esc to interrupt\") shows and the agent printed in the last 30 seconds.\nIn a Skiff pane ($SKIFF_SESSION), or with no terminal on stdout, the timeout defaults to 45 seconds and is at most 60.\nAfter exit 0, read the screen with `skiff peek`: idle does not prove that an agent finished."
     )]
     Wait {
         #[arg(required = true)]
@@ -291,7 +310,7 @@ pub(super) enum Cmd {
     Unblock { session: String },
     /// Stop sessions.
     #[command(
-        after_help = "kill refuses a session that has an open ledger task (pending, sent, blocked or interrupted), from any Skipper. It names each such session with the task's uid and title, and stops none of the sessions. Close the task with `skiff ledger update UID --state done`, or use --force.\nWith a terminal, kill asks y/N for each Skipper among the sessions: Admiral, a project Skipper or a fleet Skipper. The line names it and counts its open ledger tasks. A no kills nothing. With no terminal, it does not ask.\nExit codes:\n  0  killed\n  1  error, or a no to a Skipper\n  10  a session has an open ledger task. Nothing was killed."
+        after_help = "kill removes the queued messages of a session with it and prints how many.\nkill refuses a session that has an open ledger task (pending, sent, blocked or interrupted), from any Skipper. It names each such session with the task's uid and title, and stops none of the sessions. Close the task with `skiff ledger update UID --state done`, or use --force.\nWith a terminal, kill asks y/N for each Skipper among the sessions: Admiral, a project Skipper or a fleet Skipper. The line names it and counts its open ledger tasks. A no kills nothing. With no terminal, it does not ask.\nExit codes:\n  0  killed\n  1  error, or a no to a Skipper\n  10  a session has an open ledger task. Nothing was killed."
     )]
     Kill {
         #[arg(required = true)]
@@ -355,6 +374,16 @@ pub(super) enum Cmd {
         #[command(subcommand)]
         cmd: LedgerCmd,
     },
+}
+
+#[derive(Subcommand)]
+pub(super) enum QueueCmd {
+    /// Remove message N.
+    Rm { session: String, n: u64 },
+    /// Remove every message.
+    Clear { session: String },
+    /// Send the first message now.
+    Next { session: String },
 }
 
 #[derive(Subcommand)]

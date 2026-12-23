@@ -166,14 +166,9 @@ impl Outcome {
 /// 11 ([`PASTE_UNSEEN`]): the paste did not show on the agent's screen, and
 /// Enter was not pressed. 8 ([`NO_TURN`]): Enter went in, but no turn started.
 /// After 11 or 8 the pane waits for the person.
-pub async fn send(c: &Client, arg: &str, o: Send<'_>) -> Result<i32> {
-    let all = c.list_sessions().await?;
-    let s = resolve::session(&all, arg)?;
-    send_to(c, s, o).await
-}
-
-/// [`send`] to a session from a list read just now: its `input_gen` guards
-/// the paste and the Enter.
+///
+/// `s` comes from a list read just now: its `input_gen` guards the paste
+/// and the Enter. `skiff send` comes here through [`super::queue`].
 ///
 /// To a known agent, a send has two steps, each confirmed before the next:
 /// the paste shows on the screen, then Enter starts a turn. Text in the input

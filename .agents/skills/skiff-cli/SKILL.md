@@ -85,14 +85,22 @@ A type can have an instruction `file`. The agent gets it at start. Do not repeat
 3. Write a clear task: the result, the scope, the context, the permitted actions, and what to report. An investigation request permits an investigation only. Pass on a permission to fix or deploy only when the user gave it.
 4. For several agents, give each a different task and folder. If they share a repository, say which files each one can change.
 
-Skiff has no message queue. A refused send types nothing. Do not wait and retry. Do not interrupt the pane to make room. Report that the task was not delivered.
+A send with `--enter` to a busy agent joins the session's message queue: it prints `queued: N in line` and exits 0. skiffd sends the first message when a turn of that agent ends with done, one message for each turn. The message is not delivered yet: `skiff queue S` shows the line and why it waits, and `skiff wait S --for queue` returns when it is empty. Do not send the same text again.
+
+- The line waits after an error or a stopped turn, at a prompt, and while the person has a draft. Only `skiff queue next S` or the next turn that ends with done moves it. Report a line that waits. Do not run `queue next` unless the user asked.
+- `skiff queue rm S N` removes one message and `skiff queue clear S` removes all. Remove only messages that you added.
+- `--no-queue` gives exit 4 for a busy session, as before. `--interrupt` stops the open turn and sends now: use it only when the user asked to interrupt.
+- The queue needs an agent that reports its state to Skiff. In every other case a busy session gets exit 4.
+
+A refused send types nothing. Do not wait and retry. Do not interrupt the pane to make room. Report that the task was not delivered.
 
 | Exit | Condition | What to do |
 |---|---|---|
 | 0 | Sent and confirmed | |
 | 1 | Error, for example no match or more than one | Read the message. |
 | 3 | The session is `waiting` | Tell the user the pane's name and id. End the turn. Do not retry until the user says so. |
-| 4, 9 | A turn is open, or the session took input after the check | Do not wait and do not retry. |
+| 4, 9 | A turn is open and the message cannot join the queue, or the session took input after the check | Do not wait and do not retry. |
+| 12 | With `--interrupt`: the turn did not stop. Nothing was sent. | Report it. |
 | 5 | A shell or an unknown program is in front | Add `--shell` only to type a shell command, or for a `skiff new -- CMD` session or a custom agent. |
 | 6 | The session is `done` | Start a new session. |
 | 7 | The session is your own | Send to another session. |
@@ -135,5 +143,5 @@ The Skiff agent is the main Skipper and the normal coordinator. Its default name
 - A standing permission covers `send` only. It does not cover `kill`, removal from a group, approvals or theme changes. Every `send` and `wait` refusal still applies.
 - Only a person answers an approval. Do not answer the prompt.
 - Start agents only in the requested scope.
-- Never wait for the session that started you. A send to a busy parent gets exit 4. Then leave the result on screen or in a file and end your turn.
+- Never wait for the session that started you. A send to a busy parent joins its queue, or gets exit 4. In both cases leave the result on screen or in a file and end your turn.
 - If a child's report names another pane that needs a person, pass the report to the user and stop.

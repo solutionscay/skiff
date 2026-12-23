@@ -120,6 +120,7 @@ impl SessionPool {
             watch: None,
             program_status: None,
             waiting_cause: None,
+            queue: None,
         };
 
         let (input, queued, wrote) = start_writer(&id, &pty)?;

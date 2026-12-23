@@ -267,6 +267,12 @@ pub enum Request {
     /// This connection belongs to app run `owner`. Its peek sessions have a
     /// live owner while a connection names it, and for a short time after.
     PeekOwner { owner: String },
+    /// Reads or changes a session's message queue, on a daemon that names
+    /// [`FEATURE_QUEUE`]. Answers [`Response::Queue`].
+    Queue {
+        session: SessionId,
+        op: crate::session::QueueOp,
+    },
 }
 
 /// Who answers a `ping`, from the daemon itself: never from a socket's peer
@@ -291,6 +297,10 @@ pub struct Envelope {
 
 /// The daemon reads OSC 7501 and fills [`crate::session::SessionInfo::program_status`].
 pub const FEATURE_PROGRAM_STATUS: &str = "program_status@1";
+
+/// The daemon holds messages for a busy session and sends each one when a
+/// turn ends with `done` ([`Request::Queue`]).
+pub const FEATURE_QUEUE: &str = "queue@1";
 
 /// Whether a session missing from the list has closed. Only [`Self::Loaded`]
 /// says so. After [`Self::Failed`] the daemon lost track of the sessions it
@@ -406,6 +416,17 @@ pub enum Response {
     Refused {
         #[serde(flatten)]
         why: crate::session::Refusal,
+    },
+    /// A session's message queue, after the request's change.
+    Queue {
+        messages: Vec<crate::session::Queued>,
+        /// As [`QueueInfo::wait`](crate::session::QueueInfo::wait).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wait: Option<String>,
+        /// After [`QueueOp::Next`](crate::session::QueueOp::Next): the exit
+        /// code of the delivery and what it said.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sent: Option<(i32, String)>,
     },
 }
 
@@ -536,6 +557,7 @@ impl Request {
             Request::Rescope { .. } => "rescope",
             Request::Refolder { .. } => "refolder",
             Request::PeekOwner { .. } => "peek_owner",
+            Request::Queue { .. } => "queue",
         }
     }
 }

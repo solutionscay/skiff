@@ -15,10 +15,11 @@ use skiff_core::{
 use crate::{callsign::callsign, groups, layout::Side, ledger, print, resolve};
 
 mod interrupt;
+pub mod queue;
 mod send;
 
 pub use interrupt::{box_text, interrupt, stop_turn, CAUSE_BOX, NOT_STOPPED};
-pub use send::{agent_send, enter_keys, is_agent, refusal_after_stop, takes_text, send, send_to, send_to_outcome, waiting_msg, Miss, Outcome, Send, Unconfirmed, NO_TURN, PASTE_UNSEEN};
+pub use send::{agent_send, enter_keys, is_agent, refusal_after_stop, takes_text, send_to, send_to_outcome, waiting_msg, Miss, Outcome, Send, Unconfirmed, NO_TURN, PASTE_UNSEEN};
 
 /// Sessions in a stable order: oldest first, then by id. Tools in the app's
 /// peek are not sessions to the user, so they are left out.
@@ -405,6 +406,8 @@ pub async fn kill(c: &Client, socket: &Path, args: &[String], force: bool) -> Re
         if let Err(e) = c.kill(id).await {
             eprintln!("skiff: kill {}: {e:#}", print::short_id(id));
             failed += 1;
+        } else if let Some(q) = all.iter().find(|s| &s.id == id).and_then(|s| s.queue.as_ref()) {
+            println!("{}: {} queued messages removed", print::short_id(id), q.count);
         }
     }
     if failed > 0 {

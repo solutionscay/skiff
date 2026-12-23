@@ -16,7 +16,7 @@ const EVERY: Duration = Duration::from_secs(30);
 const LIMIT: Duration = Duration::from_secs(120);
 
 /// The `skiff` CLI shipped beside this daemon. None: no CLI, no schedules.
-fn cli() -> Option<PathBuf> {
+pub(crate) fn cli() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let cli = exe.parent()?.join("skiff");
     cli.is_file().then_some(cli)

@@ -30,7 +30,7 @@ mod wait;
 mod watch;
 
 pub use args::{SkillCmd, SkipperCmd, TemplateCmd, ScheduleTarget, ScheduleGate, ScheduleSpec, ScheduleCmd, LedgerCmd};
-use args::{Cli, Cmd, DaemonCmd, GroupCmd, ProjectsCmd, ThemeCmd, DirArg};
+use args::{Cli, Cmd, DaemonCmd, GroupCmd, ProjectsCmd, QueueCmd, ThemeCmd, DirArg};
 
 fn main() {
     // Rust ignores SIGPIPE, so `skiff ls | head` would panic on a closed pipe.
@@ -135,9 +135,21 @@ async fn run(cli: Cli) -> Result<i32> {
         }
         return events::events(&c, sessions, *json, *timeout, until).await;
     }
-    if let Cmd::Send { session, text, enter, raw, shell } = &cli.cmd {
+    if let Cmd::Send { session, text, enter, raw, shell, no_queue, interrupt } = &cli.cmd {
+        use sessions::queue::Busy;
         let o = sessions::Send { text, enter: *enter, raw: *raw, shell: *shell, stdin: true };
-        return sessions::send(&c, session, o).await;
+        let busy = if *interrupt { Busy::Interrupt } else if *no_queue { Busy::Refuse } else { Busy::Queue };
+        return sessions::queue::send_or_queue(&c, session, o, busy).await;
+    }
+    if let Cmd::Queue { session, json, cmd } = &cli.cmd {
+        use skiff_core::session::QueueOp;
+        let (session, op) = match cmd {
+            Some(QueueCmd::Rm { session, n }) => (session, QueueOp::Rm { id: *n }),
+            Some(QueueCmd::Clear { session }) => (session, QueueOp::Clear),
+            Some(QueueCmd::Next { session }) => (session, QueueOp::Next),
+            None => (session.as_ref().context("name a session")?, QueueOp::List),
+        };
+        return sessions::queue::queue(&c, session, op, *json).await;
     }
     if let Cmd::Kill { sessions: ids, force } = &cli.cmd {
         return sessions::kill(&c, &socket, ids, *force).await;
@@ -172,7 +184,7 @@ async fn run(cli: Cli) -> Result<i32> {
         Cmd::Seen { session } => sessions::seen(&c, &session).await,
         Cmd::Agents { json } => info::agents(&c, json).await,
         Cmd::Theme { cmd: ThemeCmd::Session { cmd } } => theme::session(&c, cmd).await,
-        Cmd::Status { .. } | Cmd::Daemon(_) | Cmd::Projects { .. } | Cmd::Theme { .. } | Cmd::OpenWith { .. } | Cmd::Ledger { .. } | Cmd::Schedule { .. } | Cmd::Wait { .. } | Cmd::Events { .. } | Cmd::Watch { .. } | Cmd::Inbox { .. } | Cmd::Send { .. } | Cmd::Kill { .. } | Cmd::Unblock { .. } | Cmd::Interrupt { .. } | Cmd::Skipper { .. } | Cmd::Skill(_) => {
+        Cmd::Status { .. } | Cmd::Daemon(_) | Cmd::Projects { .. } | Cmd::Theme { .. } | Cmd::OpenWith { .. } | Cmd::Ledger { .. } | Cmd::Schedule { .. } | Cmd::Wait { .. } | Cmd::Events { .. } | Cmd::Watch { .. } | Cmd::Inbox { .. } | Cmd::Send { .. } | Cmd::Queue { .. } | Cmd::Kill { .. } | Cmd::Unblock { .. } | Cmd::Interrupt { .. } | Cmd::Skipper { .. } | Cmd::Skill(_) => {
             unreachable!()
         }
     }

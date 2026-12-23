@@ -217,6 +217,64 @@ pub struct SessionInfo {
     /// not wait, or from a daemon older than this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_cause: Option<String>,
+    /// The session's message queue, while it holds messages: how many, and
+    /// why the line waits. The messages come with [`Request::Queue`].
+    /// `None`: no message waits, or a daemon without `queue@1`.
+    ///
+    /// [`Request::Queue`]: crate::protocol::Request::Queue
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<QueueInfo>,
+}
+
+/// A session's message queue in short. See [`SessionInfo::queue`].
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct QueueInfo {
+    pub count: u32,
+    /// Why the next message does not go when the turn ends. `None`: it goes
+    /// when the open turn ends with `done`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait: Option<String>,
+}
+
+/// One message in a session's queue: text that `skiff send` held because a
+/// turn was open. skiffd sends the first one when a turn ends with `done`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct Queued {
+    /// Its number in this daemon's queue file. It does not change.
+    pub id: u64,
+    pub text: String,
+    /// Unix ms.
+    pub added_at: u64,
+    /// The session that added it (`SKIFF_SESSION`). `None`: a person's shell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    /// The program in front when it was added. It goes only to that program.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// "queued", "sending" (a delivery runs) or "not confirmed" (a delivery
+    /// typed and could not confirm it: only a person removes or sends it).
+    pub state: String,
+}
+
+/// What a client does with a session's queue. See [`Request::Queue`].
+///
+/// [`Request::Queue`]: crate::protocol::Request::Queue
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum QueueOp {
+    /// Adds a message at the end. Only for a program that reports its state.
+    Add {
+        text: String,
+        #[serde(default)]
+        by: Option<String>,
+    },
+    List,
+    /// Removes message `id`.
+    Rm { id: u64 },
+    Clear,
+    /// Sends the first message now, with every check of `skiff send`. The
+    /// reply comes when the delivery ended, with its exit code.
+    Next,
 }
 
 /// A session's turns. skiffd alone opens, closes and counts them, so a

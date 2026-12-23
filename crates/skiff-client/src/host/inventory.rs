@@ -51,6 +51,7 @@ pub fn project_session(value: core::SessionInfo) -> Result<api::InventorySession
         watch,
         program_status,
         waiting_cause,
+        queue: _,
     } = value;
     Ok(api::InventorySession {
         id,
@@ -271,6 +272,8 @@ pub fn restore_session(value: api::InventorySession) -> core::SessionInfo {
         watch: watch.map(restore_watch),
         program_status: program_status.map(restore_program_status),
         waiting_cause,
+        // The Host API does not carry the queue yet (#379).
+        queue: None,
     }
 }
 

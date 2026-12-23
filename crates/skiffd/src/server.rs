@@ -224,7 +224,7 @@ pub async fn handle(stream: UnixStream, pool: Arc<SessionPool>) -> Result<()> {
                 debug: Some(cfg!(debug_assertions)),
                 identity: crate::identity::get(),
                 features: {
-                    let mut features = vec![skiff_core::protocol::FEATURE_PROGRAM_STATUS.to_string()];
+                    let mut features = vec![skiff_core::protocol::FEATURE_PROGRAM_STATUS.to_string(), skiff_core::protocol::FEATURE_QUEUE.to_string()];
                     if crate::events::serves() {
                         features.push(skiff_core::events::FEATURE.into());
                     }
@@ -261,6 +261,15 @@ pub async fn handle(stream: UnixStream, pool: Arc<SessionPool>) -> Result<()> {
                         Err(e) => format!("reload: {e}"),
                     };
                     let _ = ctl.send(ServerMessage::Reply(Reply { id, response: Response::Error { message } }));
+                });
+                continue;
+            }
+            // A delivery takes seconds: it answers from a task of its own.
+            Request::Queue { session, op } => {
+                let (ctl, pool, id) = (ctl.clone(), pool.clone(), env.id);
+                tokio::spawn(async move {
+                    let response = pool.queue_request(&session, op).await.unwrap_or_else(error);
+                    let _ = ctl.send(ServerMessage::Reply(Reply { id, response }));
                 });
                 continue;
             }
