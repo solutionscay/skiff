@@ -666,7 +666,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     if (l.kind === "host") return 40 * z();
     const k = l.lane.kind;
     if (k === "worker") return (thin ? M.THIN_H : M.LANE_H) * z();
-    return (k === "admiral" ? 72 : k === "fleet" ? 48 : 40) * z();
+    return (k === "admiral" || k === "fleet" ? 48 : 40) * z();
   }
 
   function layout() {
@@ -686,7 +686,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
 
   // ---- Lines ----
 
-  const FACE: Record<string, number> = { admiral: 48, fleet: 32, project: 28 };
+  const FACE: Record<string, number> = { admiral: 32, fleet: 32, project: 28 };
 
   function laneSig(l: M.Lane, hostKey: string): string {
     const s = l.live;
@@ -984,8 +984,8 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
 
   // ---- Send ticks ----
 
-  /** A lane's bar height in px: 18 on Admiral, 14 on a Skipper, 12 on a worker, 6 on a thin one. */
-  const barH = (l: M.Lane) => (l.kind === "admiral" ? 18 : l.kind === "worker" ? (thin ? 6 : 12) : 14) * z();
+  /** A lane's bar height in px: 14 on Admiral and a Skipper, 12 on a worker, 6 on a thin one. */
+  const barH = (l: M.Lane) => (l.kind === "worker" ? (thin ? 6 : 12) : 14) * z();
   const sendEls: HTMLElement[] = [];
 
   /**
