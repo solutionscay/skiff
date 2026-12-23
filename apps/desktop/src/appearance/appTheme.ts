@@ -101,6 +101,26 @@ export function appThemeVars(t: TerminalTheme): Record<string, string> {
   return set;
 }
 
+/** The hue of a color, 0 to 360. */
+function hueOf(c: string): number {
+  const n = parseInt(c.slice(1, 7), 16);
+  const [r, g, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((x) => x / 255);
+  const max = Math.max(r, g, b), d = max - Math.min(r, g, b);
+  return !d ? 0 : (max === r ? ((g - b) / d + 6) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4) * 60;
+}
+
+/**
+ * The accent of a built-in theme whose selection has the theme's own hue: its
+ * main color. The edge of the pane in use and the selection then agree. A
+ * theme whose selection is in its palette's magenta or violet keeps the
+ * magenta, and so does a theme file a person made: null.
+ */
+function ownAccent(t: TerminalTheme): string | null {
+  if (t.source !== "built-in" || !t.main_color || !t.selection) return null;
+  const gap = Math.abs(hueOf(t.selection) - hueOf(t.palette[5])) % 360;
+  return Math.min(gap, 360 - gap) > 40 ? t.main_color : null;
+}
+
 /** The theme's app colors. Sets the surfaces the contrast checks use. */
 function themeVars(t: TerminalTheme): Record<string, string> {
   const bg = t.background;
@@ -126,7 +146,7 @@ function themeVars(t: TerminalTheme): Record<string, string> {
     "--state-done": mix(fg, bg, 0.35),
     "--state-idle": mix(fg, bg, 0.5),
     "--error": red,
-    "--project-default": magenta,
+    "--project-default": ownAccent(t) ?? magenta,
   };
   set["--accent"] = set["--project-default"];
   Object.assign(set, roles(set));

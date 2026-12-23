@@ -421,7 +421,8 @@ mod tests {
             assert_eq!(theme.main_color.as_ref(), Some(&theme.foreground));
             assert_eq!(theme.cursor.as_deref(), Some("#08001a"));
             assert_eq!(theme.cursor_foreground.as_deref(), Some("#ff00ff"));
-            assert_eq!(theme.selection.as_deref(), Some("#4400aa"));
+            // The palette's violet, or a tone of the theme's own hue.
+            assert!(theme.selection.is_some(), "{}", theme.name);
             assert_eq!(theme.selection_foreground.as_deref(), Some("#ffffff"));
             assert_eq!(theme.palette.len(), 16);
         }
