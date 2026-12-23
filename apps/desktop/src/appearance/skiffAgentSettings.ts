@@ -484,7 +484,9 @@ function cleanupRows(
     const mark: [string, string] | null = r.project === "gone" ? [t("skipper.projectRemoved"), t("skipper.removedShort")] : r.project === "closed" ? [t("skipper.projectClosed"), t("skipper.closedShort")] : null;
     // A gone project's file has no template: no Edit and no Reset….
     const files = r.project === "gone" ? { ...a.files, editable: false } : a.files;
-    const [row, ...rest] = skipperRow(r.scope, f, [usedCell(lastUsed(r.last_used), !!r.last_used && Date.now() - r.last_used > 60 * 86_400_000)], files, mark);
+    // A Skipper with no file and no session yet never started: Never. One whose dates are not known: —.
+    const used = !r.last_used && r.status === "none" ? t("skipper.usedNever") : lastUsed(r.last_used);
+    const [row, ...rest] = skipperRow(r.scope, f, [usedCell(used, !!r.last_used && Date.now() - r.last_used > 60 * 86_400_000)], files, mark);
     const end = row.querySelector<HTMLElement>(".c-acts")!;
     if (removable(r)) {
       const b = smallButton(t("skipper.remove"), () => {

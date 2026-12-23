@@ -718,6 +718,8 @@ export function createSettings(onAgents: (a: AgentInfo[]) => void, onClose: () =
     if (e.target instanceof Element && e.target.closest(".peek")) return;
     // Esc in a command field with changed text or an error puts the saved text back, and Settings stays.
     if (e.key === "Escape" && e.target instanceof Element && e.target.closest(".ctl-combo.edited")) return;
+    // Esc in a confirm row (Prune, Remove) closes the row, and Settings stays.
+    if (e.key === "Escape" && e.target instanceof Element && e.target.closest(".set-row.confirm")) return;
     if (runKey(actionFor(e))) return e.preventDefault();
     // Cut on macOS. The webview needs an Edit menu item for it.
     const edit = fieldEditKey(e, isMac);

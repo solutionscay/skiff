@@ -1023,6 +1023,7 @@ export const es = {
   "skipper.running": "En marcha",
   "skipper.usedToday": "Hoy",
   "skipper.usedYesterday": "Ayer",
+  "skipper.usedNever": "Nunca",
   "skipper.usedDays#one": "Hace {count} día",
   "skipper.usedDays#other": "Hace {count} días",
   "skipper.usedWeeks#one": "Hace {count} semana",

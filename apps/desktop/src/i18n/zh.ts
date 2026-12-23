@@ -986,6 +986,7 @@ export const zh = {
   "skipper.running": "运行中",
   "skipper.usedToday": "今天",
   "skipper.usedYesterday": "昨天",
+  "skipper.usedNever": "从未",
   "skipper.usedDays#other": "{count} 天前",
   "skipper.usedWeeks#other": "{count} 周前",
   "skipper.usedMonths#other": "{count} 个月前",

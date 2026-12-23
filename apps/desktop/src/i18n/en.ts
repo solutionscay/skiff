@@ -900,6 +900,7 @@ export const en = {
   "skipper.running": "Running",
   "skipper.usedToday": "Today",
   "skipper.usedYesterday": "Yesterday",
+  "skipper.usedNever": "Never",
   "skipper.usedDays#one": "{count} day ago",
   "skipper.usedDays#other": "{count} days ago",
   "skipper.usedWeeks#one": "{count} week ago",
