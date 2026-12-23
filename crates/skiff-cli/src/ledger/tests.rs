@@ -14,7 +14,9 @@ fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("skiff-ledger-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    dir
+    // The ledger stores canonical paths; on macOS the temp folder is a link
+    // (/var to /private/var).
+    dir.canonicalize().unwrap()
 }
 
 fn task(t: &str) -> New {
@@ -826,7 +828,7 @@ fn a_version_10_ledger_takes_work_dir_and_flushed_at_in_place_and_keeps_its_rows
 
 #[test]
 fn prune_with_a_flush_takes_the_done_folders_and_keeps_one_that_just_changed() {
-    let dir = scratch("prune-flush").canonicalize().unwrap();
+    let dir = scratch("prune-flush");
     let file = dir.join("ledger.db");
     let mut db = open_at(&file).unwrap();
     let (_, old, _, _) = insert(&mut db, &file, New { state: "done".into(), ..task("old work") }).unwrap();
