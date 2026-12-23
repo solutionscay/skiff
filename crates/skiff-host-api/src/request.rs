@@ -304,6 +304,27 @@ pub enum Request {
     ImagePin { paths: Vec<String>, on: bool },
     /// Answers the Host cache's total size, image count and image size.
     CacheUse,
+    /// Answers `disk_stores`: the Host's session log and event log.
+    DiskStores,
+    /// Sets `[sessions] log_days` in the Host's config. `0` keeps all.
+    /// Answers `ok`.
+    SessionLogDays {
+        days: u32,
+    },
+    /// Answers `skipper_rows`: each project and fleet Skipper with a setup.
+    SkipperRows,
+    /// Removes the setup of each Skipper in `scopes`, checked again on the
+    /// Host at that moment: a Skipper that runs or has open work is refused,
+    /// and the rest go on. Answers `skipper_removed`, one entry for each.
+    SkipperRemove {
+        scopes: Vec<String>,
+    },
+    /// Gives an open project's or fleet's Skipper, which never started, its
+    /// own `[skiff_agent.skippers]` row with the agent every Skipper takes.
+    /// Answers `ok`.
+    SkipperAdd {
+        scope: String,
+    },
     /// Answers `image`: the project's configured background, read on the
     /// Host. No background is `not_found`; a file that is not an image, or
     /// is over 5 MiB, is `invalid`.

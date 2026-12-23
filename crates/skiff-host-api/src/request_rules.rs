@@ -33,6 +33,8 @@ impl Request {
             Self::ImageList | Self::ImageRead { .. } | Self::ImageDelete { .. } | Self::ImagePin { .. } | Self::CacheUse => Some(Capability::image_cache()),
             Self::LedgerRows | Self::LedgerStamp | Self::LedgerResult { .. } => Some(Capability::ledger_read()),
             Self::SessionLog { .. } => Some(Capability::session_log()),
+            Self::DiskStores | Self::SessionLogDays { .. } => Some(Capability::disk_use()),
+            Self::SkipperRows | Self::SkipperRemove { .. } | Self::SkipperAdd { .. } => Some(Capability::skipper_cleanup()),
             Self::ScheduleList | Self::CronPreview { .. } | Self::ScheduleCall { .. } => Some(Capability::schedules()),
             Self::SkipperSettings => Some(Capability::skipper_settings()),
             Self::SkipperEdit { .. } => Some(Capability::skipper_config()),
@@ -94,6 +96,9 @@ impl Request {
                 | (Self::ImageList, Response::Images { .. })
                 | (Self::ImageRead { .. }, Response::Image { .. })
                 | (Self::CacheUse, Response::CacheUse { .. })
+                | (Self::DiskStores, Response::DiskStores { .. })
+                | (Self::SkipperRows, Response::SkipperRows { .. })
+                | (Self::SkipperRemove { .. }, Response::SkipperRemoved { .. })
                 | (Self::FolderHome | Self::FolderCreate { .. } | Self::DropPut { .. }, Response::Path { .. })
                 | (Self::FolderList { .. }, Response::Folders { .. })
                 | (Self::ProgramList { .. }, Response::Programs { .. })
@@ -153,6 +158,9 @@ impl Request {
                 | Self::ImageList
                 | Self::ImageRead { .. }
                 | Self::CacheUse
+                | Self::DiskStores
+                | Self::SkipperRows
+                | Self::SkipperRemove { .. }
                 | Self::LedgerRows
                 | Self::LedgerStamp
                 | Self::SessionLog { .. }
