@@ -11,7 +11,7 @@ fn agent(seq: u64, end: &str, open: bool) -> SessionInfo {
 }
 
 fn line(after: u64, texts: &[&str]) -> Line {
-    let messages = texts.iter().zip(1..).map(|(t, id)| Queued { id, text: t.to_string(), added_at: 0, by: None, agent: Some("claude".into()), state: QUEUED.into() }).collect();
+    let messages = texts.iter().zip(1..).map(|(t, id)| Queued { id, text: t.to_string(), added_at: 0, by: None, agent: Some("claude".into()), app: None, state: QUEUED.into() }).collect();
     Line { after, why: None, messages }
 }
 
@@ -48,7 +48,7 @@ fn a_delivery_sends_each_message_once_and_in_order() {
     l.after = 3;
     l.settle(1, 0, "", 2, 3);
     assert_eq!(l.messages.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["b"]);
-    assert_eq!(l.hold(&agent(3, "done", false), 0), Err(None), "no second message into the same turn");
+    assert_eq!(l.hold(&agent(3, "done", false), 0), Err(Some("waiting for the next completed turn".into())), "no second message into the same turn");
     assert_eq!(l.hold(&agent(4, "done", false), 0), Ok(()));
     // Refused, nothing typed: it stays first and goes at the next look.
     l.after = 4;
@@ -99,4 +99,29 @@ fn an_interrupt_holds_the_line_until_its_own_message_is_done() {
     assert!(l.hold(&agent(3, "stopped", false), 0).is_err());
     assert_eq!(l.hold(&agent(3, "stopped", true), 0), Err(None));
     assert_eq!(l.hold(&agent(4, "done", false), 0), Ok(()));
+}
+
+#[test]
+fn a_failed_workspace_load_keeps_every_line() {
+    let mut q = Lines { next: 1, lines: BTreeMap::from([("s".to_string(), line(0, &["a"]))]) };
+    assert!(!q.prune(true, |_| false), "no session is listed, and none is closed");
+    assert_eq!(q.lines["s"].messages.len(), 1);
+    assert!(q.prune(false, |_| false), "a closed session takes its line");
+    assert!(q.lines.is_empty());
+}
+
+#[test]
+fn a_message_goes_only_to_the_program_that_reported_the_same_name() {
+    let mut l = line(2, &["a"]);
+    l.messages[0].agent = Some("python3".into());
+    l.messages[0].app = Some("alpha".into());
+    let reports = |app: &str, state: &str| {
+        let mut s = agent(3, "done", false);
+        s.foreground_program = Some("python3".into());
+        s.program_status = serde_json::from_value(serde_json::json!({ "state": state, "app": app })).unwrap();
+        s
+    };
+    assert_eq!(l.hold(&reports("alpha", "done"), 0), Ok(()));
+    assert_eq!(l.hold(&reports("beta", "done"), 0), Err(Some("another program is in front".into())));
+    assert_eq!(l.hold(&reports("alpha", "working"), 0), Err(None), "work after done, with no new turn");
 }

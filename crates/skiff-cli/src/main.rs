@@ -135,11 +135,11 @@ async fn run(cli: Cli) -> Result<i32> {
         }
         return events::events(&c, sessions, *json, *timeout, until).await;
     }
-    if let Cmd::Send { session, text, enter, raw, shell, no_queue, interrupt } = &cli.cmd {
+    if let Cmd::Send { session, text, enter, raw, shell, no_queue, interrupt, queued } = &cli.cmd {
         use sessions::queue::Busy;
         let o = sessions::Send { text, enter: *enter, raw: *raw, shell: *shell, stdin: true };
         let busy = if *interrupt { Busy::Interrupt } else if *no_queue { Busy::Refuse } else { Busy::Queue };
-        return sessions::queue::send_or_queue(&c, session, o, busy).await;
+        return sessions::queue::send_or_queue(&c, session, o, busy, queued.as_deref()).await;
     }
     if let Cmd::Queue { session, json, cmd } = &cli.cmd {
         use skiff_core::session::QueueOp;

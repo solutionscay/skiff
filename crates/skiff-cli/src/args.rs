@@ -153,6 +153,10 @@ pub(super) enum Cmd {
         /// Stop the open turn of a busy agent first, then send.
         #[arg(long)]
         interrupt: bool,
+        /// skiffd's delivery from the queue: the program in front and the
+        /// name it reported when the message was added.
+        #[arg(long, hide = true, num_args = 2)]
+        queued: Option<Vec<String>>,
     },
     /// Show the messages that wait for a busy session, in order.
     #[command(

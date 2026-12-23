@@ -34,7 +34,7 @@ const SENDING: &str = "sending";
 const NOT_CONFIRMED: &str = "not confirmed";
 
 /// Every session's line, as the file holds them.
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Serialize, Deserialize, Default, Clone)]
 pub(super) struct Lines {
     /// The last message id given.
     #[serde(default)]
@@ -43,7 +43,7 @@ pub(super) struct Lines {
     lines: BTreeMap<String, Line>,
 }
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Serialize, Deserialize, Default, Clone)]
 struct Line {
     /// The line goes on only after a turn with a number above this one: the
     /// turn that was open when the first message came, the turn a delivery
@@ -68,7 +68,8 @@ impl Line {
         if s.state == SessionState::Done {
             return wait("the program exited");
         }
-        if first.agent != s.foreground_program {
+        let live = s.program_status.as_ref().filter(|p| !p.ended);
+        if first.agent != s.foreground_program || first.app.as_ref() != live.and_then(|p| p.app.as_ref()) {
             return wait("another program is in front");
         }
         if first.state == NOT_CONFIRMED {
@@ -77,10 +78,12 @@ impl Line {
         if s.state == SessionState::Waiting {
             return wait("the session waits for a person");
         }
+        // A program can report work again after `done`, with no new turn.
+        let works = s.turn.open || live.is_some_and(|p| p.state == "working");
         if s.turn.seq <= self.after {
-            return Err(self.why.clone());
+            return Err(self.why.clone().or_else(|| (!works).then(|| "waiting for the next completed turn".into())));
         }
-        if s.turn.open {
+        if works {
             return Err(None);
         }
         match s.turn.end.as_deref() {
@@ -117,7 +120,7 @@ impl Lines {
     }
 
     /// Writes the file, with mode 0600: it holds the messages' text.
-    fn save(&self) {
+    fn save(&self) -> Result<()> {
         let file = Self::file();
         let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
         let done = (|| -> Result<()> {
@@ -125,10 +128,21 @@ impl Lines {
             f.write_all(serde_json::to_string_pretty(self)?.as_bytes())?;
             std::fs::rename(&tmp, &file).with_context(|| format!("write {}", file.display()))
         })();
-        if let Err(e) = done {
+        done.map_err(|e| {
             let _ = std::fs::remove_file(&tmp);
             tracing::warn!("queue: cannot save {}: {e:#}", file.display());
+            anyhow!("cannot save the queue: {e:#}")
+        })
+    }
+
+    /// Drops the lines of closed sessions. `lost`: the workspace did not
+    /// load, so a missing session says nothing, and every line stays.
+    fn prune(&mut self, lost: bool, live: impl Fn(&str) -> bool) -> bool {
+        let before = self.lines.len();
+        if !lost {
+            self.lines.retain(|id, _| live(id));
         }
+        self.lines.len() != before
     }
 
     /// The file's lines, at a start. A message that was `sending` may be
@@ -189,10 +203,8 @@ impl SessionPool {
     fn queue_look(self: &Arc<Self>, one: Option<String>) {
         let ids: Vec<String> = {
             let mut q = self.queue.lock().unwrap();
-            let before = q.lines.len();
-            q.lines.retain(|id, _| self.get(id).is_some());
-            if q.lines.len() != before {
-                q.save();
+            if q.prune(self.load_error.lock().unwrap().is_some(), |id| self.get(id).is_some()) {
+                let _ = q.save();
             }
             q.lines.keys().filter(|id| one.as_ref().is_none_or(|o| o == *id)).cloned().collect()
         };
@@ -209,7 +221,12 @@ impl SessionPool {
                 tokio::spawn(async move { pool.queue_finish(&id, delivery).await });
             }
             Ok(None) => {}
-            Err(e) => tracing::warn!("queue: session {id}: {e:#}"),
+            Err(e) => {
+                tracing::warn!("queue: session {id}: {e:#}");
+                if let Some(line) = self.queue.lock().unwrap().lines.get_mut(id) {
+                    line.why = Some(format!("{e:#}"));
+                }
+            }
         }
         self.queue_publish(id);
     }
@@ -230,11 +247,13 @@ impl SessionPool {
         if !force && line.hold(&info, now_ms()).is_err() {
             return Ok(None);
         }
+        let Some(first) = line.messages.first() else { return Ok(None) };
         let cli = crate::schedule::cli().ok_or_else(|| anyhow!("no skiff CLI beside skiffd"))?;
         let child = tokio::process::Command::new(&cli)
             .arg("--socket")
             .arg(crate::paths::socket())
-            .args(["send", id, "-", "--enter", "--no-queue"])
+            .args(["send", id, "-", "--enter", "--no-queue", "--queued"])
+            .args([first.agent.as_deref().unwrap_or(""), first.app.as_deref().unwrap_or("")])
             .env_remove("SKIFF_SESSION")
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -242,11 +261,17 @@ impl SessionPool {
             .kill_on_drop(true)
             .spawn()
             .with_context(|| format!("start {}", cli.display()))?;
+        let undo = q.clone();
+        let line = q.lines.get_mut(id).expect("read above");
         let before = std::mem::replace(&mut line.after, info.turn.seq);
         line.why = None;
         line.messages[0].state = SENDING.into();
         let message = line.messages[0].clone();
-        q.save();
+        // The child gets its text only after the mark is on disk.
+        if let Err(e) = q.save() {
+            *q = undo;
+            return Err(e);
+        }
         Ok(Some(Delivery { message, before, child }))
     }
 
@@ -280,7 +305,7 @@ impl SessionPool {
                     q.lines.remove(id);
                 }
             }
-            q.save();
+            let _ = q.save();
         }
         tracing::info!("queue: session {id}: message {} ended with exit {code}", d.message.id);
         // Its turn can have ended already. After a refusal, the next look decides.
@@ -299,7 +324,8 @@ impl SessionPool {
         {
             let q = self.queue.lock().unwrap();
             let mut info = session.info.lock().unwrap();
-            let queue = q.lines.get(id).map(|l| QueueInfo { count: l.messages.len() as u32, wait: l.hold(&info, now_ms()).err().flatten() });
+            // A line that can go and still waits did not start: `why` has the error.
+            let queue = q.lines.get(id).map(|l| QueueInfo { count: l.messages.len() as u32, wait: l.hold(&info, now_ms()).map_or_else(|w| w, |()| l.why.clone()) });
             if info.queue == queue {
                 return;
             }
@@ -319,13 +345,14 @@ impl SessionPool {
             let info = session.info();
             let list = op == QueueOp::List;
             let mut q = self.queue.lock().unwrap();
+            let undo = q.clone();
             match op {
                 QueueOp::Add { text, by } => {
-                    if !info.program_status.as_ref().is_some_and(|p| !p.ended) {
+                    let Some(live) = info.program_status.as_ref().filter(|p| !p.ended) else {
                         bail!("the program in front does not report its state");
-                    }
+                    };
                     q.next += 1;
-                    let m = Queued { id: q.next, text, added_at: now_ms(), by, agent: info.foreground_program.clone(), state: QUEUED.into() };
+                    let m = Queued { id: q.next, text, added_at: now_ms(), by, agent: info.foreground_program.clone(), app: live.app.clone(), state: QUEUED.into() };
                     let line = q.lines.entry(id.to_string()).or_default();
                     if line.messages.is_empty() {
                         // The turn that is open now ends it. If that turn just ended, it counts.
@@ -351,8 +378,12 @@ impl SessionPool {
             if q.lines.get(id).is_some_and(|l| l.messages.is_empty()) {
                 q.lines.remove(id);
             }
+            // Not saved is not accepted: the sender gets the error.
             if !list {
-                q.save();
+                if let Err(e) = q.save() {
+                    *q = undo;
+                    return Err(e);
+                }
             }
         }
         self.queue_go(id);

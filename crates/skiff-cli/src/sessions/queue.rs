@@ -5,7 +5,7 @@ use std::io::Read;
 
 use anyhow::{bail, Context, Result};
 use skiff_client::Client;
-use skiff_core::{protocol::FEATURE_QUEUE, session::QueueOp};
+use skiff_core::{protocol::FEATURE_QUEUE, session::{QueueOp, SessionInfo}};
 
 use super::{interrupt, send};
 use crate::{print, resolve};
@@ -24,9 +24,16 @@ pub enum Busy {
 /// `skiff send`. A session with no open turn gets the plain send. With one
 /// open, `busy` decides. Only a send with `--enter`, and without `--raw` and
 /// `--shell`, can join the line.
-pub async fn send_or_queue(c: &Client, arg: &str, o: send::Send<'_>, busy: Busy) -> Result<i32> {
+///
+/// `queued`: skiffd's delivery of a queued message, with its recipient.
+/// [`unfit`] reads the same list as the send, whose input count guards the paste.
+pub async fn send_or_queue(c: &Client, arg: &str, o: send::Send<'_>, busy: Busy, queued: Option<&[String]>) -> Result<i32> {
     let all = c.list_sessions().await?;
     let s = resolve::session(&all, arg)?;
+    if let Some((code, why)) = queued.and_then(|to| unfit(s, to, skiff_core::session::now_ms())) {
+        eprintln!("skiff: {why}");
+        return Ok(code);
+    }
     let here = std::env::var("SKIFF_SESSION").ok().filter(|h| !h.is_empty());
     let open = send::refusal(s, here.as_deref(), o.shell, None).is_some_and(|(code, _)| code == 4);
     if !open || busy == Busy::Refuse {
@@ -73,6 +80,25 @@ pub async fn send_or_queue(c: &Client, arg: &str, o: send::Send<'_>, busy: Busy)
     let (messages, _, _) = c.queue(&s.id, QueueOp::Add { text, by: here }).await?;
     println!("queued: {} in line", messages.len());
     Ok(0)
+}
+
+/// Why a queued message for the program `to` (its foreground name and the
+/// name it reported, "" for none) must not go to `s` now, as an exit code of
+/// `send` and words. Exit 4 and 9: skiffd tries again. Exit 5: the line waits.
+fn unfit(s: &SessionInfo, to: &[String], now: u64) -> Option<(i32, String)> {
+    let live = s.program_status.as_ref().filter(|p| !p.ended);
+    let front = s.foreground_program.as_deref().unwrap_or("");
+    if [front, live.and_then(|p| p.app.as_deref()).unwrap_or("")] != to {
+        return Some((5, "another program is in front. Nothing was typed".into()));
+    }
+    if live.is_some_and(|p| p.state == "working") {
+        return Some((4, "the program reports work. Nothing was typed".into()));
+    }
+    if s.draft {
+        return Some((9, "the person has a draft. Nothing was typed".into()));
+    }
+    let typed = s.last_person_input_at.is_some_and(|t| now.saturating_sub(t) < 5000);
+    typed.then(|| (9, "the person typed in the last 5 seconds. Nothing was typed".into()))
 }
 
 /// `skiff queue S`, `queue rm S N`, `queue clear S` and `queue next S`.

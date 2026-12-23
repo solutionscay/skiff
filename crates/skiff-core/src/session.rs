@@ -251,6 +251,9 @@ pub struct Queued {
     /// The program in front when it was added. It goes only to that program.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// The name that program reported for itself (OSC 7501 `app`) then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
     /// "queued", "sending" (a delivery runs) or "not confirmed" (a delivery
     /// typed and could not confirm it: only a person removes or sends it).
     pub state: String,
