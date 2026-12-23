@@ -19,7 +19,6 @@ import { worktreeSessions } from "../app/stateQueries";
 import { refocusTerminal, selectProject } from "./view";
 import { t, tn } from "../i18n";
 import { hostCan, hostInvoke } from "../app/hostCaps";
-import { invoke } from "../platform/invoke";
 import { h } from "../ui/dom";
 import { switchButton } from "../ui/controls";
 import { refusal } from "../appearance/skipperRefusal";
@@ -113,7 +112,7 @@ function skipperSwitch(p: Project, also: { on: boolean }): HTMLElement {
   const box = h("div", "set-remove-box");
   if (!hostCan("skipper_cleanup")) return box;
   box.hidden = true;
-  void invoke<SkipperSetup[] | null>("skipper_rows").then((rows) => {
+  void hostInvoke<SkipperSetup[] | null>("skipper_cleanup", "skipper_rows").then((rows) => {
     const r = rows?.find((x) => x.scope === p.name);
     if (!r || r.running || r.open_work || !box.isConnected) return;
     const text = t("project.removeSkipper", { name: p.name }) + (r.status === "edited" ? ` ${t("project.removeSkipperEdited")}` : "");
@@ -147,7 +146,7 @@ export async function removeProject(p: Project) {
   // The Skipper's setup goes after the project, checked again on the Host. A refusal says why.
   if (also.on) {
     try {
-      const out = await invoke<{ scope: string; error?: string | null }[]>("remove_skippers", { scopes: [p.name] });
+      const out = await hostInvoke<{ scope: string; error?: string | null }[]>("skipper_cleanup", "remove_skippers", { scopes: [p.name] });
       const why = out.find((x) => x.error);
       if (why) showError(refusal(why.scope, why.error!));
     } catch (e) {
