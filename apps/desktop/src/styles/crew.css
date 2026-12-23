@@ -1,0 +1,108 @@
+/* The crew rail: the tree's rows as crew members. The Admiral and each Skipper have a large face, a name,
+   what they work on and one count. A line joins the crew; a project's line runs in its own color.
+   Square stays: only faces and state dots are round. No frame, no shadow. */
+
+#sidebar { width: calc(312 * var(--u)); }
+@media (max-width: 700px) { #sidebar { width: calc(248 * var(--u)); } }
+/* One list. View › Show Skippers and its key still switch; the bar over the list goes. */
+#sidebar-view { display: none; }
+
+/* ---- The member head (workspace/crewRail.ts memberHead): face, name and count, then the task ---- */
+.member-face { width: calc(56 * var(--u)); height: calc(56 * var(--u)); flex-shrink: 0; position: relative; z-index: 1; display: flex; align-items: center; justify-content: center; }
+.member-face > .skipper-face { width: calc(56 * var(--u)); height: calc(56 * var(--u)); }
+/* A project without a Skipper: its letters or icon, on the rail's ground, so the line stops at it. */
+.member-face.none > .tree-icon { width: calc(40 * var(--u)); height: calc(40 * var(--u)); background: var(--item); box-shadow: inset 0 0 0 1px var(--rule-strong); font-size: calc(12px * var(--zoom, 1)); }
+.member-face.none > .tree-icon img { width: calc(24 * var(--u)); height: calc(24 * var(--u)); }
+.member-text { flex-grow: 1; min-width: 0; display: flex; flex-direction: column; gap: calc(3 * var(--u)); }
+.member-l1 { display: flex; align-items: center; gap: calc(8 * var(--u)); min-width: 0; }
+.member-l1 > .project-name { flex-grow: 1; }
+.member-task { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(13px * var(--zoom, 1)); color: var(--text-2); }
+.member-count { flex-shrink: 0; display: flex; align-items: center; gap: calc(10 * var(--u)); font-size: calc(12px * var(--zoom, 1)); font-variant-numeric: tabular-nums; color: var(--text-3); }
+.member-count > span { display: flex; align-items: center; gap: calc(4 * var(--u)); }
+.member-count svg { width: calc(12 * var(--u)); height: calc(12 * var(--u)); }
+.mc-wait, .mc-unread { color: var(--text); font-weight: 600; }
+.mc-stuck { color: var(--error); font-weight: 600; }
+/* The chevron and the ⋯ stand at the row's end, over the count's line. */
+.project-row .tree-fold { width: calc(16 * var(--u)); }
+
+/* ---- The lines: the captain's from the Admiral down, then each project's in its color ---- */
+.skiff-agent-row::before { content: ""; position: absolute; left: calc(47 * var(--u)); top: 50%; bottom: 0; width: calc(2 * var(--u)); background: var(--captain, #1f9e97); }
+:is(#sidebar-scroll, .host-tree) > .projects-head { position: relative; padding-left: calc(90 * var(--u)); }
+:is(#sidebar-scroll, .host-tree) > .skiff-agent-row ~ .projects-head::before { content: ""; position: absolute; left: calc(47 * var(--u)); top: calc(-8 * var(--u)); bottom: 0; width: calc(2 * var(--u)); background: var(--captain, #1f9e97); }
+.tree-kids > .tree-project::before { content: ""; position: absolute; left: calc((47 + var(--fi)) * var(--u)); top: 0; bottom: 0; width: calc(2 * var(--u)); background: color-mix(in srgb, var(--pc) 60%, var(--item)); }
+.tree-kids > .tree-project:last-child::before { bottom: auto; height: calc(36 * var(--u)); }
+.tree-kids > .tree-project:last-child:has(> .tree-kids, > .member-asks)::before { height: auto; bottom: calc(8 * var(--u)); }
+/* An open project: its rows end with air before the next member. */
+.tree-project > .tree-kids { padding-bottom: calc(10 * var(--u)); }
+
+/* ---- The question, at its agent (workspace/crewAsk.ts). Under a folded member: one band for each agent that waits ---- */
+.member-asks { display: flex; flex-direction: column; gap: calc(2 * var(--u)); margin: calc(-6 * var(--u)) calc(12 * var(--u)) calc(10 * var(--u)) calc((62 + var(--fi)) * var(--u)); position: relative; }
+.member-ask { display: flex; flex-direction: column; gap: calc(2 * var(--u)); padding: calc(6 * var(--u)) calc(10 * var(--u)) calc(7 * var(--u)); border: 0; text-align: left; background: var(--flag-wash); box-shadow: inset calc(3 * var(--u)) 0 0 var(--flag); color: var(--band-ink); }
+.member-ask:hover { background-image: linear-gradient(var(--hover), var(--hover)); }
+.ask-top { display: flex; align-items: center; gap: calc(8 * var(--u)); font-size: calc(13px * var(--zoom, 1)); font-weight: 600; }
+.ask-top .title { flex-grow: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ask-top .time, .wait-time { flex-shrink: 0; font-size: calc(12px * var(--zoom, 1)); font-weight: 600; font-variant-numeric: tabular-nums; }
+.ask-top .belled { display: flex; }
+.member-ask > .ask { font-size: calc(12px * var(--zoom, 1)); line-height: calc(16 * var(--u)); white-space: normal; overflow-wrap: anywhere; }
+/* In an open project: the waiting row is the band, and its question stands under its line. */
+#sidebar-scroll .session-row.st-waiting { background: var(--flag-wash); box-shadow: inset calc(3 * var(--u)) 0 0 var(--flag); }
+#sidebar-scroll .session-row.st-waiting :is(.title, .wait-time, .ask) { color: var(--band-ink); }
+.session-row.asks { flex-wrap: wrap; align-content: flex-start; row-gap: 0; }
+.session-row.asks > :not(.ask) { height: calc(20 * var(--u)); line-height: calc(20 * var(--u)); }
+.session-row > .ask { order: 9; flex: 0 0 100%; min-width: 0; height: calc(16 * var(--u)); overflow: hidden; padding-left: calc(20 * var(--u)); font-size: calc(12px * var(--zoom, 1)); line-height: calc(16 * var(--u)); white-space: normal; overflow-wrap: anywhere; }
+.session-row > .ask.two { height: calc(32 * var(--u)); }
+
+/* ---- The foot of the rail: Tasks and Schedules open the Ledger ---- */
+#rail-foot { flex-shrink: 0; display: flex; gap: calc(4 * var(--u)); padding: calc(6 * var(--u)) calc(12 * var(--u)); }
+#rail-foot:empty { display: none; }
+.rail-link { display: flex; align-items: center; gap: calc(6 * var(--u)); height: calc(28 * var(--u)); padding: 0 calc(8 * var(--u)); border: 0; background: transparent; color: var(--text-2); font-size: calc(13px * var(--zoom, 1)); }
+.rail-link:hover { background: var(--hover); color: var(--text); }
+.rail-link svg { width: calc(14 * var(--u)); height: calc(14 * var(--u)); stroke-linecap: round; stroke-linejoin: round; }
+.rail-link .num { color: var(--text-3); font-variant-numeric: tabular-nums; }
+.rail-link.need .num { color: var(--text); font-weight: 600; }
+
+/* ---- The pinned lines (#asks): a question whose agent is out of sight, over the panes ---- */
+#asks { flex-shrink: 0; display: flex; flex-direction: column; }
+.ask-line { display: flex; align-items: center; gap: calc(10 * var(--u)); height: calc(32 * var(--u)); flex-shrink: 0; padding: 0 calc(16 * var(--u)); border: 0; border-bottom: 1px solid var(--flag-edge); background: var(--flag-wash); color: var(--band-ink); font-size: calc(13px * var(--zoom, 1)); text-align: left; white-space: nowrap; }
+.ask-line:hover { background-image: linear-gradient(var(--hover), var(--hover)); }
+.ask-line > b { flex-shrink: 0; font-weight: 600; }
+.ask-line > .ask { flex-grow: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ask-line > .time { flex-shrink: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+.ask-line > .skipper-face { flex-shrink: 0; }
+.ask-more { height: calc(24 * var(--u)); display: flex; align-items: center; padding: 0 calc(16 * var(--u)); background: var(--flag-wash); color: var(--band-ink); font-size: calc(12px * var(--zoom, 1)); border-bottom: 1px solid var(--flag-edge); }
+
+/* ---- The strip: while an agent's pane is open beside a Skipper's, the crew is its faces.
+   The rail keeps a 72px place. With the keys in it, it opens over the panes, so no pane changes size. ---- */
+body.crew-strip #sidebar { width: calc(72 * var(--u)); }
+body.crew-strip.kbd #sidebar:focus-within { width: calc(312 * var(--u)); margin-right: calc(-240 * var(--u)); position: relative; z-index: 6; box-shadow: 1px 0 0 var(--rule-strong); }
+body.crew-strip:not(.kbd) #sidebar, body.crew-strip #sidebar:not(:focus-within) {
+  & :is(.member-text, .tree-fold, .wt-plus, .member-asks, .tree-project > .tree-kids, .tree-head, .note-row, .error-row, .project-alert) { display: none; }
+  & :is(#sidebar-scroll, .host-tree) > :is(.sessions-block, .tree-kids:not([data-kids])) > .session-row { display: none; }
+  & .skiff-agent-row > :not(.skipper-face) { display: none; }
+  & .skiff-agent-row { height: calc(64 * var(--u)); padding: 0 calc(16 * var(--u)); display: flex; }
+  & .skiff-agent-row::before, & .tree-kids > .tree-project::before { left: calc(35 * var(--u)); }
+  & .project-row { height: calc(52 * var(--u)); }
+  & .project-pick { padding: 0 calc(16 * var(--u)); }
+  & :is(.member-face, .member-face > .skipper-face, .skiff-agent-row > .skipper-face) { width: calc(40 * var(--u)); height: calc(40 * var(--u)); }
+  & .member-face.none > .tree-icon { width: calc(32 * var(--u)); height: calc(32 * var(--u)); }
+  & .tree-kids > .tree-project:last-child::before { height: calc(26 * var(--u)); bottom: auto; }
+  /* What the member needs, as one dot at its face. */
+  & .member-face[data-mark]::after { content: ""; position: absolute; right: calc(-4 * var(--u)); bottom: 0; width: calc(10 * var(--u)); height: calc(10 * var(--u)); border-radius: 50%; box-shadow: 0 0 0 calc(2 * var(--u)) var(--item); }
+  & .member-face[data-mark="wait"]::after { background: var(--flag); }
+  & .member-face[data-mark="stuck"]::after { background: var(--error); }
+  & .member-face[data-mark="unread"]::after { background: var(--text); }
+  & .rail-link > span { display: none; }
+  & #rail-foot { flex-direction: column; align-items: center; padding: calc(6 * var(--u)) 0; }
+}
+
+/* A large crew: from the ninth project on, every member is 48px with a 36px face, so 15 fit a 900px window. */
+:is(#sidebar-scroll, .host-tree):has(.tree-project:nth-child(9)) {
+  & .project-row { height: calc(48 * var(--u)); }
+  & :is(.member-face, .member-face > .skipper-face) { width: calc(36 * var(--u)); height: calc(36 * var(--u)); }
+  & .member-face.none > .tree-icon { width: calc(28 * var(--u)); height: calc(28 * var(--u)); }
+  & .project-pick { padding-left: calc((30 + var(--fi)) * var(--u)); }
+  & .project-row .project-name { font-size: calc(15px * var(--zoom, 1)); }
+  & .member-text { gap: 0; }
+  & .tree-kids > .tree-project:last-child::before { height: calc(24 * var(--u)); }
+}
+.project-row .wt-plus { width: calc(28 * var(--u)); }

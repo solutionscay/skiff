@@ -1,4 +1,5 @@
 /** render() and the throttled render for daemon events. */
+import { renderAsks, renderRailFoot, syncStrip } from "../workspace/crewRail";
 import { syncMenuSoon } from "./commands";
 import { host } from "../terminal/terminalHost";
 import { applyTabOrder } from "./keyboard";
@@ -90,9 +91,13 @@ function renderAll() {
   // The last outside session ended: Other goes away, and the first project shows.
   if (S.selectedProject === OTHER && !worktreeLines(null).length) S.selectedProject = projectOrder()[0]?.name ?? null;
   step("render.sidebar", renderSidebar);
+  syncStrip();
+  renderRailFoot();
   step("render.selectbar", renderSelectBar);
   step("render.layout", renderLayout);
   step("render.ledger", renderLedger);
+  // After the layout and the tree: a question out of sight is pinned over the panes.
+  step("render.asks", renderAsks);
   step("render.modes", renderModes);
   step("render.themes", applyThemes);
   // Mission control's windows wear their panes' themes: a pick shows there too.

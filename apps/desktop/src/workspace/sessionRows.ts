@@ -17,6 +17,8 @@ import { stateLabel, statusSig } from "./programStatus";
 import { S, sessions } from "../app/state";
 import { accent, awayPlaces, place } from "../app/stateQueries";
 import { dragGroup, dragSessions, revealSession, showGroup } from "./view";
+import { applyAsk, askHeight, askOf, waited } from "./crewAsk";
+import { showBeside } from "./skipperSplit";
 import { t } from "../i18n";
 import { tally } from "../diagnostics/stalls";
 
@@ -112,7 +114,9 @@ function lineRow(l: Line, color: string): Keyed {
 /** 20px lines, flush against whatever follows. `block`: the one drawn last time, whose rows stay. */
 export function sessionBlock(lines: Line[], color: string, block: HTMLElement = h("div", "sessions-block")): HTMLElement {
   const n = lines.length;
-  const height = `calc(${n ? Math.max(40, n * 20) : 0} * var(--u))`;
+  // A row that shows its question is taller by the question's lines.
+  const asks = lines.reduce((sum, l) => sum + ("session" in l && l.session ? askHeight(l.session) : 0), 0);
+  const height = `calc(${n ? Math.max(40, n * 20 + asks) : 0} * var(--u))`;
   if (block.style.height !== height) block.style.height = height;
   return keyedRows(block, lines.map((l) => lineRow(l, color)));
 }
@@ -145,7 +149,8 @@ function sessionRow(s: SessionInfo, color: string, o: RowOpts): HTMLElement {
     else {
       // A plain click opens and ends any selection. It never picks.
       clearSelection();
-      revealSession(s.id);
+      // An agent opens beside the Skipper on screen, as the Skipper split does. With none on screen, alone.
+      if (!showBeside(s.id)) revealSession(s.id);
       // The keys stay on the row, as on a picked group's, so Delete can end it.
       // Typing still reaches the terminal: see passToTerminal in keyboard.ts.
       requestAnimationFrame(() => keepRow(s.id));
@@ -175,7 +180,7 @@ function sessionRow(s: SessionInfo, color: string, o: RowOpts): HTMLElement {
 }
 
 /** What a session row shows of the session's state. A kept row takes a new one in place. */
-export const look = (s: SessionInfo) => JSON.stringify([s.state, s.unread, s.exit_code, s.agent_exit, statusSig(s), taskTitle(s)]);
+export const look = (s: SessionInfo) => JSON.stringify([s.state, s.unread, s.exit_code, s.agent_exit, statusSig(s), taskTitle(s), askOf(s), waited(s)]);
 
 /**
  * Writes the session's state into its row: the state class, the label, the
@@ -203,6 +208,8 @@ export function applyLook(row: HTMLElement, s: SessionInfo) {
   if (!kept) row.appendChild(mark);
   else if (row.lastElementChild!.className !== mark.className) row.lastElementChild!.replaceWith(mark);
   else (row.lastElementChild as HTMLElement).title = mark.title;
+  // After the mark: the wait's time, and the question under the line.
+  applyAsk(row, s);
 }
 
 const STATES: SessionInfo["state"][] = ["idle", "working", "waiting", "done"];

@@ -1,4 +1,5 @@
 import { accepts, invokeAt, pageRoute } from "../platform/invoke";
+import { LINE_HEIGHT } from "./terminalFit";
 import { Channel } from "@tauri-apps/api/core";
 
 import { FitAddon } from "@xterm/addon-fit";
@@ -152,7 +153,7 @@ async function createPane(id: string): Promise<Pane> {
     theme: TERM_THEME,
     fontFamily: FONT,
     fontSize: paneFontSize(id),
-    lineHeight: 1.2,
+    lineHeight: LINE_HEIGHT,
     cursorBlink: true,
     // The daemon's snapshot holds 2000 lines. A pane shown again after it
     // was parked keeps that much, so every pane keeps that much.

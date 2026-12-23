@@ -9,6 +9,7 @@ import { clearSelection, keepRow } from "./selection";
 import { stateIcon } from "../appearance/stateIcon";
 import { DEFAULT_ACCENT, S } from "../app/state";
 import { revealSession } from "./view";
+import { showBeside } from "./skipperSplit";
 import { rollCounts } from "./tree";
 import { ledgerCounts, ledgerNeeds, ledgerWorkTitle } from "./ledger";
 import { projectSkipperOf, projectWatch, openSkiffAgent, SKIFF_AGENT_KEY, skiffAgentChoice, skiffAgentName, skiffAgentSession, skiffWatch, skipperWord } from "../app/skiffAgent";
@@ -60,7 +61,7 @@ export function skiffAgentRow(): HTMLElement {
     const a = skiffAgentChoice();
     row.dataset.key = SKIFF_AGENT_KEY;
     row.setAttribute("aria-label", t("sidebar.agentOff", { name }));
-    row.append(skipperFace(null, 24), launchIcon(a), h("span", "skiff-agent-name", name), h("span", "title", a ? t("sidebar.agentStart", { agent: a.id }) : t("sidebar.noAgentOn")));
+    row.append(skipperFace(null, 56), launchIcon(a), h("span", "skiff-agent-name", name), h("span", "title", a ? t("sidebar.agentStart", { agent: a.id }) : t("sidebar.noAgentOn")));
     row.addEventListener("click", () => {
       // The row is current before the start: newSession shows the pane only if
       // the current row has not moved while the agent starts.
@@ -83,7 +84,9 @@ export function skiffAgentRow(): HTMLElement {
   const vars = { name, title: s.title ?? agentName(s), state: t(`state.${s.state}`), watch: watch.text };
   row.setAttribute("aria-label", watch.text ? t("sidebar.agentLabelWatch", vars) : t("sidebar.agentLabel", vars));
   // Its face, 24 px and centered on the row, then the agent icon with the watcher. The state mark is at the row's end.
-  row.append(skipperFace(null, 24), agentIcon(s), h("span", "skiff-agent-name", name), h("span", "title", s.title?.replace(/^[^\p{L}\p{N}]+/u, "") ?? ""));
+  // The title shows only when it says more than the name.
+  const own = s.title?.replace(/^[^\p{L}\p{N}]+/u, "") ?? "";
+  row.append(skipperFace(null, 56), agentIcon(s), h("span", "skiff-agent-name", name), h("span", "title", own === name ? "" : own));
   // One amber count, only while ledger tasks need the person.
   const needs = ledgerNeeds();
   appendNeeds(row, needs);
@@ -152,7 +155,8 @@ export function projectSkipperRow(scope: string, s: SessionInfo): HTMLElement {
   row.append(unreadMark(row, s));
   row.addEventListener("click", () => {
     clearSelection();
-    revealSession(s.id);
+    // Beside the Skipper on screen, as the split does; else alone.
+    if (!showBeside(s.id)) revealSession(s.id);
     requestAnimationFrame(() => keepRow(s.id));
   });
   row.addEventListener("contextmenu", (e) => {

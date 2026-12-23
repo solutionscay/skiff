@@ -11,7 +11,7 @@ import { nextCard, themeBrowser, type ThemeBrowser, type ThemeFilters } from "./
 import { type Action, actionFor, isMac } from "../app/keys";
 import { editField, fieldEditKey, textField } from "../ui/fieldClipboard";
 import { mainName, type InstructionFile, type SkiffAgentSettings, type TaskType } from "../app/skiffAgent";
-import { addTaskButton, finishRow, folderRows, type SkiffAgentEdit, skippersPage, taskTable } from "./skiffAgentSettings";
+import { addTaskButton, colsRow, finishRow, folderRows, type SkiffAgentEdit, skippersPage, taskTable } from "./skiffAgentSettings";
 import { peekText } from "../terminal/peek";
 import { moveSkiffFolder } from "./skiffFolderDialog";
 import { sectionHead, tableState } from "./rowTable";
@@ -428,7 +428,7 @@ export function createSettings(onAgents: (a: AgentInfo[]) => void, onClose: () =
     const result = h("span", "set-band-count", themeResult === null ? "" : tn("settings.themeCleared", themeResult));
     result.setAttribute("role", "status");
     themeHead.append(result, reset);
-    main.append(finishRow(draw, sampleSeeds), themeHead, cards);
+    main.append(finishRow(draw, sampleSeeds), colsRow(draw), themeHead, cards);
     return main;
   }
 

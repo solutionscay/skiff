@@ -1,4 +1,6 @@
 import { h } from "../ui/dom";
+import { fitWithLayout } from "../terminal/terminal";
+import { colsLimited, MAX_COLS, setColsLimited } from "../terminal/terminalFit";
 import { picker, smallButton, switchButton, textBox, type PickEntry } from "../ui/controls";
 import { promptAction } from "../ui/confirm";
 import { showError } from "../ui/alerts";
@@ -87,6 +89,25 @@ export function finishRow(redraw: () => void, seeds: number[]): HTMLElement {
       },
     })),
     finishSamples(seeds),
+  );
+  return row;
+}
+
+/** The widest line of a pane: 96 columns, or the pane's own width. */
+export function colsRow(redraw: () => void): HTMLElement {
+  const row = h("div", "set-row set-open set-agent on set-finish");
+  row.append(
+    h("span", "c-name", t("settings.maxCols")),
+    fieldCell(picker({
+      label: t("settings.maxCols"),
+      value: colsLimited() ? "on" : "off",
+      entries: () => [{ value: "on", label: t("settings.maxCols.on", { n: MAX_COLS }) }, { value: "off", label: t("settings.maxCols.off") }],
+      pick: (v) => {
+        setColsLimited(v === "on");
+        fitWithLayout();
+        redraw();
+      },
+    })),
   );
   return row;
 }

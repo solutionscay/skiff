@@ -1,0 +1,28 @@
+# The new dark look, as a theme file. Deep navy.
+name = "Night Watch"
+color_family = "Blue"
+main_color = "#e9eef6"
+
+[terminal]
+foreground = "#d5deeb"
+background = "#060a12"
+cursor = "#d5deeb"
+cursor_foreground = "#060a12"
+selection = "#24385a"
+selection_foreground = "#ffffff"
+regular = ["#060a12", "#ff8f85", "#7fd49a", "#f0cf73", "#86b7ff", "#c3a6ff", "#7fd6e0", "#d5deeb"]
+bright = ["#5d6c84", "#ffaaa2", "#9be3b2", "#ffe08a", "#a6caff", "#d6c0ff", "#a0e6ee", "#ffffff"]
+
+[ui]
+background = "#0d1524"
+foreground = "#e9eef6"
+sidebar = "#0d1524"
+tertiary = "#080d17"
+secondary = "#152034"
+border = "#19243a"
+mutedForeground = "#6f7e95"
+sidebarForeground = "#b9c4d4"
+primary = "#e9eef6"
+working = "#8795aa"
+warning = "#ffd21f"
+destructive = "#ff7d6e"

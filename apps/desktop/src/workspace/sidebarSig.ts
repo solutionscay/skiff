@@ -19,6 +19,7 @@ import { ledgerNeeds } from "./ledger";
 import { fleetScope, projectSkipperOf, skiffAgentChoice, skiffAgentFolder, skiffAgentName, skiffAgentSession, skiffWatch } from "../app/skiffAgent";
 import { groupColor, look } from "./sessionRows";
 import { skipperSig } from "./skipperRows";
+import { asksSig, memberSig } from "./crewRail";
 
 let lastProjects: Project[] | null = null;
 let lastGroups: Group[] | null = null;
@@ -105,7 +106,7 @@ export function sidebarSig(index: LineIndex): { all: string; parts: Map<string, 
     const bare = bareWorktree(p);
     const lines = bare ? worktreeLines(bare, index) : [];
     const bareEmpty = bare ? !lines.length && !skipper && !showsFiles(p) && !(showsChanges(p) && hasChanges(bare)) : false;
-    parts.set(k, JSON.stringify([base, projects[i].slice(0, -1), p.worktrees.map((w) => w.path), bare?.path, bareEmpty, open, p.name === S.selectedProject, skipper, open ? null : looksUnder.get(k) ?? null]));
+    parts.set(k, JSON.stringify([base, projects[i].slice(0, -1), p.worktrees.map((w) => w.path), bare?.path, bareEmpty, open, p.name === S.selectedProject, skipper, open ? null : looksUnder.get(k) ?? null, memberSig(p), open ? null : asksSig(p)]));
     for (const w of p.worktrees) {
       const wtLines = worktreeLines(w, index);
       const ids = wtLines.flatMap((l) => l.group ? [l.group.id] : "session" in l ? [l.session.id] : [l.pointer.id]);
@@ -116,7 +117,7 @@ export function sidebarSig(index: LineIndex): { all: string; parts: Map<string, 
     listGen, appliedTheme(), S.selectedProject, folded.keys(), S.projects.map(shows), hiddenSig(), outsideSig(),
     S.selection, S.renamingSession, S.renaming?.id ?? null, rows, groups, projects, agent,
     S.projects.map((p) => faceSig(p.name)), treeSections().map((sec) => sec.fleet ? faceSig(fleetScope(sec.fleet)) : null),
-    S.dataState, S.dataNote,
+    S.dataState, S.dataNote, S.projects.map((p) => [memberSig(p), asksSig(p)]),
   ]);
   return { all, parts, looks: looksUnder };
 }

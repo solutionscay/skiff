@@ -1,4 +1,6 @@
 import type { SessionInfo } from "../platform/types";
+import { isLight, mix, readable } from "../appearance/colors";
+import { paneLook } from "../appearance/themes";
 import { agentIcon, agentKind } from "../appearance/agentIcon";
 import { slotHead } from "../workspace/canvas";
 import { isSlot } from "../workspace/layoutSlots";
@@ -48,6 +50,15 @@ export function paneHead(id: string, head: HTMLElement, cell: HTMLElement) {
   const s = sessions.get(id);
   const at = s ? place(s) : null;
   cell.style.setProperty("--pc", accent(at?.project));
+  // The head wears the terminal's own ground and text: the pane reads as one sheet.
+  const wear = paneLook(id);
+  if (wear && cell.dataset.wear !== wear.background + wear.foreground) {
+    cell.dataset.wear = wear.background + wear.foreground;
+    cell.style.setProperty("--tb", wear.background);
+    cell.style.setProperty("--tf", isLight(wear.background) ? readable(wear.foreground, [wear.background], 7) : wear.foreground);
+    cell.style.setProperty("--tf-2", mix(wear.foreground, wear.background, 0.38));
+    cell.style.setProperty("--t-rule", mix(wear.background, wear.foreground, 0.1));
+  }
   cell.classList.toggle("focused", id === S.focused);
   // A session picked in the list shows in its pane too, so a picked pair reads as one.
   cell.classList.toggle("selected", S.selection.includes(id));

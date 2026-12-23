@@ -25,6 +25,12 @@
   --state-waiting-text: #ffcf8a;
   --state-waiting-bg: #2a1f0e;
   --state-waiting-rule: #6b4a17;
+  /* Needs you, as a fill (appearance/appTheme.ts sets them per theme): the flag's own color, the band it lies in,
+     the band's edge, and the text that reads on the band. */
+  --flag: #ffd21f;
+  --flag-wash: #2a2408;
+  --flag-edge: #8a7411;
+  --band-ink: #ffffff;
   --state-working: #6b9cff;
   --state-done: #9aa3ae;
   --state-idle: #7d8794;
@@ -53,6 +59,6 @@
   --motion-move: 120ms;
   --motion-ease: cubic-bezier(.2, .6, .2, 1);
   --row: calc(40 * var(--u));
-  --font: "IBM Plex Sans", system-ui, sans-serif;
+  --font: "Inter", system-ui, sans-serif;
   --mono: "JetBrains Mono", "Fira Code", ui-monospace, monospace;
 }

@@ -46,7 +46,7 @@ test("pane fits share one frame, read before writes and reuse observer sizes and
         const p = {
           el: { isConnected: true, parentElement: host },
           term: {
-            element: { parentElement: {} },
+            element: { parentElement: {}, style: {} },
             options: { fontFamily: "mono", fontSize: 13 }, cols: 80, rows: 24,
             _core: {
               _charSizeService: chars,

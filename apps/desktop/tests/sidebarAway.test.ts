@@ -131,6 +131,8 @@ function app() {
     "../appearance/appTheme": { ink: (c: string) => c },
     "../appearance/themes": { appliedTheme: () => "dark", ownTheme: () => null, signatureColor: () => "#000" },
     "./skipperFace": { faceSig: () => null },
+    "./crewRail": { memberHead: (_p: unknown, name: unknown) => [name], askRows: () => null, memberSig: () => [], asksSig: () => [] },
+    "./crewAsk": { applyAsk() {}, askOf: () => "", waited: () => "", askHeight: () => 0 },
     "./changes": { showsChanges: () => false },
     "./files": { showsFiles: () => false },
     "../ui/dom": { $: () => side, button: (cls: string, text: string) => h("button", cls, text), h },

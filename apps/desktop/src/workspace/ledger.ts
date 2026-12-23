@@ -133,6 +133,16 @@ function wanted(): boolean {
   return !!owner() && !(token && token !== ours);
 }
 
+/** Opens the panel on a tab, from the rail's foot. */
+export function showLedger(next: Tab) {
+  setTab(next);
+  if (folded && ledgerShown()) return toggleLedger();
+  render();
+}
+
+/** How many schedules the Schedules tab lists. */
+export const scheduleCount = () => shownSchedules(null).length;
+
 /** The panel is on screen: focus mode keeps it, maximize hides it. The fold acts only then. */
 export function ledgerShown(): boolean {
   return wanted() && !S.maximized;

@@ -1,4 +1,4 @@
-/* The tree (#87): fleets head sections, projects are 40px rows, worktrees, groups and sessions follow. No project bars. */
+/* The tree (#87): fleets head sections, projects are 72px member heads (crew.css), worktrees, groups and sessions follow. No project bars. */
 .tree-head {
   height: calc(20 * var(--u)); width: 100%; flex-shrink: 0;
   display: flex; align-items: center; gap: calc(6 * var(--u));
@@ -20,10 +20,10 @@
 .wt-pick > :is(.wt-diff, .change-counts) ~ .chev { margin-left: 0; }
 
 .tree-project { display: flex; flex-direction: column; flex-shrink: 0; }
-.project-row { height: var(--row); flex-shrink: 0; display: flex; align-items: stretch; }
+.project-row { height: calc(72 * var(--u)); flex-shrink: 0; display: flex; align-items: stretch; }
 .project-pick {
   flex-grow: 1; min-width: 0;
-  display: flex; align-items: center; gap: calc(8 * var(--u)); padding: 0 calc(8 * var(--u)) 0 calc((16 + var(--fi)) * var(--u));
+  display: flex; align-items: center; gap: calc(14 * var(--u)); padding: 0 calc(8 * var(--u)) 0 calc((20 + var(--fi)) * var(--u));
   border: 0; background: transparent; text-align: left; color: var(--text);
 }
 /* Hover and press light the whole row, its + and menu included, never the name button alone. */
@@ -39,7 +39,7 @@
 }
 .tree-icon:has(img) { background: transparent; }
 .tree-icon img { width: calc(16 * var(--u)); height: calc(16 * var(--u)); object-fit: contain; }
-.project-row .project-name { flex-grow: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(13px * var(--zoom, 1)); color: var(--text); }
+.project-row .project-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(17px * var(--zoom, 1)); font-weight: 600; letter-spacing: -0.01em; color: var(--text); }
 /* A project Skiff cannot read: one alert glyph at the row's end, before the rollup and the chevron. Its tooltip has the detail. */
 .project-alert { width: calc(20 * var(--u)); height: calc(20 * var(--u)); flex-shrink: 0; display: flex; align-items: center; justify-content: center; color: var(--error); }
 .project-alert svg { width: calc(14 * var(--u)); height: calc(14 * var(--u)); }
@@ -62,13 +62,12 @@ body.kbd #sidebar-scroll .project-row:has(> .project-pick.current:focus) { outli
    Changes and Files put their glyph on the same line as the session icons. No space between rows anywhere. */
 /* --fi: in a section box, the box's inset and frame take 8 of the indent. Loose projects sit at the box edge.
    A fleet's projects sit 10 further in, past the fleet Skipper's face, so they read as the fleet's, not the Skipper's siblings. */
-.tree-project { --fi: 0; --in: calc(44 + var(--fi)); }
-:is(#sidebar-scroll, .host-tree) > .tree-kids > .tree-project { --fi: -8; }
-:is(#sidebar-scroll, .host-tree) > .tree-kids[data-kids] > .tree-project { --fi: 2; }
-.tree-project .wt { --in: calc(66 + var(--fi)); padding-bottom: 0; box-shadow: none; }
+.tree-project { --fi: 0; --in: calc(62 + var(--fi)); }
+:is(#sidebar-scroll, .host-tree) > .tree-kids[data-kids] > .tree-project { --fi: 10; }
+.tree-project .wt { --in: calc(82 + var(--fi)); padding-bottom: 0; box-shadow: none; }
 .tree-project .wt.selected { box-shadow: none; }
 .tree-project .wt-row, .tree-project .files-head { background: transparent; }
-.tree-project .wt-pick { padding-left: calc((44 + var(--fi)) * var(--u)); }
+.tree-project .wt-pick { padding-left: calc((62 + var(--fi)) * var(--u)); }
 .tree-project .sessions-block { height: auto !important; }
 .tree-project .session-row { padding-left: calc(var(--in) * var(--u)); }
 .tree-project .session-row.nested { padding-left: calc((var(--in) + 20) * var(--u)); }
@@ -84,27 +83,22 @@ body.kbd #sidebar-scroll .project-row:has(> .project-pick.current:focus) { outli
 
 .tree-kids { display: flex; flex-direction: column; }
 
-/* Grouping: each section (Projects, each fleet, Other) is one box. A 1px --rule-strong frame on the panel color,
-   8px in from the panel's edges, with an 8px dark gutter between boxes. The head is a plain 40px row in the box;
-   the head draws the frame's top and sides, the rows under it the sides and bottom. No wrapper: the blocks stay keyed.
-   Projects in a box part with a 1px rule, the first one from the head too. Worktree rows keep the 20px child grid. */
+/* Grouping: each section (Projects, each fleet, Other) is a quiet 28px head and the rows under it. No frame and
+   no rule: space parts the sections and the crew members. No wrapper: the blocks stay keyed.
+   Worktree rows keep the 20px child grid. */
 :is(#sidebar-scroll, .host-tree):has(> .tree-head) { padding-bottom: calc(8 * var(--u)); }
 :is(#sidebar-scroll, .host-tree) > .tree-head {
-  width: auto; height: var(--row); margin: calc(8 * var(--u)) calc(8 * var(--u)) 0; padding: 0 0 0 calc(8 * var(--u)); align-items: center;
-  background: var(--head);
-  border: 1px solid var(--rule-strong);
+  width: auto; height: calc(28 * var(--u)); margin: calc(8 * var(--u)) 0 0; padding: 0 0 0 calc(16 * var(--u)); align-items: center;
 }
-:is(#sidebar-scroll, .host-tree) > .tree-head:has(+ :is(.tree-kids, .sessions-block)) { border-bottom: 0; }
 :is(#sidebar-scroll, .host-tree) > .tree-head + :is(.tree-kids, .sessions-block) {
-  margin: 0 calc(8 * var(--u)); background: var(--item);
-  border: 1px solid var(--rule-strong); border-top: 0;
+  margin: 0;
 }
 /* Other's rows set their own height: the frame goes outside it. */
 :is(#sidebar-scroll, .host-tree) > .tree-head + .sessions-block { box-sizing: content-box; }
 /* The + fills its cell, from frame to frame, against the right edge. */
 :is(#sidebar-scroll, .host-tree) > .tree-head .tree-head-add { height: auto; align-self: stretch; margin-bottom: 0; }
 :is(#sidebar-scroll, .host-tree) > .tree-head .tree-head-add:hover { background: var(--hover); }
-.tree-kids > .tree-project { border-top: 1px solid var(--rule); }
+.tree-kids > .tree-project { position: relative; }
 .tree-project .wt-row { height: calc(20 * var(--u)); background: transparent; }
 .tree-project .wt-pick { font-size: calc(12px * var(--zoom, 1)); }
 .tree-project .wt-row .wt-plus { height: calc(20 * var(--u)); }
@@ -159,8 +153,16 @@ body.dragging-tree, body.dragging-tree * { cursor: grabbing !important; user-sel
 /* The Skiff agent (#95): one session row above the projects, in line with the section heads. */
 /* The Skiff agent: a full row, flush at the top, above the section boxes. Its own --rule-strong line closes it.
    It takes the Admiral's size in the Skippers list: a 60px tinted row with a 40px face, 13px words. */
-.session-row.skiff-agent-row { height: calc(60 * var(--u)); gap: calc(10 * var(--u)); padding-left: calc(12 * var(--u)); border-bottom: 1px solid var(--rule-strong); }
-.skiff-agent-row > .skipper-face { width: calc(40 * var(--u)); height: calc(40 * var(--u)); }
+.session-row.skiff-agent-row {
+  height: calc(84 * var(--u)); padding: 0 calc(12 * var(--u)) 0 calc(20 * var(--u)); position: relative;
+  display: grid; grid-template-columns: calc(56 * var(--u)) minmax(0, 1fr); grid-template-rows: 1fr 1fr; grid-auto-flow: column; grid-auto-columns: auto; column-gap: calc(14 * var(--u)); row-gap: calc(2 * var(--u));
+}
+.skiff-agent-row > * { grid-row: 1 / 3; align-self: center; }
+.skiff-agent-row > .skipper-face { grid-column: 1; width: calc(56 * var(--u)); height: calc(56 * var(--u)); position: relative; z-index: 1; }
+.skiff-agent-row > .skiff-agent-name { grid-column: 2; grid-row: 1; align-self: end; font-size: calc(17px * var(--zoom, 1)); font-weight: 600; letter-spacing: -0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.skiff-agent-row > .title { grid-column: 2; grid-row: 2; align-self: start; }
+/* One mark on a crew row: the state. The agent's own icon is in the pane's head. */
+:is(.skiff-agent-row, .project-skipper-row) > .agent-icon { display: none; }
 /* The size ladder, as h1 to p: Admiral 60px row, 40px face, 15px name; fleet Skipper 40, 28, 14px;
    project Skipper 30, 20, 13px; session rows 20px with 12px words. */
 .skiff-agent-row .skiff-agent-name { flex-shrink: 0; color: var(--text); }

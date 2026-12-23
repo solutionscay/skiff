@@ -18,6 +18,29 @@ interface Box {
   paddingY: number;
 }
 
+/** A pane's line height. A line of text has air above and under it; box-drawing glyphs still join, because xterm draws them to the cell's full height. */
+export const LINE_HEIGHT = 1.5;
+
+/** The widest line of a pane, in columns, while the limit is on. A wider pane centers its text. */
+export const MAX_COLS = 96;
+const MAX_KEY = "skiff.maxCols";
+let limit = (() => {
+  try {
+    return localStorage.getItem(MAX_KEY) !== "0";
+  } catch {
+    return true;
+  }
+})();
+export const colsLimited = () => limit;
+export function setColsLimited(on: boolean) {
+  limit = on;
+  try {
+    localStorage.setItem(MAX_KEY, on ? "1" : "0");
+  } catch {
+    /* the choice lasts for this run */
+  }
+}
+
 /** Observe the terminal's content box, so a fit never forces a size read. */
 export class TerminalFitter {
   private boxes = new Map<Terminal, Box>();
@@ -87,7 +110,14 @@ export class TerminalFitter {
     if (!(cell.width > 0 && cell.height > 0)) return;
     // Match FitAddon's rounding, minimum grid and default scrollbar width.
     const scrollbar = o.scrollback === 0 ? 0 : (o.overviewRuler?.width || 14);
-    const cols = Math.max(2, Math.floor((Math.floor(box.size.width) - box.paddingX - scrollbar) / cell.width));
+    const room = Math.floor(box.size.width) - box.paddingX - scrollbar;
+    let cols = Math.max(2, Math.floor(room / cell.width));
+    // The limit: a wider pane keeps MAX_COLS and centers them. The margin is on xterm's own
+    // element, so the observed box keeps its size and the next read gives the same grid.
+    const side = limit && cols > MAX_COLS ? Math.floor((room - MAX_COLS * cell.width) / 2) : 0;
+    if (side) cols = MAX_COLS;
+    const margin = side ? `${side}px` : "";
+    if (term.element.style.marginLeft !== margin) term.element.style.marginLeft = margin;
     const rows = Math.max(1, Math.floor((Math.floor(box.size.height) - box.paddingY) / cell.height));
     if (Number.isFinite(cols) && Number.isFinite(rows)) return { cols, rows };
   }

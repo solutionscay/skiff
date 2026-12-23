@@ -44,6 +44,9 @@ pub const DEFAULT_THEME: &str = "builtin:foot";
 
 const BUILTIN: &[(&str, &str)] = &[
     ("foot", include_str!("../themes/foot.toml")),
+    // The crew look's two themes: a light room with a light terminal, and deep navy.
+    ("first-light", include_str!("../themes/first-light.toml")),
+    ("night-watch", include_str!("../themes/night-watch.toml")),
     ("default", include_str!("../themes/default.toml")),
     ("neon-tropic", include_str!("../themes/neon-tropic.toml")),
     ("moonlight", include_str!("../themes/moonlight.toml")),
@@ -405,9 +408,9 @@ mod tests {
         assert_eq!(t.background, "#08001a");
         assert_eq!(t.palette.len(), 16);
         assert_eq!(t.palette[9], "#ff1111");
-        assert_eq!(builtin_count(), 50);
+        assert_eq!(builtin_count(), 52);
         let (foot_set, quiet): (Vec<_>, Vec<_>) = list().into_iter().filter(|t| t.source == "built-in").partition(|t| t.ui.is_none());
-        assert_eq!(quiet.len(), 16);
+        assert_eq!(quiet.len(), 18);
         for theme in &quiet {
             assert!(theme.color_family.is_some(), "{}", theme.name);
             assert!(theme.main_color.is_some(), "{}", theme.name);

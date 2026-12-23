@@ -40,9 +40,10 @@ export const parseFinish = (v: unknown): Finish => (FINISHES.includes(v as Finis
  * color comes out grey: the swatches stay out of the pale end.
  */
 export const AVATAR_SWATCHES: readonly string[] = [
-  "#ff4f4f", "#ff8a3d", "#ffbf2e", "#a8d930", "#3fcf7a", "#24c9b4",
-  "#3cb4f5", "#4f7fff", "#8466ff", "#b35cff", "#f25fd0", "#ff5f94",
+  "#e5484d", "#f1600d", "#2a9d4b", "#1b8fe8", "#4a6cf0", "#7a5cf0", "#a14fd6", "#dc3fa6", "#ee4380",
 ];
+/** The Admiral's band: one teal in every theme, so he is the same everywhere. It is no crew color. */
+export const ADMIRAL_BAND = "#1f9e97";
 
 /** A stored avatar color: "#rrggbb" in lower case, else null. */
 export const parseAvatarColor = (v: unknown): string | null =>
@@ -78,7 +79,7 @@ export function avatarColor(name: string, stored: string | null, themeColor: str
   return AVATAR_SWATCHES[(near + (h % 3) - 1 + n) % n];
 }
 
-const FILL = "color-mix(in srgb, var(--pc, var(--project-default)) 85%, #000)";
+const FILL = "var(--pc, var(--project-default))";
 const VISOR = "#192230";
 
 /** Bodies, each with the height of its eye line. A round 3-unit stroke softens every corner. */
@@ -234,8 +235,8 @@ export const finishDefs = () => `<svg id="${FINISH_DEFS_ID}" width="0" height="0
 </radialGradient>
 <!-- WebKitGTK blends these in linear light: #bcbcbc, not #808080, changes nothing. Plush (overlay): lit top-left over it, neutral through the middle, a dark rim. -->
 <radialGradient id="sk-shade-plush" gradientUnits="userSpaceOnUse" cx="13.5" cy="11.5" r="17.5">
-  <stop offset="0" stop-color="#ffffff"/><stop offset=".3" stop-color="#d8d8d8"/><stop offset=".55" stop-color="#bcbcbc"/>
-  <stop offset=".8" stop-color="#8c8c8c"/><stop offset="1" stop-color="#4a4a4a"/>
+  <stop offset="0" stop-color="#d6d6d6"/><stop offset=".3" stop-color="#c8c8c8"/><stop offset=".55" stop-color="#bcbcbc"/>
+  <stop offset=".8" stop-color="#a4a4a4"/><stop offset="1" stop-color="#6a6a6a"/>
 </radialGradient>
 <filter id="sk-gummy" x="-25%" y="-25%" width="150%" height="160%" color-interpolation-filters="sRGB">
   <feGaussianBlur in="SourceAlpha" stdDeviation="1.6" result="soft"/>
@@ -265,19 +266,19 @@ export const finishDefs = () => `<svg id="${FINISH_DEFS_ID}" width="0" height="0
   <feMerge><feMergeNode in="shadow"/><feMergeNode in="body"/></feMerge>
 </filter>
 <filter id="sk-plush" x="-30%" y="-30%" width="160%" height="160%" color-interpolation-filters="sRGB">
-  <feTurbulence type="fractalNoise" baseFrequency="1.15" numOctaves="4" seed="11" result="noise"/>
-  <feDisplacementMap in="SourceGraphic" in2="noise" scale="6" xChannelSelector="R" yChannelSelector="G" result="far"/>
+  <feTurbulence type="fractalNoise" baseFrequency=".42" numOctaves="2" seed="11" result="noise"/>
+  <feDisplacementMap in="SourceGraphic" in2="noise" scale="3.4" xChannelSelector="R" yChannelSelector="G" result="far"/>
   <feGaussianBlur in="far" stdDeviation=".8" result="far2"/>
   <feComponentTransfer in="far2" result="fluff1"><feFuncA type="linear" slope=".55"/></feComponentTransfer>
-  <feDisplacementMap in="SourceGraphic" in2="noise" scale="4.2" xChannelSelector="G" yChannelSelector="R" result="long"/>
+  <feDisplacementMap in="SourceGraphic" in2="noise" scale="2.6" xChannelSelector="G" yChannelSelector="R" result="long"/>
   <feGaussianBlur in="long" stdDeviation=".35" result="fluff2"/>
-  <feDisplacementMap in="SourceGraphic" in2="noise" scale="2" xChannelSelector="R" yChannelSelector="G" result="core"/>
+  <feDisplacementMap in="SourceGraphic" in2="noise" scale="1.6" xChannelSelector="R" yChannelSelector="G" result="core"/>
   <feGaussianBlur in="core" stdDeviation=".15" result="core2"/>
   <feMerge result="fluff"><feMergeNode in="fluff1"/><feMergeNode in="fluff2"/><feMergeNode in="core2"/></feMerge>
-  <feTurbulence type="fractalNoise" baseFrequency="1.3 .9" numOctaves="2" seed="5" result="grain"/>
+  <feTurbulence type="fractalNoise" baseFrequency=".55 .5" numOctaves="3" seed="5" result="grain"/>
   <feColorMatrix in="grain" type="saturate" values="0" result="gg"/>
-  <feGaussianBlur in="gg" stdDeviation=".2" result="gb"/>
-  <feComponentTransfer in="gb" result="g"><feFuncR type="linear" slope=".55" intercept=".22"/><feFuncG type="linear" slope=".55" intercept=".22"/><feFuncB type="linear" slope=".55" intercept=".22"/></feComponentTransfer>
+  <feGaussianBlur in="gg" stdDeviation=".35" result="gb"/>
+  <feComponentTransfer in="gb" result="g"><feFuncR type="linear" slope="1.5" intercept="-.25"/><feFuncG type="linear" slope="1.5" intercept="-.25"/><feFuncB type="linear" slope="1.5" intercept="-.25"/></feComponentTransfer>
   <!-- The grain on top of the color: in2 is the backdrop. The other way the grey grain is the base and the color only tints it. -->
   <feBlend in="g" in2="fluff" mode="soft-light" result="furred"/>
   <feComposite in="furred" in2="fluff" operator="in" result="toy"/>

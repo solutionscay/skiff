@@ -5,20 +5,21 @@ import type { SessionInfo } from "../platform/types";
 import { agentFailed } from "../workspace/model";
 import { reportedFailed, statusNote } from "../workspace/programStatus";
 
-export const SKIFF = '<path d="M2 15h20l-4 5H6z"></path><path d="M12 15V3l7 10h-7"></path>';
-export const BELL = '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"></path><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"></path>';
-const OK = '<circle cx="12" cy="12" r="10"></circle><path d="M8 12l3 3 5-6"></path>';
-export const FLAG = '<path d="M5 21V4"></path><path d="M5 4h13l-3 4.5 3 4.5H5"></path>';
-export const FAILED = '<circle cx="12" cy="12" r="10"></circle><path d="M9 9l6 6M15 9l-6 6"></path>';
+// One still mark for each state. The shape tells the state, so a theme with one text color still reads.
+/** Working: three quarters of a ring. */
+export const SKIFF = '<path d="M12 3.5a8.5 8.5 0 1 0 8.5 8.5"></path>';
+/** Waits for the person: the flag. Its pennant takes the theme's flag color. */
+export const BELL = '<path d="M5 21.5V2.5"></path><path class="pennant" d="M5 3.5h15l-4 5 4 5H5z"></path>';
+const OK = '<path d="M4.5 12.5l5 5L20 6.5"></path>';
+/** A turn or a result nobody read yet: a solid dot. */
+export const FLAG = '<circle class="solid" cx="12" cy="12" r="6.5"></circle>';
+/** Failed: the one solid triangle. */
+export const FAILED = '<path class="solid" d="M12 2.5l10.5 18.5h-21z"></path><path class="cut" d="M12 9.5v5"></path><path class="cut" d="M12 17.6v.1"></path>';
 
+/** The working mark. It is still: a loop here costs a full window copy for each frame on WebKitGTK. */
 export function workingIcon(): HTMLElement {
   const el = h("span", "busy");
   el.appendChild(icon(SKIFF));
-  // The sidebar is rebuilt while a session streams output. Start a replacement
-  // icon at the elapsed animation phase, rather than its static first frame.
-  const now = performance.now();
-  el.style.setProperty("--water-delay", `${-(now % 600)}ms`);
-  el.style.setProperty("--skiff-delay", `${-(now % 1200)}ms`);
   return el;
 }
 

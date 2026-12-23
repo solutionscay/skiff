@@ -11,7 +11,7 @@ import { accepts, hostStore, invoke, invokeAt, pageRoute, routeOf, withinHost, t
 import { showError } from "../ui/alerts";
 import { render } from "../app/renderRequest";
 import { S, sessions } from "../app/state";
-import { currentProject, place } from "../app/stateQueries";
+import { currentProject, place, shownIds } from "../app/stateQueries";
 import { panes, type Pane } from "../terminal/terminalState";
 import { skiffAgentSession } from "../app/skiffAgent";
 import { t } from "../i18n";
@@ -175,11 +175,26 @@ export function applyThemes() {
   }
 }
 
+/** A pane without the keys, beside another one, steps back. */
+const steppedBack = (id: string) => S.focused !== id && S.focused !== null && shownIds().length > 1 && shownIds().includes(id);
+
+/**
+ * The theme a pane wears. A pane that steps back moves its ground a little
+ * toward its own text color. The text keeps its color, so it stays readable.
+ * The pane's head wears the same ground and text (paneHeader.ts).
+ */
+export function paneLook(id: string): TerminalTheme | null {
+  const base = S.themes.find((x) => x.id === themeIdFor(sessions.get(id))) ?? S.themes.find((x) => x.id === DEFAULT_THEME);
+  if (!base) return null;
+  return steppedBack(id) ? { ...base, background: mix(base.background, base.foreground, 0.05) } : base;
+}
+
 /** Set the first theme before xterm opens and builds its DOM rows. */
 export function applyPaneTheme(id: string, pane: Pane) {
-  const want = themeIdFor(sessions.get(id));
+  const back = steppedBack(id);
+  const want = themeIdFor(sessions.get(id)) + (back ? "|back" : "");
   if (pane.theme === want) return;
-  const t = S.themes.find((x) => x.id === want) ?? S.themes.find((x) => x.id === DEFAULT_THEME);
+  const t = paneLook(id);
   if (!t) return;
   pane.theme = want;
   pane.term.options.theme = xtermTheme(t);

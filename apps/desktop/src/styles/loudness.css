@@ -18,13 +18,13 @@
 .mission-side-head { font-weight: 500; letter-spacing: 0; text-transform: none; color: var(--text-3); }
 
 /* ---- 3. Frames: the same boxes, drawn in the quiet rule, on the frame ground ---- */
-:is(#sidebar-scroll, .host-tree):has(> .tree-head) { background: var(--frame); }
+:is(#sidebar-scroll, .host-tree):has(> .tree-head) { background: var(--item); }
 :is(#sidebar-scroll, .host-tree) > .tree-head { border-color: var(--rule); color: var(--text-3); }
 :is(#sidebar-scroll, .host-tree) > .tree-head + :is(.tree-kids, .sessions-block) { border-color: var(--rule); }
 .session-row.skiff-agent-row { background-color: var(--item); border-bottom-color: var(--rule); }
 
 /* ---- 4. Names: the size ladder stays, one step down in weight ---- */
-.skiff-agent-row .skiff-agent-name { font-size: calc(14px * var(--zoom, 1)); font-weight: 500; }
+.project-skipper-row .skiff-agent-name { font-size: calc(13px * var(--zoom, 1)); font-weight: 500; }
 .project-skipper-row .skiff-agent-name { font-size: calc(13px * var(--zoom, 1)); font-weight: 500; }
 .tree-project .project-skipper-row .skiff-agent-name { font-weight: 500; }
 .project-row .project-name { font-weight: 500; }
@@ -52,7 +52,7 @@
 
 /* ---- 8. Panes: the title drops to body size, the head loses its tint ---- */
 .cell-head .title { font-size: calc(13px * var(--zoom, 1)); }
-.cell.focused .cell-head { background-color: color-mix(in srgb, var(--pc) 5%, var(--head)); }
+
 .cell-head.st-waiting .title { font-weight: 600; }
 #statusbar { color: var(--text-3); }
 
@@ -66,3 +66,13 @@
 .mission-cluster-head { border-bottom-color: var(--rule); background: var(--bg-raised); font-weight: 500; color: var(--text-2); }
 .mission-card .head { background: color-mix(in srgb, var(--pc) 6%, var(--bg-panel)); }
 .mission-card .t { font-weight: 400; }
+
+/* Needs you: the one filled band, in the flag's colors (appTheme.ts --flag, --flag-wash, --band-ink). */
+.session-row.st-waiting .title { font-weight: 600; }
+.session-row .unread, .cell-head .unread { color: var(--text); }
+.cell-head.st-waiting { background-color: var(--flag-wash); box-shadow: inset calc(3 * var(--u)) 0 0 var(--flag); }
+.cell-head.st-waiting :is(.title, .status-note) { color: var(--band-ink); }
+#topbar .nx-waiting { background-color: transparent; box-shadow: none; color: var(--text); }
+#topbar .nx-waiting .num { color: var(--text); }
+.roll-working { color: var(--text-3); }
+.roll-waiting { color: var(--text); }

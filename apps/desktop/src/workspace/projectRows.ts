@@ -12,13 +12,14 @@ import { collapsed, removeErrors, removing, S } from "../app/state";
 import { accent } from "../app/stateQueries";
 import { selectWorktree } from "./view";
 import { dragTree } from "./treeDrag";
-import { bareWorktree, isOpen, projectBadge, projectKey, rollup, toggleRow } from "./tree";
+import { bareWorktree, isOpen, projectKey, toggleRow } from "./tree";
 import { render } from "../app/renderRequest";
 import { projectSkipperOf } from "../app/skiffAgent";
 import { t } from "../i18n";
 import { sessionBlock } from "./sessionRows";
 import { projectSkipperRow, skipperSig } from "./skipperRows";
 import { errorMark } from "./projectError";
+import { askRows, memberHead } from "./crewRail";
 
 export function errorRow(text: string): HTMLElement {
   const row = h("div", "error-row", text);
@@ -51,10 +52,9 @@ export function projectBlock(p: Project, index: LineIndex): HTMLElement {
   if (!empty) pick.setAttribute("aria-expanded", String(open));
   const fold = h("span", "tree-fold");
   if (!empty) fold.appendChild(chevron(open));
-  pick.append(projectBadge(p), h("span", "project-name", p.name));
+  // The member head: the Skipper's face, the name, what it works on, and one count.
+  pick.append(...memberHead(p, h("span", "project-name", p.name)));
   if (p.error) pick.appendChild(errorMark(p));
-  const roll = open ? null : rollup([p]);
-  if (roll) pick.appendChild(roll);
   if (!empty) pick.appendChild(fold);
   // A click opens or folds the project, as on a fleet head. Its sessions open from their rows.
   if (!empty) pick.addEventListener("click", () => toggleRow(key, render));
@@ -74,6 +74,9 @@ export function projectBlock(p: Project, index: LineIndex): HTMLElement {
     projectMenu(p, e.clientX, e.clientY);
   });
   block.appendChild(head);
+  // Folded: the questions of its agents that wait stay in sight, at the member.
+  const asks = open ? null : askRows(p);
+  if (asks) block.appendChild(asks);
   if (!open || empty) return block;
 
   const kids = h("div", "tree-kids");

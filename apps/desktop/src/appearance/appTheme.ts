@@ -44,6 +44,7 @@ const VARS = [
   "--text", "--text-2", "--text-3", "--text-dim",
   "--state-working", "--state-waiting", "--state-waiting-text", "--state-waiting-bg", "--state-waiting-rule",
   "--state-done", "--state-idle", "--error", "--project-default", "--accent",
+  "--flag", "--flag-wash", "--flag-edge", "--band-ink",
   "--hover", "--press",
   "--error-bg", "--error-bg-hover", "--error-rule", "--error-text",
   "--danger", "--danger-hover", "--danger-text", "--ok", "--scrim", "--on-working", "--watch", "--rank",
@@ -137,6 +138,7 @@ function themeVars(t: TerminalTheme): Record<string, string> {
   set["--sel"] = mix(set["--item"], set["--text"], lightScheme ? 0.1 : 0.12);
   set["--sel-bar"] = set["--text"];
   Object.assign(set, alerts(set, t.palette[2]));
+  Object.assign(set, flag(set, t.ui?.warning ?? t.palette[3]));
   // The watcher's teal takes the theme's cyan.
   set["--watch"] = legible(t.palette[6], 3);
   // The Skiff agent's rank stripes: the theme's yellow, toward the text, off the waiting amber.
@@ -147,6 +149,34 @@ function themeVars(t: TerminalTheme): Record<string, string> {
   set["--hover"] = lightScheme ? "rgba(0, 0, 0, 0.05)" : "rgba(255, 255, 255, 0.05)";
   set["--press"] = lightScheme ? "rgba(0, 0, 0, 0.09)" : "rgba(255, 255, 255, 0.09)";
   return set;
+}
+
+/** `c` with its hue kept, lightness 0.5 to 0.6 and saturation 0.9 or more: a color for a fill, not for text. */
+function fill(c: string): string {
+  if (!/^#[0-9a-f]{6}/i.test(c)) return c;
+  const n = parseInt(c.slice(1, 7), 16);
+  const [r, g, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((x) => x / 255);
+  const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min, l = (max + min) / 2;
+  const sat = d ? d / (1 - Math.abs(2 * l - 1)) : 0;
+  const hue = !d ? 0 : (max === r ? ((g - b) / d + 6) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4) * 60;
+  const L = Math.min(0.6, Math.max(0.5, l)), S = Math.max(0.9, sat), C = (1 - Math.abs(2 * L - 1)) * S;
+  const X = C * (1 - Math.abs(((hue / 60) % 2) - 1)), m = L - C / 2;
+  const [R, G, B] = hue < 60 ? [C, X, 0] : hue < 120 ? [X, C, 0] : hue < 180 ? [0, C, X] : hue < 240 ? [0, X, C] : hue < 300 ? [X, 0, C] : [C, 0, X];
+  return "#" + [R, G, B].map((x) => Math.round((x + m) * 255).toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * "Needs you" as a fill. The waiting color above is pushed to 3:1, as text
+ * must be, so a light theme's yellow turns brown. A band needs to stand off
+ * its surface, not to be readable: the theme's warning hue at a flag's
+ * lightness, washed into the item until the band shows, and the text pushed
+ * until it reads on the band.
+ */
+function flag(v: Record<string, string>, warning: string): Record<string, string> {
+  const raw = fill(warning), item = v["--item"];
+  let k = lightScheme ? 0.2 : 0.22, wash = mix(item, raw, k);
+  while (contrast(wash, item) < 1.13 && k < 0.6) wash = mix(item, raw, (k += 0.04));
+  return { "--flag": raw, "--flag-wash": wash, "--flag-edge": mix(item, raw, lightScheme ? 0.75 : 0.6), "--band-ink": readable(v["--text"], [wash], 7) };
 }
 
 /** Lightness for sorting: a lighter color stands further from black. */

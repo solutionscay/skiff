@@ -15,7 +15,7 @@
  * So a Host switch changes no face.
  */
 import { allRoutes, invoke, invokeAt, pageRoute } from "../platform/invoke";
-import { admiralAvatar, AVATAR_SWATCHES, avatarColor, hash, avatarStyle, DEFAULT_FINISH, FINISH_DEFS_ID, finishDefs, parseFinish, skipperAvatar, type Finish } from "../appearance/skipperAvatar";
+import { ADMIRAL_BAND, admiralAvatar, AVATAR_SWATCHES, avatarColor, hash, avatarStyle, DEFAULT_FINISH, FINISH_DEFS_ID, finishDefs, parseFinish, skipperAvatar, type Finish } from "../appearance/skipperAvatar";
 import { place } from "../app/stateQueries";
 import { S } from "../app/state";
 import type { TerminalTheme } from "../platform/types";
@@ -173,7 +173,11 @@ const projectOf = (scope: string) => S.projects.find((p) => p.name === scope) ??
  */
 const faceColor = (scope: string | null) => colorOf(scope, choiceOf(scope), themeColor(scope));
 
-const colorOf = (scope: string | null, choice: Choice | undefined, theme: string) => avatarColor(scope ?? "Admiral", choice?.color ?? null, theme);
+// The Admiral's band is his own teal in every theme, unless a color is picked for him in Avatar….
+// A project's Skipper wears its project's color: one color names the project, its Skipper and its panes.
+// A color picked in Avatar… still wins. A fleet has no color: its Skipper takes a swatch, as before.
+const colorOf = (scope: string | null, choice: Choice | undefined, theme: string) =>
+  scope === null ? (choice?.color ? avatarColor("Admiral", choice.color, theme) : ADMIRAL_BAND) : avatarColor(scope, choice?.color ?? projectOf(scope)?.color ?? null, theme);
 
 function themeColor(scope: string | null): string {
   const s = scope === null ? skiffAgentSession() : projectSkipperOf(scope);

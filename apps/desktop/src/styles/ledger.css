@@ -174,3 +174,15 @@ body.ledger-keys #ledger .lg-tabs { color: inherit; }
 .lg-row.sr-run.bad .lg-dot { background: var(--error); }
 .lg-row.sr-run.bad .lg-pane { color: var(--error-text); }
 .lg-row.sr-run.none .lg-dot { box-shadow: inset 0 0 0 1px var(--text-dim); }
+
+/* The crew look: the flag's colors for what needs the person, a quiet ring for work, a solid dot for a result. */
+.lg-row.s-sent .lg-dot { background: none; box-shadow: inset 0 0 0 1.5px var(--text-3); }
+.lg-row.s-done:not(.fin) .lg-dot { background: var(--text); }
+.lg-row.need { background-color: var(--flag-wash); box-shadow: inset calc(3 * var(--u)) 0 0 var(--flag); }
+.lg-row.need:not(.dead):hover { background-color: var(--flag-wash); background-image: linear-gradient(var(--hover), var(--hover)); }
+.lg-row.need .lg-dot { background: var(--flag); box-shadow: 0 0 0 1px var(--flag-edge); }
+.lg-row.need :is(.lg-title, .lg-pane) { color: var(--band-ink); font-weight: 600; }
+.lg-need, .lg-rail-need { color: var(--text); font-weight: 600; }
+.lg-rail-need::before { background: var(--flag); }
+:is(.skiff-agent-row, .project-skipper-row) .ledger-count { color: var(--text); font-weight: 600; font-family: var(--font); }
+:is(.skiff-agent-row, .project-skipper-row) .ledger-count::before { background: var(--flag); box-shadow: 0 0 0 1px var(--flag-edge); }

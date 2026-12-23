@@ -666,6 +666,8 @@ export const es = {
   "status.waiting#other": "{count} esperando",
   "status.unread#one": "{count} sin leer",
   "status.unread#other": "{count} sin leer",
+  "crew.stuck#one": "{count} atascado",
+  "crew.stuck#other": "{count} atascados",
   "status.working#one": "{count} trabajando",
   "status.working#other": "{count} trabajando",
 
@@ -1018,6 +1020,9 @@ export const es = {
   "skipper.avatarProject": "{skipper} de {scope}",
   "skipper.avatarFleet": "{skipper} de la flota {scope}",
   "skipper.avatarTitle": "Avatar: {name}",
+  "settings.maxCols": "Línea más ancha",
+  "settings.maxCols.on": "{n} columnas",
+  "settings.maxCols.off": "Ancho del panel",
   "skipper.finish": "Acabado de avatar",
   "skipper.finish.flat": "Plano",
   "skipper.finish.gummy": "Gominola",

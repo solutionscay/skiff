@@ -21,3 +21,7 @@ select option { background: var(--bg-panel); color: var(--text); }
    (body.kbd, set in main.ts). WebKitGTK treats clicks as focus-visible. */
 :focus, :focus-visible { outline: 0; }
 body.kbd button:focus, body.kbd [tabindex]:focus { outline: 1px solid var(--text-3); outline-offset: -1px; }
+
+/* Inter's tabular figures and its single-storey forms off: counts line up in a column. */
+body { font-feature-settings: "cv11", "calt"; -webkit-font-smoothing: antialiased; }
+#statusbar, #statusbar .mono, .lg-need, .lg-n, .tree-roll, #topbar .nx .num, .ledger-count { font-family: var(--font); font-variant-numeric: tabular-nums; }

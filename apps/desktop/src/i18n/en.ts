@@ -694,6 +694,8 @@ export const en = {
   "status.waiting#other": "{count} waiting",
   "status.unread#one": "{count} unread",
   "status.unread#other": "{count} unread",
+  "crew.stuck#one": "{count} stuck",
+  "crew.stuck#other": "{count} stuck",
   "status.working#one": "{count} working",
   "status.working#other": "{count} working",
 
@@ -895,6 +897,9 @@ export const en = {
   "skipper.avatarProject": "{scope} {skipper}",
   "skipper.avatarFleet": "{scope} fleet {skipper}",
   "skipper.avatarTitle": "Avatar: {name}",
+  "settings.maxCols": "Widest line",
+  "settings.maxCols.on": "{n} columns",
+  "settings.maxCols.off": "Pane width",
   "skipper.finish": "Avatar finish",
   "skipper.finish.flat": "Flat",
   "skipper.finish.gummy": "Gummy",

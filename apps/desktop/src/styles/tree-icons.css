@@ -8,3 +8,17 @@
   flex-grow: 1; min-width: 0; height: 100%; padding: 0; border: 0; border-radius: 0; outline: 0;
   background: transparent; color: var(--text); font: calc(12px * var(--zoom, 1)) var(--font);
 }
+
+/* The state marks (appearance/stateIcon.ts): one still mark for each state. The shape tells the state. */
+.busy { color: var(--text-3); }
+.busy svg { stroke-linecap: round; }
+.pennant { fill: var(--flag); stroke: var(--text); stroke-linejoin: round; }
+.solid { fill: currentColor; stroke: none; }
+.cut { stroke: var(--item); stroke-width: 2.5; stroke-linecap: round; }
+.belled svg, #topbar .nx-waiting svg, .roll-waiting svg { color: var(--text); overflow: visible; }
+.finished.failed, .session-row .finished.failed, .cell-head .finished.failed { color: var(--error); }
+/* A row has one mark, at its start. The agent's own icon is in the pane's head. */
+#sidebar-scroll .session-row > .agent-icon { display: none; }
+#sidebar-scroll .session-row > :is(.busy, .anchored, .belled, .finished, .unread) { order: -1; width: calc(14 * var(--u)); height: calc(14 * var(--u)); margin-right: calc(-2 * var(--u)); background: none; animation: none; overflow: visible; display: flex; align-items: center; justify-content: center; }
+#sidebar-scroll .session-row > :is(.busy, .anchored, .belled, .finished, .unread) svg, .cell-head .busy svg { position: static; width: calc(12 * var(--u)); height: calc(12 * var(--u)); stroke-width: 2.25; animation: none; }
+.cell-head .busy { width: calc(14 * var(--u)); height: calc(14 * var(--u)); background: none; animation: none; overflow: visible; display: flex; align-items: center; justify-content: center; }

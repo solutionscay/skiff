@@ -89,21 +89,24 @@ body.dragging-col, body.dragging-col * { cursor: col-resize !important; user-sel
 body.dragging-row, body.dragging-row * { cursor: row-resize !important; user-select: none; }
 body.dragging-col .cell-body, body.dragging-row .cell-body { pointer-events: none; }
 
-/* One pane: a 40px head, then the terminal. The focused pane gets a 2px frame in the project color. */
+/* One pane: a 40px head, then the terminal. */
 /* clip, not hidden: a hidden box can still scroll. Focus on a terminal sized for its old pane
    scrolled the cell and pushed the head out of view after a pane moved to another group. */
-.cell { display: flex; flex-direction: column; overflow: hidden; overflow: clip; background: var(--bg-deep); --pc: var(--project-default); }
+.cell { display: flex; flex-direction: column; overflow: hidden; overflow: clip; background: var(--tb, var(--bg-deep)); --pc: var(--project-default); }
 .cell-head {
   height: var(--row); flex-shrink: 0;
   display: flex; align-items: center; gap: calc(10 * var(--u)); padding-left: calc(14 * var(--u));
-  background: var(--head); border-bottom: 1px solid var(--rule);
+  /* The head wears the terminal's own ground and text (paneHeader.ts): the pane is one sheet. */
+  --text: var(--tf, inherit); --text-2: var(--tf-2, inherit); --text-3: var(--tf-2, inherit);
+  background: var(--tb, var(--head));
   font-size: calc(12px * var(--zoom, 1)); color: var(--text-2); white-space: nowrap; overflow: hidden;
 }
 /* Picked in the list: the same tint and bar as its session row. */
 .cell.selected .cell-head { background-color: color-mix(in srgb, var(--state-working) 16%, var(--head)); box-shadow: inset 2px 0 0 var(--state-working); }
 .cell.selected .cell-head .title { color: var(--text); }
 .cell { position: relative; }
-.cell.focused::after { content: ""; position: absolute; inset: 0; border: calc(2 * var(--u)) solid var(--pc); pointer-events: none; z-index: 5; }
+/* The pane with the keys: a 2px edge at its top in the project's color. The pane beside it steps back (themes.ts paneLook). */
+.cell.focused::after { content: ""; position: absolute; inset: 0; border-top: calc(2 * var(--u)) solid var(--pc); pointer-events: none; z-index: 5; }
 #terminal-host.group-picked .cell.focused::after { display: none; }
 /* A pane picked in the list gets the frame in the selection blue, wherever the keys are. */
 .cell.selected::after, #terminal-host.group-picked .cell.selected::after { content: ""; display: block; position: absolute; inset: 0; border: calc(2 * var(--u)) solid var(--state-working); pointer-events: none; z-index: 5; }
@@ -149,7 +152,7 @@ body.dragging-col .cell-body, body.dragging-row .cell-body { pointer-events: non
 #terminal-host.has-bg .cell-body:empty { background: color-mix(in srgb, var(--bg-deep) calc(var(--pane-alpha, 1) * 100%), transparent); }
 /* The empty state and the pane template picker dim the same way instead of covering the image. */
 #terminal-host.has-bg .welcome, #terminal-host.has-bg .slot, #terminal-host.has-bg .empty { background: color-mix(in srgb, var(--bg-deep) calc(var(--pane-alpha, 1) * 100%), transparent); }
-#terminal-host .pane { position: absolute; inset: 0; padding: calc(8 * var(--u)) 0 calc(8 * var(--u)) calc(12 * var(--u)); }
+#terminal-host .pane { position: absolute; inset: 0; padding: calc(8 * var(--u)) calc(10 * var(--u)) calc(12 * var(--u)) calc(24 * var(--u)); }
 /* The terminal opens in this box: FitAddon measures its parent, so the pane's padding stays out. */
 #terminal-host .pane .term-box { width: 100%; height: 100%; }
 #terminal-host .empty {

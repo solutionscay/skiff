@@ -70,6 +70,17 @@ export function canSplitWith(id: string): boolean {
 }
 
 /**
+ * A click on a session in the tree: it shows as the child of the Skipper on
+ * screen. False when no Skipper view is on screen, when `id` is that
+ * Skipper, or when `id` sits in a group: the caller shows it its own way.
+ */
+export function showBeside(id: string): boolean {
+  if (!canSplitWith(id) || S.groups.some((g) => sessionsOf(g.layout).includes(id))) return false;
+  showChild(id);
+  return true;
+}
+
+/**
  * Shows `id` as the child. `focus`: the child takes the keys and its row; else
  * the keys stay where they are, unless the child that leaves had them.
  */

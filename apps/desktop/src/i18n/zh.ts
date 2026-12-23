@@ -643,6 +643,7 @@ export const zh = {
   "status.sessions#other": "{count} 个会话",
   "status.waiting#other": "{count} 个等待中",
   "status.unread#other": "{count} 个未读",
+  "crew.stuck#other": "{count} 个卡住",
   "status.working#other": "{count} 个工作中",
 
   "dialog.imageFiles": "图片",
@@ -981,6 +982,9 @@ export const zh = {
   "skipper.refused": "已拒绝。",
   "skipper.avatarFleet": "{scope} 舰队 {skipper}",
   "skipper.avatarTitle": "头像：{name}",
+  "settings.maxCols": "最宽的行",
+  "settings.maxCols.on": "{n} 列",
+  "settings.maxCols.off": "窗格宽度",
   "skipper.finish": "头像质感",
   "skipper.finish.flat": "扁平",
   "skipper.finish.gummy": "软糖",
