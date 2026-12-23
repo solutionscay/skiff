@@ -1,10 +1,10 @@
 # Imported from the operator Foot configuration.
 name = "Hail Mary"
 color_family = "Red"
-main_color = "#ff6455"
+main_color = "#ff9a8c"
 
 [terminal]
-foreground = "#ff6455"
+foreground = "#ff9a8c"
 background = "#05040a"
 cursor = "#08001a"
 cursor_foreground = "#ff00ff"

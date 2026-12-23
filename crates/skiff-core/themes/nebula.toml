@@ -1,10 +1,10 @@
 # Built on the operator Foot palette.
 name = "Nebula"
 color_family = "Purple"
-main_color = "#b06cff"
+main_color = "#ce9eff"
 
 [terminal]
-foreground = "#b06cff"
+foreground = "#ce9eff"
 background = "#0d0518"
 cursor = "#08001a"
 cursor_foreground = "#ff00ff"

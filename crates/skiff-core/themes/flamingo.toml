@@ -1,10 +1,10 @@
 # Built on the operator Foot palette.
 name = "Flamingo"
 color_family = "Pink"
-main_color = "#ff52b0"
+main_color = "#ff8ec8"
 
 [terminal]
-foreground = "#ff52b0"
+foreground = "#ff8ec8"
 background = "#15040e"
 cursor = "#08001a"
 cursor_foreground = "#ff00ff"

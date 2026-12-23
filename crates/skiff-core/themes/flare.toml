@@ -1,10 +1,10 @@
 # Built on the operator Foot palette.
 name = "Flare"
 color_family = "Red"
-main_color = "#ff3b3b"
+main_color = "#ff9595"
 
 [terminal]
-foreground = "#ff3b3b"
+foreground = "#ff9595"
 background = "#140506"
 cursor = "#08001a"
 cursor_foreground = "#ff00ff"

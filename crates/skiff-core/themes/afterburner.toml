@@ -1,10 +1,10 @@
 # Built on the operator Foot palette.
 name = "Afterburner"
 color_family = "Orange"
-main_color = "#ff7f2a"
+main_color = "#ff9a57"
 
 [terminal]
-foreground = "#ff7f2a"
+foreground = "#ff9a57"
 background = "#120803"
 cursor = "#08001a"
 cursor_foreground = "#ff00ff"

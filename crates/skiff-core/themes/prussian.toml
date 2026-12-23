@@ -1,10 +1,10 @@
 # Imported from the operator Foot configuration.
 name = "Prussian"
 color_family = "Blue"
-main_color = "#5a9fd4"
+main_color = "#8ab7e0"
 
 [terminal]
-foreground = "#5a9fd4"
+foreground = "#8ab7e0"
 background = "#07101c"
 cursor = "#08001a"
 cursor_foreground = "#ff00ff"

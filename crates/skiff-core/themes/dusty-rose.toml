@@ -1,10 +1,10 @@
 # Built on the operator Foot palette.
 name = "Dusty Rose"
 color_family = "Pink"
-main_color = "#d89aaa"
+main_color = "#dba6b3"
 
 [terminal]
-foreground = "#d89aaa"
+foreground = "#dba6b3"
 background = "#110a0c"
 cursor = "#08001a"
 cursor_foreground = "#ff00ff"
