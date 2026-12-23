@@ -444,8 +444,11 @@ impl SessionPool {
         if info.turn == Default::default() && matches!(info.state, SessionState::Working | SessionState::Waiting) {
             info.turn.open = true;
         }
-        // An older daemon could settle the scope launcher as the shell.
-        let group = if m.scope.is_some() && Some(m.group) == info.pid { 0 } else { m.group };
+        // An older daemon could settle the scope launcher as the shell. One
+        // that gives no `at_prompt` gets the front read again, so it is set:
+        // a shell at its prompt counts as settled and is not read again.
+        let stale = (m.scope.is_some() && Some(m.group) == info.pid) || info.at_prompt.is_none();
+        let group = if stale { 0 } else { m.group };
         let session = Arc::new(Session {
             kill_requested: AtomicBool::new(false),
             scope: m.scope,
