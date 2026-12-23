@@ -190,6 +190,12 @@ pub(super) mod proc {
         stat.rsplit_once(')')?.1.split_whitespace().nth(2)?.parse().ok()
     }
 
+    /// The process's session id.
+    pub fn session(pid: u32) -> Option<u32> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        stat.rsplit_once(')')?.1.split_whitespace().nth(3)?.parse().ok()
+    }
+
     pub fn argv(pid: u32) -> Vec<String> {
         std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default()
             .split(|b| *b == 0).filter(|s| !s.is_empty())
@@ -255,6 +261,12 @@ pub(super) mod proc {
         (got == want).then_some(info.pbi_pgid)
     }
 
+    /// The process's session id.
+    pub fn session(pid: u32) -> Option<u32> {
+        let sid = unsafe { libc::getsid(pid as libc::pid_t) };
+        (sid > 0).then_some(sid as u32)
+    }
+
     pub fn argv(pid: u32) -> Vec<String> {
         let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as libc::c_int];
         let mut size = 0;
@@ -294,6 +306,7 @@ pub(super) mod proc {
     }
 
     pub fn group(_: u32) -> Option<u32> { None }
+    pub fn session(_: u32) -> Option<u32> { None }
     pub fn argv(_: u32) -> Vec<String> { Vec::new() }
 }
 

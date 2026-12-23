@@ -66,6 +66,7 @@ const CONTINUE: Record<string, (cmd: string) => string> = {
   gemini: (cmd) => `${cmd} --continue`,
   // hermes: `--continue` takes the newest session anywhere; `--in` keeps it to this folder.
   hermes: (cmd) => `${cmd} --resume latest --in .`,
+  pi: (cmd) => `${cmd} --continue`,
 };
 
 /** The agent's continue line for `cmd`, its command line from Settings. Null: it has none. */
@@ -108,6 +109,8 @@ const ADAPTERS: Record<string, Adapter> = {
   gemini: { latest: CONTINUE.gemini },
   // hermes: its picker is inside the TUI, and the `sessions list` format is not documented.
   hermes: { latest: CONTINUE.hermes },
+  // pi 1.11: --resume opens its picker. The picker lists sessions of other folders too.
+  pi: { picker: (cmd) => `${cmd} --resume` },
 };
 
 /** How many sessions the list shows first, and after Show more. */
@@ -115,7 +118,7 @@ const FIRST = 8;
 const MORE = 50;
 
 /** An agent's own name, which it shows before a conversation has a topic. skiffd drops these too. */
-const GENERIC = new Set(["claude", "claude code", "codex", "openai codex", "opencode", "gemini", "gemini cli", "antigravity", "agy", "grok", "grok build", "hermes", "hermes agent"]);
+const GENERIC = new Set(["claude", "claude code", "codex", "openai codex", "opencode", "gemini", "gemini cli", "antigravity", "agy", "grok", "grok build", "hermes", "hermes agent", "pi"]);
 
 /** The agent a restored pane offers to resume, if Skiff can help with it. */
 export function resumeOffer(s: SessionInfo): Was | null {

@@ -7,7 +7,7 @@ import { t } from "../i18n";
  * runs. Settings only shows a hint from this. Both are held to the same facts
  * by crates/skiff-core/tests/fixtures/agent-facts.json.
  */
-const MODEL_FLAGS: Record<string, string> = { claude: "--model", gemini: "--model", codex: "-m", grok: "-m", kimi: "-m" };
+const MODEL_FLAGS: Record<string, string> = { claude: "--model", gemini: "--model", codex: "-m", grok: "-m", kimi: "-m", pi: "--model" };
 
 /** The rule `check_name` in skiff-core keeps too. */
 export const TASK_TYPE_NAME = /^[a-z0-9][a-z0-9-]*$/;

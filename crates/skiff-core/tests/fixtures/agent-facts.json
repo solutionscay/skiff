@@ -8,6 +8,7 @@
     "hermes": null,
     "kimi": "-m",
     "opencode": null,
+    "pi": "--model",
     "mine": null
   },
   "continue": [
@@ -26,6 +27,8 @@
     { "agent": "hermes", "command": "hermes", "line": "hermes --resume latest --in ." },
     { "agent": "hermes", "command": "hermes --profile x", "line": "hermes --profile x --resume latest --in ." },
     { "agent": "kimi", "command": "kimi", "line": null },
+    { "agent": "pi", "command": "pi", "line": "pi --continue" },
+    { "agent": "pi", "command": "pi --model sonnet", "line": "pi --model sonnet --continue" },
     { "agent": "mine", "command": "mine", "line": null }
   ]
 }

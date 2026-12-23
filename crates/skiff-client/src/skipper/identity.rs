@@ -53,7 +53,7 @@ pub fn choose<'a>(agents: &'a [AgentInfo], id: Option<&str>) -> Option<&'a Agent
 }
 
 /// The line that continues the newest conversation in the folder, from each
-/// CLI's help (2026-10-13). Only the Skiff agent's own folder runs it: it
+/// CLI's help (2026-10-13; pi 1.11.0: 2026-12-22). Only the Skiff agent's own folder runs it: it
 /// holds no other conversation. A custom agent has none. `CONTINUE` in
 /// apps/desktop/src/terminal/resume.ts repeats this for Settings, and
 /// skiff-core's tests/fixtures/agent-facts.json holds both to the same lines.
@@ -65,7 +65,7 @@ pub fn continue_line(agent: &str, cmd: &str) -> Option<String> {
         None => format!("{cmd} {words}"),
     };
     match agent {
-        "claude" | "opencode" | "grok" | "gemini" => Some(format!("{cmd} --continue")),
+        "claude" | "opencode" | "grok" | "gemini" | "pi" => Some(format!("{cmd} --continue")),
         "codex" => Some(sub("resume --last")),
         // `--continue` takes the newest session anywhere; `--in` keeps it to this folder.
         "hermes" => Some(format!("{cmd} --resume latest --in .")),

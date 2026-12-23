@@ -54,8 +54,8 @@ const PAST_AGENTS: &[&str] = &[
 ];
 
 /// The agents' own homes, from the home folder. Skiff never writes there.
-const AGENT_HOMES: [(&str, &str); 5] =
-    [(".claude", "claude"), (".codex", "codex"), (".gemini", "gemini"), (".config/opencode", "opencode"), (".grok", "grok")];
+const AGENT_HOMES: [(&str, &str); 6] =
+    [(".claude", "claude"), (".codex", "codex"), (".gemini", "gemini"), (".config/opencode", "opencode"), (".grok", "grok"), (".pi", "pi")];
 
 /// The files that make a folder a Hermes profile.
 const HERMES_FILES: [&str; 5] = ["config.yaml", "SOUL.md", "state.db", "auth.json", "profile.yaml"];

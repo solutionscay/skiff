@@ -14,14 +14,15 @@ pub const SETTINGS: &str = "Settings › Task types";
 
 /// The model flag of each known agent, from its `--help` (2026-10-15:
 /// claude 2.1.301, codex 0.162.1, grok 1.0.44; 2026-11-03: agy, gemini's
-/// command, `--model`, ids from `agy models`). kimi's is not checked here.
+/// command, `--model`, ids from `agy models`; 2026-12-22: pi 1.11.0,
+/// `--model <pattern>`). kimi's is not checked here.
 /// An agent with no flag here (opencode, hermes: not checked) takes its model
 /// in its command, as a custom agent does. `MODEL_FLAGS` in
 /// apps/desktop/src/appearance/taskTypes.ts repeats this table, and
 /// tests/fixtures/agent-facts.json holds both to the same facts.
 pub fn model_flag(agent: &str) -> Option<&'static str> {
     match agent {
-        "claude" | "gemini" => Some("--model"),
+        "claude" | "gemini" | "pi" => Some("--model"),
         "codex" | "grok" | "kimi" => Some("-m"),
         _ => None,
     }
@@ -33,7 +34,9 @@ pub fn model_flag(agent: &str) -> Option<&'static str> {
 /// Settings reads and removes them too. An entry can be two words.
 /// `--help` does not list `--yolo`. codex and grok still take it, and grok's
 /// docs call it an alias of `--always-approve`. hermes and kimi are not
-/// checked here: they have none.
+/// checked here: they have none. pi 1.11.0 asks for no approval (its
+/// docs/security.md), so it has none either: `--approve` trusts the
+/// folder's own files, which is no approval prompt.
 pub fn skip_flags(agent: &str) -> &'static [&'static str] {
     match agent {
         "claude" => &["--dangerously-skip-permissions", "--permission-mode bypassPermissions", "--permission-mode=bypassPermissions"],
@@ -150,6 +153,9 @@ pub enum Delivery {
     /// kimi `--agent-file <wrapper>`: Skiff writes the wrapper in the agent
     /// folder's cache. `${base_prompt}` keeps kimi's own prompt.
     Kimi,
+    /// pi `--append-system-prompt <path>`: pi 1.11.0 reads a path that
+    /// exists as the file's text and adds it to its own prompt.
+    Pi,
 }
 
 /// The way `agent` takes the file. gemini (`agy`) has none. hermes takes
@@ -163,6 +169,7 @@ pub fn delivery(agent: &AgentInfo) -> Result<Delivery> {
         "grok" => Some(Delivery::Grok),
         "opencode" => Some(Delivery::Opencode),
         "kimi" => Some(Delivery::Kimi),
+        "pi" => Some(Delivery::Pi),
         _ => None,
     };
     d.ok_or_else(|| anyhow::anyhow!("{} cannot take an instruction file. Empty the file or change the agent.", agent.id))
@@ -224,6 +231,7 @@ pub fn instruction_args(agent: &AgentInfo, dir: &Path, name: &str, text: &str) -
             std::fs::write(&wrapper, kimi_agent(name, text)).with_context(|| format!("write {}", wrapper.display()))?;
             Added { words: words(&["--agent-file", &wrapper.display().to_string()]), env: vec![] }
         }
+        Delivery::Pi => Added { words: words(&["--append-system-prompt", &path]), env: vec![] },
     })
 }
 
@@ -246,6 +254,7 @@ fn instruction_preview(agent: &AgentInfo, dir: &Path, name: &str) -> Result<(Opt
         Delivery::Grok => (None, format!("--rules <{f}>")),
         Delivery::Opencode => (Some(format!("OPENCODE_CONFIG_CONTENT={}", shell_quote(&serde_json::json!({ "instructions": [f] }).to_string()))), String::new()),
         Delivery::Kimi => (None, format!("--agent-file <{f}>")),
+        Delivery::Pi => (None, format!("--append-system-prompt {}", quote_word(&f))),
     })
 }
 
@@ -516,6 +525,8 @@ mod tests {
         let wrapper = kimi_wrapper(&dir, "review");
         assert_eq!(kimi, ["--agent-file".to_string(), wrapper.display().to_string()]);
         assert_eq!(std::fs::read_to_string(&wrapper).unwrap(), format!("---\nname: review\ndescription: Skiff task type review\n---\n${{base_prompt}}\n\n{text}"));
+        // pi: the path, which pi reads as the file's text.
+        assert_eq!(args("pi").unwrap(), Added { words: vec!["--append-system-prompt".into(), path.clone()], env: vec![] });
         // No way: the row's error, never a write or a message.
         for a in [agent("gemini", "agy", false), agent("hermes", "hermes", false), agent("claude", "claude", true)] {
             let e = instruction_args(&a, &dir, "review", text).unwrap_err().to_string();

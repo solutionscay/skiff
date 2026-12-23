@@ -486,7 +486,7 @@ pub fn remove_worktree(name: &str, path: &Path, force: bool, sessions: &[crate::
 }
 
 /// The agents Skiff offers, in menu order, with their default command.
-pub const KNOWN_AGENTS: [(&str, &str); 7] = [
+pub const KNOWN_AGENTS: [(&str, &str); 8] = [
     ("claude", "claude"),
     ("codex", "codex"),
     ("gemini", "agy"),
@@ -494,6 +494,7 @@ pub const KNOWN_AGENTS: [(&str, &str); 7] = [
     ("opencode", "opencode"),
     ("hermes", "hermes"),
     ("kimi", "kimi"),
+    ("pi", "pi"),
 ];
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]

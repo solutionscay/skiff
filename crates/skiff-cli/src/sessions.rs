@@ -741,6 +741,25 @@ mod tests {
         assert_eq!(paste_seen(&before, &after, &text), Seen::Shown { rows: screen(&["  ┃  [Pasted ~1 lines]"]), exact: true });
     }
 
+    /// pi 1.11.0 draws a long paste as `[paste #1 +14 lines]`, and one long
+    /// line as `[paste #1 1200 chars]`, between the rules of its editor.
+    #[test]
+    fn a_pi_placeholder_is_confirmed() {
+        let rule = "─".repeat(50);
+        let before = screen(&["Done.", &rule, "", &rule, "↑10 ↓5 0.0%/128k (auto)      echo"]);
+        let lines: String = (0..14).map(|i| format!("line {i} of a long probe message\n")).collect();
+        let after = screen(&["Done.", &rule, "[paste #1 +14 lines]", &rule, "↑10 ↓5 0.0%/128k (auto)      echo"]);
+        assert_eq!(paste_seen(&before, &after, &lines), Seen::Shown { rows: screen(&["[paste #1 +14 lines]"]), exact: true });
+        let long = "a".repeat(1200);
+        let after = screen(&["Done.", &rule, "[paste #1 1200 chars]", &rule, "↑10 ↓5 0.0%/128k (auto)      echo"]);
+        assert_eq!(paste_seen(&before, &after, &long), Seen::Shown { rows: screen(&["[paste #1 1200 chars]"]), exact: true });
+        // A count that does not fit, and a word that only starts the same.
+        let after = screen(&["Done.", &rule, "[paste #1 1199 chars]", &rule, "↑10 ↓5 0.0%/128k (auto)      echo"]);
+        assert!(!matches!(paste_seen(&before, &after, &long), Seen::Shown { exact: true, .. }));
+        let after = screen(&["Done.", &rule, "[pasteboard 3 lines]", &rule, "↑10 ↓5 0.0%/128k (auto)      echo"]);
+        assert!(!matches!(paste_seen(&before, &after, &lines), Seen::Shown { exact: true, .. }));
+    }
+
     /// #300: Claude Code wrapped a short lead-in and a long path, so no one
     /// row held the start of the text. The 658-byte task text and the box of
     /// the pane it stuck in, at 120 columns.
@@ -1071,7 +1090,7 @@ mod tests {
     #[test]
     fn known_agents_only() {
         use SessionState::Idle;
-        for fg in ["claude", "codex", "gemini", "grok", "opencode", "hermes"] {
+        for fg in ["claude", "codex", "gemini", "grok", "opencode", "hermes", "kimi", "pi"] {
             assert!(super::is_agent(&s("shell", Idle, Some(fg))), "{fg}");
         }
         for fg in [None, Some("bash"), Some("sh"), Some("vim"), Some("node")] {

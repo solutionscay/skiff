@@ -53,6 +53,7 @@ const PRODUCTS: Record<string, string> = {
   copilot: "Copilot",
   hermes: "Hermes",
   kimi: "Kimi",
+  pi: "pi",
 };
 export const productName = (id: string) => PRODUCTS[id] ?? id;
 

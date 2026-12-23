@@ -12,7 +12,7 @@ use super::send::{is_agent, refused, waiting_msg};
 use crate::{print, resolve};
 
 /// The interrupt key of `agent`, one press: Esc, but Ctrl-C for Grok and
-/// Hermes. Claude Code, Codex, Antigravity and Kimi end the turn on Esc.
+/// Hermes. Claude Code, Codex, Antigravity, Kimi and pi end the turn on Esc.
 /// Ctrl-C is also their quit key: if the turn ends before the key arrives,
 /// it can start an exit, and an Esc on an idle agent does no harm. Grok
 /// ignores Esc while it works and shows "Ctrl+c:cancel"; Ctrl-C does not

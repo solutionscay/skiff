@@ -173,6 +173,7 @@ pub(crate) fn generic_title(title: &str) -> bool {
             | "hermes agent"
             | "kimi"
             | "kimi code"
+            | "pi"
             | "copilot"
             | "github copilot"
     )
@@ -190,11 +191,18 @@ fn settled(front: Front) -> bool {
     matches!(front, Front::Shell)
 }
 
+/// The agent among the processes of `group`, below its leader. A child that
+/// left the terminal's session counts too: a sandbox such as
+/// `bwrap --new-session` runs the agent in a session of its own, so it is
+/// in no group of the terminal. A job of the shell stays in the terminal's
+/// session and does not count.
 fn agent_in_group(group: u32, tree: &mut Tree) -> Option<&'static str> {
+    let terminal = proc::session(group);
     let mut queue = VecDeque::from([group]);
     while let Some(pid) = queue.pop_front() {
         for child in tree.children(pid) {
-            if proc::group(child) != Some(group) {
+            let own_session = terminal.is_some() && proc::session(child).is_some_and(|s| Some(s) != terminal);
+            if proc::group(child) != Some(group) && !own_session {
                 continue;
             }
             if let Some(name) = proc::name(child) {
@@ -218,6 +226,7 @@ pub(crate) fn known(name: &str) -> Option<&'static str> {
         "opencode" => Some("opencode"),
         "hermes" => Some("hermes"),
         "kimi" => Some("kimi"),
+        "pi" => Some("pi"),
         "copilot" => Some("copilot"),
         _ => None,
     }
@@ -256,6 +265,8 @@ fn agent_program(name: &str, argv: &[String]) -> Option<&'static str> {
         ("/@google/gemini-cli/", "gemini"),
         // GitHub Copilot CLI: node runs `bin/copilot`, or its `npm-loader.js`.
         ("/@github/copilot/", "copilot"),
+        // pi: node runs `dist/bundle/cli.js` until it names itself `pi`.
+        ("/@earendil-works/pi-coding-agent/", "pi"),
     ] {
         if script.contains(package) {
             return Some(agent);
@@ -305,6 +316,13 @@ mod tests {
             Some("copilot")
         );
         assert!(generic_title("GitHub Copilot"));
+        // pi names itself `pi`; before that, node runs its bin link or its bundle.
+        assert_eq!(agent_program("pi", &["pi".into()]), Some("pi"));
+        assert_eq!(agent_program("node", &["node".into(), "/home/u/.nvm/versions/node/v22.22.3/bin/pi".into()]), Some("pi"));
+        assert_eq!(
+            agent_program("node", &["node".into(), "/opt/lib/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js".into()]),
+            Some("pi")
+        );
         assert_eq!(
             agent_program("bash", &["bash".into(), "-c".into(), "codex".into()]),
             None

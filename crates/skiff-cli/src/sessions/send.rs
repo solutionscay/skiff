@@ -491,11 +491,15 @@ fn solid(s: &str) -> String {
 }
 
 /// A paste placeholder: Claude Code's `[Pasted text #1 +12 lines]`,
-/// OpenCode's `[Pasted ~12 lines]`, Codex's `[Pasted Content 1200 chars]`.
+/// OpenCode's `[Pasted ~12 lines]`, Codex's `[Pasted Content 1200 chars]`,
+/// pi's `[paste #1 +12 lines]` and `[paste #1 1200 chars]`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Placeholder {
     lines: Option<usize>,
     chars: Option<usize>,
+    /// The char count follows a `#N` with no space left between them, as
+    /// `[paste #1 1200 chars]` flattens to `#11200`: the count ends the digits.
+    numbered: bool,
 }
 
 impl Placeholder {
@@ -506,28 +510,37 @@ impl Placeholder {
         let newlines = |t: &str| t.matches('\n').count();
         match (self.lines, self.chars) {
             (Some(l), _) => (newlines(trimmed)..=newlines(text) + 1).contains(&l),
+            (None, Some(c)) if self.numbered => {
+                let digits = c.to_string();
+                [text.chars().count(), trimmed.chars().count()].iter().any(|n| {
+                    let n = n.to_string();
+                    digits.len() > n.len() && digits.ends_with(&n)
+                })
+            }
             (None, Some(c)) => c == text.chars().count() || c == trimmed.chars().count(),
             (None, None) => false,
         }
     }
 }
 
-/// The paste placeholders in flattened screen text: each `[Pasted …]`.
+/// The paste placeholders in flattened screen text: each `[Pasted …]` or
+/// `[paste #…]`.
 fn placeholders(flat: &str) -> Vec<Placeholder> {
     let low = flat.to_lowercase();
     let mut out = Vec::new();
     let mut rest = low.as_str();
-    while let Some(at) = rest.find("[pasted") {
+    while let Some(at) = rest.find("[paste") {
         rest = &rest[at + 1..];
         let Some(end) = rest.find(']') else { break };
         let inner = &rest[..end];
-        if !inner.contains('[') {
+        let numbered = inner.starts_with("paste#");
+        if !inner.contains('[') && (numbered || inner.starts_with("pasted")) {
             let count = |unit: &str| {
                 let at = inner.find(unit)?;
                 let digits: String = inner[..at].chars().rev().take_while(char::is_ascii_digit).collect::<Vec<_>>().into_iter().rev().collect();
                 digits.parse().ok()
             };
-            out.push(Placeholder { lines: count("line"), chars: count("char") });
+            out.push(Placeholder { lines: count("line"), chars: count("char"), numbered });
         }
     }
     out
