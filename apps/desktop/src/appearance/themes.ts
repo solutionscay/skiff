@@ -1,4 +1,4 @@
-import { DEFAULT_THEME, isLight, mix, readable } from "./colors";
+import { contrast, DEFAULT_THEME, isLight, mix, readable } from "./colors";
 /** Terminal and app themes. */
 import { applyAppTheme } from "./appTheme";
 import { sessionsOf } from "../workspace/layout";
@@ -154,15 +154,29 @@ export async function resetHostThemes(): Promise<number> {
 /** The theme id the app colors come from. Icons are inked against it. */
 export const appliedTheme = () => appliedApp;
 
+/** A pane's minimum contrast (xterm raises a cell's text to it; dim text gets half). 7 on a light ground,
+ *  where programs' colors are made for dark. 4.5 on a dark ground: a palette's darkest colors and text on a
+ *  colored cell still read, and a color that reads already stays as the theme has it. */
+export const minContrast = (t: TerminalTheme) => (isLight(t.background) ? 7 : 4.5);
+
+/** The selection's ground: the theme's own, moved toward the text color until it stands off the terminal's ground (1.6:1). */
+export function selectionOf(t: TerminalTheme): string {
+  const own = t.selection ?? mix(t.background, t.foreground, 0.25);
+  let s = own;
+  for (let k = 0.08; contrast(s, t.background) < 1.6 && k < 0.7; k += 0.08) s = mix(own, t.foreground, k);
+  return s;
+}
+
 export function xtermTheme(t: TerminalTheme) {
   const [black, red, green, yellow, blue, magenta, cyan, white, brightBlack, brightRed, brightGreen, brightYellow, brightBlue, brightMagenta, brightCyan, brightWhite] = t.palette;
   return {
-    foreground: isLight(t.background) ? readable(t.foreground, [t.background], 7) : t.foreground,
+    // Body text reads at 7:1 on every ground, light or dark.
+    foreground: readable(t.foreground, [t.background], 7),
     background: t.background,
     cursor: t.cursor ?? t.foreground,
     cursorAccent: t.cursor_foreground,
-    selectionBackground: t.selection ?? mix(t.background, t.foreground, 0.25),
-    selectionForeground: t.selection_foreground ?? (isLight(t.background) ? readable(t.foreground, [t.selection ?? mix(t.background, t.foreground, 0.25)], 4.5) : undefined),
+    selectionBackground: selectionOf(t),
+    selectionForeground: readable(t.selection_foreground ?? t.foreground, [selectionOf(t)], 4.5),
     black, red, green, yellow, blue, magenta, cyan, white,
     brightBlack, brightRed, brightGreen, brightYellow, brightBlue, brightMagenta, brightCyan, brightWhite,
   };
@@ -199,7 +213,7 @@ export function applyPaneTheme(id: string, pane: Pane) {
   pane.theme = want;
   pane.term.options.theme = xtermTheme(t);
   // xterm halves this target for ANSI dim text, which light themes use often.
-  pane.term.options.minimumContrastRatio = isLight(t.background) ? 7 : 1;
+  pane.term.options.minimumContrastRatio = minContrast(t);
   pane.el.style.background = t.background;
   pane.el.style.colorScheme = isLight(t.background) ? "light" : "dark";
 }
