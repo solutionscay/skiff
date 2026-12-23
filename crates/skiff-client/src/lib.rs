@@ -29,6 +29,7 @@ pub mod ledger;
 mod requests;
 pub mod schedule;
 pub mod skipper;
+pub mod stores;
 pub mod takeover;
 pub mod transport;
 pub mod update;

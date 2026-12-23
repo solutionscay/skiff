@@ -70,6 +70,8 @@ pub fn capabilities() -> Vec<Capability> {
         Capability::drops_limit(),
         Capability::image_cache(),
         Capability::image_cache_ranges(),
+        Capability::disk_use(),
+        Capability::skipper_cleanup(),
     ]
 }
 
@@ -129,9 +131,15 @@ pub async fn answer(request: Request, hello: &Hello) -> Result<Response, Error> 
     if matches!(request, Request::FolderPlaces) {
         note_in_use().await;
     }
+    if matches!(request, Request::DiskStores) {
+        return Ok(Response::DiskStores { stores: skiff_client::stores::disk_stores().await });
+    }
     if matches!(
         request,
-        Request::SkipperEdit { .. }
+        Request::SkipperRows
+            | Request::SkipperRemove { .. }
+            | Request::SkipperAdd { .. }
+            | Request::SkipperEdit { .. }
             | Request::SkipperFileRead { .. }
             | Request::SkipperFileWrite { .. }
             | Request::SkipperFileReset { .. }
@@ -237,6 +245,10 @@ pub async fn answer(request: Request, hello: &Hello) -> Result<Response, Error> 
         Request::ImageDelete { paths } => images::image_delete(paths),
         Request::ImagePin { paths, on } => images::image_pin(paths, on),
         Request::CacheUse => images::cache_use(),
+        Request::SessionLogDays { days } => {
+            config::set_log_days(days).map_err(failed)?;
+            Ok(Response::Ok)
+        }
         Request::LedgerRows => Ok(Response::Ledger { rows: ledger_rows(ledger_sessions.as_deref())? }),
         Request::ScheduleList => Ok(Response::Schedules { schedules: schedules::schedule_list(ledger_sessions.as_deref())? }),
         Request::CronPreview { cron } => Ok(Response::CronPreview { preview: schedules::cron_preview(&cron) }),
