@@ -242,6 +242,16 @@ pub async fn edit_schedule_prompt(app: Routed, handle: AppHandle, uid: String) -
     edit_skipper_file(app, handle, skiff_host_api::HostFileScope::Schedule(uid)).await
 }
 
+/// The schedule's page: the prompt in `schedules/<uid>.md`, without its
+/// `# <name>` line. Empty when the file has none. A change goes through
+/// `skiff schedule edit --text`.
+#[tauri::command]
+pub async fn schedule_prompt(app: Routed, uid: String) -> Result<String, String> {
+    let scope = skiff_host_api::HostFileScope::Schedule(uid);
+    let file = if app.remote() { data_read(&app, |c| async move { data::skipper_file_read(&c, scope).await }).await? } else { blocking(move || skipper::host_read(&config::load()?, &scope)).await? };
+    Ok(skiff_client::schedule::prompt_of(&file.text).unwrap_or_default())
+}
+
 /// Settings › Skippers › Instructions: each Skipper's file and its
 /// status, on the selected Host (`skipper@1` carries them for a remote one).
 #[tauri::command]

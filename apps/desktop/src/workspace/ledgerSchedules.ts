@@ -1,17 +1,15 @@
 /**
  * The Ledger's Schedules tab (#262): one row for each schedule, and a
- * schedule's series in the same tab. A row's ⋯ and a right-click open its
- * menu; a series has Run now, Pause and ⋯ under its name. What they do is in
- * ledger.ts and scheduleActions.ts.
+ * schedule's runs, which show under its page (schedulePage.ts). A row's ⋯ and
+ * a right-click open its menu. What they do is in ledger.ts and
+ * scheduleActions.ts.
  *
  * A row is the Skippers row: the face of the Skipper that gets the task, or
  * the project's letters in the same box; beside it the name, when it runs,
  * and its state with the time to the next run. A click or Enter opens the
- * series: the same face and lines as a head, with the target in words, then
- * the runs, newest first. A run is an ordinary ledger row; its agent step is
- * a child row under it. A click on a run opens its result; on an agent step,
- * its pane while it runs, else its result. The back button or Esc goes back
- * to the list.
+ * page. A run is an ordinary ledger row; its agent step is a child row under
+ * it. A click on a run opens its result; on an agent step, its pane while it
+ * runs, else its result.
  */
 import { skiffAgentName, skipperWord } from "../app/skiffAgent";
 import { S, sessions } from "../app/state";
@@ -22,20 +20,19 @@ import type { HostRoute } from "../platform/invoke";
 import { accent } from "../app/stateQueries";
 import { type MessageKey, t } from "../i18n";
 import { dateTime, parseUtc } from "../i18n/time";
-import { smallButton } from "../ui/controls";
 import { button, h } from "../ui/dom";
 import { icon } from "../ui/icons";
 import { faceMark, hasFace, stateMark, type Mark } from "./ledgerMarks";
 import { scopeFleet } from "./model";
 import { skipperFace } from "./skipperFace";
 import { titleOf, type Entry } from "./ledgerStore";
-import { scheduleActs, scheduleFailure, type ScheduleAct } from "./scheduleActions";
+import { scheduleFailure, type ScheduleAct } from "./scheduleActions";
 import { schedules, targetProject, targetScope, targetWords, type Run, type Schedule } from "./scheduleStore";
 
 const DOTS = '<circle cx="5" cy="12" r="1"></circle><circle cx="12" cy="12" r="1"></circle><circle cx="19" cy="12" r="1"></circle>';
 const PAUSE = '<path d="M9 6v12M15 6v12"></path>';
 const TERMINAL = '<path d="M5 7l5 5-5 5M13 17h6"></path>';
-const BACK = '<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M6.5 1.5 3 5l3.5 3.5"/></svg>';
+export const BACK = '<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M6.5 1.5 3 5l3.5 3.5"/></svg>';
 
 /** The schedule shows under the panel's filter: All projects, a fleet, or one project. */
 function scheduleInView(s: Schedule, filter: string | null): boolean {
@@ -124,7 +121,7 @@ export const targetText = (s: Schedule) => targetWords(s, { skipper: skipperOwne
  * the project's letters, else a prompt sign. Its name and tooltip say the
  * target in words.
  */
-function lead(s: Schedule): HTMLElement {
+export function lead(s: Schedule): HTMLElement {
   const scope = targetScope(s);
   const project = scope === undefined ? targetProject(s) : null;
   const box = h("span", "sc-face");
@@ -156,7 +153,7 @@ const stateWords = (st: State) => [st.word, st.next].filter(Boolean).join(" · "
 export const scheduleClock = () => schedules.map((s) => stateWords(stateOf(s))).join("\n");
 
 /** The state line. Its tooltip has the date and time of the next run. */
-function stateLine(s: Schedule): HTMLElement {
+export function stateLine(s: Schedule): HTMLElement {
   const st = stateOf(s);
   const line = h("span", `sc-state ${st.key}`);
   const mark = st.key === "run" ? workingIcon() : st.key === "none" ? h("span", "lg-dot") : icon({ ok: OK, bad: FAILED, paused: PAUSE }[st.key]);
@@ -182,20 +179,22 @@ function lines(s: Schedule): HTMLElement {
 }
 
 /** What the person can do to a schedule, on the Host it was drawn from. */
-interface ScheduleCtl {
+export interface ScheduleCtl {
   on: HostRoute | null;
   act: (s: Schedule, a: ScheduleAct) => void;
-  /** The menu at a point. `all`: with Run now and Pause, which a series shows as buttons. */
+  /** The menu at a point. `all`: with Run now and Pause, which a page shows as buttons. */
   menu: (s: Schedule, x: number, y: number, all: boolean) => void;
+  /** The line of a save that failed. */
+  unsaved?: (s: Schedule) => string | null;
   /** The schedule whose menu is open. */
   menuOf: string | null;
 }
 
 /** A click does not take the keys: the terminal or the row that has them keeps them. */
-const keepKeys = (b: HTMLElement) => b.addEventListener("mousedown", (e) => e.preventDefault());
+export const keepKeys = (b: HTMLElement) => b.addEventListener("mousedown", (e) => e.preventDefault());
 
 /** The ⋯ of a schedule. */
-function moreButton(s: Schedule, c: ScheduleCtl, all: boolean): HTMLElement {
+export function moreButton(s: Schedule, c: ScheduleCtl, all: boolean): HTMLElement {
   const b = button("sc-more", "", () => {
     const r = b.getBoundingClientRect();
     c.menu(s, r.left, r.bottom, all);
@@ -211,9 +210,9 @@ function moreButton(s: Schedule, c: ScheduleCtl, all: boolean): HTMLElement {
   return b;
 }
 
-/** The CLI's line for the last action that failed, by its schedule. */
-function failure(s: Schedule, c: ScheduleCtl): HTMLElement[] {
-  const text = scheduleFailure(s, c.on);
+/** The CLI's line for the last action or save that failed, by its schedule. */
+export function failure(s: Schedule, c: Pick<ScheduleCtl, "on" | "unsaved">): HTMLElement[] {
+  const text = scheduleFailure(s, c.on) ?? c.unsaved?.(s);
   if (!text) return [];
   const e = h("div", "sc-err", text);
   e.setAttribute("role", "alert");
@@ -237,7 +236,7 @@ function item(s: Schedule, open: (uid: string) => void, c: ScheduleCtl): HTMLEle
 }
 
 /** What a run row and an agent step row do on a click. */
-interface SeriesActs {
+export interface SeriesActs {
   /** The run's or step's result, when the Host has it. */
   result: (r: Entry) => (() => void) | null;
   /** The step's live pane. */
@@ -273,44 +272,16 @@ function runRow(r: Run, a: SeriesActs): HTMLElement[] {
   return [row, ...kids];
 }
 
-/** The series head: the way back, then the list's own row with the target in words under it, then the buttons. */
-function seriesHead(s: Schedule, back: () => void, c: ScheduleCtl): HTMLElement {
-  const head = h("div", "sr-head" + (s.paused_at ? " paused" : ""));
-  const b = button("sr-back", "", back);
-  b.innerHTML = BACK;
-  b.append(h("span", "", t("ledger.tabSchedules")));
-  b.setAttribute("aria-label", t("schedules.back"));
-  keepKeys(b);
-  // The command, when its agent step runs, and the target.
-  const gate = !s.target ? "" : s.gate && s.gate !== "always" ? `, ${t(`schedules.gate.${s.gate}` as MessageKey)}: ` : ", ";
-  const target = (s.command ? t("schedules.command") + gate : "") + (!s.command || s.target ? targetText(s) : "");
-  const acts = h("div", "sr-acts");
-  const { runNow, pause } = scheduleActs(s, c.on);
-  for (const x of [runNow, pause]) {
-    const a = smallButton(x.label, () => c.act(s, x.act));
-    a.disabled = x.off;
-    keepKeys(a);
-    acts.append(a);
-  }
-  acts.append(moreButton(s, c, false));
-  const text = lines(s);
-  text.append(h("span", "sr-target", target), acts, ...failure(s, c));
-  const who = h("div", "sr-who");
-  who.append(lead(s), text);
-  head.append(b, who);
-  return head;
+/** The runs of a schedule, newest first, under their head. */
+export function runRows(s: Schedule, acts: SeriesActs): HTMLElement[] {
+  const rows: HTMLElement[] = [h("div", "lg-sec", t("schedules.runs"))];
+  if (!s.runs.length) rows.push(h("div", "lg-empty", t("schedules.noRuns")));
+  for (const r of s.runs) rows.push(...runRow(r, acts));
+  return rows;
 }
 
-/** The tab's rows: the list, or the series of `open`. The head of a series goes above the list. */
-export function scheduleView(filter: string | null, open: string | null, acts: SeriesActs & ScheduleCtl & { open: (uid: string) => void; back: () => void }): { head: HTMLElement | null; rows: HTMLElement[] } {
-  const s = open ? schedules.find((x) => x.uid === open) : null;
-  if (s) {
-    const rows: HTMLElement[] = [h("div", "lg-sec", t("schedules.runs"))];
-    if (!s.runs.length) rows.push(h("div", "lg-empty", t("schedules.noRuns")));
-    for (const r of s.runs) rows.push(...runRow(r, acts));
-    return { head: seriesHead(s, acts.back, acts), rows };
-  }
+/** The rows of the list. */
+export function scheduleRows(filter: string | null, c: ScheduleCtl & { open: (uid: string) => void }): HTMLElement[] {
   const list = shownSchedules(filter);
-  if (!list.length) return { head: null, rows: [h("div", "lg-empty", t("schedules.none"))] };
-  return { head: null, rows: list.flatMap((x) => item(x, acts.open, acts)) };
+  return list.length ? list.flatMap((x) => item(x, c.open, c)) : [h("div", "lg-empty", t("schedules.none"))];
 }

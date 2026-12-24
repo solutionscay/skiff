@@ -62,3 +62,25 @@ test("a Host that went away gets no call, and neither does the one on screen", a
   assert.match(t.acts.scheduleFailure(s, t.a), /Host changed/);
   assert.deepEqual(t.sent, []);
 });
+
+test("a save from a schedule's page keeps what the page does not edit", async () => {
+  const t = twoHosts();
+  const { fieldFlags } = moduleFromSource("../src/workspace/schedulePage.ts", {
+    "../app/hostCaps": {}, "../app/renderRequest": {}, "../app/skiffAgent": { skiffAgentName: () => "Admiral" },
+    "../appearance/scheduleFields": { skipperChoices: () => [{ scope: "api", arg: "project:api", name: "api Skipper" }] },
+    "../appearance/whenSentence": {}, "../i18n": {}, "../platform/invoke": t.invoke, "../ui/controls": {}, "../ui/dom": {},
+    "./ledgerSchedules": {}, "./scheduleActions": t.acts, "./scheduleStore": {}, "./skipperFace": {},
+  }, { Map, Set, Error, document: { addEventListener() {} }, window: { addEventListener() {} } }, "");
+  // `skiff schedule edit` keeps each field it gets no flag for: the command, its gate and time limit, a type or pane target.
+  for (const [field, value] of [["name", "daily"], ["cron", "0 9 * * *"], ["owner", "api"], ["text", "- one\n-"]]) {
+    const done = t.acts.editSchedule(s, fieldFlags(field, value), t.a);
+    t.answer();
+    await done;
+  }
+  assert.deepEqual(t.sent.filter((x) => x.startsWith("schedule_call")), [
+    "schedule_call edit u1 --name=daily @A",
+    "schedule_call edit u1 --cron 0 9 * * * @A",
+    "schedule_call edit u1 --skipper project:api @A",
+    "schedule_call edit u1 --text=- one\n-\n @A",
+  ]);
+});

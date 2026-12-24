@@ -1,5 +1,6 @@
 /**
- * What the person does to a schedule: Run now, Pause, Resume and Delete. The
+ * What the person does to a schedule: Run now, Pause, Resume, Delete, a change
+ * and a new one. The
  * Schedules pane and Settings › Schedules both use it. A call names the
  * schedule by its uid, so a rename cannot send it to another one, and goes to
  * the Host the schedule was drawn from. One call runs for a schedule at a time.
@@ -69,3 +70,13 @@ export async function actInPane(s: Schedule, act: ScheduleAct, on: HostRoute | n
 }
 
 export const confirmDelete = (s: Schedule) => confirmAction({ title: t("schedules.deleteTitle", { name: s.name }), body: t("schedules.deleteBody"), action: t("schedules.delete") });
+
+/** Changes only the fields that `flags` name: `skiff schedule edit` keeps the others. */
+export const editSchedule = (s: Schedule, flags: string[], on: HostRoute | null) => scheduleCall(["edit", s.uid, ...flags], on);
+
+/** The flag of a task's text. One word with its value, so text can start with "-". The line break keeps a lone "-" from reading stdin. */
+export const textFlag = (text: string) => `--text=${text}\n`;
+
+/** Makes a schedule that gives its task to a Skipper. Its text goes in the same call: no run starts without it. */
+export const addSchedule = (d: { name: string; cron: string; skipper: string; text?: string }, on: HostRoute | null) =>
+  scheduleCall(["add", d.name, "--cron", d.cron, "--to", "skipper", "--skipper", d.skipper, ...(d.text === undefined ? [] : [textFlag(d.text)])], on);

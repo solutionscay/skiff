@@ -14,6 +14,7 @@ import { render, scheduleRender } from "./render";
 import { collapsed, S, selectedWorktree } from "./state";
 import { launchChoices } from "./stateQueries";
 
+import { showSchedule } from "../workspace/ledger";
 import { appThemeOf, applyApp, loadThemes, themeOverrides, resetHostThemes } from "../appearance/themes";
 import { applyBackdrop } from "../appearance/backdrop";
 import { glassFor } from "../appearance/glass";
@@ -63,6 +64,7 @@ export function initPanels() {
       S.settingsShown = settings.isOpen;
       scheduleRender();
     },
+    showSchedule,
   );
 }
 

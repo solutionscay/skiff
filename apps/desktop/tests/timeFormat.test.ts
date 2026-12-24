@@ -57,14 +57,7 @@ test("near midnight the day is the zone's day, not the UTC day", () => {
   assert.equal(T.fullDate(late), "Nov 18, 2026");
 });
 
-test("a typed schedule time reads 24-hour and 12-hour forms", () => {
-  assert.equal(String(W.parseTime("21:30")), "21,30");
-  assert.equal(String(W.parseTime("9:30 PM")), "21,30");
-  assert.equal(String(W.parseTime("12 am")), "0,0");
-  assert.equal(String(W.parseTime("9:30 p. m.")), "21,30");
-  assert.equal(String(W.parseTime("下午9:30")), "21,30");
-  assert.equal(W.parseTime("13 pm"), null);
-  assert.equal(W.parseTime("24:00"), null);
+test("a schedule time shows in 24-hour and 12-hour form", () => {
   T.setTimeDisplay(null, "12");
   assert.equal(plain(W.hhmm([21, 30])), "9:30 PM");
   T.setTimeDisplay(null, "24");

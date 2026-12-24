@@ -1,6 +1,5 @@
 import { tabIcon } from "../ui/tabIcons";
 import { accepts, pageRoute, type HostRoute } from "../platform/invoke";
-import { settings } from "../app/panels";
 import { ctxMenu } from "../ui/contextMenu";
 import type { MenuEntry } from "../ui/menu";
 import { animate } from "./ledgerMotion";
@@ -28,7 +27,7 @@ import { still } from "../ui/motion";
  * A click on a row does the main action for its state: open the pane or the
  * result. A live pane opens in the Skipper split, so the Skipper view stays. Small icons at the right edge do the rest, only when they apply:
  * the pane or the result. The panel never writes a task: only Skipper changes rows.
- * A schedule has a menu and buttons: Run now, Pause, Edit and Delete. No task row has one. The rows come read-only from the selected Host
+ * A schedule has a menu and a page of its own (schedulePage.ts), and "+" in the head makes one. No task row has one. The rows come read-only from the selected Host
  * (`ledger@1`), again on each change to its ledger. A result shows in the
  * page's own viewer, read by the Host from its row: no path opens here.
  *
@@ -52,7 +51,7 @@ import { still } from "../ui/motion";
 import { listen } from "@tauri-apps/api/event";
 import { keyLabel } from "../app/keys";
 import { render } from "../app/renderRequest";
-import { projectSkippers, projectSkipperOf, skiffAgentSession } from "../app/skiffAgent";
+import { openSkiffAgent, projectSkipperOf, projectSkippers, skiffAgentSession } from "../app/skiffAgent";
 import { accent, place } from "../app/stateQueries";
 import { canSplitWith, showChild, splitChild } from "./skipperSplit";
 import { S, sessions } from "../app/state";
@@ -70,7 +69,8 @@ import { language, t, tn } from "../i18n";
 import { byUid, error, generation, ledgerRows, ledgerTitle, ledgerWorkTitle, loaded, loadLedger as loadRows, titleOf, type Entry } from "./ledgerStore";
 import { loadSchedules, scheduleError, scheduleGeneration, schedules, targetScope, type Schedule } from "./scheduleStore";
 import { actInPane, confirmDelete, scheduleActGeneration, scheduleActs, type ScheduleAct } from "./scheduleActions";
-import { scheduleClock, scheduleView, shownSchedules } from "./ledgerSchedules";
+import { runRows, scheduleClock, scheduleRows, shownSchedules } from "./ledgerSchedules";
+import { drawPage, fieldKey, focusName, forget, leavePage, NEW, pageGeneration, settled, unsaved } from "./schedulePage";
 import { hostCan } from "../app/hostCaps";
 import { faceMark, hasFace, markSlot, stateMark } from "./ledgerMarks";
 import { faceSig } from "./skipperFace";
@@ -93,8 +93,10 @@ let tab: Tab = (() => {
     return "tasks";
   }
 })();
-/** The schedule whose series shows in the Schedules tab. Null: the list. */
+/** The schedule whose page shows in the Schedules tab, or NEW. Null: the list. */
 let series: string | null = null;
+/** Where the list stood when a page opened. */
+let listTop = 0;
 
 function setTab(next: Tab) {
   if (tab === next) return;
@@ -112,11 +114,47 @@ function setTab(next: Tab) {
 /** The Schedules tab shows: the Host offers schedules. */
 const scheduleTab = () => tab === "schedules" && hostCan("schedules");
 
+const listEl = () => document.querySelector<HTMLElement>("#ledger .lg-list");
+
+/** Opens a schedule's page, a new one's, or the list. Back in the list, the keys are on the schedule that was open. */
 function openSeries(uid: string | null) {
+  const list = listEl();
+  if (!series && list) listTop = list.scrollTop;
+  lit = litNext = uid || !series ? null : `sc:${series}`;
   series = uid;
-  lit = litNext = null;
   render();
-  if (keys) requestAnimationFrame(light);
+  requestAnimationFrame(() => {
+    const list = listEl();
+    if (list) list.scrollTop = uid ? 0 : listTop;
+    if (uid === NEW) focusName();
+    else if (keys) light();
+  });
+}
+
+/**
+ * Settings › Schedules opens a schedule's page, or with null a new one's. The
+ * panel shows only beside a Skipper: the one on screen, else the Skipper that
+ * gets the task, else Admiral or any other that runs. With none, Admiral starts.
+ */
+export function showSchedule(uid: string | null) {
+  const s = schedules.find((x) => x.uid === uid);
+  S.maximized = null;
+  if (folded) toggleFold();
+  setTab("schedules");
+  if (!wanted()) {
+    const scope = s && targetScope(s);
+    const skipper = (scope && projectSkipperOf(scope)) || skiffAgentSession() || projectSkippers()[0];
+    if (skipper) revealSession(skipper.id);
+    else openSkiffAgent();
+  }
+  setKeys(true);
+  openSeries(uid ?? NEW);
+}
+
+/** Run now waits for the saves of the page: a run takes what the person reads there. */
+async function act(s: Schedule, a: ScheduleAct, on: HostRoute | null) {
+  if (a === "run-now" && !(await settled(s, on))) return;
+  await actInPane(s, a, on);
 }
 
 /** The schedule whose menu is open: its ⋯ stays on screen. */
@@ -145,9 +183,9 @@ function scheduleMenu(s: Schedule, on: HostRoute | null, x: number, y: number, a
     run();
   };
   const entries: MenuEntry[] = [
-    ...(all ? [runNow, pause].map((a) => ({ label: a.label, disabled: a.off, run: pick(() => void actInPane(s, a.act, on)) })) : []),
-    { label: t("schedules.editDots"), run: pick(() => sameHost(on) && settings.openSchedule(s.uid)) },
-    { sep: true },
+    ...(all ? [runNow, pause].map((a) => ({ label: a.label, disabled: a.off, run: pick(() => void act(s, a.act, on)) })) : []),
+    ...(series === s.uid ? [] : [{ label: t("schedules.editDots"), run: pick(() => sameHost(on) && openSeries(s.uid)) }]),
+    ...(all || series !== s.uid ? [{ sep: true as const }] : []),
     { label: remove.label, danger: true, disabled: remove.off, run: pick(() => void removeSchedule(s, on)) },
   ];
   // The menu gives the keys to the terminal as it closes: the row takes them after that.
@@ -169,7 +207,9 @@ async function removeSchedule(s: Schedule, on: HostRoute | null) {
     const next = list[i + 1] ?? list[i - 1];
     litNext = next ? `sc:${next.uid}` : null;
   }
-  if ((await actInPane(s, "rm", on)) && series === s.uid) {
+  if (!(await actInPane(s, "rm", on))) return;
+  forget(s, on);
+  if (series === s.uid) {
     series = null;
     render();
   }
@@ -179,7 +219,7 @@ async function removeSchedule(s: Schedule, on: HostRoute | null) {
 function menuKey(): boolean {
   if (!scheduleTab()) return false;
   const s = series ? schedules.find((x) => x.uid === series) : null;
-  const el = s ? document.querySelector<HTMLElement>("#ledger .sr-head .sc-more") : rowEls().find((x) => x.dataset.key === lit);
+  const el = s ? document.querySelector<HTMLElement>("#ledger .sp-bar .sc-more") : rowEls().find((x) => x.dataset.key === lit);
   if (!el) return true;
   const r = el.getBoundingClientRect();
   if (s) scheduleMenu(s, pageRoute(), r.left, r.bottom, true);
@@ -192,6 +232,10 @@ export type { Entry };
 export function startLedger() {
   const panel = document.getElementById("ledger");
   panel?.addEventListener("keydown", rowKey);
+  // A click into a page's field or picker brings the keys to the panel, as Ctrl+Shift+Right does.
+  panel?.addEventListener("focusin", (e) => {
+    if (!keys && (e.target as HTMLElement).closest(".sp")) setKeys(true);
+  });
   void listen<HostRoute>("skiff:ledger-changed", ({ payload }) => { if (accepts(payload)) void loadLedger(); });
   void loadLedger();
   // The time to the next run moves with no change of the ledger. The same words draw nothing.
@@ -231,15 +275,19 @@ export const ledgerFolded = () => folded;
 /** Folds the panel to its rail, or opens it. Nothing while the panel is not on screen. */
 export function toggleLedger() {
   if (!ledgerShown()) return;
+  toggleFold();
+  // At once: the terminal beside the panel takes its new size in the same frame.
+  fitWithLayout();
+  render();
+}
+
+function toggleFold() {
   folded = !folded;
   try {
     localStorage.setItem(FOLD_KEY, folded ? "1" : "0");
   } catch {
     /* the fold lasts for this run */
   }
-  // At once: the terminal beside the panel takes its new size in the same frame.
-  fitWithLayout();
-  render();
 }
 
 /** The next draw of the open panel flashes the first row that needs the person. */
@@ -266,6 +314,7 @@ const ICON = {
   fold: '<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M3.5 1.5 7 5 3.5 8.5"/></svg>',
   unfold: '<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M6.5 1.5 3 5l3.5 3.5"/></svg>',
   pane: '<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.3"><rect x=".65" y="1.15" width="8.7" height="7.7"/><path d="M2.6 3.8 4.2 5 2.6 6.2M5.2 6.4h2"/></svg>',
+  add: '<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M5 1v8M1 5h8"/></svg>',
   result: '<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M2 .65h4L8.35 3v6.35H2z"/><path d="M5.8.65V3.2h2.55"/></svg>',
 };
 
@@ -498,18 +547,20 @@ export function renderLedger() {
   setHidden(panel, !show);
   if (!show) {
     drawn = false;
+    leavePage();
     setKeys(false);
     return;
   }
   panel.classList.toggle("folded", folded);
   if (folded) {
     drawn = false;
+    leavePage();
     setKeys(false);
     renderRail(panel);
     return;
   }
   rowContext = presentationKey();
-  const sig = JSON.stringify([projectionKey(), rowContext, scopeLabel(), filter(), loaded, error, splitChild(), tab, series, scheduleGeneration, scheduleActGeneration, scheduleTab() ? scheduleClock() : "", pageRoute()?.entry, hostCan("schedules")]);
+  const sig = JSON.stringify([projectionKey(), rowContext, scopeLabel(), filter(), loaded, error, splitChild(), tab, series, scheduleGeneration, scheduleActGeneration, pageGeneration, scheduleTab() ? scheduleClock() : "", pageRoute()?.entry, hostCan("schedules")]);
   let list = panel.querySelector<HTMLElement>(".lg-list");
   let need = panel.querySelector<HTMLElement>(".lg-need");
   const fold = panel.querySelector<HTMLElement>(".lg-head .lg-fold");
@@ -546,46 +597,69 @@ export function renderLedger() {
       b.append(tabIcon(id), word, h("span", "lg-tab-n"));
       tabs.append(b);
     }
-    head.append(tabs, scope, need, fold);
+    const add = h("button", "lg-ico lg-add");
+    (add as HTMLButtonElement).type = "button";
+    add.innerHTML = ICON.add;
+    add.title = t("schedules.new");
+    add.setAttribute("aria-label", add.title);
+    keepKeys(add);
+    add.addEventListener("click", () => openSeries(NEW));
+    head.append(tabs, scope, need, add, fold);
     list = h("div", "lg-list");
     list.tabIndex = -1;
     panel.replaceChildren(head, list);
   }
   const n = needing(us);
   setHidden(need, !n);
-  setText(need, tn("ledger.needsYou", n));
   tabHead(panel, us.length);
   const onSchedules = scheduleTab();
-  let seriesHead = panel.querySelector(".sr-head");
+  // Beside "+" the count stands alone, as on the folded panel: a narrow head has no room for its words.
+  const needs = tn("ledger.needsYou", n);
+  setText(need, onSchedules ? String(n) : needs);
+  need.classList.toggle("bare", onSchedules);
+  setAttr(need, "aria-label", needs);
+  setAttr(need, "title", onSchedules ? needs : t("ledger.firstNeed"));
+  setHidden(panel.querySelector<HTMLElement>(".lg-add")!, !onSchedules);
 
-  const move = drawn && loaded && !still();
   const out: HTMLElement[] = [];
+  const oldBar = panel.querySelector<HTMLElement>(".sp-bar");
+  let bar: HTMLElement | null = null;
   if (onSchedules) {
     // The rows act on the Host they are drawn from.
     const on = pageRoute();
-    const v = scheduleView(filter(), series, {
+    const c = {
       on,
-      act: (s, a: ScheduleAct) => void actInPane(s, a, on),
-      menu: (s, x, y, all) => scheduleMenu(s, on, x, y, all),
+      act: (s: Schedule, a: ScheduleAct) => void act(s, a, on),
+      menu: (s: Schedule, x: number, y: number, all: boolean) => scheduleMenu(s, on, x, y, all),
+      unsaved: (s: Schedule) => unsaved(s, on),
       menuOf,
-      open: (uid) => openSeries(uid),
-      back: () => openSeries(null),
-      result,
-      pane: (r) => {
-        const s = r.pane_id ? sessions.get(r.pane_id) : null;
-        return s ? () => openPane(s) : null;
-      },
-    });
+    };
+    const page = series ? drawPage(series, { ...c, back: () => openSeries(null), opened: openSeries, owner: filter() ?? "grand" }) : null;
     if (scheduleError) out.push(h("div", "lg-empty", scheduleError));
-    out.push(...v.rows);
-    if (v.head) {
-      if (seriesHead) seriesHead.replaceWith(v.head);
-      else list.before(v.head);
-      seriesHead = v.head;
-    } else seriesHead?.remove();
-  } else {
-    seriesHead?.remove();
+    if (page) {
+      bar = page.bar;
+      out.push(page.body);
+      if (page.s) {
+        out.push(...runRows(page.s, {
+          result,
+          pane: (r) => {
+            const s = r.pane_id ? sessions.get(r.pane_id) : null;
+            return s ? () => openPane(s) : null;
+          },
+        }));
+      }
+    } else {
+      leavePage();
+      out.push(...scheduleRows(filter(), { ...c, open: (uid) => openSeries(uid) }));
+    }
+  } else leavePage();
+  // The same bar stays where it is: a move takes the keys from its buttons.
+  if (bar !== oldBar) {
+    if (bar) list.before(bar);
+    oldBar?.remove();
   }
+  // A page and the list change places at once. Rows move only inside one of them.
+  const move = drawn && loaded && !still() && !!bar === !!oldBar;
   if (!onSchedules && error) out.push(h("div", "lg-empty", error));
   else if (onSchedules) {
     // The schedule rows are in `out` already.
@@ -633,7 +707,7 @@ export function renderLedger() {
   const ids = new Set(out.map((r) => r.dataset.key));
   for (const id of keptRows.keys()) if (!ids.has(id)) keptRows.delete(id);
   if (move) animate(list, before);
-  if (keys) light();
+  if (keys && !held()) light();
   drawn = loaded;
   if (flashNext) {
     flashNext = false;
@@ -656,16 +730,24 @@ let lit: string | null = null;
 /** The row that takes the light when the lit one is gone: the next schedule after a delete. */
 let litNext: string | null = null;
 
+/** A control of the panel has the keys: a tab, "+", or a field or button of a page. A refresh leaves them there. */
+function held(): boolean {
+  const el = document.activeElement;
+  return !!el && el.matches("button, textarea") && !!document.getElementById("ledger")?.contains(el);
+}
+
 const rowEls = () => [...document.querySelectorAll<HTMLElement>("#ledger .lg-list .lg-row[data-key]:not(.ghost)")];
 
 /** Lights the row `lit` names, else the first that needs the person, else the first, and gives it the keys. */
 function light() {
   const rs = rowEls();
   for (const r of rs) r.classList.remove("lit");
+  // A page is read from its top: no run is lit until an arrow or Tab goes to one.
+  if (scheduleTab() && series && !rs.some((x) => x.dataset.key === lit)) return listEl()?.focus({ preventScroll: true });
   const r = rs.find((x) => x.dataset.key === lit) ?? rs.find((x) => !!litNext && x.dataset.key === litNext) ?? rs.find((x) => x.classList.contains("need")) ?? rs[0];
   if (!r) {
-    // No run or no schedule yet: the keys stay in the panel, so the menu key and Esc work.
-    if (scheduleTab()) (document.querySelector<HTMLElement>("#ledger .sr-back") ?? document.querySelector<HTMLElement>("#ledger .lg-list"))?.focus({ preventScroll: true });
+    // No schedule yet: the keys stay in the panel, so Tab and Esc work.
+    if (scheduleTab()) listEl()?.focus({ preventScroll: true });
     return;
   }
   lit = r.dataset.key!;
@@ -697,14 +779,40 @@ function leave() {
   if (s) panes.get(s.id)?.term.focus();
 }
 
-/** Plain keys on a lit row: the arrows step, Enter clicks, the menu key opens a schedule's menu, Esc leaves. */
+/** Tab and Shift+Tab: the panel's tabs, "+", the controls of a page, then the lit row. They stay in the panel. */
+function tabTo(dir: 1 | -1) {
+  const panel = document.getElementById("ledger");
+  if (!panel) return;
+  const rs = rowEls();
+  const row = rs.find((x) => x.dataset.key === lit) ?? rs[0];
+  const stops = [...panel.querySelectorAll<HTMLElement>(".lg-tab, .lg-add, .sp-bar button, .sp :is(button, textarea)")].filter((x) => x.offsetParent && !(x as HTMLButtonElement).disabled);
+  if (row) stops.push(row);
+  // On a new schedule Create comes after the task, as the person fills the page.
+  const go = stops.findIndex((x) => x.matches(".ctl-btn.go"));
+  if (go >= 0) stops.push(...stops.splice(go, 1));
+  if (!stops.length) return;
+  const el = document.activeElement;
+  const at = stops.indexOf(el as HTMLElement);
+  // From the list itself: the first stop after its top, or the last one before it.
+  const after = el ? stops.findIndex((x) => el.compareDocumentPosition(x) & Node.DOCUMENT_POSITION_FOLLOWING) : 0;
+  const next = at >= 0 ? at + dir : Math.max(after, 0) - (dir < 0 ? 1 : 0);
+  const to = stops[(next + stops.length) % stops.length];
+  if (to === row) {
+    lit = row!.dataset.key!;
+    return light();
+  }
+  for (const r of rs) r.classList.remove("lit");
+  to.focus();
+}
+
+/** Plain keys in the panel: the arrows step, Enter clicks, Tab goes to the controls, the menu key opens a schedule's menu, Esc leaves. A page's field keeps its own keys. */
 function rowKey(e: KeyboardEvent) {
-  if (!keys || e.ctrlKey || e.altKey || e.metaKey) return;
+  if (!keys || e.ctrlKey || e.altKey || e.metaKey || fieldKey(e)) return;
   const r = (e.target as HTMLElement).closest<HTMLElement>(".lg-row[data-key]");
-  if (!r && !scheduleTab()) return;
   if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
     if (!menuKey()) return;
-  } else if (e.shiftKey) return;
+  } else if (e.key === "Tab") tabTo(e.shiftKey ? -1 : 1);
+  else if (e.shiftKey) return;
   else if (e.key === "ArrowDown" || e.key === "ArrowUp") step(e.key === "ArrowDown" ? 1 : -1);
   else if (scheduleTab() && series && (e.key === "ArrowLeft" || e.key === "Escape")) openSeries(null);
   else if (e.key === "Enter" && r) r.click();

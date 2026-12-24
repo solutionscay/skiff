@@ -52,7 +52,7 @@
 .set-row .c-on { width: 100%; height: 100%; }
 .set-agent .c-name { font-size: calc(13px * var(--zoom, 1)); font-weight: 500; }
 /* The state square of an agent, a Skipper, a task type, a schedule and a prompt file. Each table sets its other states after this rule. */
-.set-agent .c-state .sq, .g-skip .c-state .sq, .g-tasks .c-state .sq, .g-sched .sq, .prompt-row .c-state .sq { width: calc(8 * var(--u)); height: calc(8 * var(--u)); flex-shrink: 0; background: var(--ok); }
+.set-agent .c-state .sq, .g-skip .c-state .sq, .g-tasks .c-state .sq, .g-sched .sq { width: calc(8 * var(--u)); height: calc(8 * var(--u)); flex-shrink: 0; background: var(--ok); }
 .set-agent.missing .c-state { color: var(--text-dim); }
 .set-agent.missing .c-state .sq { background: var(--rule-strong); }
 .set-row .c-mode { font-size: calc(12px * var(--zoom, 1)); color: var(--text-3); }
@@ -361,37 +361,13 @@ body.kbd .set-disk-row:focus { outline: 1px solid var(--text-3); outline-offset:
 .g-sched .c-last .d.none { box-shadow: inset 0 0 0 1px var(--text-dim); }
 .g-sched .set-row.paused :is(.c-name, .c-words, .c-tgt) { color: var(--text-dim); }
 
-/* The edit page: label, content, end column. A sentence row holds words and pickers. */
-.set-main > .set-row > .c-label { font-size: calc(13px * var(--zoom, 1)); }
-.set-main > .set-row > .c-end-note { font-size: calc(12px * var(--zoom, 1)); color: var(--text-dim); }
-/* A command or an agent step from the CLI: read-only. A task type leads with its project's letters. */
-.set-main > .set-row.ro > .c-field { padding: 0 calc(12 * var(--u)); }
-.c-ro { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
-.c-ro.agent { display: flex; align-items: center; gap: calc(8 * var(--u)); }
-.c-ro.agent .lg-tag { margin: 0; }
-.c-ro.mono { font: calc(13px * var(--zoom, 1)) var(--mono); }
-/* The prompt file, as a task type's instructions: the square, the size or none, then the file. */
-.set-main > .set-row.prompt-row > .c-field { padding: 0 calc(12 * var(--u)); }
-.prompt-row .c-state { display: flex; align-items: center; gap: calc(8 * var(--u)); min-width: 0; font-size: calc(12px * var(--zoom, 1)); white-space: nowrap; }
-.prompt-row .c-state.none { color: var(--text-dim); }
-.prompt-row .c-state.none .sq { background: var(--rule-strong); }
-.prompt-row .c-file { min-width: 0; overflow: hidden; text-overflow: ellipsis; font: calc(12px * var(--zoom, 1)) var(--mono); color: var(--text-3); }
-.prompt-row .c-acts { width: 100%; display: flex; align-items: center; justify-content: flex-end; gap: calc(8 * var(--u)); }
-.prompt-row .c-acts .c-err { margin-right: auto; }
+/* The When sentence and the Skipper of a schedule's page (ledger.css). */
 .sent { width: 100%; height: 100%; display: flex; align-items: center; gap: calc(6 * var(--u)); padding: 0 calc(12 * var(--u)); font-size: calc(13px * var(--zoom, 1)); color: var(--text-3); white-space: nowrap; overflow: hidden; }
 .pk { display: inline-flex; align-items: center; gap: calc(5 * var(--u)); padding: 0; border: 0; border-bottom: 1px solid var(--rule-strong); background: none; color: var(--text); cursor: pointer; font: inherit; line-height: calc(18 * var(--u)); }
 .pk:hover, .pk:focus-visible { border-bottom-color: var(--text-3); outline: none; }
 .pk.open { border-bottom-color: var(--pc, var(--project-default)); }
 .pk.mono { font: calc(12px * var(--zoom, 1)) var(--mono); }
 .pk::after { content: ""; width: calc(4 * var(--u)); height: calc(4 * var(--u)); margin-left: 1px; border-right: 1.2px solid var(--text-dim); border-bottom: 1.2px solid var(--text-dim); transform: rotate(45deg) translateY(-2px); }
-/* The typed time and the Custom cron: inline mono fields. A bad value has a red underline. */
-.sent-time, .sent-cron { height: calc(20 * var(--u)); padding: 0 calc(4 * var(--u)); border: 0; border-radius: 0; outline: 0; background: var(--bg-deep); color: var(--text); font: calc(13px * var(--zoom, 1)) var(--mono); }
-.sent-time { width: calc(56 * var(--u)); text-align: center; }
-.sent-cron { flex: 1; align-self: stretch; height: auto; margin: 0 calc(-12 * var(--u)) 0 calc(6 * var(--u)); padding: 0 calc(12 * var(--u)); }
-.sent-time.bad, .sent-cron.bad { box-shadow: inset 0 -2px 0 var(--error); }
-.nexts { display: flex; align-items: center; gap: calc(16 * var(--u)); font: calc(12px * var(--zoom, 1)) var(--mono); color: var(--text-3); white-space: nowrap; overflow: hidden; }
-.nexts b { font-family: var(--font); font-weight: 400; color: var(--text-dim); }
-.c-err { color: var(--error-text); font-family: var(--font); }
 /* Settings › Usage (#276): a band per agent, a row per window. Limit · Used · Resets. */
 .u-page .set-row { grid-template-columns: calc(280 * var(--u)) minmax(0, 1fr) calc(380 * var(--u)); }
 /* The error band keeps the 40px grid: its 1px rule is inside the row. */

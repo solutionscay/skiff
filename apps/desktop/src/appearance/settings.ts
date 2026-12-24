@@ -35,7 +35,7 @@ import { clockRow, glassRow, languageRow, type MenuLayout, menuLayout, timeZoneR
 import { setTimeDisplay } from "../i18n/time";
 import { render as renderApp } from "../app/renderRequest";
 import { loadSchedulesPage, schedulesPage, schedulesState } from "./schedulesPage";
-import { schedules, type Schedule } from "../workspace/scheduleStore";
+import { schedules } from "../workspace/scheduleStore";
 import { usageCount, usageSection } from "./usagePage";
 import { onUsage, usagePage } from "../app/usage";
 
@@ -58,7 +58,7 @@ interface AppearanceHooks {
   setGlass: (percent: number) => void;
 }
 
-export function createSettings(onAgents: (a: AgentInfo[]) => void, onClose: () => void, look: AppearanceHooks, onShowChange: () => void = () => {}) {
+export function createSettings(onAgents: (a: AgentInfo[]) => void, onClose: () => void, look: AppearanceHooks, onShowChange: () => void = () => {}, openSchedule: (uid: string | null) => void = () => {}) {
   const root = h("div");
   root.id = "settings";
   root.hidden = true;
@@ -117,7 +117,13 @@ export function createSettings(onAgents: (a: AgentInfo[]) => void, onClose: () =
   const renderOn = (at: Tab) => () => { if (tab === at) render(); };
   const hostsTab = createHostsTab(renderOn("hosts"));
   const sched = schedulesState();
-  const schedCtx = { render: renderOn("schedules"), mainName: () => mainName(agentSet?.name), editPrompt };
+  const schedCtx = {
+    render: renderOn("schedules"),
+    open: (uid: string | null) => {
+      close();
+      openSchedule(uid);
+    },
+  };
 
   /**
    * An Edit's file in the peek over Settings. Settings stays on its page.
@@ -135,27 +141,6 @@ export function createSettings(onAgents: (a: AgentInfo[]) => void, onClose: () =
     });
   }
 
-  /**
-   * Schedules › Prompt › Edit: the schedule's file opens as Open with ›
-   * Text files says, as Task types › Edit does, with its `# <name>` line
-   * written first when there is none. A terminal tool runs in the peek over
-   * this page, and the size reads again when it ends.
-   */
-  async function editPrompt(s: Schedule): Promise<string | null> {
-    let o: { kind: "run"; script: string; cwd: string } | { kind: "default" } | { kind: "no_app"; message: string };
-    try {
-      o = await invoke("edit_schedule_prompt", { uid: s.uid });
-    } catch (e) {
-      return String(e);
-    }
-    if (o.kind === "run") {
-      peekOver(o.script, o.cwd, `${o.cwd}/${s.uid}.md`, () => loadSchedulesPage(schedCtx));
-      return null;
-    }
-    // The file is new or saved: read its size again, as Task types › Edit does.
-    void loadSchedulesPage(schedCtx);
-    return o.kind === "no_app" ? t("settings.noApp", { file: `${s.uid}.md` }) : null;
-  }
   const { loadFiles, editFile, loadTypes, editTypeFile, resetFile } = createSettingsFiles<InstructionFile, SkiffAgentSettings, TaskType>({
     ask: invoke,
     peek: peekOver,
@@ -825,11 +810,6 @@ export function createSettings(onAgents: (a: AgentInfo[]) => void, onClose: () =
       if (tab === "activity") startActivity(activity, renderOn("activity"));
       if (tab === "images") root.querySelector<HTMLInputElement>(".img-page .lib-search")?.focus();
       else if (tab !== "appearance") root.querySelector<HTMLButtonElement>(".set-agent .c-on:not(:disabled)")?.focus();
-    },
-    /** Settings › Schedules at one schedule's page. */
-    openSchedule(uid: string) {
-      Object.assign(sched, schedulesState(), { editing: uid });
-      void settings.open("schedules");
     },
     close,
     /** The native menu runs its accelerators here, not through the keydown above. */

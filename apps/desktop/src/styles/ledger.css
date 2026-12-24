@@ -22,6 +22,12 @@ body.ledger-keys .cell.focused::after { display: none; }
 .lg-need { flex-shrink: 0; white-space: nowrap; padding: 0; border: 0; background: none; cursor: pointer; font: 400 var(--tt-row) var(--font); color: var(--state-waiting-text); }
 .lg-need[hidden] { display: none; }
 .lg-need:hover { text-decoration: underline; }
+/* The count without its words, with the dot of the folded panel. */
+.lg-need.bare { display: flex; align-items: center; gap: calc(5 * var(--u)); height: calc(28 * var(--u)); }
+.lg-need.bare::before { content: ""; width: calc(6 * var(--u)); height: calc(6 * var(--u)); border-radius: 50%; background: var(--state-waiting); }
+.lg-need.bare[hidden] { display: none; }
+.lg-head .lg-add { flex-shrink: 0; margin: 0 calc(-8 * var(--u)) 0 calc(-4 * var(--u)); }
+.lg-add svg { width: calc(11 * var(--u)); height: calc(11 * var(--u)); }
 /* The fold chevron: at the right edge of the header, and on top of the rail. */
 .lg-fold { width: calc(16 * var(--u)); height: calc(20 * var(--u)); flex-shrink: 0; margin-right: calc(-4 * var(--u)); padding: 0; display: grid; place-items: center; }
 /* In the header the chevron fills a rail-wide cell, flush with the right edge: it does not move when the panel folds. */
@@ -167,14 +173,44 @@ body.ledger-keys .cell.focused::after { display: none; }
 .sc-err { padding: calc(6 * var(--u)) calc(16 * var(--u)) calc(12 * var(--u)) calc(70 * var(--u)); font-size: calc(12px * var(--zoom, 1)); line-height: calc(16 * var(--u)); color: var(--error-text); white-space: normal; overflow-wrap: anywhere; }
 .lg-list:focus { outline: none; }
 
-/* A schedule's series: the way back, then the list's row as a head, with the target in words and the buttons on the same left edge. */
-.sr-head { flex-shrink: 0; padding: calc(4 * var(--u)) calc(16 * var(--u)) calc(16 * var(--u)) calc(10 * var(--u)); }
+/* A schedule's page (schedulePage.ts): the way back and the buttons in a bar that stays, then the page, then the runs.
+   The words of the page and of its labels stand on one left edge. A field's fill hangs 10px out of it. */
+.sp-bar { height: var(--row); flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: calc(8 * var(--u)); padding: 0 calc(8 * var(--u)) 0 calc(10 * var(--u)); }
+.sp-bar:has(.go) { padding-right: calc(16 * var(--u)); }
 .sr-back { height: calc(28 * var(--u)); padding: 0 calc(8 * var(--u)) 0 calc(4 * var(--u)); display: inline-flex; align-items: center; gap: calc(6 * var(--u)); font-size: calc(12px * var(--zoom, 1)); }
-.sr-who { display: flex; align-items: flex-start; gap: calc(12 * var(--u)); margin-top: calc(8 * var(--u)); }
-.sr-who > .sc-face { margin-top: calc(5 * var(--u)); }
-/* The head has the room for the whole name and the whole sentence. */
-.sr-who :is(.sc-name, .sc-when) { white-space: normal; overflow-wrap: anywhere; }
-.sr-target { font-size: calc(12px * var(--zoom, 1)); line-height: calc(18 * var(--u)); color: var(--text-3); overflow-wrap: anywhere; }
-.sr-acts { display: flex; align-items: center; gap: calc(8 * var(--u)); margin-top: calc(11 * var(--u)); }
-.sr-who .sc-err { padding: calc(8 * var(--u)) 0 0; }
+.sp-acts { display: flex; align-items: center; gap: calc(6 * var(--u)); }
+.sp { max-width: calc(720 * var(--u)); padding: calc(12 * var(--u)) calc(16 * var(--u)) calc(12 * var(--u)); color: var(--text-2); }
+.sp[inert] { opacity: 0.6; }
+.sp-top { display: flex; align-items: flex-start; gap: calc(16 * var(--u)); }
+.sp-top.new { align-items: center; }
+.sp-top.new .sp-name { margin-top: 0; }
+.sp-name > textarea::placeholder { color: var(--text-3); }
+.sp-top > [data-part="face"] { width: calc(48 * var(--u)); flex-shrink: 0; }
+.sp-lines { flex: 1; min-width: 0; }
+.sp [data-part="state"] > .sc-state { font-size: calc(13px * var(--zoom, 1)); }
+.sp-label { margin: calc(24 * var(--u)) 0 calc(6 * var(--u)); font-size: calc(11px * var(--zoom, 1)); line-height: calc(16 * var(--u)); font-weight: 600; color: var(--text-3); }
+/* A field is its text. The fill comes under the pointer and with the keys, and an empty field has it always. */
+.sp-grow { display: grid; margin: 0 calc(-10 * var(--u)); border-radius: var(--radius); }
+.sp-grow > textarea, .sp-grow::after { grid-area: 1 / 1; min-width: 0; margin: 0; padding: calc(4 * var(--u)) calc(10 * var(--u)); border: 0; font: inherit; letter-spacing: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
+.sp-grow::after { content: attr(data-text) " "; visibility: hidden; }
+.sp-grow > textarea { width: 100%; height: 100%; resize: none; overflow: hidden; border-radius: var(--radius); outline: 0; background: transparent; color: var(--text); cursor: text; }
+.sp-grow:is(:hover, .empty) > textarea { background: var(--field); }
+.sp-grow > textarea:focus { background: var(--field); outline: 1px solid var(--text-3); outline-offset: -1px; }
+.sp-name { margin-top: calc(-3 * var(--u)); font-size: calc(18px * var(--zoom, 1)); line-height: calc(24 * var(--u)); font-weight: 600; letter-spacing: -0.01em; }
+.sp-text { font-size: calc(14px * var(--zoom, 1)); line-height: calc(23 * var(--u)); }
+.sp-text > textarea, .sp-text::after { padding-block: calc(8 * var(--u)); }
+.sp-text { margin-top: calc(-8 * var(--u)); }
+.sp-text.empty { margin-top: 0; min-height: calc(132 * var(--u)); }
+/* The sentence: its words, and each value a soft rounded button. A narrow panel breaks it between two of them. */
+.sp .sent { height: auto; flex-wrap: wrap; gap: calc(6 * var(--u)); padding: 0; overflow: visible; font-size: calc(14px * var(--zoom, 1)); color: var(--text-2); }
+.sp .pk { min-height: calc(28 * var(--u)); max-width: 100%; padding: 0 calc(10 * var(--u)); border: 0; border-radius: var(--radius); background: var(--btn-fill); font: 500 calc(14px * var(--zoom, 1)) var(--font); font-variant-numeric: tabular-nums; }
+.sp .pk:is(:hover, .open) { background: var(--btn-fill-2); }
+.sp .sent-cron { flex: 1 1 calc(160 * var(--u)); min-width: 0; height: calc(28 * var(--u)); padding: 0 calc(10 * var(--u)); border: 0; border-radius: var(--radius); background: var(--field); color: var(--text); font: calc(13px * var(--zoom, 1)) var(--mono); }
+.sp .sent-cron:focus { outline: 1px solid var(--text-3); outline-offset: -1px; }
+.sp .pk > .skipper-face { margin-left: calc(-4 * var(--u)); }
+/* Shown and not changed here: a cron line, a command, a type or pane target. */
+.sp-plain { display: flex; align-items: center; gap: calc(6 * var(--u)); font-size: calc(14px * var(--zoom, 1)); line-height: calc(23 * var(--u)); color: var(--text); overflow-wrap: anywhere; }
+.sp-code { font: calc(12px * var(--zoom, 1)) / calc(20 * var(--u)) var(--mono); color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.sp-note { margin-top: calc(2 * var(--u)); font-size: calc(12px * var(--zoom, 1)); line-height: calc(18 * var(--u)); color: var(--text-3); }
+.sp .sc-err { padding: calc(6 * var(--u)) 0 0; }
 .lg-row.sr-run.bad .lg-pane { color: var(--error-text); }
