@@ -16,7 +16,7 @@ import { autoName, deleteGroup, moveGroup, saveGroup } from "../app/groups";
 import { render } from "../app/render";
 import { clearSelection } from "./selection";
 import { fullHint, MAX_PANES, OTHER, S, selectedWorktree, sessions } from "../app/state";
-import { activeGroupObj, currentLayout, groupOf, inShownGroup, place, shownIds, skipperSplit, splitFull, worktreeSessions } from "../app/stateQueries";
+import { activeGroupObj, currentLayout, groupOf, inShownGroup, loneSkipper, place, shownIds, skipperSplit, splitFull, worktreeSessions } from "../app/stateQueries";
 import { panes } from "../terminal/terminalState";
 import { previewOnScreen } from "../terminal/peek";
 import { currentRow, listItems } from "../app/keyboard";
@@ -138,9 +138,17 @@ export function showGroup(id: string, pick = false, focus?: string) {
 /**
  * A group of one Skipper and one other session shows as the Skipper split, and
  * the group goes. A pane drag in the split made such groups before 2026-11.
- * The view is the same, with the Ledger beside it.
+ * The view is the same, with the Ledger beside it. A group of a Skipper alone
+ * (`loneSkipper`) goes too: the Skipper shows as a single view.
  */
 function skipperPair(g: Group, focus?: string): boolean {
+  if (loneSkipper(g)) {
+    const [sk] = sessionsOf(g.layout);
+    deleteGroup(g);
+    S.groupPicked = null;
+    showSingle(sk);
+    return true;
+  }
   const ids = sessionsOf(g.layout);
   if (ids.length !== 2 || !ids.every((x) => sessions.has(x))) return false;
   const skippers = ids.filter((x) => coordinatorOf(x));
@@ -161,7 +169,13 @@ function skipperPair(g: Group, focus?: string): boolean {
  */
 export function applyLayout(next: Layout | null, focus: string | null) {
   const ids = sessionsOf(next);
-  const g = activeGroupObj();
+  let g = activeGroupObj();
+  // A Skipper alone in a group is a single view: a new tree starts from there.
+  if (g && loneSkipper(g)) {
+    deleteGroup(g);
+    S.activeGroup = null;
+    g = null;
+  }
   const f = focus && ids.includes(focus) ? focus : ids[0] ?? null;
   // A new tree replaces the Skipper split on screen; a split of its two panes becomes a group.
   const sp = skipperSplit();
@@ -202,6 +216,11 @@ export function applyLayout(next: Layout | null, focus: string | null) {
 function releaseFromOtherGroups(keep: Group, ids: string[]) {
   for (const other of [...S.groups]) {
     if (other === keep) continue;
+    // A Skipper's lone group leaves with it: no empty group stays behind.
+    if (loneSkipper(other)) {
+      if (ids.includes(sessionsOf(other.layout)[0])) deleteGroup(other);
+      continue;
+    }
     let layout: Layout | null = other.layout;
     for (const id of ids) layout = removePane(layout, id);
     if (layout === other.layout || sessionsOf(layout).join() === sessionsOf(other.layout).join()) continue;
@@ -253,10 +272,13 @@ export function splitWith(target: string | null, dir: SplitDir, id: string) {
   if (!keepSplit(next, id)) applyLayout(next, id);
 }
 
-/** Click on a session: focus it where it is shown, else show its group, else show it alone. A click never changes a group. */
+/** Click on a session: focus it where it is shown, else show its group, else show it alone. A click changes no group, but for a lone Skipper's (`loneSkipper`), which goes. */
 export function revealSession(id: string) {
-  if (shownIds().includes(id)) return focusPane(id);
   const g = S.groups.find((x) => sessionsOf(x.layout).includes(id));
+  // A lone Skipper's group goes on this click, also while it is on screen. As a
+  // child in another Skipper's split, the pane only takes the keys.
+  if (g && loneSkipper(g) && (g.id === S.activeGroup || S.single === id || !shownIds().includes(id))) return showGroup(g.id, false, id);
+  if (shownIds().includes(id)) return focusPane(id);
   // One render: the group shows with this pane focused.
   if (g) showGroup(g.id, false, id);
   else showSingle(id);

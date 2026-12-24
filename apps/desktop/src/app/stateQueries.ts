@@ -99,7 +99,21 @@ export function currentLayout(): Layout | null {
 export const shownIds = () => sessionsOf(currentLayout());
 
 /** True when `id` is a pane of the group on screen. Only such a pane has a group to leave. */
-export const inShownGroup = (id: string) => !!activeGroupObj() && shownIds().includes(id);
+export const inShownGroup = (id: string) => {
+  const g = activeGroupObj();
+  return !!g && !loneSkipper(g) && shownIds().includes(id);
+};
+
+/**
+ * True for a group whose one pane is a live Skipper: the Skiff agent, a project
+ * or a fleet Skipper. The Skipper's own row stands for it: it has no line in
+ * the list, and its session counts as in no group.
+ */
+export function loneSkipper(g: Group): boolean {
+  const ids = sessionsOf(g.layout);
+  const s = ids.length === 1 ? sessions.get(ids[0]) : undefined;
+  return !!s && !!(s.coordinator || s.skipper) && s.state !== "done" && !s.retiring;
+}
 
 /** What the terminal area draws: the saved view, or its one maximized pane. */
 export function viewLayout(): Layout | null {
@@ -113,7 +127,7 @@ export const splitFull = () => shownIds().length >= MAX_PANES;
 export const noAddPane = (id: string | null) => splitFull() || (!!id && skipperSplit()?.child === id);
 
 export function groupOf(id: string): Group | null {
-  return S.groups.find((g) => sessionsOf(g.layout).includes(id)) ?? null;
+  return S.groups.find((g) => !loneSkipper(g) && sessionsOf(g.layout).includes(id)) ?? null;
 }
 
 /** The worktree new sessions go to: the focused session's, else the selected one. */

@@ -4,7 +4,7 @@ import { byStart } from "./model";
 import type { Group, SessionInfo, Worktree } from "../platform/types";
 
 import { S, sessions } from "../app/state";
-import { awayPlaces, place } from "../app/stateQueries";
+import { awayPlaces, loneSkipper, place } from "../app/stateQueries";
 
 import { groupHome } from "./view";
 import { projectSkipperOf, projectSkippers, skiffAgentSession } from "../app/skiffAgent";
@@ -27,6 +27,7 @@ export interface LineIndex {
 export function lineIndex(): LineIndex {
   const index: LineIndex = { groups: new Map(), sessions: new Map(), visitors: new Map(), grouped: new Set(), skippers: new Set(projectSkippers().map((s) => s.id)), agent: skiffAgentSession()?.id };
   for (const g of S.groups) {
+    if (loneSkipper(g)) continue;
     const home = groupHome(g);
     const groups = index.groups.get(home) ?? [];
     groups.push(g);

@@ -418,7 +418,7 @@ test("Skipper split children by scope: project and fleet in tree order, the Skif
     "./layout": { sessionsOf: (l: any) => l ?? [] },
     "./model": { byStart: (x: any, y: any) => x.started_at.localeCompare(y.started_at) },
     "../app/state": { S, sessions },
-    "../app/stateQueries": { place: (s: any) => (home[s.id] ? { worktree: home[s.id] } : null), awayPlaces: () => [] },
+    "../app/stateQueries": { place: (s: any) => (home[s.id] ? { worktree: home[s.id] } : null), awayPlaces: () => [], loneSkipper: () => false },
     "./view": { groupHome: () => a1 },
     "../app/skiffAgent": skiffAgent,
   }, {}, "");
@@ -498,4 +498,33 @@ test("the Skiff agent's title is its name from Settings, not its stored session 
   // A Host whose Settings are not read yet shows the stored name.
   model.setMainSkipperName(() => null);
   assert.equal(model.taskTitle(admiral), "Skipper");
+});
+
+test("a Skipper alone in a group has no group line, and a click on it removes the group", () => {
+  const w = { path: "/a" };
+  const pane = (session: string) => ({ type: "pane", session });
+  const panes = (l: any): string[] => (!l ? [] : l.type === "pane" ? [l.session] : [...panes(l.a), ...panes(l.b)]);
+  const sessions = new Map<string, any>(["sk", "ask", "a1"].map((id) => [id, { id, state: "idle", started_at: id, skipper: id === "a1" ? null : id }]));
+  const group = (id: string, layout: unknown) => ({ id, layout, focus: null });
+  const S: any = { single: null, activeGroup: null, maximized: null, skipperSplits: new Map(),
+    groups: [group("lone", pane("sk")), group("pair", { type: "split", a: pane("ask"), b: pane("a1") })] };
+  const layout = { sessionsOf: panes, leaf: pane };
+  const stubs = (imports: Record<string, unknown>) => new Proxy(imports, { get: (t, k: string) => t[k] ?? new Proxy({}, { get: () => () => undefined }) });
+  const queries = moduleFromSource("../src/app/stateQueries.ts", stubs({ "./state": { S, sessions }, "../workspace/layout": layout }), {}, "");
+  const lines = moduleFromSource("../src/workspace/sidebarLines.ts", {
+    "./layout": layout, "./model": { byStart: () => 0 }, "../app/state": { S, sessions },
+    "../app/stateQueries": { loneSkipper: queries.loneSkipper, place: () => ({ worktree: w }), awayPlaces: () => [] },
+    "./view": { groupHome: () => w }, "../app/skiffAgent": { projectSkippers: () => [sessions.get("sk"), sessions.get("ask")], skiffAgentSession: () => null },
+  }, {}, "");
+  assert.deepEqual([...lines.worktreeLines(w)].map((l: any) => l.group?.id ?? l.session.id), ["pair", "ask", "a1"]);
+  assert.equal(queries.groupOf("sk"), null);
+
+  const view = moduleFromSource("../src/workspace/view.ts", stubs({
+    "../app/state": { S, sessions }, "../app/stateQueries": queries, "./layout": layout,
+    "../app/groups": { deleteGroup: (g: unknown) => (S.groups = S.groups.filter((x: unknown) => x !== g)) },
+  }), { document: { querySelector: () => null, addEventListener() {} }, window: { addEventListener() {} }, requestAnimationFrame: () => 0 }, "");
+  view.revealSession("sk");
+  assert.deepEqual(S.groups.map((g: any) => g.id), ["pair"]);
+  assert.equal(S.single, "sk");
+  assert.equal(S.activeGroup, null);
 });
