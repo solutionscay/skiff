@@ -938,11 +938,13 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       blocks.push({ m, x, p });
     }
     // Outside the blocks: idle and an exited agent on the foot line, work as low marks, waits at their full height.
+    // A Skipper's wait belongs to none of the hand-offs above it: with hand-offs on the lane it is a low mark, as its turns are.
+    const low = !worker && !!stack?.at.size;
     const spans = blocks.map((b) => b.x);
     const loose: { s: M.Seg; x0: number; x1: number }[] = [];
     const tick = (worker ? 2 : SKIPPER_TICK) * u;
     for (const s of segs) {
-      if (s.state === "idle" || s.state === "shell" || s.state === "unread" || !worker) loose.push({ s, x0: s.x0, x1: s.state === "working" ? Math.max(s.x1, s.x0 + tick) : s.x1 });
+      if (s.state === "idle" || s.state === "shell" || s.state === "unread" || !worker) loose.push({ s, x0: s.x0, x1: s.state === "working" || (low && s.state === "waiting") ? Math.max(s.x1, s.x0 + tick) : s.x1 });
       else for (const [a, b] of M.outside(s.x0, s.x1, spans)) if (b - a >= 2 || (s.state === "waiting" && b - a === s.x1 - s.x0)) loose.push({ s, x0: a, x1: b });
     }
     const sureNow = l.live?.state === "working" ? segs[segs.length - 1] : null;
@@ -952,7 +954,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     const lane = rowAt(l, n.h, 0);
     loose.forEach(({ s, x0, x1 }, i) => {
       const el = n.segs[i];
-      const cls = `rec-seg s-${s.state}${s.state === "working" && s.cause === "stalled" ? " stalled" : ""}${s === sureNow && s.state === "working" && s.to >= now ? " now" : ""}`;
+      const cls = `rec-seg s-${s.state}${s.state === "working" && s.cause === "stalled" ? " stalled" : ""}${s === sureNow && s.state === "working" && s.to >= now ? " now" : ""}${low && s.state === "waiting" ? " low" : ""}`;
       if (el.className !== cls) {
         el.className = cls;
         el.replaceChildren();
@@ -966,6 +968,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       if (s.state === "waiting") {
         setAttr(el, "role", "img");
         waitTitle(el, s);
+        if (low) return;
         const w = (el.firstElementChild as HTMLElement | null) ?? el.appendChild(h("span", "rec-words"));
         n.words.push(placeWords(w, x0, { a: x0 + PAD * u, b: x1 - PAD * u, w: waitWords(w, s, x1 - x0, lane.h >= TWO_LINES * u) }));
       } else if (s.cause === "stalled") setAttr(el, "title", `${t("recorder.stalled")} · ${clockTime(s.from)} · ${dur(s.to - s.from)}`);

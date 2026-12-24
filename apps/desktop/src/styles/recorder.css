@@ -64,7 +64,7 @@ body.kbd .rec-line.lit:focus-within, body.kbd .mission:focus .rec-line.lit { out
 .rec-lane .agent-icon svg { width: 100%; height: 100%; }
 
 /* Outside the blocks, on the lane's foot line. Idle: a 1px line. Work with no task: a low gray mark, 3px for a Skipper's turn, 6px on a worker; blue while it runs.
-   An agent that exited to its shell: a dashed line. A wait fills the lane. A range not read yet: the hatch. */
+   An agent that exited to its shell: a dashed line. A wait fills the lane, or is a low mark under a Skipper's hand-offs. A range not read yet: the hatch. */
 .rec-lane { --foot: calc(3 * var(--u)); --turn: calc(6 * var(--u)); }
 .rec-lane:not(.k-worker) { --foot: calc(5 * var(--u)); --turn: calc(3 * var(--u)); }
 .rec-seg { position: absolute; bottom: var(--foot); height: 1px; box-sizing: border-box; }
@@ -76,6 +76,8 @@ body.kbd .rec-line.lit:focus-within, body.kbd .mission:focus .rec-line.lit { out
 .rec-seg.s-working.stalled.now { background: repeating-linear-gradient(135deg, var(--state-working) 0 2px, transparent 2px 5px); }
 .rec-seg.s-unread { top: 2px; height: auto; z-index: 2; pointer-events: none; background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--text-3) 35%, transparent) 0 1px, transparent 1px 4px); }
 .rec-seg.s-waiting { top: calc(2 * var(--u)); height: auto; bottom: calc(2 * var(--u)); z-index: 1; }
+/* On a Skipper's lane with hand-offs: a low amber mark on the foot line, under their names. */
+.rec-seg.s-waiting.low { top: auto; bottom: var(--foot); height: var(--turn); background: var(--state-waiting); box-shadow: none; }
 /* A session lost with the daemon: a 1px dotted end. */
 .rec-lost { position: absolute; top: calc(4 * var(--u)); bottom: calc(4 * var(--u)); width: 0; border-left: 1px dotted var(--text-3); }
 
