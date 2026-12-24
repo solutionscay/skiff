@@ -1,4 +1,4 @@
-/* Mission control (#88): the Host's agent hierarchy as a graph on a canvas under the app's top bar, with the lit card's panel under the canvas. */
+/* Mission control (#88): each Host's crew as a picture on a canvas under the app's top bar, with the lit card's panel under the canvas. */
 /* Under the app's top bar, which stays: the board's search sits in it. */
 .mission { transform: translateZ(0); isolation: isolate; position: fixed; inset: calc(48 * var(--u)) 0 0 0; z-index: 60; display: flex; flex-direction: column; background: var(--bg); outline: none; }
 .mission[hidden] { display: none; }
@@ -9,17 +9,18 @@ body:not(.focus-mode) .mission { bottom: calc(32 * var(--u)); }
 .mission-fault { height: calc(20 * var(--u)); flex-shrink: 0; display: flex; align-items: center; padding: 0 calc(16 * var(--u)); border-bottom: 1px solid var(--rule); background: var(--bg-panel); font-size: calc(11px * var(--zoom, 1)); color: var(--error); }
 .mission-fault[hidden] { display: none; }
 
-/* The canvas: pan by drag or wheel, zoom by Ctrl+wheel. Plain board color. */
+/* The canvas: scroll by drag or wheel, zoom by Ctrl+wheel. Plain board color. */
 .mission-canvas { flex: 1; min-height: 0; position: relative; overflow: hidden; cursor: grab; touch-action: none; }
 .mission-canvas.panning { cursor: grabbing; }
 /* The world is laid out in unzoomed px and scaled as one: the app zoom goes into the transform. */
 .mission-world { --zoom: 1; --u: 1px; position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform; }
-/* Layers: cluster frames, windows, connectors, faces, cards. A connector runs over a frame and a window, under a face and a card. */
+/* Layers: grounds, columns, faces' lines, connectors, faces, terminals. A connector runs over a ground, under a face and a terminal. */
 .mission-strings { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; z-index: 3; }
-.mission-strings path { fill: none; stroke: var(--rule-strong); }
-/* Connectors (missionControl/connectors.ts): solid or dotted, in the state colors. No march. Waiting draws over working over idle. */
+/* Connectors (missionControl/connectors.ts): in the state colors, the strongest on top. */
+.mission-strings path { fill: none; stroke: var(--rule-strong); stroke-width: 1.5; }
 .mission-strings path.working { stroke: var(--state-working); }
-.mission-strings path.waiting { stroke: var(--state-waiting); }
+.mission-strings path.failed { stroke: var(--error); }
+.mission-strings path.waiting { stroke: var(--state-waiting); stroke-width: 2; }
 /* Dotted: the parent waits on the child, or holds its result not yet reported. Round dots, in the child's state color. */
 .mission-strings path.dotted { stroke-width: 2; stroke-dasharray: 0 6; stroke-linecap: round; }
 .mission-strings path.dotted.idle { stroke: var(--state-idle); }
@@ -28,95 +29,114 @@ body:not(.focus-mode) .mission { bottom: calc(32 * var(--u)); }
 /* The one dot a result sends along its line to the parent (connectors.ts). */
 .mission-strings circle.pulse { fill: var(--state-done); }
 .mission-strings circle.pulse.waiting { fill: var(--state-waiting); }
+.mission-strings circle.pulse.failed { fill: var(--error); }
 .mission-strings circle.pulse.working { fill: var(--state-working); }
 
-/* A cluster: a project's frame, or a fleet's. */
-.mission-cluster { position: absolute; z-index: 1; box-sizing: border-box; border: 1px solid var(--rule-strong); }
-.mission-cluster.fleet { --pc: var(--accent); }
-.mission-cluster-head { height: 20px; display: flex; align-items: center; gap: 6px; padding: 0 6px; border-bottom: 1px solid var(--rule-strong); font-size: 11px; cursor: pointer; white-space: nowrap; user-select: none; }
-.mission-cluster-head .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.mission-cluster-head .tree-icon, .mission-card .head .tree-icon { width: 14px; height: 14px; flex-shrink: 0; display: grid; place-items: center; font-family: var(--mono); font-size: 7px; font-weight: 500; color: var(--bg); background: var(--pc); overflow: hidden; }
-.mission-cluster-head .tree-icon img, .mission-card .head .tree-icon img { width: 14px; height: 14px; }
-.mission-roll { margin-left: auto; font-family: var(--mono); font-size: 10px; font-weight: 400; color: var(--text-dim); letter-spacing: 0; text-transform: none; display: inline-flex; gap: 8px; }
-.mission-roll .w { color: var(--state-waiting); }
-.mission-cluster.lit > .mission-cluster-head { box-shadow: inset 0 0 0 2px var(--pc); }
+/* A ground: one surface behind a fleet's columns, in its Skipper's color (--gc), or behind the projects in no fleet. */
+.mission-ground, .mission-strip:not(.side) { background: color-mix(in srgb, var(--text) 4%, var(--bg)); }
+.mission-ground { position: absolute; z-index: 0; }
+.mission-ground.fleet { background: color-mix(in srgb, var(--gc) 9%, var(--bg)); }
+/* A column. Only its own name, when no Skipper names it, takes the pointer. */
+.mission-cluster { position: absolute; z-index: 1; box-sizing: border-box; pointer-events: none; }
+.mission-cluster.rule { border-left: 1px solid var(--rule); }
+.mission-cluster-head { position: absolute; left: 14px; font-size: 16px; line-height: 21px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; cursor: pointer; user-select: none; pointer-events: auto; }
+/* The badge stands where a face would. */
+.mission-cluster-head .tree-icon { position: absolute; left: 0; bottom: calc(100% + 8px + var(--face) / 2); transform: translateY(50%); width: 36px; height: 36px; }
+.mission-cluster-head .tree-icon, .quiet-row .tree-icon { display: grid; place-items: center; border-radius: var(--radius); font-family: var(--mono); font-size: 13px; font-weight: 600; color: var(--bg); background: var(--pc); overflow: hidden; }
+.mission-cluster-head .tree-icon img { width: 36px; height: 36px; }
+.mission-cluster-head .mission-roll { margin-left: 8px; }
+.mission-cluster-head em, .crew-title em { font-size: 11px; line-height: 1; font-style: normal; font-weight: 400; color: var(--text-3); margin-left: 3px; }
+/* A fleet with no Skipper names its ground, right of the line into its first face. */
+.mission-cluster.fleet > .mission-cluster-head { top: 6px; left: calc(var(--face) / 2 + 30px); font-size: 13px; line-height: 18px; white-space: nowrap; }
+.mission-roll { font-size: 12px; font-weight: 400; color: var(--text-3); display: inline-flex; gap: 8px; }
+.mission-roll .w { color: var(--state-waiting-text); }
 .mission-cluster.dim { opacity: 0.4; }
 /* A plan: a 20px caption above its cards. It has no pane, so it does not light. */
-.mission-plan { position: absolute; z-index: 5; height: 20px; display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-dim); white-space: nowrap; overflow: hidden; pointer-events: none; }
-.mission-plan::before { content: ""; width: 8px; height: 8px; border-left: 1px solid var(--rule-strong); border-bottom: 1px solid var(--rule-strong); flex-shrink: 0; }
+.mission-plan { position: absolute; z-index: 5; box-sizing: border-box; height: 20px; line-height: 16px; font-size: 11px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
 .mission-plan.dim { opacity: 0.4; }
+/* The projects with nothing: badges and names. Beside the last columns, or a band of its own. */
+.mission-strip { position: absolute; z-index: 1; box-sizing: border-box; display: flex; flex-wrap: wrap; align-content: flex-start; gap: 10px 32px; padding: 12px 14px; font-size: 12px; line-height: 18px; color: var(--text-3); }
+/* The zoom bar stands over the board's last corner. */
+.mission-strip:not(.side) { padding-right: 170px; }
+.mission-strip.side { padding: 26px 20px 12px 24px; border-left: 1px solid var(--rule); }
+.mission-strip.dim { opacity: 0.4; }
+.quiet-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; }
+.quiet-row .fleet { font-weight: 500; color: var(--text-2); }
+.quiet-project { display: inline-flex; align-items: center; gap: 7px; }
+.quiet-row .tree-icon { width: 20px; height: 20px; flex-shrink: 0; border-radius: var(--radius-s); font-size: 11px; font-weight: 500; }
+.quiet-row .tree-icon img { width: 20px; height: 20px; }
 
-/* A card: a 20px head in the project tint, a 40px body. Square, flush, no shadow. */
-.mission-card { position: absolute; z-index: 5; box-sizing: border-box; width: 224px; height: 62px; border: 1px solid var(--rule-strong); background: var(--bg-panel); color: var(--text); cursor: pointer; user-select: none; display: flex; flex-direction: column; text-align: left; font: inherit; padding: 0; }
-.mission-card .head { height: 20px; flex-shrink: 0; display: flex; align-items: center; gap: 6px; padding: 0 6px; border-bottom: 1px solid var(--rule); font-size: 11px; color: var(--text-2); white-space: nowrap; overflow: hidden; }
-.mission-card .head .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
-.mission-card .head .num { flex-shrink: 0; font-family: var(--mono); font-size: 10px; color: var(--text-dim); font-variant-numeric: tabular-nums; }
-.mission-card .head .at { margin-left: auto; font-family: var(--mono); font-size: 10px; color: var(--text-dim); font-variant-numeric: tabular-nums; }
-.mission-card.waiting .head .at { color: var(--state-waiting); }
-.mission-card .body { height: 40px; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 10px; }
-.mission-card .tx { min-width: 0; flex: 1; display: flex; flex-direction: column; justify-content: center; line-height: 1.2; }
-.mission-card .t { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mission-card .m { font-size: 11px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.mission-card .m .w { color: var(--state-waiting-text); }
-.mission-card .m .g { color: var(--state-working); }
-.mission-card .m .mono { font-family: var(--mono); }
-/* The state marks, as the tree draws them: the skiff under way, the anchor, the bell, the flag, the check. */
+/* A card. An agent is a little terminal: the head in the project's tint, then what it is on and its state. */
+.mission-card { position: absolute; z-index: 5; box-sizing: border-box; border: 1px solid var(--rule-strong); background: var(--bg); color: var(--text); cursor: pointer; user-select: none; text-align: left; overflow: hidden; }
+.mission-card .head { height: 26px; box-sizing: border-box; display: flex; align-items: center; gap: 7px; padding: 0 9px; background: color-mix(in srgb, var(--pc) 13%, var(--bg-panel)); white-space: nowrap; overflow: hidden; }
+.mission-card .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 13px; font-weight: 600; }
+.mission-card .head :is(.mark, .at) { display: none; flex-shrink: 0; }
+.mission-card .head .at { font-size: 12px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.mission-card .body { display: flex; flex-direction: column; gap: 3px; padding: 6px 9px 7px; }
+.mission-card .m { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere; font-size: 13px; line-height: 17px; color: var(--text-2); }
+.mission-state { display: flex; align-items: center; gap: 5px; min-width: 0; height: 16px; font-size: 12px; line-height: 16px; white-space: nowrap; }
+.mission-state .note { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-3); font-variant-numeric: tabular-nums; }
+/* One line: folded, idle or ended. The mark and the time stand at its end. */
+.mission-card.line .head { height: 100%; }
+.mission-card.line .head :is(.mark, .at) { display: flex; align-items: center; }
+.mission-card.line .head .mark { margin-left: auto; }
+.mission-card.line .body { display: none; }
+.mission-card.quiet { border-color: var(--rule); }
+.mission-card.quiet .head { background: color-mix(in srgb, var(--pc) 7%, var(--bg)); }
+.mission-card.quiet .t { font-weight: 500; color: var(--text-2); }
+.mission-card.quiet .agent-icon { opacity: 0.65; }
+/* The state marks, as the tree draws them: the skiff under way, the bell, the flag, the check. */
 .mission-card .busy, .mission-panel-head .busy { position: relative; color: var(--state-working); width: calc(18 * var(--u)); height: calc(12 * var(--u)); overflow: hidden; flex-shrink: 0; background: linear-gradient(90deg, var(--state-working) 50%, transparent 0) left bottom / calc(6 * var(--u)) 1px repeat-x; animation: water 0.6s steps(3) var(--water-delay, 0ms) infinite; }
 .mission-card .busy svg, .mission-panel-head .busy svg { position: absolute; left: calc(4 * var(--u)); bottom: 1px; width: calc(10 * var(--u)); height: calc(10 * var(--u)); stroke-width: 2.5; animation: rock 1.2s steps(2) var(--skiff-delay, 0ms) infinite; transform-origin: 50% 90%; }
-.mission-card .anchored, .mission-panel-head .anchored, .mission-card .belled, .mission-panel-head .belled, .mission-card .finished, .mission-panel-head .finished, .mission-card .unread, .mission-panel-head .unread { display: flex; align-items: center; justify-content: center; width: calc(18 * var(--u)); height: calc(12 * var(--u)); flex-shrink: 0; }
-.mission-card .anchored, .mission-panel-head .anchored { color: var(--state-idle); }
-.mission-card .belled, .mission-panel-head .belled { color: var(--state-waiting-text); }
-.mission-card .finished, .mission-panel-head .finished { color: var(--state-done); }
-.mission-card .unread, .mission-panel-head .unread { color: var(--diff-add); }
+.mission-card :is(.anchored, .belled, .finished, .unread) { display: flex; width: 12px; height: 12px; flex-shrink: 0; }
+.mission-card :is(.anchored, .belled, .finished, .unread) svg { width: 12px; height: 12px; }
+.mission-panel-head :is(.anchored, .belled, .finished, .unread) { display: flex; align-items: center; justify-content: center; width: calc(18 * var(--u)); height: calc(12 * var(--u)); flex-shrink: 0; }
+.mission-panel-head .anchored { color: var(--state-idle); }
+.mission-panel-head .finished { color: var(--state-done); }
+:is(.mission-card, .mission-panel-head) .finished.failed { color: var(--error); }
 @media (prefers-reduced-motion: reduce) { .mission-card .busy, .mission-panel-head .busy, .mission-card .busy svg, .mission-panel-head .busy svg { animation: none; } }
-.mission-card:hover { background: color-mix(in srgb, var(--text) 4%, var(--bg-panel)); }
-/* The lit card is framed as the focused pane is: 2px of project color. */
-.mission-card.lit { z-index: 6; box-shadow: 0 0 0 2px var(--pc); }
-.mission-card.waiting { border-color: var(--state-waiting); box-shadow: inset 2px 0 0 var(--state-waiting); }
-.mission-card.waiting .body { background: var(--state-waiting-bg); }
+/* Needs you: the one lit surface. Failed: a red edge and red words. */
+.mission-card.waiting:not(.crew) { border-color: var(--state-waiting); background: var(--state-waiting-bg); }
+.mission-card.waiting .head { background: color-mix(in srgb, var(--state-waiting) 24%, var(--state-waiting-bg)); }
 .mission-card.waiting .t { color: var(--state-waiting-text); }
-.mission-card.waiting.lit { box-shadow: 0 0 0 2px var(--state-waiting), inset 2px 0 0 var(--state-waiting); }
+.mission-card.waiting .m { color: var(--text); -webkit-line-clamp: 4; }
+.mission-card.failed { border-color: color-mix(in srgb, var(--error) 60%, var(--bg)); }
+.mission-card.failed .head { background: color-mix(in srgb, var(--error) 14%, var(--bg)); }
+.mission-card.failed .t { color: var(--error-text, var(--error)); }
+/* The lit card: a filled ground, square, no bar. */
+.mission-card:hover:not(.crew, .waiting) { background: color-mix(in srgb, var(--text) 4%, var(--bg)); }
+.mission-card.lit:not(.waiting), .mission-card.crew.lit { background: var(--sel); }
+.mission-card.lit:not(.waiting, .failed, .crew) { border-color: var(--text-3); }
+.mission-card.lit.line .head { background: var(--sel); }
+.mission-card.waiting.lit:not(.crew) { box-shadow: 0 0 0 1px var(--state-waiting); }
 .mission-card.dim { opacity: 0.35; }
 .mission-card.dim:hover, .mission-card.dim.lit { opacity: 1; }
-/* Admiral and a Skipper: a terminal window in the pane's look (terminal.css .cell-head). The header, then the
-   face's column and the state's column, split by a rule. The size comes from the layout (missionLayout.ts WINDOW).
-   Its state is the header's mark and note, its strings and its face; a waiting window keeps the plain frame. */
-.mission-card.window, .mission-card.window.lit { z-index: 2; }
-.mission-card.window { background: var(--bg-deep); }
-.mission-card.window.waiting { border-color: var(--rule-strong); box-shadow: none; }
-.mission-card.window.waiting.lit { box-shadow: 0 0 0 2px var(--pc); }
-.win-head { height: 23px; flex-shrink: 0; box-sizing: border-box; display: flex; align-items: center; gap: 6px; padding: 0 8px; background: var(--bg-panel); border-bottom: 1px solid var(--rule); font-size: 11px; color: var(--text-2); white-space: nowrap; overflow: hidden; }
-.win-head .num { flex-shrink: 0; font-family: var(--mono); font-size: 10px; color: var(--text-dim); font-variant-numeric: tabular-nums; }
-.win-head .title { flex-shrink: 0; max-width: 70%; color: var(--text-3); font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
-.win-head .status-note { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-3); }
-.mission-card.window.waiting .win-head .status-note { color: var(--state-waiting-text); }
-.mission-card.window.lit .win-head .title { color: var(--text); font-weight: 600; }
-.win-body { flex: 1; min-height: 0; display: flex; }
-.win-face { flex-shrink: 0; box-sizing: border-box; border-right: 1px solid var(--rule); }
-/* The state's column (state.ts): the state word in its state color, the task, the counts. The terminal's font,
-   12px, 11px in the project window: the lines fit every rung. A line too long ends in an ellipsis. */
-.win-state { flex: 1; min-width: 0; padding: 0 8px; display: flex; flex-direction: column; justify-content: center; gap: 2px; font: 12px/17px var(--mono); color: var(--text-3); }
-.mission-card[data-rung="project"] .win-state { font-size: 11px; line-height: 16px; padding: 0 8px; gap: 1px; }
-.win-state > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* The state line may take two lines, so a narrow window still shows why it waits. */
-.win-state > .st { font-weight: 500; white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-.win-state .st.working { color: var(--state-working); }
-.win-state .st.waiting { color: var(--state-waiting-text); }
-.win-state .st.idle { color: var(--state-idle); }
-.win-state .st.done { color: var(--state-done); }
-.win-state .task { color: var(--text-2); }
-.win-state .task.none { color: var(--text-dim); }
-/* The faces: over the strings, under the cards. A face is its window: it lights, dims and clicks with it. */
+/* Admiral or a Skipper: no box. Its face (missionControl/faces.ts), then its lines on the ground. */
+.mission-card.crew { z-index: 2; border: 0; background: none; }
+.crew-text { display: flex; flex-direction: column; gap: 2px; box-sizing: border-box; margin-left: 10px; }
+.crew-title { font-size: 16px; line-height: 21px; font-weight: 600; overflow-wrap: anywhere; }
+.crew-badge { position: absolute; left: calc(12px + var(--face)); top: calc(var(--face) - 12px); display: flex; align-items: center; gap: 5px; line-height: 14px; }
+.crew-badge .num { font-family: var(--mono); font-size: 11px; font-weight: 400; color: var(--text-3); }
+.mission-card.admiral .crew-badge { position: static; display: inline-flex; margin-left: 4px; }
+.crew-work { font-size: 13px; line-height: 18px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.crew-work.ask { color: var(--state-waiting-text); white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+/* Admiral's lines stand beside his face. */
+.mission-card.admiral { display: flex; align-items: center; }
+.mission-card.admiral .crew-text { flex: none; width: max-content; max-width: 460px; }
+.mission-card.admiral .crew-title { font-size: 22px; line-height: 28px; }
+.mission-card.admiral .crew-work { font-size: 14px; line-height: 20px; }
+/* The faces: over the connectors, under the terminals. A face is its Skipper's card: it lights, dims and clicks with it. */
 .mission-faces { position: absolute; left: 0; top: 0; z-index: 4; }
 .mission-face { position: absolute; line-height: 0; cursor: pointer; }
 .mission-face.dim { opacity: 0.35; }
 .mission-face.dim.lit { opacity: 1; }
-/* An elsewhere pane, or a card with no pane: no click. */
-.mission-card.still { cursor: default; }
 
-/* A waiting card out of view: a 10px amber square at the edge of the view, toward it. A click pans there. */
+/* A waiting card out of view: its name in amber at the edge of the view, toward it. A click brings it in. */
 .mission-ticks { position: absolute; inset: 0; pointer-events: none; }
-.mission-tick { position: absolute; width: calc(10 * var(--u)); height: calc(10 * var(--u)); border: 0; padding: 0; background: var(--state-waiting); pointer-events: auto; cursor: pointer; }
+.mission-tick { position: absolute; box-sizing: border-box; width: calc(180 * var(--u)); height: calc(28 * var(--u)); display: flex; align-items: center; gap: calc(7 * var(--u)); padding: 0 calc(10 * var(--u)); border: 1px solid var(--state-waiting); border-radius: var(--radius); background: var(--state-waiting-bg); color: var(--state-waiting-text); font: inherit; font-size: calc(12px * var(--zoom, 1)); font-weight: 600; pointer-events: auto; cursor: pointer; }
+.mission-tick[hidden] { display: none; }
+.mission-tick svg { width: calc(12 * var(--u)); height: calc(12 * var(--u)); flex-shrink: 0; }
+.mission-tick .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Zoom: out, in, fit, and the level. */
 .mission-zoom { border-radius: var(--radius); position: absolute; right: calc(8 * var(--u)); bottom: calc(8 * var(--u)); display: flex; border: 1px solid var(--rule-strong); background: var(--bg-panel); }
 .mission-zoom button { width: calc(28 * var(--u)); height: calc(24 * var(--u)); padding: 0; font: inherit; font-size: calc(13px * var(--zoom, 1)); }
@@ -154,10 +174,8 @@ body:has(#mission-control:not([hidden])) #topbar .tb-cell.mission-find { display
 body:has(#mission-control:not([hidden])) #open-switcher { display: none; }
 /* Focus mode and maximize hide the top bar; the board brings it back. */
 body.focus-mode:has(#mission-control:not([hidden])) #topbar { opacity: 1; visibility: visible; pointer-events: auto; z-index: 62; }
-/* With the keys, the search gets the focus frame, and the lit card gives up its own: one frame shows where typing goes. */
 /* The search is the soft field of the main search, drawn 32px high; the tabs beside it stand on the bar's ground. */
 .mission-search:focus { background-color: var(--btn-fill-2); }
-body:has(.mission-search:focus) .mission-card.lit { box-shadow: none; }
 .mission-search { flex: 1; min-width: 0; height: calc(32 * var(--u)); padding: 0 calc(16 * var(--u)); border: 0; border-radius: var(--radius); outline: 0; background: var(--field); color: var(--text); font: inherit; font-size: calc(13px * var(--zoom, 1)); }
 .mission-search::placeholder { color: var(--text-3); }
 /* A narrow window shrinks the field, never Crew | Recorder: the cell keeps room for it. */
@@ -165,7 +183,7 @@ body:has(.mission-search:focus) .mission-card.lit { box-shadow: none; }
 @media (max-width: 900px) { .mission-search { width: 0; min-width: calc(64 * var(--u)); } }
 
 .mission-host, .mission-host-body { position: absolute; }
-.mission-host.framed { outline: 1px solid var(--rule-strong); background: color-mix(in srgb, var(--bg-panel) 40%, var(--bg)); isolation: isolate; overflow: hidden; }
+.mission-host.framed { outline: 1px solid var(--rule-strong); background: var(--bg); isolation: isolate; overflow: hidden; }
 .mission-host-head { display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 12px; border-bottom: 1px solid var(--rule-strong); background: var(--bg-raised); color: var(--text); font-size: 13px; font-weight: 600; }
 .mission-host-head svg { width: 16px; height: 16px; }
 .mission-host-head .mission-roll { gap: 4px; font: 400 12px var(--sans, sans-serif); }

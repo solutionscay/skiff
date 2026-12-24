@@ -9,7 +9,6 @@
 
 /* ---- 2. No HUD labels: section heads and tabs read as words ---- */
 .tree-head { font-size: calc(11px * var(--zoom, 1)); font-weight: 600; letter-spacing: 0; text-transform: none; }
-.mission-cluster.fleet > .mission-cluster-head { text-transform: none; letter-spacing: 0; font-size: 12px; }
 .mission-side-head { font-weight: 500; letter-spacing: 0; text-transform: none; color: var(--text-3); }
 
 /* ---- 3. The tree has no frames: a section head is quiet words on the panel's ground ---- */
@@ -35,7 +34,6 @@
 #sidebar-scroll .current { background: var(--sel); }
 #sidebar-scroll .project-row:has(> .project-pick.current) { background: var(--sel); }
 #sidebar-scroll .wt-row:has(> .wt-pick.current) { background: linear-gradient(to right, transparent 0 3px, var(--sel) 3px); }
-.mission-card.window.lit .win-head { background: color-mix(in srgb, var(--pc) 6%, var(--bg-panel)); }
 
 /* ---- 7. Waiting: the one thing that fills a band, in every view ---- */
 #sidebar-scroll .session-row.st-waiting { background: var(--state-waiting-bg); box-shadow: inset 2px 0 0 var(--state-waiting); }
@@ -44,20 +42,11 @@
 #sidebar #sidebar-scroll .session-row.st-waiting.current .title { color: var(--text); }
 .session-row.st-waiting .title, .session-row.st-waiting .time { color: var(--state-waiting-text); }
 .session-row .belled, .cell-head .belled, .mission-card .belled, .mission-panel-head .belled { color: var(--state-waiting); }
-.mission-card.waiting .head { background: var(--state-waiting-bg); border-bottom-color: var(--state-waiting-rule); }
 
 /* ---- 8. Panes: the title drops to body size, the head loses its tint ---- */
 .cell-head .title { font-size: calc(13px * var(--zoom, 1)); }
 .cell-head.st-waiting .title { font-weight: 600; }
 #statusbar { color: var(--text-3); }
 
-/* ---- 9. Mission control: same board, tints out, strings thin. Only a waiting string keeps its weight ---- */
+/* ---- 9. Mission control: the board's ground ---- */
 .mission-canvas { background-color: var(--bg); }
-.mission-strings path { stroke-width: 1; }
-.mission-strings path.done, .mission-strings path.idle { stroke-width: 1; }
-.mission-strings path.waiting { stroke-width: 2; }
-.mission-cluster { border-color: var(--rule); background: var(--bg-panel); }
-.mission-cluster.fleet { background: color-mix(in srgb, var(--bg-panel) 50%, var(--bg)); }
-.mission-cluster-head { border-bottom-color: var(--rule); background: var(--bg-raised); font-weight: 500; color: var(--text-2); }
-.mission-card .head { background: color-mix(in srgb, var(--pc) 6%, var(--bg-panel)); }
-.mission-card .t { font-weight: 400; }

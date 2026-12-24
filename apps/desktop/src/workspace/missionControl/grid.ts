@@ -1,168 +1,335 @@
 /**
- * Mission control's layout and connectors, the pure part (no DOM).
+ * Mission control's Crew view, the pure part of the layout (no DOM): the crew
+ * picture. Admiral stands on top. Each Skipper has a column, with its face on
+ * top and its agents under it. A project with sessions and no Skipper has a
+ * column too, with its badge in place of the face. A fleet is one ground
+ * behind its columns, its own Skipper first; the projects in no fleet stand
+ * on a ground of their own. The projects with nothing are one strip.
  *
- * Each cluster is a tidy tree: a fleet, a project in no fleet, or Other. Its
- * Skipper's window sits on top, and its projects and sessions hang under it,
- * indented, on a rail from the bottom of the Skipper's face. A project in a
- * fleet with its own Skipper hangs its sessions on that Skipper's rail inside
- * its frame. The clusters flow left to right in a grid of equal cells,
- * `perRow` to a row, then wrap; a row is as tall as its tallest cluster.
- * Admiral sits top left. Its trunk runs down from the bottom of its face
- * along the left edge and turns right into each row's bus. From the bus an
- * Admiral line drops down the lane left of its target's cluster and comes in
- * through the frame's left edge, so it crosses no card and no cluster head.
+ * The window's width makes the lines: all columns stand in one line while
+ * each keeps its least width. Else a fleet starts a new line when it does not
+ * fit, and the projects in no fleet stand together on theirs. A group wider
+ * than a line goes on in the next.
  *
- * Only the data places things: the graph's order is the sidebar tree's, and
- * the window size is never an input. A new session can change a
- * row's height; nothing else moves. All lengths are unzoomed px.
+ * The height gives way in this order: the tallest columns fold their working
+ * agents to one line, then every column, then the faces get smaller, then the
+ * board scrolls. An agent that needs you or failed never folds. With room to
+ * spare the faces grow, and the grounds take the rest.
  *
- * A connector is solid, with right angles and rounded corners. It leaves the
- * bottom middle of a window's face (or a card's foot). Into a cluster's top
- * window it comes down the row's bus; to work under a Skipper it runs down
- * that Skipper's rail and turns right into the card; from anywhere else it
- * takes the bus to the target's cluster rail, then the rail. With a Skipper in
- * the cluster that rail is the gutter between the frame's edge and the window,
- * so no connector crosses a window that is not its own parent or child.
- *
- * A Skipper's line to anything else leaves under its own window, goes left
- * into its top cluster's gutter, and leaves the cluster at the frame's top
- * (to the bus) or its foot (to a lower row). Between rows it runs in the gap
- * left of its cluster, then comes in by the target's bus and gutter. These
- * lines run a few px off Admiral's, so two lines never share a run.
+ * Three steps, so the DOM can measure between them: `planGraph` gives the
+ * lines and the widths, the board measures its text at those widths, and
+ * `layoutGraph` places all of it in the height it gets. All lengths are
+ * unzoomed px.
  */
-import { type At, type Lanes, CARD_H, CARD_W, PLAN_H, type GProject, type Graph, type Placed, type Rect, type Rung, WINDOW, faceBox } from "../missionLayout.ts";
+import type { GPlan, Graph, Placed, Rect } from "../missionLayout.ts";
 
-const PAD = 12;
-const HEAD = 20;
-const VGAP = 16;
-/** A frame's padding around a cluster. */
-const FP = 16;
-/** From a cluster's window to the work under it: the rail's indent. */
-const IND = 64;
-/** The same inside a project frame with its own Skipper. */
-const IND2 = 56;
-/** Between a window and the work under it. */
-const DROP = 24;
-const CELL_GAP = 48;
-const ROW_GAP = 64;
-/** The bus runs this far above a row. */
-const BUS = 24;
-const TRUNK_GAP = 48;
+/** The least width of a column, and the widest. A column with no agents takes `CALM` of a full one. */
+const MIN_W = 196;
+const MAX_W = 300;
+const CALM = 0.74;
+/** Between two grounds in a line, and between two lines. */
+const GAP = 20;
+const LINE_GAP = 20;
+/** The left margin with more than one line: Admiral's trunk runs in it. */
+const TRUNK = 20;
+/** The strip of projects with nothing: the least room beside the last line, and the least width on its own. */
+const STRIP_SIDE = 340;
+const STRIP_MIN = 880;
 
-/** Clusters per row, from the data only: ⌈√n⌉, at most 4. */
-export const perRow = (n: number) => Math.min(4, Math.max(1, Math.ceil(Math.sqrt(n))));
+export const PLAN_H = 20;
+/** A folded agent. */
+export const LINE_H = 28;
+const LINE_TILE_GAP = 6;
+/** From a column's left edge to its face, and to its agents under a Skipper: the rail runs between. */
+const INSET = 14;
+const INDENT = 30;
+const TILE_RIGHT = 10;
+/** From the face to the text under it, and from the text to the agents. */
+const FACE_TEXT = 8;
+const TEXT_TILES = 14;
+const FOOT = 12;
 
-/** The middle of a window's face: its rail's x, and where a connector ends. */
-const faceMid = (r: Rect, rung: Rung) => {
-  const f = faceBox(r, rung);
-  return { x: f.x + f.w / 2, y: f.y + f.h / 2 };
+/** The faces, the space above them and between open agents. */
+interface Size {
+  admiral: number;
+  face: number;
+  top: number;
+  /** Under Admiral's face. */
+  under: number;
+  gap: number;
+}
+const LARGE: Size = { admiral: 152, face: 112, top: 42, under: 42, gap: 16 };
+const NORMAL: Size = { admiral: 108, face: 76, top: 34, under: 40, gap: 10 };
+const SMALL: Size = { admiral: 76, face: 56, top: 26, under: 28, gap: 10 };
+/** From NORMAL (0) to LARGE (1). */
+const grown = (k: number) => Object.fromEntries(Object.entries(NORMAL).map(([key, n]) => [key, Math.round(n + (LARGE[key as keyof Size] - n) * k)])) as unknown as Size;
+
+/** A column: a Skipper with its agents, or a project with agents and no Skipper. */
+export interface Column {
+  /** `project:<name>`, or `fleet:<name>` for the fleet's own Skipper. */
+  key: string;
+  skipper: string | null;
+  cards: string[];
+  plans: GPlan[];
+  x: number;
+  w: number;
+}
+export interface Group {
+  /** `fleet:<name>`, or null for the projects in no fleet. */
+  fleet: string | null;
+  /** The fleet's own Skipper, when it has one: its line reaches the others. */
+  skipper: string | null;
+  /** A group that goes on from the line above. */
+  more: boolean;
+  cols: Column[];
+  x: number;
+  w: number;
+}
+/** The projects with nothing, in board order: a fleet's together. */
+export interface Quiet {
+  fleet: string | null;
+  keys: string[];
+}
+export interface Plan {
+  width: number;
+  admiral: string | null;
+  lines: Group[][];
+  /** The block that the lines fill: Admiral stands over its middle. */
+  x: number;
+  w: number;
+  quiet: Quiet[];
+  /** Where the strip goes: beside the last line, or under all lines. */
+  strip: { x: number; w: number; side: boolean } | null;
+}
+
+const weight = (c: Column) => (c.cards.length ? 1 : CALM);
+const units = (cols: Column[]) => cols.reduce((n, c) => n + weight(c), 0);
+
+/** The lines, the columns and their widths, from the data and the width alone. */
+export function planGraph(g: Graph, width: number): Plan {
+  const quiet: Quiet[] = [];
+  const groups: Group[] = [];
+  const group = (fleet: string | null, skipper: string | null, projects: Graph["projects"]) => {
+    const cols: Column[] = [];
+    if (fleet && skipper) cols.push({ key: fleet, skipper, cards: [], plans: [], x: 0, w: 0 });
+    const none: string[] = [];
+    for (const p of projects) {
+      if (p.skipper || p.cards.length) cols.push({ key: p.key, skipper: p.skipper, cards: p.cards, plans: p.plans, x: 0, w: 0 });
+      else none.push(p.key);
+    }
+    if (none.length) quiet.push({ fleet, keys: none });
+    if (cols.length) groups.push({ fleet, skipper, more: false, cols, x: 0, w: 0 });
+  };
+  for (const f of g.fleets) group(f.key, f.skipper, f.projects);
+  group(null, null, g.projects);
+
+  const need = (line: Group[]) => line.reduce((n, gr) => n + units(gr.cols) * MIN_W, 0) + Math.max(0, line.length - 1) * GAP;
+  let lines: Group[][] = groups.length ? [groups] : [];
+  let left = 0;
+  if (groups.length && need(groups) > width) {
+    left = TRUNK;
+    const room = Math.max(MIN_W, width - left);
+    lines = [[]];
+    for (const gr of groups) {
+      const line = lines[lines.length - 1];
+      if (need([...line, gr]) <= room) {
+        line.push(gr);
+        continue;
+      }
+      if (line.length) lines.push([]);
+      // A group wider than a line goes on in the next one.
+      let part: Group = { ...gr, cols: [] };
+      for (const c of gr.cols) {
+        if (part.cols.length && need([{ ...part, cols: [...part.cols, c] }]) > room) {
+          lines[lines.length - 1].push(part);
+          lines.push([]);
+          part = { ...gr, more: true, cols: [] };
+        }
+        part.cols.push(c);
+      }
+      lines[lines.length - 1].push(part);
+    }
+  }
+  const room = Math.max(MIN_W, width - left);
+  // One unit for every line, so the columns are one width on the whole board.
+  const unit = lines.length ? Math.min(MAX_W, ...lines.map((l) => (room - (l.length - 1) * GAP) / l.reduce((n, gr) => n + units(gr.cols), 0))) : 0;
+  const wide = (l: Group[]) => l.reduce((n, gr) => n + units(gr.cols) * unit, 0) + (l.length - 1) * GAP;
+  const w = Math.max(0, ...lines.map(wide));
+  const x0 = left + Math.max(0, (room - w) / 2);
+  for (const l of lines) {
+    let x = x0;
+    for (const gr of l) {
+      gr.x = x;
+      for (const c of gr.cols) {
+        c.x = x;
+        c.w = weight(c) * unit;
+        x += c.w;
+      }
+      gr.w = x - gr.x;
+      x += GAP;
+    }
+  }
+  const last = lines[lines.length - 1]?.at(-1);
+  let strip: Plan["strip"] = null;
+  if (quiet.length) {
+    const free = last ? x0 + w - (last.x + last.w) : 0;
+    // Beside the projects in no fleet only: a fleet's ground holds its own columns.
+    if (last && !last.fleet && free >= STRIP_SIDE) strip = { x: last.x + last.w, w: free, side: true };
+    else {
+      const sw = Math.min(room, Math.max(w, STRIP_MIN));
+      strip = { x: left + (room - sw) / 2, w: sw, side: false };
+    }
+  }
+  // The ground of the last line runs to the block's end: no line stops in the dark.
+  for (const l of lines) {
+    const end = l[l.length - 1];
+    if (end) end.w = x0 + w - end.x;
+  }
+  return { width, admiral: g.admiral, lines, x: w ? x0 : strip?.x ?? 0, w: w || (strip?.w ?? width), quiet, strip };
+}
+
+/** Where a column's agents stand. */
+export const tileBox = (c: Column) => {
+  const x = c.x + (c.skipper ? INDENT : INSET);
+  return { x, w: c.x + c.w - TILE_RIGHT - x };
 };
 
-interface Top {
-  key: string;
-  fleet: boolean;
-  skipper: string | null;
-  projects: GProject[];
+/** What the board measured at the plan's widths. */
+export interface Sizes {
+  /** The text under a column's face or badge. */
+  text(key: string): number;
+  /** An agent's card, open. */
+  card(id: string): number;
+  /** The card is one line in any case: at a prompt, idle or done. */
+  line(id: string): boolean;
+  /** The card can fold: it works. Not one that needs you or failed. */
+  folds(id: string): boolean;
+  strip: number;
+  /** The width of Admiral's lines. */
+  admiral: number;
 }
 
-/** A project's width from its frame's left edge: with its own Skipper, its sessions hang on that Skipper's rail. */
-const projectW = (p: GProject) => (PAD + (p.skipper ? Math.max(WINDOW.project.w, IND2 + CARD_W) : CARD_W) + PAD);
-
-/** A cluster's own width, before the grid gives every cell the widest. */
-function naturalW(t: Top): number {
-  const win = t.skipper ? WINDOW[t.fleet ? "fleet" : "project"].w : 0;
-  const work = t.fleet ? Math.max(0, ...t.projects.map((p) => IND - PAD + projectW(p))) : IND + CARD_W;
-  return FP + Math.max(win, work) + FP;
+interface Made {
+  size: Size;
+  /** The columns whose working agents are one line. */
+  folded: Set<Column>;
+  heads: number[];
+  lines: number[];
+  top: number;
+  total: number;
 }
 
-export function placeGraph(g: Graph): Placed {
-  const out: Placed = { cards: new Map(), clusters: new Map(), plans: [], rungs: new Map(), at: new Map(), trunk: null };
-  const tops: Top[] = [
-    ...g.fleets.map((f) => ({ key: f.key, fleet: true, skipper: f.skipper, projects: f.projects })),
-    ...g.projects.map((p) => ({ key: p.key, fleet: false, skipper: p.skipper, projects: [p] })),
-  ];
-  const putWindow = (id: string, rung: Rung, x: number, y: number) => {
-    const w = WINDOW[rung];
-    out.cards.set(id, { x, y, w: w.w, h: w.h });
-    out.rungs.set(id, rung);
-  };
-  // The cards of one project from `y`, at `x`: plan by plan, then the loose ones. Returns the next y.
-  const cardsOf = (p: GProject, x: number, y: number, at: At) => {
-    const inPlan = new Set(p.plans.flatMap((pl) => pl.cards));
-    const groups = [...p.plans.map((pl) => ({ pl, ids: pl.cards })), { pl: null, ids: p.cards.filter((id) => !inPlan.has(id)) }];
-    for (const gr of groups) {
-      if (!gr.ids.length) continue;
-      if (gr.pl) {
-        out.plans.push({ key: `${p.key}:${gr.pl.uid}`, plan: gr.pl, x, y, w: CARD_W, h: PLAN_H });
-        y += PLAN_H;
-      }
-      for (const id of gr.ids) {
-        out.cards.set(id, { x, y, w: CARD_W, h: CARD_H });
-        out.at.set(id, at);
-        y += CARD_H + VGAP;
+const columns = (l: Group[]) => l.flatMap((g) => g.cols);
+
+function columnBody(c: Column, m: Sizes, folded: boolean, gap: number): number {
+  let h = c.plans.filter((p) => p.cards.length).length * PLAN_H;
+  for (const id of c.cards) h += m.line(id) || (folded && m.folds(id)) ? LINE_H + LINE_TILE_GAP : m.card(id) + gap;
+  return h;
+}
+
+function make(p: Plan, m: Sizes, size: Size, folded: Set<Column>): Made {
+  const heads = p.lines.map((l) => size.top + size.face + FACE_TEXT + Math.max(0, ...columns(l).map((c) => m.text(c.key))) + TEXT_TILES);
+  const lines = p.lines.map((l, i) => heads[i] + Math.max(0, ...columns(l).map((c) => columnBody(c, m, folded.has(c), size.gap))) + FOOT);
+  if (p.strip?.side) lines[lines.length - 1] = Math.max(lines[lines.length - 1], m.strip);
+  // With no Admiral, the first line starts at the top, under a small space.
+  const top = p.admiral ? size.admiral + size.under : GAP;
+  const total = top + lines.reduce((a, b) => a + b, 0) + Math.max(0, lines.length - 1) * LINE_GAP + (p.strip && !p.strip.side ? m.strip + (lines.length ? LINE_GAP : 0) : 0);
+  return { size, folded, heads, lines, top, total };
+}
+
+const canFold = (c: Column, m: Sizes) => c.cards.some((id) => m.folds(id));
+const allFolded = (p: Plan, m: Sizes) => new Set(p.lines.flatMap(columns).filter((c) => canFold(c, m)));
+
+/** The height with everything open, and the least one. */
+export function heights(p: Plan, m: Sizes): { open: number; least: number } {
+  return { open: make(p, m, NORMAL, new Set()).total, least: make(p, m, SMALL, allFolded(p, m)).total };
+}
+
+/** The first step that fits `room`; the last one when none does. */
+function choose(p: Plan, m: Sizes, room: number): Made {
+  for (const k of [1, 0.75, 0.5, 0.25]) {
+    const roomy = make(p, m, grown(k), new Set());
+    if (roomy.total <= room) return roomy;
+  }
+  const folded = new Set<Column>();
+  let made = make(p, m, NORMAL, folded);
+  while (made.total > room) {
+    // The tallest column of a line sets its height, so it folds first.
+    let next: Column | null = null;
+    let over = -Infinity;
+    for (const l of p.lines) {
+      for (const c of columns(l)) {
+        if (folded.has(c) || !canFold(c, m)) continue;
+        const h = columnBody(c, m, false, NORMAL.gap);
+        if (h > over) [next, over] = [c, h];
       }
     }
-    return y;
-  };
-
-  const aw = WINDOW.admiral;
-  const trunk = g.admiral ? 8 + aw.face / 2 : null;
-  out.trunk = trunk;
-  const x0 = trunk === null ? 0 : trunk + TRUNK_GAP;
-  const cell = Math.max(0, ...tops.map(naturalW));
-  const cols = perRow(tops.length);
-  let rowTop = g.admiral ? aw.h + ROW_GAP : BUS;
-  for (let r = 0; r * cols < tops.length; r++) {
-    const bus = rowTop - BUS;
-    let rowH = 0;
-    tops.slice(r * cols, r * cols + cols).forEach((t, i) => {
-      const x = x0 + i * (cell + CELL_GAP);
-      const wx = x + FP;
-      // The rail other connectors run down to reach the work: with no Skipper, where its face would be. With one, the gutter
-      // inside the frame's left edge, so a connector never crosses the Skipper's window.
-      const rail = t.skipper ? x + FP / 2 : wx + 8 + WINDOW[t.fleet ? "fleet" : "project"].face / 2;
-      const owners = t.skipper ? [t.skipper] : [];
-      const lanes: Lanes = { gutter: x + FP / 2, lane: x - CELL_GAP / 2, foot: 0 };
-      let cy = rowTop + HEAD + FP;
-      // A fleet's frame takes its place in the map first, so the board draws it under its projects' frames.
-      if (t.fleet) out.clusters.set(t.key, { x, y: rowTop, w: cell, h: 0, fleet: true });
-      if (t.skipper) {
-        putWindow(t.skipper, t.fleet ? "fleet" : "project", wx, cy);
-        out.at.set(t.skipper, { cell: lanes, bus, rail, owners: [], head: true });
-        cy += WINDOW[t.fleet ? "fleet" : "project"].h + DROP;
-      }
-      for (const p of t.projects) {
-        const fx = t.fleet ? wx + IND - PAD : x;
-        if (!t.fleet) {
-          // A project in no fleet is its own cluster: the frame holds its Skipper and its work.
-          cy = cardsOf(p, wx + IND, cy, { cell: lanes, bus, rail, owners });
-          continue;
-        }
-        const top = cy;
-        let iy = top + HEAD + PAD;
-        const inner = [...owners];
-        let at: At = { cell: lanes, bus, rail, owners: inner };
-        if (p.skipper) {
-          putWindow(p.skipper, "project", fx + PAD, iy);
-          out.at.set(p.skipper, { cell: lanes, bus, rail, owners: [...owners] });
-          iy += WINDOW.project.h + DROP;
-          at = { cell: lanes, bus, rail, owners: [...owners, p.skipper] };
-        }
-        iy = cardsOf(p, p.skipper ? fx + PAD + IND2 : fx + PAD, iy, at);
-        const h = iy - VGAP + PAD - top;
-        out.clusters.set(p.key, { x: fx, y: top, w: projectW(p), h, fleet: false });
-        cy = top + h + VGAP;
-      }
-      const h = Math.max(cy - VGAP, rowTop + HEAD + FP) + FP - rowTop;
-      lanes.foot = rowTop + h;
-      // The frame: a fleet's, or a project's in no fleet.
-      if (t.fleet) out.clusters.set(t.key, { x, y: rowTop, w: cell, h, fleet: true });
-      else out.clusters.set(t.key, { x, y: rowTop, w: cell, h, fleet: false });
-      rowH = Math.max(rowH, h);
-    });
-    rowTop += rowH + ROW_GAP;
+    if (!next) break;
+    folded.add(next);
+    made = make(p, m, NORMAL, folded);
   }
-  if (g.admiral) putWindow(g.admiral, "admiral", 0, 0);
+  return made.total <= room ? made : make(p, m, SMALL, folded);
+}
+
+/** Places the whole board in `room` px of height. What does not fit scrolls. */
+export function layoutGraph(p: Plan, m: Sizes, room: number): Placed {
+  const { size, folded, heads, lines, top, total } = choose(p, m, room);
+  const out: Placed = { cards: new Map(), clusters: new Map(), grounds: [], plans: [], faces: new Map(), at: new Map(), folded: new Set(), strip: null, face: size.face, buses: [], trunk: 0, w: p.width, h: Math.max(total, room) };
+  // A single line takes the height that is left.
+  const spare = Math.max(0, room - total);
+  if (lines.length) lines[lines.length - 1] += spare;
+  const mid = p.x + p.w / 2;
+  if (p.admiral) {
+    const x = Math.max(8, mid - size.admiral / 2);
+    out.faces.set(p.admiral, { x, y: 16, w: size.admiral, h: size.admiral });
+    out.cards.set(p.admiral, { x: x - 8, y: 8, w: Math.min(size.admiral + 44 + m.admiral, p.width - x), h: size.admiral + 14 });
+  }
+  let y = top;
+  p.lines.forEach((l, i) => {
+    out.buses.push({ top: y - 10, inner: y + size.top / 2 - 2 });
+    for (const g of l) {
+      const key = g.fleet ?? "loose";
+      const rect = { x: g.x, y, w: g.w, h: lines[i] };
+      out.grounds.push({ ...rect, key: g.more ? `${key}#${i}` : key, fleet: g.fleet, label: !!g.fleet && !g.skipper && !g.more });
+      if (g.fleet && !g.more) out.clusters.set(g.fleet, rect);
+      g.cols.forEach((c, n) => {
+        if (c.key !== g.fleet) out.clusters.set(c.key, { x: c.x, y, w: c.w, h: lines[i], rule: !g.fleet && n > 0 });
+        const faceY = y + size.top;
+        const text = faceY + size.face + FACE_TEXT;
+        if (c.skipper) {
+          out.faces.set(c.skipper, { x: c.x + INSET, y: faceY, w: size.face, h: size.face });
+          out.cards.set(c.skipper, { x: c.x + 4, y: faceY - 4, w: c.w - 8, h: size.face + FACE_TEXT + m.text(c.key) + 8 });
+          out.at.set(c.skipper, { line: i, owner: c.key === g.fleet ? null : g.skipper, rail: null, gutter: c.x + 6 });
+        }
+        const rail = c.skipper ? { owner: c.skipper, x: c.x + INDENT - 11, y: text + m.text(c.key) + 4 } : null;
+        const box = tileBox(c);
+        let ty = y + heads[i];
+        const inPlan = new Set(c.plans.flatMap((pl) => pl.cards));
+        for (const pl of [...c.plans, null]) {
+          const ids = pl ? pl.cards : c.cards.filter((id) => !inPlan.has(id));
+          if (!ids.length) continue;
+          if (pl) {
+            out.plans.push({ key: `${c.key}:${pl.uid}`, plan: pl, x: box.x, y: ty, w: box.w, h: PLAN_H });
+            ty += PLAN_H;
+          }
+          for (const id of ids) {
+            const line = m.line(id) || (folded.has(c) && m.folds(id));
+            const h = line ? LINE_H : m.card(id);
+            if (line) out.folded.add(id);
+            out.cards.set(id, { x: box.x, y: ty, w: box.w, h });
+            out.at.set(id, { line: i, owner: g.skipper, rail, gutter: c.x + 6 });
+            ty += h + (line ? LINE_TILE_GAP : size.gap);
+          }
+        }
+      });
+    }
+    y += lines[i] + LINE_GAP;
+  });
+  if (p.strip) {
+    const h = p.strip.side ? lines[lines.length - 1] : m.strip;
+    out.strip = { x: p.strip.x, y: p.strip.side ? y - LINE_GAP - h : lines.length ? y : top, w: p.strip.w, h };
+  }
+  out.trunk = 9;
   return out;
 }
 
@@ -186,48 +353,44 @@ function orth(pts: Pt[], r = 8): string {
   return `${d}L${z.x} ${z.y}`;
 }
 
+const middle = (r: Rect): Pt => ({ x: r.x + r.w / 2, y: r.y + r.h / 2 });
+
 /**
- * The connector from `from` to `to` (a card or a window),
- * as path data. `null` when either is not placed.
+ * The connector from `from`, a face, to `to`, a face or an agent, as path
+ * data. `null` when either is not placed.
+ *
+ * Admiral's lines leave the bottom of his face, run above a line of columns
+ * and drop into a face. To a lower line they go down the trunk in the left
+ * margin. A Skipper's line to its own agents runs down its rail. Its other
+ * lines leave the side of its face and run inside the ground, above the
+ * faces. An agent that is not its Skipper's is reached by the gutter at the
+ * column's left edge, so no line crosses a name.
  */
 export function route(p: Placed, from: string, to: string): string | null {
-  const fr = p.cards.get(from);
-  const tr = p.cards.get(to) ?? p.clusters.get(to);
-  const info = p.at.get(to);
-  if (!fr || !tr || !info) return null;
-  const fRung = p.rungs.get(from);
-  const tRung = p.rungs.get(to);
-  const a = fRung ? (() => { const f = faceBox(fr, fRung); return { x: f.x + f.w / 2, y: f.y + f.h - 4 }; })() : { x: fr.x + fr.w / 2, y: fr.y + fr.h };
-  const end = tRung ? faceMid(tr, tRung) : { x: tr.x, y: tr.y + tr.h / 2 };
+  const f = p.faces.get(from);
+  const at = p.at.get(to);
+  const r = p.cards.get(to);
+  if (!f || !at || !r) return null;
+  const face = p.faces.get(to);
+  const end = face ? { x: face.x + face.w / 2, y: face.y + face.h * 0.3 } : { x: r.x, y: r.y + 14 };
+  if (at.rail?.owner === from) return orth([{ x: at.rail.x, y: at.rail.y }, { x: at.rail.x, y: end.y }, end]);
   const src = p.at.get(from);
-  // Admiral's lines, or a source with no cluster, keep the trunk, the bus and the rail.
-  const own = fRung === "admiral" || !src?.cell || !info.cell;
-  // Admiral's lines go around the cards: down the trunk to the row's bus, along it to the lane left of the target's
-  // cluster, down the lane, then right through the frame's edge into the face or the card. No line crosses a head.
-  if (own && info.cell) return orth([a, { x: a.x, y: info.bus }, { x: info.cell.lane, y: info.bus }, { x: info.cell.lane, y: end.y }, end]);
-  // A source with no cluster, into a cluster's top window: down to the row's bus, across, down into the face.
-  if (info.head && own) return orth([a, { x: a.x, y: info.bus }, { x: end.x, y: info.bus }, end]);
-  // Work under this Skipper: down its own rail, then right.
-  if (info.owners.includes(from)) return orth([a, { x: a.x, y: end.y }, end]);
-  // Anything else with no cluster: the bus to the cluster's rail, down it, then right.
-  if (own) return orth([a, { x: a.x, y: info.bus }, { x: info.rail, y: info.bus }, { x: info.rail, y: end.y }, end]);
-  // Any other line: out under its own window into its cluster's gutter, then the lanes, a few px off Admiral's.
-  const sc = src!.cell!;
-  const tc = info.cell!;
-  const k = [...p.rungs.keys()].filter((id) => p.rungs.get(id) !== "admiral").indexOf(from) % 2 ? 1 : -1;
-  const gx = (c: Lanes) => c.gutter + 4 * k;
-  const by = (bus: number) => bus + 8 * k;
-  const pts: Pt[] = [a, { x: a.x, y: fr.y + fr.h + (fRung ? DROP : VGAP) / 2 }];
-  pts.push({ x: gx(sc), y: pts[1].y });
-  const into = (bus: number) => (info.head ? [{ x: end.x, y: bus }, end] : [{ x: gx(tc), y: bus }, { x: gx(tc), y: end.y }, end]);
-  if (sc === tc) {
-    // The same cluster: along its gutter, then right. Its top window is reached from the bus.
-    if (info.head) return orth([...pts, { x: gx(sc), y: by(info.bus) }, ...into(by(info.bus))]);
-    return orth([...pts, { x: gx(sc), y: end.y }, end]);
+  const pts: Pt[] = [];
+  let bus: number;
+  let gutter = at.gutter;
+  if (!src) {
+    const a = { x: middle(f).x, y: f.y + f.h - 4 };
+    bus = p.buses[at.line].top;
+    pts.push(a, { x: a.x, y: p.buses[0].top });
+    if (at.line) pts.push({ x: p.trunk, y: p.buses[0].top }, { x: p.trunk, y: bus });
+  } else {
+    const a = { x: f.x + f.w * 0.75, y: middle(f).y };
+    const x = f.x + f.w + 10;
+    bus = p.buses[at.line].inner;
+    gutter += 3;
+    pts.push(a, { x, y: a.y }, { x, y: p.buses[src.line].inner });
+    if (at.line !== src.line) pts.push({ x: p.trunk + 5, y: p.buses[src.line].inner }, { x: p.trunk + 5, y: bus });
   }
-  const lane = sc.lane + 4 * k;
-  if (info.bus === src!.bus) pts.push({ x: gx(sc), y: by(src!.bus) });
-  else if (info.bus > src!.bus) pts.push({ x: gx(sc), y: sc.foot + 12 }, { x: lane, y: sc.foot + 12 }, { x: lane, y: by(info.bus) });
-  else pts.push({ x: gx(sc), y: by(src!.bus) }, { x: lane, y: by(src!.bus) }, { x: lane, y: by(info.bus) });
-  return orth([...pts, ...into(by(info.bus))]);
+  if (face) return orth([...pts, { x: end.x, y: bus }, end]);
+  return orth([...pts, { x: gutter, y: bus }, { x: gutter, y: end.y }, end]);
 }

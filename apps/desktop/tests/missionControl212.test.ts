@@ -39,9 +39,12 @@ function harness() {
   const graphRenderer = {
     createRenderer(state: any, _dom: any, hooks: any) {
       dims.push(hooks.dimmed);
-      return { draw() {
+      return { prepare() {
         state.m = hooks.model();
-        state.placed = Grid.placeGraph(state.m.g);
+        return { open: 0, least: 0 };
+      }, place() {
+        const sizes = { text: () => 60, card: () => 90, line: () => false, folds: () => false, strip: 0, admiral: 200 };
+        state.placed = Grid.layoutGraph(Grid.planGraph(state.m.g, 1200), sizes, 400);
         for (const id of state.placed.cards.keys()) {
           const card = new El();
           card.classList.contains = () => id === session.id;
@@ -67,6 +70,7 @@ function harness() {
     "../app/connections": {orderedConnections: () => connections, titleOfHost: (c: typeof current) => c.endpoint ?? "local",
       focusConnection: (c: typeof current) => { current = routes[c.entry]; }},
     "./missionMotion": { closeMission: (id: string) => opened.push(current.host + "/" + id) },
+    "../ui/tabIcons": { tabIcon: () => new El() },
     "../ui/dom": { h }, "../app/hosts": { hostPrefix: () => current.endpoint ?? "local", hostName: () => host ?? "local" },
     "../app/state": { S: { themes: [] }, sessions },
     "../app/hostCaps": { hostCan: () => true },
@@ -74,16 +78,16 @@ function harness() {
     "./tree": { treeSections: () => [{ projects: [project] }] },
     "./sidebarLines": { worktreeLines: () => [{ session }] },
     "../app/skiffAgent": { skiffAgentSession: () => admiral, skiffAgentName: () => "Admiral" },
-    "../appearance/themes": { themeIdFor: () => "" }, "./skipperFace": { faceSig: () => null },
+    "./skipperFace": { faceSig: () => null },
     "./missionControl/state": { indexLedger: () => ({}) },
-    "./missionControl/terminal": { createFaces: () => ({faceLayer: new El()}) },
+    "./missionControl/faces": { createFaces: () => ({faceLayer: new El()}) },
     "./missionControl/edges": { mountEdges() {}, drawEdges() {} },
     "../app/keys": { keyLabel: () => "" },
     "../i18n": { t: (key: string) => key, tn: (key: string) => key, upper: (s: string) => s },
   };
   const mod = moduleFromSource("../src/workspace/missionControl.ts", imports, {
     document, localStorage: { getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, val: string) => stored.set(key, val) },
-    window: {}, console, getComputedStyle: () => ({ getPropertyValue: () => "1" }),
+    window: {}, console, ResizeObserver: class { observe() {} }, getComputedStyle: () => ({ getPropertyValue: () => "1" }),
   }, `export const review = { draw, search, targets, light, nextWaitingCard, openCard, frames };`);
   const state = { panelOpen: true, keptFor: undefined };
   const kept = persistence.createPersistence(state, () => host);
@@ -169,7 +173,7 @@ test("Mission searches both Host frames, visits both waits and rejects a stale c
   }
   const first = review.frames.get(0).el.style;
   const second = review.frames.get(1).el.style;
-  assert.equal(parseFloat(second.left) - parseFloat(first.width), 40);
+  assert.equal(parseFloat(second.top) - parseFloat(first.top) - parseFloat(first.height), G.HOST_GAP);
   assert.equal(review.nextWaitingCard(), remote);
   review.search.value = "remote:shared";
   review.draw();

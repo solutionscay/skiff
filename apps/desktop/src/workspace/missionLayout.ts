@@ -1,30 +1,10 @@
 /**
- * Mission control's graph, the pure part: its types, the windows' sizes, the
- * keys' moves on the board, the key map and the view math. No DOM, no
- * state, no imports, so tests run it as it is. The layout and the connectors
- * are in missionControl/grid.ts. All lengths are in unzoomed px: the board
- * scales the whole world by the app zoom.
+ * Mission control's graph, the pure part: its types, the keys' moves on the
+ * board, the key map and the view math. No DOM, no state, no imports, so
+ * tests run it as it is. The Crew view's layout and connectors are in
+ * missionControl/grid.ts. All lengths are in unzoomed px: the board scales
+ * the whole world by the app zoom.
  */
-
-export const CARD_W = 224;
-/** A 20px head, a 40px body and the 1px border above and below. */
-export const CARD_H = 62;
-export const PLAN_H = 20;
-
-/**
- * Admiral and each Skipper show as a terminal window: a 24px pane header,
- * then a body split by a 1px rule into the face's column and the state's
- * column. The face sets the rung, in even steps of 16: Admiral 88, a fleet
- * Skipper 72, a project Skipper 56. The face's column is the face and 8px
- * each side less the rule, the state's column twice the face, and the 1px
- * frame each side: 3 × face + 17 wide. The header, the face and 8px above
- * and below it: face + 40 high.
- */
-export type Rung = "admiral" | "fleet" | "project";
-const win = (face: number) => ({ w: 3 * face + 17, h: face + 40, face });
-export const WINDOW: Record<Rung, { w: number; h: number; face: number }> = { admiral: win(88), fleet: win(72), project: win(56) };
-/** The window's header, with the 1px frame above it. */
-const WIN_HEAD = 24;
 
 export interface GPlan {
   uid: string;
@@ -62,108 +42,94 @@ export interface Rect {
   w: number;
   h: number;
 }
+/** A project's column or a fleet's ground. `rule`: a line parts it from the column before it. */
 interface Cluster extends Rect {
-  fleet: boolean;
+  rule?: boolean;
 }
 interface PlanBox extends Rect {
   key: string;
   plan: GPlan;
 }
-/**
- * How a connector reaches a node: its row's bus, its cluster's rail (the gutter when the cluster has a Skipper), and the
- * Skippers whose rail it hangs on. `head`: a cluster's top window, which the
- * bus reaches from above.
- */
-export interface At {
-  bus: number;
-  rail: number;
-  owners: string[];
-  head?: boolean;
-  /** Its top cluster's lanes: the gutter inside the frame's left edge, the gap left of the frame, the frame's foot. */
-  cell?: Lanes;
+/** The surface behind a fleet's columns, or behind the projects in no fleet. `label`: it names its fleet, which has no Skipper to do so. */
+interface Ground extends Rect {
+  key: string;
+  fleet: string | null;
+  label: boolean;
 }
-export interface Lanes {
+/** How a connector reaches a face or an agent: its line of columns, the Skipper over it, its own Skipper's rail, the gutter at its column's left edge. */
+export interface At {
+  line: number;
+  owner: string | null;
+  rail: { owner: string; x: number; y: number } | null;
   gutter: number;
-  lane: number;
-  foot: number;
 }
 export interface Placed {
   /** Every card by id: sessions, Skippers and Admiral. */
   cards: Map<string, Rect>;
+  /** Each project's column and each fleet's ground, by key. */
   clusters: Map<string, Cluster>;
+  grounds: Ground[];
   plans: PlanBox[];
-  /** The rung of each window: Admiral and the Skippers. A card not here is a session card. */
-  rungs: Map<string, Rung>;
-  /** How connectors reach each card and window. */
+  /** Admiral's face and each Skipper's. A card not here is an agent's. */
+  faces: Map<string, Rect>;
   at: Map<string, At>;
-  /** Admiral's trunk: the x its connectors come down. `null` with no Admiral. */
-  trunk: number | null;
+  /** The agents that show as one line. */
+  folded: Set<string>;
+  /** The projects with nothing. */
+  strip: Rect | null;
+  /** The size of a Skipper's face: a project's badge takes the same space. */
+  face: number;
+  /** Each line's two runs: Admiral's above the grounds, a Skipper's inside them. */
+  buses: { top: number; inner: number }[];
+  /** The x of the runs between the lines, in the left margin. */
+  trunk: number;
+  w: number;
+  h: number;
 }
 
-/** The box around everything placed. Empty: a zero box at the origin. */
-export function bounds(p: Placed): Rect {
-  let x0 = Infinity;
-  let y0 = Infinity;
-  let x1 = -Infinity;
-  let y1 = -Infinity;
-  for (const r of [...p.cards.values(), ...p.clusters.values()]) {
-    x0 = Math.min(x0, r.x);
-    y0 = Math.min(y0, r.y);
-    x1 = Math.max(x1, r.x + r.w);
-    y1 = Math.max(y1, r.y + r.h);
-  }
-  return x0 === Infinity ? { x: 0, y: 0, w: 0, h: 0 } : { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
-}
+export const emptyPlaced = (): Placed => ({ cards: new Map(), clusters: new Map(), grounds: [], plans: [], faces: new Map(), at: new Map(), folded: new Set(), strip: null, face: 0, buses: [], trunk: 0, w: 0, h: 0 });
 
-/** Where a window's face sits: in the face's column, 8px in from the frame's outer edge and under the header. */
-export function faceBox(r: Rect, rung: Rung): Rect {
-  const f = WINDOW[rung].face;
-  return { x: r.x + 8, y: r.y + WIN_HEAD + 8, w: f, h: f };
-}
-
-// ---- The view: pan and zoom ----
+// ---- The view: scroll and zoom ----
 
 export interface View {
   x: number;
   y: number;
   z: number;
 }
-export const ZOOM_MIN = 0.2;
+export const ZOOM_MIN = 0.4;
 export const ZOOM_MAX = 2;
 
-/** The whole box in the viewport, at 100% at most. */
-export function fitView(b: Rect, vw: number, vh: number, pad = 24): View {
-  const z = b.w && b.h ? Math.min(1, (vw - pad * 2) / b.w, (vh - pad * 2) / b.h) : 1;
-  return { z, x: (vw - b.w * z) / 2 - b.x * z, y: (vh - b.h * z) / 2 - b.y * z };
+/** The view in its limits: a board that fits stands at the top, in the middle; a bigger one stops at its edges. `w`, `h`: the board, unzoomed. */
+export function clampView(v: View, w: number, h: number, vw: number, vh: number): View {
+  const x = w * v.z <= vw ? (vw - w * v.z) / 2 : Math.min(0, Math.max(vw - w * v.z, v.x));
+  return { x, y: Math.min(0, Math.max(vh - h * v.z, v.y)), z: v.z };
 }
 
-/** Zooms by `f` around the viewport point `px, py`. */
+/** The zoom changed by `f` between its limits, with the board's point under (px, py) held there. */
 export function zoomView(v: View, f: number, px: number, py: number): View {
-  const z = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, v.z * f));
-  const k = z / v.z;
-  return { z, x: px - (px - v.x) * k, y: py - (py - v.y) * k };
+  const z = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, v.z * f));
+  return { x: px - ((px - v.x) * z) / v.z, y: py - ((py - v.y) * z) / v.z, z };
 }
 
-/** `r` in the middle of the viewport, at the view's zoom. */
-export function centerOn(v: View, r: Rect, vw: number, vh: number): View {
-  return { z: v.z, x: vw / 2 - (r.x + r.w / 2) * v.z, y: vh / 2 - (r.y + r.h / 2) * v.z };
+/** The least scroll that shows all of `r`, `margin` px inside the viewport. An `r` too big for it shows its start. */
+export function reveal(v: View, r: Rect, vw: number, vh: number, margin = 16): View {
+  const axis = (at: number, start: number, len: number, room: number) => {
+    const a = start * v.z + at;
+    const b = a + len * v.z;
+    if (a < margin || len * v.z > room - margin * 2) return at + margin - a;
+    return b > room - margin ? at + room - margin - b : at;
+  };
+  return { x: axis(v.x, r.x, r.w, vw), y: axis(v.y, r.y, r.h, vh), z: v.z };
 }
 
-/** The whole of `r` shows, `margin` px inside the viewport. */
-export function inView(v: View, r: Rect, vw: number, vh: number, margin = 16): boolean {
-  const sx = r.x * v.z + v.x;
-  const sy = r.y * v.z + v.y;
-  return sx >= margin && sy >= margin && sx + r.w * v.z <= vw - margin && sy + r.h * v.z <= vh - margin;
-}
-
-/** Where a tick for an off-screen `r` sits: at the edge of the viewport, toward it. `null` when `r` shows at all. */
-export function edgeTick(v: View, r: Rect, vw: number, vh: number, size = 10): { x: number; y: number } | null {
+/** Where a `w` × `h` tick for an off-screen `r` sits: at the edge of the viewport, toward it. `null` when `r` shows at all. */
+export function edgeTick(v: View, r: Rect, vw: number, vh: number, w = 10, h = w): { x: number; y: number } | null {
   const sx = r.x * v.z + v.x;
   const sy = r.y * v.z + v.y;
   const sw = r.w * v.z;
   const sh = r.h * v.z;
   if (sx + sw > 0 && sx < vw && sy + sh > 0 && sy < vh) return null;
-  return { x: Math.max(0, Math.min(vw - size, sx + sw / 2 - size / 2)), y: Math.max(0, Math.min(vh - size, sy + sh / 2 - size / 2)) };
+  return { x: Math.max(0, Math.min(vw - w, sx + sw / 2 - w / 2)), y: Math.max(0, Math.min(vh - h, sy + sh / 2 - h / 2)) };
 }
 
 // ---- The keys' moves on the board ----
@@ -292,21 +258,29 @@ export function typesIntoSearch(key: string, mods: { ctrl: boolean; alt: boolean
   return !/^[\s=+-]$/.test(key);
 }
 
-/** Frame origins and graph offsets in Host order. A lone graph keeps its original coordinates. */
-export function hostFrameLayout(graphs: Rect[], framed = graphs.length > 1) {
-  if (!framed && graphs.length === 1) return [{ box: { ...graphs[0], x: 0, y: 0 }, dx: 0, dy: 0 }];
-  const widths = [0, 0];
-  const heights: number[] = [];
-  for (const [i, g] of graphs.entries()) {
-    const row = Math.floor(i / 2);
-    widths[i % 2] = Math.max(widths[i % 2], 300, g.w + 64);
-    heights[row] = Math.max(heights[row] ?? 160, g.h + 96);
-  }
-  let y = 0;
-  return graphs.map((g, i) => {
-    const row = Math.floor(i / 2);
-    if (i && i % 2 === 0) y += heights[row - 1] + 40;
-    return { box: { x: i % 2 ? widths[0] + 40 : 0, y, w: widths[i % 2], h: heights[row] },
-      dx: 32 - g.x, dy: 64 - g.y };
+/**
+ * The Hosts' boards, one under the other in Host order: each frame's box, and
+ * the offset of its graph. One board alone has no frame.
+ */
+export const HOST_HEAD = 40;
+export const HOST_PAD = 12;
+export const HOST_GAP = 20;
+export function hostFrameLayout(graphs: { w: number; h: number }[], framed = graphs.length > 1) {
+  if (!framed) return graphs.map((g) => ({ box: { x: 0, y: 0, w: g.w, h: g.h }, dx: 0, dy: 0 }));
+  let y = HOST_PAD;
+  return graphs.map((g) => {
+    const box = { x: HOST_PAD, y, w: g.w + 2 * HOST_PAD, h: HOST_HEAD + Math.max(HOST_HEAD, g.h) + HOST_PAD };
+    y += box.h + HOST_GAP;
+    return { box, dx: HOST_PAD, dy: HOST_HEAD };
+  });
+}
+
+/** Shares the height among the Hosts' boards: each gets its least, then the first ones open up. The rest goes to the last. */
+export function shareHeight(boards: { open: number; least: number }[], room: number): number[] {
+  let extra = Math.max(0, room - boards.reduce((n, b) => n + b.least, 0));
+  return boards.map((b, i) => {
+    const more = i === boards.length - 1 ? extra : Math.min(extra, Math.max(0, b.open - b.least));
+    extra -= more;
+    return b.least + more;
   });
 }

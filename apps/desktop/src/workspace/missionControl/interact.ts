@@ -1,4 +1,4 @@
-/** Pointer pan, zoom and selection on the board. */
+/** Pointer pan, zoom and selection on the board. The board scrolls inside its edges. */
 import type { BoardState } from "../missionControl";
 import * as G from "../missionLayout";
 import { ctxMenu } from "../../ui/contextMenu";
@@ -47,8 +47,7 @@ export function attachPointer(missionState: BoardState, canvas: HTMLElement, roo
     const dy = e.clientY - missionState.pan.y;
     if (!missionState.pan.moved && Math.hypot(dx, dy) < 4) return;
     missionState.pan.moved = true;
-    missionState.view.x = missionState.pan.vx + dx;
-    missionState.view.y = missionState.pan.vy + dy;
+    missionState.view = { ...missionState.view, x: missionState.pan.vx + dx, y: missionState.pan.vy + dy };
     applyView();
   });
   const endPan = (e: PointerEvent) => {
@@ -103,30 +102,25 @@ export function attachPointer(missionState: BoardState, canvas: HTMLElement, roo
   const { canvas, world, zoomLevel, zoomBar, find, root } = dom;
   const { appZoom, zoomBtn, drawTicks, drawPanel, read } = hooks;
   function applyView() {
+    missionState.view = G.clampView(missionState.view, missionState.placed.w, missionState.placed.h, canvas.clientWidth, canvas.clientHeight);
     world.style.transform = `translate(${missionState.view.x}px, ${missionState.view.y}px) scale(${missionState.view.z})`;
     zoomLevel.textContent = `${Math.round((missionState.view.z / appZoom()) * 100)}%`;
     drawTicks();
   }
 
+  /** The whole board: from the top, smaller when it is taller than the view. */
   function fit() {
-    missionState.view = G.fitView(G.bounds(missionState.placed), canvas.clientWidth, canvas.clientHeight, 24 * appZoom());
-    missionState.view.z = Math.min(missionState.view.z, appZoom());
-    const b = G.bounds(missionState.placed);
-    missionState.view.x = (canvas.clientWidth - b.w * missionState.view.z) / 2 - b.x * missionState.view.z;
-    missionState.view.y = (canvas.clientHeight - b.h * missionState.view.z) / 2 - b.y * missionState.view.z;
+    const { w, h } = missionState.placed;
+    const z = Math.min(appZoom(), canvas.clientWidth / (w || 1), canvas.clientHeight / (h || 1));
+    missionState.view = { x: 0, y: 0, z: Math.max(G.ZOOM_MIN * appZoom(), z) };
     applyView();
   }
 
-  /** The whole graph, then closer on the lit card when the fit is small. */
+  /** The board as it opens: full size, from the top, scrolled only as far as the lit card needs. */
   function openView() {
-    fit();
-    const z = appZoom();
-    if (missionState.view.z >= 0.85 * z) return;
-    const r = rectOf(missionState.lit);
-    if (!r) return;
-    missionState.view = G.centerOn({ ...missionState.view, z: 0.85 * z }, r, canvas.clientWidth, canvas.clientHeight);
-    missionState.view.y = Math.min(24, missionState.view.y);
+    missionState.view = { x: 0, y: 0, z: appZoom() };
     applyView();
+    panTo(missionState.lit);
   }
 
   function zoomBy(f: number, px = canvas.clientWidth / 2, py = canvas.clientHeight / 2) {
@@ -146,8 +140,8 @@ export function attachPointer(missionState: BoardState, canvas: HTMLElement, roo
   /** Brings `id` into view when it is out of it. */
   function panTo(id: string | null) {
     const r = rectOf(id);
-    if (!r || G.inView(missionState.view, r, canvas.clientWidth, canvas.clientHeight)) return;
-    missionState.view = G.centerOn(missionState.view, r, canvas.clientWidth, canvas.clientHeight);
+    if (!r) return;
+    missionState.view = G.reveal(missionState.view, r, canvas.clientWidth, canvas.clientHeight, 16 * appZoom());
     applyView();
   }
 

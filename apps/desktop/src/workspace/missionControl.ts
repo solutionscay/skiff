@@ -1,17 +1,12 @@
 /**
- * Mission control (#88): each Host's agent hierarchy as a graph on a
- * canvas, over the whole window. Admiral at the top, the fleet and project
- * Skippers under it, each project a framed cluster of session cards, Other
- * last. The strings come from the ledger: Admiral to a Skipper (a hand-off),
- * a Skipper to a pane (a task), Admiral to a pane (its own task). A plain
- * session has no string. A string takes its child's state color, and a
- * working string's dashes march toward the child. missionLayout.ts places it all.
+ * Mission control (#88): each Host's crew as a picture over the whole window.
+ * Admiral stands on top, a column for each Skipper, its agents under it as
+ * little terminals. A fleet is one ground behind its columns. The lines come
+ * from the crew and from the ledger: Admiral to a Skipper (a hand-off), a
+ * Skipper to a pane (a task). A line takes its child's state color; what needs
+ * you is amber and what failed is red, up to Admiral.
  *
- * One view: every card shows as it is. Only an exited session (state done)
- * dims, with its string, and a cluster or plan whose sessions all exited.
- * Nothing moves.
- *
- * Crew | Recorder at the right of the search (#306): Crew is this graph; the
+ * Crew | Recorder at the right of the search (#306): Crew is this picture; the
  * Recorder (missionControl/recorder.ts) puts one lane for each session, with
  * its states from the Host's session log, on a time axis. The choice is stored in `[appearance] mission_view`, so the board
  * opens on the last one, also after a restart. With none stored: Crew. The
@@ -19,24 +14,21 @@
  * Ctrl+Shift+P searches the cards and dims the rest. The search stays until
  * Esc clears it, so a close and an open keep it.
  *
- * The layout (missionControl/grid.ts) comes from the data alone: each
- * cluster a tidy tree, the clusters in a fixed grid in the sidebar's order,
- * Admiral's trunk down the left. Nothing is dragged; the window size is never
- * an input. Drag or the wheel pans, Ctrl+wheel zooms at the pointer,
- * Home fits. A click on a cluster's head lights it. The panel's fold persists
- * on this computer, per Host.
- *
- * Admiral and each Skipper show as a terminal window with its face and its
- * state, task and counts (missionControl/terminal.ts, state.ts).
+ * The layout (missionControl/grid.ts) comes from the data, in the sidebar's
+ * order, and from the board's size: it fills the width, folds working agents
+ * to one line when the height does not hold them, and then scrolls. The Hosts
+ * stand one under the other and share the height. Nothing is dragged. Drag or
+ * the wheel scrolls, Ctrl+wheel zooms at the pointer, Home shows all of it. A
+ * click on a column's own name lights its first card. The panel's fold
+ * persists on this computer, per Host.
  *
  * The panel under the canvas shows the lit card: its last 12 screen lines,
  * read-only text from skiffd, its task, or a Skipper's hand-offs. One read a
  * second, for the lit card only. Ctrl+Alt+Shift+L folds it to a rail.
  *
- * The keys: Up the parent, Down the first child, Left and Right the siblings,
- * Enter goes to the lit session. A click goes
- * too. Ctrl+Shift+A or Esc closes. This file is the board. missionMotion.ts
- * opens and closes it.
+ * The keys: an arrow lights the nearest card that way, Enter goes to the lit
+ * session. A click goes too. Ctrl+Shift+A or Esc closes. This file is the
+ * board. missionMotion.ts opens and closes it.
  */
 
 import { tabIcon } from "../ui/tabIcons";
@@ -56,7 +48,7 @@ import { worktreeLines } from "./sidebarLines";
 import { treeSections } from "./tree";
 import { t, tn } from "../i18n";
 import { matchText, sinceText } from "./missionControl/model";
-import * as T from "./missionControl/terminal";
+import { createFaces } from "./missionControl/faces";
 import { clearEdges, drawEdges, type Edge, mountEdges } from "./missionControl/edges";
 import { focusConnection, orderedConnections, titleOfHost, type Connection } from "../app/connections";
 import { hostIcon } from "../app/hostsPanel";
@@ -67,7 +59,6 @@ import { createPersistence } from "./missionControl/persistence";
 import { createRenderer } from "./missionControl/render";
 import { createPanel } from "./missionControl/panel";
 import { createRecorder, type RecHost } from "./missionControl/recorder";
-import { themeIdFor } from "../appearance/themes";
 import { faceSig } from "./skipperFace";
 import type { SessionLog } from "./missionControl/recorderModel";
 import { attachPointer, createNavigation, createKeyboard, type Pan } from "./missionControl/interact";
@@ -114,7 +105,7 @@ const createState = () => ({
   panelOpen: true,
   keptFor: undefined as string | null | undefined,
   m: { g: { admiral: null, fleets: [], projects: [] }, sess: new Map(), projects: new Map(), members: new Map(), rows: new Map(), strs: [], found: null, idx: indexLedger([]) } as Model,
-  placed: { cards: new Map(), clusters: new Map(), plans: [], rungs: new Map(), at: new Map(), trunk: null } as G.Placed,
+  placed: G.emptyPlaced(),
   cards: new Map<string, HTMLElement>(),
   numbered: [] as string[],
   clusters: new Map<string, HTMLElement>(),
@@ -198,7 +189,7 @@ function showView() {
   } else {
     recorder.hide();
     draw();
-    fit();
+    openView();
     light(missionState.lit, false);
   }
 }
@@ -351,7 +342,7 @@ function createFrame(c: Connection) {
   const items = h("div", "mission-items");
   const strings = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   strings.setAttribute("class", "mission-strings");
-  const faces = T.createFaces(key);
+  const faces = createFaces(key);
   body.append(strings, faces.faceLayer, items);
   el.append(head, body);
   world.append(el);
@@ -363,7 +354,7 @@ function createFrame(c: Connection) {
     ...kept, drawTicks, cardName, stateWord, ownerOf, onToggle: togglePanel,
   });
   const renderer = createRenderer(state, { items, strings }, {
-    model: () => model(frames.size > 1), isDone, stateWord, cardName, faces, key,
+    model: () => model(frames.size > 1), isDone, cardName, faces, key,
     numberOffset: () => missionState.numbered.length,
     dimmed: s => isDone(s) || (!!state.m.found && !state.m.found.has(s.id)),
     lookOf(id) {
@@ -374,7 +365,7 @@ function createFrame(c: Connection) {
       return k && k.x + k.w / 2 < r.x + r.w / 2 ? -1 : 1;
     },
   });
-  return { c, state, key, el, head, body, panel, detail, renderer, route: routeOf(c.entry)! };
+  return { c, state, key, el, head, body, panel, detail, renderer, route: routeOf(c.entry)!, wants: { open: 0, least: 0 }, room: -1 };
 }
 
 function drawHostHead({ c, head }: HostFrame) {
@@ -420,7 +411,7 @@ function recorderHosts(): RecHost[] {
 function placeFrame(f: HostFrame, { box, dx, dy }: ReturnType<typeof G.hostFrameLayout>[number], framed: boolean) {
   Object.assign(f.el.style, { left: `${box.x}px`, top: `${box.y}px`, width: `${box.w}px`, height: `${box.h}px` });
   Object.assign(f.body.style, { left: `${dx}px`, top: `${dy}px` });
-  if (framed) missionState.placed.clusters.set(JSON.stringify([f.c.entry]), { ...box, fleet: false });
+  if (framed) missionState.placed.clusters.set(JSON.stringify([f.c.entry]), box);
   if (f.c.phase !== "up") {
     for (const el of f.el.querySelectorAll(".lit")) el.classList.remove("lit");
     return;
@@ -469,14 +460,20 @@ function drawCrew() {
   missionState.placed.clusters.clear();
   missionState.numbered = [];
   const faults: string[] = [];
+  // The board's size in unzoomed px. A board that does not show yet has none: it draws again when it does.
+  const zoom = appZoom();
+  const chrome = framed ? 2 * G.HOST_PAD : 0;
+  const width = Math.max(320, Math.floor((canvas.clientWidth || 1200) / zoom) - 2 * chrome);
+  const height = Math.floor((canvas.clientHeight || 800) / zoom);
   for (const f of ordered) {
     const { state, c } = f;
     const up = c.phase === "up";
     f.route = routeOf(c.entry)!;
     withinHost(f.route, () => {
-      const sig = boardSignature(Date.now(), multi, c, f.route.generation);
+      const sig = `${root.hidden} ${width} ${boardSignature(Date.now(), multi, c, f.route.generation)}`;
       if (sig !== state.drawnSig) {
-        f.renderer.draw();
+        f.wants = f.renderer.prepare(width);
+        f.room = -1;
         state.drawnSig = sig;
         drawHostHead(f);
       }
@@ -489,7 +486,16 @@ function drawCrew() {
     f.body.inert = !up;
     f.head.hidden = !framed;
   }
-  const layout = G.hostFrameLayout(ordered.map(f => G.bounds(f.state.placed)), framed);
+  const rooms = G.shareHeight(ordered.map((f) => f.wants), height - (framed ? 2 * G.HOST_PAD + ordered.length * (G.HOST_HEAD + G.HOST_PAD) + (ordered.length - 1) * G.HOST_GAP : 0));
+  ordered.forEach((f, i) => {
+    if (f.room === rooms[i]) return;
+    f.room = rooms[i];
+    withinHost(f.route, () => f.renderer.place(f.room));
+  });
+  const layout = G.hostFrameLayout(ordered.map((f) => f.state.placed), framed);
+  const last = layout[layout.length - 1]?.box;
+  missionState.placed.w = last ? last.x + last.w + (framed ? G.HOST_PAD : 0) : 0;
+  missionState.placed.h = last ? last.y + last.h + (framed ? G.HOST_PAD : 0) : 0;
   ordered.forEach((f, i) => placeFrame(f, layout[i], framed));
   if (!missionState.cards.has(missionState.lit ?? "")) {
     missionState.lit = G.navNearest(missionState.placed.cards, old ? { x: old.x + old.w / 2, y: old.y + old.h / 2 } : { x: 0, y: 0 });
@@ -498,7 +504,7 @@ function drawCrew() {
   fault.textContent = faults.join(" · ");
   if (missionState.lit) light(missionState.lit, false, false);
   else drawPanel();
-  drawTicks();
+  if (!root.hidden) applyView();
 }
 
 function selected() { return targets.get(missionState.lit ?? ""); }
@@ -531,17 +537,27 @@ function openCard(key: string, max: boolean) {
   closeMission(id, max);
 }
 
-/** A waiting card out of view: a tick at the edge of the view, toward it. */
+/** A waiting card out of view: a tick with its name at the edge of the view, toward it. Two at one place stand side by side. */
 function drawTicks() {
   const vw = canvas.clientWidth;
   const vh = canvas.clientHeight;
-  const size = 10 * appZoom();
+  const [w, h] = [180 * appZoom(), 28 * appZoom()];
+  const pad = 8 * appZoom();
   const edges: Edge[] = [];
   for (const [id, el] of missionState.cards) {
     if (!el.classList.contains("waiting")) continue;
     const r = missionState.placed.cards.get(id) ?? missionState.placed.clusters.get(id);
     if (!r) continue;
-    edges.push({ id, at: G.edgeTick(missionState.view, r, vw, vh, size), title: t("mission.waits", { name: el.querySelector(".t, .win-head .title")?.textContent ?? "" }) });
+    // The ticks stand inside the edge, left of the zoom bar.
+    const at = G.edgeTick(missionState.view, r, vw, vh, w, h);
+    if (at) {
+      at.x = Math.max(pad, Math.min(at.x, vw - w - 170 * appZoom()));
+      at.y = Math.max(pad, Math.min(at.y, vh - h - pad));
+      for (const e of edges) if (e.at && Math.abs(e.at.y - at.y) < h && Math.abs(e.at.x - at.x) < w) at.x = e.at.x + w + pad > vw - w ? pad : e.at.x + w + pad;
+    }
+    const s = targets.get(id)?.frame.state.m.sess.get(targets.get(id)!.id);
+    const name = s ? cardName(s) : "";
+    edges.push({ id, at, name, title: t("mission.waits", { name }) });
   }
   drawEdges(edges);
 }
@@ -557,14 +573,19 @@ function boardSignature(now: number, multi: boolean, c: Connection, generation: 
   const secs = treeSections(multi).map((sec) => [sec.fleet ?? "", sec.projects.map((p) => p.name)]);
   const ledger = hostCan("ledger") ? ledgerRows() : [];
   const since = [...sessions.values()].map((s) => sinceText(s, now));
-  // A window wears its pane's theme and its Skipper's face.
-  const looks = [...sessions.values()].filter((s) => s.coordinator || s.skipper).map((s) => [themeIdFor(s), faceSig(s.coordinator ? null : s.skipper!)]);
+  // A Skipper's face, and its color: the ground of its fleet.
+  const looks = [...sessions.values()].filter((s) => s.coordinator || s.skipper).map((s) => faceSig(s.coordinator ? null : s.skipper!));
   return JSON.stringify([[...sessions.values()], ledger, secs, since, looks, search.value, hostCan("ledger"), hostName(), multi, c.phase, generation, missionState.numbered.length, S.skiffAgent?.skippers_order]);
 }
 
+/** The board's size changed: the window, the panel's fold, the zoom. The picture follows in the same frame. */
+new ResizeObserver(() => {
+  if (!root.hidden && !missionState.paused && view === "crew") draw();
+}).observe(canvas);
+
 function tick() {
   if (missionState.paused) return;
-  // A pan draws its own frames. The model and layout rebuild only when an input or the time text changed.
+  // A pan draws its own frames. The model and layout rebuild only when an input, the size or the time text changed.
   if (!missionState.pan?.moved) draw();
   void read();
 }
@@ -610,7 +631,7 @@ export const board = {
     draw();
     if (frames.size === 1) await read();
   },
-  /** With the root shown: fit the view, bring the lit card in, and keep the graph fresh. */
+  /** With the root shown: lay the board out in its real size, bring the lit card in, and keep it fresh. */
   start() {
     missionState.paused = false;
     // Focus mode and maximize leave the top bar inert. The board shows it, and its search is in it.
@@ -619,8 +640,10 @@ export const board = {
       recorder.show(recorderFocus);
       draw();
     }
-    else if (frames.size > 1) fit();
-    else openView();
+    else {
+      draw();
+      openView();
+    }
     if (view === "crew") light(missionState.lit, false);
     window.clearInterval(missionState.timer);
     missionState.timer = window.setInterval(tick, TICK);

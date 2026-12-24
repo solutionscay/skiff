@@ -119,7 +119,7 @@ const numberedPins = () => pins().filter((p) => p.scope !== null).slice(0, 9);
 /** The Host rows with a number key. They count on from the pins. */
 const numberedRows = (rows: Entry[]) => rows.filter((e) => e.kind !== "admiral").slice(0, 9 - numberedPins().length);
 
-type Word = { key: string; text: string; mark: () => HTMLElement | null };
+export type Word = { key: string; text: string; mark: () => HTMLElement | null };
 
 const mark = (paths: string) => () => icon(paths) as unknown as HTMLElement;
 
@@ -144,11 +144,10 @@ function wordOf(e: Entry, watch: { state: WatchState } | null): Word {
 }
 
 /** The list's state word for a coordinator: "grand" for the Skiff agent, else its scope. `null`: no Skipper runs. */
-export function skipperStateWord(owner: string): { key: string; text: string } | null {
+export function skipperStateWord(owner: string): Word | null {
   const e = skipperEntries(true).find((x) => ownerOf(x) === owner);
   if (!e?.s) return null;
-  const w = wordOf(e, watchOf(e));
-  return { key: w.key, text: w.text };
+  return wordOf(e, watchOf(e));
 }
 
 /** The time today, else the day: "Oct 29". */

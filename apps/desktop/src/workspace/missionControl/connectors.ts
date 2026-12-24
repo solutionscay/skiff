@@ -1,8 +1,8 @@
 /**
  * Mission control's connectors on the board: one path per link, keyed
- * by `from>to`, so a draw that changes nothing leaves them be. Three layers
- * in the strings' SVG: idle and done under working, working under waiting, so
- * where connectors share a run the strongest state shows. grid.ts gives the
+ * by `from>to`, so a draw that changes nothing leaves them be. The layers
+ * in the strings' SVG go from idle and done over working and failed to
+ * waiting, so where connectors share a run the strongest state shows. grid.ts gives the
  * paths.
  *
  * A line is solid while work runs on the child's side, and dotted while the
@@ -17,7 +17,7 @@ const SVG = "http://www.w3.org/2000/svg";
 export interface Link {
   key: string;
   d: string;
-  state: "working" | "waiting" | "idle" | "done";
+  state: "working" | "waiting" | "failed" | "idle" | "done";
   /** `solid`: work runs on the child's side. `wait`: the parent waits. `result`: a result the parent has not reported. */
   line: "solid" | "wait" | "result";
   dim: boolean;
@@ -25,7 +25,7 @@ export interface Link {
 
 const layer = () => document.createElementNS(SVG, "g");
 export function createConnectors(svg: SVGSVGElement) {
-  const layers = { idle: layer(), working: layer(), waiting: layer(), pulse: layer() };
+  const layers = { idle: layer(), working: layer(), failed: layer(), waiting: layer(), pulse: layer() };
   const paths = new Map<string, SVGPathElement>();
   /** Each link's line at the last draw, to see a result arrive. */
   const lines = new Map<string, Link["line"]>();
@@ -35,7 +35,7 @@ export function createConnectors(svg: SVGSVGElement) {
   const PULSE_STEPS = 24;
 
   /** Puts the layers in the strings' SVG, once. */
-  svg.append(layers.idle, layers.working, layers.waiting, layers.pulse);
+  svg.append(layers.idle, layers.working, layers.failed, layers.waiting, layers.pulse);
 
   /** One dot runs once along `p` from its end, the child, to its start, the parent, and goes. */
   function pulse(p: SVGPathElement, state: Link["state"]) {
@@ -68,7 +68,7 @@ export function createConnectors(svg: SVGSVGElement) {
         p = document.createElementNS(SVG, "path");
         paths.set(l.key, p);
       }
-      const into = l.state === "waiting" || l.state === "working" ? layers[l.state] : layers.idle;
+      const into = l.state !== "idle" && l.state !== "done" ? layers[l.state] : layers.idle;
       if (p.parentNode !== into) into.appendChild(p);
       const cls = `${l.state}${l.line === "solid" ? "" : " dotted"}${l.dim ? " dim" : ""}`;
       if (p.getAttribute("class") !== cls) p.setAttribute("class", cls);

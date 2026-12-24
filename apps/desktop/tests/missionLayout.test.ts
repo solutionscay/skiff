@@ -18,84 +18,58 @@ function graph(): G.Graph {
 const overlap = (a: G.Rect, b: G.Rect) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 const inside = (a: G.Rect, b: G.Rect) => a.x >= b.x && a.y >= b.y && a.x + a.w <= b.x + b.w && a.y + a.h <= b.y + b.h;
 
-test("the layout keeps cards apart, inside their clusters, under their Skippers", () => {
+/** The board at `w` × `h`: text 60 px, an open agent 90 px, and the kinds by the first letter of the id: q quiet, n needs you, else working. */
+const sizes: Grid.Sizes = { text: () => 60, card: () => 90, line: (id) => id[0] === "q", folds: (id) => id[0] !== "q" && id[0] !== "n", strip: 44, admiral: 200 };
+const board = (g: G.Graph, w = 1400, h = 900) => Grid.layoutGraph(Grid.planGraph(g, w), sizes, h);
+
+test("the picture keeps cards apart, in their columns, under their Skippers", () => {
   const g = graph();
-  const p = Grid.placeGraph(g);
+  const p = board(g);
   const cards = [...p.cards.entries()];
-  for (const [a, ra] of cards) for (const [b, rb] of cards) if (a < b) assert.ok(!overlap(ra, rb), `${a} and ${b} overlap`);
   assert.equal(p.cards.size, 14, "every session, Skipper and Admiral has a card");
-  // Each session sits inside its project's frame; each project frame of a fleet inside the fleet's.
+  for (const [a, ra] of cards) for (const [b, rb] of cards) if (a < b) assert.ok(!overlap(ra, rb), `${a} and ${b} overlap`);
   for (const pr of [...g.fleets[0].projects, ...g.projects]) for (const id of pr.cards) assert.ok(inside(p.cards.get(id)!, p.clusters.get(pr.key)!), `${id} inside ${pr.key}`);
-  for (const pr of g.fleets[0].projects) assert.ok(inside(p.clusters.get(pr.key)!, p.clusters.get("fleet:Web")!), `${pr.key} inside the fleet`);
-  assert.ok(!overlap(p.clusters.get("project:storefront")!, p.clusters.get("project:checkout")!));
-  // Admiral at the top left; a Skipper's window above the work that hangs under it, which is indented past its face.
-  assert.deepEqual([p.cards.get("ad")!.x, p.cards.get("ad")!.y], [0, 0]);
-  for (const [id, r] of p.cards) if (id !== "ad") assert.ok(r.y >= G.WINDOW.admiral.h, `${id} under Admiral`);
-  const web = p.cards.get("sk-web")!;
-  assert.ok(web.y + web.h <= p.clusters.get("project:storefront")!.y);
-  assert.ok(p.cards.get("sk-skiff")!.y + G.WINDOW.project.h <= p.cards.get("s6")!.y);
-  assert.ok(p.cards.get("s6")!.x > p.at.get("s6")!.rail, "the work hangs right of the rail");
-  // A plan caption sits above its first card, inside the project.
+  for (const key of ["project:storefront", "project:checkout"]) assert.ok(inside(p.clusters.get(key)!, p.clusters.get("fleet:Web")!), `${key} on the fleet's ground`);
+  for (const [id, r] of p.cards) if (id !== "ad") assert.ok(r.y > p.faces.get("ad")!.y + p.faces.get("ad")!.h, `${id} under Admiral`);
+  assert.ok(p.cards.get("sk-skiff")!.y + p.cards.get("sk-skiff")!.h <= p.cards.get("s6")!.y);
+  assert.ok(p.cards.get("s6")!.x > p.at.get("s6")!.rail!.x, "the work hangs right of the rail");
   const plan = p.plans.find((pl) => pl.plan.uid === "p1")!;
   assert.ok(plan.y + plan.h <= p.cards.get("s1")!.y);
-  assert.ok(inside(plan, p.clusters.get("project:storefront")!));
+  // Every column stands on a ground: no name hangs alone.
+  for (const c of p.clusters.values()) assert.ok(p.grounds.some((gr) => inside(c, gr)));
 });
 
-test("the clusters flow in a fixed grid: ceil(√n) to a row, at most 4, wrapping like text, in the tree's order", () => {
-  assert.deepEqual([1, 2, 4, 5, 9, 10, 30].map(Grid.perRow), [1, 2, 2, 3, 3, 4, 4]);
-  // Four clusters (a fleet, a project with a Skipper, a plain project, Other): two to a row, in that order.
-  const p = Grid.placeGraph(graph());
-  const c = (k: string) => p.clusters.get(k)!;
-  const [web, skiff, gesher, other] = [c("fleet:Web"), c("project:skiff"), c("project:gesher"), c("project:other")];
-  assert.equal(web.y, skiff.y, "a row top-aligns");
-  assert.ok(skiff.x > web.x);
-  assert.deepEqual([gesher.x, other.x], [web.x, skiff.x], "the next row starts at the left, on the same columns");
-  assert.equal(gesher.y, web.y + Math.max(web.h, skiff.h) + 64, "a row is as tall as its tallest cluster");
-  assert.ok([web, skiff, gesher, other].every((x) => x.w === web.w), "every cell is one width");
-  // The trunk runs left of every cluster.
-  assert.ok([web, skiff, gesher, other].every((x) => x.x > p.trunk!));
+test("what gives way: working agents fold, then the board scrolls; needs you never folds; projects with nothing are one strip", () => {
+  const g: G.Graph = { admiral: "ad", fleets: [], projects: [project("a", ["n1", "w1", "w2", "q1"], { skipper: "sk" }), project("b", ["w3"]), project("none", []), project("none2", [])] };
+  const tall = board(g, 1400, 1200);
+  assert.deepEqual([...tall.folded], ["q1"], "with room, only what is idle or done is one line");
+  const low = board(g, 1400, 480);
+  assert.ok(low.folded.has("w1") && low.folded.has("w2") && !low.folded.has("n1"));
+  assert.ok(board(g, 1400, 200).h > 200, "no room left: it scrolls");
+  assert.ok(!board(g, 1400, 200).folded.has("n1"));
+  assert.ok(low.strip && !low.clusters.has("project:none"));
+  // Too narrow for one line: the fleet keeps the first, the projects in no fleet stand under it.
+  const narrow = Grid.planGraph(graph(), 1000);
+  assert.deepEqual(narrow.lines.map((l) => l.map((gr) => gr.fleet)), [["fleet:Web"], [null]]);
+  for (const w of [500, 1000, 1400, 2560]) for (const l of Grid.planGraph(graph(), w).lines) for (const gr of l) assert.ok(gr.x + gr.w <= w + 0.5, `inside ${w}`);
 });
 
-test("the arrows light the nearest card on the board; a cluster is never lit", () => {
-  const g = graph();
-  const { cards } = Grid.placeGraph(g);
+test("the arrows light the nearest card on the board; a column is never lit", () => {
+  const { cards, clusters } = board(graph());
   const mid = (id: string) => ({ x: cards.get(id)!.x + cards.get(id)!.w / 2, y: cards.get(id)!.y + cards.get(id)!.h / 2 });
   const go = (id: string, dir: G.Dir, at = mid(id)) => G.navMove(cards, id, dir, at);
-  // Down within a project: the next card below, never the project's cluster.
   assert.equal(go("s1", "down"), "s3", "the next card on screen, in its plan's order");
   assert.equal(go("s3", "down"), "s2");
-  assert.equal(go("s6", "down"), "s7");
   assert.equal(go("sk-skiff", "down"), "s6", "a Skipper's Down is its first card");
-  assert.equal(go("sk-web", "down"), "s1");
-  // Across projects and clusters.
-  assert.equal(go("s2", "down"), "s4", "past the end of one project into the next");
-  assert.equal(go("s5", "down"), "s9", "into the cluster below");
-  assert.equal(go("s2", "up"), "s3");
   assert.equal(go("s6", "up"), "sk-skiff");
-  assert.equal(go("sk-web", "up"), "ad");
-  assert.equal(go("s11", "up"), "s8", "the same column wins over a nearer card beside it");
-  assert.equal(go("s3", "right"), "s8", "the card on the same row");
-  assert.equal(go("sk-web", "right"), "sk-skiff");
-  assert.equal(go("s7", "left"), "s1", "the card on the same row");
-  // At an edge the light stays.
-  assert.equal(go("ad", "up"), null);
-  assert.equal(go("ad", "left"), null);
-  assert.equal(go("s10", "down"), null);
-  assert.equal(go("s11", "right"), null);
-  // A run keeps its line: Right from s2 lands on s8, the nearest to its row; Left goes back to s2, by s2's row.
-  assert.equal(go("s2", "right"), "s8");
-  assert.equal(go("s8", "left", { x: mid("s8").x, y: mid("s2").y }), "s2");
-  assert.equal(go("s8", "left"), "s3", "a fresh run takes s8's own row");
-  // No move, from any card, lands on a cluster.
+  assert.equal(go("sk-web", "right"), "s1", "the column beside it");
+  assert.equal(go("s4", "left"), "s1", "the card beside it");
+  assert.equal(go("s2", "down"), null, "at an edge the light stays");
   for (const id of cards.keys()) for (const dir of ["up", "down", "left", "right"] as G.Dir[]) {
     const to = go(id, dir);
     assert.ok(to === null || cards.has(to), `${id} ${dir} -> ${to}`);
   }
-  // A cluster head and a card that left the board hand the light to a card.
-  const { clusters } = Grid.placeGraph(g);
   assert.equal(G.navNearest(cards, clusters.get("project:storefront")!, clusters.get("project:storefront")!), "s1");
-  assert.equal(G.navNearest(cards, clusters.get("fleet:Web")!, clusters.get("fleet:Web")!), "sk-web");
-  assert.equal(G.navNearest(cards, { x: 0, y: 0 }), "ad");
 });
 
 test("the key map: plain keys on the board, the caret's keys in the search, action keys everywhere", () => {
@@ -153,137 +127,61 @@ test("type to search: a typed character goes into the search; the board's keys k
   assert.equal(G.boardCommand("Escape", null, true, true, none), "clear-search");
 });
 
-test("the view: fit, zoom at a point, center, the edge tick", () => {
-  const box = { x: 100, y: 50, w: 2000, h: 500 };
-  const v = G.fitView(box, 1000, 600, 0);
-  assert.equal(v.z, 0.5, "the width limits the fit");
-  assert.equal(Math.round(v.x + box.x * v.z), 0);
-  assert.equal(Math.round(v.y + box.y * v.z), 175, "centered on the short axis");
-  assert.equal(G.fitView({ x: 0, y: 0, w: 100, h: 100 }, 1000, 600, 0).z, 1, "never past 100%");
-  // Zooming around a point keeps that point still.
-  const z = G.zoomView({ x: 10, y: 20, z: 1 }, 2, 300, 200);
-  assert.equal(z.z, 2);
-  assert.equal(300 - (300 - 10) * 2, z.x);
-  assert.equal(G.zoomView({ x: 0, y: 0, z: 1.9 }, 2, 0, 0).z, G.ZOOM_MAX);
-  assert.equal(G.zoomView({ x: 0, y: 0, z: 0.25 }, 0.1, 0, 0).z, G.ZOOM_MIN);
-  const c = G.centerOn({ x: 0, y: 0, z: 1 }, { x: 100, y: 100, w: 200, h: 100 }, 1000, 600);
-  assert.deepEqual(c, { z: 1, x: 300, y: 150 });
-  assert.equal(G.inView(c, { x: 100, y: 100, w: 200, h: 100 }, 1000, 600), true);
-  assert.equal(G.inView(c, { x: -300, y: 100, w: 200, h: 100 }, 1000, 600), false);
-  assert.equal(G.edgeTick(c, { x: 100, y: 100, w: 200, h: 100 }, 1000, 600), null, "a card in view has no tick");
-  assert.deepEqual(G.edgeTick(c, { x: -2000, y: 100, w: 200, h: 100 }, 1000, 600), { x: 0, y: 295 }, "a card to the left ticks at the left edge");
-  assert.deepEqual(G.edgeTick(c, { x: 100, y: 5000, w: 200, h: 100 }, 1000, 600), { x: 495, y: 590 });
+test("the view: in its limits, zoom at a point, reveal, the edge tick", () => {
+  assert.deepEqual(G.clampView({ x: 50, y: 50, z: 1 }, 400, 300, 800, 600), { x: 200, y: 0, z: 1 }, "a small board stands at the top, in the middle");
+  assert.deepEqual(G.clampView({ x: -900, y: -900, z: 1 }, 1000, 1000, 800, 600), { x: -200, y: -400, z: 1 });
+  const z = G.zoomView({ x: 0, y: 0, z: 1 }, 2, 100, 100);
+  assert.deepEqual(z, { x: -100, y: -100, z: 2 });
+  assert.equal(G.zoomView(z, 9, 0, 0).z, G.ZOOM_MAX);
+  const r = { x: 10, y: 700, w: 100, h: 50 };
+  assert.deepEqual(G.edgeTick({ x: 0, y: 0, z: 1 }, r, 800, 600), { x: 55, y: 590 });
+  const v = G.reveal({ x: 0, y: 0, z: 1 }, { ...r, x: 100 }, 800, 600);
+  assert.deepEqual(v, { x: 0, y: -166, z: 1 });
+  assert.equal(G.edgeTick(v, r, 800, 600), null);
 });
 
-test("a connector: Admiral's down the trunk, the bus and the lane left of the cluster into a Skipper's face; a Skipper's down its rail into a card", () => {
-  const p = Grid.placeGraph(graph());
-  const face = (id: string) => G.faceBox(p.cards.get(id)!, p.rungs.get(id)!);
-  const mid = (id: string) => ({ x: face(id).x + face(id).w / 2, y: face(id).y + face(id).h / 2 });
-  const ad = face("ad");
-  const toWeb = Grid.route(p, "ad", "sk-web")!;
-  assert.ok(toWeb.startsWith(`M${p.trunk} ${ad.y + ad.h - 4}`), "from the bottom of Admiral's face, on the trunk");
-  assert.ok(toWeb.endsWith(`L${mid("sk-web").x} ${mid("sk-web").y}`), "into the middle of the Skipper's face");
-  assert.ok(toWeb.includes(` ${p.at.get("sk-web")!.bus}`), "along the row's bus");
-  assert.ok(toWeb.includes(`L${p.at.get("sk-web")!.cell!.lane} `), "down the lane left of the cluster, so it crosses no head");
-  const s4 = p.cards.get("s4")!;
-  const own = Grid.route(p, "sk-web", "s4")!;
-  assert.ok(own.startsWith(`M${mid("sk-web").x} `), "down the Skipper's own rail");
-  assert.ok(own.endsWith(`L${s4.x} ${s4.y + s4.h / 2}`), "into the card's left edge");
-  // Admiral's own task in a cluster with no Skipper: the bus, then the lane left of that cluster.
-  assert.ok(Grid.route(p, "ad", "s9")!.includes(`${p.at.get("s9")!.cell!.lane} `));
-  assert.equal(Grid.route(p, "ad", "nobody"), null);
-  // Right angles only: every move is along x or along y, turned with a quarter curve.
-  assert.ok(!/[CA]/.test(own + toWeb));
-});
-
-/** The corner points of a connector's path data: M, L and the control point of each Q. */
 function corners(d: string): { x: number; y: number }[] {
-  const n = d.match(/[MLQ][^MLQ]*/g)!.map((s) => ({ c: s[0], v: s.slice(1).trim().split(/[ ,]+/).map(Number) }));
-  return n.map(({ v }) => ({ x: v[0], y: v[1] }));
+  const n = [...d.matchAll(/([MLQ])([\d.\- ]+)/g)];
+  return n.map((m) => { const v = m[2].trim().split(" ").map(Number); return { x: v[0], y: v[1] }; });
 }
-/** A straight segment through the open inside of `r`. */
 const through = (a: { x: number; y: number }, b: { x: number; y: number }, r: G.Rect) =>
-  Math.max(a.x, b.x) > r.x && Math.min(a.x, b.x) < r.x + r.w && Math.max(a.y, b.y) > r.y && Math.min(a.y, b.y) < r.y + r.h;
+  Math.max(a.x, b.x) > r.x + 1 && Math.min(a.x, b.x) < r.x + r.w - 1 && Math.max(a.y, b.y) > r.y + 1 && Math.min(a.y, b.y) < r.y + r.h - 1;
 
-test("a connector never crosses a window that is not its parent or its child", () => {
-  // Admiral, a fleet with its Skipper and project Skippers, a project with its Skipper, plain projects: Admiral's own tasks reach every card.
-  const g: G.Graph = {
-    admiral: "ad",
-    fleets: [
-      { key: "fleet:Web", name: "Web", skipper: "sk-web", projects: [project("storefront", ["s1", "s2"], { skipper: "sk-store" }), project("checkout", ["s4", "s5"], { skipper: "sk-check" }), project("docs", ["s12"])] },
-      { key: "fleet:Moss", name: "Moss", skipper: "sk-moss", projects: [project("gesher", ["s13", "s14"])] },
-      { key: "fleet:Sage", name: "Sage", skipper: null, projects: [project("forecast", ["s15"], { skipper: "sk-fc" })] },
-    ],
-    projects: [project("skiff", ["s6", "s7", "s8"], { skipper: "sk-skiff" }), project("gesher2", ["s9", "s10"]), project("other", ["s11"])],
-  };
-  const p = Grid.placeGraph(g);
-  const windows = [...p.rungs.keys()];
-  let routes = 0;
-  const check = (from: string, to: string) => {
-    const d = Grid.route(p, from, to);
-    if (!d) return;
-    routes++;
-    const pts = corners(d);
-    for (const w of windows) {
-      if (w === from || w === to) continue;
-      for (let i = 1; i < pts.length; i++) assert.ok(!through(pts[i - 1], pts[i], p.cards.get(w)!), `${from} > ${to} crosses the window of ${w}`);
-    }
-  };
-  for (const to of p.cards.keys()) {
-    if (to === "ad") continue;
-    check("ad", to);
-    for (const owner of p.at.get(to)!.owners) check(owner, to);
-  }
-  assert.ok(routes > 30, "the repro layout has connectors to check");
-});
-
-/** The straight runs of a connector, as pairs of corner points. */
-const segs = (d: string) => corners(d).slice(1).map((b, i, all) => [i ? all[i - 1] : corners(d)[0], b] as const);
-/** Two runs on one line that share more than `min` px. */
-function collinear(a: readonly [G.Rect | { x: number; y: number }, { x: number; y: number }], b: typeof a, min = 4) {
-  const [a0, a1] = a as [{ x: number; y: number }, { x: number; y: number }];
-  const [b0, b1] = b as [{ x: number; y: number }, { x: number; y: number }];
-  if (a0.x === a1.x && b0.x === b1.x && a0.x === b0.x) return Math.min(Math.max(a0.y, a1.y), Math.max(b0.y, b1.y)) - Math.max(Math.min(a0.y, a1.y), Math.min(b0.y, b1.y)) > min;
-  if (a0.y === a1.y && b0.y === b1.y && a0.y === b0.y) return Math.min(Math.max(a0.x, a1.x), Math.max(b0.x, b1.x)) - Math.max(Math.min(a0.x, a1.x), Math.min(b0.x, b1.x)) > min;
-  return false;
-}
-
-test("no connector crosses a window, a card or a nested project at any level: Admiral's, a fleet Skipper's, a project Skipper's", () => {
-  // Issue #255: a fleet with two project clusters, each with a project Skipper and cards, a fleet with its Skipper, two rows.
-  // The upper project's Skipper has tasks in the lower row (Other), the way its line ran down through the lower Skipper's face.
+test("no connector crosses an agent or a Skipper's lines that it does not tie, in one line and in more", () => {
   const g: G.Graph = {
     admiral: "ad",
     fleets: [
       { key: "fleet:Skiff", name: "Skiff", skipper: null, projects: [project("skiff", ["a1", "a2", "a3"], { skipper: "sk-skiff" }), project("web", ["b1", "b2"], { skipper: "sk-web" })] },
-      { key: "fleet:Cay", name: "Cay", skipper: "sk-cay", projects: [project("vault", ["c1"], { skipper: "sk-vault" }), project("biz", ["c2", "c3"], { skipper: "sk-biz" }), project("tool", ["c4"])] },
-      { key: "fleet:Moss", name: "Moss", skipper: "sk-moss", projects: [project("gesher", ["d1", "d2"])] },
+      { key: "fleet:Cay", name: "Cay", skipper: "sk-cay", projects: [project("vault", ["c1"], { skipper: "sk-vault" }), project("tool", ["c4"])] },
     ],
     projects: [project("hsd", ["e1"], { skipper: "sk-hsd" }), project("other", ["o1", "o2"])],
   };
-  const p = Grid.placeGraph(g);
-  const nested = [...g.fleets.flatMap((f) => f.projects)].map((pr) => ({ key: pr.key, ids: new Set([pr.skipper, ...pr.cards].filter(Boolean)) }));
-  const sources = [...p.rungs.keys()];
-  const lines: { from: string; to: string; d: string }[] = [];
-  for (const from of sources) for (const to of p.cards.keys()) {
-    if (to === from || to === "ad") continue;
-    const d = Grid.route(p, from, to);
-    if (d) lines.push({ from, to, d });
+  for (const w of [2400, 1100, 700]) {
+    const p = board(g, w);
+    let n = 0;
+    const bad: string[] = [];
+    for (const from of p.faces.keys()) for (const to of p.cards.keys()) {
+      const own = p.at.get(to);
+      // Admiral reaches all; a Skipper its own agents; a fleet Skipper its fleet.
+      if (to === "ad" || to === from || !(from === "ad" || own?.rail?.owner === from || own?.owner === from)) continue;
+      const pts = corners(Grid.route(p, from, to)!);
+      n++;
+      for (const [id, r] of p.cards) {
+        if (id === from || id === to) continue;
+        // Over the text of a Skipper, not over the clear space beside its face.
+        const f = p.faces.get(id);
+        const box = f ? { x: f.x, y: f.y + f.h, w: r.w - 24, h: r.y + r.h - f.y - f.h } : r;
+        for (let i = 1; i < pts.length; i++) if (through(pts[i - 1], pts[i], box)) bad.push(`${from} > ${to} crosses ${id} at ${w}`);
+      }
+    }
+    assert.deepEqual(bad, []);
+    assert.ok(n > 15);
   }
-  const bad: string[] = [];
-  for (const { from, to, d } of lines) {
-    const s = segs(d);
-    for (const [w, r] of p.cards) if (w !== from && w !== to && s.some(([a, b]) => through(a, b, r))) bad.push(`${from} > ${to} crosses ${w}`);
-    for (const n of nested) if (!n.ids.has(from) && !n.ids.has(to) && s.some(([a, b]) => through(a, b, p.clusters.get(n.key)!))) bad.push(`${from} > ${to} runs through ${n.key}`);
-  }
-  assert.deepEqual(bad.slice(0, 8), [], `${bad.length} crossings`);
-  // Lines that run together stay apart: an Admiral line and another Skipper's never share a run, but where they end in the same window.
-  const ad = lines.filter((l) => l.from === "ad");
-  const others = lines.filter((l) => l.from !== "ad");
-  for (const o of others) for (const a of ad) {
-    if (a.to === o.to) continue;
-    const so = segs(o.d);
-    const sa = segs(a.d);
-    for (const x of so.slice(0, -1)) assert.ok(!sa.slice(0, -1).some((y) => collinear(x, y)), `${o.from} > ${o.to} runs on ${a.from} > ${a.to}`);
-  }
-  assert.ok(lines.length > 150, `the repro layout has connectors to check: ${lines.length}`);
+});
+
+test("the Hosts stand one under the other and share the height", () => {
+  assert.deepEqual(G.shareHeight([{ open: 500, least: 300 }, { open: 500, least: 300 }], 700), [400, 300]);
+  assert.deepEqual(G.shareHeight([{ open: 500, least: 300 }, { open: 500, least: 300 }], 1200), [500, 700]);
+  const [a, b] = G.hostFrameLayout([{ w: 900, h: 400 }, { w: 900, h: 300 }]);
+  assert.equal(b.box.y - a.box.y - a.box.h, G.HOST_GAP);
 });
