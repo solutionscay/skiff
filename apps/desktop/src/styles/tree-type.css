@@ -1,0 +1,48 @@
+/* The tree's type and spacing. Inter for the tree's words (assets/fonts/Inter-OFL.txt); branches, counts and code stay mono.
+   Names are large and clear, secondary text is quiet, child rows are 26px. Loaded last: it sets only type, row height and the current row. */
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url(../assets/fonts/inter-latin-vf.woff2) format('woff2');
+}
+#sidebar-scroll { --tree-font: "Inter", var(--font); --tr: calc(26 * var(--u)); font-family: var(--tree-font); }
+#sidebar-scroll .session-row input.rename-session { font-family: var(--tree-font); font-size: calc(13px * var(--zoom, 1)); }
+
+/* Names, one size per level: the Skiff agent 16px, a project 15px, a fleet Skipper 14px, every row under a project 13px. */
+#sidebar-scroll .skiff-agent-row .skiff-agent-name { font-size: calc(16px * var(--zoom, 1)); font-weight: 600; letter-spacing: -0.01em; }
+#sidebar-scroll .project-row .project-name { font-size: calc(15px * var(--zoom, 1)); font-weight: 600; letter-spacing: -0.01em; }
+#sidebar-scroll .project-skipper-row .skiff-agent-name { font-size: calc(14px * var(--zoom, 1)); font-weight: 600; }
+#sidebar-scroll .tree-project .project-skipper-row .skiff-agent-name { font-size: calc(13px * var(--zoom, 1)); }
+#sidebar-scroll .session-row:not(.skiff-agent-row, .project-skipper-row) .title { font-size: calc(13px * var(--zoom, 1)); color: var(--text); }
+#sidebar-scroll .sessions-block .group-pick { font-size: calc(13px * var(--zoom, 1)); }
+#sidebar-scroll .group-name { font-weight: 600; color: var(--text); }
+#sidebar-scroll :is(.file-row, .file-note) { font-size: calc(13px * var(--zoom, 1)); }
+
+/* Secondary text: one quiet 11px step. A branch is a label over its sessions, not a name. */
+#sidebar-scroll :is(.skiff-agent-row, .project-skipper-row) .title { color: var(--text-dim); }
+#sidebar-scroll .tree-project .wt-pick { font-size: calc(12px * var(--zoom, 1)); color: var(--text-3); }
+#sidebar-scroll .wt-pick .branch { font-weight: 400; }
+#sidebar-scroll .wt-pick svg { color: var(--text-dim); }
+#sidebar-scroll .session-row :is(.time, .where, .agent), #sidebar-scroll :is(.tag, .wt-count, .change-dir) { font-size: calc(11px * var(--zoom, 1)); color: var(--text-dim); }
+#sidebar-scroll .session-row .time { font-variant-numeric: tabular-nums; }
+
+/* Air: child rows go from 20px to 26px. A block takes the height of its rows. */
+#sidebar-scroll .sessions-block { height: auto !important; }
+#sidebar-scroll .session-row:not(.skiff-agent-row, .project-skipper-row),
+#sidebar-scroll :is(.file-row, .file-note, .wt-count),
+#sidebar-scroll .tree-project .wt-row,
+#sidebar-scroll .tree-project .wt-row .wt-plus,
+#sidebar-scroll .sessions-block .group-row,
+#sidebar-scroll .sessions-block .group-row .form-input { height: var(--tr); }
+#sidebar-scroll .tree-project .session-row.project-skipper-row { height: calc(34 * var(--u)); }
+/* The group guide still leaves its icon at the bottom edge and reaches the next one's top edge. */
+#sidebar-scroll .sessions-block .group-row.has-previous::before { height: calc(7.5 * var(--u)); }
+#sidebar-scroll .sessions-block .group-row.has-next::after { top: calc(18.5 * var(--u)); }
+/* A group's sessions start under the group's name: the guide stays left of every word. */
+#sidebar-scroll .tree-project .session-row.nested { padding-left: calc((var(--in) + 22) * var(--u)); }
+
+/* The current row: a faint fill and the 2px bar. */
+#sidebar-scroll .current, #sidebar-scroll :is(.project-row, .wt-row):has(> :is(.project-pick, .wt-pick).current) { background-color: color-mix(in srgb, var(--text) 7%, transparent); }
+#sidebar-scroll :is(.project-pick, .wt-pick).current { background-color: transparent; }
