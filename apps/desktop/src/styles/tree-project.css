@@ -60,11 +60,10 @@ body.kbd #sidebar-scroll .project-row:has(> .project-pick.current:focus) { outli
 
 /* One indent grid. A project's rows start under its name (--in); a worktree's rows one step further.
    Changes and Files put their glyph on the same line as the session icons. No space between rows anywhere. */
-/* --fi: in a section box, the box's inset and frame take 8 of the indent. Loose projects sit at the box edge.
-   A fleet's projects sit 10 further in, past the fleet Skipper's face, so they read as the fleet's, not the Skipper's siblings. */
-.tree-project { --fi: 0; --in: calc(44 + var(--fi)); }
-:is(#sidebar-scroll, .host-tree) > .tree-kids > .tree-project { --fi: -8; }
-:is(#sidebar-scroll, .host-tree) > .tree-kids[data-kids] > .tree-project { --fi: 2; }
+/* --fi moves the grid to the panel's 12px edge, the edge of the Skippers list: a head's words, a fleet Skipper's face
+   and a project's badge start at 12. A project's name, its Skipper's face and its loose sessions start at 40.
+   A worktree's sessions and groups start at 62, where the words of a Skippers row start. The same in every section. */
+.tree-project { --fi: -4; --in: calc(44 + var(--fi)); }
 .tree-project .wt { --in: calc(66 + var(--fi)); padding-bottom: 0; box-shadow: none; }
 .tree-project .wt.selected { box-shadow: none; }
 .tree-project .wt-row, .tree-project .files-head { background: transparent; }
@@ -84,27 +83,19 @@ body.kbd #sidebar-scroll .project-row:has(> .project-pick.current:focus) { outli
 
 .tree-kids { display: flex; flex-direction: column; }
 
-/* Grouping: each section (Projects, each fleet, Other) is one box. A 1px --rule-strong frame on the panel color,
-   8px in from the panel's edges, with an 8px dark gutter between boxes. The head is a plain 40px row in the box;
-   the head draws the frame's top and sides, the rows under it the sides and bottom. No wrapper: the blocks stay keyed.
-   Projects in a box part with a 1px rule, the first one from the head too. Worktree rows keep the 20px child grid. */
+/* Grouping: the tree is one surface, edge to edge, with no frames and no gutters. A section (Projects, each fleet,
+   Other) starts with its head: a 28px row of small quiet words, with 12px of space above it. Its rows follow on the
+   panel's ground. Projects part with space, not rules. No wrapper: the blocks stay keyed. */
 :is(#sidebar-scroll, .host-tree):has(> .tree-head) { padding-bottom: calc(8 * var(--u)); }
 :is(#sidebar-scroll, .host-tree) > .tree-head {
-  width: auto; height: var(--row); margin: calc(8 * var(--u)) calc(8 * var(--u)) 0; padding: 0 0 0 calc(8 * var(--u)); align-items: center;
-  background: var(--head);
-  border: 1px solid var(--rule-strong);
+  width: auto; height: calc(28 * var(--u)); margin: calc(12 * var(--u)) 0 0; padding: 0 0 0 calc(12 * var(--u)); align-items: center;
+  background: transparent; border: 0;
 }
-:is(#sidebar-scroll, .host-tree) > .tree-head:has(+ :is(.tree-kids, .sessions-block)) { border-bottom: 0; }
-:is(#sidebar-scroll, .host-tree) > .tree-head + :is(.tree-kids, .sessions-block) {
-  margin: 0 calc(8 * var(--u)); background: var(--item);
-  border: 1px solid var(--rule-strong); border-top: 0;
-}
-/* Other's rows set their own height: the frame goes outside it. */
-:is(#sidebar-scroll, .host-tree) > .tree-head + .sessions-block { box-sizing: content-box; }
 /* The + fills its cell, from frame to frame, against the right edge. */
 :is(#sidebar-scroll, .host-tree) > .tree-head .tree-head-add { height: auto; align-self: stretch; margin-bottom: 0; }
 :is(#sidebar-scroll, .host-tree) > .tree-head .tree-head-add:hover { background: var(--hover); }
-.tree-kids > .tree-project { border-top: 1px solid var(--rule); }
+/* An open project keeps a little space under its rows. */
+.tree-kids > .tree-project:has(> :not(.project-row)) { padding-bottom: calc(6 * var(--u)); }
 .tree-project .wt-row { height: calc(20 * var(--u)); background: transparent; }
 .tree-project .wt-pick { font-size: calc(12px * var(--zoom, 1)); }
 .tree-project .wt-row .wt-plus { height: calc(20 * var(--u)); }
@@ -132,7 +123,7 @@ body.dragging-tree, body.dragging-tree * { cursor: grabbing !important; user-sel
 :is(#sidebar-scroll, .host-tree) > .fleet-head { padding: 0; align-items: stretch; }
 .fleet-head .fleet-pick {
   flex-grow: 1; min-width: 0; display: flex; align-items: center; gap: calc(6 * var(--u));
-  padding: 0 calc(12 * var(--u)) 0 calc(8 * var(--u));
+  padding: 0 calc(12 * var(--u));
   border: 0; background: transparent; text-align: left;
   font: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit;
 }
@@ -154,7 +145,7 @@ body.dragging-tree, body.dragging-tree * { cursor: grabbing !important; user-sel
 /* Nothing under the head: no chevron, and the name does not light on hover. */
 :is(#sidebar-scroll, .host-tree) > .fleet-head.alone .fleet-pick { cursor: default; color: var(--text-dim); }
 /* The rows still under a fleet that hides its projects line up with its Skipper. */
-.tree-kids > .fleet-shown > .session-row { padding-left: calc(8 * var(--u)); }
+.tree-kids > .fleet-shown > .session-row { padding-left: calc(12 * var(--u)); }
 
 /* The Skiff agent (#95): one session row above the projects, in line with the section heads. */
 /* The Skiff agent: a full row, flush at the top, above the section boxes. Its own --rule-strong line closes it.
@@ -189,7 +180,7 @@ body.dragging-tree, body.dragging-tree * { cursor: grabbing !important; user-sel
 /* A fleet's Skipper: the first row under its fleet head, in the fleet's box, in line with the head's name. No tint:
    the box marks fleet scope. A fleet has no color: its Skipper takes the default one, as the Skiff agent's row does.
    It is a full 40px row with a 28px face and a 14px name, as tall as a project row, so it reads as the head of the fleet's projects. */
-:is(#sidebar-scroll, .host-tree) > .tree-kids > .session-row.project-skipper-row { padding-left: calc(8 * var(--u)); --pc: var(--project-default); }
+:is(#sidebar-scroll, .host-tree) > .tree-kids > .session-row.project-skipper-row { padding-left: calc(12 * var(--u)); --pc: var(--project-default); }
 .session-row.project-skipper-row { height: var(--row); }
 .project-skipper-row > .skipper-face { width: calc(28 * var(--u)); height: calc(28 * var(--u)); }
 .project-skipper-row .skiff-agent-name { flex-shrink: 0; color: var(--text); }
@@ -198,7 +189,7 @@ body.dragging-tree, body.dragging-tree * { cursor: grabbing !important; user-sel
    project icon and the session icons, so it reads a level above them. The worktrees and loose sessions under it
    are its siblings, not its children. It takes the project's color. Its 30px row (20px face, 13px name, 12px title)
    sits between the fleet Skipper and a session row; it leaves the 20px child grid by 10px, once per project. */
-.tree-project .session-row.project-skipper-row { height: calc(30 * var(--u)); padding-left: calc((var(--in) - 18) * var(--u)); }
+.tree-project .session-row.project-skipper-row { height: calc(30 * var(--u)); padding-left: calc(var(--in) * var(--u)); }
 .tree-project .project-skipper-row > .skipper-face { width: calc(20 * var(--u)); height: calc(20 * var(--u)); }
 .tree-project .project-skipper-row .skiff-agent-name { font-size: calc(13px * var(--zoom, 1)); }
 .tree-project .project-skipper-row .title { font-size: calc(12px * var(--zoom, 1)); }

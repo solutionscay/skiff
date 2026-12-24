@@ -7,6 +7,14 @@
   font-weight: 400;
   src: url(../assets/fonts/skiff-wordmark.woff2) format('woff2');
 }
+/* The UI face: Inter, variable, Latin (assets/fonts/Inter-OFL.txt). */
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url(../assets/fonts/inter-latin-vf.woff2) format('woff2');
+}
 @font-face {
   font-family: 'JetBrains Mono';
   font-style: normal;

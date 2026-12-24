@@ -15,10 +15,8 @@
 .mission-cluster.fleet > .mission-cluster-head { text-transform: none; letter-spacing: 0; font-size: 12px; }
 .mission-side-head { font-weight: 500; letter-spacing: 0; text-transform: none; color: var(--text-3); }
 
-/* ---- 3. Frames: the same boxes, drawn in the quiet rule, on the frame ground ---- */
-:is(#sidebar-scroll, .host-tree):has(> .tree-head) { background: var(--frame); }
-:is(#sidebar-scroll, .host-tree) > .tree-head { border-color: var(--rule); color: var(--text-3); }
-:is(#sidebar-scroll, .host-tree) > .tree-head + :is(.tree-kids, .sessions-block) { border-color: var(--rule); }
+/* ---- 3. The tree has no frames: a section head is quiet words on the panel's ground ---- */
+:is(#sidebar-scroll, .host-tree) > .tree-head { color: var(--text-3); }
 .session-row.skiff-agent-row { background-color: var(--item); border-bottom-color: var(--rule); }
 
 /* ---- 4. Names: the size ladder stays, one step down in weight ---- */

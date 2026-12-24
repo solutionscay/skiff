@@ -53,6 +53,6 @@
   --motion-move: 120ms;
   --motion-ease: cubic-bezier(.2, .6, .2, 1);
   --row: calc(40 * var(--u));
-  --font: "IBM Plex Sans", system-ui, sans-serif;
+  --font: "Inter", system-ui, sans-serif;
   --mono: "JetBrains Mono", "Fira Code", ui-monospace, monospace;
 }
