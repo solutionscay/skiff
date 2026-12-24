@@ -18,16 +18,14 @@ body.ledger-keys .cell.focused .cell-head { background-color: var(--head); }
 .lg-head {
   height: var(--row); flex-shrink: 0;
   display: flex; align-items: center; gap: calc(8 * var(--u)); padding: 0 calc(16 * var(--u));
-  border-bottom: 1px solid var(--rule);
   font-size: calc(13px * var(--zoom, 1)); font-weight: 600; color: var(--text);
 }
 .lg-name { flex: 1; }
-.lg-need { flex-shrink: 0; white-space: nowrap; padding: 0; border: 0; background: none; cursor: pointer; font-family: var(--mono); font-size: calc(11px * var(--zoom, 1)); font-weight: 400; color: var(--state-waiting-text); }
+.lg-need { flex-shrink: 0; white-space: nowrap; padding: 0; border: 0; background: none; cursor: pointer; font: 400 var(--tt-row) var(--font); color: var(--state-waiting-text); }
 .lg-need[hidden] { display: none; }
 .lg-need:hover { text-decoration: underline; }
 /* The fold chevron: at the right edge of the header, and on top of the rail. */
-.lg-fold { width: calc(16 * var(--u)); height: calc(20 * var(--u)); flex-shrink: 0; margin-right: calc(-4 * var(--u)); padding: 0; border: 0; background: none; display: grid; place-items: center; color: var(--text-dim); cursor: pointer; }
-.lg-fold:hover { color: var(--text); background: var(--bg-raised); }
+.lg-fold { width: calc(16 * var(--u)); height: calc(20 * var(--u)); flex-shrink: 0; margin-right: calc(-4 * var(--u)); padding: 0; display: grid; place-items: center; }
 /* In the header the chevron fills a rail-wide cell, flush with the right edge: it does not move when the panel folds. */
 .lg-head .lg-fold { width: calc(28 * var(--u)); height: auto; align-self: stretch; margin-right: calc(-16 * var(--u)); }
 .lg-fold svg, .lg-ico svg, .sc-chev svg, .sr-back svg { width: calc(9 * var(--u)); height: calc(9 * var(--u)); }
@@ -65,8 +63,7 @@ body.ledger-keys .cell.focused .cell-head { background-color: var(--head); }
 /* Row actions: a small icon at the right edge, only when it applies. Every row keeps its room, so pane names line up.
    The button is the full row height and 24px wide, and ends at the row's 16px padding: the overlay scrollbar covers the edge. */
 .lg-acts { width: calc(24 * var(--u)); flex-shrink: 0; display: flex; justify-content: flex-end; gap: calc(2 * var(--u)); margin-left: calc(-4 * var(--u)); }
-.lg-ico { width: calc(24 * var(--u)); height: calc(20 * var(--u)); padding: 0; border: 0; background: none; display: grid; place-items: center; color: var(--text-dim); cursor: pointer; }
-.lg-ico:hover { color: var(--text); background: var(--hover); }
+.lg-ico { width: calc(24 * var(--u)); height: calc(20 * var(--u)); padding: 0; display: grid; place-items: center; }
 .lg-dot { width: calc(7 * var(--u)); height: calc(7 * var(--u)); flex-shrink: 0; border-radius: 50%; }
 
 /* States. */
@@ -126,9 +123,8 @@ body.ledger-keys .cell.focused .cell-head { background-color: var(--head); }
 .lg-row.shown, .lg-row.need.shown { box-shadow: inset 2px 0 0 var(--sel-bar); }
 
 /* Tasks | Schedules in the head (#262). The look of a tab is in tabs.css. */
-/* The tabs start at the panel's left edge and touch. Each keeps the 1px of the line that closed it. */
-.lg-tabs { flex: 1 0 auto; display: flex; align-items: stretch; align-self: stretch; margin-left: calc(-16 * var(--u)); }
-.lg-tab { display: flex; align-items: center; gap: calc(6 * var(--u)); padding: 0 calc(16 * var(--u)); border: 0; border-right: 1px solid transparent; }
+.lg-tabs { flex: 1 0 auto; display: flex; align-items: stretch; align-self: stretch; margin-left: calc(-6 * var(--u)); }
+.lg-tab { display: flex; align-items: center; border: 0; }
 .lg-tab[hidden] { display: none; }
 .lg-tab-n { font: calc(11px * var(--zoom, 1)) var(--mono); color: var(--text-dim); }
 body.ledger-keys #ledger .lg-tabs { color: inherit; }
@@ -161,8 +157,7 @@ body.ledger-keys #ledger .lg-tabs { color: inherit; }
 
 /* A schedule's series: the head over the runs. */
 .sr-head { height: var(--row); flex-shrink: 0; display: grid; grid-template-columns: calc(15 * var(--u)) minmax(0, 1fr) auto; grid-template-rows: calc(20 * var(--u)) calc(20 * var(--u)); column-gap: calc(8 * var(--u)); align-items: center; padding: 0 calc(16 * var(--u)); border-bottom: 1px solid var(--rule); }
-.sr-back { grid-row: 1 / span 2; width: calc(15 * var(--u)); height: 100%; padding: 0; border: 0; background: none; display: grid; place-items: center; color: var(--text-3); cursor: pointer; }
-.sr-back:hover { color: var(--text); }
+.sr-back { grid-row: 1 / span 2; width: calc(15 * var(--u)); height: 100%; padding: 0; display: grid; place-items: center; }
 .sr-name { grid-row: 1; grid-column: 2; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(12px * var(--zoom, 1)); font-weight: 600; }
 .sr-next { grid-row: 1; grid-column: 3; font: calc(11px * var(--zoom, 1)) var(--mono); color: var(--text-2); }
 .sr-when { grid-row: 2; grid-column: 2 / span 2; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(11px * var(--zoom, 1)); color: var(--text-3); }

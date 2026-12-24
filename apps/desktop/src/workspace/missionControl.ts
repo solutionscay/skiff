@@ -39,6 +39,7 @@
  * opens and closes it.
  */
 
+import { tabIcon } from "../ui/tabIcons";
 import { invoke, invokeAt, pageRoute, routeOf, withinHost } from "../platform/invoke";
 
 import type { Project, SessionInfo } from "../platform/types";
@@ -157,7 +158,7 @@ for (const [v, key] of [["crew", "mission.viewCrew"], ["recorder", "mission.view
   const b = h("button", "mission-view");
   const word = h("span", "tab-word", t(key));
   word.dataset.w = t(key);
-  b.appendChild(word);
+  b.append(tabIcon(v), word);
   b.type = "button";
   b.tabIndex = -1;
   b.setAttribute("role", "tab");

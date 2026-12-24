@@ -53,6 +53,11 @@
   --motion-move: 120ms;
   --motion-ease: cubic-bezier(.2, .6, .2, 1);
   --row: calc(40 * var(--u));
+  /* Round corners: a control, a small one (a key cap, a tag), a floating surface (a menu, a dialog).
+     Panes, rows, tables, the top bar and the terminal stay square and flush. */
+  --radius: calc(6 * var(--u));
+  --radius-s: calc(4 * var(--u));
+  --radius-l: calc(8 * var(--u));
   --font: "Inter", system-ui, sans-serif;
   --mono: "JetBrains Mono", "Fira Code", ui-monospace, monospace;
 }

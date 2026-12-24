@@ -31,7 +31,6 @@ body:has(#ctx-menu:not([hidden]), #launch-menu:not([hidden]), #switcher:not([hid
   padding: 0 calc(16 * var(--u)); border: 0; border-radius: 0; outline: 0;
   background: transparent; color: var(--text); font: calc(13px * var(--zoom, 1)) var(--mono);
 }
-.form-input:focus { box-shadow: inset 0 -2px 0 var(--state-working); }
 
 /* Keep horizontal rules clear of the worktree theme strip. */
 .wt { position: relative; flex-shrink: 0; display: flex; flex-direction: column; box-shadow: inset 3px 0 0 color-mix(in srgb, var(--pc) 45%, transparent); }
@@ -148,9 +147,8 @@ body:has(#ctx-menu:not([hidden]), #launch-menu:not([hidden]), #switcher:not([hid
 .sel-label.ready { color: var(--text); }
 .sel-label.warn { background: var(--state-waiting-bg); color: var(--state-waiting-text); border-bottom-color: var(--state-waiting-rule); }
 .sel-actions { height: var(--row); display: flex; }
-.sel-open { flex-grow: 1; min-width: 0; padding: 0 calc(10 * var(--u)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border: 0; background: var(--state-working); color: var(--on-working); font-weight: 600; }
-.sel-open:disabled { background: transparent; color: var(--text-dim); font-weight: 500; cursor: not-allowed; box-shadow: inset 0 0 0 1px var(--rule); }
-.sel-clear { width: calc(96 * var(--u)); flex-shrink: 0; border: 0; border-left: 1px solid var(--rule-strong); background: transparent; color: var(--text-2); }
+.sel-open { flex-grow: 1; min-width: 0; padding: 0 calc(10 * var(--u)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sel-clear { width: calc(96 * var(--u)); flex-shrink: 0; border-left: 1px solid transparent; }
 
 .dot { width: calc(8 * var(--u)); height: calc(8 * var(--u)); flex-shrink: 0; background: var(--state-idle); }
 .dot.accent { background: var(--accent); }

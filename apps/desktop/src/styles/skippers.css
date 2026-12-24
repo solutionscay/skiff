@@ -1,14 +1,11 @@
 /* The side panel's two views: the tree and the Skippers list. The toggle sits
    over both, one row high like the pane heads and the Tasks | Schedules bar.
-   The bar draws one bottom rule. The look of a tab is in tabs.css. */
+   The look of a tab and of its track is in tabs.css. */
 #sidebar-view {
   height: var(--row); flex-shrink: 0;
-  display: grid; grid-template-columns: 1fr 1fr;
-  box-shadow: inset 0 -1px 0 var(--rule);
+  display: flex; padding: 0 calc(10 * var(--u));
 }
-.sv-tab { display: flex; align-items: center; justify-content: center; gap: calc(6 * var(--u)); border: 0; }
-/* The second tab keeps the 1px of the line that parted the two. */
-.sv-tab + .sv-tab { border-left: 1px solid transparent; }
+.sv-tab { display: flex; align-items: center; justify-content: center; border: 0; }
 .sv-count { color: var(--state-waiting-text); font: calc(11px * var(--zoom, 1)) var(--mono); letter-spacing: 0; }
 
 /* A Skipper: 60px, three lines of the row grid. The face; line 1 is the
@@ -105,7 +102,7 @@ body.mods-held .sk-num { display: inline-block; }
 .cell-head .title .skipper-face { vertical-align: calc(-3 * var(--u)); margin-right: calc(4 * var(--u)); }
 
 /* Avatar…: twelve faces, six to a row, then Shuffle across the foot. */
-.av-panel { width: calc(384 * var(--u)); }
+.av-panel { width: calc(384 * var(--u)); border-radius: var(--radius-l); overflow: clip; }
 .av-grid { display: grid; grid-template-columns: repeat(6, 1fr); border-bottom: 1px solid var(--rule); }
 .av-opt { height: calc(64 * var(--u)); display: grid; place-items: center; padding: 0; border: 0; border-left: 1px solid var(--rule); background: transparent; }
 .av-opt:nth-child(6n + 1) { border-left: 0; }
@@ -121,11 +118,9 @@ body.mods-held .sk-num { display: inline-block; }
 .av-swatch { height: var(--row); display: grid; place-items: center; padding: 0; border: 0; border-left: 1px solid var(--rule); background: transparent; }
 .av-swatch:nth-child(6n + 1) { border-left: 0; }
 .av-swatch:nth-child(n + 7) { border-top: 1px solid var(--rule); }
-.av-swatch::before { content: ""; width: calc(20 * var(--u)); height: calc(20 * var(--u)); background: color-mix(in srgb, var(--sw) 85%, #000); }
+.av-swatch::before { border-radius: var(--radius-s); content: ""; width: calc(20 * var(--u)); height: calc(20 * var(--u)); background: color-mix(in srgb, var(--sw) 85%, #000); }
 .av-swatch:hover { background: var(--bg-raised); }
 .av-swatch[aria-pressed="true"] { background: color-mix(in srgb, var(--sw) 22%, transparent); box-shadow: none; }
 .av-acts { display: grid; grid-template-columns: repeat(3, 1fr); }
 .av-acts .av-act + .av-act { border-left: 1px solid var(--rule); }
 .av-act:disabled, .av-act:disabled:hover { color: var(--text-3); background: transparent; }
-
-.av-panel button { border-radius: 0; }

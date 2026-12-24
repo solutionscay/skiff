@@ -1,3 +1,4 @@
+import { tabIcon } from "../ui/tabIcons";
 import { liveTrees } from "../app/attention";
 import { hostFields, pageRoute, routeOf, withinHost, type HostRoute } from "../platform/invoke";
 /**
@@ -440,7 +441,7 @@ export function renderViewToggle() {
       const b = h("button", "sv-tab");
       const word = h("span", "tab-word", label);
       word.dataset.w = label;
-      b.appendChild(word);
+      b.append(tabIcon(v), word);
       b.type = "button";
       b.tabIndex = -1;
       b.dataset.view = v;

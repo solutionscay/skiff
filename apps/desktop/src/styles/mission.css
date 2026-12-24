@@ -118,11 +118,9 @@ body:not(.focus-mode) .mission { bottom: calc(32 * var(--u)); }
 .mission-ticks { position: absolute; inset: 0; pointer-events: none; }
 .mission-tick { position: absolute; width: calc(10 * var(--u)); height: calc(10 * var(--u)); border: 0; padding: 0; background: var(--state-waiting); pointer-events: auto; cursor: pointer; }
 /* Zoom: out, in, fit, and the level. */
-.mission-zoom { position: absolute; right: calc(8 * var(--u)); bottom: calc(8 * var(--u)); display: flex; border: 1px solid var(--rule-strong); background: var(--bg-panel); }
-.mission-zoom button { width: calc(28 * var(--u)); height: calc(24 * var(--u)); border: 0; padding: 0; background: transparent; color: var(--text-3); cursor: pointer; font: inherit; font-size: calc(13px * var(--zoom, 1)); }
-.mission-zoom button + button { border-left: 1px solid var(--rule-strong); }
-.mission-zoom button:hover { color: var(--text); background: var(--hover); }
-.mission-zoom .level { width: calc(44 * var(--u)); font-family: var(--mono); font-size: calc(10px * var(--zoom, 1)); color: var(--text-dim); display: grid; place-items: center; border-left: 1px solid var(--rule-strong); font-variant-numeric: tabular-nums; }
+.mission-zoom { border-radius: var(--radius); position: absolute; right: calc(8 * var(--u)); bottom: calc(8 * var(--u)); display: flex; border: 1px solid var(--rule-strong); background: var(--bg-panel); }
+.mission-zoom button { width: calc(28 * var(--u)); height: calc(24 * var(--u)); padding: 0; font: inherit; font-size: calc(13px * var(--zoom, 1)); }
+.mission-zoom .level { width: calc(44 * var(--u)); font-family: var(--mono); font-size: calc(10px * var(--zoom, 1)); color: var(--text-dim); display: grid; place-items: center; font-variant-numeric: tabular-nums; }
 /* The board holds the keys; the lit card is the only highlight. */
 body.kbd .mission:focus { outline: 0; }
 
@@ -132,7 +130,7 @@ body.kbd .mission:focus { outline: 0; }
 .mission-panel-head .title { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .mission-panel-head .state { color: var(--text-dim); font-variant-numeric: tabular-nums; }
 .mission-panel-head .state.w { color: var(--state-waiting-text); }
-.mission-panel-head .fold { margin-left: auto; width: calc(20 * var(--u)); height: calc(20 * var(--u)); display: grid; place-items: center; border: 0; padding: 0; background: transparent; color: var(--text-dim); cursor: pointer; }
+.mission-panel-head .fold { margin-left: auto; width: calc(20 * var(--u)); height: calc(20 * var(--u)); display: grid; place-items: center; padding: 0; }
 .mission-panel-head .fold svg { width: calc(10 * var(--u)); height: calc(10 * var(--u)); }
 .mission-panel.folded .mission-panel-head .fold svg { transform: rotate(180deg); }
 .mission-panel-body { display: flex; height: calc(12 * 14 * var(--u) + 16 * var(--u)); }
@@ -151,15 +149,16 @@ body.kbd .mission:focus { outline: 0; }
 .mission-kv .w { color: var(--state-waiting-text); }
 
 /* The search takes the palette field's place in the top bar while the board is open. What it leaves out hides. */
-#topbar .tb-cell.mission-find { display: none; flex-grow: 1; max-width: calc(560 * var(--u)); gap: calc(10 * var(--u)); margin-left: max(0px, calc(50vw - 280 * var(--u) - 356 * var(--u))); border-left: 1px solid var(--rule); background: var(--bg-raised); color: var(--text-3); cursor: text; }
+#topbar .tb-cell.mission-find { display: none; flex-grow: 1; max-width: calc(560 * var(--u)); gap: calc(10 * var(--u)); margin-left: max(0px, calc(50vw - 280 * var(--u) - 356 * var(--u))); padding-left: 0; border-left: 1px solid transparent; color: var(--text-3); cursor: text; }
 body:has(#mission-control:not([hidden])) #topbar .tb-cell.mission-find { display: flex; }
 body:has(#mission-control:not([hidden])) #open-switcher { display: none; }
 /* Focus mode and maximize hide the top bar; the board brings it back. */
 body.focus-mode:has(#mission-control:not([hidden])) #topbar { opacity: 1; visibility: visible; pointer-events: auto; z-index: 62; }
 /* With the keys, the search gets the focus frame, and the lit card gives up its own: one frame shows where typing goes. */
-#topbar .tb-cell.mission-find:focus-within { box-shadow: inset 0 0 0 calc(2 * var(--u)) var(--pc, var(--text-2)); }
+/* The search is the soft field of the main search, drawn 32px high; the tabs beside it stand on the bar's ground. */
+.mission-search:focus { background-color: var(--btn-fill-2); }
 body:has(.mission-search:focus) .mission-card.lit { box-shadow: none; }
-.mission-search { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: calc(13px * var(--zoom, 1)); }
+.mission-search { flex: 1; min-width: 0; height: calc(32 * var(--u)); padding: 0 calc(16 * var(--u)); border: 0; border-radius: var(--radius); outline: 0; background: var(--field); color: var(--text); font: inherit; font-size: calc(13px * var(--zoom, 1)); }
 .mission-search::placeholder { color: var(--text-3); }
 /* A narrow window shrinks the field, never Crew | Recorder: the cell keeps room for it. */
 #topbar .tb-cell.mission-find { min-width: min-content; }

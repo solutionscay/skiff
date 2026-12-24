@@ -1,3 +1,4 @@
+import { tabIcon } from "../ui/tabIcons";
 import { accepts, type HostRoute } from "../platform/invoke";
 import { animate } from "./ledgerMotion";
 import { still } from "../ui/motion";
@@ -446,7 +447,7 @@ export function renderLedger() {
       b.addEventListener("click", () => setTab(id));
       const word = h("span", "lg-tab-name tab-word", t(id === "tasks" ? "ledger.tabTasks" : "ledger.tabSchedules"));
       word.dataset.w = word.textContent ?? "";
-      b.append(word, h("span", "lg-tab-n"));
+      b.append(tabIcon(id), word, h("span", "lg-tab-n"));
       tabs.append(b);
     }
     head.append(tabs, scope, need, fold);

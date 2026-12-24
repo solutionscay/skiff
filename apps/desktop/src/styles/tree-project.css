@@ -8,9 +8,7 @@
 .tree-head-name { flex-grow: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fleet-pick { padding-left: calc(10 * var(--u)); padding-right: calc(12 * var(--u)); }
 .fleet-pick:hover, .fleet-pick.hover { color: var(--text-2); }
-.tree-head-add { width: var(--row); height: 100%; flex-shrink: 0; display: flex; align-items: center; justify-content: center; border: 0; background: transparent; color: var(--text-dim); }
-.tree-head-add:hover { color: var(--text); background: var(--bg-raised); }
-.tree-head-add svg { width: calc(12 * var(--u)); height: calc(12 * var(--u)); }
+.tree-head-add { width: var(--row); height: 100%; flex-shrink: 0; display: flex; align-items: center; justify-content: center; }
 
 /* A chevron sits at the row's end, after the name. It shows on hover, on the current row, and on a folded row.
    A click anywhere on the row folds it; the chevron only marks the state. */
@@ -33,6 +31,7 @@
 .tree-fold { width: calc(12 * var(--u)); height: 100%; flex-shrink: 0; display: flex; align-items: center; justify-content: center; color: var(--text-dim); }
 .tree-fold:hover { color: var(--text); }
 .tree-icon {
+  border-radius: var(--radius-s);
   width: calc(20 * var(--u)); height: calc(20 * var(--u)); flex-shrink: 0;
   display: flex; align-items: center; justify-content: center; overflow: hidden;
   font-family: var(--mono); font-size: calc(10px * var(--zoom, 1)); color: var(--pc);
@@ -91,9 +90,8 @@ body.kbd #sidebar-scroll .project-row:has(> .project-pick.current:focus) { outli
   width: auto; height: calc(28 * var(--u)); margin: calc(12 * var(--u)) 0 0; padding: 0 0 0 calc(12 * var(--u)); align-items: center;
   background: transparent; border: 0;
 }
-/* The + fills its cell, from frame to frame, against the right edge. */
-:is(#sidebar-scroll, .host-tree) > .tree-head .tree-head-add { height: auto; align-self: stretch; margin-bottom: 0; }
-:is(#sidebar-scroll, .host-tree) > .tree-head .tree-head-add:hover { background: var(--hover); }
+/* The + keeps a full 40px row to press: it reaches up into the space above the head. */
+:is(#sidebar-scroll, .host-tree) > .tree-head .tree-head-add { height: var(--row); align-self: flex-end; margin-bottom: 0; padding-top: calc(12 * var(--u)); }
 /* An open project keeps a little space under its rows. */
 .tree-kids > .tree-project:has(> :not(.project-row)) { padding-bottom: calc(6 * var(--u)); }
 .tree-project .wt-row { height: calc(20 * var(--u)); background: transparent; }
@@ -127,7 +125,7 @@ body.dragging-tree, body.dragging-tree * { cursor: grabbing !important; user-sel
   border: 0; background: transparent; text-align: left;
   font: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit;
 }
-:is(#sidebar-scroll, .host-tree) > .fleet-head .tree-head-add { height: auto; align-self: stretch; margin: 0; visibility: hidden; }
+:is(#sidebar-scroll, .host-tree) > .fleet-head .tree-head-add { height: var(--row); align-self: flex-end; margin: 0; padding-top: calc(12 * var(--u)); visibility: hidden; }
 :is(#sidebar-scroll, .host-tree) > .fleet-head:hover .tree-head-add, :is(#sidebar-scroll, .host-tree) > .fleet-head .tree-head-add:focus-visible { visibility: visible; }
 /* The + on the Projects head always shows: it is the way to add a project. */
 :is(#sidebar-scroll, .host-tree) > .projects-head .tree-head-add { visibility: visible; }

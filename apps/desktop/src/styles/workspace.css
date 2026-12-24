@@ -10,7 +10,7 @@ body.kbd #ws-status:focus-visible { outline: 1px solid var(--text-3); outline-of
 .ws-edit { width: calc(560 * var(--u)); max-height: calc(100vh - calc(64 * var(--u))); }
 .ws-edit-body { min-height: 0; overflow-y: auto; display: flex; flex-direction: column; border-bottom: 1px solid var(--rule); }
 .ws-field { display: flex; align-items: center; border-bottom: 1px solid var(--rule); }
-.ws-field .prompt-input { flex-grow: 1; border-bottom: 0; }
+.ws-field .prompt-input { flex-grow: 1; margin: calc(12 * var(--u)) calc(20 * var(--u)) calc(12 * var(--u)) 0; }
 .ws-label { width: calc(72 * var(--u)); flex-shrink: 0; padding-left: calc(20 * var(--u)); font-size: calc(12px * var(--zoom, 1)); color: var(--text-3); }
 .ws-note { padding: calc(8 * var(--u)) calc(20 * var(--u)); font-size: calc(12px * var(--zoom, 1)); color: var(--text-3); }
 .ws-sec {
@@ -28,7 +28,7 @@ label.ws-sec:has(input) { gap: calc(8 * var(--u)); cursor: pointer; }
 .ws-missing-ref { font-family: var(--mono); color: var(--text-2); overflow-wrap: anywhere; }
 .ws-missing-why { color: var(--text-3); }
 .ws-missing-acts { height: calc(28 * var(--u)); display: flex; gap: calc(8 * var(--u)); }
-.ws-missing-acts .ctl-pick { flex-grow: 1; border: 1px solid var(--rule-strong); }
+.ws-missing-acts .ctl-pick { flex-grow: 1; border: 0; border-radius: var(--radius); background-color: var(--field); }
 
 /* The Ledger's scope: the workspace's work, or All work. */
 .lg-scope { min-width: 0; max-width: calc(120 * var(--u)); padding: 0; border: 0; background: none; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: calc(11px * var(--zoom, 1)); font-weight: 400; color: var(--text-dim); }

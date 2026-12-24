@@ -1,0 +1,102 @@
+/* The buttons: one small set for the whole app. A place sets a button's size and position; its look comes from here.
+   Each list names the app's buttons of that kind. The lists use :where(), so a state rule of a place still wins.
+     Quiet     the default: an icon or a word with no frame and no fill. Stronger text and one faint fill under the pointer.
+               A filter that is on stays lit.
+     Standard  a word that does something in a page or a dialog: a faint fill, no frame.
+     Main      one at most in a dialog or a page, the answer that Enter gives: solid, in the text color.
+     Danger    red text. Solid red only in the last confirm.
+   Pressed is the app's one press tint (base-interaction.css). Keyboard focus is the app's one ring (base.css). */
+:root {
+  --btn-h: calc(28 * var(--u));
+  --btn-pad: calc(12 * var(--u));
+  --btn-ico: calc(14 * var(--u));
+  --btn-fill: color-mix(in srgb, var(--text) 8%, transparent);
+  --btn-fill-2: color-mix(in srgb, var(--text) 14%, transparent);
+  /* A text field: one soft fill, no frame. */
+  --field: color-mix(in srgb, var(--text) 6%, transparent);
+}
+
+/* Quiet. The fill is a rounded shape inside the button's full click area: 28px high at most, 2px in from the sides. */
+:where(.nx, .gear, .host-cell, .update-badge, .update-x, .head-btn, .tree-head-add, .wt-plus, .sel-clear, .status-copy, .find-btn,
+  .lg-fold, .lg-ico, .sr-back, .set-back, .set-reveal, .set-form-act, .sk-chev, .tc-tool, .tc-mode, .tc-swatch.all, .img-btn,
+  .fp-crumb, .fp-hidden, .cp-btn, .hp-act, .rec-quiet, .mission-zoom button, .mission-panel-head .fold) {
+  position: relative; isolation: isolate; border: 0 solid transparent; border-radius: var(--radius); background-color: transparent; color: var(--text-3); cursor: pointer;
+}
+:where(.nx, .gear, .host-cell, .update-badge, .update-x, .head-btn, .tree-head-add, .wt-plus, .sel-clear, .status-copy, .find-btn,
+  .lg-fold, .lg-ico, .sr-back, .set-back, .set-reveal, .set-form-act, .sk-chev, .tc-tool, .tc-mode, .tc-swatch.all, .img-btn,
+  .fp-crumb, .fp-hidden, .cp-btn, .hp-act, .rec-quiet, .mission-zoom button, .mission-panel-head .fold)::before {
+  content: ""; position: absolute; z-index: -1; border-radius: var(--radius);
+  top: max(0px, calc((100% - 28 * var(--u)) / 2)); bottom: max(0px, calc((100% - 28 * var(--u)) / 2)); left: calc(2 * var(--u)); right: calc(2 * var(--u));
+}
+/* An icon button: a rounded square in the middle of its click area. */
+:where(.gear, .head-btn:not(.head-split), .tree-head-add, .wt-plus, .status-copy, .find-btn, .lg-fold, .lg-ico, .tc-tool, .update-x, .mission-zoom button, .mission-panel-head .fold)::before {
+  top: 50%; bottom: auto; left: 50%; right: auto; width: min(28 * var(--u), 100% - 2 * var(--u)); height: min(28 * var(--u), 100% - 2 * var(--u)); transform: translate(-50%, -50%);
+}
+:where(.nx, .gear, .host-cell, .update-badge, .update-x, .head-btn, .tree-head-add, .wt-plus, .sel-clear, .status-copy, .find-btn,
+  .lg-fold, .lg-ico, .sr-back, .set-back, .set-reveal, .set-form-act, .sk-chev, .tc-tool, .tc-mode, .tc-swatch.all, .img-btn,
+  .fp-crumb, .fp-hidden, .cp-btn, .hp-act, .rec-quiet, .mission-zoom button, .mission-panel-head .fold):is(:hover:not(:disabled), .hover, .on, [aria-expanded="true"], [aria-pressed="true"]) { color: var(--text); }
+:where(.nx, .gear, .host-cell, .update-badge, .update-x, .head-btn, .tree-head-add, .wt-plus, .sel-clear, .status-copy, .find-btn,
+  .lg-fold, .lg-ico, .sr-back, .set-back, .set-reveal, .set-form-act, .sk-chev, .tc-tool, .tc-mode, .tc-swatch.all, .img-btn,
+  .fp-crumb, .fp-hidden, .cp-btn, .hp-act, .rec-quiet, .mission-zoom button, .mission-panel-head .fold):is(:hover:not(:disabled), .hover, .on, [aria-expanded="true"], [aria-pressed="true"])::before { background-color: var(--btn-fill); }
+/* Pressed: the fill gets stronger. The app's press tint would paint the whole click area. */
+:is(.nx, .gear, .host-cell, .update-badge, .update-x, .head-btn, .tree-head-add, .wt-plus, .sel-clear, .status-copy, .find-btn,
+  .lg-fold, .lg-ico, .sr-back, .set-back, .set-reveal, .set-form-act, .sk-chev, .tc-tool, .tc-mode, .tc-swatch.all, .img-btn,
+  .fp-crumb, .fp-hidden, .cp-btn, .hp-act, .rec-quiet, .mission-zoom button, .mission-panel-head .fold):active:not(:disabled) { background-image: none; }
+:where(.nx, .gear, .host-cell, .update-badge, .update-x, .head-btn, .tree-head-add, .wt-plus, .sel-clear, .status-copy, .find-btn,
+  .lg-fold, .lg-ico, .sr-back, .set-back, .set-reveal, .set-form-act, .sk-chev, .tc-tool, .tc-mode, .tc-swatch.all, .img-btn,
+  .fp-crumb, .fp-hidden, .cp-btn, .hp-act, .rec-quiet, .mission-zoom button, .mission-panel-head .fold):active:not(:disabled)::before { background-color: var(--btn-fill-2); }
+/* The search: the one soft field of the top bar, 32px high inside the full bar height. */
+.search::before { content: ""; position: absolute; z-index: -1; inset: calc((100% - 32 * var(--u)) / 2) 0; border-radius: var(--radius); background: var(--field); }
+.search:active::before { background: var(--btn-fill-2); }
+
+/* Standard */
+:where(.ctl-btn, .confirm-cancel, .welcome-actions button, .peek-open, .head-resume) {
+  height: var(--btn-h); display: inline-flex; align-items: center; justify-content: center; gap: calc(6 * var(--u)); padding: 0 var(--btn-pad);
+  border: 0; border-radius: var(--radius); background-color: var(--btn-fill); color: var(--text); font: 400 var(--tt-row) var(--font); cursor: pointer;
+}
+:where(.ctl-btn, .confirm-cancel, .welcome-actions button, .peek-open, .head-resume):hover:not(:disabled) { background-color: var(--btn-fill-2); }
+
+/* Main */
+:where(.ctl-btn.go, .confirm-act.go, .set-form-go, .welcome-primary, .sel-open) {
+  border: 0; border-radius: var(--radius); background-color: var(--text); color: var(--bg); font-weight: 600; cursor: pointer;
+}
+:where(.ctl-btn.go, .confirm-act.go, .set-form-go, .welcome-primary, .sel-open):hover:not(:disabled) { background-color: color-mix(in srgb, var(--text) 86%, var(--bg)); }
+
+/* Danger: red text where the button stands alone. In a table row or a toolbar it is quiet, and red under the pointer or the keys. */
+:where(.ctl-btn.danger) { color: var(--error); }
+:where(:is(.set-row, .set-disk-row) .ctl-btn.danger) { background-color: transparent; color: var(--text-3); }
+:where(.set-form-go) { border-radius: 0; }
+:where(.ctl-btn.danger, .img-btn.del):is(:hover, :focus-visible):not(:disabled) { background-color: color-mix(in srgb, var(--error) 14%, transparent); color: var(--error); }
+/* Danger: solid, in the last confirm */
+:where(.confirm-act:not(.go), .ctl-btn.act-danger) { border: 0; border-radius: var(--radius); background-color: var(--danger); color: var(--danger-text); font-weight: 600; cursor: pointer; }
+:where(.confirm-act:not(.go), .ctl-btn.act-danger):hover:not(:disabled) { background-color: var(--danger-hover); }
+
+/* Pressed, for a control that keeps its background image: the picker's arrow. */
+:is(.ctl-pick, .ctl-combo-open):active:not(:disabled) { background-color: var(--btn-fill-2); }
+
+/* Disabled, the same everywhere */
+:where(.nx, .gear, .host-cell, .update-badge, .update-x, .head-btn, .tree-head-add, .wt-plus, .sel-clear, .status-copy, .find-btn,
+  .lg-fold, .lg-ico, .sr-back, .set-back, .set-reveal, .set-form-act, .set-form-go, .sk-chev, .tc-tool, .tc-mode, .tc-swatch.all, .img-btn,
+  .fp-crumb, .fp-hidden, .cp-btn, .hp-act, .rec-quiet, .mission-zoom button, .mission-panel-head .fold,
+  .ctl-btn, .confirm-cancel, .confirm-act, .welcome-actions button, .welcome-primary, .peek-open, .head-resume, .sel-open):disabled { opacity: 0.45; cursor: default; }
+
+/* One icon size. The icons share one stroke: the icon set's own. */
+:where(.nx, .gear, .host-cell, .update-badge, .head-btn, .tree-head-add, .wt-plus, .status-copy, .find-btn, .lg-fold, .lg-ico, .tc-tool, .img-btn,
+  .ctl-btn, .confirm-cancel, .confirm-act, .welcome-actions button, .welcome-primary) > svg { width: var(--btn-ico); height: var(--btn-ico); flex-shrink: 0; }
+
+/* Small round corners: tags and key caps that are not a kbd. Fields outside a table cell. */
+:where(.lg-tag, .sk-num, .peek-esc, .file-preview-key) { border-radius: var(--radius-s); }
+:where(.find-input, .fp-filter, .tc-search, .keys-search, .fleet-name input, .prompt-from .ctl-pick) { border-radius: var(--radius); }
+/* The + of a tree head stands in the lower 28px of its 40px click area: its square follows it. */
+:is(#sidebar-scroll, .host-tree) > .tree-head .tree-head-add::before { top: calc(50% + 6 * var(--u)); }
+/* A text field with the keys: the app's 1px ring, on the field's round corners. An error has the same ring in red.
+   In a table cell the field is drawn 4px inside the cell, and its ring with it. In Settings the ring shows after keyboard use only. */
+:is(.prompt-input, .ctl-field, .form-input, .find-input, .fp-filter, .tc-search, .lib-search, .keys-search, .mission-search, select):focus { outline: 1px solid var(--text-3); outline-offset: -1px; }
+:is(.ctl-field, .set-cards .tc-search):focus { outline-offset: calc(-4 * var(--u) - 1px); }
+body.kbd .ctl-pick:focus { outline-offset: calc(-4 * var(--u) - 1px); }
+body.kbd :is(.prompt-from, .ws-missing-acts) .ctl-pick:focus { outline-offset: -1px; }
+body:not(.kbd) #settings :is(input, select):focus { outline: 0; }
+.ctl-combo:has(> .ctl-field:focus) { outline: 1px solid var(--text-3); outline-offset: calc(-4 * var(--u) - 1px); }
+body:not(.kbd) #settings .ctl-combo:has(> .ctl-field:focus) { outline: 0; }
+body .ctl-field[aria-invalid="true"], body #settings .ctl-field[aria-invalid="true"]:focus, body #settings .ctl-combo:has(> .ctl-field[aria-invalid="true"]) { outline: 1px solid var(--error); outline-offset: calc(-4 * var(--u) - 1px); }
+.ctl-combo > .ctl-field:focus, body #settings .ctl-combo > .ctl-field[aria-invalid="true"], body #settings .ctl-combo > .ctl-field[aria-invalid="true"]:focus { outline: 0; }

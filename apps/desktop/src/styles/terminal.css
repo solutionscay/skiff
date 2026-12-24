@@ -27,10 +27,8 @@
 /* A Host file's action, left of Esc: opens a local copy. Enter runs it. */
 .peek-open {
   padding: 0 calc(6 * var(--u)); height: calc(20 * var(--u));
-  border: 1px solid var(--rule-strong); background: var(--bg-raised); color: var(--text-2);
-  font: 500 calc(11px * var(--zoom, 1)) var(--font); cursor: pointer;
+  font: 500 calc(11px * var(--zoom, 1)) var(--font);
 }
-.peek-open:hover { border-color: var(--text-3); color: var(--text); }
 .peek-open-key { font-family: var(--mono); color: var(--pc); }
 .peek-body { flex-grow: 1; min-height: 0; padding: calc(8 * var(--u)) 0 0 calc(12 * var(--u)); }
 .file-preview-body { flex-grow: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: calc(14 * var(--u)); }
@@ -117,28 +115,23 @@ body.dragging-col .cell-body, body.dragging-row .cell-body { pointer-events: non
 .cell-head.st-waiting .status-note { color: var(--state-waiting-text); }
 .cell-head .head-progress { position: absolute; left: 0; right: 0; bottom: 0; }
 .cell-head .copy-notice { margin-left: auto; color: var(--state-done); font-size: calc(11 * var(--zoom, 1)); font-weight: 600; }
-.head-btn { width: var(--row); align-self: stretch; flex-shrink: 0; display: flex; align-items: center; justify-content: center; padding: 0; border: 0; background: transparent; color: var(--text-3); }
+.head-btn { width: var(--row); align-self: stretch; flex-shrink: 0; display: flex; align-items: center; justify-content: center; padding: 0; }
 /* The focused pane shows its buttons, and so does a hovered head (a class set in
    paneHeader.ts, not :hover, which flickers as the head rebuilds).
    The head's gap stops at the buttons: they sit flush. */
 .cell:not(.focused) .cell-head:not(.hover) .head-btn { visibility: hidden; }
 .head-btn + .head-btn { margin-left: calc(-10 * var(--u)); }
-.head-btn:hover { background: color-mix(in srgb, var(--text) 14%, transparent); color: var(--text); }
 /* The Skipper split: the split button with its child count, and the child's cycle. Shown on every pane, focused or not. */
 .cell:not(.focused) .cell-head:not(.hover) :is(.head-split, .head-close-split) { visibility: visible; }
 /* The child's task title gives up its room before the pane name does. */
 .cell-head .split-task { flex-shrink: 100; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .head-split { width: auto; gap: calc(6 * var(--u)); padding: 0 calc(12 * var(--u)); font-size: calc(12px * var(--zoom, 1)); font-variant-numeric: tabular-nums; }
-.head-split.on { color: var(--text); }
-.head-split:disabled { color: var(--text-dim); opacity: 0.6; cursor: default; }
-.head-split:disabled:hover { background: transparent; color: var(--text-dim); }
 /* The child's title opens the children list: the title and a chevron, flush, no frame. */
 .head-pick { display: flex; align-items: center; gap: calc(4 * var(--u)); min-width: 0; align-self: stretch; padding: 0; border: 0; background: transparent; color: inherit; }
 .head-pick svg { width: calc(14 * var(--u)); height: calc(14 * var(--u)); flex-shrink: 0; color: var(--text-3); }
 .head-pick:hover svg { color: var(--text); }
 /* Shown on every restored pane, focused or not: it needs a look. */
-.head-resume { height: calc(24 * var(--u)); flex-shrink: 0; margin-right: calc(8 * var(--u)); padding: 0 calc(10 * var(--u)); border: 1px solid var(--rule-strong); background: transparent; color: var(--text); font-size: calc(12px * var(--zoom, 1)); }
-.head-resume:hover { background: color-mix(in srgb, var(--pc) 22%, transparent); border-color: var(--pc); }
+.head-resume { height: calc(24 * var(--u)); flex-shrink: 0; margin-right: calc(8 * var(--u)); padding: 0 calc(10 * var(--u)); font-size: calc(12px * var(--zoom, 1)); }
 .cell-body { flex-grow: 1; min-height: 0; position: relative; z-index: 0; overflow: clip; }
 /* The whole terminal fades at --pane-alpha, so a background image shows through. One image sits behind the whole area.
    The canvas itself stays opaque: a transparent WebGL canvas leaves ghost frames. */

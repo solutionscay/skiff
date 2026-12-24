@@ -23,8 +23,7 @@
 .set-h { font-size: calc(13px * var(--zoom, 1)); font-weight: 600; white-space: nowrap; }
 .set-head > .set-band-count { margin-left: auto; }
 .set-head-acts { margin-left: auto; display: flex; align-items: center; gap: calc(8 * var(--u)); }
-.set-back { flex-shrink: 0; padding: 0; border: 0; background: transparent; color: var(--text-3); font: calc(12px * var(--zoom, 1)) var(--font); }
-.set-back:hover { color: var(--text); }
+.set-back { flex-shrink: 0; padding: 0; font: calc(12px * var(--zoom, 1)) var(--font); }
 /*
  * One grid for every Settings row (#205). A row starts with a --set-label
  * column and ends with a --set-end column; the content takes the width
@@ -76,7 +75,7 @@
 .set-table .set-cols > .c-field { padding: 0 calc(12 * var(--u)); }
 /* A − that is off keeps the keys, so it can say why. It takes no hover. */
 .set-table .set-row .c-remove[aria-disabled="true"] { opacity: 0.4; cursor: default; }
-.set-table .set-row .c-remove[aria-disabled="true"]:is(:hover, :focus-visible) { border-color: var(--rule); color: var(--text-3); }
+.set-table .set-row .c-remove[aria-disabled="true"]:is(:hover, :focus-visible) { background-color: transparent; color: var(--text-3); }
 
 /* Settings › Agents: switch, name, program, flags, status. Program takes what a path needs, and gives way first. */
 .set-table.g-agents .set-row { grid-template-columns: calc(56 * var(--u)) calc(160 * var(--u)) minmax(calc(170 * var(--u)), calc(300 * var(--u))) minmax(calc(200 * var(--u)), 1fr) minmax(calc(160 * var(--u)), 1fr); }
@@ -132,9 +131,9 @@
 /* Not running: a head band that folds its rows. It stays under the column heads as the rows scroll. */
 .g-skip .sk-fold { position: sticky; top: calc(2 * var(--row)); z-index: 1; padding: 0; gap: 0; }
 .g-skip .sk-fold .sk-fold-btn { flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; gap: calc(8 * var(--u)); padding: 0 calc(12 * var(--u)); border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-.g-skip .sk-fold .sk-fold-btn:hover, .g-skip .sk-fold .sk-chev:hover { background: color-mix(in srgb, var(--text) 4%, var(--head)); }
+.g-skip .sk-fold .sk-fold-btn:hover { background: color-mix(in srgb, var(--text) 4%, var(--head)); }
 .g-skip .sk-fold > .ctl-btn { margin: 0 calc(12 * var(--u)); }
-.g-skip .sk-fold .sk-chev { height: 100%; display: flex; align-items: center; padding: 0 calc(12 * var(--u)); border: 0; background: transparent; color: var(--text-3); cursor: pointer; }
+.g-skip .sk-fold .sk-chev { height: 100%; display: flex; align-items: center; padding: 0 calc(12 * var(--u)); }
 .g-skip .sk-fold .sk-chev.open svg { transform: rotate(90deg); }
 .g-skip .set-band > .ctl-btn:last-child { margin-left: calc(12 * var(--u)); }
 /* The Remove confirm under a row, or under the band for many. */
@@ -159,8 +158,6 @@
 /* Settings › Disk use › Folder: the path to select, its buttons, and an error row under it only when the folder is not usable. */
 .set-folder { grid-template-columns: var(--set-label) minmax(0, 1fr) minmax(var(--set-end), max-content); }
 .set-folder .ctl-field { background: transparent; text-overflow: ellipsis; cursor: text; }
-.set-folder .ctl-field:focus { box-shadow: none; }
-body.kbd .set-folder .ctl-field:focus { box-shadow: inset 0 -1px 0 var(--rule-strong); }
 
 /* Settings › Hosts: the list, the Add list and the form. One grid for the header and every row: mark, Name, Server, Skiff, Auto update, State, menu. */
 .set-head-words { display: flex; flex-direction: column; min-width: 0; }
@@ -213,11 +210,8 @@ body.kbd .set-folder .ctl-field:focus { box-shadow: inset 0 -1px 0 var(--rule-st
 .set-resolve.bad { color: var(--error-text); }
 /* The foot of a form or the check list: each button fills a cell of the row, with a rule on its inner side. */
 .set-form-acts { height: var(--row); flex-shrink: 0; display: flex; align-items: stretch; border-bottom: 1px solid var(--rule); }
-.set-form-act, .set-form-go { padding: 0 calc(16 * var(--u)); border: 0; border-right: 1px solid var(--rule); background: transparent; color: var(--text-2); font: 500 calc(12px * var(--zoom, 1)) var(--font); white-space: nowrap; }
-.set-form-acts .set-fill ~ :is(.set-form-act, .set-form-go) { border-right: 0; border-left: 1px solid var(--rule); }
-.set-form-act:hover:not(:disabled) { background: var(--bg-raised); color: var(--text); }
-.set-form-act:disabled { color: var(--text-dim); cursor: default; }
-.set-form-go { background: var(--state-working); color: var(--on-working); }
+.set-form-act, .set-form-go { padding: 0 calc(16 * var(--u)); border-right: 1px solid transparent; font: 500 calc(12px * var(--zoom, 1)) var(--font); white-space: nowrap; }
+.set-form-acts .set-fill ~ :is(.set-form-act, .set-form-go) { border-right: 0; border-left: 1px solid transparent; }
 .set-fill { flex-grow: 1; }
 .set-prints { display: flex; flex-direction: column; gap: calc(4 * var(--u)); }
 .set-prints-h { font-size: calc(12px * var(--zoom, 1)); font-weight: 500; color: var(--text-3); }
@@ -237,8 +231,6 @@ body.kbd .set-folder .ctl-field:focus { box-shadow: inset 0 -1px 0 var(--rule-st
 /* The Prune confirm under its store row. */
 .set-stores .set-row.confirm { background: var(--bg-raised); }
 .set-stores .set-row.confirm .c-name { font-weight: 600; }
-.set-row .ctl-btn.act-danger { border-color: var(--danger); background: var(--danger); color: var(--danger-text); font-weight: 600; }
-.set-row .ctl-btn.act-danger:is(:hover, :focus-visible) { background: var(--danger-hover); }
 /* Disk use: the agent folder as a tree. NAME | SIZE | CAN FLUSH | STATE | action. Numbers align right. */
 .set-disk .set-row { grid-template-columns: minmax(0, 1.3fr) calc(96 * var(--u)) calc(120 * var(--u)) minmax(0, 1fr) var(--set-acts); }
 /* A narrow page gives the count and state column the room: its words are longer than a name. */
@@ -319,9 +311,7 @@ body.kbd .set-disk-row:focus { outline: 1px solid var(--text-3); outline-offset:
 .set-daemon .bad { color: var(--error-text); }
 /* Reveal reads as a word in its cell. */
 .set-daemon .set-row > .c-acts { padding: 0; }
-.set-reveal { width: 100%; height: 100%; border: 0; background: transparent; color: var(--text-3); font: calc(12px * var(--zoom, 1)) var(--font); cursor: pointer; }
-.set-reveal:hover:not(:disabled) { background: var(--bg-raised); color: var(--text); }
-.set-reveal:disabled { opacity: 0.5; cursor: default; }
+.set-reveal { width: 100%; height: 100%; font: calc(12px * var(--zoom, 1)) var(--font); }
 /* A selected row: the current-row tint and bar. A row out of the workspace keeps its red bar. */
 .set-daemon-row[data-id] { cursor: default; }
 .set-daemon-row[data-id]:hover:not(.sel) { background: color-mix(in srgb, var(--text) 6%, var(--bg)); }
@@ -426,8 +416,3 @@ body.kbd .set-disk-row:focus { outline: 1px solid var(--text-3); outline-offset:
 .u-reset { gap: calc(8 * var(--u)); font-size: calc(12px * var(--zoom, 1)); color: var(--text-2); white-space: nowrap; }
 .u-in { color: var(--text-3); }
 .u-text { font: calc(12px * var(--zoom, 1)) var(--mono); color: var(--text-2); }
-
-/* Settings controls stay square and use a tint for selection. */
-#settings :is(button, input, textarea) { border-radius: 0; }
-#settings .ctl-pick:focus, #settings .ctl-field:focus { box-shadow: none; }
-#settings .ctl-field[aria-invalid="true"] { box-shadow: inset 0 -2px 0 var(--error); }

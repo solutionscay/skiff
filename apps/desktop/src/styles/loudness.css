@@ -3,12 +3,9 @@
 
 /* ---- 1. Top bar: the wordmark steps back, Waiting is the one lit cell ---- */
 #topbar .wordmark { font-size: calc(17px * var(--zoom, 1)); letter-spacing: 0.05em; }
-#topbar .search, #topbar .tb-cell.mission-find { background: var(--bg-panel); }
-#topbar .nx { color: var(--text-3); }
-#topbar .nx-waiting { background-color: var(--state-waiting-bg); box-shadow: inset 0 -2px 0 var(--state-waiting); color: var(--state-waiting-text); font-weight: 600; }
-#topbar .nx-waiting:hover { background-color: var(--state-waiting-bg); color: var(--state-waiting-text); }
+#topbar .nx-waiting, #topbar .nx-waiting:hover { color: var(--state-waiting-text); font-weight: 600; }
+#topbar .nx-waiting::before { background-color: var(--state-waiting-bg); }
 #topbar .nx-unread svg, #topbar .nx-unread .num { color: var(--text-3); }
-#topbar .host-cell, #topbar .gear { color: var(--text-3); }
 
 /* ---- 2. No HUD labels: section heads and tabs read as words ---- */
 .tree-head { font-size: calc(11px * var(--zoom, 1)); font-weight: 600; letter-spacing: 0; text-transform: none; }

@@ -2,8 +2,7 @@
 
 /* Crew | Recorder: two tabs at the right of the search, as Tree | Skippers and Tasks | Schedules. The look of a tab is in tabs.css. */
 .mission-views { flex-shrink: 0; display: flex; align-self: stretch; border-left: 1px solid transparent; }
-.mission-view { display: flex; align-items: center; padding: 0 calc(16 * var(--u)); border: 0; border-right: 1px solid transparent; }
-.mission-view:last-child { border-right: 0; }
+.mission-view { display: flex; align-items: center; border: 0; }
 #topbar .tb-cell.mission-find:has(.mission-views) { padding-right: 0; }
 
 /* While the Recorder shows, the graph's canvas and panel hide. */
@@ -129,17 +128,11 @@ body.kbd .rec-line.lit:focus-within, body.kbd .mission:focus .rec-line.lit { out
 .rec-window { flex: 0 0 calc(28 * var(--u)); display: flex; align-items: center; padding: 0 calc(16 * var(--u)); font: calc(13px * var(--zoom, 1)) var(--mono); color: var(--text-2); white-space: nowrap; overflow: hidden; }
 /* The range control: an arrow at each end, the spans between them. The strip's span takes the selection mark, as a tab does. */
 .rec-range { flex: 1; min-height: 0; display: flex; border-top: 1px solid var(--rule); }
-.rec-range-btn { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; padding: 0; border: 0; border-right: 1px solid var(--rule); background: var(--item); color: var(--text-3); font: 400 calc(14px * var(--zoom, 1)) var(--font); white-space: nowrap; cursor: pointer; }
-.rec-range-btn:last-child { border-right: 0; }
-.rec-range-btn:hover { color: var(--text); }
-.rec-range-btn.on { font-weight: 600; color: var(--text); background: var(--sel); box-shadow: inset 0 -2px 0 var(--sel-bar); }
+.rec-range-btn { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; padding: 0; border: 0; white-space: nowrap; }
 .rec-range-btn:disabled { color: var(--text-dim); cursor: default; }
 .rec-range-btn svg { width: calc(14 * var(--u)); height: calc(14 * var(--u)); }
 /* The quiet control: how many lanes with no activity in the window hide. Pressed: they show. */
-.rec-quiet { flex: 0 0 auto; padding: 0 calc(12 * var(--u)); border: 0; background: var(--item); color: var(--text-3); font: 400 calc(14px * var(--zoom, 1)) var(--font); white-space: nowrap; cursor: pointer; }
-.rec-quiet:hover { color: var(--text); }
-.rec-quiet.on { color: var(--text); background: var(--sel); box-shadow: inset 0 -2px 0 var(--sel-bar); }
-.rec-quiet:disabled { color: var(--text-dim); cursor: default; }
+.rec-quiet { flex: 0 0 auto; padding: 0 calc(12 * var(--u)); white-space: nowrap; }
 .rec-strip { position: relative; flex: 1; min-width: 0; overflow: hidden; cursor: crosshair; touch-action: none; background: var(--item); }
 /* The scale: a 1px line down the strip at each tick, its time or date in the top 28px. A day tick is stronger. */
 .rec-strip-scale { position: absolute; inset: 0; pointer-events: none; transform-origin: 0 0; }
