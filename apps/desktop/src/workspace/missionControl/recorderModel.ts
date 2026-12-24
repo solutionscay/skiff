@@ -1293,19 +1293,63 @@ export function navScale(s: number, e: number, w: number, padL: number, padR: nu
   };
 }
 
-/** The navigator's tick steps, shortest first: hours, then days. */
-const NAV_STEPS = [15 * MIN, 30 * MIN, HOUR, 2 * HOUR, 3 * HOUR, 6 * HOUR, 12 * HOUR, DAY, 2 * DAY, 7 * DAY, 14 * DAY];
+/** The lengths of a column's slice, shortest first. */
+const SLICES = [MIN, 2 * MIN, 5 * MIN, 10 * MIN, 15 * MIN, 20 * MIN, 30 * MIN, HOUR, 2 * HOUR, 3 * HOUR, 4 * HOUR, 6 * HOUR, 12 * HOUR, DAY];
+
+/** The slice for a strip that shows `span` on `inner` px: the shortest one whose column is `least` px wide or more. */
+export const sliceOf = (span: number, inner: number, least: number): number => SLICES.find((v) => (v / Math.max(1, span)) * inner >= least) ?? SLICES[SLICES.length - 1];
+
+/** The strip's columns: for each slice, how many lanes worked, waited or failed in it. */
+export interface Columns {
+  work: number[];
+  wait: number[];
+  fail: number[];
+}
 
 /**
- * The navigator's labelled ticks over `[s, e]` on `inner` px: the shortest
- * step that leaves `gap` px between labels. Hour steps fall on the local
- * hour and day steps on local midnight (`offset`: the zone's offset in ms).
- * `day`: the tick is a local midnight, so it takes the date.
+ * The columns of `n` slices, each `step` long, from `from` on. A lane counts
+ * once in a slice, by its most urgent state there: a task of it that failed
+ * (`fails`), else a wait, else work. Idle and shell do not count. `gaps`: the
+ * ranges of a Host block's log that are not read, oldest first; a lane counts
+ * nothing in them, as its state there is not known.
  */
-export function navTicks(s: number, e: number, inner: number, gap: number, offset = 0): { at: number; day: boolean }[] {
-  const span = Math.max(1, e - s);
-  const step = NAV_STEPS.find((st) => (st / span) * inner >= gap) ?? NAV_STEPS[NAV_STEPS.length - 1];
-  return ticks(s, e, step, offset).map((at) => ({ at, day: (at + offset) % DAY === 0 }));
+export function columnsOf(lanes: readonly Lane[], fails: readonly { lane: string; at: number }[], from: number, step: number, n: number, now: number, gaps: ReadonlyMap<string, readonly [number, number][]> = new Map()): Columns {
+  const out: Columns = { work: Array(n).fill(0), wait: Array(n).fill(0), fail: Array(n).fill(0) };
+  const to = from + n * step;
+  const each = (a: number, b: number, fn: (i: number) => void) => {
+    // A span that ends at a slice's start is not in that slice.
+    const last = Math.min(n - 1, Math.max(Math.floor((a - from) / step), Math.ceil((b - from) / step) - 1));
+    for (let i = Math.max(0, Math.floor((a - from) / step)); i <= last; i++) fn(i);
+  };
+  const failed = new Map<string, number[]>();
+  for (const f of fails) if (f.at >= from && f.at < to) failed.set(f.lane, [...(failed.get(f.lane) ?? []), f.at]);
+  const level = new Uint8Array(n);
+  for (const l of lanes) {
+    level.fill(0);
+    const holes = gaps.get(l.host) ?? [];
+    for (const r of l.runs) {
+      const stop = runEnd(r, now);
+      if (r.start >= to || stop < from) continue;
+      const pts = r.points;
+      for (let i = Math.max(0, after(pts, from) - 1); i < pts.length; i++) {
+        let a = Math.max(pts[i].at, r.start, from);
+        if (a >= to || a > stop) break;
+        if (!BUSY.has(pts[i].state)) continue;
+        const b = Math.min(pts[i + 1]?.at ?? stop, stop, to);
+        const v = pts[i].state === "waiting" ? 2 : 1;
+        const put = (x: number, y: number) => each(x, y, (j) => (level[j] = Math.max(level[j], v)));
+        for (const [g0, g1] of holes) {
+          if (g1 <= a || g0 >= b) continue;
+          if (g0 > a) put(a, g0);
+          a = g1;
+        }
+        if (a < b) put(a, b);
+      }
+    }
+    for (const at of failed.get(l.key) ?? []) level[Math.floor((at - from) / step)] = 3;
+    for (let i = 0; i < n; i++) if (level[i]) (level[i] === 3 ? out.fail : level[i] === 2 ? out.wait : out.work)[i]++;
+  }
+  return out;
 }
 
 // ---- The navigator's strip and direct moves ----
@@ -1404,9 +1448,6 @@ export function navDrag(w0: Win, part: "box" | "l" | "r", dms: number, c: { s: n
   if (start === r.start && end === r.end) return w0;
   return place(start, end, c, tail, now, part === "box" ? w0.len : undefined);
 }
-
-/** The window's length shows inside the box when the box is at least as wide as the text: `chars` monospace characters at `font` px. */
-export const lenFits = (boxW: number, chars: number, font: number) => boxW >= chars * 0.6 * font + font;
 
 /**
  * The window `f` times as long around the time `anchor` (the pointer's): the

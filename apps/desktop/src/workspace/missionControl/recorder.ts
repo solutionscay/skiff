@@ -8,9 +8,10 @@
  * live sessions from the time the view opened. recorderModel.ts does the sums.
  *
  * One view. The name column stays in place; the timeline shows the window.
- * The navigator at the foot is a strip of the reach, the session log's
- * retention: the range control sets the strip's span (6 h, 1 d, 7 d or all)
- * and its arrows move it earlier or later. The window is a box inside the
+ * The navigator is one row over the axis: a strip of the reach, the session
+ * log's retention. The range control sets the strip's span (6 h, 1 d, 7 d or
+ * all) and its arrows move it earlier or later. The strip's columns count the
+ * lanes that worked, waited or failed in each slice of time. The window is a box inside the
  * strip: drag the box to move it, drag an edge to widen or narrow it. A
  * window that ends at now follows at a fixed scale. The window's length and
  * the strip's span are kept for the next open.
@@ -96,6 +97,7 @@ const HISTORY_WAIT = 3_000;
 const FIRST_BACKOFF = 30_000;
 const MAX_BACKOFF = 10 * 60_000;
 
+const MINUTE = 60_000;
 const DAY = 24 * 3600_000;
 /** Where the window's length is kept between opens. */
 const LEN_KEY = "skiff.recorder.len";
@@ -116,7 +118,7 @@ function keptSpan(): number | null {
 const keepSpan = (span: number) => localStorage.setItem(SPAN_KEY, Number.isFinite(span) ? String(span) : "all");
 /** The sweep runs at most once a minute. */
 const QUIET_KEY = "skiff.recorder.quiet";
-/** The quiet lanes show: the person picked it in the footer. Default: they hide. */
+/** The quiet lanes show: the person picked it in the row. Default: they hide. */
 const keptQuiet = () => localStorage.getItem(QUIET_KEY) === "show";
 const keepQuiet = (show: boolean) => (show ? localStorage.setItem(QUIET_KEY, "show") : localStorage.removeItem(QUIET_KEY));
 
@@ -144,6 +146,7 @@ interface MarkInfo {
 const EARLIER_ICON = '<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M6.5 1.5 3 5l3.5 3.5"/></svg>';
 const LATER_ICON = '<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M3.5 1.5 7 5 3.5 8.5"/></svg>';
 
+const SVG = "http://www.w3.org/2000/svg";
 const RESULT_ICON = '<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M2 .65h4L8.35 3v6.35H2z"/><path d="M5.8.65V3.2h2.55"/></svg>';
 
 export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElement; appZoom: () => number; focusBoard: () => void; hosts: () => RecHost[] }) {
@@ -169,8 +172,8 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   sendsClip.append(sendsEl);
   body.append(nowLine, sendsClip);
   scroll.append(head, body);
-  const foot = h("div", "rec-foot");
-  const footName = h("div", "rec-foot-name");
+  // The navigator, one row: the range control, the strip, the window's label, the quiet lanes.
+  const bar = h("div", "rec-bar");
   const label = h("div", "rec-window");
   // The range control: the strip's span, and a step earlier or later.
   const rangeBar = h("div", "rec-range");
@@ -196,25 +199,29 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   // The quiet lanes: how many hide, a press shows them, the next hides them.
   const quietBtn = h("button", "rec-quiet");
   quietBtn.type = "button";
-  rangeBar.append(earlier, ...spanBtns, later, quietBtn);
-  footName.append(label, rangeBar);
+  rangeBar.append(earlier, ...spanBtns, later);
   const strip = h("div", "rec-strip");
-  // The time scale (hour or day ticks with their labels), the session starts, the dimmed reach outside the window, now, and the window.
-  const stripScale = h("div", "rec-strip-scale");
-  const stripTicks = h("div", "rec-strip-ticks");
-  const shadeL = h("div", "rec-strip-shade");
-  const shadeR = h("div", "rec-strip-shade");
+  // The columns, the ranges not read yet, now, and the window.
+  const cols = h("div", "rec-strip-cols");
+  const colsTrack = h("div", "rec-strip-track");
+  const chart = document.createElementNS(SVG, "svg");
+  const [colWork, colWait, colFail] = ["work", "wait", "fail"].map((k) => {
+    const p = document.createElementNS(SVG, "path");
+    p.setAttribute("class", `rec-col-${k}`);
+    chart.append(p);
+    return p;
+  });
+  colsTrack.append(chart);
+  cols.append(colsTrack);
   const stripNow = h("div", "rec-strip-now");
   const box = h("div", "rec-box");
   box.tabIndex = 0;
   box.setAttribute("role", "slider");
   box.setAttribute("aria-label", t("recorder.navAria"));
-  // The window's length, inside the box.
-  const boxLen = h("span", "rec-box-len");
-  box.append(boxLen, h("span", "rec-handle l"), h("span", "rec-handle r"));
-  strip.append(stripScale, stripTicks, shadeL, shadeR, stripNow, box);
-  foot.append(footName, strip);
-  main.append(scroll, foot);
+  box.append(h("span", "rec-handle l"), h("span", "rec-handle r"));
+  strip.append(cols, stripNow, box);
+  bar.append(rangeBar, strip, label, quietBtn);
+  main.append(bar, scroll);
   root.append(main);
   parent.append(root);
 
@@ -226,7 +233,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   /** The lanes that show: the set changes only at a window move, a session start and the sweep. */
   let set = new Set<string>();
   let lines: Line[] = [];
-  /** The quiet lanes show, as the footer's control says. */
+  /** The quiet lanes show, as the row's control says. */
   let showQuiet = keptQuiet();
   /** The quiet lanes of the window, and how many of them hide in each Host block. */
   let quietCount = 0;
@@ -252,6 +259,8 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   /** The lit bracket's lane, so the light falls back to it when the row goes. */
   let litLane: string | null = null;
   let dataSig = "";
+  /** Changes with the data, so the strip counts its columns again. */
+  let dataGen = 0;
   let lastTimeDraw = 0;
   let lastSweep = 0;
   /** The next rebuild works the lane set out again, not only adds to it. */
@@ -896,6 +905,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     const sig = signature();
     const sweep = win.follow && now - lastSweep >= SWEEP && !hover;
     if (force || sweep || sig !== dataSig) {
+      if (sig !== dataSig) dataGen++;
       dataSig = sig;
       if (sweep) full = true;
       rebuild(now);
@@ -927,6 +937,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     const tw = timeW();
     const least = M.minBar(end - start);
     if (!margin) {
+      fitLabel(now);
       flowLanes = [];
       flowTw = tw;
       flowStrip = strip.clientWidth || 1;
@@ -1226,8 +1237,6 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   let stripDrag = false;
   /** A span change in progress: the strip goes from `from` to its new place in `--motion-move`. */
   let navAnim: { from: { s: number; e: number }; t0: number; dur: number } | null = null;
-  /** The ticks and the scale carry a transform from a span change: the next draw clears it. */
-  let navScaled = false;
   const reachAt = (now: number) => ({ s: reachStart, e: now + M.pad(win.len) });
   function navSpan(now: number) {
     if (stripDrag && ctx) return ctx;
@@ -1291,24 +1300,117 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     pointerY = null;
   });
   /** The room at each end of the strip for an edge handle, and the least width of the window box, in px at zoom 1. */
-  const NAV_ROOM = 16;
+  const NAV_ROOM = 14;
   const NAV_LEAST = 12;
   /** The navigator's scale for a strip `w` px wide. */
   function navMap(now: number, w: number) {
     const { s, e } = navSpan(now);
     return { s, e, ...M.navScale(s, e, w, NAV_ROOM * z(), NAV_ROOM * z()) };
   }
-  let tickSig = "";
+  /** The least px of a column and its gap, at zoom 1. */
+  const COL_LEAST = 5;
+  /** The part of the strip that the columns drew: each span change, data change or new slice draws them again. */
+  let drawn: { s: number; e: number; k: number } | null = null;
+  let colSig = "";
+  const unreadEls: HTMLElement[] = [];
+  /**
+   * Counts and draws the columns for the strip `[s, e]` at `k` px a ms, with
+   * one strip's length more at each side, so a drag that takes the strip with
+   * it only moves them. Each column starts on a whole px.
+   */
+  function drawColumns(s: number, e: number, k: number, now: number) {
+    const span = e - s;
+    const step = M.sliceOf(span, span * k, COL_LEAST * z());
+    const hgt = strip.clientHeight || 40;
+    const sig = JSON.stringify([dataGen, step, Math.floor(s / step), Math.floor(e / step), Math.floor(now / step), (span * k).toFixed(1), Math.round(k * step * 1000), hgt, zoneOffset(s)]);
+    if (sig === colSig) return;
+    colSig = sig;
+    // The slices start on the local hour or midnight.
+    const off = zoneOffset(s) % step;
+    const from = Math.floor((s - span + off) / step) * step - off;
+    const n = Math.ceil((Math.min(e + span, now + step) - from) / step);
+    const gaps = new Map<string, readonly [number, number][]>();
+    for (const [key, hst] of hostsNow) if (hst.up) gaps.set(framed ? key : "", gapsOf(key, from, from + n * step));
+    const fails: { lane: string; at: number }[] = [];
+    for (const x of marks.values()) if (x.r.outcome === "failed" && x.mark.end !== null) fails.push({ lane: x.mark.lane, at: x.mark.end });
+    const c = M.columnsOf(lanes, fails, from, step, n, now, gaps);
+    drawn = { s, e, k };
+    const x = (i: number) => Math.round((from + i * step - s) * k);
+    // The tallest column in the strip leaves some room at the top. A few agents do not fill it.
+    let most = 4;
+    for (let i = 0; i < n; i++) if (from + (i + 1) * step > s && from + i * step < e) most = Math.max(most, c.work[i] + c.wait[i] + c.fail[i]);
+    const unit = (hgt - 6 * z()) / most;
+    const d = ["", "", ""];
+    // Where one Host is not read yet, the strip has the hatch.
+    const holes: [number, number][] = [];
+    for (const [a, b] of [...gaps.values()].flat().sort((p, q) => p[0] - q[0])) {
+      const [x0, x1] = [Math.round((a - s) * k), Math.round((b - s) * k)];
+      const last = holes[holes.length - 1];
+      if (last && x0 <= last[1]) last[1] = Math.max(last[1], x1);
+      else if (x1 > x0) holes.push([x0, x1]);
+    }
+    for (let i = 0; i < n; i++) {
+      const [x0, x1] = [x(i), x(i + 1)];
+      let y = hgt;
+      [c.work[i], c.wait[i], c.fail[i]].forEach((v, j) => {
+        if (!v) return;
+        // A wait and a failure stay at least 2 px high.
+        const t = Math.max(j ? 2 : 1, Math.round(v * unit));
+        y -= t;
+        d[j] += `M${x0} ${y}h${x1 - x0 - 1}v${t}H${x0}z`;
+      });
+    }
+    [colWork, colWait, colFail].forEach((p, j) => p.setAttribute("d", d[j]));
+    pool(unreadEls, holes.length, colsTrack, "rec-strip-unread");
+    holes.forEach(([a, b], i) => {
+      unreadEls[i].style.left = `${a}px`;
+      unreadEls[i].style.width = `${b - a}px`;
+      setAttr(unreadEls[i], "title", t("recorder.unread"));
+    });
+  }
+
+  /** The label's form: the dates and the times, the days or the times alone, the length alone. */
+  type Form = "dates" | "times" | "short" | "len";
+  let form: Form = "times";
+  let labelSig = "";
+  function windowText(f: Form, start: number, at: number, len: string): string {
+    if (f === "len") return len;
+    const stamp = f === "dates" ? dateTime : f === "short" && at - start >= DAY ? shortDate : clockTime;
+    return t("recorder.window", { start: stamp(start), end: stamp(at), span: len });
+  }
+  /**
+   * Picks the label's form for the row's width and gives it the room of its
+   * longest text, so the strip keeps its width while the window moves. A strip
+   * of a day or less that ends at now needs no dates: the axis has them.
+   */
+  function fitLabel(now: number) {
+    navSpan(now);
+    const plain = tail && span! <= DAY;
+    const small = narrow();
+    const sig = JSON.stringify([bar.clientWidth, z(), plain, small, quietCount, showQuiet, dateTime(0), t("recorder.window")]);
+    if (sig === labelSig) return;
+    labelSig = sig;
+    const text = small ? tn("recorder.quietHost", quietCount) : tn(showQuiet ? "recorder.quietShown" : "recorder.quietHidden", quietCount);
+    setText(quietBtn, text);
+    const room = bar.clientWidth - rangeBar.offsetWidth - quietBtn.offsetWidth;
+    const len = dur(DAY - MINUTE);
+    const months = Array.from({ length: 12 }, (_, i) => Date.UTC(2026, i, 28, 22, 58));
+    const wide = (f: Form) => Math.max(...(f === "len" ? [0] : months).map((ms) => textW(windowText(f, ms, ms + (f === "short" ? 2 * DAY : 0), len)))) + 28 * z();
+    const forms: [Form, number][] = plain ? [["times", 280]] : [["dates", 480], ["short", 280]];
+    const pick = small ? undefined : forms.find(([f, strip]) => room - wide(f) >= strip * z());
+    form = pick?.[0] ?? "len";
+    label.style.width = `${wide(form)}px`;
+  }
+
   /** The navigator at `now`. `width`: the strip's width when the caller knows it, so a drag reads no layout. */
   function drawNav(now: number, width?: number) {
     const w = width ?? (strip.clientWidth || 1);
     const to = navMap(now, w);
     let { s, e, x: px } = to;
-    // The ticks and the scale draw at `tm`; during a span change, one transform takes them to the strip's place on this frame.
-    let tm: { s: number; e: number; x: (ms: number) => number } = to;
-    let tf = "";
-    let un = "";
+    const inner = Math.max(1, w - 2 * NAV_ROOM * z());
     const a = navAnim;
+    // The columns draw at `at`; one transform takes them to the strip's place on this frame.
+    let at: { s: number; e: number } = to;
     if (a) {
       const p = (performance.now() - a.t0) / a.dur;
       if (!(p < 1) || dragging) navAnim = null;
@@ -1317,52 +1419,31 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
         s = a.from.s + (to.s - a.from.s) * q;
         e = a.from.e + (to.e - a.from.e) * q;
         px = M.navScale(s, e, w, NAV_ROOM * z(), NAV_ROOM * z()).x;
-        // Draw at the longer of the two spans, so the strip has marks to its ends all the way.
-        if (a.from.e - a.from.s > to.e - to.s) tm = { ...a.from, ...M.navScale(a.from.s, a.from.e, w, NAV_ROOM * z(), NAV_ROOM * z()) };
-        const x0 = tm.x(tm.s);
-        const k = (px(tm.e) - px(tm.s)) / Math.max(1e-6, tm.x(tm.e) - x0);
-        tf = `translateX(${px(tm.s) - k * x0}px) scaleX(${k})`;
-        un = `${1 / k} 1`;
+        // Draw at the longer of the two spans, so the strip has columns to its ends all the way.
+        if (a.from.e - a.from.s > to.e - to.s) at = a.from;
       }
     }
-    const scaled = tf !== "";
-    if (scaled || navScaled) {
-      stripTicks.style.transform = tf;
-      stripScale.style.transform = tf;
-    }
-    const sig = JSON.stringify([dataSig.length, lanes.length, Math.round(tm.s / 1000), Math.round(tm.e / 10000), w, z(), axisTime(0, false)]);
-    if (sig !== tickSig) {
-      tickSig = sig;
-      // A mark at each session's start.
-      const xs = new Set(lanes.flatMap((l) => l.runs.map((r) => Math.round(tm.x(r.start)))));
-      stripTicks.replaceChildren(...[...xs].map((v) => {
-        const tk = h("span", "rec-strip-tick");
-        tk.style.left = `${v}px`;
-        return tk;
-      }));
-      // The time scale: hour ticks with their times, day ticks with their dates.
-      const inner = w - 2 * NAV_ROOM * z();
-      stripScale.replaceChildren(...M.navTicks(tm.s, tm.e, inner, 64 * z(), zoneOffset(tm.s)).map(({ at, day }) => {
-        const tk = h("span", "rec-strip-mark" + (day ? " day" : ""), day ? shortDate(at) : axisTime(at, false));
-        tk.style.left = `${Math.round(tm.x(at))}px`;
-        return tk;
-      }));
-    }
-    if (scaled || navScaled) {
-      for (const el of stripTicks.children) (el as HTMLElement).style.scale = un;
-      for (const el of stripScale.children) (el as HTMLElement).style.scale = un;
-    }
-    navScaled = scaled;
+    // A drag moves the columns it has, until the strip leaves the part they cover.
+    const held = dragging && drawn && s >= 2 * drawn.s - drawn.e && e <= 2 * drawn.e - drawn.s;
+    if (!held) drawColumns(at.s, at.e, inner / (at.e - at.s), now);
+    const base = drawn!;
+    const k = inner / (e - s) / base.k;
+    const dx = (base.s - s) * k * base.k;
+    const same = Math.abs(k - 1) < 1e-3;
+    const tf = same ? (Math.round(dx) ? `translateX(${Math.round(dx)}px)` : "") : `translateX(${dx}px) scaleX(${k})`;
+    if (colsTrack.style.transform !== tf) colsTrack.style.transform = tf;
     for (const b of spanBtns) {
       const v = Number(b.dataset.span);
-      const text = Number.isFinite(v) ? dur(v) : t("recorder.rangeAll");
+      const text = v === DAY ? tn("recorder.dur.d", 1) : Number.isFinite(v) ? dur(v) : t("recorder.rangeAll");
       setText(b, text);
       setAttr(b, "aria-label", text);
       setAttr(b, "aria-pressed", String(v === span));
       b.classList.toggle("on", v === span);
     }
     const qText = tn(showQuiet ? "recorder.quietShown" : "recorder.quietHidden", quietCount);
-    setText(quietBtn, qText);
+    setAttr(quietBtn, "aria-label", qText);
+    if (narrow()) setAttr(quietBtn, "title", qText);
+    else if (quietBtn.title) quietBtn.removeAttribute("title");
     setAttr(quietBtn, "aria-pressed", String(showQuiet));
     quietBtn.disabled = !quietCount;
     quietBtn.classList.toggle("on", showQuiet && quietCount > 0);
@@ -1376,23 +1457,17 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     const bx = Math.min(px(start), px(end) - bw);
     box.style.left = `${bx}px`;
     box.style.width = `${bw}px`;
-    const lenText = dur(win.len);
-    setText(boxLen, lenText);
-    boxLen.hidden = !M.lenFits(bw, lenText.length, 13 * z());
-    shadeL.style.left = "0px";
-    shadeL.style.width = `${Math.max(0, bx)}px`;
-    shadeR.style.left = `${bx + bw}px`;
-    shadeR.style.width = `${Math.max(0, w - bx - bw)}px`;
-    const at = win.follow ? now : win.at;
-    // Across a midnight, the readout takes the dates.
-    const days = M.crossesDay(start, at, zoneOffset(at));
+    const stop = win.follow ? now : win.at;
+    // Across a midnight, the full words take the dates.
+    const days = M.crossesDay(start, stop, zoneOffset(stop));
     const stamp = days ? dateTime : clockTime;
-    const text = t("recorder.window", { start: stamp(start), end: stamp(at), span: dur(win.len) });
-    setText(label, text);
+    const text = t("recorder.window", { start: stamp(start), end: stamp(stop), span: dur(win.len) });
+    setText(label, windowText(form, start, stop, dur(win.len)));
+    setAttr(label, "title", text);
     setAttr(box, "aria-valuetext", win.follow ? t("recorder.following", { window: text }) : text);
     setAttr(box, "aria-valuemin", String(Math.round(s / 1000)));
     setAttr(box, "aria-valuemax", String(Math.round(now / 1000)));
-    setAttr(box, "aria-valuenow", String(Math.round(at / 1000)));
+    setAttr(box, "aria-valuenow", String(Math.round(stop / 1000)));
   }
 
   /** A new window, chosen by the person: the set of lanes is worked out again, and its length is kept. */
@@ -1411,11 +1486,13 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
    * they draw once again and the transform starts from there.
    */
   let liveBase: { start: number; end: number; now: number; tw: number } | null = null;
+  let liveStrip = 1;
   function liveBegin(now: number) {
     const tw = timeW();
     drawLines(now, 2 * tw);
     root.classList.add("dragging");
     dragging = true;
+    liveStrip = strip.clientWidth || 1;
     liveBase = { ...M.range(win, now), now, tw };
   }
   function clearTransforms() {
@@ -1456,7 +1533,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     sendsEl.style.transform = tf;
     for (const el of axisTrack.children) (el as HTMLElement).style.scale = un;
     nowLine.style.translate = `${nowAt(to) - nowAt(base)}px 0`;
-    drawNav(now, strip.clientWidth || 1);
+    drawNav(now, liveStrip);
   }
   /** The drag ends: the set of lanes is worked out again, and the length is kept. */
   function liveEnd() {

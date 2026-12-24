@@ -11,7 +11,7 @@
 
 .rec { flex: 1; min-height: 0; display: flex; --name-w: calc(400 * var(--u)); font-size: calc(14px * var(--zoom, 1)); }
 .rec[hidden] { display: none; }
-/* The name column, the timeline and the navigator. */
+/* The navigator, then the name column and the timeline. */
 .rec-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 /* The name column and the timeline scroll up and down together. The axis head stays. No scrollbar: the wheel and the keys scroll. */
 .rec-scroll { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; scrollbar-width: none; position: relative; }
@@ -122,56 +122,43 @@ body.kbd .rec-line.lit:focus-within, body.kbd .mission:focus .rec-line.lit { out
 .rec-send { position: absolute; width: 0; border-left: 1px solid var(--rule-strong); }
 .rec-send.pending { border-left-style: dotted; }
 
-/* The navigator: a strip of 6 h, 1 d, 7 d or the whole reach, as the range control says, with the window as a box to grab. 80px: a 28px scale of hour or day ticks over a 52px track. Under the name column: the window's label (28px) over the range control (52px). */
-.rec-foot { flex-shrink: 0; height: calc(80 * var(--u)); display: flex; background: var(--head); border-top: 1px solid var(--rule-strong); }
-.rec-foot-name { width: var(--name-w); flex-shrink: 0; display: flex; flex-direction: column; border-right: 1px solid var(--rule); box-sizing: border-box; }
-.rec-window { flex: 0 0 calc(28 * var(--u)); display: flex; align-items: center; padding: 0 calc(16 * var(--u)); font: calc(13px * var(--zoom, 1)) var(--mono); color: var(--text-2); white-space: nowrap; overflow: hidden; }
+/* The navigator: one 40px row over the axis. The range control, the strip with the window as a box to grab, the window's label, the quiet lanes. */
+.rec-bar { flex-shrink: 0; height: calc(40 * var(--u)); display: flex; background: var(--frame); border-bottom: 1px solid var(--rule); box-sizing: border-box; }
+.rec-window { flex-shrink: 0; box-sizing: border-box; display: flex; align-items: center; padding: 0 calc(14 * var(--u)); font: calc(13px * var(--zoom, 1)) var(--mono); color: var(--text-2); white-space: nowrap; overflow: hidden; }
 /* The range control: an arrow at each end, the spans between them. The strip's span takes the selection mark, as a tab does. */
-.rec-range { flex: 1; min-height: 0; display: flex; border-top: 1px solid var(--rule); }
-.rec-range-btn { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; padding: 0; border: 0; white-space: nowrap; }
+.rec-range { flex-shrink: 0; display: flex; padding: 0 calc(8 * var(--u)); }
+.rec-range-btn { display: flex; align-items: center; justify-content: center; padding: 0 calc(12 * var(--u)); border: 0; white-space: nowrap; }
+.rec-range-btn.step { width: calc(32 * var(--u)); padding: 0; }
 .rec-range-btn:disabled { color: var(--text-dim); cursor: default; }
 .rec-range-btn svg { width: calc(14 * var(--u)); height: calc(14 * var(--u)); }
 /* The quiet control: how many lanes with no activity in the window hide. Pressed: they show. */
-.rec-quiet { flex: 0 0 auto; padding: 0 calc(12 * var(--u)); white-space: nowrap; }
-.rec-strip { position: relative; flex: 1; min-width: 0; overflow: hidden; cursor: crosshair; touch-action: none; background: var(--item); }
-/* The scale: a 1px line down the strip at each tick, its time or date in the top 28px. A day tick is stronger. */
-.rec-strip-scale { position: absolute; inset: 0; pointer-events: none; transform-origin: 0 0; }
-.rec-strip-mark { position: absolute; top: 0; bottom: 0; transform-origin: 0 0; display: flex; align-items: flex-start; padding: calc(5 * var(--u)) 0 0 calc(6 * var(--u)); border-left: 1px solid var(--rule); font: calc(13px * var(--zoom, 1)) var(--mono); line-height: calc(18 * var(--u)); color: var(--text-3); white-space: nowrap; box-sizing: border-box; }
-.rec-strip-mark.day { border-left-color: var(--rule-strong); color: var(--text-2); }
-/* A mark at each session's start, at the foot of the track. */
-.rec-strip-ticks { position: absolute; inset: 0; pointer-events: none; transform-origin: 0 0; }
-.rec-strip-tick { position: absolute; bottom: calc(8 * var(--u)); height: calc(14 * var(--u)); width: 1px; background: var(--text-dim); }
-/* Outside the window, the reach is dimmed, so the window stands out. */
-.rec-strip-shade { position: absolute; top: calc(28 * var(--u)); bottom: 0; background: color-mix(in srgb, var(--frame) 55%, transparent); pointer-events: none; }
-/* Now: a 2px line of the text color down the track, with a 10px cap at its top. */
-.rec-strip-now { position: absolute; top: calc(23 * var(--u)); bottom: 0; width: 2px; margin-left: -1px; background: var(--text); pointer-events: none; z-index: 2; }
-.rec-strip-now::before { content: ""; position: absolute; top: 0; left: calc(-4 * var(--u) + 1px); width: calc(10 * var(--u)); height: calc(10 * var(--u)); border-radius: 50%; background: var(--text); }
-/* The window: a filled box in the selection's color with 2px edges, over the 52px track. */
-.rec-box { position: absolute; top: calc(30 * var(--u)); bottom: calc(2 * var(--u)); box-sizing: border-box; border: 2px solid var(--sel-bar); background: color-mix(in srgb, var(--sel-bar) 22%, transparent); cursor: grab; outline: none; z-index: 1; }
+.rec-quiet { flex: 0 0 auto; padding: 0 calc(12 * var(--u)); margin-right: calc(4 * var(--u)); white-space: nowrap; }
+.rec-strip { position: relative; flex: 1; min-width: 0; overflow: hidden; cursor: crosshair; touch-action: none; }
+/* The columns: one for each slice of time, as high as its number of agents. Work at the foot, then the waits, then what failed. */
+.rec-strip-cols { position: absolute; top: 0; bottom: 0; left: calc(14 * var(--u)); right: calc(14 * var(--u)); overflow: hidden; }
+.rec-strip-track { position: absolute; inset: 0; transform-origin: 0 0; }
+.rec-strip-track svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.rec-col-work { fill: color-mix(in srgb, var(--text-3) 60%, var(--frame)); }
+.rec-col-wait { fill: var(--state-waiting); }
+.rec-col-fail { fill: var(--error); }
+/* A range of the log not read yet: the lanes' hatch. */
+.rec-strip-unread { position: absolute; top: 0; bottom: 0; background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--text-3) 35%, transparent) 0 1px, transparent 1px 4px); }
+/* Now: a 1px line of the text color, as over the lanes. */
+.rec-strip-now { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--text); pointer-events: none; }
+/* The window: a lighter ground over the columns, with a 2px line at each side. */
+.rec-box { position: absolute; top: 0; bottom: 0; box-sizing: border-box; border: solid var(--text-3); border-width: 0 2px; background: color-mix(in srgb, var(--text) 10%, transparent); cursor: grab; outline: none; z-index: 1; }
 .rec.dragging :is(.rec-box, .rec-strip, .rec-body, .rec-line) { cursor: grabbing; }
-/* The window's length, centered in the box. */
-.rec-box-len { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font: calc(13px * var(--zoom, 1)) var(--mono); color: var(--text); white-space: nowrap; overflow: hidden; pointer-events: none; }
-.rec-box-len[hidden] { display: none; }
-body.kbd .rec-box:focus { outline: 1px solid var(--text); outline-offset: 2px; }
-/* The edges: a 6px solid bar with two grip lines outside each side, in a 14px target. Drag one to widen or narrow the window. They sit outside the box, so a short window still moves from its middle. */
-.rec-handle { position: absolute; top: -2px; bottom: -2px; width: calc(14 * var(--u)); cursor: ew-resize; }
-.rec-handle::before { content: ""; position: absolute; top: 0; bottom: 0; width: calc(6 * var(--u)); background: var(--sel-bar); }
-.rec-handle::after { content: ""; position: absolute; top: 50%; height: calc(16 * var(--u)); margin-top: calc(-8 * var(--u)); width: calc(4 * var(--u)); border-left: 1px solid var(--sel); border-right: 1px solid var(--sel); box-sizing: border-box; }
-.rec-handle.l { left: calc(-14 * var(--u)); }
-.rec-handle.l::before { right: 0; }
-.rec-handle.l::after { right: calc(1 * var(--u)); }
-.rec-handle.r { right: calc(-14 * var(--u)); }
-.rec-handle.r::before { left: 0; }
-.rec-handle.r::after { left: calc(1 * var(--u)); }
+body.kbd .rec-box:focus { outline: 1px solid var(--text); outline-offset: -3px; }
+/* The sides: a 14px target over each line, 12px of it outside the box, so a short window still moves from its middle. */
+.rec-handle { position: absolute; top: 0; bottom: 0; width: calc(14 * var(--u)); cursor: ew-resize; }
+.rec-handle.l { left: calc(-12 * var(--u) - 2px); }
+.rec-handle.r { right: calc(-12 * var(--u) - 2px); }
+.rec-box:has(.rec-handle.l:hover) { border-left-color: var(--text); }
+.rec-box:has(.rec-handle.r:hover) { border-right-color: var(--text); }
 
-/* Narrow: the name column keeps the face or the agent mark. The foot puts the label over the strip. */
+/* Narrow: the name column keeps the face or the agent mark. */
 .rec.narrow :is(.rec-lane-name, .rec-id, .sk-state) { display: none; }
 .rec.narrow .rec-lane.k-worker .rec-name { padding-left: calc(16 * var(--u)); }
-.rec.narrow .rec-foot { height: calc(120 * var(--u)); flex-direction: column; }
-.rec.narrow .rec-foot-name { flex: 0 0 calc(40 * var(--u)); }
-.rec.narrow .rec-foot-name { width: 100%; flex-direction: row; border-right: 0; border-bottom: 1px solid var(--rule); }
-.rec.narrow .rec-window { flex: 1; min-width: 0; }
-.rec.narrow .rec-range { flex: 0 0 calc(240 * var(--u)); border-top: 0; border-left: 1px solid var(--rule); }
 
 /* A Host block's head, as Crew frames a Host: on --head, a rule above it. */
 .rec-host { background: var(--head); border-top: 1px solid var(--rule-strong); border-bottom: 1px solid var(--rule); box-sizing: border-box; cursor: default; }

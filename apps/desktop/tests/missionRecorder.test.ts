@@ -357,24 +357,12 @@ test("a task's end changes no lane, no group and no order", () => {
   assert.deepEqual(keys(done, M.joinSet(set, done, NOW - 15 * MIN, NOW, NOW)), keys(open, set));
 });
 
-test("the navigator: a scale with room for both handles; hour ticks on the local hour, day ticks on local midnight, one label every 56 px or more", () => {
+test("the navigator: a scale with room for both handles", () => {
   const DAY = 24 * HOUR;
   const sc = M.navScale(NOW - 30 * DAY, NOW, 932, 16, 16);
   assert.equal(sc.x(NOW - 30 * DAY), 16, "the reach starts after the left handle's room");
   assert.equal(sc.x(NOW), 916, "now leaves the right handle's room");
   assert.equal(Math.round(sc.ms(466)), NOW - 15 * DAY);
-  // 30 days on 900 px: 2-day steps at local midnight, with the date.
-  const offset = -6 * HOUR;
-  const days = M.navTicks(NOW - 30 * DAY, NOW, 900, 56, offset);
-  assert.equal(days[1].at - days[0].at, 2 * DAY);
-  assert.ok(days.length >= 14 && days.length <= 16, `${days.length} day ticks`);
-  assert.ok(days.every((d) => d.day && (d.at + offset) % DAY === 0));
-  assert.ok((days[1].at - days[0].at) / (30 * DAY) * 900 >= 56);
-  // 12 hours on 900 px: hour steps on the local hour; midnight takes the date.
-  const hours = M.navTicks(NOW - 12 * HOUR, NOW, 900, 56, offset);
-  assert.ok(hours.every((d) => (d.at + offset) % HOUR === 0));
-  assert.deepEqual(hours.filter((d) => d.day).map((d) => d.at), hours.filter((d) => (d.at + offset) % DAY === 0).map((d) => d.at));
-  assert.ok((hours[1].at - hours[0].at) / (12 * HOUR) * 900 >= 56);
 });
 
 // ---- Density at a wide window ----
@@ -600,11 +588,7 @@ test("a shorter span takes a longer window down to its length; a window moved fr
   assert.equal(M.navGrow(7 * DAY, 8 * DAY), Infinity);
 });
 
-test("the box shows the window's length when it is at least as wide as the text", () => {
-  // "15m" at 11 px: about 31 px of text.
-  assert.equal(M.lenFits(12, 3, 11), false, "a box at its least width hides it");
-  assert.equal(M.lenFits(60, 3, 11), true);
-  assert.equal(M.lenFits(40, "2d 5h".length, 11), false);
+test("a length in its parts", () => {
   assert.deepEqual(M.durParts(15 * MIN), { d: 0, h: 0, m: 15, s: 0 });
   assert.deepEqual(M.durParts(3 * HOUR), { d: 0, h: 3, m: 0, s: 0 });
 });
@@ -955,7 +939,7 @@ test("Recorder keeps each Host's face when selection changes and lanes redraw", 
       skipperFace: (scope: string) => new Element("face", `${bound}:${scope}`),
     },
     "../tree": { treeSections: () => [{ projects: [{ name: "web" }] }] },
-  }, { document: { createElement: () => ({ getContext: () => null }) }, requestAnimationFrame: () => 1, localStorage: { getItem: () => null } }, "");
+  }, { document: { createElement: () => ({ getContext: () => null }), createElementNS: () => new Element() }, getComputedStyle: () => ({ getPropertyValue: () => "" }), requestAnimationFrame: () => 1, localStorage: { getItem: () => null } }, "");
   const parent = new Element();
   const recorder = createRecorder({ parent, search: new Element(), appZoom: () => 1, hosts: () => hosts, focusBoard() {} });
   recorder.show(null);
