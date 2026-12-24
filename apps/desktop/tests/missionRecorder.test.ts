@@ -797,6 +797,8 @@ test("history: after a ledger change, the read for the tasks' history takes the 
 });
 
 test("Recorder keeps each Host's face when selection changes and lanes redraw", () => {
+  let scrollEvent = () => {};
+  let nextFrame = () => {};
   class Element {
     children: Element[] = [];
     dataset: Record<string, string> = {};
@@ -817,7 +819,7 @@ test("Recorder keeps each Host's face when selection changes and lanes redraw", 
     parent?: Element;
     remove() { if (this.parent) this.parent.children = this.parent.children.filter((child) => child !== this); }
     hasAttribute() { return false; }
-    addEventListener() {}
+    addEventListener(type: string, fn: () => void) { if (type === "scroll") scrollEvent = fn; }
     findAll(cls: string): Element[] {
       return [...(this.cls === cls ? [this] : []), ...this.children.flatMap((child) => child.findAll(cls))];
     }
@@ -833,8 +835,14 @@ test("Recorder keeps each Host's face when selection changes and lanes redraw", 
       try { return fn(); } finally { bound = previous; }
     },
   }));
+  let builds = 0, totals = 0, ticks = 0;
   const { createRecorder } = moduleFromSource("../src/workspace/missionControl/recorder.ts", {
-    "./recorderModel": M,
+    "./recorderModel": {
+      ...M,
+      buildLanes: (...args: Parameters<typeof M.buildLanes>) => { builds++; return M.buildLanes(...args); },
+      sumsOf: (...args: Parameters<typeof M.sumsOf>) => { totals++; return M.sumsOf(...args); },
+      ticks: (...args: Parameters<typeof M.ticks>) => { ticks++; return M.ticks(...args); },
+    },
     "../../diagnostics/stalls": { step: (_name: string, fn: () => void) => fn() },
     "../../appearance/agentIcon": { agentKind: () => "claude", agentProgram: () => true },
     "../../app/state": { S: { projects: [] }, sessions },
@@ -855,7 +863,7 @@ test("Recorder keeps each Host's face when selection changes and lanes redraw", 
       skipperFace: (scope: string) => new Element("face", `${bound}:${scope}`),
     },
     "../tree": { treeSections: () => [{ projects: [{ name: "web" }] }] },
-  }, { document: { createElement: () => ({ getContext: () => null }), createElementNS: () => new Element() }, getComputedStyle: () => ({ getPropertyValue: () => "" }), requestAnimationFrame: () => 1, localStorage: { getItem: () => null } }, "");
+  }, { document: { createElement: () => ({ getContext: () => null }), createElementNS: () => new Element() }, getComputedStyle: () => ({ getPropertyValue: () => "" }), requestAnimationFrame: (fn: () => void) => { nextFrame = fn; return 1; }, localStorage: { getItem: () => null, setItem() {} } }, "");
   const parent = new Element();
   const recorder = createRecorder({ parent, search: new Element(), appZoom: () => 1, hosts: () => hosts, focusBoard() {} });
   recorder.show(null);
@@ -870,6 +878,24 @@ test("Recorder keeps each Host's face when selection changes and lanes redraw", 
     assert.equal(bound, selected);
   }
   assert.deepEqual(initial, ["0:web", "1:web"]);
+  const beforeMove = builds;
+  for (const cmd of ["left", "zoom-in", "end"]) recorder.run(cmd);
+  assert.equal(builds, beforeMove);
+  assert.deepEqual(faces(), initial);
+  hosts[1].gen++;
+  recorder.run("zoom-out");
+  assert.equal(builds, beforeMove + hosts.length);
+
+  const [scroll] = parent.findAll("rec-scroll");
+  scroll.clientHeight = 24;
+  recorder.draw();
+  const beforeScroll = [builds, totals, ticks];
+  assert.deepEqual(faces(), ["0:web"]);
+  scroll.scrollTop = 116;
+  scrollEvent();
+  nextFrame();
+  assert.deepEqual(faces(), ["1:web"]);
+  assert.deepEqual([builds, totals, ticks], beforeScroll);
 });
 
 test("quiet lanes: a lane with no working, waiting or task in the window hides; a busy lane and a head with a busy worker stay", () => {

@@ -302,6 +302,8 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   let heights: number[] = [];
   /** The start of the reach: the session log's retention, from each Host's `log_days`. */
   let reachStart = Date.now() - M.LOG_DAYS * DAY;
+  let retentionDays: (number | undefined)[] = [];
+  let oldestStart = Infinity;
   /** The lit lane, or the lit block's key. */
   let lit: string | null = null;
   /** The lit block's lane, so the light falls back to it when the row goes. */
@@ -567,8 +569,8 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   /** What the lanes show, in every Host, so an unchanged tick does not rebuild them. */
   function signature(): string {
     const per = dom.hosts().map((hst) => [hst.key, hst.up, hst.gen, logs.get(hst.key)?.version ?? 0, hst.up && hst.within(() => {
-      const ss = [...sessions.values()].map((s) => [s.id, s.state, s.started_at, s.name, s.title, s.label, s.foreground_program, s.waiting_cause, s.program_status?.kind, s.program_status?.msg, s.program_status?.stalled, s.skipper, s.coordinator, s.agent_exit, s.was?.agent, s.cwd]);
-      return [ss, ledgerRows().length, ledgerGen, S.projects.map((p) => [p.name, p.fleet])];
+      const ss = [...sessions.values()].map((s) => [s.id, s.state, s.started_at, s.name, s.title, s.label, s.foreground_program, s.waiting_cause, s.program_status?.kind, s.program_status?.msg, s.program_status?.stalled, s.skipper, s.coordinator, s.agent_exit, s.was?.agent, s.cwd, s.command, s.role, !!s.resume, !!s.peek]);
+      return [ss, ledgerRows().length, ledgerGen, groups(), S.projects.map((p) => [p.name, p.worktrees.map((w) => w.path)])];
     })]);
     // The zoom and the width change the grid: a change lays it out again.
     return JSON.stringify([per, search.value, z(), root.clientWidth, scroll.clientHeight]);
@@ -623,8 +625,8 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     framed = hosts.length > 1 || (hosts.length === 1 && !hosts[0].up);
     const all: M.Lane[] = [];
     marks.clear();
-    const starts: number[] = [];
-    const days: (number | undefined)[] = [];
+    oldestStart = Infinity;
+    retentionDays = [];
     for (const hst of hosts) {
       if (!hst.up) continue;
       const key = framed ? hst.key : "";
@@ -635,9 +637,9 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
         for (const r of rows) {
           const at = Date.parse(r.sent_at);
           if (Number.isNaN(at)) continue;
-          starts.push(at);
+          oldestStart = Math.min(oldestStart, at);
         }
-        days.push(c?.log?.log_days ?? undefined);
+        retentionDays.push(c?.log?.log_days ?? undefined);
         const hd = held.get(hst.key)!;
         const live = [...sessions.values()].filter((s) => !s.peek);
         const liveKeys = new Set(live.map((s) => M.runKey(s.id, s.started_at)));
@@ -667,10 +669,9 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     for (const x of marks.values()) marksByLane.set(x.mark.lane, [...(marksByLane.get(x.mark.lane) ?? []), x.mark]);
     for (const l of all) {
       for (const r of l.runs) {
-        starts.push(r.start);
+        oldestStart = Math.min(oldestStart, r.start);
       }
     }
-    reachStart = M.reachOf(days, now, Math.min(now, ...starts));
   }
 
   /** Each lane's tasks as the sums count them. A hand-off counts for its sender. */
@@ -1090,11 +1091,13 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     const now = Date.now();
     const sig = signature();
     const sweep = win.follow && now - lastSweep >= SWEEP && !hover;
-    if (force || sweep || sig !== dataSig) {
+    const rebuildModel = force || sweep || sig !== dataSig;
+    if (rebuildModel || full) {
       if (sig !== dataSig) dataGen++;
       dataSig = sig;
       if (sweep) full = true;
-      rebuild(now);
+      if (rebuildModel) rebuild(now);
+      reachStart = M.reachOf(retentionDays, now, oldestStart);
       updateSet(now);
       drawLines(now);
       readLogs(now);
@@ -1104,7 +1107,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   /** The person moved the window: the set is worked out again at once. */
   function moved() {
     full = true;
-    draw(true);
+    draw();
   }
 
   let firstDrawn = 0;
@@ -1127,24 +1130,31 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     readFonts();
     root.classList.toggle("narrow", narrow());
     root.style.setProperty("--name-w", `${nameW()}px`);
-    const top = scroll.scrollTop;
-    const vh = scroll.clientHeight || 800;
-    drawnHeight = vh;
+    drawnHeight = scroll.clientHeight || 800;
     drawnWidth = scroll.clientWidth;
     drawnZoom = z();
-    firstDrawn = lines.length;
-    lastDrawn = -1;
-    const keep = new Set<string>();
     const { start, end } = M.range(win, now);
     const tw = timeW();
-    const least = M.minBar(end - start);
     sums = M.sumsOf(lanes, sumTasks(now), start, end, now);
     if (!margin) {
       fitLabel(now);
-      flowLanes = [];
       flowTw = tw;
       flowStrip = strip.clientWidth || 1;
     }
+    paintRows(start, end, now, tw, margin);
+    drawSends(start, end, now, tw, M.minBar(end - start), margin);
+    drawAxis(start, end, tw, now, margin);
+    drawNav(now);
+  }
+
+  function paintRows(start: number, end: number, now: number, tw: number, margin: number, refill = false) {
+    const top = scroll.scrollTop;
+    const vh = drawnHeight;
+    const least = M.minBar(end - start);
+    firstDrawn = lines.length;
+    lastDrawn = -1;
+    const keep = new Set<string>();
+    if (!margin) flowLanes = [];
     for (let i = 0; i < lines.length; i++) {
       if (tops[i] + heights[i] < top - vh || tops[i] > top + 2 * vh) continue;
       if (i < firstDrawn) firstDrawn = i;
@@ -1152,6 +1162,10 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       const l = lines[i];
       keep.add(l.key);
       let n = nodes.get(l.key);
+      if (n && refill) {
+        if (l.kind === "lane") flowLanes.push({ n, lane: l.lane });
+        continue;
+      }
       if (!n) {
         const el = h("div", "rec-line");
         el.dataset.key = l.key;
@@ -1203,9 +1217,6 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       n.el.remove();
       nodes.delete(k);
     }
-    drawSends(start, end, now, tw, least, margin);
-    drawAxis(start, end, tw, now, margin);
-    drawNav(now);
   }
 
   // ---- Send ticks ----
@@ -1288,7 +1299,9 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   };
 
   const axisLabels = new Map<number, HTMLElement>();
+  let drawnAxis = { start: 0, end: 0, tw: 1, now: 0 };
   function drawAxis(start: number, end: number, tw: number, now: number, margin = 0) {
+    drawnAxis = { start, end, tw, now };
     const step = M.tickStep(end - start);
     const span = end - start;
     const x = (ms: number) => ((ms - start) / span) * tw;
@@ -1921,7 +1934,8 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     if (lastDrawn < firstDrawn ||
         (firstDrawn > 0 && top - tops[firstDrawn] < height / 2) ||
         (lastDrawn < lines.length - 1 && tops[lastDrawn] + heights[lastDrawn] - (top + height) < height / 2)) {
-      drawLines(Date.now());
+      const { start, end, tw, now } = drawnAxis;
+      traceStep("recorder.draw", () => paintRows(start, end, now, tw, 0, true));
     }
   }
   scroll.addEventListener("scroll", () => {
