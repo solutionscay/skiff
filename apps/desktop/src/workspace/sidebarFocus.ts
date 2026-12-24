@@ -71,7 +71,33 @@ const HOVERED = HOVERABLE.split(", ").map((x) => `${x}:hover`).join(", ");
   const side = $<HTMLElement>("sidebar-scroll");
   side.addEventListener("mousemove", (e) => (pointer = [e.clientX, e.clientY]));
   side.addEventListener("mouseleave", () => (pointer = null));
-  side.addEventListener("mouseout", (e) => (e.target as HTMLElement).closest?.(".hover")?.classList.remove("hover"));
+  // Every move, over the whole window: a redraw can hide the row's own mouseout, and the class would stay.
+  window.addEventListener("mousemove", (e) => {
+    const at = e.target as HTMLElement;
+    if (stand && !stand.contains(at)) dropStand();
+    endRest(at);
+  }, true);
+}
+
+/** The row that has the `hover` class. */
+let stand: HTMLElement | null = null;
+
+function dropStand() {
+  stand?.classList.remove("hover");
+  stand = null;
+}
+
+/** After a drag (rowDrag.ts) the rows show no hover until the pointer goes from the row it rests on to another place. */
+let rest: HTMLElement | null | undefined;
+
+function endRest(at: HTMLElement) {
+  const body = document.body;
+  if (!body.classList.contains("drag-rest")) return;
+  const row = at.closest?.<HTMLElement>(".session-row, .project-row, .tree-head") ?? null;
+  if (rest === undefined || (rest && !rest.isConnected)) rest = row;
+  if (row && row === rest) return;
+  rest = undefined;
+  body.classList.remove("drag-rest");
 }
 
 /**
@@ -84,7 +110,10 @@ function restoreHover() {
   if (!pointer) return;
   const side = $<HTMLElement>("sidebar-scroll");
   if (side.querySelector(HOVERED)) return;
-  document.elementFromPoint(...pointer)?.closest(HOVERABLE)?.classList.add("hover");
+  const row = document.elementFromPoint(...pointer)?.closest<HTMLElement>(HOVERABLE) ?? null;
+  if (row !== stand) dropStand();
+  stand = row;
+  stand?.classList.add("hover");
 }
 
 export function restoreFocus(side: HTMLElement, activeKey: string | undefined, caret: Caret | null, near: string[]) {

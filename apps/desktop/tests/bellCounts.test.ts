@@ -95,6 +95,7 @@ function skipperRow(counts: { need: number; working: number }) {
   };
   const sessions = new Map<string, any>([[skipper.id, skipper]]);
   const globals = {
+    window: { addEventListener() {} },
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     requestAnimationFrame: (run: () => void) => run(), performance: { now: () => 0 }, console,
     HTMLInputElement: class {}, HTMLButtonElement: class {}, HTMLSelectElement: class {},

@@ -1,8 +1,12 @@
 /**
  * The mouse gesture of a row drag in the side panel (treeDrag.ts, skipperDrag.ts).
  * A press that does not move stays a click. Esc cancels. The caller decides where
- * a drag can land and what the release does.
+ * a drag can land and what the release does. A drag moves a row and nothing else:
+ * the current row and the keys go back to where they were before the press.
  */
+import { currentRow, onFocusedHost } from "../app/keyboard";
+import { S } from "../app/state";
+import { pageRoute } from "../platform/invoke";
 import { treeDrag } from "./tree";
 
 interface RowDrag<D> {
@@ -20,9 +24,32 @@ interface RowDrag<D> {
   cancel: () => void;
 }
 
+/**
+ * Notes the current row and what has the keys. The result puts both back. The
+ * press has already switched to its row's Host: a place of another Host stays out.
+ */
+function notePlace() {
+  const entry = pageRoute()?.entry;
+  const { roveKey, roveAt } = S;
+  const keys = document.activeElement as HTMLElement | null;
+  const inList = !!keys?.closest?.("#sidebar-scroll");
+  return () => {
+    if (pageRoute()?.entry !== entry) return;
+    S.roveKey = roveKey;
+    S.roveAt = roveAt;
+    // A row can be drawn again between the press and the drag: then its new row takes the keys.
+    const to = inList ? (keys!.isConnected && onFocusedHost(keys!) ? keys : currentRow()) : keys?.isConnected && keys !== document.body ? keys : null;
+    if (to && to !== document.activeElement) to.focus({ preventScroll: true });
+    // A terminal that takes the keys can move the current row.
+    S.roveKey = roveKey;
+    S.roveAt = roveAt;
+  };
+}
+
 /** Starts listening at the press `down`. `source` is what the drag moves. */
 export function rowDrag<D>(down: MouseEvent, source: HTMLElement, o: RowDrag<D>) {
   const sy = down.clientY;
+  const putBack = notePlace();
   let drop: D | null = null;
   let ghost: HTMLElement | null = null;
   let active = false;
@@ -52,12 +79,16 @@ export function rowDrag<D>(down: MouseEvent, source: HTMLElement, o: RowDrag<D>)
     window.addEventListener("click", swallow, true);
     setTimeout(() => window.removeEventListener("click", swallow, true), 0);
     document.body.classList.remove("dragging-tree");
+    // The pointer rests on the dropped row: no hover there until it goes to another one (sidebarFocus.ts).
+    document.body.classList.add("drag-rest");
     source.classList.remove("dragging");
     ghost?.remove();
     const d = drop;
     drop = null;
     o.mark(null);
     active = treeDrag.active = false;
+    // Before the caller draws the list again: the redraw keeps the row that has the keys.
+    putBack();
     return d;
   };
   const up = () => {

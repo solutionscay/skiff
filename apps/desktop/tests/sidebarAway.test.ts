@@ -102,6 +102,7 @@ function app() {
   ]) sessions.set(s.id, s);
   const tallies = new Map<string, number>();
   const globals = {
+    window: { addEventListener() {} },
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     requestAnimationFrame: (run: () => void) => run(), performance: { now: () => 0 }, console,
     HTMLInputElement: class {}, HTMLButtonElement: class {}, HTMLSelectElement: class {},

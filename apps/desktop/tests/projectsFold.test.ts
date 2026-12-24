@@ -84,6 +84,7 @@ function app(stored = new Map<string, string>(), loose = ["web", "api"]) {
     return project ? { project, worktree: project.worktrees[0] } : null;
   };
   const globals = {
+    window: { addEventListener() {} },
     localStorage: { getItem: (k: string) => stored.get(k) ?? null, setItem: (k: string, v: string) => stored.set(k, v) },
     requestAnimationFrame: (run: () => void) => run(),
     performance: { now: () => 0 },

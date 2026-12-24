@@ -103,6 +103,8 @@ body.kbd #sidebar-scroll .project-row:has(> .project-pick.current:focus) { outli
 
 /* Drag a project or a fleet: a 2px line where it lands, or a frame around the row it joins. */
 body.dragging-tree, body.dragging-tree * { cursor: grabbing !important; user-select: none; }
+/* After a drag the row under the pointer does not light: it would look selected. */
+body.drag-rest #sidebar-scroll { --hover: transparent; }
 #sidebar-scroll .dragging { opacity: 0.4; }
 #sidebar-scroll .drop-before { box-shadow: inset 0 2px 0 var(--text); }
 #sidebar-scroll .drop-after { box-shadow: inset 0 -2px 0 var(--text); }

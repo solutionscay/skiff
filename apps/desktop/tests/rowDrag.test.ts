@@ -14,6 +14,9 @@ class El {
   parent: El | null = null;
   style: Record<string, string> = {};
   hidden = false;
+  isConnected = true;
+  onFocus: (() => void) | null = null;
+  focus() { this.onFocus?.(); }
   box = boxAt(0);
   classList = {
     add: (...c: string[]) => c.forEach((x) => this.cls.add(x)),
@@ -77,6 +80,7 @@ function page() {
   };
   const document = {
     body,
+    activeElement: null as El | null,
     elementFromPoint: () => under,
     querySelector: (s: string) => body.querySelector(s),
     querySelectorAll: (s: string) => body.querySelectorAll(s),
@@ -116,7 +120,7 @@ function page() {
     setTimeout: (run: () => void, ms: number) => timers.push({ run, ms }),
   };
   const dom = { h: (_tag: string, cls = "", text = "") => new El(cls, text) };
-  return { body, scroll, listeners, timers, treeDrag, fire, key, clickReaches, clean, ghost, log, note, globals, dom, over: (el: El | null) => (under = el) };
+  return { document, body, scroll, listeners, timers, treeDrag, fire, key, clickReaches, clean, ghost, log, note, globals, dom, over: (el: El | null) => (under = el) };
 }
 
 // ---- The tree
@@ -357,15 +361,20 @@ function skippers(o: { can?: boolean; scopes?: (string | null)[] } = {}) {
     return r;
   });
   const moved: unknown[][] = [];
+  const S = { roveKey: "one" as string | null, roveAt: null };
+  const host = { entry: 1 };
   const mod = moduleFromSource("../src/workspace/skipperDrag.ts", {
     "../app/renderRequest": { render: (...args: unknown[]) => pg.note(`render(${args.join()})`) },
     "../app/hostCaps": { hostCan: (cap: string) => cap === "skipper_config" && o.can !== false },
     "../ui/dom": pg.dom,
     "./skipperOrder": { moveSkipper: (...args: unknown[]) => (pg.note("moveSkipper"), moved.push(args)) },
     "./tree": { treeDrag: pg.treeDrag },
+    "../app/state": { S },
+    "../app/keyboard": { onFocusedHost: () => true, currentRow: () => rows.find((r) => r.dataset.scope === S.roveKey) },
+    "../platform/invoke": { pageRoute: () => ({ entry: host.entry }) },
   }, pg.globals, "");
   const down = (i = 1, y = 90, more: object = {}) => mod.dragSkipper(ev(10, y, more), rows[i], rows[i].dataset.scope, `name${i}`);
-  return { ...pg, list, rows, moved, mod, down };
+  return { ...pg, list, rows, moved, mod, down, S, host };
 }
 
 test("skippers: a press that does not move stays a click, and its release does not render", () => {
@@ -501,4 +510,27 @@ test("skippers: Esc cancels at the capture stage, before and during the drag; an
   assert.deepEqual(u.log, ["render(skippers-order) active=false body=false ghost=false listeners=0"]);
   assert.equal(u.timers.length, 0);
   u.clean(u.rows[1]);
+});
+
+test("skippers: a drag leaves the current row and the keys as they were, but not across Hosts", () => {
+  for (const [how, from] of [["drop", "terminal"], ["same place", "terminal"], ["Escape", "row"], ["other Host", "terminal"]] as const) {
+    const t = skippers();
+    const terminal = new El("xterm-helper-textarea");
+    for (const e of [terminal, ...t.rows]) e.onFocus = () => (t.document.activeElement = e);
+    const before = from === "row" ? t.rows[2] : terminal;
+    before.focus();
+    t.down(1, 90);
+    // The press gives the dragged row the keys and makes it the current one.
+    t.rows[1].focus();
+    t.S.roveKey = "fleet:F";
+    t.over(how === "same place" ? t.rows[1] : t.rows[3]);
+    t.fire("mousemove", ev(50, 230));
+    if (how === "other Host") t.host.entry = 2;
+    if (how === "Escape") t.key("Escape");
+    else t.fire("mouseup", {});
+    const stays = how === "other Host";
+    assert.equal(t.S.roveKey, stays ? "fleet:F" : "one", how);
+    assert.equal(t.document.activeElement, stays ? t.rows[1] : before, how);
+    t.clean(t.rows[1]);
+  }
 });

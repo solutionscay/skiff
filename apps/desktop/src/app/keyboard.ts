@@ -142,7 +142,7 @@ export function listItems(): HTMLElement[] {
 }
 
 /** A row of the focused Host. A pinned Skipper's row (skippersView.ts) is in no Host section and names its Host. */
-function onFocusedHost(x: HTMLElement): boolean {
+export function onFocusedHost(x: HTMLElement): boolean {
   if (x.closest(".sk-pinned")) return !x.dataset.hostEntry || Number(x.dataset.hostEntry) === activeEntry();
   return !x.closest(".host-section") || !!x.closest(".focused-host");
 }
