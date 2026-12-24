@@ -116,11 +116,10 @@ export function attachPointer(missionState: BoardState, canvas: HTMLElement, roo
     applyView();
   }
 
-  /** The board as it opens: full size, from the top, scrolled only as far as the lit card needs. */
+  /** The board as it opens: full size, from the top, with Admiral in view. The first move of the light scrolls. */
   function openView() {
     missionState.view = { x: 0, y: 0, z: appZoom() };
     applyView();
-    panTo(missionState.lit);
   }
 
   function zoomBy(f: number, px = canvas.clientWidth / 2, py = canvas.clientHeight / 2) {
