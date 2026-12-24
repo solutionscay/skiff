@@ -1,5 +1,3 @@
-<h1 align="center"><img src="docs/crew.svg" width="880" alt="Skiff, with the crew: Admiral and five Skippers"></h1>
-
 <p align="center">
   <a href="https://github.com/solutionscay/skiff/releases/latest"><img src="https://img.shields.io/github/v/release/solutionscay/skiff?include_prereleases&label=release" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/solutionscay/skiff" alt="MIT license"></a>
@@ -7,19 +5,23 @@
 </p>
 
 <!-- hero: headline and tagline match the skiff-web home hero; the image is local; check with scripts/hero-sync.py -->
-<h3 align="center">The multi-agent coding terminal.</h3>
+<h1 align="center">Give one order. The crew does the rest.</h1>
 
-<p align="center">Run Claude Code, Codex and other agents in parallel. They send each other tasks and report back.</p>
+<p align="center">Run your coding agents together in one desktop window. Give the job to Admiral, the agent that divides the work and reports back to you.</p>
 
-<p align="center"><a href="https://skiff.solutionscay.com/"><img src="docs/readme/mission-control.webp" width="1600" alt="Skiff Mission control, the Crew view, with made-up projects. The Hosts nimbus and granite each have Admiral at the top, two project Skippers below it and a card for each worker; the third Host, lantern, starts below them. The workers are blue: they work. In granite, the migration 0042 card is amber: it waits for approval. The top bar shows Waiting 1, and the panel under the board shows the approval prompt."></a></p>
+<p align="center">
+  <a href="https://skiff.solutionscay.com/"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/hero-evening.webp">
+    <img src="docs/readme/hero-morning.webp" width="880" alt="Admiral and five colorful Skippers sail past a harbor town in a wooden boat.">
+  </picture></a>
+</p>
 <!-- /hero -->
 
 Skiff is a terminal app for coding agents, on Linux and macOS. You code with Claude Code,
 Codex and other agents in its panes, many at once, across projects and Git worktrees.
 Each pane shows what its agent needs: a bell when it asks for approval, a flag when it
-finished a turn out of sight. Admiral, the Skiff agent, hands tasks to your other agents
-and to project Skippers, and collects their results in a ledger. Any agent can do the
-same with the `skiff` command.
+finished a turn out of sight. Admiral records tasks and results in a ledger. Any agent
+can do the same with the `skiff` command.
 
 ## Philosophy
 
@@ -31,8 +33,10 @@ Sessions outlive the window. `skiffd`, a daemon, owns every terminal. Close the 
 and the agents keep running.
 
 Skiff stays out of your agents' setup. It installs no hooks or plugins. It reads a
-session's state from its screen and from the program in front of the terminal. All
-settings live in one file, `projects.toml`.
+session's state from its screen and from the program in front of the terminal.
+Each Host keeps its projects, agents and log settings in `projects.toml` in its Skiff
+config folder. The app saves keyboard shortcuts, appearance and Open with
+settings in `client.toml` in the local Skiff config folder.
 
 ## Install
 
