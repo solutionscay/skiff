@@ -1,4 +1,4 @@
-import { accepts, hostFields, pageRoute } from "../platform/invoke";
+import { accepts, hostFields, invokeAt, pageRoute, routeOf, type HostRoute } from "../platform/invoke";
 /**
  * The selected Host's schedules (#262, `schedules@2`), each with its newest
  * runs. Read with the ledger: a run, an edit and a pause each change the
@@ -89,12 +89,21 @@ export async function loadSchedules() {
   render("ledger");
 }
 
-/** `skiff schedule ARGS` on the Host, then a new read. Throws the CLI's line. */
-export async function scheduleCall(args: string[]): Promise<void> {
+/**
+ * `skiff schedule ARGS` on the Host of `on`, then a new read. Throws the CLI's
+ * line. `on` is the Host the schedule was drawn from: a change of Host while a
+ * dialog or a call is open never moves the call to the new Host. A new
+ * connection to the same Host is still that Host.
+ */
+export async function scheduleCall(args: string[], on: HostRoute | null = pageRoute()): Promise<void> {
+  if (!on) return void (await hostInvoke("schedules", "schedule_call", { args }));
+  const live = routeOf(on.entry);
+  if (!live || live.host !== on.host || live.endpoint !== on.endpoint) throw new Error("The Host changed. The page subscribes again.");
   try {
-    await hostInvoke("schedules", "schedule_call", { args });
+    await invokeAt(live, "schedule_call", { args });
   } finally {
-    await loadSchedules();
+    // Another Host on screen: this one's schedules load when it comes back.
+    if (pageRoute()?.entry === on.entry) await loadSchedules();
   }
 }
 

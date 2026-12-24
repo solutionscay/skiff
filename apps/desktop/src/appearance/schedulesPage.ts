@@ -14,9 +14,9 @@
  */
 import { S } from "../app/state";
 import { hostCan, hostInvoke } from "../app/hostCaps";
+import { pageRoute, type HostRoute } from "../platform/invoke";
 import { type MessageKey, t } from "../i18n";
 import { ctxMenu } from "../ui/contextMenu";
-import { confirmAction } from "../ui/confirm";
 import { smallButton, textBox } from "../ui/controls";
 import { h } from "../ui/dom";
 import type { MenuEntry } from "../ui/menu";
@@ -26,6 +26,7 @@ import { fleetSkipperName, lastWord, tag, targetText } from "../workspace/ledger
 import { dateTime, parseUtc } from "../i18n/time";
 import { skipperFace } from "../workspace/skipperFace";
 import { treeSections } from "../workspace/tree";
+import { confirmDelete, scheduleAct, scheduleActs, type ScheduleAct } from "../workspace/scheduleActions";
 import { loadSchedules, scheduleCall, schedules, targetProject, type Schedule } from "../workspace/scheduleStore";
 import { sectionHead } from "./rowTable";
 import { fileSize } from "./taskTypes";
@@ -72,11 +73,11 @@ interface SchedulesCtx {
 const empty = (): Draft => ({ name: "", cron: "0 9 * * *", owner: "grand" });
 
 /** Runs a change, then redraws. A refusal shows as the page's error line. */
-async function run(st: SchedulesState, ctx: SchedulesCtx, args: string[]): Promise<boolean> {
+async function run(st: SchedulesState, ctx: SchedulesCtx, call: () => Promise<unknown>): Promise<boolean> {
   try {
-    await scheduleCall(args);
+    const done = await call();
     st.error = null;
-    return true;
+    return done !== false;
   } catch (e) {
     st.error = String(e);
     return false;
@@ -84,6 +85,9 @@ async function run(st: SchedulesState, ctx: SchedulesCtx, args: string[]): Promi
     ctx.render();
   }
 }
+
+/** Run now, Pause, Resume or Delete on the Host the page was drawn from. */
+const act = (st: SchedulesState, ctx: SchedulesCtx, s: Schedule, a: ScheduleAct, on: HostRoute | null) => run(st, ctx, () => scheduleAct(s, a, on));
 
 export function schedulesPage(st: SchedulesState, ctx: SchedulesCtx): HTMLElement {
   const main = h("div", "set-main");
@@ -128,6 +132,7 @@ function nextRun(s: Schedule): string {
 }
 
 function listTable(st: SchedulesState, ctx: SchedulesCtx): HTMLElement {
+  const on = pageRoute();
   const table = h("div", "set-table g-sched");
   table.setAttribute("role", "table");
   const cols = h("div", "set-row set-cols");
@@ -148,11 +153,12 @@ function listTable(st: SchedulesState, ctx: SchedulesCtx): HTMLElement {
     const last = h("span", "c-last");
     if (s.last) last.append(h("i", `d ${TONE[s.last]}`), h("span", "", lastWord(s.last)));
     const end = h("span", "c-end c-acts");
-    const now = smallButton(t("schedules.runNow"), () => void run(st, ctx, ["run-now", s.name]));
+    const { runNow, pause } = scheduleActs(s, on);
+    const now = smallButton(runNow.label, () => void act(st, ctx, s, runNow.act, on));
     now.disabled = s.open;
     end.append(
       now,
-      smallButton(s.paused_at ? t("schedules.resume") : t("schedules.pause"), () => void run(st, ctx, [s.paused_at ? "resume" : "pause", s.name])),
+      smallButton(pause.label, () => void act(st, ctx, s, pause.act, on)),
       smallButton(t("schedules.edit"), () => {
         st.editing = s.uid;
         st.error = null;
@@ -160,7 +166,7 @@ function listTable(st: SchedulesState, ctx: SchedulesCtx): HTMLElement {
         ctx.render();
       }),
     );
-    const rm = smallButton(t("table.remove"), () => void remove(st, ctx, s), { icon: rune("indicators-minus"), danger: true, label: t("schedules.deleteTitle", { name: s.name }) });
+    const rm = smallButton(t("table.remove"), () => void remove(st, ctx, s, on), { icon: rune("indicators-minus"), danger: true, label: t("schedules.deleteTitle", { name: s.name }) });
     end.append(rm);
     row.append(lead, h("span", "c-name", s.name), words, target, h("span", "c-mono", s.next ? nextRun(s) : t("schedules.paused")), last, end);
     table.append(row);
@@ -168,10 +174,9 @@ function listTable(st: SchedulesState, ctx: SchedulesCtx): HTMLElement {
   return table;
 }
 
-async function remove(st: SchedulesState, ctx: SchedulesCtx, s: Schedule) {
-  const ok = await confirmAction({ title: t("schedules.deleteTitle", { name: s.name }), body: t("schedules.deleteBody"), action: t("schedules.delete") });
-  if (!ok) return;
-  if (await run(st, ctx, ["rm", s.name])) {
+async function remove(st: SchedulesState, ctx: SchedulesCtx, s: Schedule, on: HostRoute | null) {
+  if (!(await confirmDelete(s))) return;
+  if (await act(st, ctx, s, "rm", on)) {
     st.editing = null;
     ctx.render();
   }
@@ -370,6 +375,7 @@ function whenEnd(st: SchedulesState, ctx: SchedulesCtx, cron: string): HTMLEleme
 }
 
 function editPage(main: HTMLElement, head: HTMLElement, st: SchedulesState, ctx: SchedulesCtx, s: Schedule | null) {
+  const on = pageRoute();
   const d: Draft = s ? { name: s.name, cron: s.cron, owner: skipperScope(s.owner ?? "grand") } : (st.draft ??= empty());
   const back = h("button", "set-back", `‹ ${t("settings.tab.schedules")}`) as HTMLButtonElement;
   back.type = "button";
@@ -385,11 +391,11 @@ function editPage(main: HTMLElement, head: HTMLElement, st: SchedulesState, ctx:
     const acts = h("div", "set-head-acts");
     // Run now saves the field in edit, as leaving the page does, then starts
     // the run and goes back to the list, which shows it. A refusal stays here.
-    const now = smallButton(t("schedules.runNow"), async () => {
+    const { runNow, pause } = scheduleActs(s, on);
+    const now = smallButton(runNow.label, async () => {
       (document.activeElement as HTMLElement | null)?.blur();
       await st.saving;
-      const name = schedules.find((x) => x.uid === s.uid)?.name ?? s.name;
-      if (!(await run(st, ctx, ["run-now", name]))) return;
+      if (!(await act(st, ctx, s, runNow.act, on))) return;
       st.editing = null;
       st.draft = null;
       st.whenError = null;
@@ -398,8 +404,8 @@ function editPage(main: HTMLElement, head: HTMLElement, st: SchedulesState, ctx:
     now.disabled = s.open;
     acts.append(
       now,
-      smallButton(s.paused_at ? t("schedules.resume") : t("schedules.pause"), () => void run(st, ctx, [s.paused_at ? "resume" : "pause", s.name])),
-      smallButton(t("schedules.deleteDots"), () => void remove(st, ctx, s), { danger: true }),
+      smallButton(pause.label, () => void act(st, ctx, s, pause.act, on)),
+      smallButton(t("schedules.deleteDots"), () => void remove(st, ctx, s, on), { danger: true }),
     );
     head.append(acts);
   }
@@ -417,14 +423,14 @@ function editPage(main: HTMLElement, head: HTMLElement, st: SchedulesState, ctx:
     if (s) {
       // A project in a fleet shows as its fleet's Skipper: the next save stores the fleet.
       const owner = s.target === "skipper" && d.owner !== s.owner && !flags.includes("--skipper") ? ["--skipper", d.owner] : [];
-      await run(st, ctx, ["edit", s.name, ...flags, ...owner]);
+      await run(st, ctx, () => scheduleCall(["edit", s.uid, ...flags, ...owner], on));
       // A rename keeps the page on the same schedule: it goes by uid.
       return;
     }
     st.draft = d;
     if (!d.name) return ctx.render();
     const args = ["add", d.name, "--cron", d.cron, "--to", "skipper", "--skipper", d.owner];
-    if (await run(st, ctx, args)) {
+    if (await run(st, ctx, () => scheduleCall(args, on))) {
       st.editing = schedules.find((x) => x.name === d.name)?.uid ?? null;
       st.draft = null;
       ctx.render();

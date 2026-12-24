@@ -814,6 +814,11 @@ export function createSettings(onAgents: (a: AgentInfo[]) => void, onClose: () =
       if (tab === "images") root.querySelector<HTMLInputElement>(".img-page .lib-search")?.focus();
       else if (tab !== "appearance") root.querySelector<HTMLButtonElement>(".set-agent .c-on:not(:disabled)")?.focus();
     },
+    /** Settings › Schedules at one schedule's page. */
+    openSchedule(uid: string) {
+      Object.assign(sched, schedulesState(), { editing: uid });
+      void settings.open("schedules");
+    },
     close,
     /** The native menu runs its accelerators here, not through the keydown above. */
     runKey: (a: Action) => !root.hidden && runKey(a),

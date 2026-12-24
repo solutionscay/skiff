@@ -93,6 +93,12 @@ export const clockTime = (ms: number) => fmt("time", hm()).format(ms);
 /** A wall-clock time with no zone, such as a cron time on the Host: "09:00" or "9:00 AM". */
 export const wallClock = (hour: number, minute: number) => fmt("time", hm(), true).format(Date.UTC(2000, 0, 1, hour, minute));
 
+/** A weekday by its cron number, 0 for Sunday: "Mon", or "Monday" with `long`. */
+export const weekdayWord = (day: number, long: boolean) => fmt(long ? "dayLong" : "dayShort", { weekday: long ? "long" : "short" }, true).format(Date.UTC(2000, 0, 2 + day));
+
+/** "Mon, Wed and Fri", as the app language lists. */
+export const listWords = (words: string[]) => new Intl.ListFormat(locale(), { type: "conjunction" }).format(words);
+
 /** "Nov 17". */
 export const shortDate = (ms: number) => fmt("date", { month: "short", day: "numeric" }).format(ms);
 
@@ -128,14 +134,6 @@ export function recentWhen(ms: number, now = Date.now()): string {
   if (days === 0) return clockTime(ms);
   if (days === 1) return t("time.yesterday", { time: clockTime(ms) });
   return dateTime(ms);
-}
-
-/** A time ahead: today "14:05", this week "Wed 14:05", else "Nov 17". */
-export function aheadWhen(ms: number, now = Date.now()): string {
-  const days = -daysAgo(ms, now);
-  if (days === 0) return clockTime(ms);
-  if (days > 0 && days < 7) return weekdayTime(ms);
-  return shortDate(ms);
 }
 
 /** Unix ms of a UTC stamp such as `2026-11-11T01:30:00Z`. NaN for any other text. */

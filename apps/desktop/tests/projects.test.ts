@@ -199,7 +199,7 @@ function hostModules(caps: string[], S: any, sessions: Map<string, any>, dataPla
       "../app/state": { S, sessions },
       "../app/skiffAgent": skiffAgent,
     },
-    { Promise, JSON, Map, Set, document: { getElementById: () => null, addEventListener() {} } },
+    { Promise, JSON, Map, Set, setInterval() {}, document: { getElementById: () => null, addEventListener() {} } },
     "\nimport { rows } from \"./ledgerStore\";\nexports.rowsNow = () => rows; exports.errorNow = () => error;",
   );
   return { skiffAgent, ledger, asked };

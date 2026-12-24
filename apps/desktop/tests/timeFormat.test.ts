@@ -42,10 +42,6 @@ test("today shows the time, yesterday says so, older shows the date", () => {
   assert.equal(T.recentWhen(AT - 86_400_000, now), "Yesterday 15:05");
   assert.equal(T.recentWhen(AT - 3 * 86_400_000, now), "Nov 14, 15:05");
   assert.equal(T.compactWhen(AT - 3 * 86_400_000, now), "Nov 14");
-  // Ahead: today the time, this week the weekday, later the date.
-  assert.equal(T.aheadWhen(AT, now - 3 * 3_600_000), "15:05");
-  assert.equal(T.aheadWhen(AT + 86_400_000, now), "Wed 15:05");
-  assert.equal(T.aheadWhen(AT + 9 * 86_400_000, now), "Nov 26");
 });
 
 test("near midnight the day is the zone's day, not the UTC day", () => {

@@ -18,32 +18,32 @@
 
 /* Quiet. The fill is a rounded shape inside the button's full click area: 28px high at most, 2px in from the sides. */
 :where(.nx, .gear, .host-cell, .update-badge, .update-x, .head-btn, .tree-head-add, .wt-plus, .sel-clear, .status-copy, .find-btn,
-  .lg-fold, .lg-ico, .sr-back, .set-back, .set-reveal, .set-form-act, .sk-chev, .tc-tool, .tc-mode, .tc-swatch.all, .img-btn,
+  .lg-fold, .lg-ico, .sc-more, .sr-back, .set-back, .set-reveal, .set-form-act, .sk-chev, .tc-tool, .tc-mode, .tc-swatch.all, .img-btn,
   .fp-crumb, .fp-hidden, .cp-btn, .hp-act, .rec-quiet, .mission-zoom button, .mission-panel-head .fold) {
   position: relative; isolation: isolate; border: 0 solid transparent; border-radius: var(--radius); background-color: transparent; color: var(--text-3); cursor: pointer;
 }
 :where(.nx, .gear, .host-cell, .update-badge, .update-x, .head-btn, .tree-head-add, .wt-plus, .sel-clear, .status-copy, .find-btn,
-  .lg-fold, .lg-ico, .sr-back, .set-back, .set-reveal, .set-form-act, .sk-chev, .tc-tool, .tc-mode, .tc-swatch.all, .img-btn,
+  .lg-fold, .lg-ico, .sc-more, .sr-back, .set-back, .set-reveal, .set-form-act, .sk-chev, .tc-tool, .tc-mode, .tc-swatch.all, .img-btn,
   .fp-crumb, .fp-hidden, .cp-btn, .hp-act, .rec-quiet, .mission-zoom button, .mission-panel-head .fold)::before {
   content: ""; position: absolute; z-index: -1; border-radius: var(--radius);
   top: max(0px, calc((100% - 28 * var(--u)) / 2)); bottom: max(0px, calc((100% - 28 * var(--u)) / 2)); left: calc(2 * var(--u)); right: calc(2 * var(--u));
 }
 /* An icon button: a rounded square in the middle of its click area. */
-:where(.gear, .head-btn:not(.head-split), .tree-head-add, .wt-plus, .status-copy, .find-btn, .lg-fold, .lg-ico, .tc-tool, .update-x, .mission-zoom button, .mission-panel-head .fold)::before {
+:where(.gear, .head-btn:not(.head-split), .tree-head-add, .wt-plus, .status-copy, .find-btn, .lg-fold, .lg-ico, .sc-more, .tc-tool, .update-x, .mission-zoom button, .mission-panel-head .fold)::before {
   top: 50%; bottom: auto; left: 50%; right: auto; width: min(28 * var(--u), 100% - 2 * var(--u)); height: min(28 * var(--u), 100% - 2 * var(--u)); transform: translate(-50%, -50%);
 }
 :where(.nx, .gear, .host-cell, .update-badge, .update-x, .head-btn, .tree-head-add, .wt-plus, .sel-clear, .status-copy, .find-btn,
-  .lg-fold, .lg-ico, .sr-back, .set-back, .set-reveal, .set-form-act, .sk-chev, .tc-tool, .tc-mode, .tc-swatch.all, .img-btn,
+  .lg-fold, .lg-ico, .sc-more, .sr-back, .set-back, .set-reveal, .set-form-act, .sk-chev, .tc-tool, .tc-mode, .tc-swatch.all, .img-btn,
   .fp-crumb, .fp-hidden, .cp-btn, .hp-act, .rec-quiet, .mission-zoom button, .mission-panel-head .fold):is(:hover:not(:disabled), .hover, .on, [aria-expanded="true"], [aria-pressed="true"]) { color: var(--text); }
 :where(.nx, .gear, .host-cell, .update-badge, .update-x, .head-btn, .tree-head-add, .wt-plus, .sel-clear, .status-copy, .find-btn,
-  .lg-fold, .lg-ico, .sr-back, .set-back, .set-reveal, .set-form-act, .sk-chev, .tc-tool, .tc-mode, .tc-swatch.all, .img-btn,
+  .lg-fold, .lg-ico, .sc-more, .sr-back, .set-back, .set-reveal, .set-form-act, .sk-chev, .tc-tool, .tc-mode, .tc-swatch.all, .img-btn,
   .fp-crumb, .fp-hidden, .cp-btn, .hp-act, .rec-quiet, .mission-zoom button, .mission-panel-head .fold):is(:hover:not(:disabled), .hover, .on, [aria-expanded="true"], [aria-pressed="true"])::before { background-color: var(--btn-fill); }
 /* Pressed: the fill gets stronger. The app's press tint would paint the whole click area. */
 :is(.nx, .gear, .host-cell, .update-badge, .update-x, .head-btn, .tree-head-add, .wt-plus, .sel-clear, .status-copy, .find-btn,
-  .lg-fold, .lg-ico, .sr-back, .set-back, .set-reveal, .set-form-act, .sk-chev, .tc-tool, .tc-mode, .tc-swatch.all, .img-btn,
+  .lg-fold, .lg-ico, .sc-more, .sr-back, .set-back, .set-reveal, .set-form-act, .sk-chev, .tc-tool, .tc-mode, .tc-swatch.all, .img-btn,
   .fp-crumb, .fp-hidden, .cp-btn, .hp-act, .rec-quiet, .mission-zoom button, .mission-panel-head .fold):active:not(:disabled) { background-image: none; }
 :where(.nx, .gear, .host-cell, .update-badge, .update-x, .head-btn, .tree-head-add, .wt-plus, .sel-clear, .status-copy, .find-btn,
-  .lg-fold, .lg-ico, .sr-back, .set-back, .set-reveal, .set-form-act, .sk-chev, .tc-tool, .tc-mode, .tc-swatch.all, .img-btn,
+  .lg-fold, .lg-ico, .sc-more, .sr-back, .set-back, .set-reveal, .set-form-act, .sk-chev, .tc-tool, .tc-mode, .tc-swatch.all, .img-btn,
   .fp-crumb, .fp-hidden, .cp-btn, .hp-act, .rec-quiet, .mission-zoom button, .mission-panel-head .fold):active:not(:disabled)::before { background-color: var(--btn-fill-2); }
 /* The search: the one soft field of the top bar, 32px high inside the full bar height. */
 .search::before { content: ""; position: absolute; z-index: -1; inset: calc((100% - 32 * var(--u)) / 2) 0; border-radius: var(--radius); background: var(--field); }
@@ -76,12 +76,12 @@
 
 /* Disabled, the same everywhere */
 :where(.nx, .gear, .host-cell, .update-badge, .update-x, .head-btn, .tree-head-add, .wt-plus, .sel-clear, .status-copy, .find-btn,
-  .lg-fold, .lg-ico, .sr-back, .set-back, .set-reveal, .set-form-act, .set-form-go, .sk-chev, .tc-tool, .tc-mode, .tc-swatch.all, .img-btn,
+  .lg-fold, .lg-ico, .sc-more, .sr-back, .set-back, .set-reveal, .set-form-act, .set-form-go, .sk-chev, .tc-tool, .tc-mode, .tc-swatch.all, .img-btn,
   .fp-crumb, .fp-hidden, .cp-btn, .hp-act, .rec-quiet, .mission-zoom button, .mission-panel-head .fold,
   .ctl-btn, .confirm-cancel, .confirm-act, .welcome-actions button, .welcome-primary, .peek-open, .head-resume, .sel-open):disabled { opacity: 0.45; cursor: default; }
 
 /* One icon size. The icons share one stroke: the icon set's own. */
-:where(.nx, .gear, .host-cell, .update-badge, .head-btn, .tree-head-add, .wt-plus, .status-copy, .find-btn, .lg-fold, .lg-ico, .tc-tool, .img-btn,
+:where(.nx, .gear, .host-cell, .update-badge, .head-btn, .tree-head-add, .wt-plus, .status-copy, .find-btn, .lg-fold, .lg-ico, .sc-more, .tc-tool, .img-btn,
   .ctl-btn, .confirm-cancel, .confirm-act, .welcome-actions button, .welcome-primary) > svg { width: var(--btn-ico); height: var(--btn-ico); flex-shrink: 0; }
 
 /* Small round corners: tags and key caps that are not a kbd. Fields outside a table cell. */

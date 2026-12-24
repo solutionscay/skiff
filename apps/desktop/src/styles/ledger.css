@@ -26,7 +26,7 @@ body.ledger-keys .cell.focused::after { display: none; }
 .lg-fold { width: calc(16 * var(--u)); height: calc(20 * var(--u)); flex-shrink: 0; margin-right: calc(-4 * var(--u)); padding: 0; display: grid; place-items: center; }
 /* In the header the chevron fills a rail-wide cell, flush with the right edge: it does not move when the panel folds. */
 .lg-head .lg-fold { width: calc(28 * var(--u)); height: auto; align-self: stretch; margin-right: calc(-16 * var(--u)); }
-.lg-fold svg, .lg-ico svg, .sc-chev svg, .sr-back svg { width: calc(9 * var(--u)); height: calc(9 * var(--u)); }
+.lg-fold svg, .lg-ico svg, .sr-back svg { width: calc(9 * var(--u)); height: calc(9 * var(--u)); }
 /* Folded: a rail with the chevron on a header-high cell, and the amber count under it. */
 #ledger.folded { width: calc(28 * var(--u)); }
 .lg-rail { width: calc(28 * var(--u)); display: flex; flex-direction: column; align-items: center; }
@@ -107,12 +107,12 @@ body.ledger-keys .cell.focused::after { display: none; }
 .lg-row.need.lit, body:not(.ledger-keys) .lg-row.need.shown { background-color: color-mix(in srgb, var(--state-waiting) 32%, var(--item)); }
 
 /* A section label: Working, Open, Finished, a series' Runs. The quiet words of the tree's Projects head: space above, no line. */
-.lg-sec, .sc-cols {
+.lg-sec {
   height: calc(28 * var(--u)); margin-top: calc(12 * var(--u)); padding: 0 calc(16 * var(--u));
   display: flex; align-items: center;
   font-size: calc(11px * var(--zoom, 1)); font-weight: 600; color: var(--text-3);
 }
-.lg-list > :is(.lg-sec, .sc-cols):first-child { margin-top: calc(4 * var(--u)); }
+.lg-list > .lg-sec:first-child { margin-top: calc(4 * var(--u)); }
 .lg-empty { padding: calc(12 * var(--u)) calc(16 * var(--u)); font-size: calc(13px * var(--zoom, 1)); color: var(--text-dim); white-space: normal; }
 
 /* A row that left, while it fades out (ledgerMotion.ts). */
@@ -135,31 +135,46 @@ body.ledger-keys .cell.focused::after { display: none; }
 .lg-tab[hidden] { display: none; }
 .lg-tab-n { font: calc(11px * var(--zoom, 1)) var(--mono); color: var(--text-dim); }
 
-/* The Schedules list. One schedule: the mark of its last run, the name and the next run; under them when it runs, for whom,
-   and the last outcome. Space parts the schedules, no line. */
-.sc-cols { gap: calc(12 * var(--u)); padding-right: calc(36 * var(--u)); }
-.sc-cols > :first-child { flex: 1; }
-.lg-row.sc-row { height: calc(56 * var(--u)); }
-.sc-row > .lg-mark { align-self: flex-start; margin-top: calc(8 * var(--u)); }
-.sc-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.sc-line { height: calc(20 * var(--u)); display: flex; align-items: center; gap: calc(8 * var(--u)); min-width: 0; }
-.sc-line > * { flex-shrink: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sc-name { flex: 1 1 auto; min-width: 0; font-weight: 600; color: var(--text); }
-.sc-next { font-size: calc(12px * var(--zoom, 1)); font-variant-numeric: tabular-nums; color: var(--text-2); }
-.sc-sub { font-size: calc(12px * var(--zoom, 1)); color: var(--text-3); }
-.sc-target { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: calc(4 * var(--u)); }
-.sc-target-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.sc-last { color: var(--text-dim); }
-.sc-last.run { color: var(--state-working); }
-.sc-last.bad { color: var(--error-text); }
-.sc-chev { width: calc(12 * var(--u)); flex-shrink: 0; display: grid; place-items: center; color: var(--text-dim); }
-.sc-row.paused :is(.sc-name, .sc-next, .sc-sub) { color: var(--text-dim); }
+/* The Schedules list. A schedule is the Skippers row (skippers.css): 80px, a 48px face, and three lines from one left edge:
+   the name, when it runs, its state. */
+.lg-row.sc-row { height: calc(80 * var(--u)); gap: calc(12 * var(--u)); padding-left: calc(10 * var(--u)); }
+.sc-face { width: calc(48 * var(--u)); height: calc(48 * var(--u)); flex-shrink: 0; display: grid; place-items: center; }
+/* No Skipper gets it: the project's letters, or a prompt sign, on a square with the face's edge. */
+.sc-face > :is(.lg-tag, svg) { width: calc(40 * var(--u)); height: calc(40 * var(--u)); border-radius: var(--radius-l); }
+.sc-face > .lg-tag { font-size: calc(15px * var(--zoom, 1)); }
+.sc-face > svg { padding: calc(10 * var(--u)); color: var(--text-3); background: var(--hover); }
+.sc-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: calc(1 * var(--u)); }
+.sc-text > * { min-width: 0; }
+.sc-name { font-size: calc(16px * var(--zoom, 1)); font-weight: 600; line-height: calc(21 * var(--u)); letter-spacing: -0.01em; color: var(--text); overflow: hidden; text-overflow: ellipsis; }
+.sc-when { font-size: calc(13px * var(--zoom, 1)); line-height: calc(18 * var(--u)); color: var(--text-3); overflow: hidden; text-overflow: ellipsis; }
+.sc-row.lit .sc-when { color: var(--text-2); }
+.sc-state { display: flex; align-items: center; gap: calc(4 * var(--u)); font-size: calc(12px * var(--zoom, 1)); line-height: calc(18 * var(--u)); font-weight: 500; font-variant-numeric: tabular-nums; color: var(--text-3); }
+.sc-state > :first-child { width: calc(12 * var(--u)); height: calc(12 * var(--u)); flex-shrink: 0; }
+.sc-state > .lg-dot { width: calc(8 * var(--u)); height: calc(8 * var(--u)); margin: 0 calc(2 * var(--u)); }
+.sc-state .busy > svg { display: block; width: 100%; height: 100%; }
+.sc-state-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.sc-state b { font-weight: 600; }
+.sc-state.run { color: var(--state-working); }
+.sc-state.bad :is(svg, b) { color: var(--error-text); }
+.paused :is(.sc-name, .sc-when, .sc-state) { color: var(--text-dim); }
+.paused .sc-face { opacity: .45; }
+/* The ⋯: on the hovered row, the lit row, and the row whose menu is open. Hidden, it takes no room from the lines. */
+.sc-more { width: calc(28 * var(--u)); height: calc(28 * var(--u)); padding: 0; flex-shrink: 0; display: grid; place-items: center; }
+.sc-row > .sc-more { display: none; margin: 0 calc(-8 * var(--u)) 0 calc(-4 * var(--u)); }
+.sc-row:is(:hover, .lit) > .sc-more, .sc-row > .sc-more[aria-expanded="true"] { display: grid; }
+.sc-row:has(> .sc-more[aria-expanded="true"]):not(.lit) { background-color: var(--hover); }
+/* The CLI's line for an action that failed, by its schedule. */
+.sc-err { padding: calc(6 * var(--u)) calc(16 * var(--u)) calc(12 * var(--u)) calc(70 * var(--u)); font-size: calc(12px * var(--zoom, 1)); line-height: calc(16 * var(--u)); color: var(--error-text); white-space: normal; overflow-wrap: anywhere; }
+.lg-list:focus { outline: none; }
 
-/* A schedule's series: the head over the runs, on the same two lines. */
-.sr-head { min-height: calc(56 * var(--u)); flex-shrink: 0; display: grid; grid-template-columns: calc(20 * var(--u)) minmax(0, 1fr) auto; grid-template-rows: calc(20 * var(--u)) auto; align-content: center; column-gap: calc(8 * var(--u)); align-items: center; padding: calc(8 * var(--u)) calc(16 * var(--u)) calc(8 * var(--u)) calc(12 * var(--u)); }
-.sr-back { grid-row: 1 / span 2; width: calc(20 * var(--u)); height: 100%; padding: 0; display: grid; place-items: center; }
-.sr-name { grid-row: 1; grid-column: 2; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(13px * var(--zoom, 1)); font-weight: 600; color: var(--text); }
-.sr-next { grid-row: 1; grid-column: 3; font-size: calc(12px * var(--zoom, 1)); font-variant-numeric: tabular-nums; color: var(--text-2); }
-.sr-when { grid-row: 2; grid-column: 2 / span 2; min-width: 0; line-height: calc(20 * var(--u)); font-size: calc(12px * var(--zoom, 1)); color: var(--text-3); }
-.sr-when .skipper-face { vertical-align: calc(-4 * var(--u)); margin-right: calc(4 * var(--u)); }
+/* A schedule's series: the way back, then the list's row as a head, with the target in words and the buttons on the same left edge. */
+.sr-head { flex-shrink: 0; padding: calc(4 * var(--u)) calc(16 * var(--u)) calc(16 * var(--u)) calc(10 * var(--u)); }
+.sr-back { height: calc(28 * var(--u)); padding: 0 calc(8 * var(--u)) 0 calc(4 * var(--u)); display: inline-flex; align-items: center; gap: calc(6 * var(--u)); font-size: calc(12px * var(--zoom, 1)); }
+.sr-who { display: flex; align-items: flex-start; gap: calc(12 * var(--u)); margin-top: calc(8 * var(--u)); }
+.sr-who > .sc-face { margin-top: calc(5 * var(--u)); }
+/* The head has the room for the whole name and the whole sentence. */
+.sr-who :is(.sc-name, .sc-when) { white-space: normal; overflow-wrap: anywhere; }
+.sr-target { font-size: calc(12px * var(--zoom, 1)); line-height: calc(18 * var(--u)); color: var(--text-3); overflow-wrap: anywhere; }
+.sr-acts { display: flex; align-items: center; gap: calc(8 * var(--u)); margin-top: calc(11 * var(--u)); }
+.sr-who .sc-err { padding: calc(8 * var(--u)) 0 0; }
 .lg-row.sr-run.bad .lg-pane { color: var(--error-text); }

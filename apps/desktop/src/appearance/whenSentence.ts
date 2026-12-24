@@ -4,7 +4,8 @@
  * `crates/skiff-client/src/schedule/when.rs`; keep the two in step. A cron
  * line no shape shows is Custom.
  */
-import { hour12, wallClock } from "../i18n/time";
+import { t } from "../i18n";
+import { hour12, listWords, wallClock, weekdayWord } from "../i18n/time";
 
 /** Weekdays as a bit set on cron numbers: bit 0 is Sunday. */
 export const ALL_DAYS = 0x7f;
@@ -168,4 +169,38 @@ export function weekOf(days: number, at: At): When {
   if (days === MON_FRI) return { kind: "weekday", at };
   if (days === ALL_DAYS) return { kind: "day", at };
   return { kind: "week", days, at };
+}
+
+/**
+ * When a cron line runs, in the app's words and clock: "Every day at 3:30 AM".
+ * `other`: the Host's words, for a cron line no words here show.
+ */
+export function whenWords(cron: string, other: string): string {
+  const w = fromCron(cron);
+  switch (w.kind) {
+    case "day":
+      return t("schedules.runs.day", { at: hhmm(w.at) });
+    case "weekday":
+      return t("schedules.runs.weekday", { at: hhmm(w.at) });
+    case "week": {
+      const days = WEEK.map(([n]) => n).filter((n) => w.days & (1 << n));
+      return t("schedules.runs.week", { days: listWords(days.map((n) => weekdayWord(n, days.length === 1))), at: hhmm(w.at) });
+    }
+    case "month":
+      return t("schedules.runs.month", { days: w.day, at: hhmm(w.at) });
+    case "interval": {
+      const every = w.minutes === 60 ? t("schedules.runs.hourly") : t("schedules.runs.every", { every: w.minutes < 60 ? t("schedules.everyMin", { n: w.minutes }) : t("schedules.everyHour", { n: w.minutes / 60 }) });
+      const hours = w.window ? `${hhmm([w.window[0], 0])}–${hhmm([w.window[1], 0])}` : "";
+      const days = w.days === ALL_DAYS ? "" : w.days === MON_FRI ? t("schedules.monFri") : WEEK.filter(([n]) => w.days & (1 << n)).map(([n]) => weekdayWord(n, false)).join(", ");
+      return [every, hours, days].filter(Boolean).join(", ");
+    }
+    case "custom": {
+      // A fixed time on listed days of the month: "15 9 1,15 * *".
+      const [m, h, dom, month, dow] = w.cron.split(" ");
+      const at = [num(h ?? "", 23), num(m ?? "", 59)];
+      const days = (dom ?? "").split(",").map((d) => num(d, 31));
+      if (at[0] === null || at[1] === null || month !== "*" || dow !== "*" || days.some((d) => !d)) return other;
+      return t("schedules.runs.month", { days: listWords(days.map(String)), at: hhmm(at as At) });
+    }
+  }
 }

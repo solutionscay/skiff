@@ -70,6 +70,7 @@ const FIXED_SHORTCUTS: FixedShortcut[] = [
   ["section.sessionList", "fixed.list.menu", "Menu / Shift+F10"],
   ["section.ledger", "fixed.ledger.step", "↑ / ↓"],
   ["section.ledger", "fixed.ledger.open", "Enter"],
+  ["section.ledger", "fixed.ledger.menu", "Menu / Shift+F10"],
   ["section.ledger", "fixed.ledger.back", "Esc"],
   ["section.missionControl", "fixed.mission.move", "↑ / ↓ / ← / →"],
   ["section.missionControl", "fixed.mission.go", "Enter"],

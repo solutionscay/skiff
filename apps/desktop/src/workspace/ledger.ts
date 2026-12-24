@@ -1,5 +1,8 @@
 import { tabIcon } from "../ui/tabIcons";
-import { accepts, type HostRoute } from "../platform/invoke";
+import { accepts, pageRoute, type HostRoute } from "../platform/invoke";
+import { settings } from "../app/panels";
+import { ctxMenu } from "../ui/contextMenu";
+import type { MenuEntry } from "../ui/menu";
 import { animate } from "./ledgerMotion";
 import { still } from "../ui/motion";
 /**
@@ -24,8 +27,8 @@ import { still } from "../ui/motion";
  *
  * A click on a row does the main action for its state: open the pane or the
  * result. A live pane opens in the Skipper split, so the Skipper view stays. Small icons at the right edge do the rest, only when they apply:
- * the pane or the result. The panel never writes: only Skipper changes rows.
- * No row has a menu. The rows come read-only from the selected Host
+ * the pane or the result. The panel never writes a task: only Skipper changes rows.
+ * A schedule has a menu and buttons: Run now, Pause, Edit and Delete. No task row has one. The rows come read-only from the selected Host
  * (`ledger@1`), again on each change to its ledger. A result shows in the
  * page's own viewer, read by the Host from its row: no path opens here.
  *
@@ -61,12 +64,13 @@ import type { Action } from "../app/keys";
 import { h, setAttr, setHidden, setText } from "../ui/dom";
 import { scopeFleet, scopeName } from "./model";
 import { keepRow } from "./selection";
-import { revealSession } from "./view";
+import { refocusTerminal, revealSession } from "./view";
 import { ledgerAllWork, setLedgerAllWork, workspaceName, workspaceOpen } from "./profile";
 import { language, t, tn } from "../i18n";
 import { byUid, error, generation, ledgerRows, ledgerTitle, ledgerWorkTitle, loaded, loadLedger as loadRows, titleOf, type Entry } from "./ledgerStore";
-import { loadSchedules, scheduleError, scheduleGeneration, schedules, targetScope } from "./scheduleStore";
-import { scheduleView, shownSchedules } from "./ledgerSchedules";
+import { loadSchedules, scheduleError, scheduleGeneration, schedules, targetScope, type Schedule } from "./scheduleStore";
+import { actInPane, confirmDelete, scheduleActGeneration, scheduleActs, type ScheduleAct } from "./scheduleActions";
+import { scheduleClock, scheduleView, shownSchedules } from "./ledgerSchedules";
 import { hostCan } from "../app/hostCaps";
 import { faceMark, hasFace, markSlot, stateMark } from "./ledgerMarks";
 import { faceSig } from "./skipperFace";
@@ -96,7 +100,7 @@ function setTab(next: Tab) {
   if (tab === next) return;
   tab = next;
   series = null;
-  lit = null;
+  lit = litNext = null;
   try {
     localStorage.setItem(TAB_KEY, next);
   } catch {
@@ -110,9 +114,77 @@ const scheduleTab = () => tab === "schedules" && hostCan("schedules");
 
 function openSeries(uid: string | null) {
   series = uid;
-  lit = null;
+  lit = litNext = null;
   render();
   if (keys) requestAnimationFrame(light);
+}
+
+/** The schedule whose menu is open: its ⋯ stays on screen. */
+let menuOf: string | null = null;
+function markMenu(uid: string | null) {
+  menuOf = uid;
+  for (const b of document.querySelectorAll<HTMLElement>("#ledger .sc-more")) setAttr(b, "aria-expanded", String(b.dataset.uid === uid));
+}
+
+const sameHost = (on: HostRoute | null) => pageRoute()?.entry === on?.entry;
+
+/** After a menu or a dialog: the keys go to the schedule's row, in a series to its lit run. */
+function toSchedule(s: Schedule, on: HostRoute | null) {
+  if (!sameHost(on) || !scheduleTab() || folded || !ledgerShown()) return refocusTerminal();
+  if (!series) lit = `sc:${s.uid}`;
+  setKeys(true);
+  light();
+}
+
+/** A schedule's menu. `all`: with Run now and Pause; the ⋯ of a series leaves them to its buttons. */
+function scheduleMenu(s: Schedule, on: HostRoute | null, x: number, y: number, all: boolean) {
+  const { runNow, pause, remove } = scheduleActs(s, on);
+  const pick = (run: () => void) => () => {
+    markMenu(null);
+    toSchedule(s, on);
+    run();
+  };
+  const entries: MenuEntry[] = [
+    ...(all ? [runNow, pause].map((a) => ({ label: a.label, disabled: a.off, run: pick(() => void actInPane(s, a.act, on)) })) : []),
+    { label: t("schedules.editDots"), run: pick(() => sameHost(on) && settings.openSchedule(s.uid)) },
+    { sep: true },
+    { label: remove.label, danger: true, disabled: remove.off, run: pick(() => void removeSchedule(s, on)) },
+  ];
+  // The menu gives the keys to the terminal as it closes: the row takes them after that.
+  ctxMenu.open(x, y, s.name, entries, () => {
+    markMenu(null);
+    queueMicrotask(() => toSchedule(s, on));
+  });
+  if (ctxMenu.isOpen) markMenu(s.uid);
+}
+
+/** Asks, then deletes. The list shows after it, with the keys on the next schedule. */
+async function removeSchedule(s: Schedule, on: HostRoute | null) {
+  const ok = await confirmDelete(s);
+  toSchedule(s, on);
+  if (!ok) return;
+  if (sameHost(on)) {
+    const list = shownSchedules(filter());
+    const i = list.findIndex((x) => x.uid === s.uid);
+    const next = list[i + 1] ?? list[i - 1];
+    litNext = next ? `sc:${next.uid}` : null;
+  }
+  if ((await actInPane(s, "rm", on)) && series === s.uid) {
+    series = null;
+    render();
+  }
+}
+
+/** The menu key: the lit schedule's menu, or the open one's. False in the Tasks tab. */
+function menuKey(): boolean {
+  if (!scheduleTab()) return false;
+  const s = series ? schedules.find((x) => x.uid === series) : null;
+  const el = s ? document.querySelector<HTMLElement>("#ledger .sr-head .sc-more") : rowEls().find((x) => x.dataset.key === lit);
+  if (!el) return true;
+  const r = el.getBoundingClientRect();
+  if (s) scheduleMenu(s, pageRoute(), r.left, r.bottom, true);
+  else el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.left + 24, clientY: r.bottom }));
+  return true;
 }
 export type { Entry };
 
@@ -122,6 +194,10 @@ export function startLedger() {
   panel?.addEventListener("keydown", rowKey);
   void listen<HostRoute>("skiff:ledger-changed", ({ payload }) => { if (accepts(payload)) void loadLedger(); });
   void loadLedger();
+  // The time to the next run moves with no change of the ledger. The same words draw nothing.
+  setInterval(() => {
+    if (!document.hidden && drawn && scheduleTab()) renderLedger();
+  }, 30_000);
 }
 
 /** The coordinator's session the panel sits beside. */
@@ -433,7 +509,7 @@ export function renderLedger() {
     return;
   }
   rowContext = presentationKey();
-  const sig = JSON.stringify([projectionKey(), rowContext, scopeLabel(), filter(), loaded, error, splitChild(), tab, series, scheduleGeneration, hostCan("schedules")]);
+  const sig = JSON.stringify([projectionKey(), rowContext, scopeLabel(), filter(), loaded, error, splitChild(), tab, series, scheduleGeneration, scheduleActGeneration, scheduleTab() ? scheduleClock() : "", pageRoute()?.entry, hostCan("schedules")]);
   let list = panel.querySelector<HTMLElement>(".lg-list");
   let need = panel.querySelector<HTMLElement>(".lg-need");
   const fold = panel.querySelector<HTMLElement>(".lg-head .lg-fold");
@@ -472,6 +548,7 @@ export function renderLedger() {
     }
     head.append(tabs, scope, need, fold);
     list = h("div", "lg-list");
+    list.tabIndex = -1;
     panel.replaceChildren(head, list);
   }
   const n = needing(us);
@@ -484,7 +561,13 @@ export function renderLedger() {
   const move = drawn && loaded && !still();
   const out: HTMLElement[] = [];
   if (onSchedules) {
+    // The rows act on the Host they are drawn from.
+    const on = pageRoute();
     const v = scheduleView(filter(), series, {
+      on,
+      act: (s, a: ScheduleAct) => void actInPane(s, a, on),
+      menu: (s, x, y, all) => scheduleMenu(s, on, x, y, all),
+      menuOf,
       open: (uid) => openSeries(uid),
       back: () => openSeries(null),
       result,
@@ -570,6 +653,8 @@ function setKeys(on: boolean) {
 }
 /** The lit row's uid. */
 let lit: string | null = null;
+/** The row that takes the light when the lit one is gone: the next schedule after a delete. */
+let litNext: string | null = null;
 
 const rowEls = () => [...document.querySelectorAll<HTMLElement>("#ledger .lg-list .lg-row[data-key]:not(.ghost)")];
 
@@ -577,8 +662,12 @@ const rowEls = () => [...document.querySelectorAll<HTMLElement>("#ledger .lg-lis
 function light() {
   const rs = rowEls();
   for (const r of rs) r.classList.remove("lit");
-  const r = rs.find((x) => x.dataset.key === lit) ?? rs.find((x) => x.classList.contains("need")) ?? rs[0];
-  if (!r) return;
+  const r = rs.find((x) => x.dataset.key === lit) ?? rs.find((x) => !!litNext && x.dataset.key === litNext) ?? rs.find((x) => x.classList.contains("need")) ?? rs[0];
+  if (!r) {
+    // No run or no schedule yet: the keys stay in the panel, so the menu key and Esc work.
+    if (scheduleTab()) (document.querySelector<HTMLElement>("#ledger .sr-back") ?? document.querySelector<HTMLElement>("#ledger .lg-list"))?.focus({ preventScroll: true });
+    return;
+  }
   lit = r.dataset.key!;
   r.classList.add("lit");
   r.focus({ preventScroll: true });
@@ -608,14 +697,17 @@ function leave() {
   if (s) panes.get(s.id)?.term.focus();
 }
 
-/** Plain keys on a lit row: the arrows step, Enter clicks, Esc leaves. */
+/** Plain keys on a lit row: the arrows step, Enter clicks, the menu key opens a schedule's menu, Esc leaves. */
 function rowKey(e: KeyboardEvent) {
-  if (!keys || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+  if (!keys || e.ctrlKey || e.altKey || e.metaKey) return;
   const r = (e.target as HTMLElement).closest<HTMLElement>(".lg-row[data-key]");
-  if (!r) return;
-  if (e.key === "ArrowDown" || e.key === "ArrowUp") step(e.key === "ArrowDown" ? 1 : -1);
+  if (!r && !scheduleTab()) return;
+  if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
+    if (!menuKey()) return;
+  } else if (e.shiftKey) return;
+  else if (e.key === "ArrowDown" || e.key === "ArrowUp") step(e.key === "ArrowDown" ? 1 : -1);
   else if (scheduleTab() && series && (e.key === "ArrowLeft" || e.key === "Escape")) openSeries(null);
-  else if (e.key === "Enter") r.click();
+  else if (e.key === "Enter" && r) r.click();
   else if (e.key === "Escape") leave();
   else return;
   e.preventDefault();
@@ -639,6 +731,7 @@ export function ledgerKey(a: Action): boolean {
     else if (a === "list-project") leave();
     // Ctrl+Shift+Enter opens the lit row, as Enter does. No pane to maximize from here.
     else if (a === "maximize") rowEls().find((x) => x.dataset.key === lit)?.click();
+    else if (a === "project-menu") return menuKey();
     else return a === "list-back";
     return true;
   }
