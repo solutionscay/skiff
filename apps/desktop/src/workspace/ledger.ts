@@ -444,7 +444,9 @@ export function renderLedger() {
       b.dataset.tab = id;
       keepKeys(b);
       b.addEventListener("click", () => setTab(id));
-      b.append(h("span", "lg-tab-name", t(id === "tasks" ? "ledger.tabTasks" : "ledger.tabSchedules")), h("span", "lg-tab-n"));
+      const word = h("span", "lg-tab-name tab-word", t(id === "tasks" ? "ledger.tabTasks" : "ledger.tabSchedules"));
+      word.dataset.w = word.textContent ?? "";
+      b.append(word, h("span", "lg-tab-n"));
       tabs.append(b);
     }
     head.append(tabs, scope, need, fold);

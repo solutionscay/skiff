@@ -8,11 +8,11 @@
   src: url(../assets/fonts/inter-latin-vf.woff2) format('woff2');
 }
 /* One scale for both views of the panel, the tree and the Skippers list: the Skiff agent, a name, a row, secondary text. */
-#sidebar-scroll {
+:root {
   --tree-font: "Inter", var(--font); --tr: calc(26 * var(--u));
   --tt-agent: calc(16px * var(--zoom, 1)); --tt-name: calc(15px * var(--zoom, 1)); --tt-row: calc(13px * var(--zoom, 1)); --tt-meta: calc(11px * var(--zoom, 1));
-  font-family: var(--tree-font);
 }
+#sidebar-scroll { font-family: var(--tree-font); }
 #sidebar-scroll .session-row input.rename-session { font-family: var(--tree-font); font-size: calc(13px * var(--zoom, 1)); }
 
 /* Names, one size per level: the Skiff agent 16px, a project 15px, a fleet Skipper 14px, every row under a project 13px. */

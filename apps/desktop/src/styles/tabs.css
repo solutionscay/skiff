@@ -1,0 +1,12 @@
+/* A tab: Tree | Skippers, Tasks | Schedules and Crew | Recorder share this one look.
+   A quiet word on the bar's own ground, with no fill and no side line. The tab that is on has the strong text,
+   semibold, and the 2px bar at its foot. Each bar keeps its own layout and its one bottom rule. */
+:is(.sv-tab, .lg-tab, .mission-view) {
+  background: transparent; color: var(--text-3); cursor: pointer;
+  font: 400 var(--tt-row) var(--tree-font); letter-spacing: 0; text-transform: none;
+}
+:is(.sv-tab, .lg-tab, .mission-view):hover { color: var(--text); }
+:is(.sv-tab, .lg-tab, .mission-view).on { color: var(--text); font-weight: 600; box-shadow: inset 0 -2px 0 var(--sel-bar); }
+/* The word keeps the width of its semibold form, so it does not move when its tab turns on. */
+.tab-word { display: inline-flex; flex-direction: column; align-items: center; }
+.tab-word::after { content: attr(data-w); height: 0; overflow: hidden; visibility: hidden; font-weight: 600; }

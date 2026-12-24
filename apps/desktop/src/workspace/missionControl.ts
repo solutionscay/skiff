@@ -154,7 +154,10 @@ tabs.setAttribute("role", "tablist");
 tabs.setAttribute("aria-label", t("mission.viewAria"));
 const tabFor = new Map<MissionView, HTMLButtonElement>();
 for (const [v, key] of [["crew", "mission.viewCrew"], ["recorder", "mission.viewRecorder"]] as const) {
-  const b = h("button", "mission-view", t(key));
+  const b = h("button", "mission-view");
+  const word = h("span", "tab-word", t(key));
+  word.dataset.w = t(key);
+  b.appendChild(word);
   b.type = "button";
   b.tabIndex = -1;
   b.setAttribute("role", "tab");

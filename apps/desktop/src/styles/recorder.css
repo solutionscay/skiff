@@ -1,11 +1,9 @@
 /* Mission control's Crew | Recorder switch, and the Recorder (#306): one lane for each session, with its states on a time axis. */
 
-/* Crew | Recorder: two tabs at the right of the search, as Tree | Skippers and Tasks | Schedules. The view on has --sel and the 2px bar at its foot. */
-.mission-views { flex-shrink: 0; display: flex; align-self: stretch; border-left: 1px solid var(--rule); }
-.mission-view { display: flex; align-items: center; padding: 0 calc(16 * var(--u)); border: 0; border-right: 1px solid var(--rule); background: var(--item); color: var(--text-3); font: 400 calc(13px * var(--zoom, 1)) var(--font); cursor: pointer; }
+/* Crew | Recorder: two tabs at the right of the search, as Tree | Skippers and Tasks | Schedules. The look of a tab is in tabs.css. */
+.mission-views { flex-shrink: 0; display: flex; align-self: stretch; border-left: 1px solid transparent; }
+.mission-view { display: flex; align-items: center; padding: 0 calc(16 * var(--u)); border: 0; border-right: 1px solid transparent; }
 .mission-view:last-child { border-right: 0; }
-.mission-view:hover { color: var(--text); }
-.mission-view.on { font-weight: 600; color: var(--text); background: var(--sel); box-shadow: inset 0 -2px 0 var(--sel-bar); }
 #topbar .tb-cell.mission-find:has(.mission-views) { padding-right: 0; }
 
 /* While the Recorder shows, the graph's canvas and panel hide. */

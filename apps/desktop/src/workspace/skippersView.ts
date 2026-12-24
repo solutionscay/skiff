@@ -437,7 +437,10 @@ export function renderViewToggle() {
   const bar = $<HTMLElement>("sidebar-view");
   if (!bar.childElementCount) {
     for (const [v, label] of [["tree", t("skippers.tabTree")], ["skippers", t("skippers.tabSkippers")]] as const) {
-      const b = h("button", "sv-tab", label);
+      const b = h("button", "sv-tab");
+      const word = h("span", "tab-word", label);
+      word.dataset.w = label;
+      b.appendChild(word);
       b.type = "button";
       b.tabIndex = -1;
       b.dataset.view = v;
