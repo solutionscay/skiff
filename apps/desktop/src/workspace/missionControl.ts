@@ -38,23 +38,28 @@ import type { Project, SessionInfo } from "../platform/types";
 import { keyLabel } from "../app/keys";
 import { hostCan } from "../app/hostCaps";
 import { hostName, hostPrefix } from "../app/hosts";
-import { skiffAgentName, skiffAgentSession } from "../app/skiffAgent";
+import { skiffAgentName, skiffAgentSession, watcherFailed } from "../app/skiffAgent";
 import { S, sessions } from "../app/state";
 import { h } from "../ui/dom";
 import { type Entry, ledgerRows, ledgerTitle } from "./ledger";
-import { fuzzy, taskTitle } from "./model";
+import { generation as ledgerGeneration } from "./ledgerStore";
+import { agentKind } from "../appearance/agentIcon";
+import { agentName, fuzzy, taskTitle } from "./model";
+import { sessionsOf } from "./layout";
+import { childrenNote, reported, statusNote } from "./programStatus";
 import * as G from "./missionLayout";
 import { worktreeLines } from "./sidebarLines";
 import { treeSections } from "./tree";
-import { t, tn } from "../i18n";
-import { matchText, sinceText } from "./missionControl/model";
+import { language, t, tn } from "../i18n";
+import { clockTime } from "../i18n/time";
+import { matchText, sinceAt, sinceText } from "./missionControl/model";
 import { createFaces } from "./missionControl/faces";
 import { clearEdges, drawEdges, type Edge, mountEdges } from "./missionControl/edges";
 import { focusConnection, orderedConnections, titleOfHost, type Connection } from "../app/connections";
 import { hostIcon } from "../app/hostsPanel";
 import { hostCounts, liveRoute } from "../app/attention";
 import { closeMission } from "./missionMotion";
-import { indexLedger, type LedgerIndex } from "./missionControl/state";
+import { failed, indexLedger, type LedgerIndex } from "./missionControl/state";
 import { createPersistence } from "./missionControl/persistence";
 import { createRenderer } from "./missionControl/render";
 import { createPanel } from "./missionControl/panel";
@@ -188,6 +193,7 @@ function showView() {
     draw();
   } else {
     recorder.hide();
+    crewOrder = "";
     draw();
     openView();
     light(missionState.lit, false);
@@ -331,6 +337,8 @@ const stateWord = (s: SessionInfo) => t(s.state === "working" ? "state.working" 
 type HostFrame = ReturnType<typeof createFrame>;
 const frames = new Map<number, HostFrame>();
 const targets = new Map<string, { frame: HostFrame; id: string }>();
+let crewOrder = "";
+let crewSize = "";
 const keyOf = (entry: number, id: string) => JSON.stringify([entry, id]);
 
 function createFrame(c: Connection) {
@@ -365,7 +373,10 @@ function createFrame(c: Connection) {
       return k && k.x + k.w / 2 < r.x + r.w / 2 ? -1 : 1;
     },
   });
-  return { c, state, key, el, head, body, panel, detail, renderer, route: routeOf(c.entry)!, wants: { open: 0, least: 0 }, room: -1 };
+  return {
+    c, state, key, el, head, body, panel, detail, renderer, route: routeOf(c.entry)!, wants: { open: 0, least: 0 }, room: -1,
+    projects: null as Project[] | null, themes: null as typeof S.themes | null,
+  };
 }
 
 function drawHostHead({ c, head }: HostFrame) {
@@ -453,39 +464,62 @@ function drawCrew() {
   for (const c of connections) if (!frames.has(c.entry)) frames.set(c.entry, createFrame(c));
   const ordered = connections.map(c => frames.get(c.entry)!);
   const old = missionState.placed.cards.get(missionState.lit ?? "");
-  targets.clear();
-  missionState.cards.clear();
-  missionState.clusters.clear();
-  missionState.placed.cards.clear();
-  missionState.placed.clusters.clear();
+  const order = connections.map(c => c.entry).join(",");
+  let changed = order !== crewOrder;
+  crewOrder = order;
   missionState.numbered = [];
   const faults: string[] = [];
-  // The board's size in unzoomed px. A board that does not show yet has none: it draws again when it does.
+  const now = Date.now();
   const zoom = appZoom();
   const chrome = framed ? 2 * G.HOST_PAD : 0;
-  const width = Math.max(320, Math.floor((canvas.clientWidth || 1200) / zoom) - 2 * chrome);
-  const height = Math.floor((canvas.clientHeight || 800) / zoom);
+  const canvasWidth = canvas.clientWidth;
+  const width = Math.max(320, Math.floor(canvasWidth / zoom) - 2 * chrome);
   for (const f of ordered) {
     const { state, c } = f;
     const up = c.phase === "up";
     f.route = routeOf(c.entry)!;
     withinHost(f.route, () => {
-      const sig = `${root.hidden} ${width} ${boardSignature(Date.now(), multi, c, f.route.generation)}`;
-      if (sig !== state.drawnSig) {
+      const sig = `${width} ${boardSignature(now, multi, c, f.route.generation)}`;
+      if (sig !== state.drawnSig || f.projects !== S.projects || f.themes !== S.themes) {
+        changed = true;
+        f.projects = S.projects;
+        f.themes = S.themes;
         f.wants = f.renderer.prepare(width);
         f.room = -1;
         state.drawnSig = sig;
         drawHostHead(f);
+        f.el.classList.toggle("framed", framed);
+        f.el.classList.toggle("offline", !up);
+        f.body.inert = !up;
+        f.head.hidden = !framed;
       }
       if (!up) return;
       missionState.numbered.push(...state.numbered.map(f.key));
       if (!hostCan("ledger")) faults.push(t("mission.noLedgerFault", { host: hostName() }));
     });
-    f.el.classList.toggle("framed", framed);
-    f.el.classList.toggle("offline", !up);
-    f.body.inert = !up;
-    f.head.hidden = !framed;
   }
+  if (changed) {
+    // The selected Host's panel and the fault line take height from the canvas.
+    const lit: [number, string] | null = missionState.lit ? JSON.parse(missionState.lit) : null;
+    const withCards = ordered.filter(f => f.c.phase === "up" && f.state.m.sess.size);
+    const panel = withCards.find(f => lit && f.c.entry === lit[0] && f.state.m.sess.has(lit[1])) ?? withCards[0] ?? frames.values().next().value;
+    for (const f of ordered) {
+      f.panel.hidden = f !== panel;
+      f.panel.classList.toggle("folded", !f.state.panelOpen);
+    }
+    fault.hidden = !faults.length;
+    fault.textContent = faults.join(" · ");
+  }
+  const canvasHeight = canvas.clientHeight;
+  const height = Math.floor(canvasHeight / zoom);
+  const size = `${canvasWidth} ${canvasHeight} ${zoom}`;
+  if (!changed && size === crewSize) return drawPanel();
+  crewSize = size;
+  targets.clear();
+  missionState.cards.clear();
+  missionState.clusters.clear();
+  missionState.placed.cards.clear();
+  missionState.placed.clusters.clear();
   const rooms = G.shareHeight(ordered.map((f) => f.wants), height - (framed ? 2 * G.HOST_PAD + ordered.length * (G.HOST_HEAD + G.HOST_PAD) + (ordered.length - 1) * G.HOST_GAP : 0));
   ordered.forEach((f, i) => {
     if (f.room === rooms[i]) return;
@@ -500,8 +534,6 @@ function drawCrew() {
   if (!missionState.cards.has(missionState.lit ?? "")) {
     missionState.lit = G.navNearest(missionState.placed.cards, old ? { x: old.x + old.w / 2, y: old.y + old.h / 2 } : { x: 0, y: 0 });
   }
-  fault.hidden = !faults.length;
-  fault.textContent = faults.join(" · ");
   if (missionState.lit) light(missionState.lit, false, false);
   else drawPanel();
   if (!root.hidden) applyView();
@@ -568,14 +600,23 @@ const { applyView, fit, openView, zoomBy, light, nextWaitingCard, go, openMenu }
   appZoom, zoomBtn, drawTicks, drawPanel, read, open: openCard,
 });
 
-/** What the board shows, as one string: the sessions, the ledger, the tree, the filter, the search and the time text. */
+/** The card text, marks and tree order. The Host's Ledger generation covers its tasks and hand-offs. */
 function boardSignature(now: number, multi: boolean, c: Connection, generation: number): string {
-  const secs = treeSections(multi).map((sec) => [sec.fleet ?? "", sec.projects.map((p) => p.name)]);
-  const ledger = hostCan("ledger") ? ledgerRows() : [];
-  const since = [...sessions.values()].map((s) => sinceText(s, now));
-  // A Skipper's face, and its color: the ground of its fleet.
-  const looks = [...sessions.values()].filter((s) => s.coordinator || s.skipper).map((s) => faceSig(s.coordinator ? null : s.skipper!));
-  return JSON.stringify([[...sessions.values()], ledger, secs, since, looks, search.value, hostCan("ledger"), hostName(), multi, c.phase, generation, missionState.numbered.length, S.skiffAgent?.skippers_order]);
+  const secs = treeSections(multi).map((sec) => [sec.fleet, sec.fleet && faceSig(`fleet:${sec.fleet}`)[1], sec.projects.map((p) => p.name)]);
+  const cards = [...sessions.values()].map(s => {
+    const at = s.state === "done" ? sinceAt(s) : undefined;
+    const failure = failed(s);
+    const message = s.state === "waiting" || failure ? reported(s)?.msg?.trim() : null;
+    const face = s.coordinator || s.skipper ? [faceSig(s.coordinator ? null : s.skipper!), !!s.watch && !s.watch.failure, watcherFailed(s)] : null;
+    return [
+      s.id, s.started_at, s.cwd, s.coordinator, s.skipper, s.retiring, cardName(s), agentKind(s), s.theme,
+      search.value && agentName(s), s.role === "shell" && (s.foreground_program ?? ""), s.state, s.unread,
+      s.agent_exit, s.exit_code, s.waiting_cause, failure, statusNote(s), childrenNote(s), message,
+      sinceText(s, now), at !== undefined && clockTime(at), face,
+    ];
+  });
+  return JSON.stringify([cards, hostCan("ledger") ? ledgerGeneration : null, secs, S.groups.map(g => sessionsOf(g.layout)),
+    skiffAgentSession()?.id, S.skiffAgent?.skippers_order, search.value, language(), hostName(), titleOfHost(c), multi, c.phase, generation, missionState.numbered.length]);
 }
 
 /** The board's size changed: the window, the panel's fold, the zoom. The picture follows in the same frame. */
@@ -628,10 +669,12 @@ export const board = {
     // The Recorder draws once the root shows: it measures its width.
     recorderFocus = focus;
     if (view === "recorder") return;
-    draw();
+    // Measure at the opening size while the panes still show during the screen read.
+    root.classList.add("measuring");
+    try { draw(); } finally { root.classList.remove("measuring"); }
     if (frames.size === 1) await read();
   },
-  /** With the root shown: lay the board out in its real size, bring the lit card in, and keep it fresh. */
+  /** Shows the prepared board and starts the screen and state updates. */
   start() {
     missionState.paused = false;
     // Focus mode and maximize leave the top bar inert. The board shows it, and its search is in it.

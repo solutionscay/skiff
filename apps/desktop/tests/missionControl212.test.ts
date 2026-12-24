@@ -9,7 +9,9 @@ function harness() {
   class El {
     dataset: Record<string, string> = {};
     style = { setProperty() {}, getPropertyValue() { return ""; } };
-    classList = { add() {}, remove() {}, toggle() {}, contains() { return false; } };
+    classes = new Set<string>();
+    classList = { add: (c: string) => this.classes.add(c), remove: (c: string) => this.classes.delete(c),
+      toggle: (c: string, on: boolean) => on ? this.classes.add(c) : this.classes.delete(c), contains: (c: string) => this.classes.has(c) };
     children: any[] = [];
     value = ""; hidden = false; outerHTML = ""; replacements = 0;
     append(...c: any[]) { this.children.push(...c); }
@@ -19,7 +21,23 @@ function harness() {
     setAttribute() {} addEventListener() {} after() {} focus() {} select() {}
     replaceChildren(...c: any[]) { this.children = c; this.replacements++; }
   }
-  const h = (_tag: string, _cls = "", text = "") => { const e = new El(); e.outerHTML = text; return e; };
+  const h = (_tag: string, cls = "", text = "") => {
+    const e = new El();
+    e.outerHTML = text;
+    e.classes.add(cls);
+    if (cls === "mission-canvas") {
+      const laidOut = () => { const root = document.body.children[0]; return !root.hidden || root.classList.contains("measuring"); };
+      Object.defineProperties(e, {
+        clientWidth: { get: () => laidOut() ? 960 : 0 },
+        clientHeight: { get() {
+          if (!laidOut()) return 0;
+          const panels = document.body.children[0].children.filter((p: El) => !p.hidden && p.classes.has("mission-panel"));
+          return 700 - panels.reduce((h: number, p: El) => h + (p.classes.has("folded") ? 20 : 200), 0);
+        } },
+      });
+    }
+    return e;
+  };
   const document = { body: new El(), documentElement: new El(), createElementNS: () => new El(), getElementById: () => null };
   const stored = new Map<string, string>();
   let host: string | null = null;
@@ -36,13 +54,20 @@ function harness() {
   let current = routes[0];
   const opened: string[] = [];
   const dims: ((s: any) => boolean)[] = [];
+  const widths: number[] = [];
+  const rooms: number[] = [];
+  const counts = { layouts: 0, ledgerReads: 0, screenReads: 0 };
+  const ledger = { generation: 0 };
+  const time = { text: "" };
   const graphRenderer = {
     createRenderer(state: any, _dom: any, hooks: any) {
       dims.push(hooks.dimmed);
-      return { prepare() {
+      return { prepare(width: number) {
+        widths.push(width);
         state.m = hooks.model();
         return { open: 0, least: 0 };
-      }, place() {
+      }, place(room: number) {
+        rooms.push(room);
         const sizes = { text: () => 60, card: () => 90, line: () => false, folds: () => false, strip: 0, admiral: 200 };
         state.placed = Grid.layoutGraph(Grid.planGraph(state.m.g, 1200), sizes, 400);
         for (const id of state.placed.cards.keys()) {
@@ -55,11 +80,15 @@ function harness() {
     },
   };
   const imports = {
-    "./missionControl/interact": interact, "./missionControl/persistence": persistence, "./missionControl/render": graphRenderer, "./missionControl/panel": {createPanel: () => ({drawPanel() {}, read() {}})},
+    "./missionControl/interact": interact, "./missionControl/persistence": persistence, "./missionControl/render": graphRenderer,
+    "./missionControl/panel": {createPanel: (state: any) => ({drawPanel() {}, read() { if (state.panelOpen && !state.paused) counts.screenReads++; }})},
     "./missionControl/recorder": { createRecorder: () => ({ root: new El(), draw() {}, run: () => false, show() {}, hide() {}, reset() {} }) },
-    "./missionLayout": G,
-    "./missionControl/model": { sinceText: () => "", matchText: () => "shared" },
-    "./model": { fuzzy: (q: string, text: string) => text.includes(q) ? 1 : -1 },
+    "./missionLayout": { ...G, hostFrameLayout: (...args: Parameters<typeof G.hostFrameLayout>) => { counts.layouts++; return G.hostFrameLayout(...args); } },
+    "./missionControl/model": { sinceAt: () => undefined, sinceText: () => time.text, matchText: () => "shared" },
+    "./model": { fuzzy: (q: string, text: string) => text.includes(q) ? 1 : -1, taskTitle: (s: typeof session) => s.title, agentName: () => "" },
+    "../appearance/agentIcon": { agentKind: () => "shell" },
+    "./programStatus": { reported: () => null, statusNote: () => "", childrenNote: () => "" },
+    "./ledgerStore": ledger,
     "../platform/invoke": { invoke: () => Promise.resolve(), routeOf: (i: number) => routes[i], pageRoute: () => current,
       withinHost: (route: typeof current, run: () => unknown) => {
         const prev = current; current = route;
@@ -72,27 +101,59 @@ function harness() {
     "./missionMotion": { closeMission: (id: string) => opened.push(current.host + "/" + id) },
     "../ui/tabIcons": { tabIcon: () => new El() },
     "../ui/dom": { h }, "../app/hosts": { hostPrefix: () => current.endpoint ?? "local", hostName: () => host ?? "local" },
-    "../app/state": { S: { themes: [] }, sessions },
+    "../app/state": { S: { themes: [], groups: [], projects: [project] }, sessions },
     "../app/hostCaps": { hostCan: () => true },
-    "./ledger": {ledgerRows: () => [{uid: "task-1", kind: "task", pane_id: "same", owner: "grand", title: String(current.host)}]},
+    "./ledger": {ledgerRows: () => { counts.ledgerReads++; return [{uid: "task-1", kind: "task", pane_id: "same", owner: "grand", title: String(current.host)}]; }},
     "./tree": { treeSections: () => [{ projects: [project] }] },
     "./sidebarLines": { worktreeLines: () => [{ session }] },
-    "../app/skiffAgent": { skiffAgentSession: () => admiral, skiffAgentName: () => "Admiral" },
+    "../app/skiffAgent": { skiffAgentSession: () => admiral, skiffAgentName: () => "Admiral", watcherFailed: () => false },
     "./skipperFace": { faceSig: () => null },
-    "./missionControl/state": { indexLedger: () => ({}) },
+    "./missionControl/state": { indexLedger: () => ({}), failed: () => false },
     "./missionControl/faces": { createFaces: () => ({faceLayer: new El()}) },
     "./missionControl/edges": { mountEdges() {}, drawEdges() {} },
     "../app/keys": { keyLabel: () => "" },
-    "../i18n": { t: (key: string) => key, tn: (key: string) => key, upper: (s: string) => s },
+    "../i18n": { t: (key: string) => key, tn: (key: string) => key, upper: (s: string) => s, language: () => "en" },
   };
   const mod = moduleFromSource("../src/workspace/missionControl.ts", imports, {
     document, localStorage: { getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, val: string) => stored.set(key, val) },
-    window: {}, console, ResizeObserver: class { observe() {} }, getComputedStyle: () => ({ getPropertyValue: () => "1" }),
-  }, `export const review = { draw, search, targets, light, nextWaitingCard, openCard, frames };`);
+    window: { clearInterval() {}, setInterval() {} }, console, ResizeObserver: class { observe() {} }, getComputedStyle: () => ({ getPropertyValue: () => "1" }),
+  }, `export const review = { draw, tick, search, targets, light, nextWaitingCard, openCard, frames };`);
   const state = { panelOpen: true, keptFor: undefined };
   const kept = persistence.createPersistence(state, () => host);
-  return { mod, render, dims, stored, kept, state, opened, routes, connections, setHost: (next: string | null) => { host = next; }, El };
+  return { mod, render, dims, stored, kept, state, opened, routes, connections, widths, rooms, counts, ledger, time, session, setHost: (next: string | null) => { host = next; }, El };
 }
+
+test("Crew opens at its final size and only lays out again when a board input changes", async () => {
+  const { mod, connections, widths, rooms, counts, ledger, time, session } = harness();
+  connections.pop();
+  await mod.board.prepare("same");
+  assert.equal(mod.board.root.hidden, true);
+  assert.equal(counts.screenReads, 1);
+  mod.board.root.hidden = false;
+  mod.board.start();
+  assert.deepEqual(widths, [960]);
+  assert.deepEqual(rooms, [500]);
+  assert.equal(counts.layouts, 1);
+  const reads = counts.screenReads;
+  Object.assign(session, { last_output_at: 123, output_bytes: 40 });
+  mod.review.tick();
+  assert.deepEqual([counts.layouts, counts.ledgerReads, counts.screenReads], [1, 1, reads + 1]);
+  for (const change of [() => ledger.generation++, () => { time.text = "1 min"; }, () => { session.state = "working"; }]) {
+    const before = counts.layouts;
+    change();
+    mod.review.tick();
+    assert.equal(counts.layouts, before + 1);
+  }
+
+  const folded = harness();
+  folded.connections.pop();
+  folded.stored.set("skiff.mission.local", JSON.stringify({ panel: false }));
+  await folded.mod.board.prepare("same");
+  folded.mod.board.root.hidden = false;
+  folded.mod.board.start();
+  assert.deepEqual(folded.rooms, [680]);
+  assert.equal(folded.counts.screenReads, 0);
+});
 
 test("Escape clears search then closes Mission control after focus falls to the body", () => {
   const window = new EventTarget();
