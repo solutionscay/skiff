@@ -95,7 +95,7 @@ function viewer(coverPanes = (_covered: boolean) => {}, stubs: Record<string, un
           new Promise((ok, fail) => reads.push({ cmd, args: JSON.parse(JSON.stringify(args)), settle: { ok, fail } })),
       },
       "../app/dataPlane": { dataEpoch: () => epoch },
-      "../app/hosts": { hostName: () => "devbox" },
+      "../app/hosts": { hostName: () => "devbox", isRemote: () => true },
       "./diffView": { diffState: (text: string) => h("div", "diff-view-body", text) },
       "./fileView": { fileBody: (f: { text: string }) => h("div", "diff-view-body", f.text) },
       ...stubs,
@@ -256,4 +256,76 @@ test("covered panes skip queued and direct draws through renderer changes and la
   assert.equal(draws, 1);
   assert.equal(events, 1);
   assert.equal(v.mod.previewOnScreen(), false);
+});
+
+test("a result on this computer opens as Open with says, never in the page's viewer; a remote Host's opens in the viewer", async () => {
+  const calls: unknown[] = [];
+  const errors: string[] = [];
+  let reply: () => Promise<unknown> = () => Promise.resolve(null);
+  const at = (remote: boolean) => viewer(undefined, {
+    "@tauri-apps/api/core": { invoke: (cmd: string, args: unknown) => (cmd === "open_ledger_result" && calls.push(JSON.parse(JSON.stringify(args))), cmd === "open_ledger_result" ? reply() : Promise.resolve(null)), Channel: class {} },
+    "../app/hosts": { hostName: () => "devbox", isRemote: () => remote },
+    "../ui/alerts": { showError: (e: unknown) => errors.push(String(e)) },
+    "./peekTerminal": { newPeek: () => ({ term: { attachCustomKeyEventHandler() {}, onData() {} }, fit: { fit() {} } }) },
+  });
+  const v = at(false);
+  // An app took the file: nothing shows here.
+  reply = () => Promise.resolve({ path: "/home/me/results/a.md", opened: { kind: "default" } });
+  v.mod.openLedgerResult("a1b2c3d4", "Write the notes");
+  await flush();
+  assert.deepEqual(calls, [{ uid: "a1b2c3d4" }]);
+  assert.equal(v.mod.previewOnScreen(), false);
+  assert.deepEqual(v.reads, []);
+  // The setting says Peek: its command starts in the peek.
+  reply = () => Promise.resolve({ path: "/home/me/results/a.md", opened: { kind: "run", script: "micro a.md", cwd: "/home/me/results" } });
+  v.mod.openLedgerResult("a1b2c3d4", "Write the notes");
+  await flush();
+  assert.equal(v.mod.previewOnScreen(), true);
+  assert.deepEqual(v.reads.map((r) => r.cmd), ["create_session"]);
+  assert.match(JSON.stringify(v.reads[0].args), /micro a\.md/);
+  // A refused path is one error line, with no viewer.
+  const w = at(false);
+  reply = () => Promise.reject("row a1b2c3d4 has no result to open");
+  w.mod.openLedgerResult("a1b2c3d4", "Write the notes");
+  await flush();
+  assert.deepEqual(errors, ["row a1b2c3d4 has no result to open"]);
+  assert.equal(w.mod.previewOnScreen(), false);
+  assert.deepEqual(w.reads, []);
+  // Another Host: its own read, and no opener here.
+  const r = at(true);
+  r.mod.openLedgerResult("a1b2c3d4", "Write the notes");
+  assert.deepEqual(r.reads.map((x) => x.cmd), ["ledger_result"]);
+  assert.equal(calls.length, 3);
+});
+
+test("an app that prints and ends well never shows in the peek, at once or later; a printing tool and a failure do", async () => {
+  const rule = moduleFromSource("../src/terminal/peekTerminal.ts", {}, {}, "");
+  /** Opens a file with `script`, which prints and ends with `code`. `late`: it was let go as an app first. */
+  const shows = async (script: string, code: number, late: boolean) => {
+    let letGo = () => {};
+    const el = { hidden: true, parentElement: null, classList: { add() {}, remove() {} }, remove() {}, contains: () => false };
+    const term = {
+      attachCustomKeyEventHandler() {}, onData() {}, write() {}, dispose() {}, focus() {},
+      buffer: { active: { length: 1, getLine: () => ({ translateToString: () => "[INFO] a log line" }) } },
+    };
+    const v = viewer(undefined, {
+      "@tauri-apps/api/core": {
+        invoke: async (cmd: string, args: any) =>
+          cmd === "open_file" ? { kind: "run", script, cwd: "/srv" } : cmd === "opens_window" ? args.script.startsWith("editor ") : null,
+        Channel: class {},
+      },
+      "../app/hostCaps": { hostInvoke: async (_: string, cmd: string) => (cmd === "create_session" ? { id: "s", peek: true } : null) },
+      "./peekCard": { peekRoot: () => ({ appendChild() {} }), slot: { el: null }, clearCard() {}, peekOverSettings() {}, cardAction: () => null, splitPath: () => ({ name: "a.md", dir: "/srv" }) },
+      "./peekTerminal": { ...rule, newPeek: (o: any) => ({ ...o, el, term, fit: { fit() {} }, resize: { disconnect() {} }, shown: false, exited: false, interactive: false, got: true, lastOutput: 0, writing: 0 }) },
+    }, { Date, window: { setTimeout: (f: () => void, ms: number) => (ms >= 3000 ? void (letGo = f) : setTimeout(f, ms)) } });
+    v.mod.openPath("/srv/a.md");
+    await flush();
+    if (late) letGo();
+    v.mod.peekExited("s", code);
+    await new Promise((ok) => setTimeout(ok, 250));
+    return v.mod.previewOnScreen() && !el.hidden;
+  };
+  for (const late of [false, true]) {
+    assert.deepEqual(await Promise.all([shows("editor '/srv/a.md'", 0, late), shows("printer '/srv/a.md'", 0, late), shows("editor '/srv/a.md'", 3, late)]), [false, true, true], late ? "later" : "at once");
+  }
 });

@@ -143,6 +143,66 @@ pub(crate) fn program_found(program: &str) -> bool {
     on_path(&path_dirs(), program)
 }
 
+/// Whether `script` starts an app with a window of its own, so what it
+/// prints is a log and not a preview. The computer says which programs are
+/// apps: the OS opener, a menu entry without `Terminal=true` (Linux), a
+/// program in an app bundle that opens files (macOS), and a diff app of
+/// [`DIFF_APPS`]. A program it does not know is no app.
+pub(crate) fn opens_window(script: &str) -> bool {
+    if DIFF_APPS.iter().any(|(_, _, c)| script.starts_with(c.trim_end_matches("{target}"))) {
+        return true;
+    }
+    let Some(words) = skiff_core::open::program_words(script) else { return false };
+    if skiff_core::open::is_opener(&words[0]) {
+        return true;
+    }
+    if cfg!(target_os = "macos") {
+        return find(&words[0]).and_then(|p| p.canonicalize().ok()).is_some_and(|p| in_bundle(&p));
+    }
+    is_app(&words, &linux_entries(&dirs::home_dir().unwrap_or_default()))
+}
+
+/// Whether the entries name the program of `words` as an app. An entry can
+/// name words of the program too, as `flatpak run ID` and `python3 FILE` do:
+/// then the command has the same words first. Options do not count. A
+/// program with a `Terminal=true` entry is a terminal tool.
+fn is_app(words: &[String], entries: &[Found]) -> bool {
+    let plain = |words: &[String]| words[1..].iter().filter(|w| !w.starts_with('-')).cloned().collect::<Vec<_>>();
+    let given = plain(words);
+    let mut same = entries.iter().filter(|f| {
+        let Some(mut own) = skiff_core::open::program_words(&f.choice.command) else { return false };
+        // What follows the file, and a marker around it (`@@u`), is not part of the program.
+        own.truncate(own.iter().position(|w| w == "{path}" || w.starts_with("@@")).unwrap_or(own.len()));
+        !own.is_empty() && given.starts_with(&plain(&own)) && same_program(&own[0], &words[0])
+    }).peekable();
+    same.peek().is_some() && same.all(|f| !f.terminal)
+}
+
+/// Two names of one program: the same word, or the same file on the PATH.
+fn same_program(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    // The folder alone is resolved (`/bin` is `/usr/bin`): a link such as
+    // `/snap/bin/NAME` points at one runner for every program.
+    let file = |p: &str| -> Option<PathBuf> {
+        let p = find(p)?;
+        Some(p.parent()?.canonicalize().ok()?.join(p.file_name()?))
+    };
+    Path::new(a).file_name() == Path::new(b).file_name() && file(a).is_some_and(|f| file(b) == Some(f))
+}
+
+/// The file `program` runs: a path, or a name on the PATH the peek runs with.
+fn find(program: &str) -> Option<PathBuf> {
+    let dirs = if program.contains('/') { vec![PathBuf::new()] } else { path_dirs() };
+    dirs.iter().find(|d| on_path(std::slice::from_ref(d), program)).map(|d| d.join(program))
+}
+
+/// `program` is part of an `.app` that opens files.
+fn in_bundle(program: &Path) -> bool {
+    program.ancestors().find(|a| a.extension().is_some_and(|e| e == "app")).is_some_and(|app| parse_bundle(app).is_some())
+}
+
 fn on_path(dirs: &[PathBuf], program: &str) -> bool {
     use std::os::unix::fs::PermissionsExt;
     dirs.iter().any(|d| std::fs::metadata(d.join(program)).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
@@ -217,8 +277,8 @@ fn keys_for_mime(types: &str) -> BTreeSet<&'static str> {
     keys
 }
 
-/// A `.desktop` file's `[Desktop Entry]`: its app, when it shows in menus and
-/// opens something. The first file code (`%f`, `%U`) becomes `{path}`, so a
+/// A `.desktop` file's `[Desktop Entry]`: its app, when it shows in menus.
+/// An app that opens none of the rows has no `keys`. The first file code (`%f`, `%U`) becomes `{path}`, so a
 /// wrapper such as flatpak gets the file where it asks for it. Other codes go.
 fn parse_entry(text: &str) -> Option<Found> {
     let (mut name, mut exec, mut mime, mut terminal) = (None, None, "", false);
@@ -243,9 +303,6 @@ fn parse_entry(text: &str) -> Option<Found> {
         }
     }
     let keys = keys_for_mime(mime);
-    if keys.is_empty() {
-        return None;
-    }
     let mut placed = false;
     let mut command = Vec::new();
     for word in exec?.split_whitespace() {
@@ -381,7 +438,7 @@ mod tests {
     #[test]
     fn a_hidden_desktop_file_or_one_that_opens_nothing_gives_no_app() {
         assert!(parse_entry("[Desktop Entry]\nType=Application\nName=X\nExec=x\nNoDisplay=true\nMimeType=text/plain;\n").is_none());
-        assert!(parse_entry("[Desktop Entry]\nType=Application\nName=X\nExec=x\nMimeType=audio/mpeg;\n").is_none());
+        assert!(parse_entry("[Desktop Entry]\nType=Application\nName=X\nExec=x\nMimeType=audio/mpeg;\n").unwrap().keys.is_empty());
     }
 
     #[test]
@@ -391,6 +448,25 @@ mod tests {
         add_entry(&mut out, parse_entry("[Desktop Entry]\nType=Application\nName=Vim\nExec=vim %F\nTerminal=true\nMimeType=text/plain;\n").unwrap());
         assert_eq!(out["text"].peek.len(), 1);
         assert!(out["text"].apps.is_empty());
+    }
+
+    #[test]
+    fn a_program_is_an_app_when_its_menu_entry_has_no_terminal() {
+        let entry = |exec: &str, more: &str| parse_entry(&format!("[Desktop Entry]\nType=Application\nName=X\nExec={exec}\n{more}")).unwrap();
+        let entries = [
+            entry("editor %U", ""),
+            entry("tool %F", "Terminal=true\n"),
+            entry("/usr/bin/runner run --branch=stable --file-forwarding org.x.Editor @@u %U @@", ""),
+            entry("sh -c 'x'", ""),
+            entry("env HINT=/a.desktop /snap/bin/draw %F", ""),
+        ];
+        let app = |script: &str| skiff_core::open::program_words(script).is_some_and(|w| is_app(&w, &entries));
+        for yes in ["editor '/a/it'\\''s {1}.md'", "GTK_THEME=x editor --new '/a.md'", "editor '/a.md' &", "/usr/bin/runner run org.x.Editor '/a.md'", "/snap/bin/draw '/a.png'"] {
+            assert!(app(yes), "{yes}");
+        }
+        for no in ["tool '/a.md'", "printer '/a.md'", "editor --export '/a.md' | printer", "/usr/bin/runner list '/a.md'", "sh -c 'cat' '/a.md'", "/opt/other/editor '/a.md'"] {
+            assert!(!app(no), "{no}");
+        }
     }
 
     #[test]
@@ -412,6 +488,8 @@ mod tests {
         assert_eq!(f.choice.label, "My Editor");
         assert!(f.choice.command.starts_with("open -a "));
         assert_eq!(f.keys, BTreeSet::from(["markdown"]));
+        assert!(in_bundle(&app.join("Contents/Resources/bin/my-editor")));
+        assert!(!in_bundle(&dir.join("my-editor")));
         plist::to_file_xml(app.join("Contents/Info.plist"), &info).unwrap();
         assert_eq!(parse_bundle(&app).unwrap().keys, BTreeSet::from(["markdown"]));
         std::fs::remove_dir_all(&dir).unwrap();

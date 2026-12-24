@@ -7,6 +7,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
 use serde::Serialize;
 use skiff_core::{
+    files, git,
     session::{SessionInfo, SessionState},
     state,
 };
@@ -769,6 +770,39 @@ pub fn by_uid(file: &Path, uid: &str) -> Result<Option<Row>> {
     }
     let db = open_read(file)?;
     Ok(rows(&db, "WHERE uid = ?1", Some(&uid))?.into_iter().next())
+}
+
+/// Where a result may be read: below the folder that holds `ledger`, where
+/// `skiff ledger` puts results, as [`files::hold_beneath`] allows. With
+/// `home`, on the person's own computer, it may also be anywhere under that
+/// folder: a Skipper records a repo path when its pane cannot write outside
+/// its repo. Answers the held folder, its path and the result relative to
+/// it. A ledger with no folder of its own serves no result: never the root
+/// in its place. A path that is refused is [`files::Refused::Missing`].
+pub fn result_file(ledger: &Path, result: &str, home: Option<&Path>) -> Result<(git::Root, PathBuf, String)> {
+    let folder = ledger
+        .parent()
+        .filter(|f| f.is_absolute() && f.parent().is_some())
+        .ok_or_else(|| files::Refused::Missing(format!("{} has no folder to hold results", ledger.display())))?
+        .to_path_buf();
+    match files::hold_beneath(&folder, Path::new(result)) {
+        Ok((root, rel)) => Ok((root, folder, rel)),
+        Err(e) => {
+            let Some(home) = home.filter(|h| h.is_absolute() && h.parent().is_some()) else { return Err(e) };
+            let (root, rel) = files::hold_beneath(home, Path::new(result))?;
+            Ok((root, home.to_path_buf(), rel))
+        }
+    }
+}
+
+/// The result of the row `uid` in this computer's own ledger `file`, as the
+/// full path of a file that passed every check of a result read. For an
+/// opener on this computer only: the path never goes to another one.
+pub fn result_here(file: &Path, uid: &str, home: Option<&Path>) -> Result<PathBuf> {
+    let none = || files::Refused::Missing(format!("row {uid} has no result to open"));
+    let result = by_uid(file, uid)?.and_then(|r| r.result_path).ok_or_else(none)?;
+    let (root, folder, rel) = result_file(file, &result, home)?;
+    files::reveal_in(&root, &folder, &rel)
 }
 
 /// The columns of a task's image in the journal: every column of `tasks`.

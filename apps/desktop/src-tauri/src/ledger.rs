@@ -1,8 +1,9 @@
 //! Skipper's ledger for the panel beside its pane, from the selected Host
 //! (`ledger@1`): This Mac and an SSH Host alike. The Host reads its own
 //! `ledger.db` read-only and serves a row's result as bounded text or bytes.
-//! The app never opens a ledger, a result or its path, and never writes:
-//! only Skipper changes rows, through `skiff ledger` on the Host.
+//! Nothing here opens a ledger, a result or its path, and nothing writes:
+//! only Skipper changes rows, through `skiff ledger` on the Host. A result
+//! on this computer opens through `commands::open_ledger_result`.
 
 use std::{sync::atomic::Ordering, time::Duration};
 

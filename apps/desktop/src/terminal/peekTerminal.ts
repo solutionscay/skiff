@@ -24,6 +24,8 @@ export interface Peek {
   session: string | null;
   /** The program, for prompts and messages. */
   program: string;
+  /** The shell script it runs. Null for Skiff's diff runner. */
+  script: string | null;
   /** On screen. Until then the command runs hidden. */
   shown: boolean;
   exited: boolean;
@@ -50,6 +52,7 @@ interface NewPeek {
   title: string;
   where: string;
   program: string;
+  script: string | null;
   render: boolean;
   close: () => void;
   theme: ITheme;
@@ -90,7 +93,7 @@ export function newPeek(o: NewPeek): Peek {
   guardPasteEvents(term, box);
   const p: Peek = {
     gen: o.gen, kind: o.kind, request: o.request, el, term, fit, resize: new ResizeObserver(() => o.onResize(p)),
-    session: null, program: o.program, shown: false, exited: false, interactive: false, got: false, timer: 0,
+    session: null, program: o.program, script: o.script, shown: false, exited: false, interactive: false, got: false, timer: 0,
     render: o.render, done: false, lastOutput: 0, writing: 0,
   };
   p.resize.observe(box);

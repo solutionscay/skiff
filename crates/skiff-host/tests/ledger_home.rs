@@ -75,4 +75,12 @@ async fn run(dir: PathBuf, home: PathBuf) {
         }
     }
     skiff_host::set_this_mac(false);
+
+    // The app opens a result on its own computer by the same checks.
+    let here = |uid: &str| skiff_client::ledger::result_here(&ledger, uid, Some(&home));
+    assert_eq!(here("1111aaaa").unwrap(), agent.join("results/in.md"));
+    assert_eq!(here("2222bbbb").unwrap(), home.join("repo/out.md"));
+    for uid in ["3333cccc", "4444dddd", "5555eeee", "9999ffff"] {
+        assert!(here(uid).is_err(), "{uid}");
+    }
 }

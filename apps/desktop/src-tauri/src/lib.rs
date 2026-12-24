@@ -64,7 +64,7 @@ fn disable_dmabuf_where_broken() {
 /// this Mac's data under a remote Host's name. M4–M6 move them behind Host APIs.
 const LOCAL_ONLY: &[&str] = &[
     "init_repository", "skipper_avatars", "set_skipper_avatar", "set_skipper_avatar_color",
-    "open_diff", "preview_file", "open_file", "reveal_file", "open_path", "disk_open", "disk_reveal",
+    "open_diff", "preview_file", "open_file", "open_ledger_result", "reveal_file", "open_path", "disk_open", "disk_reveal",
     "list_agent_sessions", "config_path", "open_config", "install_cli", "restart_daemon", "reload_daemon", "update_daemon",
 ];
 
@@ -273,6 +273,8 @@ pub fn run() {
             commands::set_open_app,
             commands::preview_file,
             commands::open_file,
+            commands::open_ledger_result,
+            commands::opens_window,
             commands::reveal_file,
             commands::open_path,
             commands::open_url,
@@ -397,7 +399,7 @@ mod tests {
         // and Skipper's settings writes, launch and watcher (#166 R7) and the
         // agent settings (R8) go to it. The watch log stays here.
         // `git init` and every opener of this Mac stay listed.
-        for local in ["open_path", "open_file", "reveal_file", "disk_open", "disk_reveal", "open_diff", "preview_file", "init_repository", "restart_daemon", "reload_daemon", "update_daemon", "install_cli", "list_agent_sessions"] {
+        for local in ["open_path", "open_file", "open_ledger_result", "reveal_file", "disk_open", "disk_reveal", "open_diff", "preview_file", "init_repository", "restart_daemon", "reload_daemon", "update_daemon", "install_cli", "list_agent_sessions"] {
             assert!(super::LOCAL_ONLY.contains(&local), "{local}");
         }
         // A command added later must be placed on one side or the other.
@@ -407,7 +409,7 @@ mod tests {
             "ledger_rows", "ledger_result", "session_log", "schedule_list", "cron_preview", "schedule_call", "skipper_watch_log", "get_skiff_agent", "add_worktree", "list_branches", "remove_worktree", "add_project", "inspect_folder", "init_host_repository", "folder_home", "folder_list", "folder_create", "folder_places", "set_project_short", "set_project_fleet", "set_project_color", "set_project_closed", "remove_project", "set_project_icon", "set_project_background", "set_project_background_opacity", "set_project_changes", "set_project_files", "set_project_theme", "reorder_projects",
             "set_skiff_agent", "move_skiff_folder", "open_skiff_agent", "start_skiff_watch", "restart_skiff_watch", "start_project_skipper", "start_fleet_skipper", "skipper_files", "skipper_file_errors", "edit_skipper_file", "edit_task_type_file", "edit_schedule_prompt", "reset_skipper_file", "skipper_rows", "remove_skippers", "add_skipper", "set_host_log_days", "fleet_takeover_preview", "fleet_takeover", "rename_fleet",
             "agent_config", "set_agents", "set_agent_command", "rename_agent", "remove_agent", "restore_agents",
-            "open_settings", "set_open", "set_open_command", "set_open_peek", "open_choices", "set_open_app", "program_list", "usage_read", "open_url", "list_themes", "import_themes", "open_theme_folder", "get_appearance",
+            "opens_window", "open_settings", "set_open", "set_open_command", "set_open_peek", "open_choices", "set_open_app", "program_list", "usage_read", "open_url", "list_themes", "import_themes", "open_theme_folder", "get_appearance",
             "memory_usage", "get_keys", "trace_info", "trace_write", "trace_set", "system_load", "set_appearance", "set_language", "set_time_zone", "set_clock", "set_font_size", "set_mission_view",
             "list_groups", "session_screen", "save_group", "delete_group", "order_groups", "subscribe_output", "ack_output", "unsubscribe_output", "subscribe_events", "subscribe_data_events",
             "workspace_read", "workspace_revision", "workspace_write", "workspace_launch_file", "workspace_took", "workspace_dir", "workspace_list", "workspace_rename",

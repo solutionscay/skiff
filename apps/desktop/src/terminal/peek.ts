@@ -49,6 +49,7 @@ import { coverPanes, FONT, TERM_THEME } from "./terminalRuntime";
 import { t } from "../i18n";
 import { hostInvoke } from "../app/hostCaps";
 import { dataEpoch } from "../app/dataPlane";
+import { isRemote } from "../app/hosts";
 import type { HostFile } from "../platform/types";
 import { allChanges, buildCard, cardAction, clearCard, mountCard, peekOverSettings, peekRoot, slot } from "./peekCard";
 import { exitAction, newPeek, tookTerminal, type Peek } from "./peekTerminal";
@@ -353,16 +354,21 @@ export function peekText(script: string, cwd: string, path: string, ended: () =>
 
 /** Shift+Enter, double-click, the card's button, a menu's Open: opens the path over the current row. */
 export function openPath(path: string) {
+  openHere(() => invoke<Opened>("open_file", { path }).then((opened) => ({ path, opened })));
+}
+
+/** Opens a file of this computer as Settings › Open with says. `ask` starts the opener and names the file. */
+function openHere(ask: () => Promise<{ path: string; opened: Opened }>) {
   // Its own generation: a reply still due for the row's preview, or an older Open, shows nothing.
   const a = claim();
   a.result = undefined;
   const mine = a.gen;
   // The command on screen, or still starting, belongs to the Open now: it may be the same tool.
   if (open) open.gen = mine;
-  const { name, dir } = splitPath(path);
-  void invoke<Opened>("open_file", { path })
-    .then((o) => {
+  void ask()
+    .then(({ path, opened: o }) => {
       if (!live(mine)) return;
+      const { name, dir } = splitPath(path);
       handle(o, "file", name, dir);
       if (o.kind !== "run") settle(mine);
     })
@@ -489,11 +495,14 @@ export function openHostCopy(wt: string, file: string, hostId?: string) {
 }
 
 /**
- * A ledger row's result over the current row, in the page's own viewer: the
- * selected Host reads the path its row records (`ledger@1`). No path is
- * named or opened on this Mac. `title` names the work.
+ * A ledger row's result, for every place that opens one: Tasks, a schedule's
+ * run, the Recorder. On this computer the file opens as Settings › Open with
+ * says; the app finds and checks its path from the row. A remote Host sends a
+ * result as a preview only, with no name (`ledger@1`), so it shows in the
+ * page's own viewer over the current row. `title` names the work there.
  */
 export function openLedgerResult(uid: string, title: string, hostId?: string) {
+  if (!isRemote()) return openHere(() => invoke<{ path: string; opened: Opened }>("open_ledger_result", { uid }, hostId));
   const a = claim();
   a.result = { uid, title, hostId };
   // A tool on screen gives way to the result.
@@ -551,14 +560,14 @@ function retire(p: Peek) {
   } else drop(p, p.shown);
 }
 
-function frame(mine: number, kind: string, title: string, where: string, program: string, request: string, render: boolean): Peek {
+function frame(mine: number, kind: string, title: string, where: string, program: string, script: string | null, request: string, render: boolean): Peek {
   const wasShown = open?.shown;
   if (open) retire(open);
   open = null;
   // A replacement command starts hidden. The panes can show until it takes the terminal.
   if (wasShown && (!slot.el || slot.el.hidden)) repaintPanes();
   const p = newPeek({
-    gen: mine, kind, request, title, where, program, render, close: closePreview,
+    gen: mine, kind, request, title, where, program, script, render, close: closePreview,
     theme: TERM_THEME, font: FONT, fontSize: S.fontSize, prepare: handleOsc52, onResize: resized,
   });
   const term = p.term;
@@ -663,7 +672,7 @@ async function run(kind: string, title: string, where: string, launch: Launch) {
     return show(saved);
   }
   const { program } = launch;
-  const p = frame(mine, kind, title, where, program, request, launch.render);
+  const p = frame(mine, kind, title, where, program, launch.render ? null : launch.args[1], request, launch.render);
   if (launch.render) show(p);
   const back = orphans.get(request);
   if (back) {
@@ -800,6 +809,19 @@ function drained(p: Peek): Promise<void> {
   });
 }
 
+/**
+ * What the end of `p` means, once its output is in its terminal. An app with
+ * a window of its own that ended well stays out of the peek: what it printed
+ * is a log. The app knows which programs those are (`opens_window`).
+ */
+async function endOf(p: Peek, code: number | null): Promise<ReturnType<typeof exitAction>> {
+  await drained(p);
+  const action = exitAction(p, code);
+  if (action !== "show" || code !== 0 || p.shown || p.interactive || !p.script) return action;
+  const app = await invoke<boolean>("opens_window", { script: p.script }).catch((e) => (console.error(e), false));
+  return app ? "close" : "show";
+}
+
 /** skiffd says a peek command ended. True when the session was a peek's. */
 export function peekExited(id: string, code: number | null): boolean {
   // A tool of the last page ended before its row showed it again.
@@ -818,14 +840,13 @@ export function peekExited(id: string, code: number | null): boolean {
   }
   // A held command ended. Output, or an error, shows on its row if that row
   // is still current and nothing opened since: a quiet command that printed
-  // late. An app that printed nothing ends unseen.
+  // late. An app ends unseen.
   if (held?.p.session === id) {
     const h = held;
     h.p.exited = true;
     h.p.el.classList.remove("busy");
-    void drained(h.p).then(() => {
+    void endOf(h.p, code).then((action) => {
       if (held !== h) return;
-      const action = exitAction(h.p, code);
       if (action === "close" || typeof action === "object" || !reclaim(h)) return void (held === h && drop(h.p, true));
       if (h.p.shown) h.p.term.write(`\r\n\x1b[2m${exitLine(h.p, code)}\x1b[0m`);
     });
@@ -848,9 +869,8 @@ export function peekExited(id: string, code: number | null): boolean {
   p.exited = true;
   p.el.classList.remove("busy");
   // The last output can still be on its way: it comes on another channel.
-  void drained(p).then(() => {
+  void endOf(p, code).then((action) => {
     if (open !== p) return;
-    const action = exitAction(p, code);
     if (action === "close") return closePeek();
     if (action !== "show") {
       closePeek();

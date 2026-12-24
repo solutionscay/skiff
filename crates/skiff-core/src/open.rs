@@ -230,9 +230,29 @@ pub fn patch_pipeline(line: &str) -> Option<(Vec<String>, Vec<String>)> {
     Some((opts.to_vec(), renderer))
 }
 
+/// A script that runs one program, as its words, without the `env` and the
+/// `NAME=value` words before the program. A `&` at the end is left out.
+/// `None` for a pipe, a list or anything the shell would expand.
+pub fn program_words(script: &str) -> Option<Vec<String>> {
+    let line = script.trim_end();
+    let words: Vec<String> = split_words(line.strip_suffix('&').unwrap_or(line))?.into_iter().collect::<Option<_>>()?;
+    let first = words.iter().position(|w| w != "env" && (w.starts_with(['-', '/', '.']) || !w.contains('=')))?;
+    Some(words[first..].to_vec())
+}
+
+/// Whether `program` is the OS opener, which hands the file to an app.
+pub fn is_opener(program: &str) -> bool {
+    Path::new(program).file_name().is_some_and(|n| n == OPENER)
+}
+
+/// [`split_words`] of a diff command: a `{` or `}` is only allowed as `{target}`.
+fn shell_words(line: &str) -> Option<Vec<Option<String>>> {
+    split_words(line).filter(|words| !words.iter().flatten().any(|w| (w.contains('{') || w.contains('}')) && w != "{target}"))
+}
+
 /// A command line as words, with `None` for a `|`. Single and double quotes
 /// group. `None` for anything else the shell would expand or redirect.
-fn shell_words(line: &str) -> Option<Vec<Option<String>>> {
+fn split_words(line: &str) -> Option<Vec<Option<String>>> {
     let mut out = Vec::new();
     let mut word: Option<String> = None;
     let mut chars = line.chars();
@@ -253,6 +273,8 @@ fn shell_words(line: &str) -> Option<Vec<Option<String>>> {
                 }
                 out.push(None);
             }
+            // A quote in a file's name, as `shell_quote` writes it.
+            '\\' if chars.as_str().starts_with('\'') => word.get_or_insert_with(String::new).extend(chars.next()),
             '\'' => {
                 let w = word.get_or_insert_with(String::new);
                 loop {
@@ -278,10 +300,6 @@ fn shell_words(line: &str) -> Option<Vec<Option<String>>> {
     }
     if let Some(w) = word {
         out.push(Some(w));
-    }
-    // A `{` or `}` is only allowed as `{target}`.
-    if out.iter().flatten().any(|w| (w.contains('{') || w.contains('}')) && w != "{target}") {
-        return None;
     }
     Some(out)
 }

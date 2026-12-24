@@ -441,6 +441,34 @@ pub(crate) async fn open_file(path: PathBuf) -> Result<Opened, String> {
     run_plan(plan, cwd, path).await
 }
 
+/// Whether a peek script starts an app with a window of its own: its output
+/// is a log then, and the peek does not show it. See
+/// [`crate::open_apps::opens_window`].
+#[tauri::command]
+pub(crate) async fn opens_window(script: String) -> Result<bool, String> {
+    blocking(move || Ok(crate::open_apps::opens_window(&script))).await
+}
+
+/// A result this computer opened: its path, for the peek's title, and how.
+#[derive(serde::Serialize)]
+pub(crate) struct OpenedResult {
+    path: PathBuf,
+    opened: Opened,
+}
+
+/// Opens the result of the ledger row `uid` on this computer, as
+/// [`open_file`] opens it from the tree. The path comes from the row and
+/// passes the same checks as a result read; the page names none. A remote
+/// Host's result is never opened here: see `LOCAL_ONLY`.
+#[tauri::command]
+pub(crate) async fn open_ledger_result(uid: String) -> Result<OpenedResult, String> {
+    let path = blocking(move || {
+        skiff_client::ledger::result_here(&skiff_client::ledger::path()?, &uid, dirs::home_dir().as_deref())
+    }).await?;
+    let opened = open_file(path.clone()).await?;
+    Ok(OpenedResult { path, opened })
+}
+
 /// Opens a file as Settings › Open with › Text files says, whatever its
 /// extension. A peek command goes back to the page; an app starts here.
 /// `app_only`: the copy of a remote Host's file, which the peek on that

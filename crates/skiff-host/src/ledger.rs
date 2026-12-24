@@ -94,29 +94,11 @@ pub(super) fn ledger_result(uid: &str) -> Result<files::FileRead, Error> {
     files::read_in(&root, &folder, &rel, files::Purpose::Preview).map_err(unread)
 }
 
-/// Where a result may be read: below the folder that holds `ledger`, where
-/// `skiff ledger` puts results, as [`files::hold_beneath`] allows. On This
-/// Mac it may also be anywhere under the person's home folder: a Skipper
-/// records a repo path when its pane cannot write outside its repo. Answers
-/// the held folder, its path and the result relative to it. A ledger with
-/// no folder of its own serves no result: never the root in its place.
+/// [`skiff_client::ledger::result_file`], with the person's home folder on
+/// This Mac only.
 fn result_file(ledger: &Path, result: &str) -> Result<(git::Root, std::path::PathBuf, String), Error> {
-    let folder = ledger
-        .parent()
-        .filter(|f| f.is_absolute() && f.parent().is_some())
-        .ok_or_else(|| Error::NotFound { message: format!("{} has no folder to hold results", ledger.display()) })?
-        .to_path_buf();
-    let beneath = files::hold_beneath(&folder, Path::new(result));
-    let (root, folder, rel) = match beneath {
-        Ok((root, rel)) => (root, folder, rel),
-        Err(e) => {
-            let home = dirs::home_dir().filter(|h| THIS_MAC.load(Ordering::Relaxed) && h.is_absolute() && h.parent().is_some());
-            let Some(home) = home else { return Err(unread(e)) };
-            let (root, rel) = files::hold_beneath(&home, Path::new(result)).map_err(unread)?;
-            (root, home, rel)
-        }
-    };
-    Ok((root, folder, rel))
+    let home = dirs::home_dir().filter(|_| THIS_MAC.load(Ordering::Relaxed));
+    skiff_client::ledger::result_file(ledger, result, home.as_deref()).map_err(unread)
 }
 
 #[cfg(test)]
