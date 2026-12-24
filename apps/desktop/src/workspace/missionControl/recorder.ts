@@ -19,7 +19,7 @@
  * The set of lanes changes only when the person moves the window, when a
  * session starts (its lane appends at the end of its group) and in the
  * once-a-minute sweep while the window follows. Lanes keep their node by
- * key, and draw only in the scroll view plus one screen above and below.
+ * key, and draw only in the scroll view and its buffer.
  * Nothing folds. A window change is instant.
  *
  * Tasks come from the Ledger's rows and model (`taskLook`, `taskTargets`). A
@@ -321,14 +321,23 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   /** The tasks, by key, and by the lane they draw on, in send order. */
   const marks = new Map<string, MarkInfo>();
   let marksByLane = new Map<string, M.TaskMark[]>();
-  type LaneNode = { el: HTMLElement; sig: string; h: number; track: HTMLElement; sum: HTMLElement | null; sumSig: string; segs: HTMLElement[]; marks: HTMLElement[]; blocks: BlockNode[]; words: Words[] };
+  type LaneNode = { history?: SVGSVGElement; el: HTMLElement; sig: string; h: number; track: HTMLElement; sum: HTMLElement | null; sumSig: string; segs: HTMLElement[]; marks: HTMLElement[]; blocks: BlockNode[]; words: Words[] };
   const nodes = new Map<string, LaneNode>();
   let matched: Set<string> | null = null;
 
-  const z = () => appZoom();
-  const narrow = () => root.clientWidth > 0 && root.clientWidth < 600 * z();
+  let rootWidth = 0;
+  let zoom = 1;
+  const z = () => zoom;
+  const narrow = () => rootWidth > 0 && rootWidth < 600 * zoom;
   const nameW = () => (narrow() ? 72 : 400) * z();
-  const timeW = () => Math.max(1, scroll.clientWidth - nameW());
+  const timeW = () => Math.max(1, drawnWidth - nameW());
+
+  function readViewport() {
+    zoom = appZoom();
+    rootWidth = root.clientWidth;
+    drawnWidth = scroll.clientWidth;
+    drawnHeight = scroll.clientHeight || 800;
+  }
 
   // ---- Words ----
 
@@ -409,9 +418,12 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   type Word = M.LabelPart & { cls: string };
 
   // Text widths, measured once for each text: 13px, the axis font or the blocks' font.
-  const measureCtx = document.createElement("canvas").getContext("2d");
+  // Measuring on an offscreen canvas does not force layout of the lanes.
+  const measureCtx = (typeof OffscreenCanvas === "undefined" ? null : new OffscreenCanvas(1, 1).getContext("2d"))
+    ?? document.createElement("canvas").getContext("2d");
   const widths = new Map<string, number>();
   const fonts = { mono: "", ui: "" };
+  let measuredFont = "";
   /** Reads the fonts at the zoom. A draw calls it once. */
   function readFonts() {
     const css = getComputedStyle(document.documentElement);
@@ -425,7 +437,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     const key = font + text;
     let w = widths.get(key);
     if (w === undefined) {
-      if (measureCtx) measureCtx.font = fonts[font];
+      if (measureCtx && measuredFont !== fonts[font]) measureCtx.font = measuredFont = fonts[font];
       // One px of slack, so a measured fit is never cut by rounding.
       w = Math.ceil((measureCtx?.measureText(text).width ?? text.length * 7.8 * z()) + 1);
       widths.set(key, w);
@@ -511,23 +523,30 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   }
 
   /** Writes a wait's words: how long it took, and what it asked where there is room. */
-  function waitWords(el: HTMLElement, s: M.Seg, width: number, tall: boolean): number {
+  function waitWords(parent: HTMLElement, s: M.Seg, x0: number, x1: number, tall: boolean, words: Words[]) {
     const u = z();
-    const room = width - 2 * PAD * u;
-    const time = dur(s.to - s.from);
-    const tw = textW(time, "ui");
+    const room = x1 - x0 - 2 * PAD * u;
+    const time = room > 0 ? dur(s.to - s.from) : "";
+    const tw = time ? textW(time, "ui") : 0;
+    let el = parent.firstElementChild as HTMLElement | null;
+    if (room <= 0 || tw > room) {
+      el?.remove();
+      return;
+    }
+    el ??= parent.appendChild(h("span", "rec-words"));
     const what = s.kind && s.msg ? s.msg.replace(/\s+/g, " ").trim().slice(0, MSG_MAX) : waitText(s);
-    const ask = tw <= room && (tall ? room >= NAME_LEAST * u || textW(what, "ui") <= room : room - tw - GAP * u >= Math.min(textW(what, "ui"), NAME_LEAST * u));
-    const sig = JSON.stringify([tw <= room ? time : "", ask ? what : "", tall]);
+    const ask = tall ? room >= NAME_LEAST * u || textW(what, "ui") <= room : room - tw - GAP * u >= Math.min(textW(what, "ui"), NAME_LEAST * u);
+    const sig = JSON.stringify([time, ask ? what : "", tall]);
     if (el.dataset.sig !== sig) {
       el.dataset.sig = sig;
       const row = h("span", "rec-l1");
-      if (tw <= room) row.append(h("span", "rec-w b", time));
+      row.append(h("span", "rec-w b", time));
       if (ask && !tall) row.append(h("span", "rec-w t", what));
       el.replaceChildren(row, ...(ask && tall ? [h("span", "rec-l2", what)] : []));
     }
     el.style.maxWidth = `${Math.max(0, room)}px`;
-    return Math.min(room, Math.max(tw, ask ? (tall ? textW(what, "ui") : tw + GAP * u + textW(what, "ui")) : 0));
+    const w = Math.min(room, Math.max(tw, ask ? (tall ? textW(what, "ui") : tw + GAP * u + textW(what, "ui")) : 0));
+    words.push(placeWords(el, x0, { a: x0 + PAD * u, b: x1 - PAD * u, w }));
   }
 
   /** A worker's name: the pane name while it runs, else the log's, else its agent. */
@@ -573,7 +592,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       return [ss, ledgerRows().length, ledgerGen, groups(), S.projects.map((p) => [p.name, p.worktrees.map((w) => w.path)])];
     })]);
     // The zoom and the width change the grid: a change lays it out again.
-    return JSON.stringify([per, search.value, z(), root.clientWidth, scroll.clientHeight]);
+    return JSON.stringify([per, search.value, z(), rootWidth, drawnWidth, drawnHeight]);
   }
 
   /** The Host's task and hand-off rows as the model places them. A schedule's run has no block. */
@@ -763,9 +782,9 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     if (!changed) return;
     // The scroll anchor: the first lane in view keeps its place.
     const ai = anchor ? lines.findIndex((l) => l.key === anchor) : -1;
-    if (ai >= 0) scroll.scrollTop = tops[ai] + anchorOff;
-    const top1 = scroll.scrollTop;
+    if (ai >= 0 && tops[ai] + anchorOff !== top0) scroll.scrollTop = tops[ai] + anchorOff;
     if (still()) return;
+    const top1 = scroll.scrollTop;
     lines.forEach((l, i) => {
       const was = oldTops.get(l.key);
       const n = nodes.get(l.key);
@@ -886,8 +905,10 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   /** A wait's words for the pointer and a screen reader. */
   function waitTitle(el: HTMLElement, s: M.Seg) {
     const text = waitText(s);
-    setAttr(el, "title", `${text} · ${clockTime(s.from)} · ${dur(s.to - s.from)}`);
-    setAttr(el, "aria-label", t("recorder.waitLabel", { wait: text, start: clockTime(s.from), time: dur(s.to - s.from) }));
+    const start = clockTime(s.from);
+    const time = dur(s.to - s.from);
+    setAttr(el, "title", `${text} · ${start} · ${time}`);
+    setAttr(el, "aria-label", t("recorder.waitLabel", { wait: text, start, time }));
   }
 
   /** Where words stand with the window's start at `view`: at their start, else at the window's edge, up to their end. */
@@ -950,11 +971,37 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       else for (const [a, b] of M.outside(s.x0, s.x1, spans)) if (b - a >= 2 || (s.state === "waiting" && b - a === s.x1 - s.x0)) loose.push({ s, x0: a, x1: b });
     }
     const sureNow = l.live?.state === "working" ? segs[segs.length - 1] : null;
-    pool(n.segs, loose.length, n.track, "rec-seg");
+    // Batch plain idle and work marks on dense worker lanes. Keep each wait and tooltip on its own element.
+    let detailed = loose;
+    if (worker && loose.length >= 32) {
+      const paths = ["", ""];
+      detailed = loose.filter(({ s, x0, x1 }) => {
+        const idle = s.state === "idle";
+        if (s.cause === "stalled" || (!idle && (s.state !== "working" || (s === sureNow && s.to >= now)))) return true;
+        const h = idle ? 1 : 6 * u;
+        // Snap position and width separately to the same subpixels as CSS boxes.
+        const left = Math.trunc(x0 * 64) / 64;
+        const w = Math.trunc(Math.max(1, x1 - x0) * 64) / 64;
+        paths[idle ? 0 : 1] += `M${left},0v${-h}h${w}v${h}Z`;
+        return false;
+      });
+      if (!n.history) {
+        n.history = document.createElementNS(SVG, "svg");
+        n.history.setAttribute("class", "rec-history");
+        n.history.setAttribute("aria-hidden", "true");
+        n.history.append(document.createElementNS(SVG, "path"), document.createElementNS(SVG, "path"));
+        n.track.prepend(n.history);
+      }
+      paths.forEach((d, i) => n.history!.children[i].setAttribute("d", d));
+    } else if (n.history) {
+      n.history.remove();
+      n.history = undefined;
+    }
+    pool(n.segs, detailed.length, n.track, "rec-seg");
     if (words) n.words = [];
     // With no blocks, the waits have the whole lane's height for their words.
     const lane = rowAt(l, n.h, 0);
-    loose.forEach(({ s, x0, x1 }, i) => {
+    detailed.forEach(({ s, x0, x1 }, i) => {
       const el = n.segs[i];
       const cls = `rec-seg s-${s.state}${s.state === "working" && s.cause === "stalled" ? " stalled" : ""}${s === sureNow && s.state === "working" && s.to >= now ? " now" : ""}${low && s.state === "waiting" ? " low" : ""}`;
       if (el.className !== cls) {
@@ -971,8 +1018,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
         setAttr(el, "role", "img");
         waitTitle(el, s);
         if (low) return;
-        const w = (el.firstElementChild as HTMLElement | null) ?? el.appendChild(h("span", "rec-words"));
-        n.words.push(placeWords(w, x0, { a: x0 + PAD * u, b: x1 - PAD * u, w: waitWords(w, s, x1 - x0, lane.h >= TWO_LINES * u) }));
+        waitWords(el, s, x0, x1, lane.h >= TWO_LINES * u, n.words);
       } else if (s.cause === "stalled") setAttr(el, "title", `${t("recorder.stalled")} · ${clockTime(s.from)} · ${dur(s.to - s.from)}`);
     });
     const level = (framed ? 2 : 1) + (worker ? 1 : 0) + 1;
@@ -1042,8 +1088,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       const waits = parts.flatMap((q, j) => (q.cls === "rec-wait" ? [{ q, el: b.parts[j] }] : []));
       for (const { q, el: part } of waits) {
         waitTitle(part, q.seg!);
-        const w = (part.firstElementChild as HTMLElement | null) ?? part.appendChild(h("span", "rec-words"));
-        n.words.push(placeWords(w, q.x0, { a: q.x0 + PAD * u, b: q.x1 - PAD * u, w: waitWords(w, q.seg!, q.x1 - q.x0, tall) }));
+        waitWords(part, q.seg!, q.x0, q.x1, tall, n.words);
       }
       // The clear parts of what shows: between the waits, else between the wide ones.
       const [v0, v1] = [x.x1 > 0 ? Math.max(x.x0, 0) : x.x0, x.x0 < tw ? Math.min(x.x0 + width, tw) : x.x0 + width];
@@ -1052,7 +1097,8 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       if (!room.some(([a, c]) => c - a >= NAME_LEAST * u)) room = clear(10 * u);
       const last = segs[segs.length - 1];
       const place = blockWords(b, info, room, tall, p.end, now, info.tone === "work" && last?.cause === "stalled");
-      b.words.hidden = !place;
+      // Toggling hidden for every name makes WebKit restyle the page.
+      b.words.style.display = place ? "" : "none";
       if (place) {
         // While the lane moves, the words can use the part of the block that is out of view now.
         const hit = room.find(([a, c]) => a <= place.a && c >= place.b);
@@ -1089,6 +1135,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   function draw(force = false) {
     if (!shown || dragging) return;
     const now = Date.now();
+    readViewport();
     const sig = signature();
     const sweep = win.follow && now - lastSweep >= SWEEP && !hover;
     const rebuildModel = force || sweep || sig !== dataSig;
@@ -1128,10 +1175,6 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   function paintLines(now: number, margin: number) {
     lastTimeDraw = now;
     readFonts();
-    root.classList.toggle("narrow", narrow());
-    root.style.setProperty("--name-w", `${nameW()}px`);
-    drawnHeight = scroll.clientHeight || 800;
-    drawnWidth = scroll.clientWidth;
     drawnZoom = z();
     const { start, end } = M.range(win, now);
     const tw = timeW();
@@ -1139,24 +1182,32 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     if (!margin) {
       fitLabel(now);
       flowTw = tw;
-      flowStrip = strip.clientWidth || 1;
     }
-    paintRows(start, end, now, tw, margin);
+    const top = scroll.scrollTop;
+    const stripWidth = strip.clientWidth || 1;
+    stripHeight = strip.clientHeight || 40;
+    if (!margin) flowStrip = stripWidth;
+    root.classList.toggle("narrow", narrow());
+    root.style.setProperty("--name-w", `${nameW()}px`);
+    paintRows(start, end, now, tw, margin, top);
     drawSends(start, end, now, tw, M.minBar(end - start), margin);
     drawAxis(start, end, tw, now, margin);
-    drawNav(now);
+    drawNav(now, stripWidth);
   }
 
-  function paintRows(start: number, end: number, now: number, tw: number, margin: number, refill = false) {
-    const top = scroll.scrollTop;
+  // A wide window draws many history parts per lane. Keep a smaller scroll buffer there.
+  const rowBuffer = (height: number) => win.len >= DAY ? height / 8 : height;
+
+  function paintRows(start: number, end: number, now: number, tw: number, margin: number, top: number, refill = false) {
     const vh = drawnHeight;
+    const buffer = rowBuffer(vh);
     const least = M.minBar(end - start);
     firstDrawn = lines.length;
     lastDrawn = -1;
     const keep = new Set<string>();
     if (!margin) flowLanes = [];
     for (let i = 0; i < lines.length; i++) {
-      if (tops[i] + heights[i] < top - vh || tops[i] > top + 2 * vh) continue;
+      if (tops[i] + heights[i] < top - buffer || tops[i] > top + vh + buffer) continue;
       if (i < firstDrawn) firstDrawn = i;
       lastDrawn = i;
       const l = lines[i];
@@ -1187,7 +1238,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
           const sig = laneSig(l.lane, l.host.key);
           if (sig !== node.sig) {
             node.sig = sig;
-            Object.assign(node, { ...drawLane(node.el, l.lane), sumSig: "", segs: [], marks: [], blocks: [], words: [] });
+            Object.assign(node, { ...drawLane(node.el, l.lane), history: undefined, sumSig: "", segs: [], marks: [], blocks: [], words: [] });
           }
           if (!node.sum) return;
           const say = sumWords(l.lane);
@@ -1269,6 +1320,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   let flowLanes: { n: LaneNode; lane: M.Lane }[] = [];
   let flowTw = 1;
   let flowStrip = 1;
+  let stripHeight = 40;
 
   /**
    * A following window moves on every frame by position from time: only the
@@ -1331,7 +1383,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       axisLabels.delete(ms);
     }
     const nx = x(now);
-    nowLine.hidden = !(nx >= 0 && nx <= tw);
+    nowLine.style.display = nx >= 0 && nx <= tw ? "" : "none";
     nowLine.style.left = `${nameW() + nx}px`;
   }
 
@@ -1382,7 +1434,9 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
       // The newest part first: what the window shows, then what the navigator shows.
       const nearSpan: [number, number] = [Math.max(reachStart, start - win.len), Math.min(end, top)];
       const navRange: [number, number] = [Math.max(reachStart, nav.s), Math.min(nav.e, top)];
-      const near = M.unread(c.pieces, nearSpan[0], nearSpan[1], minMs).pop();
+      // Fetch a window ahead of a backward pan. Refill it only after half the buffer is used.
+      const gap = M.unread(c.pieces, nearSpan[0], nearSpan[1], minMs).pop();
+      const near = gap && gap[1] > start - win.len / 2 ? gap : undefined;
       // With no range to read, a waiting ledger change reads the newest part again: its tasks come with their history.
       const again = c.freshAt > 0 && now >= c.freshAt ? M.historyRead(c.pieces, now, minMs) : null;
       const want = near ?? M.unread(c.pieces, navRange[0], navRange[1], navMs).pop() ?? again;
@@ -1546,7 +1600,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   function drawColumns(s: number, e: number, k: number, now: number) {
     const span = e - s;
     const step = M.sliceOf(span, span * k, COL_LEAST * z());
-    const hgt = strip.clientHeight || 40;
+    const hgt = stripHeight;
     const sig = JSON.stringify([dataGen, step, Math.floor(s / step), Math.floor(e / step), Math.floor(now / step), (span * k).toFixed(1), Math.round(k * step * 1000), hgt, zoneOffset(s)]);
     if (sig === colSig) return;
     colSig = sig;
@@ -1727,9 +1781,10 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     const top = scroll.scrollTop;
     const foot = top + (scroll.clientHeight || 800);
     const on = lines.flatMap((l, i) => (tops[i] + heights[i] >= top && tops[i] <= foot ? [nodes.get(l.key)!] : []));
-    liveBase = { ...M.range(win, now), now, tw, nodes: on.filter((n) => n.blocks.length || n.segs.length), pad: PAD * z() };
+    liveBase = { ...M.range(win, now), now, tw, nodes: on.filter((n) => n.blocks.length || n.segs.length || n.history), pad: PAD * z() };
   }
   function liveBegin(now: number) {
+    readViewport();
     liveDraw(now, timeW());
     root.classList.add("dragging");
     dragging = true;
@@ -1803,6 +1858,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   strip.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
     e.preventDefault();
+    readViewport();
     const now = Date.now();
     const w = strip.clientWidth || 1;
     const rect = strip.getBoundingClientRect();
@@ -1908,6 +1964,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     if (!zoom && !side) return;
     e.preventDefault();
     if (dragging) return;
+    readViewport();
     const now = Date.now();
     const tw = timeW();
     const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? tw : 1;
@@ -1926,16 +1983,16 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     if (!shown) return;
     if (liveBase) return liveDraw(liveBase.now, liveBase.tw);
     const height = scroll.clientHeight || 800;
-    if (height !== drawnHeight || scroll.clientWidth !== drawnWidth || z() !== drawnZoom) return draw(true);
+    if (height !== drawnHeight || scroll.clientWidth !== drawnWidth || appZoom() !== drawnZoom) return draw(true);
     if (!lines.length) return;
 
-    // Keep half a view of mounted lanes on either side where more lanes exist.
+    const refillAt = rowBuffer(height) / 2;
     const top = scroll.scrollTop;
     if (lastDrawn < firstDrawn ||
-        (firstDrawn > 0 && top - tops[firstDrawn] < height / 2) ||
-        (lastDrawn < lines.length - 1 && tops[lastDrawn] + heights[lastDrawn] - (top + height) < height / 2)) {
+        (firstDrawn > 0 && top - tops[firstDrawn] < refillAt) ||
+        (lastDrawn < lines.length - 1 && tops[lastDrawn] + heights[lastDrawn] - (top + height) < refillAt)) {
       const { start, end, tw, now } = drawnAxis;
-      traceStep("recorder.draw", () => paintRows(start, end, now, tw, 0, true));
+      traceStep("recorder.draw", () => paintRows(start, end, now, tw, 0, top, true));
     }
   }
   scroll.addEventListener("scroll", () => {
@@ -1970,6 +2027,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   // ---- The light and the acts ----
 
   function lightKey(key: string | null, scrollTo = true) {
+    readViewport();
     lit = key;
     const m = key ? marks.get(key) : undefined;
     litLane = m ? m.mark.lane : null;

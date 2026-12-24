@@ -43,10 +43,16 @@ export function zones(): string[] {
   return [...new Set(["UTC", ...list])].sort();
 }
 
-/** The clock the app language uses when the setting is Auto. */
+let languageClock = { locale: "", hour12: false };
+
+/** The clock the current app language uses when the setting is Auto. */
 export function languageHour12(): boolean {
-  const cycle = new Intl.DateTimeFormat(locale(), { hour: "numeric" }).resolvedOptions().hourCycle;
-  return cycle === "h11" || cycle === "h12";
+  const lang = locale();
+  if (languageClock.locale !== lang) {
+    const cycle = new Intl.DateTimeFormat(lang, { hour: "numeric" }).resolvedOptions().hourCycle;
+    languageClock = { locale: lang, hour12: cycle === "h11" || cycle === "h12" };
+  }
+  return languageClock.hour12;
 }
 
 /** True when times show as "2:05 PM". */
