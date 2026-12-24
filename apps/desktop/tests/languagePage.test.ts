@@ -68,7 +68,7 @@ function settingsPage(backend?: (cmd: string, args: any) => unknown, themes: any
     "./openWithSettings": moduleFromSource("../src/appearance/openWithSettings.ts", { "../ui/dom": { h }, "../ui/controls": { ...controls, comboBox: (o: { value: string } & Parameters<typeof picker>[0]) => { picker({ ...o, shows: o.value }); return h("span", "ctl-combo"); } }, "@tauri-apps/plugin-dialog": {} }, {}, ""),
     "./settingsLanguage": moduleFromSource("../src/appearance/settingsLanguage.ts", { "../ui/dom": { h }, "../ui/controls": { ...controls, picker } }, { navigator: { language: "en-US" } }, ""),
     "./rowTable": { tableState: () => ({}), sectionHead: (title: string) => { const b = h("div", "set-band"); b.append(h("span", "set-band-title", title)); return b; } },
-    "./skiffAgentSettings": { finishRow: () => h("div", "set-finish"), skippersPage: () => h("div", "g-skip"), taskTable: () => h("div", "g-tasks"), addTaskButton: () => h("button", "ctl-btn") },
+    "./skiffAgentSettings": { finishRow: () => h("div", "set-finish"), colsRow: () => h("div", "set-cols"), skippersPage: () => h("div", "g-skip"), taskTable: () => h("div", "g-tasks"), addTaskButton: () => h("button", "ctl-btn") },
     "../terminal/images": { onImagesChanged() {}, imageCount: () => 0 },
     "../app/hosts": { isRemote: () => false, hostName: () => "This computer (devbox)", knownHosts: () => [] },
     "../app/hostCaps": { hostCan: () => true, hostInvoke: async (_cap: string, cmd: string) => (cmd === "list_agents" ? [] : null) },
