@@ -1,4 +1,4 @@
-// The Recorder's model (#306): session lanes from the log and the live sessions, the lane set over time, bars, thin lanes and the window.
+// The Recorder's model (#306): session lanes from the log and the live sessions, the lane set over time, bars and the window.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { moduleFromSource } from "./workspaceHarness.ts";
@@ -135,19 +135,6 @@ test("minimum widths: a 5-second session shows in a 10-hour window, a short wait
   assert.equal(r.segs[1].to - r.segs[1].from, 10_000);
   // Out of the window: no bar.
   assert.equal(M.barOf(brief, NOW - HOUR, NOW, NOW, tw, 4), null);
-});
-
-test("thin lanes: all workers go thin when they do not fit, and back only with four lanes to spare", () => {
-  assert.equal(M.thinNext(false, 30, 30), false);
-  assert.equal(M.thinNext(false, 31, 30), true);
-  assert.equal(M.thinNext(true, 28, 30), true, "fits, but not with four to spare: stays thin");
-  assert.equal(M.thinNext(true, 26, 30), false);
-  // 40 workers in a 30-lane view: each one a thin lane, none folded away.
-  const ws = Array.from({ length: 40 }, (_, i) => live(`w${i}`, NOW - HOUR + i * 1000));
-  const ls = lanes({ live: ws });
-  const shown = M.shownLanes(ls, M.laneSet(ls, NOW - 15 * MIN, NOW, NOW)).filter((l) => l.kind === "worker");
-  assert.equal(shown.length, 40);
-  assert.equal(M.thinNext(false, shown.length, 30), true);
 });
 
 test("the states the open view saw: a change adds a point, a message alone does not, nothing follows an exit; a lit lane that leaves passes its light up", () => {
@@ -333,7 +320,7 @@ test("hand-offs draw on the target Skipper's lane with a tick from Admiral's or 
   assert.deepEqual([by("wait").lane, by("wait").from, by("wait").pending], ["scope:api", null, true]);
 });
 
-test("overlapping brackets on one lane stack on their lines; a plan's title leads its first task", () => {
+test("a plan's title leads its first task", () => {
   const w = live("w", NOW - 3 * HOUR);
   const g = w.started_at;
   const ls = lanes({ live: [...skippers(), w] });
@@ -342,7 +329,7 @@ test("overlapping brackets on one lane stack on their lines; a plan's title lead
     task("b", { pane_id: "w", pane_gen: g, sent: NOW - 90 * MIN, end: NOW - 80 * MIN, plan: "p" }),
     task("c", { pane_id: "w", pane_gen: g, sent: NOW - 30 * MIN }),
   ]);
-  assert.deepEqual(marks.map((m) => [m.uid, m.level, m.planFirst]), [["a", 0, true], ["b", 1, false], ["c", 0, false]]);
+  assert.deepEqual(marks.map((m) => [m.uid, m.planFirst]), [["a", true], ["b", false], ["c", false]]);
 });
 
 test("a task's end changes no lane, no group and no order", () => {
@@ -365,98 +352,39 @@ test("the navigator: a scale with room for both handles", () => {
   assert.equal(Math.round(sc.ms(466)), NOW - 15 * DAY);
 });
 
-// ---- Density at a wide window ----
+// ---- The blocks of a lane ----
 
-const SZ: M.LabelSizes = { pad: 12, gap: 6, cutMin: 80, space: 8 };
-/** 11px mono at zoom 1: about 6.6 px a character. */
-const part = (id: string, text: string, tier: 0 | 1 | 2): M.LabelPart => ({ id, text, tier, w: Math.ceil(text.length * 6.6) + 1 });
-const used = (p: M.LabelPlan) => SZ.pad + (p.cut ? p.room - SZ.pad : p.parts.reduce((a, x) => a + x.w, 0) + SZ.gap * (p.parts.length - 1));
-
-test("an 11-day window with dense tasks: no two labels overlap on a lane, and no label is a fragment of a word", () => {
-  const DAY = 24 * HOUR;
-  const w = live("w", NOW - 11 * DAY);
-  // 60 tasks over 11 days, many a few minutes apart, as on the Mac-Mini lanes.
-  const titles = ["Deploy API 3.0", "repo", "Result check", "Fix paste confirm, add unblock", "Rooftop ring-out check, close the loop on the vendor", "Redo X shots: real views"];
-  const tasks = Array.from({ length: 60 }, (_, i) => task(`t${i}`, { pane_id: "w", pane_gen: w.started_at, sent: NOW - 11 * DAY + (i % 3 === 0 ? i * 4 * HOUR : i * 4 * HOUR + 7 * MIN), end: NOW - 11 * DAY + i * 4 * HOUR + 30 * MIN }));
-  const log: M.SessionLog = { sessions: [sess("w", w.started_at)], transitions: [tr("w", w.started_at, "working")] };
-  const ls = lanes({ log, asOf: NOW, live: [...skippers(), w], tasks });
-  const start = NOW - 11 * DAY, end = NOW + M.pad(11 * DAY), tw = 1500;
-  const cands: M.LabelCand[] = M.placeTasks(ls, tasks).map((m, i) => {
-    const x = M.bracketOf(m, start, end, NOW, tw, M.minBar(end - start))!;
-    return { key: m.key, x: x.x1, prio: 1, order: m.start, parts: [part("title", titles[i % titles.length], 0), part("w0", "failed", 1), part("w1", "Result flushed", 2), part("w2", "3 of 3 reported", 2), part("commit", "3a9e15c", 2)] };
-  });
-  // A wait on the same lane takes its room first.
-  cands.push({ key: "wait", x: 700, prio: 2, order: NOW - 5 * DAY, parts: [part("text", "permission: Bash", 0)] });
-  const plan = M.planLabels(cands, tw, SZ);
-  assert.ok(plan.length > 1 && plan.length < cands.length, `${plan.length} of ${cands.length} labels draw`);
-  assert.ok(plan.some((p) => p.key === "wait"), "the wait keeps its label");
-  for (let i = 1; i < plan.length; i++) assert.ok(plan[i - 1].x + used(plan[i - 1]) + SZ.space <= plan[i].x + 1e-9, `labels ${i - 1} and ${i} overlap`);
-  for (const p of plan) {
-    assert.ok(p.x + used(p) <= tw + 1e-9);
-    const c = cands.find((x) => x.key === p.key)!;
-    // The title whole, or cut only when it is long and at least 80 px of it show; a cut title takes no other words.
-    if (p.cut) assert.ok(c.parts[0].w > SZ.cutMin && p.room - SZ.pad >= SZ.cutMin && p.parts.length === 1, `${c.parts[0].text} cut to ${p.room - SZ.pad}px`);
-    else assert.equal(p.parts[0], c.parts[0]);
-    for (const x of p.parts) assert.ok(c.parts.includes(x), "each word whole");
+test("a week with many short tasks: no block covers the next one in its row, and a task sent just before the last one closed stays in the row", () => {
+  const start = NOW - 7 * 24 * HOUR, tw = 1000, k = tw / (NOW - start), least = M.minBar(NOW - start);
+  const tasks = Array.from({ length: 120 }, (_, i) => ({ key: `t${i}`, start: start + i * 80 * MIN, end: start + i * 80 * MIN + (i % 5 ? 20 * MIN : 81 * MIN) }));
+  const slack = 6 / k;
+  const { at, rows } = M.stackTasks(tasks, slack, start, NOW, NOW);
+  assert.equal(rows, 1);
+  const last: number[] = [];
+  for (const m of tasks) {
+    const p = at.get(m.key)!;
+    const x = M.bracketOf(m, start, NOW, NOW, tw, least)!;
+    assert.ok(x.x0 >= (last[p.row] ?? 0) - 1e-9, m.key);
+    last[p.row] = Math.min(x.x1, (p.next - start) * k);
   }
+  // Two open tasks and a third beside them: a row each. The rows count only what the window shows.
+  const open = [{ key: "a", start: NOW - 9 * HOUR, end: null }, { key: "b", start: NOW - 5 * HOUR, end: NOW - 4 * HOUR }, { key: "c", start: NOW - HOUR, end: null }];
+  const st = M.stackTasks(open, 0, NOW - 2 * HOUR, NOW, NOW);
+  assert.deepEqual([["a", "b", "c"].map((x) => st.at.get(x)!.row), st.rows], [[0, 1, 1], 2]);
+  assert.equal(M.stackTasks(open, 0, NOW - 8 * HOUR, NOW - 6 * HOUR, NOW).rows, 1);
 });
 
-test("a past wait's label keeps off the work and the bracket after it, and draws over the idle line (#364)", () => {
-  const since = NOW - 3 * MIN;
-  const resumed = NOW - MIN;
-  const { start, end } = M.range({ follow: true, len: 40 * MIN, at: NOW }, NOW);
-  const tw = 1780;
-  const least = M.minBar(end - start);
-  const plan = (next: "working" | "idle", brackets: M.BracketX[] = []) => {
-    const log: M.SessionLog = { sessions: [sess("w", NOW - HOUR)], transitions: [tr("w", NOW - HOUR, "working"), tr("w", since, "waiting", { kind: "permission" }), tr("w", resumed, next)] };
-    const lane = lanes({ log, asOf: NOW, live: [live("w", NOW - HOUR, { state: next })] }).find((l) => l.kind === "worker")!;
-    const { segs } = M.barOf(lane.runs[0], start, end, NOW, tw, least)!;
-    assert.deepEqual(segs.map((s) => s.state), ["working", "waiting", next]);
-    const cand: M.LabelCand = { key: "w", x: segs[1].x1, prio: 2, order: since, parts: [part("text", "permission: permission prompt", 0)] };
-    return M.planLabels([cand], tw, SZ, M.takenSpans(segs, brackets)).map((p) => p.key);
-  };
-  assert.deepEqual(plan("working"), [], "not over the working bar");
-  assert.deepEqual(plan("idle"), ["w"], "the idle line is clear room");
-  assert.deepEqual(plan("idle", [M.bracketOf({ start: since, end: null }, start, end, NOW, tw, least)!]), [], "not over a task bracket");
-});
-
-test("a finished task shows its name over the idle line after it, and its icon alone where the session works on; the icon covers no wait (#364)", () => {
-  const start = NOW - 40 * MIN;
-  const ended = NOW - 20 * MIN;
-  const tw = 1680;
-  const plan = (points: M.Point[]) => {
-    const run: M.Run = { key: "r", id: "r", gen: start, start, end: null, lost: false, points: [{ at: start, state: "working" }, ...points] };
-    const { segs } = M.barOf(run, start, NOW, NOW, tw, M.minBar(40 * MIN))!;
-    const x = M.bracketOf({ start: start + MIN, end: ended }, start, NOW, NOW, tw, 4)!;
-    const cand: M.LabelCand = { key: "t", x: x.x1, prio: 1, order: start, parts: [part("title", "Deploy API 3.0", 0)], icon: 10 };
-    return M.planLabels([cand], tw, SZ, M.takenSpans(segs, [x])).map((p) => [p.icon ? "icon" : p.parts[0].text, Math.round(p.x), p.icon ? p.room : 0]);
-  };
-  assert.deepEqual(plan([{ at: ended, state: "idle" }]), [["Deploy API 3.0", 840, 0]]);
-  assert.deepEqual(plan([]), [["icon", 840, 10]], "at the seam, over the work that goes on");
-  // A wait 5 s (3.5 px) after the end: the slot ends at the wait. A wait over the end: no icon.
-  assert.deepEqual(plan([{ at: ended + 5000, state: "waiting" }]), [["icon", 834, 10]]);
-  assert.deepEqual(plan([{ at: ended - 5000, state: "waiting" }]), []);
-});
-
-test("labels: a short title fits whole or does not draw; tier 2 words drop before tier 1; the lit label claims its room first", () => {
-  const c = (key: string, x: number, parts: M.LabelPart[], prio = 1, order = x): M.LabelCand => ({ key, x, prio, order, parts });
-  // "repo" needs 12 + 28 px: with 30 px before the next label, it does not draw.
-  const repo = c("a", 0, [part("title", "repo", 0)]);
-  const next = c("b", 38, [part("title", "Finish work", 0)], 1, 0);
-  assert.deepEqual(M.planLabels([repo, next], 400, SZ).map((p) => p.key), ["b"], "the newer label wins; the older one has no fragment");
-  assert.deepEqual(M.planLabels([{ ...repo, prio: 3 }, next], 400, SZ).map((p) => p.key), ["a"], "the lit one wins");
-  // Room for the title and "failed" but not "Result flushed": the tier 2 word drops.
-  const words = [part("title", "Deploy", 0), part("flushed", "Result flushed", 2), part("failed", "failed", 1)];
-  const room = SZ.pad + words[0].w + SZ.gap + words[2].w + 10;
-  const [p] = M.planLabels([c("d", 0, words)], room, SZ);
-  assert.deepEqual(p.parts.map((x) => x.id), ["title", "failed"]);
-  // Too little room for a short title: nothing.
-  assert.deepEqual(M.planLabels([c("e", 0, [part("title", "Deploy API 3.0", 0)])], 60, SZ), []);
-  // A long title with 80 px or more: cut, with no other words.
-  const long = M.planLabels([c("f", 0, [part("title", "Rooftop ring-out check, close the loop", 0), part("x", "failed", 1)])], 120, SZ);
-  assert.equal(long[0].cut, true);
-  assert.deepEqual(long[0].parts.map((x) => x.id), ["title"]);
-  assert.deepEqual(M.planLabels([c("g", 0, [part("title", "Rooftop ring-out check, close the loop", 0)])], 80, SZ), [], "less than 80 px of a long title: nothing");
+test("the words of a block: the name goes before the icon, a short name is whole or not there, tier 2 goes before tier 1", () => {
+  const part = (id: string, w: number, tier: 0 | 1 | 2): M.LabelPart => ({ id, text: id, tier, w });
+  const all = [part("title", 100, 0), part("commit", 50, 2), part("failed", 40, 1)];
+  const fit = (room: number, icon = 22) => { const f = M.fitWords(all, room, 8, 60, icon); return f && [f.parts.map((p) => p.id).join(" "), f.cut, f.icon]; };
+  assert.deepEqual(fit(230), ["title commit failed", false, true]);
+  assert.deepEqual(fit(175), ["title failed", false, true]);
+  assert.deepEqual(fit(110), ["title", false, false], "the whole name, with no icon");
+  assert.deepEqual(fit(90), ["title", true, true]);
+  assert.deepEqual(fit(70), ["title", true, false]);
+  assert.equal(fit(50), null);
+  assert.equal(M.fitWords([part("title", 30, 0)], 20, 8, 60, 0), null);
 });
 
 test("send ticks closer than 6 px from one sender merge into one tick with their count; ticks from two senders stay apart", () => {
@@ -627,20 +555,6 @@ test("a sideways drag on the lanes moves the window with the content; a press wi
   assert.equal(M.laneDrag(10, 30), false);
   assert.equal(M.laneDrag(6, 2), true);
   assert.equal(M.laneDrag(-6, 0), true);
-});
-
-test("#308: three overlapping brackets take three lines; a bracket takes the first line free at its send", () => {
-  const w = live("w", NOW - 3 * HOUR);
-  const g = w.started_at;
-  const ls = lanes({ live: [...skippers(), w] });
-  const marks = M.placeTasks(ls, [
-    task("a", { pane_id: "w", pane_gen: g, sent: NOW - 2 * HOUR }),
-    task("b", { pane_id: "w", pane_gen: g, sent: NOW - 100 * MIN, end: NOW - 50 * MIN }),
-    task("c", { pane_id: "w", pane_gen: g, sent: NOW - 90 * MIN }),
-    // Line 1 is free again after b ends: d takes it, not line 2 or 0.
-    task("d", { pane_id: "w", pane_gen: g, sent: NOW - 40 * MIN }),
-  ]);
-  assert.deepEqual(marks.map((m) => [m.uid, m.level]), [["a", 0], ["b", 1], ["c", 2], ["d", 1]]);
 });
 
 test("#308: with no session log, a task sent before the view opened keeps its bracket on its running session", () => {
@@ -890,6 +804,7 @@ test("Recorder keeps each Host's face when selection changes and lanes redraw", 
     classList = { add() {}, toggle() {} };
     clientWidth = 1000;
     clientHeight = 800;
+    offsetHeight = 28;
     scrollTop = 0;
     value = "";
     cls: string;

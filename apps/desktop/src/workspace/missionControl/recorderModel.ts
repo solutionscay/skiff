@@ -773,20 +773,8 @@ export function quietLanes(lanes: readonly Lane[], set: ReadonlySet<string>, mar
   return out;
 }
 
-// ---- Thin lanes ----
-
-/** A worker lane's height, and a thin one's, in px at zoom 1. A thin lane holds one line of its name at 13 px. */
-export const LANE_H = 28;
-export const THIN_H = 20;
-/** The workers go back to 28 px only with this many lanes to spare. */
-const SPARE = 4;
-
-/**
- * All workers go thin when more of them show than fit in the scroll view at
- * 28 px (`room`), and back only when they fit with four lanes to spare, so it
- * does not flip. The caller asks only when the set of lanes changes.
- */
-export const thinNext = (prev: boolean, workers: number, room: number) => (prev ? workers + SPARE > room : workers > room);
+/** The height of one row of a worker lane, in px at zoom 1. */
+export const LANE_H = 22;
 
 // ---- Bars ----
 
@@ -1006,17 +994,12 @@ export interface TaskMark {
   end: number | null;
   pending: boolean;
   elsewhere: boolean;
-  /** Its bracket line under the bar: the first of 0, 1 and 2 free at its start. */
-  level: number;
   plan: string | null;
   /** The first task of its plan: the plan's title leads its words. */
   planFirst: boolean;
   /** Its states in turn. Empty: one plain bracket. */
   stretches: Stretch[];
 }
-
-/** The bracket lines under a bar. */
-export const LINES = 3;
 
 /** A bracket's key: the Host block, then the row. */
 export const markKey = (host: string, uid: string) => `${hk(host)}t:${uid}`;
@@ -1031,8 +1014,7 @@ const scopeLane = (host: string, scope: string) => `${hk(host)}scope:${scope}`;
  * tick comes from its owner's lane. A hand-off draws on its target Skipper's
  * lane, with a tick from Admiral's or the fleet Skipper's lane. An
  * `elsewhere` task, and a pending one with no session, draw on the owner's
- * lane with no tick. A task with no lane draws nothing. Two brackets that
- * overlap on one lane stack on up to three lines.
+ * lane with no tick. A task with no lane draws nothing.
  */
 export function placeTasks(lanes: readonly Lane[], tasks: readonly TaskIn[], host = ""): TaskMark[] {
   const keys = new Set(lanes.filter((l) => l.host === host).map((l) => l.key));
@@ -1048,7 +1030,7 @@ export function placeTasks(lanes: readonly Lane[], tasks: readonly TaskIn[], hos
   const lane = (scope: string) => (keys.has(scopeLane(host, scope)) ? scopeLane(host, scope) : null);
   const out: TaskMark[] = [];
   for (const tk of tasks) {
-    const base = { key: markKey(host, tk.uid), uid: tk.uid, kind: tk.kind, end: tk.end, pending: tk.pending, elsewhere: tk.elsewhere, level: 0, plan: tk.plan, planFirst: false, stretches: [] as Stretch[] };
+    const base = { key: markKey(host, tk.uid), uid: tk.uid, kind: tk.kind, end: tk.end, pending: tk.pending, elsewhere: tk.elsewhere, plan: tk.plan, planFirst: false, stretches: [] as Stretch[] };
     if (tk.kind === "handoff") {
       const on = lane(tk.project);
       if (on) out.push({ ...base, lane: on, from: lane(tk.owner), start: tk.sent, stretches: stretchesOf(tk, tk.sent, tk.end) });
@@ -1064,19 +1046,6 @@ export function placeTasks(lanes: readonly Lane[], tasks: readonly TaskIn[], hos
     } else if (tk.elsewhere || (tk.pending && !tk.pane_id)) {
       const on = lane(tk.owner);
       if (on) out.push({ ...base, lane: on, from: null, start: tk.sent, stretches: stretchesOf(tk, tk.sent, tk.end) });
-    }
-  }
-  // The stack: in send order, each bracket takes the first line free at its start. With all three taken, the one that frees first.
-  const byLane = new Map<string, TaskMark[]>();
-  for (const m of out) byLane.set(m.lane, [...(byLane.get(m.lane) ?? []), m]);
-  for (const list of byLane.values()) {
-    list.sort((a, b) => a.start - b.start || (a.uid < b.uid ? -1 : 1));
-    const ends = Array<number>(LINES).fill(-Infinity);
-    for (const m of list) {
-      let line = ends.findIndex((e) => m.start >= e);
-      if (line < 0) line = ends.indexOf(Math.min(...ends));
-      m.level = line;
-      ends[line] = m.end ?? Infinity;
     }
   }
   const firsts = new Map<string, TaskMark>();
@@ -1110,12 +1079,57 @@ export function bracketOf(m: Pick<TaskMark, "start" | "end">, start: number, end
   return { x0: Math.max(lo, a), x1: Math.min(hi, b), at: a, open0: a < lo, open1: b > hi };
 }
 
+/** The most rows of blocks in a lane. */
+export const ROWS = 3;
+
+/** Where a task's block draws: its row in the lane, its end (`null`: now), and the start of the next block in that row. */
+export interface Place {
+  row: number;
+  end: number | null;
+  next: number;
+}
+
 /**
- * A word of a label, with its width in px. Tier 0 is the title: a label
- * draws only with it. Tier 1 (the need word, the outcome, "pane gone",
- * "elsewhere", the result chip) drops after tier 2 (the plan's title,
- * "sent ×N", "Result flushed", "reported", "N of M reported", the commit
- * chip), which drops first.
+ * The rows of one lane's tasks, which come in start order. A task takes the
+ * first row that is free at its start, else the row that frees first. A row
+ * is free up to `slack` ms early, so a task sent just before the last one
+ * closed stays in its row, and the earlier block ends where the next starts.
+ * `rows`: how many rows the tasks in `[start, end]` need.
+ */
+export function stackTasks(tasks: readonly { key: string; start: number; end: number | null }[], slack: number, start: number, end: number, now: number): { at: Map<string, Place>; rows: number } {
+  const at = new Map<string, Place>();
+  const last: Place[] = [];
+  let rows = 1;
+  for (const m of tasks) {
+    let row = 0;
+    while (row < last.length && (last[row].end ?? Infinity) - slack > m.start) row++;
+    if (row === ROWS) row = last.reduce((a, p, i) => ((p.end ?? Infinity) < (last[a].end ?? Infinity) ? i : a), 0);
+    if (last[row]) last[row].next = m.start;
+    last[row] = { row, end: m.end, next: Infinity };
+    at.set(m.key, last[row]);
+    if (m.start <= end && (m.end ?? now) >= start) rows = Math.max(rows, row + 1);
+  }
+  return { at, rows };
+}
+
+/** What is left of `[a, b]` outside `spans`, which come in start order. */
+export function outside(a: number, b: number, spans: readonly { x0: number; x1: number }[]): [number, number][] {
+  const out: [number, number][] = [];
+  for (const s of spans) {
+    if (s.x1 <= a) continue;
+    if (s.x0 >= b) break;
+    if (s.x0 > a) out.push([a, s.x0]);
+    a = Math.max(a, s.x1);
+  }
+  if (a < b) out.push([a, b]);
+  return out;
+}
+
+/**
+ * A word of a block, with its width in px. Tier 0 is the title. Tier 1 (the
+ * need word, the outcome, "stalled", "elsewhere") goes after tier 2 (the
+ * plan's title, "sent ×N", "Result flushed", "reported", the commit), which
+ * goes first.
  */
 export interface LabelPart {
   id: string;
@@ -1124,106 +1138,74 @@ export interface LabelPart {
   w: number;
 }
 
-/** A label that wants to draw at `x` (a span's end). `prio`: the lit one first, then waits, then tasks; `order`: newer first among equals. */
-export interface LabelCand {
-  key: string;
-  x: number;
-  prio: number;
-  order: number;
-  /** The title first, then the other words in the order they show. */
-  parts: LabelPart[];
-  /** A finished task's icon, in px wide: it draws alone where the title does not fit. */
-  icon?: number;
-}
-
-/** A label as it draws: its room, the words that fit, and whether the title is cut with an ellipsis. */
-export interface LabelPlan {
-  key: string;
-  x: number;
-  room: number;
-  parts: LabelPart[];
-  cut: boolean;
-  /** The icon alone, with no words. */
-  icon?: boolean;
-}
-
-/** The label's sizes in px: its side padding in all, the gap between words, the least room for a cut title, the space between labels. */
-export interface LabelSizes {
-  pad: number;
-  gap: number;
-  cutMin: number;
-  space: number;
-}
-
-/** A span of a lane that no label's words may cover, in px from the window's start. A bar has its state. */
-export type Span = Pick<Seg, "x0" | "x1"> & Partial<Pick<Seg, "state">>;
-
-/** The spans that a lane's bars and brackets take. Idle is the thin line a label sits on, and a range not read yet holds no state: both are clear. */
-export const takenSpans = (segs: readonly Seg[], brackets: readonly Span[]): Span[] => [...segs.filter((s) => s.state !== "idle" && s.state !== "unread"), ...brackets];
-
 /**
- * Where a finished task's icon, `w` px wide, goes: from the task's end at
- * `x`, over the bar that goes on there. It covers no wait: before a wait that
- * starts in its slot it moves back to end at the wait's start. `null`: there
- * is no such place, as for a task that ended in a wait.
+ * The words of a block that fit in `room` px, all or nothing: the title
+ * whole, or a long one cut with at least `least` px of it, then tier 1 and
+ * tier 2, each word whole. `icon`: the px the result icon takes with its gap,
+ * 0 for none. The name goes before the icon. `null`: no word fits.
  */
-function iconSlot(x: number, w: number, spans: readonly Span[]): number | null {
-  const waits = (at: number) => spans.filter((s) => s.state === "waiting" && s.x1 > at + 0.01 && s.x0 < at + w - 0.01);
-  const hit = waits(x);
-  if (!hit.length) return x;
-  const first = Math.min(...hit.map((s) => s.x0));
-  return first < x - 0.01 || waits(first - w).length ? null : first - w;
-}
-
-/**
- * The labels of one lane. All or nothing: a label draws only where its title
- * fits whole, or, for a long title, with at least `cutMin` px of it before
- * the ellipsis. One label for each span of room: the labels claim their room
- * the lit one first, then waits and "stalled", then tasks newest first, and
- * a label that would touch one already placed does not draw. Its bracket
- * stays. Each placed label then takes the room up to the next one, and the
- * other words fill it, tier 1 before tier 2, each whole or not at all. A
- * label's room ends where the next of the `spans` (`takenSpans`) starts. A
- * finished task whose title does not draw tries its icon (`iconSlot`), in
- * the same order and with the same space to the others.
- */
-export function planLabels(cands: readonly LabelCand[], tw: number, sz: LabelSizes, spans: readonly Span[] = []): LabelPlan[] {
-  // Where the clear room after a mark ends. A span that ends at the mark is before it.
-  const clear = (x: number) => spans.reduce((to, s) => (s.x1 > x + 0.01 ? Math.min(to, Math.max(x, s.x0)) : to), tw);
-  const need = (c: LabelCand) => sz.pad + (c.parts[0].w <= sz.cutMin ? c.parts[0].w : sz.cutMin);
-  const order = [...cands].filter((c) => c.parts.length && c.parts[0].tier === 0).sort((a, b) => b.prio - a.prio || b.order - a.order || b.x - a.x);
-  const taken: { c: LabelCand; x0: number; x1: number; to: number; icon: boolean }[] = [];
-  const free = (x0: number, x1: number) => x0 >= 0 && x1 <= tw && !taken.some((t) => x0 < t.x1 + sz.space && t.x0 < x1 + sz.space);
-  for (const c of order) {
-    const to = clear(c.x);
-    const x1 = c.x + need(c);
-    if (x1 <= to && free(c.x, x1)) {
-      taken.push({ c, x0: c.x, x1, to, icon: false });
-      continue;
+export function fitWords<T extends LabelPart>(parts: readonly T[], room: number, gap: number, least: number, icon: number): { parts: T[]; cut: boolean; icon: boolean } | null {
+  const title = parts[0];
+  if (!title || (title.w > room && room < least)) return null;
+  // A cut name leaves the icon its place when enough of the name still shows.
+  const withIcon = icon > 0 && (title.w + icon <= room || (title.w > room && room - icon >= least));
+  const avail = room - (withIcon ? icon : 0);
+  if (title.w > avail) return { parts: [title], cut: true, icon: withIcon };
+  let used = title.w;
+  const keep = new Set<T>([title]);
+  for (const tier of [1, 2] as const) {
+    for (const p of parts) {
+      if (p.tier !== tier || used + gap + p.w > avail) continue;
+      used += gap + p.w;
+      keep.add(p);
     }
-    const at = c.icon ? iconSlot(c.x, c.icon, spans) : null;
-    if (at !== null && free(at, at + c.icon!)) taken.push({ c, x0: at, x1: at + c.icon!, to: at + c.icon!, icon: true });
   }
-  taken.sort((a, b) => a.x0 - b.x0);
-  return taken.map(({ c, x0, to, icon }, i) => {
-    if (icon) return { key: c.key, x: x0, room: to - x0, parts: [], cut: false, icon };
-    const next = taken[i + 1];
-    const room = Math.min(next ? next.x0 - sz.space : to, to) - c.x;
-    const avail = room - sz.pad;
-    const title = c.parts[0];
-    if (title.w > avail) return { key: c.key, x: c.x, room, parts: [title], cut: true };
-    let used = title.w;
-    const keep = new Set<LabelPart>([title]);
-    for (const tier of [1, 2] as const) {
-      for (const p of c.parts) {
-        if (p.tier !== tier) continue;
-        if (used + sz.gap + p.w > avail) continue;
-        used += sz.gap + p.w;
-        keep.add(p);
+  return { parts: parts.filter((p) => keep.has(p)), cut: false, icon: withIcon };
+}
+
+/** What a head's crew did in the window. `needs` and `working` count the agents now. */
+export interface Sum {
+  needs: number;
+  working: number;
+  failed: number;
+  done: number;
+  /** How long the agents waited for the person, in ms. */
+  waited: number;
+}
+
+/**
+ * The sum of each group in `[start, end]`, by the head lane's key. A task
+ * counts in the window it ended in. `needs` and `working` count only when
+ * the window shows now.
+ */
+export function sumsOf(lanes: readonly Lane[], tasks: ReadonlyMap<string, readonly { end: number | null; failed: boolean; open: "ask" | "work" | null; blocked: readonly [number, number][] }[]>, start: number, end: number, now: number): Map<string, Sum> {
+  const out = new Map<string, Sum>();
+  for (const l of lanes) {
+    let s = out.get(l.group);
+    if (!s) out.set(l.group, (s = { needs: 0, working: 0, failed: 0, done: 0, waited: 0 }));
+    const own = tasks.get(l.key) ?? [];
+    if (now >= start && now <= end) {
+      if (l.live?.state === "waiting" || own.some((m) => m.open === "ask")) s.needs++;
+      else if (l.live?.state === "working" || own.some((m) => m.open === "work")) s.working++;
+    }
+    for (const m of own) if (m.end !== null && m.end >= start && m.end <= end) s[m.failed ? "failed" : "done"]++;
+    // The waits of the session and the blocked time of its tasks, as one set of spans.
+    const waits: [number, number][] = own.flatMap((m) => m.blocked).map(([a, b]) => [Math.max(a, start), Math.min(b, end)]);
+    for (const r of l.runs) {
+      const stop = Math.min(runEnd(r, now), end);
+      if (r.start > end || stop < start) continue;
+      const pts = r.points;
+      for (let i = Math.max(0, after(pts, start) - 1); i < pts.length && pts[i].at < stop; i++) {
+        if (pts[i].state === "waiting") waits.push([Math.max(pts[i].at, r.start, start), Math.min(pts[i + 1]?.at ?? stop, stop)]);
       }
     }
-    return { key: c.key, x: c.x, room, parts: c.parts.filter((p) => keep.has(p)), cut: false };
-  });
+    let to = start;
+    for (const [a, b] of waits.sort((p, q) => p[0] - q[0])) {
+      s.waited += Math.max(0, b - Math.max(a, to));
+      to = Math.max(to, b);
+    }
+  }
+  return out;
 }
 
 /** A send tick on screen: at `x`, from lane line `from`, between `y0` and `y1`. */
