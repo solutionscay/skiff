@@ -14,7 +14,9 @@ import { render, scheduleRender } from "./render";
 import { collapsed, S, selectedWorktree } from "./state";
 import { launchChoices } from "./stateQueries";
 
-import { loadThemes, themeOverrides, resetHostThemes } from "../appearance/themes";
+import { appThemeOf, applyApp, loadThemes, themeOverrides, resetHostThemes } from "../appearance/themes";
+import { applyBackdrop } from "../appearance/backdrop";
+import { glassFor } from "../appearance/glass";
 import { refocusTerminal, selectProject } from "../workspace/view";
 import { includeAdded } from "../workspace/profile";
 import { skipperStart } from "../workspace/menus";
@@ -26,6 +28,8 @@ import { skipperStart } from "../workspace/menus";
  * function that runs later.
  */
 export let settings!: ReturnType<typeof createSettings>;
+
+let saveGlass: ReturnType<typeof setTimeout> | undefined;
 
 export function initPanels() {
   settings = createSettings(
@@ -44,6 +48,14 @@ export function initPanels() {
         S.appTheme = id;
         render();
         invoke("set_appearance", { theme: id }).catch(showError);
+      },
+      glass: () => glassFor(S.glass, appThemeOf(null)),
+      setGlass: (percent) => {
+        S.glass = percent;
+        applyApp();
+        applyBackdrop();
+        clearTimeout(saveGlass);
+        saveGlass = setTimeout(() => invoke("set_glass", { percent }).catch(showError), 300);
       },
     },
     // Edit › Copy and Paste work in its text fields while it shows. The app wears the app theme while it shows.

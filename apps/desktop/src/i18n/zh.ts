@@ -928,6 +928,8 @@ export const zh = {
   "settings.agents.missing": "未找到",
   "settings.appTheme": "应用主题",
   "settings.noApp": "没有应用可打开 {file}。",
+  "settings.glass": "玻璃",
+  "settings.glassOff": "关闭",
   "settings.reset.everySkipper": "每个 Skipper",
   "settings.reset.oneSkipper": "{name} 的 Skipper",
   "settings.reset.title": "将 {file} 重置为模板？",

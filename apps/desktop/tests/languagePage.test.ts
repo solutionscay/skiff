@@ -79,7 +79,7 @@ function settingsPage(backend?: (cmd: string, args: any) => unknown, themes: any
     navigator: { language: "en-US" },
     HTMLElement: El, HTMLInputElement: class {}, HTMLButtonElement: class {}, HTMLTextAreaElement: class {},
   }, "");
-  const look = { themes: () => (typeof themes === "function" ? themes() : themes), current: () => null, load: o.load ?? (async () => {}), set() {} };
+  const look = { themes: () => (typeof themes === "function" ? themes() : themes), current: () => null, load: o.load ?? (async () => {}), set() {}, glass: () => 0, setGlass() {} };
   const settings = mod.createSettings(() => {}, () => {}, look);
   const root = body.children[0];
   return { settings, root, picks };

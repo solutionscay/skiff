@@ -27,6 +27,7 @@ import { isSlot } from "../workspace/layoutSlots";
 import type { SessionInfo } from "../platform/types";
 import { guardPasteEvents } from "./pasteClean";
 import { opening, type Pane, panes } from "./terminalState";
+import { type GlassRenderer, startFrame } from "./terminalGlass";
 import { hostInvoke } from "../app/hostCaps";
 
 /** `builtin:foot` (skiff-core/themes/foot.toml), until a theme applies. The peek wears it too: its ground is in terminal.css. */
@@ -99,7 +100,7 @@ export function coverPanes(covered: boolean, by = "preview") {
  * selection and the viewport remain live; uncover requests one full refresh.
  */
 function gatePaneRendering(term: Terminal) {
-  type Renderer = { renderRows(start: number, end: number): void };
+  type Renderer = GlassRenderer & { renderRows(start: number, end: number): void };
   const { _renderService: service } = (term as unknown as {
     _core: { _renderService: {
       _renderer: { value: Renderer | undefined };
@@ -111,7 +112,9 @@ function gatePaneRendering(term: Terminal) {
     if (!renderer) return;
     const renderRows = renderer.renderRows;
     renderer.renderRows = (start, end) => {
-      if (!panesCovered) renderRows.call(renderer, start, end);
+      if (panesCovered) return;
+      startFrame(renderer, term);
+      renderRows.call(renderer, start, end);
     };
   };
   gateRenderer(service._renderer.value);

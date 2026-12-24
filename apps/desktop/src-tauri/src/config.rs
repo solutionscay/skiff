@@ -448,6 +448,12 @@ pub(crate) async fn set_clock(clock: Option<String>) -> Result<(), String> {
     blocking(move || config::set_clock(clock.as_deref())).await
 }
 
+/// Sets how clear the app's glass is: 0 (off) to 100.
+#[tauri::command]
+pub(crate) async fn set_glass(percent: u8) -> Result<(), String> {
+    blocking(move || config::set_glass(percent)).await
+}
+
 /// This Mac's agent list, from the projects.toml this app writes, so a change
 /// reads back whatever skiffd build runs. Whether an agent is installed
 /// depends on the sessions' PATH and aliases, which the app does not have:

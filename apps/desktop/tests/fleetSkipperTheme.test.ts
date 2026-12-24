@@ -23,6 +23,7 @@ async function app() {
     "@tauri-apps/api/core": { invoke: async (cmd: string) => (cmd === "project_themes" ? [["skiff", "flamingo"]] : []) },
     "./colors": { DEFAULT_THEME: "ultraviolet", isLight: () => false, mix: (a: string) => a, readable: (c: string) => c },
     "./appTheme": { applyAppTheme: (t: any) => (applied = t?.id ?? null) },
+    "./glass": { glassFor: () => 0, setGlass: () => false, glassOn: () => false },
     "../app/state": { S, sessions },
     "../app/stateQueries": { currentProject: () => projects.find((p) => p.name === S.selectedProject) ?? null, place },
     "../workspace/model": { taskTitle: (s: any) => s.id, scopeFleet: (x: string | null | undefined) => (x?.startsWith("fleet:") ? x.slice(6) : null) },

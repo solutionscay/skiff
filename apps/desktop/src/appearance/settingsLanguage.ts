@@ -68,6 +68,33 @@ export function timeZoneRow(zoneSet: string | null, pick: (zone: string | null) 
   return row;
 }
 
+/** The glass, from off to the clearest. The app shows each step as the control moves; `pick` gets it. */
+export function glassRow(level: number, pick: (percent: number) => void): HTMLElement {
+  const row = h("div", "set-row set-open set-agent on");
+  const cell = h("span", "c-field set-glass");
+  const slider = h("input", "opacity-slider");
+  slider.type = "range";
+  slider.min = "0";
+  slider.max = "100";
+  slider.step = "5";
+  slider.value = String(level);
+  slider.setAttribute("aria-label", t("settings.glass"));
+  const shows = h("span", "c-mode");
+  const say = () => {
+    const words = slider.value === "0" ? t("settings.glassOff") : `${slider.value}%`;
+    shows.textContent = words;
+    slider.setAttribute("aria-valuetext", words);
+  };
+  say();
+  slider.addEventListener("input", () => {
+    say();
+    pick(Number(slider.value));
+  });
+  cell.append(slider);
+  row.append(h("span", "c-name", t("settings.glass")), cell, shows);
+  return row;
+}
+
 /** The clock: Auto (the app language's), 24-hour or 12-hour. A change shows at once. */
 export function clockRow(clockSet: string | null, pick: (clock: string | null) => void): HTMLElement {
   const row = h("div", "set-row set-open set-agent on");

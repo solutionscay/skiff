@@ -1,6 +1,7 @@
 import { DEFAULT_THEME, isLight, mix, readable } from "./colors";
 /** Terminal and app themes. */
 import { applyAppTheme } from "./appTheme";
+import { GLASS_CONTRAST, glassFor, glassGray, glassOn, glassText, paneGlass, setGlass } from "./glass";
 import { sessionsOf } from "../workspace/layout";
 import { shows } from "../workspace/profile";
 
@@ -59,6 +60,8 @@ export function themeIdFor(s: SessionInfo | undefined): string {
 }
 
 let appliedApp: string | undefined;
+/** The app theme and the level of the glass, as applied. */
+let appliedKey = "";
 
 /** The one pane on screen when it is the Skiff agent's or a fleet Skipper's: a session in no project. */
 function noProject(): SessionInfo | undefined {
@@ -77,9 +80,28 @@ function noProject(): SessionInfo | undefined {
 export function applyApp() {
   const want = S.settingsShown ? knownTheme(S.appTheme)
     : noProject() ? themeIdFor(noProject()!) : themeFor(currentProject());
-  if (want === appliedApp) return;
+  const theme = S.themes.find((t) => t.id === want) ?? null;
+  const key = `${want} ${glassFor(S.glass, theme)}`;
+  if (key === appliedKey) return;
+  appliedKey = key;
   appliedApp = want;
-  applyAppTheme(S.themes.find((t) => t.id === want) ?? null);
+  const glassChanged = setGlass(glassFor(S.glass, theme), theme);
+  applyAppTheme(theme);
+  if (glassChanged) glassPanes();
+}
+
+/**
+ * The terminals follow the glass once it stands still: each step builds their
+ * letters again. While the control moves, Settings covers them.
+ */
+let panesTimer: ReturnType<typeof setTimeout> | undefined;
+let paneGlassKey = "";
+function glassPanes() {
+  clearTimeout(panesTimer);
+  panesTimer = setTimeout(() => {
+    paneGlassKey = appliedKey;
+    applyThemes();
+  }, paneGlassKey ? 120 : 0);
 }
 
 /**
@@ -178,15 +200,36 @@ export function applyThemes() {
 /** Set the first theme before xterm opens and builds its DOM rows. */
 export function applyPaneTheme(id: string, pane: Pane) {
   const want = themeIdFor(sessions.get(id));
-  if (pane.theme === want) return;
+  const key = `${want} ${paneGlassKey}`;
+  if (pane.theme === key) return;
   const t = S.themes.find((x) => x.id === want) ?? S.themes.find((x) => x.id === DEFAULT_THEME);
   if (!t) return;
-  pane.theme = want;
+  pane.theme = key;
+  if (glassOn() || pane.term.options.allowTransparency) return glassPane(pane, t);
   pane.term.options.theme = xtermTheme(t);
   // xterm halves this target for ANSI dim text, which light themes use often.
   pane.term.options.minimumContrastRatio = isLight(t.background) ? 7 : 1;
   pane.el.style.background = t.background;
   pane.el.style.colorScheme = isLight(t.background) ? "light" : "dark";
+}
+
+/** The pane's ground lets the glass through, and its text stays solid: the terminal itself has no ground. */
+function glassPane(pane: Pane, t: TerminalTheme) {
+  const on = glassOn();
+  const light = isLight(t.background);
+  const theme = xtermTheme(t);
+  const { fill, ground } = on ? paneGlass(t) : { fill: t.background, ground: t.background };
+  if (on) {
+    // The color still counts, for the contrast. Only its strength is 0.
+    theme.background = `${ground}00`;
+    theme.foreground = glassText(theme.foreground, ground);
+    theme.brightBlack = glassGray(theme.brightBlack, ground);
+  }
+  pane.term.options.allowTransparency = on;
+  pane.term.options.minimumContrastRatio = light ? 7 : on ? GLASS_CONTRAST : 1;
+  pane.term.options.theme = theme;
+  pane.el.style.background = fill;
+  pane.el.style.colorScheme = light ? "light" : "dark";
 }
 
 /**

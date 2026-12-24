@@ -217,7 +217,7 @@ test("a page reload keeps its terminal tool until its owner has gone", async () 
 });
 
 test("covered panes skip queued and direct draws through renderer changes and late preview replies", async () => {
-  const runtime = moduleFromSource("../src/terminal/terminalRuntime.ts", {}, {
+  const runtime = moduleFromSource("../src/terminal/terminalRuntime.ts", { "./terminalGlass": { startFrame() {} } }, {
     document: { fonts: { load: () => Promise.resolve([]) } },
     window: { addEventListener() {} },
     performance,

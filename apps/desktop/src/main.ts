@@ -140,6 +140,7 @@ async function boot() {
     invoke<Appearance>("get_appearance")
       .then((a) => {
         S.appTheme = a.theme;
+        S.glass = a.glass ?? null;
         restoreView(a.mission_view);
         // No size in the daemon yet: keep this machine's and hand it over.
         if (a.font_size) setFontSize(a.font_size, false);

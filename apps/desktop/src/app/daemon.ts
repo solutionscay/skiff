@@ -232,13 +232,15 @@ let projectsSeq = 0;
 /** The app theme from projects.toml. The `skiff` CLI can change it while the app runs. */
 export async function loadAppTheme() {
   const a = await invoke<Appearance>("get_appearance").catch(() => null);
-  if (a) S.appTheme = a.theme;
+  if (!a) return;
+  S.appTheme = a.theme;
+  S.glass = a.glass ?? null;
 }
 
 function projectBaseline() {
   return {
     projects: S.projects, closed: S.closedProjects, errors: removeErrors.size,
-    settings: JSON.stringify([S.appTheme, S.skiffAgent, S.projectsError, S.dataState, S.dataNote, S.selectedProject, S.agents]),
+    settings: JSON.stringify([S.appTheme, S.glass, S.skiffAgent, S.projectsError, S.dataState, S.dataNote, S.selectedProject, S.agents]),
   };
 }
 

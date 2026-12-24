@@ -30,6 +30,10 @@ pub struct TerminalTheme {
     pub color_family: Option<ColorFamily>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub main_color: Option<String>,
+    /// How clear the app's glass is with this theme, 0 (off) to 100. It
+    /// holds until `[appearance] glass` is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glass: Option<u8>,
     /// ANSI 0–15: regular 0–7, then bright 0–7. `#rrggbb`.
     pub palette: Vec<String>,
     /// App colors a theme file brings (Superset's `ui` block: background,
@@ -95,6 +99,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("sea-pink", include_str!("../themes/sea-pink.toml")),
     ("red-ensign", include_str!("../themes/red-ensign.toml")),
     ("souwester", include_str!("../themes/souwester.toml")),
+    ("riptide-glass", include_str!("../themes/riptide-glass.toml")),
 ];
 
 /// The ids of the bundled themes, such as `builtin:foot`.
@@ -166,6 +171,10 @@ fn import_file(path: &Path, dir: &Path) -> Result<(), String> {
 }
 
 /// `#rrggbb` from `rrggbb`, `#rrggbb`, or `0xrrggbb`.
+fn percent(v: Option<i64>) -> Option<u8> {
+    v.and_then(|n| u8::try_from(n).ok()).filter(|n| *n <= 100)
+}
+
 fn hex(v: &str) -> Option<String> {
     let v = v.trim().trim_matches(|c| c == '"' || c == '\'');
     let v = v.strip_prefix('#').or_else(|| v.strip_prefix("0x")).unwrap_or(v);
@@ -217,6 +226,7 @@ fn finish(
         selection_foreground: None,
         color_family: None,
         main_color: None,
+        glass: None,
         palette: palette?,
         ui: None,
     })
@@ -279,6 +289,9 @@ fn from_json(path: &Path, text: &str) -> Option<(TerminalTheme, Option<String>)>
     if let Some(color) = v.get("main_color") {
         t.main_color = Some(hex(color.as_str()?)?);
     }
+    if let Some(glass) = v.get("glass") {
+        t.glass = Some(percent(glass.as_i64())?);
+    }
     let author = v.get("author").and_then(|x| x.as_str()).map(|a| {
         // "Pavel Pertsev (port: Baris Can Sayin)" -> "Pavel Pertsev"
         a.split(" (").next().unwrap_or(a).to_string()
@@ -335,6 +348,9 @@ fn parse_file(path: &Path, text: &str) -> Option<TerminalTheme> {
             }
             if let Some(color) = doc.get("main_color") {
                 theme.main_color = Some(hex(color.as_str()?)?);
+            }
+            if let Some(glass) = doc.get("glass") {
+                theme.glass = Some(percent(glass.as_integer())?);
             }
             theme.ui = doc.get("ui").and_then(|v| v.as_table()).map(|u| {
                 u.iter()
@@ -405,7 +421,9 @@ mod tests {
         assert_eq!(t.background, "#08001a");
         assert_eq!(t.palette.len(), 16);
         assert_eq!(t.palette[9], "#ff1111");
-        assert_eq!(builtin_count(), 50);
+        assert_eq!(builtin_count(), 51);
+        // One bundled theme names its own glass.
+        assert_eq!(list().iter().filter(|t| t.source == "built-in" && t.glass.is_some()).map(|t| t.id.as_str()).collect::<Vec<_>>(), ["builtin:riptide-glass"]);
         let (foot_set, quiet): (Vec<_>, Vec<_>) = list().into_iter().filter(|t| t.source == "built-in").partition(|t| t.ui.is_none());
         assert_eq!(quiet.len(), 16);
         for theme in &quiet {

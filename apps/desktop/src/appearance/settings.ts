@@ -31,7 +31,7 @@ import { S, sessions } from "../app/state";
 import { arrowKeys, redrawKeeping } from "./settingsFocus";
 import { createSettingsFiles, type FilesState } from "./settingsFiles";
 import { agentsPage } from "./settingsAgents";
-import { clockRow, languageRow, type MenuLayout, menuLayout, timeZoneRow } from "./settingsLanguage";
+import { clockRow, glassRow, languageRow, type MenuLayout, menuLayout, timeZoneRow } from "./settingsLanguage";
 import { setTimeDisplay } from "../i18n/time";
 import { render as renderApp } from "../app/renderRequest";
 import { loadSchedulesPage, schedulesPage, schedulesState } from "./schedulesPage";
@@ -53,6 +53,9 @@ interface AppearanceHooks {
   set: (id: string | null) => void;
   /** Themes that replace the app theme on screen, each with a label that names its scope. */
   overrides?: () => { id: string; label: string }[];
+  /** The glass on screen, 0 to 100: the person's, else the theme's. */
+  glass: () => number;
+  setGlass: (percent: number) => void;
 }
 
 export function createSettings(onAgents: (a: AgentInfo[]) => void, onClose: () => void, look: AppearanceHooks, onShowChange: () => void = () => {}) {
@@ -358,9 +361,18 @@ export function createSettings(onAgents: (a: AgentInfo[]) => void, onClose: () =
       pick: (id) => {
         themeResult = null;
         look.set(id === DEFAULT_THEME ? null : id);
+        refreshGlass();
       },
     });
     return themeBox.el;
+  }
+
+  /** The Glass row. A theme with a glass of its own moves it, until the person sets it. */
+  let glassEl: HTMLElement | null = null;
+  const newGlass = () => (glassEl = glassRow(look.glass(), look.setGlass));
+  function refreshGlass() {
+    const old = glassEl;
+    if (old?.isConnected && !old.contains(document.activeElement)) old.replaceWith(newGlass());
   }
 
   /** The Appearance rows a read can change, and the values each one shows. */
@@ -430,7 +442,7 @@ export function createSettings(onAgents: (a: AgentInfo[]) => void, onClose: () =
     const result = h("span", "set-band-count", themeResult === null ? "" : tn("settings.themeCleared", themeResult));
     result.setAttribute("role", "status");
     themeHead.append(result, reset);
-    main.append(finishRow(draw, sampleSeeds), themeHead, cards);
+    main.append(finishRow(draw, sampleSeeds), themeHead, newGlass(), cards);
     return main;
   }
 
@@ -780,7 +792,7 @@ export function createSettings(onAgents: (a: AgentInfo[]) => void, onClose: () =
       }
       // The local settings and Host reads do not depend on one another.
       const appearanceRead = Promise.all([
-        look.load(),
+        look.load().then(refreshGlass),
         invoke<MenuLayout>("menu_layout").catch(() => null),
         invoke<Appearance>("get_appearance").catch(() => null),
       ]).then(([, menu, app]) => {

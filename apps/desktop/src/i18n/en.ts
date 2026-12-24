@@ -853,6 +853,8 @@ export const en = {
   "settings.agents.missing": "Not found",
   "settings.appTheme": "App theme",
   "settings.noApp": "No app opens {file}.",
+  "settings.glass": "Glass",
+  "settings.glassOff": "Off",
   "settings.reset.everySkipper": "Every Skipper reads",
   "settings.reset.oneSkipper": "The {name} Skipper reads",
   "settings.reset.title": "Reset {file} to the template?",

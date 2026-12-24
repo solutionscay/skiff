@@ -1,0 +1,40 @@
+/* Glass (appearance/glass.ts): class .glass on the page while it is on.
+   Each place paints one see-through surface, so no two of them add up. Dialogs and menus keep their solid colors. */
+/* The control itself, in Settings › Appearance: the one rule that always applies. */
+.set-row > .set-glass { display: flex; padding: 0 calc(12 * var(--u)); }
+#glass-ground { position: fixed; inset: 0; z-index: -1; width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
+.glass body { background: transparent; }
+/* macOS: the window is clear, and the desktop behind it is the ground. */
+.desktop-glass { background: transparent; }
+
+.glass { --solid-item: var(--item); }
+.glass #topbar, .glass #statusbar { background: color-mix(in srgb, var(--frame) var(--glass-panel), transparent); }
+.glass :is(#sidebar, #ledger) { background: color-mix(in srgb, var(--solid-item) var(--glass-panel), transparent); }
+.glass :is(#settings, .mission) { background: color-mix(in srgb, var(--bg) var(--glass-panel), transparent); }
+/* A fill inside a surface is a wash over it, not a ground of its own. */
+.glass :is(#topbar, #sidebar, #ledger, #statusbar, #settings, .cell-head) {
+  --sel: color-mix(in srgb, var(--text) 12%, transparent);
+  --head: color-mix(in srgb, var(--text) 3%, transparent);
+  --item: color-mix(in srgb, var(--text) 3%, transparent);
+  --bg-raised: color-mix(in srgb, var(--text) 9%, transparent);
+  --state-waiting-bg: color-mix(in srgb, var(--state-waiting) 13%, transparent);
+}
+.glass :is(.wt-row, .files-head) { background: none; }
+
+
+/* A page over the panes is glass too: what it covers goes, else it shows through. */
+.glass #body:has(> #settings:not([hidden])) > :is(#sidebar, #main, #ledger),
+.glass body:has(> .mission:not([hidden])) #body { opacity: 0; }
+
+/* Mission control's board: washes on its one surface. Cards and the Recorder's lines are solid. */
+.glass .mission-canvas { background: none; }
+.glass :is(.mission-ground, .mission-strip:not(.side), .mission-panel) { background: color-mix(in srgb, var(--text) 4%, transparent); }
+.glass .mission-ground.fleet { background: color-mix(in srgb, var(--gc) 9%, transparent); }
+
+/* The panes. The terminal paints the pane's ground, up behind the head (themes.ts). */
+.glass :is(#terminal-host, #terminal-host.has-bg, .cell) { background: transparent; }
+.glass #terminal-host :is(.cell-body:empty, .welcome, .slot, .empty) { background: color-mix(in srgb, var(--bg-deep) var(--glass-pane), transparent); }
+.glass #terminal-host :is(.cell-body:empty, .cell-body > .slot) { box-shadow: 0 calc(-1 * var(--row)) 0 color-mix(in srgb, var(--bg-deep) var(--glass-pane), transparent); }
+/* xterm's own style sheet paints black under its canvas. */
+.glass .pane .xterm-viewport { background-color: transparent !important; }
+.glass .slot-empty { background: transparent; }

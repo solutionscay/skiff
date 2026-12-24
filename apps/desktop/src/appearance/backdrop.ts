@@ -5,6 +5,8 @@ import { host } from "../terminal/terminalHost";
 import { S, sessions } from "../app/state";
 import { place } from "../app/stateQueries";
 import type { Project } from "../platform/types";
+import { glassOn } from "./glass";
+import { applyGround } from "./glassGround";
 
 /** How opaque the panes are over a background image, in percent, when the project sets none. */
 export const OPACITY_DEFAULT = 85;
@@ -96,8 +98,11 @@ function apply() {
   const key = wanted();
   const url = key ? urls.get(key) ?? stale.get(key) ?? null : null;
   const percent = trial ?? shownProject()?.background_opacity ?? OPACITY_DEFAULT;
-  host.classList.toggle("has-bg", !!url);
-  host.style.setProperty("--pane-alpha", url ? String(percent / 100) : "1");
+  // On glass the picture is the ground of the whole app, and the terminals' text stays solid.
+  const behind = !!url && !glassOn();
+  applyGround(url);
+  host.classList.toggle("has-bg", behind);
+  host.style.setProperty("--pane-alpha", behind ? String(percent / 100) : "1");
   if (url !== shown) {
     shown = url;
     host.style.setProperty("--bg-image", url ? `url("${url}")` : "none");

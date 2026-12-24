@@ -1,5 +1,6 @@
 import { invoke } from "../platform/invoke";
 import { contrast, isLight, mix, readable } from "./colors";
+import { glassOn, glassSurfaces } from "./glass";
 import type { TerminalTheme } from "../platform/types";
 
 /** The surfaces text and marks sit on: bg, panel, raised. Stylesheet defaults until a theme applies. */
@@ -50,6 +51,15 @@ const VARS = [
   "--diff-add", "--diff-del",
 ];
 
+/** The window's own chrome as it was last set: a glass control that moves asks many times. */
+let chrome = "";
+function setChrome(dark: boolean) {
+  const next = `${dark} ${glassOn()}`;
+  if (next === chrome) return;
+  chrome = next;
+  void invoke("set_window_dark", { dark, glass: glassOn() }).catch(() => {});
+}
+
 /** The app background for the next start screen, so the first paint has this run's color. */
 function keepStartBg(bg: string | undefined) {
   try {
@@ -74,7 +84,7 @@ export function applyAppTheme(t: TerminalTheme | null) {
     surfaces = ["#0f1216", "#13171c", "#1b2129"];
     lightScheme = false;
     inked.clear();
-    void invoke("set_window_dark", { dark: true }).catch(() => {});
+    setChrome(true);
     return;
   }
   const set = themeVars(t);
@@ -82,8 +92,8 @@ export function applyAppTheme(t: TerminalTheme | null) {
   inked.clear();
   for (const [k, v] of Object.entries(set)) root.setProperty(k, v);
   root.setProperty("color-scheme", lightScheme ? "light" : "dark");
-  // The GNOME header bar and its menu follow the app theme.
-  void invoke("set_window_dark", { dark: !lightScheme }).catch(() => {});
+  // The GNOME header bar and its menu follow the app theme, and so does the glass of a macOS window.
+  setChrome(!lightScheme);
 }
 
 /**
@@ -132,7 +142,9 @@ function themeVars(t: TerminalTheme): Record<string, string> {
   // Enforce contrast last, so theme files and derived mixes both pass.
   surfaces = [set["--bg"], set["--bg-panel"], set["--bg-raised"], set["--head"]];
   lightScheme = isLight(set["--bg"]);
-  for (const [k, min] of Object.entries(TEXT_MIN)) set[k] = legible(set[k], min);
+  // On glass the text stands on lighter or darker grounds too, and the dim text is held to the same contrast as the gray.
+  if (glassOn()) surfaces.push(...glassSurfaces(set["--item"], t.background));
+  for (const [k, min] of Object.entries(TEXT_MIN)) set[k] = legible(set[k], glassOn() && k === "--text-dim" ? 4.5 : min);
   // The selection takes the theme's ink: a calm mark in every theme, never its accent or a project color.
   set["--sel"] = mix(set["--item"], set["--text"], lightScheme ? 0.1 : 0.12);
   set["--sel-bar"] = set["--text"];

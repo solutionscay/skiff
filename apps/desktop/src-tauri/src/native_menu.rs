@@ -115,11 +115,17 @@ pub(crate) fn set_menu_layout(layout: Option<String>) -> Result<MenuLayout, Stri
     Ok(layout_now())
 }
 
-/// Dark or light window chrome. Only the GNOME header bar uses it.
+/// Dark or light window chrome, for the GNOME header bar and for the glass of
+/// a macOS window. `glass`: the desktop shows through the window, on macOS only.
 #[tauri::command]
-pub(crate) fn set_window_dark(app: AppHandle, dark: bool) {
+pub(crate) fn set_window_dark(app: AppHandle, dark: bool, glass: Option<bool>) {
     #[cfg(target_os = "linux")]
-    crate::header_bar::set_dark(&app, dark);
-    #[cfg(not(target_os = "linux"))]
-    let _ = (app, dark);
+    {
+        let _ = glass;
+        crate::header_bar::set_dark(&app, dark);
+    }
+    #[cfg(target_os = "macos")]
+    crate::glass::set(&app, glass.unwrap_or(false), dark);
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let _ = (app, dark, glass);
 }

@@ -20,6 +20,8 @@ function backdrop() {
       "../terminal/terminalHost": { host: { classList: { toggle() {} }, style: { setProperty: (k: string, v: string) => style.set(k, v) } } },
       "../app/state": { S: { focused: null, selectedProject: "web", projects: [project] }, sessions: new Map() },
       "../app/stateQueries": { place: () => undefined },
+      "./glass": { glassOn: () => false },
+      "./glassGround": { applyGround() {} },
     },
     {
       Promise, Map, Set, Date, Blob: class {},

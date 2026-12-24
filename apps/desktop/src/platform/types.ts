@@ -280,6 +280,8 @@ export interface Appearance {
   time_zone?: string | null;
   /** `24` or `12`. Absent: the clock of the app language. */
   clock?: string | null;
+  /** How clear the glass is, 0 (off) to 100. Absent: the theme's own value, else off. */
+  glass?: number | null;
 }
 
 export interface DaemonStatus {
@@ -409,6 +411,8 @@ export interface TerminalTheme {
   selection_foreground?: string;
   color_family?: ThemeColorFamily;
   main_color?: string;
+  /** The glass this theme asks for, 0 to 100. The person's own setting wins. */
+  glass?: number;
   /** ANSI 0–15. */
   palette: string[];
   /** App colors from the theme file (Superset's ui block), when it has them. */

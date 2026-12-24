@@ -65,6 +65,8 @@ const appearance = {
   themes: [] as TerminalTheme[],
   /** `[appearance] theme`: a theme id, or null for Harbor. It colors the app and every terminal without its own. */
   appTheme: null as string | null,
+  /** `[appearance] glass`: 0 (off) to 100, or null for the theme's own value. */
+  glass: null as number | null,
   /** Settings shows: the app wears the app theme, not the selected project's. */
   settingsShown: false,
   fontSize: savedFontSize(),
@@ -136,6 +138,8 @@ const makeState = () => ({
   set themes(value: typeof appearance.themes) { appearance.themes = value; },
   get appTheme() { return appearance.appTheme; },
   set appTheme(value: typeof appearance.appTheme) { appearance.appTheme = value; },
+  get glass() { return appearance.glass; },
+  set glass(value: typeof appearance.glass) { appearance.glass = value; },
   get settingsShown() { return appearance.settingsShown; },
   set settingsShown(value: typeof appearance.settingsShown) { appearance.settingsShown = value; },
   get fontSize() { return appearance.fontSize; },

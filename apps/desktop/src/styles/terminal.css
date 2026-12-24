@@ -159,7 +159,7 @@ body.dragging-col .cell-body, body.dragging-row .cell-body { pointer-events: non
 /* Not clipped here: the terminal's background goes up behind the head. The cell clips. */
 .cell-body { flex-grow: 1; min-height: 0; position: relative; z-index: 0; }
 /* The whole terminal fades at --pane-alpha, so a background image shows through. One image sits behind the whole area.
-   The canvas itself stays opaque: a transparent WebGL canvas leaves ghost frames. */
+   With glass on, the pane does not fade: its canvas is clear and its text stays solid (glass.css, terminalGlass.ts). */
 #terminal-host .pane { opacity: var(--pane-alpha, 1); }
 #terminal-host.has-bg { background: linear-gradient(color-mix(in srgb, var(--bg-deep) 35%, transparent), color-mix(in srgb, var(--bg-deep) 35%, transparent)), var(--bg-image) center / cover no-repeat, var(--bg-deep); }
 #terminal-host.has-bg .cell { background: transparent; }

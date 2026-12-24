@@ -43,6 +43,9 @@ pub struct Appearance {
     pub time_zone: Option<String>,
     /// `24` or `12`. Absent: the clock of the app language.
     pub clock: Option<String>,
+    /// How clear the app's glass is, 0 (off) to 100. Absent: the theme's
+    /// own `glass`, else off.
+    pub glass: Option<u8>,
 }
 
 /// Which apps Skiff hands things to. One setting for each key: a key in

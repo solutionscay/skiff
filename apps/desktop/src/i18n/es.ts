@@ -967,6 +967,8 @@ export const es = {
   "settings.agents.missing": "No encontrado",
   "settings.appTheme": "Tema de la app",
   "settings.noApp": "Ninguna app abre {file}.",
+  "settings.glass": "Cristal",
+  "settings.glassOff": "Desactivado",
   "settings.reset.everySkipper": "Cada Skipper lo lee",
   "settings.reset.oneSkipper": "El Skipper de {name} lo lee",
   "settings.reset.title": "¿Restablecer {file} a la plantilla?",

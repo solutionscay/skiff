@@ -254,6 +254,17 @@ pub fn set_clock(clock: Option<&str>) -> Result<()> {
     })
 }
 
+/// Sets `[appearance] glass`: how clear the app's glass is, 0 (off) to 100.
+pub fn set_glass(percent: u8) -> Result<()> {
+    if percent > 100 {
+        anyhow::bail!("glass must be 0 to 100: {percent}");
+    }
+    super::client::edit_table("appearance", |t| {
+        t["glass"] = toml_edit::value(i64::from(percent));
+        Ok(())
+    })
+}
+
 /// The values `[appearance] menu_layout` takes.
 pub const MENU_LAYOUTS: [&str; 2] = ["header-bar", "menu-bar"];
 
