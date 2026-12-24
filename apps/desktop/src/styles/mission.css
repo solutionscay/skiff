@@ -47,7 +47,7 @@ body:not(.focus-mode) .mission { bottom: calc(32 * var(--u)); }
 .mission-cluster-head .mission-roll { margin-left: 8px; }
 .mission-cluster-head em, .crew-title em { font-size: 11px; line-height: 1; font-style: normal; font-weight: 400; color: var(--text-3); margin-left: 3px; }
 /* A fleet with no Skipper names its ground, right of the line into its first face. */
-.mission-cluster.fleet > .mission-cluster-head { top: 6px; left: calc(var(--face) / 2 + 30px); font-size: 13px; line-height: 18px; white-space: nowrap; }
+.mission-cluster.fleet > .mission-cluster-head { top: 6px; left: calc(var(--face) / 2 + 30px); font-size: 13px; line-height: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mission-roll { font-size: 12px; font-weight: 400; color: var(--text-3); display: inline-flex; gap: 8px; }
 .mission-roll .w { color: var(--state-waiting-text); }
 .mission-cluster.dim { opacity: 0.4; }
@@ -113,9 +113,9 @@ body:not(.focus-mode) .mission { bottom: calc(32 * var(--u)); }
 .mission-card.dim:hover, .mission-card.dim.lit { opacity: 1; }
 /* Admiral or a Skipper: no box. Its face (missionControl/faces.ts), then its lines on the ground. */
 .mission-card.crew { z-index: 2; border: 0; background: none; }
-.crew-text { display: flex; flex-direction: column; gap: 2px; box-sizing: border-box; margin-left: 10px; }
+.crew-text { display: flex; flex-direction: column; gap: 2px; box-sizing: border-box; margin-left: 6px; }
 .crew-title { font-size: 16px; line-height: 21px; font-weight: 600; overflow-wrap: anywhere; }
-.crew-badge { position: absolute; left: calc(12px + var(--face)); top: calc(var(--face) - 12px); display: flex; align-items: center; gap: 5px; line-height: 14px; }
+.crew-badge { position: absolute; left: calc(8px + var(--face)); top: calc(var(--face) - 12px); display: flex; align-items: center; gap: 5px; line-height: 14px; }
 .crew-badge .num { font-family: var(--mono); font-size: 11px; font-weight: 400; color: var(--text-3); }
 .mission-card.admiral .crew-badge { position: static; display: inline-flex; margin-left: 4px; }
 .crew-work { font-size: 13px; line-height: 18px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

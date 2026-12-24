@@ -113,7 +113,7 @@ export function createRenderer(missionState: BoardState, dom: { items: HTMLEleme
   function prepare(width: number): { open: number; least: number } {
     const now = Date.now();
     const m = (missionState.m = model());
-    plan = planGraph(m.g, width);
+    plan = planGraph(m.g, width, m.strs.map((x) => [x.from, x.to]));
     // The list's numbers, also for a Skipper with no card: one number picks one Skipper in both places.
     missionState.numbered = numberedSkippers().slice(0, Math.max(0, 9 - hooks.numberOffset())).map((e) => e.s!.id);
 
@@ -250,8 +250,12 @@ export function createRenderer(missionState: BoardState, dom: { items: HTMLEleme
       at(el, c);
       if (fleet) {
         if (fleet.skipper) el.replaceChildren();
-        else headOf(el, key);
-      } else if (!skipper) (el.firstElementChild as HTMLElement).style.top = `${missionTop(key)}px`;
+        else {
+          // The name ends before the line into the next column's face.
+          const cols = plan.lines.flat().find((g) => g.fleet === key)!.cols;
+          headOf(el, key).style.maxWidth = cols[1]?.skipper ? `${cols[1].x - c.x - 28}px` : "";
+        }
+      } else if (!skipper) (el.firstElementChild as HTMLElement).style.top = `${p.name}px`;
     }
     // A fleet with nothing at work has no ground: the strip names it.
     for (const [key, el] of missionState.clusters) if (!p.clusters.has(key)) (el.remove(), missionState.clusters.delete(key));
@@ -278,14 +282,6 @@ export function createRenderer(missionState: BoardState, dom: { items: HTMLEleme
     drawStrings();
     faces.placeFaces(p, m.sess, lookOf, (id) => `${id === missionState.lit ? "lit" : ""} ${missionState.cards.get(id)?.classList.contains("dim") ? "dim" : ""}`);
   }
-
-  /** From a column's top to its name: a badge stands over it, where a face would. */
-  const missionTop = (key: string) => {
-    const p = missionState.placed;
-    const c = p.clusters.get(key)!;
-    const bus = p.buses.find((b) => Math.abs(b.top + 10 - c.y) < 1);
-    return bus ? (bus.inner + 2 - c.y) * 2 + p.face + 8 : 0;
-  };
 
   /**
    * The connectors. The picture has one from Admiral to each Skipper that has no fleet Skipper, from a fleet Skipper to its

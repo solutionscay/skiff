@@ -56,12 +56,10 @@ interface Ground extends Rect {
   fleet: string | null;
   label: boolean;
 }
-/** How a connector reaches a face or an agent: its line of columns, the Skipper over it, its own Skipper's rail, the gutter at its column's left edge. */
+/** The Skipper over a face or an agent, and the rail of an agent's own Skipper. */
 export interface At {
-  line: number;
   owner: string | null;
   rail: { owner: string; x: number; y: number } | null;
-  gutter: number;
 }
 export interface Placed {
   /** Every card by id: sessions, Skippers and Admiral. */
@@ -79,15 +77,15 @@ export interface Placed {
   strip: Rect | null;
   /** The size of a Skipper's face: a project's badge takes the same space. */
   face: number;
-  /** Each line's two runs: Admiral's above the grounds, a Skipper's inside them. */
-  buses: { top: number; inner: number }[];
-  /** The x of the runs between the lines, in the left margin. */
-  trunk: number;
+  /** From a column's top to the name under its face or badge. */
+  name: number;
+  /** The connectors outside the rails, as path data by `from>to` (missionControl/lanes.ts). */
+  routes: Map<string, string>;
   w: number;
   h: number;
 }
 
-export const emptyPlaced = (): Placed => ({ cards: new Map(), clusters: new Map(), grounds: [], plans: [], faces: new Map(), at: new Map(), folded: new Set(), strip: null, face: 0, buses: [], trunk: 0, w: 0, h: 0 });
+export const emptyPlaced = (): Placed => ({ cards: new Map(), clusters: new Map(), grounds: [], plans: [], faces: new Map(), at: new Map(), folded: new Set(), strip: null, face: 0, name: 0, routes: new Map(), w: 0, h: 0 });
 
 // ---- The view: scroll and zoom ----
 

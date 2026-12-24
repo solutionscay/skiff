@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as G from "../src/workspace/missionLayout.ts";
 import * as Grid from "../src/workspace/missionControl/grid.ts";
+import { CLOSE } from "../src/workspace/missionControl/lanes.ts";
 
 const project = (name: string, cards: string[], extra: Partial<G.GProject> = {}): G.GProject => ({ key: `project:${name}`, name, skipper: null, cards, plans: [], ...extra });
 
@@ -140,43 +141,71 @@ test("the view: in its limits, zoom at a point, reveal, the edge tick", () => {
   assert.equal(G.edgeTick(v, r, 800, 600), null);
 });
 
-function corners(d: string): { x: number; y: number }[] {
-  const n = [...d.matchAll(/([MLQ])([\d.\- ]+)/g)];
-  return n.map((m) => { const v = m[2].trim().split(" ").map(Number); return { x: v[0], y: v[1] }; });
+type Seg = { net: string; key: string; x1: number; y1: number; x2: number; y2: number };
+/** The straight pieces of each connector, its corners not rounded. */
+function segments(p: G.Placed, ties: [string, string][]): Seg[] {
+  const out: Seg[] = [];
+  for (const [from, to] of ties) {
+    const d = Grid.route(p, from, to);
+    assert.ok(d, `${from} > ${to} has a line`);
+    const n = [...d.matchAll(/([MLQ])([\d.\- ]+)/g)].map((m) => ({ c: m[1], v: m[2].trim().split(" ").map(Number) }));
+    // The points of the path: its start, each corner's control point, its end.
+    const pts = n.filter((m, i) => m.c !== "L" || i === n.length - 1).map((m) => m.v);
+    for (let i = 1; i < pts.length; i++) out.push({ net: from, key: `${from} > ${to}`, x1: Math.min(pts[i - 1][0], pts[i][0]), y1: Math.min(pts[i - 1][1], pts[i][1]), x2: Math.max(pts[i - 1][0], pts[i][0]), y2: Math.max(pts[i - 1][1], pts[i][1]) });
+  }
+  return out;
 }
-const through = (a: { x: number; y: number }, b: { x: number; y: number }, r: G.Rect) =>
-  Math.max(a.x, b.x) > r.x + 1 && Math.min(a.x, b.x) < r.x + r.w - 1 && Math.max(a.y, b.y) > r.y + 1 && Math.min(a.y, b.y) < r.y + r.h - 1;
+/** Where a line crosses a card, a face, a name or the strip, or runs closer than `CLOSE` beside another parent's line. */
+function faults(p: G.Placed, g: G.Graph, ties: [string, string][]): string[] {
+  const boxes: [string, G.Rect][] = [];
+  for (const [id, r] of p.cards) {
+    const f = p.faces.get(id);
+    boxes.push([id, f && id !== g.admiral ? { x: r.x, y: f.y, w: r.w, h: r.y + r.h - f.y } : r]);
+  }
+  for (const pr of [...g.projects, ...g.fleets.flatMap((f) => f.projects)]) {
+    const c = p.clusters.get(pr.key);
+    if (c && !pr.skipper) boxes.push([pr.key, { x: c.x + 14, y: c.y + p.name - p.face - 8, w: c.w - 24, h: p.face + 68 }]);
+  }
+  for (const gr of p.grounds) if (gr.label) boxes.push([`${gr.fleet} name`, { x: gr.x + p.face / 2 + 30, y: gr.y + 6, w: 34 + 8 * gr.fleet!.slice(6).length, h: 18 }]);
+  if (p.strip) boxes.push(["strip", { x: p.strip.x + 5, y: p.strip.y, w: p.strip.w - 5, h: p.strip.h }]);
+  const list = segments(p, ties);
+  const bad = new Set<string>();
+  for (const s of list) {
+    if (s.x1 < 0 || s.x2 > p.w || s.y1 < 0) bad.add(`${s.key} leaves the board`);
+    for (const [id, r] of boxes) if (!s.key.split(" > ").includes(id) && s.x2 > r.x && s.x1 < r.x + r.w && s.y2 > r.y && s.y1 < r.y + r.h) bad.add(`${s.key} crosses ${id}`);
+    for (const o of list) {
+      if (o.net === s.net) continue;
+      const near = (a1: number, a2: number, b1: number, b2: number) => Math.max(a1, b1) - Math.min(a2, b2);
+      const flat = s.y1 === s.y2 && o.y1 === o.y2 && near(s.x1, s.x2, o.x1, o.x2) < 0 && Math.abs(s.y1 - o.y1) < CLOSE;
+      const tall = s.x1 === s.x2 && o.x1 === o.x2 && near(s.y1, s.y2, o.y1, o.y2) < 0 && Math.abs(s.x1 - o.x1) < CLOSE;
+      if (flat || tall) bad.add(`${s.key} runs beside ${o.key}`);
+    }
+  }
+  return [...bad];
+}
 
-test("no connector crosses an agent or a Skipper's lines that it does not tie, in one line and in more", () => {
+test("the connectors keep to the lanes: none crosses a card, a face or a name, and two of different parents keep their distance", () => {
   const g: G.Graph = {
     admiral: "ad",
     fleets: [
-      { key: "fleet:Skiff", name: "Skiff", skipper: null, projects: [project("skiff", ["a1", "a2", "a3"], { skipper: "sk-skiff" }), project("web", ["b1", "b2"], { skipper: "sk-web" })] },
-      { key: "fleet:Cay", name: "Cay", skipper: "sk-cay", projects: [project("vault", ["c1"], { skipper: "sk-vault" }), project("tool", ["c4"])] },
+      { key: "fleet:Cay", name: "Cay", skipper: null, projects: [project("vault", ["qa1", "qa2", "qa3"], { skipper: "sk-vault" })] },
+      { key: "fleet:Web", name: "Web", skipper: null, projects: [project("site", ["qb1"]), project("deals", ["qc1"]), project("skiff-web", ["qd1"])] },
+      { key: "fleet:Sage", name: "Sage", skipper: "sk-sage", projects: [project("tool", ["qe1"], { skipper: "sk-tool" })] },
     ],
-    projects: [project("hsd", ["e1"], { skipper: "sk-hsd" }), project("other", ["o1", "o2"])],
+    projects: [project("halo", [], { skipper: "sk-halo" }), project("skiff", ["qf1", "qf2"], { skipper: "sk-skiff" }), project("forms", ["qg1"]), project("other", ["qh1"]), project("quiet", [])],
   };
-  for (const w of [2400, 1100, 700]) {
-    const p = board(g, w);
-    let n = 0;
-    const bad: string[] = [];
-    for (const from of p.faces.keys()) for (const to of p.cards.keys()) {
-      const own = p.at.get(to);
-      // Admiral reaches all; a Skipper its own agents; a fleet Skipper its fleet.
-      if (to === "ad" || to === from || !(from === "ad" || own?.rail?.owner === from || own?.owner === from)) continue;
-      const pts = corners(Grid.route(p, from, to)!);
-      n++;
-      for (const [id, r] of p.cards) {
-        if (id === from || id === to) continue;
-        // Over the text of a Skipper, not over the clear space beside its face.
-        const f = p.faces.get(id);
-        const box = f ? { x: f.x, y: f.y + f.h, w: r.w - 24, h: r.y + r.h - f.y - f.h } : r;
-        for (let i = 1; i < pts.length; i++) if (through(pts[i - 1], pts[i], box)) bad.push(`${from} > ${to} crosses ${id} at ${w}`);
-      }
-    }
-    assert.deepEqual(bad, []);
-    assert.ok(n > 15);
+  const five: [string, string][] = [["ad", "sk-skiff"], ["sk-skiff", "qd1"], ["sk-halo", "qg1"], ["sk-vault", "qh1"], ["sk-tool", "qf2"]];
+  for (const w of [2400, 1920, 1000, 700]) for (const n of [1, 2, 5]) {
+    const ledger = five.slice(0, n);
+    const plan = Grid.planGraph(g, w, ledger);
+    const p = Grid.layoutGraph(plan, sizes, 700);
+    if (w === 1920) assert.equal(plan.lines.length, 2);
+    const own = [...p.at].flatMap(([id, a]): [string, string][] => (a.rail ? [[a.rail.owner, id]] : []));
+    assert.deepEqual(faults(p, g, [...plan.ties, ...own]), [], `${n} lines at ${w}`);
   }
+  // Two tasks that start do not move the board.
+  const at = (n: number) => Grid.layoutGraph(Grid.planGraph(g, 1920, five.slice(0, n)), sizes, 700).cards;
+  assert.deepEqual(at(2), at(0));
 });
 
 test("the Hosts stand one under the other and share the height", () => {
