@@ -56,7 +56,7 @@ See the [CLI](https://github.com/solutionscay/skiff/wiki/CLI) page.
 4. Click the top row, Admiral, to start the Skiff agent. It hands tasks to your sessions
    and tracks them in a ledger.
 
-<p align="center"><img src="docs/readme/app.webp" width="1600" alt="The Skiff window with made-up projects. The tree shows the Hosts nimbus and granite, each with Admiral, its projects, their Skippers and their worker sessions. The main area shows the csv export tests worker: it wrote a test file, the test run failed on quoting, it found the cause, changed one line in the route and runs the tests again."><br><sub>Work in one window: the tree, and a worker writing tests, finding a bug and fixing it.</sub></p>
+<p align="center"><img src="docs/readme/app.webp" width="1600" alt="The Skiff window with made-up projects. The tree shows Admiral and the projects of the Bakery fleet, each with its Skipper and its sessions. A group of three panes is open. The free slots agent works on failing tests. The basket slots agent asks for permission to run a command, and its pane, its row in the tree and the Waiting count are amber. The rain round agent edits files."><br><sub>Work in one window: the tree, and three agents side by side. The one in amber waits for you.</sub></p>
 
 Press F1 for every key. Press Ctrl+Shift+A (Cmd+Shift+A on macOS) for Mission control,
 the whole agent hierarchy as a graph. The [wiki](https://github.com/solutionscay/skiff/wiki)
@@ -64,7 +64,7 @@ has the details: [Skiff agent](https://github.com/solutionscay/skiff/wiki/Skiff-
 [Open with](https://github.com/solutionscay/skiff/wiki/Open-with),
 [skiffd](https://github.com/solutionscay/skiff/wiki/skiffd).
 
-<p align="center"><img src="docs/readme/recorder.webp" width="1600" alt="The Recorder in Mission control with made-up projects: a 16-minute run on three Hosts. Each Admiral, Skipper and worker session has a lane on one timeline. Blue spans are work. Brackets join each task to its hand-off, and each ends in its result and the word reported. The amber span on migration 0042 is the wait for approval."><br><sub>See what happened: each session on a timeline, with its tasks, hand-offs and results.</sub></p>
+<p align="center"><img src="docs/readme/recorder.webp" width="1600" alt="The Recorder in Mission control with made-up projects: 12 minutes of work in five projects. Admiral, each Skipper and each agent have a lane on one timeline. Gray bars are finished tasks and hand-offs. Blue bars are tasks in progress. The amber bar is the basket slots task, which has waited 2 minutes for permission."><br><sub>See what happened: each session on a timeline, with its hand-offs, its tasks and its waits.</sub></p>
 
 The website has the [user guide](https://skiff.solutionscay.com/guides/skiff-user-guide/) and
 three guides on the work Skiff is for: [run coding agents in parallel](https://skiff.solutionscay.com/guides/run-coding-agents-in-parallel/),
