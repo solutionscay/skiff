@@ -9,9 +9,11 @@
 .peek-head {
   height: var(--row); flex-shrink: 0;
   display: flex; align-items: center; gap: calc(10 * var(--u)); padding-left: calc(16 * var(--u));
-  background: var(--bg-panel); border-bottom: 1px solid var(--rule); position: relative;
+  position: relative;
   font-size: calc(12px * var(--zoom, 1)); color: var(--text-2); white-space: nowrap;
 }
+/* A command's peek stands on its terminal's own background: TERM_THEME in terminalRuntime.ts. */
+.peek:has(> .peek-body) { background: #08001a; }
 /* The accent stripe sits over the header's children, so a hovered button never hides it. */
 .peek-head::after { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 2px; background: var(--pc); pointer-events: none; }
 .peek-kind { font-family: var(--mono); font-weight: 700; color: var(--pc); text-transform: uppercase; letter-spacing: 0.06em; }
@@ -30,7 +32,8 @@
   font: 500 calc(11px * var(--zoom, 1)) var(--font);
 }
 .peek-open-key { font-family: var(--mono); color: var(--pc); }
-.peek-body { flex-grow: 1; min-height: 0; padding: calc(8 * var(--u)) 0 0 calc(12 * var(--u)); }
+/* content-box: FitAddon reads the size of this box, and the room around the text must stay out of it. */
+.peek-body { box-sizing: content-box; flex-grow: 1; min-height: 0; padding: calc(8 * var(--u)) 0 calc(8 * var(--u)) calc(16 * var(--u)); }
 .file-preview-body { flex-grow: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: calc(14 * var(--u)); }
 /* A clickable Enter keycap. Pressing it drops it 2px, the card's only motion. */
 .file-preview-key {
@@ -64,6 +67,10 @@ button.file-preview-key:active:not(:disabled) { background-image: none; box-shad
 #terminal-host .park { display: none; }
 /* xterm's scrollbar fades by itself, for up to 800ms, over the terminal. It shows and goes at once. */
 .xterm .xterm-scrollable-element > .scrollbar { transition: none !important; }
+/* 16px of room right of the text. The fit keeps 14px free for the scrollbar and takes this padding off too
+   (terminalFit.ts); the padding is the rest. The scrollbar stays at the pane's edge. */
+.xterm { --room: max(0px, calc(16 * var(--u) - 14px)); padding-right: var(--room); }
+.xterm > .xterm-scrollable-element { margin-right: calc(-1 * var(--room)); }
 #terminal-host .zoom-badge { position: absolute; top: calc(12 * var(--u)); left: 50%; transform: translateX(-50%); z-index: 20; padding: calc(4 * var(--u)) calc(10 * var(--u)); background: var(--bg-raised); border: 1px solid var(--rule-strong); color: var(--text); font-family: var(--mono); font-size: 12px; pointer-events: none; white-space: nowrap; }
 #terminal-host .layout { position: absolute; inset: 0; display: flex; overflow: clip; }
 #terminal-host .layout > * { flex: 1 1 0; min-width: 0; min-height: 0; }
@@ -72,9 +79,9 @@ button.file-preview-key:active:not(:disabled) { background-image: none; box-shad
 .split.col { flex-direction: column; }
 .split > * { min-width: 0; min-height: 0; }
 /* A divider takes no room: its 1px line lies over the edge of the pane before it,
-   under the pane frames. Two framed panes then touch with no gap between them. */
+   under the pane marks. Two panes then touch with no gap between them. */
 .divider { flex: 0 0 0; position: relative; z-index: 2; }
-.divider::before { content: ""; position: absolute; background: var(--rule-strong); }
+.divider::before { content: ""; position: absolute; background: var(--rule); }
 .divider::after { content: ""; position: absolute; }
 .split.row > .divider { cursor: col-resize; }
 .split.row > .divider::before { top: 0; bottom: 0; left: -1px; width: 1px; }
@@ -87,30 +94,41 @@ body.dragging-col, body.dragging-col * { cursor: col-resize !important; user-sel
 body.dragging-row, body.dragging-row * { cursor: row-resize !important; user-select: none; }
 body.dragging-col .cell-body, body.dragging-row .cell-body { pointer-events: none; }
 
-/* One pane: a 40px head, then the terminal. The focused pane gets a 2px frame in the project color. */
+/* One pane: a 40px head and the terminal, on one background, the terminal's own. The focused pane gets a 2px line
+   in the project color along its top edge. */
 /* clip, not hidden: a hidden box can still scroll. Focus on a terminal sized for its old pane
    scrolled the cell and pushed the head out of view after a pane moved to another group. */
 .cell { display: flex; flex-direction: column; overflow: hidden; overflow: clip; background: var(--bg-deep); --pc: var(--project-default); }
 .cell-head {
   height: var(--row); flex-shrink: 0;
-  display: flex; align-items: center; gap: calc(10 * var(--u)); padding-left: calc(14 * var(--u));
-  background: var(--head); border-bottom: 1px solid var(--rule);
+  display: flex; align-items: center; gap: calc(10 * var(--u)); padding-left: calc(16 * var(--u));
   font-size: calc(12px * var(--zoom, 1)); color: var(--text-2); white-space: nowrap; overflow: hidden;
 }
 /* Picked in the list: the same tint and bar as its session row. */
-.cell.selected .cell-head { background-color: color-mix(in srgb, var(--state-working) 16%, var(--head)); box-shadow: inset 2px 0 0 var(--state-working); }
+.cell.selected .cell-head { background-color: color-mix(in srgb, var(--state-working) 16%, transparent); box-shadow: inset 2px 0 0 var(--state-working); }
 .cell.selected .cell-head .title { color: var(--text); }
 .cell { position: relative; }
-.cell.focused::after { content: ""; position: absolute; inset: 0; border: calc(2 * var(--u)) solid var(--pc); pointer-events: none; z-index: 5; }
+.cell.focused::after { content: ""; position: absolute; top: 0; left: 0; right: 0; height: calc(2 * var(--u)); background: var(--pc); pointer-events: none; z-index: 5; }
 #terminal-host.group-picked .cell.focused::after { display: none; }
 /* A pane picked in the list gets the frame in the selection blue, wherever the keys are. */
-.cell.selected::after, #terminal-host.group-picked .cell.selected::after { content: ""; display: block; position: absolute; inset: 0; border: calc(2 * var(--u)) solid var(--state-working); pointer-events: none; z-index: 5; }
+.cell.selected::after, #terminal-host.group-picked .cell.selected::after { content: ""; display: block; position: absolute; inset: 0; height: auto; border: calc(2 * var(--u)) solid var(--state-working); background: none; pointer-events: none; z-index: 5; }
 .cell-head .title { color: var(--text); font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* A project Skipper's head: "Skipper · gesher", with the project's icon or letters before the project. */
 .cell:not(.focused) .cell-head .title { color: var(--text-3); font-weight: 500; }
 .cell-head .head-gap { flex-grow: 1; }
 /* What the program reports (OSC 7501): what it waits for, and its progress along the lower edge. */
-.cell-head { position: relative; }
+/* Over the terminal, whose background reaches up behind the head (.pane below). */
+.cell-head { position: relative; z-index: 1; }
+/* A light terminal in a dark app, or a dark one in a light app: the head takes ink that reads on it.
+   A head that waits stands on the app's amber and keeps the app's ink. */
+:root:not([style*="color-scheme: light"]) .cell:has(> .cell-body > .pane[style*="color-scheme: light"]) > .cell-head:not(.st-waiting) {
+  --text: #1f2328; --text-2: #3d444d; --text-3: #59626c; --text-dim: #6a737d; --state-working: #1f5fbf; --state-done: #59626c;
+  --state-waiting-text: #7a5200; --rule-strong: #c4c9cf; --hover: rgba(0, 0, 0, 0.05); --press: rgba(0, 0, 0, 0.09);
+}
+:root[style*="color-scheme: light"] :is(.cell:has(> .cell-body > .pane[style*="color-scheme: dark"]) > .cell-head:not(.st-waiting), .peek:has(> .peek-body) > .peek-head) {
+  --text: #e6e8eb; --text-2: #c3c9d1; --text-3: #9aa3ae; --text-dim: #7d8794; --state-working: #6b9cff; --state-done: #9aa3ae;
+  --state-waiting-text: #ffcf8a; --bg-raised: #1b2129; --rule-strong: #2f3742; --hover: rgba(255, 255, 255, 0.05); --press: rgba(255, 255, 255, 0.09);
+}
 .cell-head .status-note { flex-shrink: 1; }
 .cell-head.st-waiting .status-note { color: var(--state-waiting-text); }
 .cell-head .head-progress { position: absolute; left: 0; right: 0; bottom: 0; }
@@ -132,7 +150,10 @@ body.dragging-col .cell-body, body.dragging-row .cell-body { pointer-events: non
 .head-pick:hover svg { color: var(--text); }
 /* Shown on every restored pane, focused or not: it needs a look. */
 .head-resume { height: calc(24 * var(--u)); flex-shrink: 0; margin-right: calc(8 * var(--u)); padding: 0 calc(10 * var(--u)); font-size: calc(12px * var(--zoom, 1)); }
-.cell-body { flex-grow: 1; min-height: 0; position: relative; z-index: 0; overflow: clip; }
+/* The project color is toned for a light app; on the peek's dark ground its word goes lighter. */
+:root[style*="color-scheme: light"] .peek:has(> .peek-body) .peek-kind { color: color-mix(in srgb, var(--pc) 60%, #fff); }
+/* Not clipped here: the terminal's background goes up behind the head. The cell clips. */
+.cell-body { flex-grow: 1; min-height: 0; position: relative; z-index: 0; }
 /* The whole terminal fades at --pane-alpha, so a background image shows through. One image sits behind the whole area.
    The canvas itself stays opaque: a transparent WebGL canvas leaves ghost frames. */
 #terminal-host .pane { opacity: var(--pane-alpha, 1); }
@@ -141,8 +162,11 @@ body.dragging-col .cell-body, body.dragging-row .cell-body { pointer-events: non
 /* A pane joins its body once the terminal opens. Until then the body shows the same dimmed look, so the image does not flash at full strength. */
 #terminal-host.has-bg .cell-body:empty { background: color-mix(in srgb, var(--bg-deep) calc(var(--pane-alpha, 1) * 100%), transparent); }
 /* The empty state and the pane template picker dim the same way instead of covering the image. */
+/* With no terminal in the pane, a shadow dims the head's strip. */
+#terminal-host.has-bg :is(.cell-body:empty, .cell-body > .slot) { box-shadow: 0 calc(-1 * var(--row)) 0 color-mix(in srgb, var(--bg-deep) calc(var(--pane-alpha, 1) * 100%), transparent); }
 #terminal-host.has-bg .welcome, #terminal-host.has-bg .slot, #terminal-host.has-bg .empty { background: color-mix(in srgb, var(--bg-deep) calc(var(--pane-alpha, 1) * 100%), transparent); }
-#terminal-host .pane { position: absolute; inset: 0; padding: calc(8 * var(--u)) 0 calc(8 * var(--u)) calc(12 * var(--u)); }
+/* The top 40px lie behind the head. The text has 16px left, 8px above and below. */
+#terminal-host .pane { position: absolute; inset: calc(-1 * var(--row)) 0 0; padding: calc(var(--row) + 8 * var(--u)) 0 calc(8 * var(--u)) calc(16 * var(--u)); }
 /* The terminal opens in this box: FitAddon measures its parent, so the pane's padding stays out. */
 #terminal-host .pane .term-box { width: 100%; height: 100%; }
 #terminal-host .empty {

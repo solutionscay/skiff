@@ -39,13 +39,15 @@
 
 /* ---- 7. Waiting: the one thing that fills a band, in every view ---- */
 #sidebar-scroll .session-row.st-waiting { background: var(--state-waiting-bg); box-shadow: inset 2px 0 0 var(--state-waiting); }
+/* The current row that also waits: the same amber, stronger, with strong text. Both lists of the side panel use it. */
+#sidebar #sidebar-scroll .session-row.st-waiting.current { background-color: color-mix(in srgb, var(--state-waiting) 32%, var(--item)); }
+#sidebar #sidebar-scroll .session-row.st-waiting.current .title { color: var(--text); }
 .session-row.st-waiting .title, .session-row.st-waiting .time { color: var(--state-waiting-text); }
 .session-row .belled, .cell-head .belled, .mission-card .belled, .mission-panel-head .belled { color: var(--state-waiting); }
 .mission-card.waiting .head { background: var(--state-waiting-bg); border-bottom-color: var(--state-waiting-rule); }
 
 /* ---- 8. Panes: the title drops to body size, the head loses its tint ---- */
 .cell-head .title { font-size: calc(13px * var(--zoom, 1)); }
-.cell.focused .cell-head { background-color: color-mix(in srgb, var(--pc) 5%, var(--head)); }
 .cell-head.st-waiting .title { font-weight: 600; }
 #statusbar { color: var(--text-3); }
 
