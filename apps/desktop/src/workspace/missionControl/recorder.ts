@@ -33,6 +33,7 @@
  * click on a block opens its result. Enter and Shift+Enter on a lit block do
  * what the Ledger row's click and icon do.
  */
+import { step as traceStep } from "../../diagnostics/stalls";
 import { pageRoute } from "../../platform/invoke";
 import type { SessionInfo } from "../../platform/types";
 import { agentIcon, agentKind, agentProgram, programIcon } from "../../appearance/agentIcon";
@@ -1106,18 +1107,33 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     draw(true);
   }
 
+  let firstDrawn = 0;
+  let lastDrawn = -1;
+  let drawnHeight = 0;
+  let drawnWidth = 0;
+  let drawnZoom = 0;
+
   /**
    * Draws the lines in view and the timeline at `now`. `margin`: px past each
    * edge of the timeline that bars still draw to, so a navigator drag can move
    * them as one transform.
    */
   function drawLines(now: number, margin = 0) {
+    traceStep("recorder.draw", () => paintLines(now, margin));
+  }
+
+  function paintLines(now: number, margin: number) {
     lastTimeDraw = now;
     readFonts();
     root.classList.toggle("narrow", narrow());
     root.style.setProperty("--name-w", `${nameW()}px`);
     const top = scroll.scrollTop;
     const vh = scroll.clientHeight || 800;
+    drawnHeight = vh;
+    drawnWidth = scroll.clientWidth;
+    drawnZoom = z();
+    firstDrawn = lines.length;
+    lastDrawn = -1;
     const keep = new Set<string>();
     const { start, end } = M.range(win, now);
     const tw = timeW();
@@ -1131,6 +1147,8 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     }
     for (let i = 0; i < lines.length; i++) {
       if (tops[i] + heights[i] < top - vh || tops[i] > top + 2 * vh) continue;
+      if (i < firstDrawn) firstDrawn = i;
+      lastDrawn = i;
       const l = lines[i];
       keep.add(l.key);
       let n = nodes.get(l.key);
@@ -1264,7 +1282,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     // A move of less than a quarter px does not show: it waits.
     if (win.follow && !dragging && !navAnim && flowLanes.length + lines.length && now - lastFlow >= (still() ? 1000 : win.len / flowTw / 4)) {
       lastFlow = now;
-      flow(now);
+      traceStep("recorder.flow", () => flow(now));
     } else if (navAnim) drawNav(now);
     flowing = requestAnimationFrame(frame);
   };
@@ -1889,11 +1907,26 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
 
   // ---- Lanes: the pointer ----
 
-  scroll.addEventListener("scroll", () => requestAnimationFrame(() => {
+  let scrollFrame = 0;
+  function scrolled() {
+    scrollFrame = 0;
     if (!shown) return;
-    if (liveBase) liveDraw(liveBase.now, liveBase.tw);
-    else drawLines(Date.now());
-  }));
+    if (liveBase) return liveDraw(liveBase.now, liveBase.tw);
+    const height = scroll.clientHeight || 800;
+    if (height !== drawnHeight || scroll.clientWidth !== drawnWidth || z() !== drawnZoom) return draw(true);
+    if (!lines.length) return;
+
+    // Keep half a view of mounted lanes on either side where more lanes exist.
+    const top = scroll.scrollTop;
+    if (lastDrawn < firstDrawn ||
+        (firstDrawn > 0 && top - tops[firstDrawn] < height / 2) ||
+        (lastDrawn < lines.length - 1 && tops[lastDrawn] + heights[lastDrawn] - (top + height) < height / 2)) {
+      drawLines(Date.now());
+    }
+  }
+  scroll.addEventListener("scroll", () => {
+    if (!scrollFrame) scrollFrame = requestAnimationFrame(scrolled);
+  });
   // The sweep waits while the pointer is over the lanes.
   body.addEventListener("pointerenter", () => (hover = true));
   body.addEventListener("pointerleave", () => (hover = false));
@@ -2068,6 +2101,8 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     hide() {
       shown = false;
       root.hidden = true;
+      cancelAnimationFrame(scrollFrame);
+      scrollFrame = 0;
       cancelAnimationFrame(flowing);
       flowing = 0;
     },

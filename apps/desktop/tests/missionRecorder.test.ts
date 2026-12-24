@@ -835,6 +835,7 @@ test("Recorder keeps each Host's face when selection changes and lanes redraw", 
   }));
   const { createRecorder } = moduleFromSource("../src/workspace/missionControl/recorder.ts", {
     "./recorderModel": M,
+    "../../diagnostics/stalls": { step: (_name: string, fn: () => void) => fn() },
     "../../appearance/agentIcon": { agentKind: () => "claude", agentProgram: () => true },
     "../../app/state": { S: { projects: [] }, sessions },
     "../../app/skiffAgent": { skiffAgentName: () => "Admiral" },
