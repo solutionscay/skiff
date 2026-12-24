@@ -2,30 +2,34 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-/** The start screen plays one ordinary clip from index.html, without the app's code:
- *  H.264 first, which WKWebView and WebView2 play, then VP9 for a WebKitGTK without
- *  H.264. The still is the poster, and reduced motion keeps the still. */
+/** The start screen moves from index.html, without the app's code. The page itself holds an
+ *  animated picture and no video: a video on WebKitGTK runs in GStreamer, which hung the page.
+ *  macOS and Windows put the H.264 clip in its place. Reduced motion keeps the still. */
 
 const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
 const start = html.slice(html.indexOf('<div id="start"'), html.indexOf('<div id="app"'));
 
-test("the clip is in index.html and tries H.264, then VP9", () => {
-  const sources = [...start.matchAll(/<source src="([^"]+)" type="([^"]+)"/g)].map((m) => [m[1], m[2]]);
-  assert.deepEqual(sources, [
-    ["./src/assets/start-mascot.mp4", "video/mp4"],
-    ["./src/assets/start-mascot.webm", "video/webm"],
-  ]);
-  const video = start.match(/<video [^>]*>/)?.[0] ?? "";
-  for (const attr of ["muted", "loop", "autoplay", "playsinline"]) assert.match(video, new RegExp(` ${attr}[ >]`));
-  assert.doesNotMatch(video, / controls/);
-});
+const clip = start.match(/<template id="start-clip">.*<\/template>/s)?.[0] ?? "";
+const page = start.replace(clip, "").replace(/<script>.*<\/script>/s, "");
 
-test("the poster is the still", () => {
-  assert.match(start, /<video [^>]*poster="\.\/src\/assets\/start-mascot\.webp"/);
+test("the page starts with an animated picture and no video", () => {
+  assert.doesNotMatch(page, /<(video|audio)/);
+  const src = page.match(/<img src="\.\/(src\/assets\/[^"]+\.webp)"/)?.[1];
+  const file = readFileSync(new URL(`../${src}`, import.meta.url));
+  assert.ok(file.includes("ANIM") && file.includes("ANMF"), "the picture moves");
 });
 
 test("reduced motion keeps the still", () => {
-  assert.match(start, /matchMedia\("\(prefers-reduced-motion: reduce\)"\)\.matches\) return; v\.pause\(\);.*i\.src = v\.poster;.*v\.replaceWith\(i\)/);
+  assert.match(page, /<source srcset="\.\/src\/assets\/start-mascot\.webp" media="\(prefers-reduced-motion: reduce\)"/);
+  assert.match(start, /&& !matchMedia\("\(prefers-reduced-motion: reduce\)"\)\.matches\)/);
+});
+
+test("only macOS and Windows take the H.264 clip", () => {
+  assert.match(start, /if \(\/\^\(Mac\|Win\)\/\.test\(navigator\.platform\)/);
+  assert.deepEqual([...clip.matchAll(/<source src="([^"]+)" type="([^"]+)"/g)].map((m) => [m[1], m[2]]), [["./src/assets/start-mascot.mp4", "video/mp4"]]);
+  const video = clip.match(/<video [^>]*>/)?.[0] ?? "";
+  for (const attr of ["muted", "loop", "autoplay", "playsinline", 'poster="./src/assets/start-mascot.webp"']) assert.ok(video.includes(` ${attr}`), attr);
+  assert.doesNotMatch(video, / controls/);
 });
 
 test("the app's code does not swap the mascot", () => {
