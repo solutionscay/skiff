@@ -1,14 +1,14 @@
-# Built on the operator Foot palette.
+# Text and ground in the hue of the main color, at the same strength in each theme of this set. One set of signal colors.
 name = "Riptide"
 color_family = "Cyan"
 main_color = "#1ee4e4"
 
 [terminal]
-foreground = "#1ee4e4"
-background = "#031112"
-cursor = "#08001a"
-cursor_foreground = "#ff00ff"
-selection = "#4400aa"
+foreground = "#85e4e3"
+background = "#001617"
+cursor = "#1ee4e4"
+cursor_foreground = "#001617"
+selection = "#066565"
 selection_foreground = "#ffffff"
-regular = ["#08001a", "#ff1177", "#aaff00", "#ffdd00", "#3366ff", "#cc00ff", "#00ffcc", "#d8c8ff"]
-bright = ["#440066", "#ff4499", "#ccff33", "#ffff00", "#33aaff", "#ff00ff", "#00ffff", "#ffffff"]
+regular = ["#223131", "#fa9390", "#76cb89", "#f2b036", "#82b7fd", "#d59ae8", "#27ccce", "#9fcfce"]
+bright = ["#659392", "#febab6", "#98e2a8", "#ffcf84", "#aed0fe", "#ecb7fd", "#69e4e5", "#eef7f7"]

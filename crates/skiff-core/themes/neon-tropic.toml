@@ -1,14 +1,14 @@
-# Imported from the operator Foot configuration.
+# Text and ground in the hue of the main color, at the same strength in each theme of this set. One set of signal colors.
 name = "Neon Tropic"
 color_family = "Green"
 main_color = "#7dffc3"
 
 [terminal]
-foreground = "#7dffc3"
-background = "#060807"
-cursor = "#08001a"
-cursor_foreground = "#ff00ff"
-selection = "#4400aa"
+foreground = "#9be4bf"
+background = "#00170d"
+cursor = "#7dffc3"
+cursor_foreground = "#00170d"
+selection = "#026946"
 selection_foreground = "#ffffff"
-regular = ["#08001a", "#ff1177", "#aaff00", "#ffdd00", "#3366ff", "#cc00ff", "#00ffcc", "#d8c8ff"]
-bright = ["#440066", "#ff4499", "#ccff33", "#ffff00", "#33aaff", "#ff00ff", "#00ffff", "#ffffff"]
+regular = ["#25312b", "#fa9390", "#76cb89", "#f2b036", "#82b7fd", "#d59ae8", "#27ccce", "#a8cfba"]
+bright = ["#6e9380", "#febab6", "#98e2a8", "#ffcf84", "#aed0fe", "#ecb7fd", "#69e4e5", "#f0f7f3"]

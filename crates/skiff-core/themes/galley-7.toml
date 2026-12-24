@@ -1,14 +1,14 @@
-# Imported from the operator Foot configuration.
+# Text and ground in the hue of the main color, at the same strength in each theme of this set. One set of signal colors.
 name = "Galley 7"
 color_family = "Beige"
 main_color = "#d2d0b0"
 
 [terminal]
-foreground = "#d2d0b0"
-background = "#0a0a08"
-cursor = "#08001a"
-cursor_foreground = "#ff00ff"
-selection = "#4400aa"
+foreground = "#d5d3b3"
+background = "#141300"
+cursor = "#d2d0b0"
+cursor_foreground = "#141300"
+selection = "#5c5a3d"
 selection_foreground = "#ffffff"
-regular = ["#08001a", "#ff1177", "#aaff00", "#ffdd00", "#3366ff", "#cc00ff", "#00ffcc", "#d8c8ff"]
-bright = ["#440066", "#ff4499", "#ccff33", "#ffff00", "#33aaff", "#ff00ff", "#00ffff", "#ffffff"]
+regular = ["#2f2e23", "#fa9390", "#76cb89", "#f2b036", "#82b7fd", "#d59ae8", "#27ccce", "#c9c6a1"]
+bright = ["#8e8b68", "#febab6", "#98e2a8", "#ffcf84", "#aed0fe", "#ecb7fd", "#69e4e5", "#f6f6ee"]

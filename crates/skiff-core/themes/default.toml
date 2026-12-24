@@ -1,14 +1,14 @@
-# Imported from the operator Foot configuration.
+# Text and ground in the hue of the main color, at the same strength in each theme of this set. One set of signal colors.
 name = "Default"
 color_family = "Neutral"
 main_color = "#eee8d5"
 
 [terminal]
-foreground = "#eee8d5"
-background = "#000000"
-cursor = "#08001a"
-cursor_foreground = "#ff00ff"
-selection = "#4400aa"
+foreground = "#d6d1c1"
+background = "#121212"
+cursor = "#eee8d5"
+cursor_foreground = "#121212"
+selection = "#5d5848"
 selection_foreground = "#ffffff"
-regular = ["#08001a", "#ff1177", "#aaff00", "#ffdd00", "#3366ff", "#cc00ff", "#00ffcc", "#d8c8ff"]
-bright = ["#440066", "#ff4499", "#ccff33", "#ffff00", "#33aaff", "#ff00ff", "#00ffff", "#ffffff"]
+regular = ["#312e22", "#fa9390", "#76cb89", "#f2b036", "#82b7fd", "#d59ae8", "#27ccce", "#c7c4bb"]
+bright = ["#8c8981", "#febab6", "#98e2a8", "#ffcf84", "#aed0fe", "#ecb7fd", "#69e4e5", "#f7f5ee"]

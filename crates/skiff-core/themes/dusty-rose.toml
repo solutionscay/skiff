@@ -1,14 +1,14 @@
-# Built on the operator Foot palette.
+# Text and ground in the hue of the main color, at the same strength in each theme of this set. One set of signal colors.
 name = "Dusty Rose"
 color_family = "Pink"
 main_color = "#d89aaa"
 
 [terminal]
-foreground = "#d89aaa"
-background = "#110a0c"
-cursor = "#08001a"
-cursor_foreground = "#ff00ff"
-selection = "#4400aa"
+foreground = "#f7b7c7"
+background = "#1f0911"
+cursor = "#d89aaa"
+cursor_foreground = "#1f0911"
+selection = "#7b4554"
 selection_foreground = "#ffffff"
-regular = ["#08001a", "#ff1177", "#aaff00", "#ffdd00", "#3366ff", "#cc00ff", "#00ffcc", "#d8c8ff"]
-bright = ["#440066", "#ff4499", "#ccff33", "#ffff00", "#33aaff", "#ff00ff", "#00ffff", "#ffffff"]
+regular = ["#372a2d", "#fa9390", "#76cb89", "#f2b036", "#82b7fd", "#d59ae8", "#27ccce", "#e1b7c1"]
+bright = ["#a47d87", "#febab6", "#98e2a8", "#ffcf84", "#aed0fe", "#ecb7fd", "#69e4e5", "#fbf2f4"]

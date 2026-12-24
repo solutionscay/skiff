@@ -1,14 +1,14 @@
-# Imported from the operator Foot configuration.
+# Text and ground in the hue of the main color, at the same strength in each theme of this set. One set of signal colors.
 name = "Pad 39"
 color_family = "Neutral"
 main_color = "#ced6d0"
 
 [terminal]
-foreground = "#ced6d0"
-background = "#08090d"
-cursor = "#08001a"
-cursor_foreground = "#ff00ff"
-selection = "#4400aa"
+foreground = "#c8d5cb"
+background = "#0c1023"
+cursor = "#ced6d0"
+cursor_foreground = "#0c1023"
+selection = "#535a55"
 selection_foreground = "#ffffff"
-regular = ["#08001a", "#ff1177", "#aaff00", "#ffdd00", "#3366ff", "#cc00ff", "#00ffcc", "#d8c8ff"]
-bright = ["#440066", "#ff4499", "#ccff33", "#ffff00", "#33aaff", "#ff00ff", "#00ffff", "#ffffff"]
+regular = ["#263129", "#fa9390", "#76cb89", "#f2b036", "#82b7fd", "#d59ae8", "#27ccce", "#bec7c0"]
+bright = ["#848b86", "#febab6", "#98e2a8", "#ffcf84", "#aed0fe", "#ecb7fd", "#69e4e5", "#f0f7f2"]

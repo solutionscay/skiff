@@ -13,7 +13,7 @@
   font-size: calc(12px * var(--zoom, 1)); color: var(--text-2); white-space: nowrap;
 }
 /* A command's peek stands on its terminal's own background: TERM_THEME in terminalRuntime.ts. */
-.peek:has(> .peek-body) { background: #08001a; }
+.peek:has(> .peek-body) { background: #130d21; }
 /* The accent stripe sits over the header's children, so a hovered button never hides it. */
 .peek-head::after { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 2px; background: var(--pc); pointer-events: none; }
 .peek-kind { font-family: var(--mono); font-weight: 700; color: var(--pc); text-transform: uppercase; letter-spacing: 0.06em; }
@@ -110,6 +110,10 @@ body.dragging-col .cell-body, body.dragging-row .cell-body { pointer-events: non
 .cell { position: relative; }
 .cell.focused::after { content: ""; position: absolute; top: 0; left: 0; right: 0; height: calc(2 * var(--u)); background: var(--pc); pointer-events: none; z-index: 5; }
 #terminal-host.group-picked .cell.focused::after { display: none; }
+/* A pane that needs you: the line is amber. The pane with the keys keeps the project's line and the strong title;
+   its amber head says that it needs you. */
+.cell:not(.focused, .selected):has(> .cell-head.st-waiting)::after,
+#terminal-host.group-picked .cell.focused:not(.selected):has(> .cell-head.st-waiting)::after { content: ""; display: block; position: absolute; top: 0; left: 0; right: 0; height: calc(2 * var(--u)); background: var(--state-waiting); pointer-events: none; z-index: 5; }
 /* A pane picked in the list gets the frame in the selection blue, wherever the keys are. */
 .cell.selected::after, #terminal-host.group-picked .cell.selected::after { content: ""; display: block; position: absolute; inset: 0; height: auto; border: calc(2 * var(--u)) solid var(--state-working); background: none; pointer-events: none; z-index: 5; }
 .cell-head .title { color: var(--text); font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -165,8 +169,15 @@ body.dragging-col .cell-body, body.dragging-row .cell-body { pointer-events: non
 /* With no terminal in the pane, a shadow dims the head's strip. */
 #terminal-host.has-bg :is(.cell-body:empty, .cell-body > .slot) { box-shadow: 0 calc(-1 * var(--row)) 0 color-mix(in srgb, var(--bg-deep) calc(var(--pane-alpha, 1) * 100%), transparent); }
 #terminal-host.has-bg .welcome, #terminal-host.has-bg .slot, #terminal-host.has-bg .empty { background: color-mix(in srgb, var(--bg-deep) calc(var(--pane-alpha, 1) * 100%), transparent); }
-/* The top 40px lie behind the head. The text has 16px left, 8px above and below. */
-#terminal-host .pane { position: absolute; inset: calc(-1 * var(--row)) 0 0; padding: calc(var(--row) + 8 * var(--u)) 0 calc(8 * var(--u)) calc(16 * var(--u)); }
+/* The top 40px lie behind the head. 8px above and below the text. */
+#terminal-host .pane { position: absolute; inset: calc(-1 * var(--row)) 0 0; padding: calc(var(--row) + 8 * var(--u)) 0 calc(8 * var(--u)); }
+/* 16px left of the text. The room is inside the terminal, so the wheel, a click and a drag work there too. */
+.term-box > .xterm { padding-left: calc(16 * var(--u)); }
+.term-box > .xterm > .xterm-scrollable-element { margin-left: calc(-16 * var(--u)); padding-left: calc(16 * var(--u)); }
+/* An agent's column (READ_COLS in terminalFit.ts), in the middle of the pane. The padding keeps both sides on whole
+   pixels: a canvas between two pixels is not sharp. The scrollbar stays at the pane's edge. */
+.pane.centered > .term-box > .xterm > .xterm-scrollable-element { padding: 0 mod(100%, 2px) 0 0; }
+.pane.centered .xterm-screen { margin-inline: auto; }
 /* The terminal opens in this box: FitAddon measures its parent, so the pane's padding stays out. */
 #terminal-host .pane .term-box { width: 100%; height: 100%; }
 #terminal-host .empty {

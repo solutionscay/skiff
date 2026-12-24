@@ -1,14 +1,14 @@
-# Imported from the operator Foot configuration.
+# Text and ground in the hue of the main color, at the same strength in each theme of this set. One set of signal colors.
 name = "Ice Station"
 color_family = "Blue"
 main_color = "#b8d4f0"
 
 [terminal]
-foreground = "#b8d4f0"
-background = "#080c16"
-cursor = "#08001a"
-cursor_foreground = "#ff00ff"
-selection = "#4400aa"
+foreground = "#b9d5f1"
+background = "#091123"
+cursor = "#b8d4f0"
+cursor_foreground = "#091123"
+selection = "#425b73"
 selection_foreground = "#ffffff"
-regular = ["#08001a", "#ff1177", "#aaff00", "#ffdd00", "#3366ff", "#cc00ff", "#00ffcc", "#d8c8ff"]
-bright = ["#440066", "#ff4499", "#ccff33", "#ffff00", "#33aaff", "#ff00ff", "#00ffff", "#ffffff"]
+regular = ["#262f38", "#fa9390", "#76cb89", "#f2b036", "#82b7fd", "#d59ae8", "#27ccce", "#abc8e4"]
+bright = ["#728ca7", "#febab6", "#98e2a8", "#ffcf84", "#aed0fe", "#ecb7fd", "#69e4e5", "#f0f6fc"]

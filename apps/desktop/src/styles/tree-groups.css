@@ -1,8 +1,8 @@
 .group-row { --gc: var(--text-3); }
 .group-row .glyph { color: var(--gc); }
 .group-row { box-shadow: inset 3px 0 0 color-mix(in srgb, var(--gc) 45%, transparent); }
-.cell-head.st-waiting { background-color: var(--state-waiting-bg) !important; box-shadow: inset calc(3 * var(--u)) 0 0 var(--state-waiting) !important; }
-.cell-head.st-waiting .title { color: var(--state-waiting-text) !important; }
+.cell-head.st-waiting { background-color: var(--state-waiting-bg) !important; box-shadow: none !important; }
+.cell:not(.focused) > .cell-head.st-waiting .title { color: var(--state-waiting-text); }
 .cell-head.st-done .title { opacity: 0.5; }
 
 /* A group's members sit under its header; the branch shows where each lives. */

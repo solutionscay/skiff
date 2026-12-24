@@ -13,6 +13,8 @@ export interface Pane {
   webgl?: WebglAddon;
   /** The theme id this pane last drew with. */
   theme?: string;
+  /** The grid is an agent's column in the middle of a wider pane (terminalFit.ts). */
+  centered?: boolean;
   /** Out of the layout: no output stream, so it costs nothing while hidden. */
   parked: boolean;
   /** Counts subscriptions. A chunk from an older one is dropped. */

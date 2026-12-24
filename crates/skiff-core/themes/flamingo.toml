@@ -1,14 +1,14 @@
-# Built on the operator Foot palette.
+# Text and ground in the hue of the main color, at the same strength in each theme of this set. One set of signal colors.
 name = "Flamingo"
 color_family = "Pink"
 main_color = "#ff52b0"
 
 [terminal]
-foreground = "#ff52b0"
-background = "#15040e"
-cursor = "#08001a"
-cursor_foreground = "#ff00ff"
-selection = "#4400aa"
+foreground = "#fea7cf"
+background = "#1e0a16"
+cursor = "#fe72b9"
+cursor_foreground = "#1e0a16"
+selection = "#843b5f"
 selection_foreground = "#ffffff"
-regular = ["#08001a", "#ff1177", "#aaff00", "#ffdd00", "#3366ff", "#cc00ff", "#00ffcc", "#d8c8ff"]
-bright = ["#440066", "#ff4499", "#ccff33", "#ffff00", "#33aaff", "#ff00ff", "#00ffff", "#ffffff"]
+regular = ["#362a2f", "#fa9390", "#76cb89", "#f2b036", "#82b7fd", "#d59ae8", "#27ccce", "#dfb7c8"]
+bright = ["#a27d8d", "#febab6", "#98e2a8", "#ffcf84", "#aed0fe", "#ecb7fd", "#69e4e5", "#fbf2f6"]

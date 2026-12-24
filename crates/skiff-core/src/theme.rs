@@ -415,10 +415,10 @@ mod tests {
         }
         for theme in foot_set {
             assert!(theme.color_family.is_some(), "{}", theme.name);
-            assert_eq!(theme.main_color.as_ref(), Some(&theme.foreground));
-            assert_eq!(theme.cursor.as_deref(), Some("#08001a"));
-            assert_eq!(theme.cursor_foreground.as_deref(), Some("#ff00ff"));
-            assert_eq!(theme.selection.as_deref(), Some("#4400aa"));
+            assert!(theme.main_color.is_some(), "{}", theme.name);
+            // The cursor shows on the ground: a block in the main color, the letter on it in the ground's color.
+            assert_eq!(theme.cursor_foreground.as_ref(), Some(&theme.background), "{}", theme.name);
+            assert_ne!(theme.cursor.as_ref(), Some(&theme.palette[0]), "{}", theme.name);
             assert_eq!(theme.selection_foreground.as_deref(), Some("#ffffff"));
             assert_eq!(theme.palette.len(), 16);
         }

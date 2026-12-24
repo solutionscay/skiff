@@ -1,6 +1,10 @@
 import type { Terminal } from "@xterm/xterm";
 
-interface Grid { cols: number; rows: number }
+/** An agent's pane is a column to read: at most this many cells wide, in the middle of a wider pane. */
+export const READ_COLS = 120;
+
+/** `centered`: the pane is wider than the column. The CSS gives the grid the same room left and right. */
+interface Grid { cols: number; rows: number; centered: boolean }
 interface Size { width: number; height: number }
 
 /** The same xterm internals used by FitAddon, kept at this boundary. */
@@ -67,8 +71,8 @@ export class TerminalFitter {
     }
   }
 
-  /** Read every grid before applying any of them. Cell dimensions are xterm's cache. */
-  read(term: Terminal, zoom: number): Grid | undefined {
+  /** Read every grid before applying any of them. Cell dimensions are xterm's cache. `most`: the widest grid. */
+  read(term: Terminal, zoom: number, most = Infinity): Grid | undefined {
     const box = this.boxes.get(term);
     if (!box?.size || box.size.width <= 0 || box.size.height <= 0 || !term.element) return;
     const core = coreOf(term);
@@ -87,14 +91,15 @@ export class TerminalFitter {
     if (!(cell.width > 0 && cell.height > 0)) return;
     // Match FitAddon's rounding, minimum grid and default scrollbar width.
     const scrollbar = o.scrollback === 0 ? 0 : (o.overviewRuler?.width || 14);
-    const cols = Math.max(2, Math.floor((Math.floor(box.size.width) - box.paddingX - scrollbar) / cell.width));
+    const room = Math.max(2, Math.floor((Math.floor(box.size.width) - box.paddingX - scrollbar) / cell.width));
+    const cols = Math.min(room, most);
     const rows = Math.max(1, Math.floor((Math.floor(box.size.height) - box.paddingY) / cell.height));
-    if (Number.isFinite(cols) && Number.isFinite(rows)) return { cols, rows };
+    if (Number.isFinite(cols) && Number.isFinite(rows)) return { cols, rows, centered: room > cols };
   }
 }
 
 /** Keep FitAddon's full renderer clear, with no second geometry or character read. */
-export function resizeTerminal(term: Terminal, grid: Grid) {
+export function resizeTerminal(term: Terminal, grid: Pick<Grid, "cols" | "rows">) {
   if (term.cols === grid.cols && term.rows === grid.rows) return;
   const core = coreOf(term);
   const chars = core._charSizeService;

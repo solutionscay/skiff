@@ -29,29 +29,30 @@ import { guardPasteEvents } from "./pasteClean";
 import { opening, type Pane, panes } from "./terminalState";
 import { hostInvoke } from "../app/hostCaps";
 
+/** `builtin:foot` (skiff-core/themes/foot.toml), until a theme applies. The peek wears it too: its ground is in terminal.css. */
 export const TERM_THEME = {
-  background: "#08001a",
-  foreground: "#e0ccff",
-  cursor: "#08001a",
-  cursorAccent: "#ff00ff",
-  selectionBackground: "#4400aa",
+  background: "#130d21",
+  foreground: "#dac6f9",
+  cursor: "#e0ccff",
+  cursorAccent: "#130d21",
+  selectionBackground: "#604e79",
   selectionForeground: "#ffffff",
-  black: "#08001a",
-  red: "#ff1177",
-  green: "#aaff00",
-  yellow: "#ffdd00",
-  blue: "#3366ff",
-  magenta: "#cc00ff",
-  cyan: "#00ffcc",
-  white: "#d8c8ff",
-  brightBlack: "#440066",
-  brightRed: "#ff4499",
-  brightGreen: "#ccff33",
-  brightYellow: "#ffff00",
-  brightBlue: "#33aaff",
-  brightMagenta: "#ff00ff",
-  brightCyan: "#00ffff",
-  brightWhite: "#ffffff",
+  black: "#302c36",
+  red: "#fa9390",
+  green: "#76cb89",
+  yellow: "#f2b036",
+  blue: "#82b7fd",
+  magenta: "#d59ae8",
+  cyan: "#27ccce",
+  white: "#cabde0",
+  brightBlack: "#8f82a3",
+  brightRed: "#febab6",
+  brightGreen: "#98e2a8",
+  brightYellow: "#ffcf84",
+  brightBlue: "#aed0fe",
+  brightMagenta: "#ecb7fd",
+  brightCyan: "#69e4e5",
+  brightWhite: "#f6f4fb",
 };
 
 /**
@@ -126,6 +127,8 @@ function gatePaneRendering(term: Terminal) {
   };
 }
 
+/** The room between two lines of text, in every pane. */
+export const LINE_HEIGHT = 1.3;
 export const FONT = "JetBrains Mono, ui-monospace, monospace";
 
 /**
@@ -152,7 +155,7 @@ async function createPane(id: string): Promise<Pane> {
     theme: TERM_THEME,
     fontFamily: FONT,
     fontSize: paneFontSize(id),
-    lineHeight: 1.2,
+    lineHeight: LINE_HEIGHT,
     cursorBlink: true,
     // The daemon's snapshot holds 2000 lines. A pane shown again after it
     // was parked keeps that much, so every pane keeps that much.

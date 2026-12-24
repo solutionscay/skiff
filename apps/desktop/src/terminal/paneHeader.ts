@@ -8,6 +8,7 @@ import { toggleFocusMode, toggleMaximize } from "../app/modes";
 import { rune, type RuneName } from "../ui/runes";
 import { branchName, isProjectSkipper, scopeName, skipperBase, taskTitle } from "../workspace/model";
 import { faceSig, skipperFace } from "../workspace/skipperFace";
+import { fleetSkipperOf, projectSkipperOf } from "../app/skiffAgent";
 import { stateIcon } from "../appearance/stateIcon";
 import { progressOf, statusNote, statusSig } from "../workspace/programStatus";
 
@@ -56,8 +57,9 @@ export function paneHead(id: string, head: HTMLElement, cell: HTMLElement) {
   // The Skipper split: the Skipper's head has the split button, the child's head the children list and ×.
   const split = splitHead(id);
   const away = s ? awayPlaces(s).map((a) => branchName(a.worktree)).join(", ") : "";
+  const face = s && headFace(s);
   // Rebuild only on change, so a click that spans a daemon event still lands.
-  const sig = s ? JSON.stringify([s.state, s.exit_code, s.agent_exit, s.unread, S.maximized === id, S.focusMode, at?.project.name, taskTitle(s), agentKind(s), multi, grouped, away, resumeOffer(s), faceSig(s.coordinator ? null : (s.skipper ?? null)), statusSig(s), split]) : "";
+  const sig = s ? JSON.stringify([s.state, s.exit_code, s.agent_exit, s.unread, S.maximized === id, S.focusMode, at?.project.name, taskTitle(s), agentKind(s), multi, grouped, away, resumeOffer(s), face !== undefined && [face, faceSig(face)], statusSig(s), split]) : "";
   if (head.dataset.sig === sig) return;
   head.dataset.sig = sig;
   head.replaceChildren();
@@ -66,7 +68,13 @@ export function paneHead(id: string, head: HTMLElement, cell: HTMLElement) {
   head.classList.toggle("st-done", s.state === "done");
   // The state reads with the name it belongs to, not with the buttons.
   // The child's title opens the list of children.
-  head.append(agentIcon(s), split?.kind === "child" ? childPicker(id, s) : headTitle(s), stateIcon(s));
+  if (face !== undefined) {
+    const el = skipperFace(face, 26);
+    // Only a Skipper's own pane blinks: each loop costs frames, and output needs them.
+    if (!s.coordinator && !s.skipper) el.classList.add("still");
+    head.append(el);
+  }
+  head.append(split?.kind === "child" ? childPicker(id, s) : headTitle(s), agentIcon(s), stateIcon(s));
   // What the program reports: what it waits for and asks, how its turn ended.
   const note = statusNote(s);
   if (note) head.appendChild(h("span", "where status-note", note));
@@ -128,17 +136,18 @@ export function paneHead(id: string, head: HTMLElement, cell: HTMLElement) {
   }
 }
 
-/** The title in the head. A project Skipper reads "Skipper · gesher", with
- *  its face before the project; the Skiff agent's face comes first. */
+/** Whose face the head shows: a Skipper's own, or for an agent the live Skipper of its project or fleet. `undefined`: none. */
+function headFace(s: SessionInfo): string | null | undefined {
+  if (s.coordinator) return null;
+  if (s.skipper) return s.skipper;
+  const project = s.role === "agent" ? place(s)?.project : undefined;
+  if (!project) return undefined;
+  return (projectSkipperOf(project.name) ?? (project.fleet ? fleetSkipperOf(project.fleet) : null))?.skipper ?? undefined;
+}
+
+/** The title in the head. A project Skipper reads "Skipper · gesher". */
 function headTitle(s: SessionInfo): HTMLElement {
-  const title = h("span", "title", taskTitle(s));
-  if (s.coordinator) {
-    title.prepend(skipperFace(null, 16));
-    return title;
-  }
-  if (!isProjectSkipper(s)) return title;
-  title.replaceChildren(`${skipperBase(s)} · `, skipperFace(s.skipper ?? "", 16), scopeName(s.skipper ?? ""));
-  return title;
+  return h("span", "title", isProjectSkipper(s) ? `${skipperBase(s)} · ${scopeName(s.skipper ?? "")}` : taskTitle(s));
 }
 
 /** What the Skipper split adds to a head: the split button on its Skipper, the children list on its child. */

@@ -1,14 +1,14 @@
-# Built on the operator Foot palette.
+# Text and ground in the hue of the main color, at the same strength in each theme of this set. One set of signal colors.
 name = "Brick"
 color_family = "Red"
 main_color = "#d87272"
 
 [terminal]
-foreground = "#d87272"
-background = "#100808"
-cursor = "#08001a"
-cursor_foreground = "#ff00ff"
-selection = "#4400aa"
+foreground = "#feaaa8"
+background = "#20090a"
+cursor = "#f18887"
+cursor_foreground = "#20090a"
+selection = "#8b3b3c"
 selection_foreground = "#ffffff"
-regular = ["#08001a", "#ff1177", "#aaff00", "#ffdd00", "#3366ff", "#cc00ff", "#00ffcc", "#d8c8ff"]
-bright = ["#440066", "#ff4499", "#ccff33", "#ffff00", "#33aaff", "#ff00ff", "#00ffff", "#ffffff"]
+regular = ["#372a29", "#fa9390", "#76cb89", "#f2b036", "#82b7fd", "#d59ae8", "#27ccce", "#e3b8b6"]
+bright = ["#a67e7c", "#febab6", "#98e2a8", "#ffcf84", "#aed0fe", "#ecb7fd", "#69e4e5", "#fcf3f2"]

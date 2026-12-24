@@ -1,3 +1,5 @@
+// First: a terminal measures its cell once, and needs the font rules by then (terminalRuntime.ts).
+import "./styles/fonts.css";
 import { nextAttention } from "./app/attention";
 import { startConnections } from "./app/connections";
 import { configureRender } from "./app/renderRequest";
@@ -7,7 +9,6 @@ import { configureCommandUi } from "./app/commandUi";
 import { runAction, toggleUsage } from "./app/actions";
 import { focusPane, closePane, dragSessions } from "./workspace/view";
 import "@xterm/xterm/css/xterm.css";
-import "./styles/fonts.css";
 import "./styles.css";
 
 import { keyLabel, setKeymap } from "./app/keys";

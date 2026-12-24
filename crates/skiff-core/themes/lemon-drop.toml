@@ -1,14 +1,14 @@
-# Built on the operator Foot palette.
+# Text and ground in the hue of the main color, at the same strength in each theme of this set. One set of signal colors.
 name = "Lemon Drop"
 color_family = "Yellow"
 main_color = "#f4ee8c"
 
 [terminal]
-foreground = "#f4ee8c"
-background = "#0c0b04"
-cursor = "#08001a"
-cursor_foreground = "#ff00ff"
-selection = "#4400aa"
+foreground = "#d9d58f"
+background = "#151200"
+cursor = "#f4ee8c"
+cursor_foreground = "#151200"
+selection = "#605b00"
 selection_foreground = "#ffffff"
-regular = ["#08001a", "#ff1177", "#aaff00", "#ffdd00", "#3366ff", "#cc00ff", "#00ffcc", "#d8c8ff"]
-bright = ["#440066", "#ff4499", "#ccff33", "#ffff00", "#33aaff", "#ff00ff", "#00ffff", "#ffffff"]
+regular = ["#2f2f23", "#fa9390", "#76cb89", "#f2b036", "#82b7fd", "#d59ae8", "#27ccce", "#c8c7a1"]
+bright = ["#8d8b68", "#febab6", "#98e2a8", "#ffcf84", "#aed0fe", "#ecb7fd", "#69e4e5", "#f6f6ee"]

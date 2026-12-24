@@ -81,7 +81,7 @@ export function newPeek(o: NewPeek): Peek {
     theme: o.theme,
     fontFamily: o.font,
     fontSize: o.fontSize,
-    lineHeight: 1.2,
+    lineHeight: 1.3,
     cursorBlink: true,
     scrollback: 10000,
     allowProposedApi: true,

@@ -1,7 +1,7 @@
 import { coverPanes, openPane, parkPane, unparkPane, queueWebgl } from "./terminalRuntime";
 import { paneHead } from "./paneHeader";
 import { applyZoom } from "./terminalFont";
-import { TerminalFitter, resizeTerminal } from "./terminalFit";
+import { READ_COLS, TerminalFitter, resizeTerminal } from "./terminalFit";
 /** Pane layout, terminal fitting, and terminal-area listeners. */
 
 import { slotBody } from "../workspace/canvas";
@@ -169,7 +169,7 @@ function fitNow() {
   const shown = shownPanes();
   fitter.sync(shown.map(([, p]) => p.term));
   // Finish every read before a resize clears a renderer or reflows scrollback.
-  const measured = shown.map(([id, p]) => ({ id, p, dims: fitter.read(p.term, S.fontSize) }));
+  const measured = shown.map(([id, p]) => ({ id, p, dims: fitter.read(p.term, S.fontSize, sessions.get(id)?.role === "agent" ? READ_COLS : undefined) }));
   let unmeasured = false;
   for (const { id, p, dims } of measured) {
     if (!dims) {
@@ -177,6 +177,8 @@ function fitNow() {
       continue;
     }
     resizeTerminal(p.term, dims);
+    // Only a class: the box that the fit measures keeps its size.
+    if (dims.centered !== !!p.centered) p.el.classList.toggle("centered", (p.centered = dims.centered));
     // A drag that moves less than a cell changes nothing: the pty keeps its size.
     if (sizeChanged(id, p)) resizePending.add(id);
   }
