@@ -7,7 +7,7 @@ The rules:
 1. Never animate terminals: no opacity, transform or size animation on a pane or its container.
 2. Animate only light layers, with opacity and transform only.
 3. At most 120ms, from the tokens in `styles/tokens.css`. `ui/motion.ts` reads them for animations, and holds the reduced-motion check.
-4. No terminal work during a transition. Panes paint and fit before the board goes; WebGL attaches before a pane shows.
+4. No terminal work during a transition. Panes paint and fit before the board goes; a parked pane can already have its renderer. Otherwise the pane can show before its renderer attaches.
 5. When in doubt, cut the animation. Reduced motion stops all of it.
 
 ## One-off
@@ -34,4 +34,4 @@ Each loop uses `steps()`. Reduced motion stops each loop.
 | Idle watcher icon | 8s | `styles/tree-project.css` |
 | Skipper face | blink 5s, head turn 42s | `styles/skippers.css` |
 | Diagnostics progress sweep | 1.2s | `styles/diagnostics-alerts.css` |
-| Start screen mascot: the promo clip in its porthole (H.264, VP9 fallback); the still under reduced motion | 5.2s | `index.html` |
+| Start screen mascot: animated WebP on Linux, MP4 on macOS and Windows, still image with reduced motion | 5.2s | `index.html` |

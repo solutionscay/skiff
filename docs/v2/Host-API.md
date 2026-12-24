@@ -8,11 +8,12 @@ wiki's [Hosts](https://github.com/solutionscay/skiff/wiki/Hosts) and
 
 ## Shipped model
 
-Each desktop window selects one Host. **This Mac** is a local Host; an SSH Host
-uses strict OpenSSH stream-local forwards. The selected Host supplies sessions,
-projects, Git, files, images, ledger, Skipper settings and agents through
-capability-gated APIs. The desktop owns only per-person state: window and
-appearance settings, known Hosts and trust preferences, workspace profiles, and
+A window can connect to several Hosts. **This computer** is the local Host.
+An SSH Host uses strict OpenSSH stream-local forwards. Each connection has
+its own tree. The focused Host supplies the panes and Host pages in Settings.
+Each Host serves its sessions, projects, Git, files, images, ledger, Skipper
+settings and agents through capability-gated APIs. The desktop owns only
+per-person state: window and appearance settings, known Hosts and trust preferences, workspace profiles, and
 local Open with applications. A remote Host path never reaches a local opener.
 
 The desktop routes each request to a connection entry. Hello binds that entry
@@ -33,8 +34,9 @@ decisions that shipped; they are not an unreleased roadmap.
 - **Endpoint**: a way to reach a Host. `Local { socket }` and
   `Ssh { hostname, account, port, socket }` are descriptors. The SSH variant has
   no implementation in M0. A Host may have more than one endpoint.
-- **Selected Host**: the one Host whose data a future app window presents.
-  Selection is not implemented in M0. No cross-Host aggregation is implied.
+- **Focused Host** (called the selected Host in the historical sections): the
+  Host whose panes and Host settings the window shows. Other connected Hosts
+  keep their trees in the side panel.
 - **Capability**: `{ name, version }`, a feature's major contract. `sessions@1`
   is the M0 operation family; M1a adds `connection_status@1` and M1b adds
   read-only `session_screen@1`; M1c adds `session_inventory@1`; M1d adds read-only
@@ -2151,10 +2153,9 @@ the Host stay the only ledger writers. No schema or ledger semantics change.
   over a live session plane. It reloads the panel when the stamp changes or
   a new data connection comes up (reconnect, Host switch, restarted
   `skiff-host`). The app no longer reads `ledger.db` or its WAL.
-- **Results** open in the page's own viewer (`openLedgerResult` in
-  `terminal/peek.ts`), which shows the Host's bounded preview, as for a
-  remote file. This is on This Mac too: no result path reaches Open with,
-  an opener or a file call here.
+- **Results** from Tasks, schedule runs and the Recorder use the same opener.
+  On this computer, Skiff checks the row's result path and opens the file as
+  Settings › Open with specifies. A remote Host sends a bounded, read-only preview.
 - **Skipper row and Settings:** `get_skiff_agent` reads `skipper@1`. On a
   remote Host the Skipper row shows the Host's coordinator session (marked
   by its skiffd), and Settings › Skiff agent lists the Host's settings and
@@ -2174,7 +2175,7 @@ the Host stay the only ledger writers. No schema or ledger semantics change.
 
 1. This Mac: run the dev app. Open Skipper's pane. The Ledger panel lists
    rows from `skiff-host`. A `skiff ledger` write on this Mac shows within
-   a second. A done task's click shows its result in the viewer.
+   a second. Open a done task's result. It opens as Settings › Open with specifies.
 2. SSH Host with `skiffd` and `skiff-host` running and a Skipper session
    started there (`skiff skipper`): pick it. The Skipper row and the Ledger
    panel show that Host's coordinator and rows. Results open in the viewer.
@@ -2207,7 +2208,7 @@ the loopback `ssh_remote` data-plane test (below).
   `skiff-host` binary with a private `SKIFF_LEDGER`): rows, a result,
   an outside result refused, stamp and settings over the data forward.
 - **Page** (`tests/ledger.test.ts`): rows only through `ledger`; a Host
-  without it shows why; a result opens by uid in the viewer, never a path;
+  without it shows why; the remote viewer requests a result by uid;
   settings through `skipper` on both Hosts; a remote Host never invokes
   `start_skiff_watch` or `open_skiff_agent`, and its watcher copy says who
   starts it; This Mac keeps starting its watcher and restoring Skipper.

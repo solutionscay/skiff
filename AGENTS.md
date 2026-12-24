@@ -34,8 +34,8 @@ UI text states what something is or does: no commentary, caveats or predictions.
 ## README hero
 
 The README hero has the same headline and tagline as the website home hero. When you
-change one, change the other in the same task. The hero image is a local file in
-`docs/readme/`. It does not have to match the site. Check with
+change one, change the other in the same task. Keep each hero image in `docs/readme/`. The
+images can differ from the site. Check the headline, tagline and image paths with
 `python3 scripts/hero-sync.py` (add `--live` to read the live site).
 
 ## Keys
@@ -55,18 +55,17 @@ A full test run uses too much CPU and takes too long. Run it only at release tim
     `cd apps/desktop && node --experimental-strip-types --test tests/NAME.test.ts`.
 - Do not run `cargo test --workspace` during a task.
 - Run the full suite only when the operator asks for a release. Run it one time, on the
-  release commit: `cargo test --workspace` on v2, all page tests (`pnpm test` in
+  release commit: `cargo test --workspace`, all page tests (`pnpm test` in
   `apps/desktop`) and the host-boundary check.
 - A release raises only the patch number, unless the operator names a version.
 - Never stop, reload or replace the running skiffd, and never replace the installed `skiff`
   command. Test on your own `SKIFF_SOCKET`. Stop only processes you started, by process ID.
 - Set `CARGO_BUILD_JOBS=8` for every cargo command.
-- Use one worktree target for each task. Do not build a second target for v2 unless the
-  change touches code that is only on v2.
+- Use one worktree target for each task.
 - Do not add tests by default. Add one test only when it guards the exact bug or rule of
   the task.
-- The host-boundary check (`python3 scripts/host-boundary/check.py`) runs on v2 merges, as
-  before. It is fast. It needs Python 3.11+ (macOS `python3` is 3.9): use `python3.11` or
+- The host-boundary check (`python3 scripts/host-boundary/check.py`) runs on pushes to main
+  and on pull requests. It needs Python 3.11+ (macOS `python3` is 3.9): use `python3.11` or
   `uv run --no-project --python 3.12 scripts/host-boundary/check.py`.
 
 ## Rust imports

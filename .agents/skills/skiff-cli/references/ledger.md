@@ -4,7 +4,7 @@
 
 ## States
 
-- `blocked` means the pane needs the person: the app shows "needs you". A task that a newer task replaces is not blocked: send the new task with `--replace`.
+- `blocked` means the pane needs the person: the app shows "needs you". Use `--replace` only to replace the work in that pane. It can interrupt the old turn before it sends the new task. On exit 12, nothing was sent. If the turn did not stop, the old task keeps its state. If it stopped with text in the input box, the task closes as interrupted. Read the pane. With `add --send`, the new row can stay pending.
 - `interrupted`: the pane restarted after the send. It is a new shell under the old id, so the task does not run. Send it again only when the person says so.
 - `gone`: the session closed. Skiff set the task `done`, outcome `unobserved`. Tell the person, then report it. To run it again: `skiff ledger update UID --pane S --state pending`, then `skiff ledger send UID --enter`.
 - `elsewhere`: the task is on another daemon. It is not gone. Do not reassign or close it.

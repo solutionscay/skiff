@@ -10,7 +10,7 @@ A `v*` tag triggers `.github/workflows/release.yml`. CI builds the Linux package
 
 ## Steps
 
-1. Get the app version from the operator. Use the form `X.Y.Z`.
+1. Raise the patch number unless the operator names a version.
 2. Check that the working tree is clean and you are on `main`. Check that
    `python3 scripts/host-boundary/check.py` passes (any Python 3.11 or newer) before you change a version.
    If it fails, stop and report it.
@@ -36,7 +36,7 @@ A `v*` tag triggers `.github/workflows/release.yml`. CI builds the Linux package
    Run the full suite one time, on this commit, with `CARGO_BUILD_JOBS=8` and
    `unset SKIFF_SOCKET SKIFF_SESSION SKIFF_SHELL XDG_RUNTIME_DIR`, so no test reaches a live
    daemon. Run `cargo test --workspace --no-fail-fast`, all page tests (`cd apps/desktop &&
-   pnpm test`) and, on v2, `python3 scripts/host-boundary/check.py`.
+   pnpm test`) and `python3 scripts/host-boundary/check.py`.
    The suite needs the `sqlite3` program. It must run outside a Skiff session
    (`skiff-sessions.slice`), or two install tests fail. From a Skiff pane on Linux, put the
    commands in a script that does the `unset`, and start it with
@@ -57,7 +57,7 @@ A `v*` tag triggers `.github/workflows/release.yml`. CI builds the Linux package
    Also expect the updater's assets: `Skiff.app.tar.gz`, a `.sig` for it and for each
    versioned `.AppImage`, `.deb` and `.rpm`, and `latest.json`. Check that each URL in
    `latest.json` names an asset of this release. Without them, installed apps do not see
-   the update.
+   the update. Also check the server bundles, their signatures, `SHA256SUMS` and its signature, and `install.sh`.
 11. Write the release notes in the format of the last release's notes
    (`gh release view <last tag> --json body -q .body`): `## Changes`, one `###` group per
    area, one line per change with its PR number, a line on skiffd (new version, restart,

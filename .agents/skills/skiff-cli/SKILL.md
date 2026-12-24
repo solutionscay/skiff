@@ -33,6 +33,8 @@ Do these steps once per task, before the first other command. A Skipper does the
 - Names change and can repeat. Use ids in scripts.
 - Name a session for one issue `#N feature`: `#136 kanban and calendar`. Name any other session with 2 to 4 words that say the task, without the project name. Name a group after the work it holds.
 
+For a separate CLI installation from a checkout, use `CARGO_BUILD_JOBS=8 cargo install --path crates/skiff-cli --root DIR`. Use a private installation folder for development.
+
 ## Commands
 
 | Task | Command |
@@ -42,7 +44,7 @@ Do these steps once per task, before the first other command. A Skipper does the
 | Add, remove a project | `skiff projects add PATH [--fleet F]`, `skiff projects remove NAME` |
 | Start an agent | `skiff new --agent ID --name N [--model M] [--cwd DIR]` |
 | Start a task type | `skiff new --type T --name N [--model M] [--cwd DIR]` |
-| Start a shell, a command | `skiff new --name N`, `skiff new -- npm run dev` |
+| Start a shell, a command | `skiff new --name N`, `skiff new --name "Development server" -- npm run dev` |
 | Start next to me, in a group | `skiff new --agent codex --name N --group .` |
 | Type into an idle agent | `skiff send S "text" --enter` |
 | Type a command into an idle shell | `skiff send S "make test" --enter --shell` |
@@ -64,7 +66,7 @@ Do these steps once per task, before the first other command. A Skipper does the
 
 States: `working`, `waiting`, `idle`, `done`.
 
-- `waiting` is an approval prompt or a bell. Only a person answers it.
+- `waiting` means the pane needs the person. See `waiting_cause` in `skiff ls --json` for a prompt, bell, blocked report or unconfirmed input.
 - `idle` means no output for a while. It does not prove that the agent is done.
 - An agent that exits leaves a shell in its pane. `done` means the shell exited too.
 
@@ -108,7 +110,7 @@ Keep monitoring after a send when the user wants the result. A request only to d
 
 - For one pane, use `skiff wait S --for turn`. It returns at once for a turn that ended and is unread. From an agent it stops after 45 seconds, 60 at most. On a timeout (exit 1), peek and wait again while the task runs.
 - Finish one wait before you start another. To keep your turn free, run `skiff events` with `--until` as a background job. It sees only what happens after it starts. Do not cut its output with `grep -m1` or `head`.
-- `wait` exits 2 when a session closed first, 3 when one is `waiting`, and 4 when a turn ended in an error.
+- `wait` exits 2 for a missing or ambiguous name, or when a session closed first (with `--any`, all named sessions closed first), 3 when one is `waiting`, and 4 when a turn ended in an error.
 - After each wait and each event, run `peek`. An empty prompt or a bare `idle` proves neither work nor completion. Read the result on the screen.
 - Do not report a task as done from the state alone. Collect the result, the checks and any blocker.
 - For a deployment, get the agent's deployment result before you call it live. Keep local checks apart from production checks.
