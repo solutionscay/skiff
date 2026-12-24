@@ -1,6 +1,6 @@
 /* The side panel's type and spacing. Branches, counts and code stay mono.
    Names are large and clear, secondary text is quiet, child rows are 26px. Loaded last: it sets only type, row height and the current row. */
-/* One scale for both views of the panel, the tree and the Skippers list: the Skiff agent, a name, a row, secondary text. */
+/* The tree's scale: the Skiff agent, a name, a row, secondary text. */
 :root {
   --tr: calc(26 * var(--u));
   --tt-agent: calc(16px * var(--zoom, 1)); --tt-name: calc(15px * var(--zoom, 1)); --tt-row: calc(13px * var(--zoom, 1)); --tt-meta: calc(11px * var(--zoom, 1));
@@ -8,11 +8,11 @@
 #sidebar-scroll .session-row input.rename-session { font-size: var(--tt-row); }
 
 /* Names, one size per level: the Skiff agent 16px, a project 15px, a fleet Skipper 14px, every row under a project 13px. */
-#sidebar-scroll :is(.skiff-agent-row .skiff-agent-name, .sk-admiral .sk-name) { font-size: var(--tt-agent); font-weight: 600; letter-spacing: -0.01em; }
-#sidebar-scroll :is(.project-row .project-name, .sk-row:not(.sk-admiral) .sk-name) { font-size: var(--tt-name); font-weight: 600; letter-spacing: -0.01em; }
+#sidebar-scroll .skiff-agent-row .skiff-agent-name { font-size: var(--tt-agent); font-weight: 600; letter-spacing: -0.01em; }
+#sidebar-scroll .project-row .project-name { font-size: var(--tt-name); font-weight: 600; letter-spacing: -0.01em; }
 #sidebar-scroll .project-skipper-row .skiff-agent-name { font-size: calc(14px * var(--zoom, 1)); font-weight: 600; }
 #sidebar-scroll .tree-project .project-skipper-row .skiff-agent-name { font-size: calc(13px * var(--zoom, 1)); }
-#sidebar-scroll .session-row:not(.skiff-agent-row, .project-skipper-row) .title, #sidebar-scroll .sk-state { font-size: var(--tt-row); }
+#sidebar-scroll .session-row:not(.skiff-agent-row, .project-skipper-row) .title { font-size: var(--tt-row); }
 #sidebar-scroll .session-row:not(.skiff-agent-row, .project-skipper-row, .sk-row) .title { color: var(--text); }
 #sidebar-scroll .sessions-block .group-pick { font-size: calc(13px * var(--zoom, 1)); }
 /* A group's name is a label over its sessions: regular and quieter than a session's name. Its icon and guide show the group, softly. */
@@ -22,11 +22,11 @@
 #sidebar-scroll :is(.file-row, .file-note) { font-size: calc(13px * var(--zoom, 1)); }
 
 /* Secondary text: one quiet 11px step. A branch is a label over its sessions, not a name. */
-#sidebar-scroll :is(.skiff-agent-row, .project-skipper-row, .sk-row:not(.current)) .title { color: var(--text-dim); }
+#sidebar-scroll :is(.skiff-agent-row, .project-skipper-row) .title { color: var(--text-dim); }
 #sidebar-scroll .tree-project .wt-pick { font-size: calc(12px * var(--zoom, 1)); color: var(--text-3); }
 #sidebar-scroll .wt-pick .branch { font-weight: 400; }
 #sidebar-scroll .wt-pick svg { color: var(--text-dim); }
-#sidebar-scroll .session-row :is(.time, .where, .agent), #sidebar-scroll :is(.tag, .wt-count, .change-dir, .sk-tag, .sk-host) { font-size: var(--tt-meta); color: var(--text-dim); }
+#sidebar-scroll .session-row :is(.time, .where, .agent), #sidebar-scroll :is(.tag, .wt-count, .change-dir) { font-size: var(--tt-meta); color: var(--text-dim); }
 #sidebar-scroll .session-row .time { font-variant-numeric: tabular-nums; }
 
 /* Air: child rows go from 20px to 26px. A block takes the height of its rows. */

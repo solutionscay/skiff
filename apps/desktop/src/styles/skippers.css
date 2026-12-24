@@ -8,40 +8,54 @@
 .sv-tab { display: flex; align-items: center; justify-content: center; border: 0; }
 .sv-count { color: var(--state-waiting-text); font: calc(11px * var(--zoom, 1)) var(--mono); letter-spacing: 0; }
 
-/* A Skipper: 60px, three lines of the row grid. The face; line 1 is the
-   model, the name and the fleet tag; line 2 is the state word, then the work. */
-.session-row.sk-row {
-  height: calc(60 * var(--u)); gap: calc(10 * var(--u));
-  padding: 0 calc(16 * var(--u)) 0 calc(12 * var(--u));
-  border-bottom: 1px solid var(--rule);
+/* A Skipper: 80px. The face, then three lines from one left edge: the name, with the model and the fleet tag after it;
+   the work; the state. With no work, the name and the state stand in the middle.
+   The highlight is the tree's, by the tree's own rules: flush, straight, with the bar at the left edge. */
+#sidebar #sidebar-scroll .sk-row {
+  height: calc(80 * var(--u)); gap: calc(12 * var(--u));
+  padding: 0 calc(16 * var(--u)) 0 calc(10 * var(--u));
 }
-.sk-text { flex-grow: 1; min-width: 0; display: flex; flex-direction: column; gap: calc(3 * var(--u)); }
-.sk-top, .sk-line { display: flex; align-items: baseline; gap: calc(8 * var(--u)); min-width: 0; }
-.sk-top > .agent-icon { align-self: center; }
-.sk-name { font-size: calc(13px * var(--zoom, 1)); color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.sk-tag { font: calc(10px * var(--zoom, 1)) var(--mono); color: var(--text-dim); flex-shrink: 0; }
-/* The Pinned section: above the Hosts, with a head like theirs. Its rows are
-   Skippers rows, and each shows its Host when the app knows more than one.
-   In a narrow panel the Host's name gives way before the Skipper's. */
-.sk-pinned-head { display: flex; align-items: center; height: var(--row); padding-inline: calc(12 * var(--u)); border-bottom: 1px solid var(--rule); background: var(--bg-raised); color: var(--text-2); font-weight: 600; }
-.sk-host { margin-left: auto; padding-left: calc(4 * var(--u)); flex: 0 1000 auto; min-width: calc(16 * var(--u)); align-self: center; display: inline-flex; align-items: center; gap: calc(4 * var(--u)); font-size: calc(11px * var(--zoom, 1)); color: var(--text-3); }
-.sk-host .host-icon svg { width: calc(12 * var(--u)); height: calc(12 * var(--u)); }
+/* The drop line also shows on a row that is current or needs you. */
+#sidebar #sidebar-scroll .sk-row.drop-before { box-shadow: inset 0 2px 0 var(--text); }
+#sidebar #sidebar-scroll .sk-row.drop-after { box-shadow: inset 0 -2px 0 var(--text); }
+
+.sk-row > .skipper-face { width: calc(48 * var(--u)); height: calc(48 * var(--u)); }
+.sk-text { flex-grow: 1; min-width: 0; display: flex; flex-direction: column; gap: calc(1 * var(--u)); }
+.sk-top { display: flex; align-items: center; gap: calc(6 * var(--u)); min-width: 0; }
+.sk-top > .agent-icon { order: 1; flex-shrink: 0; }
+.sk-tag { order: 2; flex-shrink: 0; }
+#sidebar #sidebar-scroll .sk-name { min-width: 0; font-size: calc(16px * var(--zoom, 1)); font-weight: 600; line-height: calc(21 * var(--u)); letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#sidebar #sidebar-scroll :is(.sk-tag, .sk-host) { font-family: var(--font); font-size: calc(11px * var(--zoom, 1)); color: var(--text-dim); }
+/* The work is over the state on the screen; a screen reader and the row's code have the state first. */
+.sk-line { display: flex; flex-direction: column-reverse; align-items: stretch; gap: calc(1 * var(--u)); min-width: 0; }
+#sidebar #sidebar-scroll .sk-row .title { flex: none; min-width: 0; font-size: calc(13px * var(--zoom, 1)); line-height: calc(18 * var(--u)); color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#sidebar #sidebar-scroll .sk-row .title:empty { display: none; }
+#sidebar #sidebar-scroll .sk-row:is(.current, .selected) .title { color: var(--text-2); }
+/* The Pinned section: above the Hosts. Its rows are Skippers rows, and each shows its Host when the app knows more
+   than one. In a narrow panel the Host's name gives way before the Skipper's. */
+/* It takes only the room the name leaves: a name is cut only when the Host is down to its icon. */
+.sk-host { order: 3; justify-content: flex-end; flex: 1 1 0; min-width: calc(12 * var(--u)); display: inline-flex; align-items: center; gap: calc(4 * var(--u)); overflow: hidden; }
+.sk-host .host-icon svg { display: block; width: calc(12 * var(--u)); height: calc(12 * var(--u)); }
 .sk-host-name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sk-row.offline > * { opacity: .45; }
+/* The heads of the list, Pinned and each Host: the quiet words of the tree's Projects head, on the panel's ground.
+   A Host's head keeps its full 40px row to press: 12px of it is the space above the words. */
+.sk-pinned-head { height: calc(28 * var(--u)); flex-shrink: 0; display: flex; align-items: center; padding-inline: calc(12 * var(--u)); color: var(--text-3); font-size: calc(11px * var(--zoom, 1)); font-weight: 600; }
+#sidebar-view:has(> [data-view="skippers"].on) ~ #sidebar-scroll .host-head { border: 0; background: none; color: var(--text-3); font-size: calc(11px * var(--zoom, 1)); }
+#sidebar-view:has(> [data-view="skippers"].on) ~ #sidebar-scroll .host-head button { padding-top: calc(12 * var(--u)); border-radius: var(--radius); }
+#sidebar-view:has(> [data-view="skippers"].on) ~ #sidebar-scroll .host-head button:is(:hover, .hover) { color: var(--text); }
 /* The section stays at the top and the Hosts scroll under it. It takes half of
    the panel at most, and then its own rows scroll. */
 #sidebar-scroll.pins { overflow: hidden; }
 .sk-pinned { flex: 0 0 auto; max-height: 50%; min-height: 0; display: flex; flex-direction: column; }
-.sk-pinned-head { flex-shrink: 0; }
 .sk-pinned-rows, .sk-hosts { min-height: 0; overflow-y: auto; scrollbar-width: none; }
-.sk-pinned-rows { flex: 0 1 auto; border-bottom: 1px solid var(--rule-strong); }
-.sk-pinned-rows > .sk-row:last-child { border-bottom: 0; }
-/* Flush, as two Host sections meet: the line under the pins is the one line between the two lists. */
+.sk-pinned-rows { flex: 0 1 auto; }
 .sk-hosts { flex: 1 1 0; }
-.sk-hosts > .host-section:first-child > .host-head { border-top: 0; }
-/* The number key: only while Ctrl+Shift is held. */
-.sk-num { display: none; align-self: center; flex-shrink: 0; padding: 0 calc(3 * var(--u)); border: 1px solid var(--rule-strong); font: calc(11px * var(--zoom, 1)) var(--mono); line-height: calc(14 * var(--u)); color: var(--text-2); font-variant-numeric: tabular-nums; }
-body.mods-held .sk-num { display: inline-block; }
+/* One Host has no head: space alone parts its rows from the pins. */
+.sk-hosts:has(> .host-section:only-child) { margin-top: calc(16 * var(--u)); }
+/* The number key: only while Ctrl+Shift is held. It stands on the face's corner, so no text moves. */
+.sk-num { display: none; position: absolute; left: calc(44 * var(--u)); bottom: calc(14 * var(--u)); min-width: calc(16 * var(--u)); padding: 0 calc(3 * var(--u)); border: 1px solid var(--rule-strong); background: var(--bg-raised); font: calc(11px * var(--zoom, 1)) var(--mono); line-height: calc(14 * var(--u)); text-align: center; color: var(--text); font-variant-numeric: tabular-nums; }
+body.mods-held .sk-num { display: block; }
 /* The state word: its icon and word in the state's color. */
 .sk-state { flex-shrink: 0; display: inline-flex; align-items: center; gap: calc(4 * var(--u)); align-self: center; font-size: calc(12px * var(--zoom, 1)); font-weight: 600; white-space: nowrap; color: var(--text-2); }
 .sk-state > svg { width: calc(12 * var(--u)); height: calc(12 * var(--u)); flex-shrink: 0; }
@@ -50,8 +64,8 @@ body.mods-held .sk-num { display: inline-block; }
 .sk-state.w-working { color: var(--state-working); }
 .sk-state:is(.w-done, .w-waiting-on) { color: var(--text-2); }
 .sk-state:is(.w-idle, .w-exited, .w-off) { color: var(--text-3); font-weight: 500; }
-.sk-row .sk-line .title { min-width: 0; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#sidebar-scroll .sk-row.current .sk-line .title { color: var(--text-2); }
+#sidebar .sk-row .sk-state { align-self: flex-start; font-weight: 500; line-height: calc(16 * var(--u)); }
+#sidebar .sk-row .sk-state:is(.w-idle, .w-off) { color: var(--text-dim); font-weight: 400; }
 
 /* A Skipper's face (skipperFace.ts): the SVG or a picture, --face px at zoom 1. */
 .skipper-face { width: calc(var(--face) * var(--u)); height: calc(var(--face) * var(--u)); flex-shrink: 0; display: inline-block; line-height: 0; }
