@@ -106,5 +106,8 @@ export function targetWords(s: Schedule, words: { skipper: (owner: string) => st
   return s.command ? words.command : words.nothing;
 }
 
+/** The Skipper a schedule goes to, as a face's scope: null for Admiral. Undefined: it goes to no Skipper. */
+export const targetScope = (s: Schedule): string | null | undefined => (s.target !== "skipper" ? undefined : s.owner && s.owner !== "grand" ? s.owner : null);
+
 /** The project whose letters lead the target: a project Skipper's, else the schedule's. */
 export const targetProject = (s: Schedule): string | null => (s.target === "skipper" ? (s.owner && s.owner !== "grand" && !s.owner.startsWith("fleet:") ? s.owner : null) : s.project);

@@ -1,10 +1,10 @@
 /**
- * The Ledger's Schedules tab (#262): one item of two 20px lines for each
+ * The Ledger's Schedules tab (#262): one item of two lines for each
  * schedule, and a schedule's series in the same tab. Read-only, as the Tasks
  * tab: only the CLI and Settings › Schedules change schedules.
  *
- * An item: the dot of the last run, the name and the When words, the next
- * run and the target, the last outcome. A click or Enter opens the series: a
+ * An item: the mark of the last run, the name and the next run; under them the
+ * When words, the target and the last outcome. A click or Enter opens the series: a
  * head with the name, the When words, the target and the next run, then the
  * runs, newest first. A run is an ordinary ledger row; its agent step is a
  * child row under it. A click on a run opens its result; on an agent step,
@@ -16,9 +16,11 @@ import { accent } from "../app/stateQueries";
 import { type MessageKey, t } from "../i18n";
 import { aheadWhen, dateTime, parseUtc } from "../i18n/time";
 import { h } from "../ui/dom";
+import { faceMark, hasFace, stateMark, type Mark } from "./ledgerMarks";
 import { scopeFleet } from "./model";
+import { skipperFace } from "./skipperFace";
 import { titleOf, type Entry } from "./ledgerStore";
-import { schedules, targetProject, targetWords, type Run, type Schedule } from "./scheduleStore";
+import { schedules, targetProject, targetScope, targetWords, type Run, type Schedule } from "./scheduleStore";
 
 const CHEV = '<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M3.5 1.5 7 5 3.5 8.5"/></svg>';
 const BACK = '<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M6.5 1.5 3 5l3.5 3.5"/></svg>';
@@ -35,13 +37,16 @@ function scheduleInView(s: Schedule, filter: string | null): boolean {
 
 export const shownSchedules = (filter: string | null) => schedules.filter((s) => scheduleInView(s, filter));
 
-/** The dot and word class of an outcome: ok, run, bad, none. */
+/** The word class of an outcome: ok, run, bad, none. */
 function tone(last: Schedule["last"] | Run["status"]): string {
   if (last === "succeeded") return "ok";
   if (last === "running") return "run";
   if (last === "failed") return "bad";
   return "none";
 }
+
+/** The mark of an outcome. */
+const MARK: Record<string, Mark> = { ok: "closed", run: "working", bad: "failed", none: "none" };
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -100,27 +105,31 @@ function skipperOwnerName(owner: string): string {
 
 export const targetText = (s: Schedule) => targetWords(s, { skipper: skipperOwnerName, command: t("schedules.targetCommand"), nothing: t("schedules.nothing") });
 
-/** One schedule: two 20px lines on the tab's column grid. */
+/** What leads the target: the face of the Skipper it goes to, else the project's letters. */
+function lead(s: Schedule): HTMLElement | null {
+  const scope = targetScope(s);
+  return scope === undefined ? tag(targetProject(s)) : skipperFace(scope, 16);
+}
+
+/** One schedule: two lines. */
 function item(s: Schedule, open: (uid: string) => void): HTMLElement {
   const row = h("div", "lg-row sc-row" + (s.paused_at ? " paused" : ""));
   row.dataset.key = `sc:${s.uid}`;
   row.tabIndex = -1;
-  row.setAttribute("aria-label", s.name);
+  row.setAttribute("aria-label", `${s.name}, ${s.paused_at ? t("schedules.paused") : lastWord(s.last)}`);
   const target = h("span", "sc-target");
-  const lead = tag(targetProject(s));
-  if (lead) target.append(lead);
+  const who = lead(s);
+  if (who) target.append(who);
   target.append(h("span", "sc-target-name", targetText(s)));
   const chev = h("span", "sc-chev");
   chev.innerHTML = CHEV;
-  row.append(
-    h("span", `sc-dot ${s.paused_at ? "none" : tone(s.last)}`),
-    h("span", "sc-name", s.name),
-    h("span", "sc-next", s.next ? nextText(s) : t("schedules.paused")),
-    h("span", `sc-last ${tone(s.last)}`, s.last ? lastWord(s.last) : ""),
-    h("span", "sc-when", s.when),
-    target,
-    chev,
-  );
+  const top = h("span", "sc-line");
+  top.append(h("span", "sc-name", s.name), h("span", "sc-next", s.next ? nextText(s) : t("schedules.paused")));
+  const sub = h("span", "sc-line sc-sub");
+  sub.append(h("span", "sc-when", s.when), target, h("span", `sc-last ${tone(s.last)}`, s.last ? lastWord(s.last) : ""));
+  const text = h("span", "sc-text");
+  text.append(top, sub);
+  row.append(stateMark(s.paused_at ? "none" : MARK[tone(s.last)]), text, chev);
   row.addEventListener("click", () => open(s.uid));
   return row;
 }
@@ -128,7 +137,7 @@ function item(s: Schedule, open: (uid: string) => void): HTMLElement {
 /** The column heads of the list. */
 function cols(): HTMLElement {
   const row = h("div", "sc-cols");
-  row.append(h("span"), h("span", "", t("schedules.colSchedule")), h("span", "", t("schedules.colNext")), h("span", "", t("schedules.colLast")), h("span"));
+  row.append(h("span", "", t("schedules.colSchedule")), h("span", "", t("schedules.colNext")), h("span", "", t("schedules.colLast")));
   return row;
 }
 
@@ -151,18 +160,18 @@ function runRow(r: Run, a: SeriesActs): HTMLElement[] {
   const row = h("div", `lg-row sr-run ${tone(r.status)}` + (click ? "" : " dead"));
   row.dataset.key = r.row.uid;
   row.tabIndex = -1;
-  row.setAttribute("aria-label", runAt(r));
-  row.append(h("span", "lg-dot"), h("span", "lg-title", runAt(r)), h("span", "lg-pane", runWord(r)));
+  row.setAttribute("aria-label", `${runAt(r)}, ${runWord(r)}`);
+  row.append(stateMark(MARK[tone(r.status)]), h("span", "lg-title", runAt(r)), h("span", "lg-pane", runWord(r)));
   if (click) row.addEventListener("click", click);
   const kids = r.kids.map((k) => {
     const live = k.state !== "done" ? a.pane(k) : null;
     const go = live ?? a.result(k);
-    const kid = h("div", `lg-row kid s-${k.state === "done" ? "done" : k.state === "pending" ? "pending" : "sent"}` + (go ? "" : " dead"));
+    const kid = h("div", `lg-row kid s-${k.state === "done" ? "done" : k.state === "pending" ? "pending" : "sent"}` + (k.kind === "handoff" ? " head" : "") + (go ? "" : " dead"));
     kid.dataset.key = k.uid;
     kid.tabIndex = -1;
     kid.setAttribute("aria-label", titleOf(k));
     const where = k.pane_id ? sessions.get(k.pane_id)?.name ?? k.type ?? "" : k.type ?? "";
-    kid.append(h("span", "lg-dot"), h("span", "lg-title", k.kind === "handoff" ? t("schedules.handoff") : k.task), h("span", "lg-pane", where));
+    kid.append(k.kind === "handoff" && hasFace(k.project) ? faceMark(k.project) : stateMark(k.state === "done" ? "closed" : k.state === "pending" ? "none" : "working"), h("span", "lg-title", k.kind === "handoff" ? t("schedules.handoff") : k.task), h("span", "lg-pane", where));
     if (go) kid.addEventListener("click", go);
     return kid;
   });
@@ -178,13 +187,19 @@ function seriesHead(s: Schedule, back: () => void): HTMLElement {
   b.setAttribute("aria-label", t("schedules.back"));
   b.addEventListener("mousedown", (e) => e.preventDefault());
   b.addEventListener("click", back);
-  const gate = s.command && s.target && s.gate && s.gate !== "always" ? `, ${t(`schedules.gate.${s.gate}` as MessageKey)}: ${targetText(s)}` : s.command && s.target ? `, ${targetText(s)}` : s.command ? "" : targetText(s);
-  const what = s.command ? `${t("schedules.targetCommand")}${gate}` : gate;
+  // The command, when its agent step runs, and the target with its Skipper's face.
+  const gate = !s.target ? "" : s.gate && s.gate !== "always" ? `, ${t(`schedules.gate.${s.gate}` as MessageKey)}: ` : ", ";
+  const when = h("span", "sr-when", `${s.when} · ${s.command ? t("schedules.targetCommand") + gate : ""}`);
+  if (!s.command || s.target) {
+    const scope = targetScope(s);
+    if (scope !== undefined) when.append(skipperFace(scope, 16));
+    when.append(targetText(s));
+  }
   head.append(
     b,
     h("span", "sr-name", s.name),
     h("span", "sr-next", s.next ? t("schedules.nextAt", { at: nextText(s) }) : t("schedules.paused")),
-    h("span", "sr-when", `${s.when} · ${what}`),
+    when,
   );
   return head;
 }

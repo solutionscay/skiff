@@ -38,9 +38,9 @@ import { still } from "../ui/motion";
  * project Skipper's pane. It shows the scope of the Skipper beside it: all
  * projects for the Skiff agent, the fleet for a fleet Skipper, the project
  * for a project Skipper. A
- * hand-off nests under its plan with its project's letters in place of the
- * dot, and its tasks nest one more step. A project Skipper's own rows show
- * the letters too.
+ * hand-off nests under its plan with its Skipper's face in place of the
+ * state's mark, and its tasks nest one more step. A project Skipper's own
+ * rows show the project's letters.
  *
  * The person can fold the panel to a rail: a chevron, and the amber count of
  * the tasks that need them. The fold stays in localStorage on this machine.
@@ -64,10 +64,12 @@ import { keepRow } from "./selection";
 import { revealSession } from "./view";
 import { ledgerAllWork, setLedgerAllWork, workspaceName, workspaceOpen } from "./profile";
 import { language, t, tn } from "../i18n";
-import { byUid, error, ledgerRows, ledgerTitle, ledgerWorkTitle, loaded, loadLedger as loadRows, titleOf, type Entry } from "./ledgerStore";
-import { loadSchedules, scheduleError, scheduleGeneration } from "./scheduleStore";
+import { byUid, error, generation, ledgerRows, ledgerTitle, ledgerWorkTitle, loaded, loadLedger as loadRows, titleOf, type Entry } from "./ledgerStore";
+import { loadSchedules, scheduleError, scheduleGeneration, schedules, targetScope } from "./scheduleStore";
 import { scheduleView, shownSchedules } from "./ledgerSchedules";
 import { hostCan } from "../app/hostCaps";
+import { faceMark, hasFace, markSlot, stateMark } from "./ledgerMarks";
+import { faceSig } from "./skipperFace";
 import { filter, ledgerCounts, taskTargets, type Target, ledgerNeeds, ledgerWaiting, NEED, needing, needWord, opens, LedgerInputs, projectionKey, sections, shownOwner, taskState, units, type Look, type State, type Unit } from "./ledgerModel";
 
 export { ledgerCounts, ledgerNeeds, ledgerWaiting, ledgerRows, ledgerTitle, ledgerWorkTitle, needWord, taskState };
@@ -219,19 +221,23 @@ function taskActs(l: Look, fin: boolean): Acts {
 const keptRows = new Map<string, { sig: string; row: HTMLElement }>();
 let rowContext = 0;
 
-/** One 20px line, with its actions. */
+/** A row's state in words, for a screen reader: its mark and its color say it on screen. */
+const stateWord = (st: State, fin: boolean): string =>
+  fin ? t("ledger.finished") : needWord(st) ?? t(st === "sent" ? "skippers.wordWorking" : st === "done" ? "skippers.wordDone" : "recorder.pending");
+
+/** One 28px line, with its actions. */
 function line(r: Entry, st: State, label: string, a: Acts, o: { plan?: boolean; kid?: boolean; kid2?: boolean; fin?: boolean; count?: string; shown?: string }): HTMLElement {
   const sig = JSON.stringify([r, byUid.get(r.parent ?? "")?.kind, st, label, o, rowContext, !!a.click, a.icons.map(([name, tip]) => [name, tip])]);
   const kept = keptRows.get(r.uid);
   if (kept?.sig === sig) return kept.row;
   const need = !o.fin && !!NEED[st];
-  const row = h("div", `lg-row s-${st}` + (need ? " need" : "") + (o.plan ? " plan" : "") + (o.kid ? " kid" : "") + (o.kid2 ? " kid2" : "") + (o.fin ? " fin" : "") + (o.shown ? " shown" : "") + (a.click ? "" : " dead"));
+  const row = h("div", `lg-row s-${st}` + (need ? " need" : "") + (o.plan ? " plan" : "") + (o.plan || r.kind === "handoff" ? " head" : "") + (o.kid ? " kid" : "") + (o.kid2 ? " kid2" : "") + (o.fin ? " fin" : "") + (o.shown ? " shown" : "") + (a.click ? "" : " dead"));
   // The child pane on screen: the 2px bar in its project color, no tint.
   if (o.shown) row.style.setProperty("--pc", o.shown);
   row.dataset.key = r.uid;
   row.tabIndex = -1;
   // No tooltip: the title names the row for a screen reader.
-  row.setAttribute("aria-label", titleOf(r));
+  row.setAttribute("aria-label", `${titleOf(r)}, ${stateWord(st, !!o.fin)}`);
   const acts = h("span", "lg-acts");
   for (const [name, tip, run] of a.icons) {
     const b = h("button", "lg-ico");
@@ -247,7 +253,7 @@ function line(r: Entry, st: State, label: string, a: Acts, o: { plan?: boolean; 
   }
   // Disk use removed the work folder: the row stays, and says so.
   const flushed = !need && !r.result_exists && !!r.flushed_at;
-  row.append(mark(r), h("span", "lg-title", titleOf(r)), h("span", o.plan ? "lg-n" : "lg-pane", flushed ? t("ledger.resultFlushed") : label));
+  row.append(mark(r, st, !!o.fin), h("span", "lg-title", titleOf(r)), h("span", o.plan ? "lg-n" : "lg-pane", flushed ? t("ledger.resultFlushed") : label));
   if (o.count) row.append(h("span", "lg-n", o.count));
   row.append(acts);
   if (a.click) row.addEventListener("click", a.click);
@@ -256,22 +262,20 @@ function line(r: Entry, st: State, label: string, a: Acts, o: { plan?: boolean; 
 }
 
 /**
- * The dot, or the project's letters in its color: on a hand-off, and on a
- * project Skipper's top-level row. A task under a project's hand-off keeps
- * its dot. A hand-off to a fleet shows the fleet's letters with no color: a
- * fleet has none. A fleet Skipper's task shows its project's letters, so
- * the list says which repository it is in.
+ * The state's mark, the face of the Skipper a hand-off went to, or the
+ * project's letters in its color on a project Skipper's top-level row. A task
+ * under a project's hand-off keeps its state's mark. A fleet Skipper's task
+ * shows its project's letters, so the list says which repository it is in.
  */
-function mark(r: Entry): HTMLElement {
-  const fleet = r.kind === "handoff" ? scopeFleet(r.project) : null;
-  if (fleet !== null) return h("span", "lg-tag fleet", fleet.slice(0, 3).toUpperCase());
+function mark(r: Entry, st: State, fin: boolean): HTMLElement {
+  if (r.kind === "handoff" && hasFace(r.project)) return faceMark(r.project);
   const ownFleet = scopeFleet(r.owner) !== null;
-  const tagged = r.kind === "handoff" || ownFleet || (r.owner !== "grand" && byUid.get(r.parent ?? "")?.kind !== "handoff");
-  const p = tagged ? S.projects.find((x) => x.name === (r.kind === "handoff" || ownFleet ? r.project : r.owner)) : null;
-  if (!p) return h("span", "lg-dot");
+  const tagged = r.kind !== "handoff" && (ownFleet || (r.owner !== "grand" && byUid.get(r.parent ?? "")?.kind !== "handoff"));
+  const p = tagged ? S.projects.find((x) => x.name === (ownFleet ? r.project : r.owner)) : null;
+  if (!p) return stateMark(fin ? "closed" : NEED[st] ? "needs" : st === "sent" ? "working" : st === "done" ? "done" : "none");
   const tag = h("span", "lg-tag", p.short);
   tag.style.setProperty("--pc", accent(p));
-  return tag;
+  return markSlot(tag);
 }
 
 /** "done/all" of a hand-off's tasks. */
@@ -299,6 +303,21 @@ function unitRows(u: Unit, fin: boolean): HTMLElement[] {
   return [row, ...kids.flatMap((k) => taskRows(k, 1, fin))];
 }
 
+/** The Skippers whose faces the two tabs show. Kept until the rows change. */
+let faceScopes: { rows: number; schedules: number; list: Set<string | null> } | null = null;
+function shownFaces(): Set<string | null> {
+  if (faceScopes?.rows === generation && faceScopes.schedules === scheduleGeneration) return faceScopes.list;
+  const list = new Set<string | null>();
+  for (const r of ledgerRows()) if (r.kind === "handoff") list.add(r.project);
+  for (const s of schedules) {
+    const scope = targetScope(s);
+    if (scope !== undefined) list.add(scope);
+    for (const r of s.runs) for (const k of r.kids) if (k.kind === "handoff") list.add(k.project);
+  }
+  faceScopes = { rows: generation, schedules: scheduleGeneration, list };
+  return list;
+}
+
 /** Presentation inputs also affect row marks and fallback actions. */
 const presentation = new LedgerInputs();
 function presentationKey(): number {
@@ -314,6 +333,7 @@ function presentationKey(): number {
     presentation.add(s.id);
     presentation.add(s.skipper);
   }
+  for (const scope of shownFaces()) for (const v of faceSig(scope)) presentation.add(v);
   return presentation.finish();
 }
 
@@ -540,12 +560,12 @@ export function renderLedger() {
 
 // ── Keys ────────────────────────────────────────────────────────────────────
 
-/** The keys are in the panel. The panel wears the focused pane's frame meanwhile. */
+/** The keys are in the panel. The panel wears the focused pane's line meanwhile. */
 let keys = false;
 
 function setKeys(on: boolean) {
   keys = on;
-  // One frame on screen: Skipper's pane drops its frame while the panel has the keys.
+  // One line on screen: Skipper's pane drops its line while the panel has the keys.
   document.body.classList.toggle("ledger-keys", on);
 }
 /** The lit row's uid. */
