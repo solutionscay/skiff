@@ -210,7 +210,7 @@ function skipperRow(e: Entry, watch: { state: WatchState; text: string } | null,
   const s = e.s;
   const off = !!p && p.c?.phase !== "up";
   const color = e.project ? accent(e.project) : DEFAULT_ACCENT;
-  const row = h("button", "session-row sk-row" + (s && !off ? ` st-${s.state}` : "") + (off ? " offline" : "") + (s && S.selection.includes(s.id) ? " selected" : ""));
+  const row = h("button", "session-row sk-row" + (e.kind === "admiral" ? " sk-admiral" : "") + (s && !off ? ` st-${s.state}` : "") + (off ? " offline" : "") + (s && S.selection.includes(s.id) ? " selected" : ""));
   row.type = "button";
   row.style.setProperty("--pc", color);
   if (s) row.dataset.session = s.id;
