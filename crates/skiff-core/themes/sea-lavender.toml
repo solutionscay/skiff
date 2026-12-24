@@ -1,0 +1,23 @@
+name = "Sea Lavender"
+color_family = "Purple"
+main_color = "#7a4fb0"
+
+[terminal]
+foreground = "#4b366b"
+background = "#e0d5f6"
+cursor = "#4b366b"
+cursor_foreground = "#e0d5f6"
+selection = "#cabde1"
+selection_foreground = "#4b366b"
+regular = ["#4b366b", "#b13028", "#296d30", "#7f5900", "#2e5cb2", "#7648b0", "#0d6a6f", "#cec2e5"]
+bright = ["#675880", "#b13028", "#296d30", "#7f5900", "#2e5cb2", "#7648b0", "#0d6a6f", "#e0d5f6"]
+
+[ui]
+background = "#e0d5f6"
+sidebar = "#d7cbee"
+border = "#c8bce0"
+mutedForeground = "#675880"
+primary = "#7a4fb0"
+working = "#2e5cb2"
+warning = "#7f5900"
+destructive = "#b13028"

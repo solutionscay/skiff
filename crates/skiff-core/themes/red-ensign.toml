@@ -1,27 +1,22 @@
-# Brick red frame, white panels, warm terminal ground, maroon text, navy accent. Strong ANSI colors.
 name = "Red Ensign"
 color_family = "Red"
 main_color = "#23447a"
 
 [terminal]
 foreground = "#3d1410"
-background = "#fbefec"
+background = "#fff5f2"
 cursor = "#23447a"
-cursor_foreground = "#fbefec"
-selection = "#f2cdc5"
+cursor_foreground = "#fff5f2"
+selection = "#e2d3d0"
 selection_foreground = "#3d1410"
 regular = ["#3d1410", "#b0221e", "#3b7225", "#865c00", "#23447a", "#8e3a7c", "#1d6e70", "#e6d6d2"]
-bright = ["#80564f", "#c8332d", "#4a8630", "#9c6d05", "#33589a", "#a54d93", "#268385", "#fdf8f6"]
+bright = ["#775854", "#c8332d", "#467f2e", "#966905", "#33589a", "#a54d93", "#247c7e", "#fdf8f6"]
 
 [ui]
-# The app panels stay white. The terminal ground has a faint tint of the frame.
-background = "#ffffff"
-sidebar = "#f4cdc6"
-tertiary = "#ebafa4"
-secondary = "#fbe9e5"
-border = "#d98b7d"
-mutedForeground = "#74403a"
-sidebarForeground = "#4f1813"
+background = "#fff5f2"
+sidebar = "#f3e8e4"
+border = "#e0d1ce"
+mutedForeground = "#775854"
 primary = "#23447a"
 working = "#2a62b0"
 warning = "#9a5a00"

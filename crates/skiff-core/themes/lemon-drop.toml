@@ -1,14 +1,13 @@
-# Text and ground in the hue of the main color, at the same strength in each theme of this set. One set of signal colors.
 name = "Lemon Drop"
 color_family = "Yellow"
 main_color = "#f4ee8c"
 
 [terminal]
-foreground = "#d9d58f"
-background = "#151200"
+foreground = "#f3dd75"
+background = "#483800"
 cursor = "#f4ee8c"
-cursor_foreground = "#151200"
-selection = "#605b00"
+cursor_foreground = "#483800"
+selection = "#776220"
 selection_foreground = "#ffffff"
 regular = ["#2f2f23", "#fa9390", "#76cb89", "#f2b036", "#82b7fd", "#d59ae8", "#27ccce", "#c8c7a1"]
-bright = ["#8d8b68", "#febab6", "#98e2a8", "#ffcf84", "#aed0fe", "#ecb7fd", "#69e4e5", "#f6f6ee"]
+bright = ["#c3af58", "#fbaeac", "#98d8a7", "#f5c468", "#a1c9fe", "#e0b3ee", "#5dd9da", "#f6f6ee"]

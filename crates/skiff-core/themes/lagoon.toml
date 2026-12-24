@@ -1,14 +1,13 @@
-# Text and ground in the hue of the main color, at the same strength in each theme of this set. One set of signal colors.
 name = "Lagoon"
 color_family = "Cyan"
 main_color = "#7ef0d8"
 
 [terminal]
-foreground = "#8de5d1"
-background = "#001616"
+foreground = "#84e6cc"
+background = "#08453c"
 cursor = "#7ef0d8"
-cursor_foreground = "#001616"
-selection = "#066758"
+cursor_foreground = "#08453c"
+selection = "#2b786b"
 selection_foreground = "#ffffff"
 regular = ["#23312e", "#fa9390", "#76cb89", "#f2b036", "#82b7fd", "#d59ae8", "#27ccce", "#a2cfc4"]
-bright = ["#689389", "#febab6", "#98e2a8", "#ffcf84", "#aed0fe", "#ecb7fd", "#69e4e5", "#eef7f5"]
+bright = ["#5fb6a1", "#fbaeac", "#98d8a7", "#f5c468", "#a1c9fe", "#e0b3ee", "#5dd9da", "#eef7f5"]

@@ -1,25 +1,22 @@
-# Deep navy night, lit blue rules, violet accent. Muted ANSI colors.
 name = "Midnight Pool"
 color_family = "Blue"
 main_color = "#b38cff"
 
 [terminal]
-foreground = "#dce8ff"
-background = "#0c1526"
-cursor = "#dce8ff"
-cursor_foreground = "#0c1526"
-selection = "#2a4675"
-selection_foreground = "#ffffff"
-regular = ["#0c1526", "#ff7a7a", "#7ad69a", "#f5c76b", "#6cb4ff", "#c49bff", "#5fd4d4", "#c9d6ee"]
-bright = ["#4b5f86", "#ff9a9a", "#97e6b2", "#ffd98f", "#90c8ff", "#d6b8ff", "#86e6e6", "#f2f6ff"]
+foreground = "#c4c4d5"
+background = "#2a3058"
+cursor = "#c4c4d5"
+cursor_foreground = "#2a3058"
+selection = "#534c8a"
+selection_foreground = "#c4c4d5"
+regular = ["#0c1526", "#fa9390", "#76cb89", "#f2b036", "#82b7fd", "#d59ae8", "#27ccce", "#c9d6ee"]
+bright = ["#9799b1", "#fbaeac", "#98d8a7", "#f5c468", "#a1c9fe", "#e0b3ee", "#5dd9da", "#f2f6ff"]
 
 [ui]
-sidebar = "#14233d"
-tertiary = "#0a1222"
-secondary = "#1d3155"
-border = "#2a4270"
-mutedForeground = "#8aa0c8"
-sidebarForeground = "#c2d2f0"
+background = "#2a3058"
+sidebar = "#333960"
+border = "#43486c"
+mutedForeground = "#9799b1"
 primary = "#b38cff"
 working = "#4dabf7"
 warning = "#fcc419"

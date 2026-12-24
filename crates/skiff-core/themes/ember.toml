@@ -1,14 +1,13 @@
-# Text and ground in the hue of the main color, at the same strength in each theme of this set. One set of signal colors.
 name = "Ember"
 color_family = "Orange"
 main_color = "#ffb86a"
 
 [terminal]
-foreground = "#f9c691"
-background = "#1e0d01"
+foreground = "#ebb784"
+background = "#49280e"
 cursor = "#ffb86a"
-cursor_foreground = "#1e0d01"
-selection = "#7d4b01"
+cursor_foreground = "#49280e"
+selection = "#80532a"
 selection_foreground = "#ffffff"
 regular = ["#352c23", "#fa9390", "#76cb89", "#f2b036", "#82b7fd", "#d59ae8", "#27ccce", "#dbbfa2"]
-bright = ["#9e8469", "#febab6", "#98e2a8", "#ffcf84", "#aed0fe", "#ecb7fd", "#69e4e5", "#faf4ee"]
+bright = ["#bc8f66", "#fbaeac", "#98d8a7", "#f5c468", "#a1c9fe", "#e0b3ee", "#5dd9da", "#faf4ee"]

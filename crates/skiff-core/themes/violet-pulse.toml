@@ -1,14 +1,13 @@
-# Text and ground in the hue of the main color, at the same strength in each theme of this set. One set of signal colors.
 name = "Violet Pulse"
 color_family = "Purple"
 main_color = "#dcc4ff"
 
 [terminal]
-foreground = "#dcc5fd"
-background = "#150d20"
+foreground = "#d8c5fe"
+background = "#403259"
 cursor = "#dcc4ff"
-cursor_foreground = "#150d20"
-selection = "#624c7f"
+cursor_foreground = "#403259"
+selection = "#6f5e8b"
 selection_foreground = "#ffffff"
 regular = ["#302b36", "#fa9390", "#76cb89", "#f2b036", "#82b7fd", "#d59ae8", "#27ccce", "#cabddf"]
-bright = ["#8f82a3", "#febab6", "#98e2a8", "#ffcf84", "#aed0fe", "#ecb7fd", "#69e4e5", "#f6f4fb"]
+bright = ["#ab9acd", "#fbaeac", "#98d8a7", "#f5c468", "#a1c9fe", "#e0b3ee", "#5dd9da", "#f6f4fb"]

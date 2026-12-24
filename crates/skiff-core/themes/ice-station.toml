@@ -1,14 +1,13 @@
-# Text and ground in the hue of the main color, at the same strength in each theme of this set. One set of signal colors.
 name = "Ice Station"
 color_family = "Blue"
 main_color = "#b8d4f0"
 
 [terminal]
-foreground = "#b9d5f1"
-background = "#091123"
+foreground = "#b8d4f0"
+background = "#080c17"
 cursor = "#b8d4f0"
-cursor_foreground = "#091123"
-selection = "#425b73"
+cursor_foreground = "#080c17"
+selection = "#3d4858"
 selection_foreground = "#ffffff"
-regular = ["#262f38", "#fa9390", "#76cb89", "#f2b036", "#82b7fd", "#d59ae8", "#27ccce", "#abc8e4"]
-bright = ["#728ca7", "#febab6", "#98e2a8", "#ffcf84", "#aed0fe", "#ecb7fd", "#69e4e5", "#f0f6fc"]
+regular = ["#262f38", "#ff1177", "#aaff00", "#ffdd00", "#4e7aff", "#d324ff", "#00ffcc", "#abc8e4"]
+bright = ["#8398af", "#ff4d99", "#bfff40", "#ffe640", "#7a9bff", "#de5bff", "#40ffd9", "#f0f6fc"]

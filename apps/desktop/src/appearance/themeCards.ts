@@ -1,5 +1,5 @@
 import { isLight, mix, readable } from "./colors";
-import { COLOR_FAMILIES, type ColorFamily, themeProfile } from "./themeProfile";
+import { COLOR_FAMILIES, type ColorFamily, type ThemeMode, themeProfile } from "./themeProfile";
 import { invoke } from "../platform/invoke";
 import { open } from "@tauri-apps/plugin-dialog";
 import { dialogFrame, dialogHeader } from "../ui/dialogParts";
@@ -98,7 +98,7 @@ const SWATCH: Record<string, string> = {
   Unclassified: "#8a8f98",
 };
 
-export type ThemeMode = "Light" | "Dark";
+const modeLabels = { Dark: "theme.dark", Soft: "theme.soft", Light: "theme.light" } as const;
 
 export interface ThemeFilters {
   query: string;
@@ -173,12 +173,12 @@ export function themeBrowser(themes: TerminalTheme[], o: CardOpts): ThemeBrowser
     swatches.replaceChildren(swatch(null), ...COLOR_FAMILIES.filter((f) => present.has(f)).map(swatch));
   };
   drawSwatches();
-  // Light and Dark. A second click on the pressed one clears the filter.
+  // A second click on the pressed one clears the filter.
   const modes = h("div", "tc-modes");
   modes.setAttribute("role", "group");
   modes.setAttribute("aria-label", t("theme.mode"));
-  for (const value of ["Light", "Dark"] as const) {
-    const b = h("button", "tc-mode", t(value === "Light" ? "theme.light" : "theme.dark"));
+  for (const value of ["Dark", "Soft", "Light"] as const) {
+    const b = h("button", "tc-mode", t(modeLabels[value]));
     b.type = "button";
     b.setAttribute("aria-pressed", String(filters.mode === value));
     b.addEventListener("click", () => {

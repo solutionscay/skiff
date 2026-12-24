@@ -1,14 +1,13 @@
-# Text and ground in the hue of the main color, at the same strength in each theme of this set. One set of signal colors.
 name = "Jungle Canopy"
 color_family = "Green"
 main_color = "#8fdc6a"
 
 [terminal]
-foreground = "#b6dfa5"
-background = "#041607"
+foreground = "#8fdc6a"
+background = "#041404"
 cursor = "#8fdc6a"
-cursor_foreground = "#041607"
-selection = "#396521"
+cursor_foreground = "#041404"
+selection = "#2e5023"
 selection_foreground = "#ffffff"
-regular = ["#293026", "#fa9390", "#76cb89", "#f2b036", "#82b7fd", "#d59ae8", "#27ccce", "#b6ccac"]
-bright = ["#7b9173", "#febab6", "#98e2a8", "#ffcf84", "#aed0fe", "#ecb7fd", "#69e4e5", "#f2f7f0"]
+regular = ["#293026", "#ff1177", "#aaff00", "#ffdd00", "#4e7aff", "#d324ff", "#00ffcc", "#b6ccac"]
+bright = ["#65a04b", "#ff4d99", "#bfff40", "#ffe640", "#7a9bff", "#de5bff", "#40ffd9", "#f2f7f0"]

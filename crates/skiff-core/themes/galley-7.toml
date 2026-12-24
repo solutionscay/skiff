@@ -1,14 +1,13 @@
-# Text and ground in the hue of the main color, at the same strength in each theme of this set. One set of signal colors.
 name = "Galley 7"
 color_family = "Beige"
 main_color = "#d2d0b0"
 
 [terminal]
-foreground = "#d5d3b3"
-background = "#141300"
+foreground = "#ecd9c4"
+background = "#31251e"
 cursor = "#d2d0b0"
-cursor_foreground = "#141300"
-selection = "#5c5a3d"
+cursor_foreground = "#31251e"
+selection = "#615449"
 selection_foreground = "#ffffff"
 regular = ["#2f2e23", "#fa9390", "#76cb89", "#f2b036", "#82b7fd", "#d59ae8", "#27ccce", "#c9c6a1"]
-bright = ["#8e8b68", "#febab6", "#98e2a8", "#ffcf84", "#aed0fe", "#ecb7fd", "#69e4e5", "#f6f6ee"]
+bright = ["#b4a292", "#fbaeac", "#98d8a7", "#f5c468", "#a1c9fe", "#e0b3ee", "#5dd9da", "#f6f6ee"]

@@ -1,14 +1,13 @@
-# Text and ground in the hue of the main color, at the same strength in each theme of this set. One set of signal colors.
 name = "Emerald"
 color_family = "Green"
 main_color = "#34d07c"
 
 [terminal]
-foreground = "#97e0af"
-background = "#00170d"
+foreground = "#8ecfa4"
+background = "#002f1c"
 cursor = "#34d07c"
-cursor_foreground = "#00170d"
-selection = "#0e693b"
+cursor_foreground = "#002f1c"
+selection = "#105f39"
 selection_foreground = "#ffffff"
 regular = ["#263129", "#fa9390", "#76cb89", "#f2b036", "#82b7fd", "#d59ae8", "#27ccce", "#acceb6"]
-bright = ["#72927c", "#febab6", "#98e2a8", "#ffcf84", "#aed0fe", "#ecb7fd", "#69e4e5", "#f0f7f2"]
+bright = ["#639f7b", "#fbaeac", "#98d8a7", "#f5c468", "#a1c9fe", "#e0b3ee", "#5dd9da", "#f0f7f2"]

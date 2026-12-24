@@ -1,14 +1,13 @@
-# Text and ground in the hue of the main color, at the same strength in each theme of this set. One set of signal colors.
 name = "Manila Brief"
 color_family = "Beige"
 main_color = "#e4d2ac"
 
 [terminal]
-foreground = "#e1cfa9"
-background = "#1a1000"
+foreground = "#e4d2ac"
+background = "#0f0a03"
 cursor = "#e4d2ac"
-cursor_foreground = "#1a1000"
-selection = "#665634"
+cursor_foreground = "#0f0a03"
+selection = "#4f4636"
 selection_foreground = "#ffffff"
-regular = ["#322d22", "#fa9390", "#76cb89", "#f2b036", "#82b7fd", "#d59ae8", "#27ccce", "#d3c2a0"]
-bright = ["#978767", "#febab6", "#98e2a8", "#ffcf84", "#aed0fe", "#ecb7fd", "#69e4e5", "#f8f5ee"]
+regular = ["#322d22", "#ff1177", "#aaff00", "#ffdd00", "#4e7aff", "#d324ff", "#00ffcc", "#d3c2a0"]
+bright = ["#a49679", "#ff4d99", "#bfff40", "#ffe640", "#7a9bff", "#de5bff", "#40ffd9", "#f8f5ee"]

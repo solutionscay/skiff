@@ -1,14 +1,13 @@
-# Text and ground in the hue of the main color, at the same strength in each theme of this set. One set of signal colors.
 name = "Ultraviolet"
 color_family = "Purple"
 main_color = "#e0ccff"
 
 [terminal]
-foreground = "#dac6f9"
-background = "#130d21"
+foreground = "#e0ccff"
+background = "#08001a"
 cursor = "#e0ccff"
-cursor_foreground = "#130d21"
-selection = "#604e79"
+cursor_foreground = "#08001a"
+selection = "#493d5f"
 selection_foreground = "#ffffff"
-regular = ["#302c36", "#fa9390", "#76cb89", "#f2b036", "#82b7fd", "#d59ae8", "#27ccce", "#cabde0"]
-bright = ["#8f82a3", "#febab6", "#98e2a8", "#ffcf84", "#aed0fe", "#ecb7fd", "#69e4e5", "#f6f4fb"]
+regular = ["#302c36", "#ff1177", "#aaff00", "#ffdd00", "#4e7aff", "#d324ff", "#00ffcc", "#cabde0"]
+bright = ["#9f8fba", "#ff4d99", "#bfff40", "#ffe640", "#7a9bff", "#de5bff", "#40ffd9", "#f6f4fb"]

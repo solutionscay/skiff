@@ -1,14 +1,13 @@
-# Text and ground in the hue of the main color, at the same strength in each theme of this set. One set of signal colors.
 name = "Battleship"
 color_family = "Neutral"
 main_color = "#c2c2c2"
 
 [terminal]
-foreground = "#d6d1c3"
-background = "#121212"
+foreground = "#bfbebc"
+background = "#2f2e2c"
 cursor = "#c2c2c2"
-cursor_foreground = "#121212"
-selection = "#585858"
+cursor_foreground = "#2f2e2c"
+selection = "#5b5a59"
 selection_foreground = "#ffffff"
 regular = ["#322d22", "#fa9390", "#76cb89", "#f2b036", "#82b7fd", "#d59ae8", "#27ccce", "#c7c4bb"]
-bright = ["#8c8981", "#febab6", "#98e2a8", "#ffcf84", "#aed0fe", "#ecb7fd", "#69e4e5", "#f8f5ee"]
+bright = ["#969593", "#fbaeac", "#98d8a7", "#f5c468", "#a1c9fe", "#e0b3ee", "#5dd9da", "#f8f5ee"]

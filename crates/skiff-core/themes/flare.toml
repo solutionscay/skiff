@@ -1,14 +1,13 @@
-# Text and ground in the hue of the main color, at the same strength in each theme of this set. One set of signal colors.
 name = "Flare"
 color_family = "Red"
 main_color = "#ff3b3b"
 
 [terminal]
-foreground = "#feaba2"
-background = "#20090b"
+foreground = "#ff6f65"
+background = "#100103"
 cursor = "#fe7f75"
-cursor_foreground = "#20090b"
-selection = "#8b3c36"
+cursor_foreground = "#100103"
+selection = "#581214"
 selection_foreground = "#ffffff"
-regular = ["#372a28", "#fa9390", "#76cb89", "#f2b036", "#82b7fd", "#d59ae8", "#27ccce", "#e3b8b3"]
-bright = ["#a67e79", "#febab6", "#98e2a8", "#ffcf84", "#aed0fe", "#ecb7fd", "#69e4e5", "#fcf3f1"]
+regular = ["#372a28", "#ff1177", "#aaff00", "#ffdd00", "#4e7aff", "#d324ff", "#00ffcc", "#e3b8b3"]
+bright = ["#bb5953", "#ff4d99", "#bfff40", "#ffe640", "#7a9bff", "#de5bff", "#40ffd9", "#fcf3f1"]

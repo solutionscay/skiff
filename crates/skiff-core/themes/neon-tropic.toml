@@ -1,14 +1,13 @@
-# Text and ground in the hue of the main color, at the same strength in each theme of this set. One set of signal colors.
 name = "Neon Tropic"
 color_family = "Green"
 main_color = "#7dffc3"
 
 [terminal]
-foreground = "#9be4bf"
-background = "#00170d"
+foreground = "#7dffc3"
+background = "#010202"
 cursor = "#7dffc3"
-cursor_foreground = "#00170d"
-selection = "#026946"
+cursor_foreground = "#010202"
+selection = "#264e3c"
 selection_foreground = "#ffffff"
-regular = ["#25312b", "#fa9390", "#76cb89", "#f2b036", "#82b7fd", "#d59ae8", "#27ccce", "#a8cfba"]
-bright = ["#6e9380", "#febab6", "#98e2a8", "#ffcf84", "#aed0fe", "#ecb7fd", "#69e4e5", "#f0f7f3"]
+regular = ["#25312b", "#ff1177", "#aaff00", "#ffdd00", "#4e7aff", "#d324ff", "#00ffcc", "#a8cfba"]
+bright = ["#58b389", "#ff4d99", "#bfff40", "#ffe640", "#7a9bff", "#de5bff", "#40ffd9", "#f0f7f3"]

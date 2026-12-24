@@ -1,14 +1,13 @@
-# Text and ground in the hue of the main color, at the same strength in each theme of this set. One set of signal colors.
 name = "Flamingo"
 color_family = "Pink"
 main_color = "#ff52b0"
 
 [terminal]
-foreground = "#fea7cf"
-background = "#1e0a16"
+foreground = "#ff6ab7"
+background = "#16040f"
 cursor = "#fe72b9"
-cursor_foreground = "#1e0a16"
-selection = "#843b5f"
+cursor_foreground = "#16040f"
+selection = "#5c1b3f"
 selection_foreground = "#ffffff"
-regular = ["#362a2f", "#fa9390", "#76cb89", "#f2b036", "#82b7fd", "#d59ae8", "#27ccce", "#dfb7c8"]
-bright = ["#a27d8d", "#febab6", "#98e2a8", "#ffcf84", "#aed0fe", "#ecb7fd", "#69e4e5", "#fbf2f6"]
+regular = ["#362a2f", "#ff1177", "#aaff00", "#ffdd00", "#4e7aff", "#d324ff", "#00ffcc", "#dfb7c8"]
+bright = ["#bc548b", "#ff4d99", "#bfff40", "#ffe640", "#7a9bff", "#de5bff", "#40ffd9", "#fbf2f6"]

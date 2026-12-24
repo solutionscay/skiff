@@ -1,14 +1,13 @@
-# Text and ground in the hue of the main color, at the same strength in each theme of this set. One set of signal colors.
 name = "Hail Mary"
 color_family = "Red"
 main_color = "#ff6455"
 
 [terminal]
-foreground = "#feaea3"
-background = "#120e21"
+foreground = "#ff7a6b"
+background = "#0e0b26"
 cursor = "#fe8071"
-cursor_foreground = "#120e21"
-selection = "#8b3c33"
+cursor_foreground = "#0e0b26"
+selection = "#562634"
 selection_foreground = "#ffffff"
-regular = ["#372a28", "#fa9390", "#76cb89", "#f2b036", "#82b7fd", "#d59ae8", "#27ccce", "#e3b9b2"]
-bright = ["#a57e78", "#febab6", "#98e2a8", "#ffcf84", "#aed0fe", "#ecb7fd", "#69e4e5", "#fcf3f1"]
+regular = ["#372a28", "#ff1177", "#aaff00", "#ffdd00", "#4e7aff", "#d324ff", "#00ffcc", "#e3b9b2"]
+bright = ["#bb615e", "#ff4d99", "#bfff40", "#ffe640", "#7a9bff", "#de5bff", "#40ffd9", "#fcf3f1"]

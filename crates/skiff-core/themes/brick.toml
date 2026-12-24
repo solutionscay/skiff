@@ -1,14 +1,13 @@
-# Text and ground in the hue of the main color, at the same strength in each theme of this set. One set of signal colors.
 name = "Brick"
 color_family = "Red"
 main_color = "#d87272"
 
 [terminal]
-foreground = "#feaaa8"
-background = "#20090a"
+foreground = "#e7ada3"
+background = "#401913"
 cursor = "#f18887"
-cursor_foreground = "#20090a"
-selection = "#8b3b3c"
+cursor_foreground = "#401913"
+selection = "#6e3430"
 selection_foreground = "#ffffff"
 regular = ["#372a29", "#fa9390", "#76cb89", "#f2b036", "#82b7fd", "#d59ae8", "#27ccce", "#e3b8b6"]
-bright = ["#a67e7c", "#febab6", "#98e2a8", "#ffcf84", "#aed0fe", "#ecb7fd", "#69e4e5", "#fcf3f2"]
+bright = ["#b58178", "#fbaeac", "#98d8a7", "#f5c468", "#a1c9fe", "#e0b3ee", "#5dd9da", "#fcf3f2"]

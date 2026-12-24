@@ -1,14 +1,13 @@
-# Text and ground in the hue of the main color, at the same strength in each theme of this set. One set of signal colors.
 name = "Candy"
 color_family = "Pink"
 main_color = "#ffc6e8"
 
 [terminal]
-foreground = "#f6bddf"
-background = "#1e0a16"
+foreground = "#fabbd8"
+background = "#542b3f"
 cursor = "#ffc6e8"
-cursor_foreground = "#1e0a16"
-selection = "#764664"
+cursor_foreground = "#542b3f"
+selection = "#875a72"
 selection_foreground = "#ffffff"
 regular = ["#352a31", "#fa9390", "#76cb89", "#f2b036", "#82b7fd", "#d59ae8", "#27ccce", "#dcb8cd"]
-bright = ["#9f7e92", "#febab6", "#98e2a8", "#ffcf84", "#aed0fe", "#ecb7fd", "#69e4e5", "#faf3f7"]
+bright = ["#c991ab", "#fbaeac", "#98d8a7", "#f5c468", "#a1c9fe", "#e0b3ee", "#5dd9da", "#faf3f7"]

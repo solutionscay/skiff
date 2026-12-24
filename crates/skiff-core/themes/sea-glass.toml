@@ -1,0 +1,23 @@
+name = "Sea Glass"
+color_family = "Green"
+main_color = "#2f7d5b"
+
+[terminal]
+foreground = "#0a4627"
+background = "#bedbc2"
+cursor = "#0a4627"
+cursor_foreground = "#bedbc2"
+selection = "#a3c5ab"
+selection_foreground = "#0a4627"
+regular = ["#0a4627", "#a92e27", "#256834", "#7a5500", "#1d5ba8", "#943783", "#096660", "#a8c9af"]
+bright = ["#38644b", "#a92e27", "#256834", "#7a5500", "#1d5ba8", "#943783", "#096660", "#bedbc2"]
+
+[ui]
+background = "#bedbc2"
+sidebar = "#b3d2b9"
+border = "#a1c3a9"
+mutedForeground = "#38644b"
+primary = "#2f7d5b"
+working = "#1d5ba8"
+warning = "#7a5500"
+destructive = "#a92e27"

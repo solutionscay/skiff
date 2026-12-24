@@ -1,0 +1,23 @@
+name = "Sandbar"
+color_family = "Orange"
+main_color = "#a4521f"
+
+[terminal]
+foreground = "#5d2e10"
+background = "#e8cbb4"
+cursor = "#5d2e10"
+cursor_foreground = "#e8cbb4"
+selection = "#d3b39b"
+selection_foreground = "#5d2e10"
+regular = ["#5d2e10", "#a62d26", "#306526", "#7a5100", "#2858a4", "#8e387b", "#196368", "#d7b8a0"]
+bright = ["#755139", "#a62d26", "#306526", "#7a5100", "#2858a4", "#8e387b", "#196368", "#e8cbb4"]
+
+[ui]
+background = "#e8cbb4"
+sidebar = "#e0c2aa"
+border = "#d2b29a"
+mutedForeground = "#755139"
+primary = "#a4521f"
+working = "#2858a4"
+warning = "#7a5100"
+destructive = "#a62d26"

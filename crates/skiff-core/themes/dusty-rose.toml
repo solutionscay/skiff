@@ -1,14 +1,13 @@
-# Text and ground in the hue of the main color, at the same strength in each theme of this set. One set of signal colors.
 name = "Dusty Rose"
 color_family = "Pink"
 main_color = "#d89aaa"
 
 [terminal]
-foreground = "#f7b7c7"
-background = "#1f0911"
+foreground = "#e4b1bc"
+background = "#40272c"
 cursor = "#d89aaa"
-cursor_foreground = "#1f0911"
-selection = "#7b4554"
+cursor_foreground = "#40272c"
+selection = "#6e4a52"
 selection_foreground = "#ffffff"
 regular = ["#372a2d", "#fa9390", "#76cb89", "#f2b036", "#82b7fd", "#d59ae8", "#27ccce", "#e1b7c1"]
-bright = ["#a47d87", "#febab6", "#98e2a8", "#ffcf84", "#aed0fe", "#ecb7fd", "#69e4e5", "#fbf2f4"]
+bright = ["#b58a93", "#fbaeac", "#98d8a7", "#f5c468", "#a1c9fe", "#e0b3ee", "#5dd9da", "#fbf2f4"]

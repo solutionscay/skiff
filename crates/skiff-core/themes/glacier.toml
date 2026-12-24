@@ -1,14 +1,13 @@
-# Text and ground in the hue of the main color, at the same strength in each theme of this set. One set of signal colors.
 name = "Glacier"
 color_family = "Cyan"
 main_color = "#c2f2f4"
 
 [terminal]
-foreground = "#acdbdd"
-background = "#001518"
+foreground = "#9ecdd3"
+background = "#19373d"
 cursor = "#c2f2f4"
-cursor_foreground = "#001518"
-selection = "#346163"
+cursor_foreground = "#19373d"
+selection = "#4c6f74"
 selection_foreground = "#ffffff"
 regular = ["#223132", "#fa9390", "#76cb89", "#f2b036", "#82b7fd", "#d59ae8", "#27ccce", "#9fcfd1"]
-bright = ["#659395", "#febab6", "#98e2a8", "#ffcf84", "#aed0fe", "#ecb7fd", "#69e4e5", "#eef7f8"]
+bright = ["#79a2a8", "#fbaeac", "#98d8a7", "#f5c468", "#a1c9fe", "#e0b3ee", "#5dd9da", "#eef7f8"]

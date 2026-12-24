@@ -1,14 +1,13 @@
-# Text and ground in the hue of the main color, at the same strength in each theme of this set. One set of signal colors.
 name = "Sonar"
 color_family = "Blue"
 main_color = "#6ec8e8"
 
 [terminal]
-foreground = "#88ddfd"
-background = "#001321"
+foreground = "#6ec8e8"
+background = "#151515"
 cursor = "#6ec8e8"
-cursor_foreground = "#001321"
-selection = "#02627b"
+cursor_foreground = "#151515"
+selection = "#304b54"
 selection_foreground = "#ffffff"
-regular = ["#233035", "#fa9390", "#76cb89", "#f2b036", "#82b7fd", "#d59ae8", "#27ccce", "#a2ccdc"]
-bright = ["#6890a0", "#febab6", "#98e2a8", "#ffcf84", "#aed0fe", "#ecb7fd", "#69e4e5", "#eef7fa"]
+regular = ["#233035", "#ff1177", "#aaff00", "#ffdd00", "#4e7aff", "#d324ff", "#00ffcc", "#a2ccdc"]
+bright = ["#5392a9", "#ff4d99", "#bfff40", "#ffe640", "#7a9bff", "#de5bff", "#40ffd9", "#eef7fa"]

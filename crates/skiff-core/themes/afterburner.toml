@@ -1,14 +1,13 @@
-# Text and ground in the hue of the main color, at the same strength in each theme of this set. One set of signal colors.
 name = "Afterburner"
 color_family = "Orange"
 main_color = "#ff7f2a"
 
 [terminal]
-foreground = "#ffb690"
-background = "#1f0c01"
+foreground = "#ff8232"
+background = "#210e06"
 cursor = "#fe8539"
-cursor_foreground = "#1f0c01"
-selection = "#874215"
+cursor_foreground = "#210e06"
+selection = "#643011"
 selection_foreground = "#ffffff"
-regular = ["#362b25", "#fa9390", "#76cb89", "#f2b036", "#82b7fd", "#d59ae8", "#27ccce", "#e0bba8"]
-bright = ["#a3816f", "#febab6", "#98e2a8", "#ffcf84", "#aed0fe", "#ecb7fd", "#69e4e5", "#fbf3ef"]
+regular = ["#362b25", "#ff1177", "#aaff00", "#ffdd00", "#4e7aff", "#d324ff", "#00ffcc", "#e0bba8"]
+bright = ["#bf652e", "#ff4d99", "#bfff40", "#ffe640", "#7a9bff", "#de5bff", "#40ffd9", "#fbf3ef"]

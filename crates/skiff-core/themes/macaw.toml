@@ -1,14 +1,13 @@
-# Text and ground in the hue of the main color, at the same strength in each theme of this set. One set of signal colors.
 name = "Macaw"
 color_family = "Yellow"
 main_color = "#ffcf3f"
 
 [terminal]
-foreground = "#e8cf8c"
-background = "#081605"
+foreground = "#ffcf3f"
+background = "#010b00"
 cursor = "#ffcf3f"
-cursor_foreground = "#081605"
-selection = "#6c5505"
+cursor_foreground = "#010b00"
+selection = "#4d4613"
 selection_foreground = "#ffffff"
-regular = ["#322d22", "#fa9390", "#76cb89", "#f2b036", "#82b7fd", "#d59ae8", "#27ccce", "#d1c3a0"]
-bright = ["#958867", "#febab6", "#98e2a8", "#ffcf84", "#aed0fe", "#ecb7fd", "#69e4e5", "#f8f5ee"]
+regular = ["#322d22", "#ff1177", "#aaff00", "#ffdd00", "#4e7aff", "#d324ff", "#00ffcc", "#d1c3a0"]
+bright = ["#b3942c", "#ff4d99", "#bfff40", "#ffe640", "#7a9bff", "#de5bff", "#40ffd9", "#f8f5ee"]

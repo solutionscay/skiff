@@ -1,14 +1,13 @@
-# Text and ground in the hue of the main color, at the same strength in each theme of this set. One set of signal colors.
 name = "Navy Cut"
 color_family = "Beige"
 main_color = "#eccc94"
 
 [terminal]
 foreground = "#eccc94"
-background = "#021709"
+background = "#031c0d"
 cursor = "#eccc94"
-cursor_foreground = "#021709"
-selection = "#6f531b"
+cursor_foreground = "#031c0d"
+selection = "#495135"
 selection_foreground = "#ffffff"
-regular = ["#332d22", "#fa9390", "#76cb89", "#f2b036", "#82b7fd", "#d59ae8", "#27ccce", "#d5c1a0"]
-bright = ["#998667", "#febab6", "#98e2a8", "#ffcf84", "#aed0fe", "#ecb7fd", "#69e4e5", "#f9f5ee"]
+regular = ["#332d22", "#ff1177", "#aaff00", "#ffdd00", "#4e7aff", "#d324ff", "#00ffcc", "#d5c1a0"]
+bright = ["#a6976c", "#ff4d99", "#bfff40", "#ffe640", "#7a9bff", "#de5bff", "#40ffd9", "#f9f5ee"]

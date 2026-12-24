@@ -1,14 +1,13 @@
-# Text and ground in the hue of the main color, at the same strength in each theme of this set. One set of signal colors.
 name = "Prussian"
 color_family = "Blue"
 main_color = "#5a9fd4"
 
 [terminal]
-foreground = "#8cccfe"
-background = "#051223"
+foreground = "#6db2e8"
+background = "#071b33"
 cursor = "#6db2e8"
-cursor_foreground = "#051223"
-selection = "#0f5d8e"
+cursor_foreground = "#071b33"
+selection = "#204363"
 selection_foreground = "#ffffff"
-regular = ["#252f37", "#fa9390", "#76cb89", "#f2b036", "#82b7fd", "#d59ae8", "#27ccce", "#a9c9e3"]
-bright = ["#6f8da6", "#febab6", "#98e2a8", "#ffcf84", "#aed0fe", "#ecb7fd", "#69e4e5", "#f0f6fb"]
+regular = ["#252f37", "#ff1177", "#aaff00", "#ffdd00", "#4e7aff", "#d324ff", "#00ffcc", "#a9c9e3"]
+bright = ["#5287b4", "#ff4d99", "#bfff40", "#ffe640", "#7a9bff", "#de5bff", "#40ffd9", "#f0f6fb"]

@@ -1,0 +1,23 @@
+name = "Conch"
+color_family = "Pink"
+main_color = "#b0436f"
+
+[terminal]
+foreground = "#692b3c"
+background = "#f6ced3"
+cursor = "#692b3c"
+cursor_foreground = "#f6ced3"
+selection = "#e1b6bc"
+selection_foreground = "#692b3c"
+regular = ["#692b3c", "#ae2d39", "#206b48", "#805600", "#3459a8", "#a32f78", "#166870", "#e5bac1"]
+bright = ["#80505b", "#ae2d39", "#206b48", "#805600", "#3459a8", "#a32f78", "#166870", "#f6ced3"]
+
+[ui]
+background = "#f6ced3"
+sidebar = "#eec4ca"
+border = "#dfb4bb"
+mutedForeground = "#80505b"
+primary = "#b0436f"
+working = "#3459a8"
+warning = "#805600"
+destructive = "#ae2d39"

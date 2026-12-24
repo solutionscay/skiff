@@ -1,14 +1,13 @@
-# Text and ground in the hue of the main color, at the same strength in each theme of this set. One set of signal colors.
 name = "Riptide"
 color_family = "Cyan"
 main_color = "#1ee4e4"
 
 [terminal]
-foreground = "#85e4e3"
-background = "#001617"
+foreground = "#1ee4e4"
+background = "#001213"
 cursor = "#1ee4e4"
-cursor_foreground = "#001617"
-selection = "#066565"
+cursor_foreground = "#001213"
+selection = "#095152"
 selection_foreground = "#ffffff"
-regular = ["#223131", "#fa9390", "#76cb89", "#f2b036", "#82b7fd", "#d59ae8", "#27ccce", "#9fcfce"]
-bright = ["#659392", "#febab6", "#98e2a8", "#ffcf84", "#aed0fe", "#ecb7fd", "#69e4e5", "#eef7f7"]
+regular = ["#223131", "#ff1177", "#aaff00", "#ffdd00", "#4e7aff", "#d324ff", "#00ffcc", "#9fcfce"]
+bright = ["#15a5a5", "#ff4d99", "#bfff40", "#ffe640", "#7a9bff", "#de5bff", "#40ffd9", "#eef7f7"]

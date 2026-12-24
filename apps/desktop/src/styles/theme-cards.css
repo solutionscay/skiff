@@ -13,7 +13,7 @@
    so they read on dark and light themes and can show together. */
 .tc-swatch:not(.all)[aria-pressed="true"] { border-color: var(--text); box-shadow: inset 0 0 0 2px var(--bg-panel); }
 body.kbd .tc-swatch:focus { outline: 2px solid var(--text); outline-offset: 1px; }
-/* Light and Dark: words like "All". Pressed: bold and underlined. */
+/* Mode filters: words like "All". Pressed: bold and underlined. */
 .tc-modes { display: flex; align-items: stretch; padding: 0; }
 .tc-mode { padding: 0 calc(10 * var(--u)); font: inherit; font-size: calc(12px * var(--zoom, 1)); }
 .tc-tool { width: var(--row); display: flex; align-items: center; justify-content: center; padding: 0; }

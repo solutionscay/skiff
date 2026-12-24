@@ -81,8 +81,6 @@ const BUILTIN: &[(&str, &str)] = &[
     ("dusty-rose", include_str!("../themes/dusty-rose.toml")),
     ("battleship", include_str!("../themes/battleship.toml")),
     ("driftwood", include_str!("../themes/driftwood.toml")),
-    // Quiet themes: neutral text, muted ANSI colors, a `[ui]` block with their own accent.
-    // Last, so a new project reaches them only after every theme above is in use.
     ("chart-room", include_str!("../themes/chart-room.toml")),
     ("engine-room", include_str!("../themes/engine-room.toml")),
     ("kelp", include_str!("../themes/kelp.toml")),
@@ -100,6 +98,10 @@ const BUILTIN: &[(&str, &str)] = &[
     ("red-ensign", include_str!("../themes/red-ensign.toml")),
     ("souwester", include_str!("../themes/souwester.toml")),
     ("riptide-glass", include_str!("../themes/riptide-glass.toml")),
+    ("sandbar", include_str!("../themes/sandbar.toml")),
+    ("sea-glass", include_str!("../themes/sea-glass.toml")),
+    ("sea-lavender", include_str!("../themes/sea-lavender.toml")),
+    ("conch", include_str!("../themes/conch.toml")),
 ];
 
 /// The ids of the bundled themes, such as `builtin:foot`.
@@ -421,11 +423,11 @@ mod tests {
         assert_eq!(t.background, "#08001a");
         assert_eq!(t.palette.len(), 16);
         assert_eq!(t.palette[9], "#ff1111");
-        assert_eq!(builtin_count(), 51);
+        assert_eq!(builtin_count(), 55);
         // One bundled theme names its own glass.
         assert_eq!(list().iter().filter(|t| t.source == "built-in" && t.glass.is_some()).map(|t| t.id.as_str()).collect::<Vec<_>>(), ["builtin:riptide-glass"]);
         let (foot_set, quiet): (Vec<_>, Vec<_>) = list().into_iter().filter(|t| t.source == "built-in").partition(|t| t.ui.is_none());
-        assert_eq!(quiet.len(), 16);
+        assert_eq!(quiet.len(), 20);
         for theme in &quiet {
             assert!(theme.color_family.is_some(), "{}", theme.name);
             assert!(theme.main_color.is_some(), "{}", theme.name);
