@@ -9,6 +9,8 @@ import { invoke } from "../platform/invoke";
 import { hostInvoke } from "./hostCaps";
 import { loadProjects, newSession } from "./daemon";
 import { host } from "../terminal/terminalHost";
+import { coverPanes } from "../terminal/terminalRuntime";
+import { repaintShownPanes } from "../terminal/terminal";
 import { showError } from "../ui/alerts";
 import { render, scheduleRender } from "./render";
 import { collapsed, S, selectedWorktree } from "./state";
@@ -62,6 +64,13 @@ export function initPanels() {
     // Edit › Copy and Paste work in its text fields while it shows. The app wears the app theme while it shows.
     () => {
       S.settingsShown = settings.isOpen;
+      if (settings.isOpen) coverPanes(true, "settings");
+      else {
+        // A Settings action can select another session in the same turn.
+        queueMicrotask(() => {
+          if (!settings.isOpen && coverPanes(false, "settings")) repaintShownPanes();
+        });
+      }
       scheduleRender();
     },
     showSchedule,

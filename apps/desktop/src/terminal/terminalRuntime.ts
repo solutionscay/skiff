@@ -79,16 +79,18 @@ export function openPane(id: string): Promise<Pane> {
   return pending;
 }
 
-/** What covers the terminal area, including panes still opening: a mounted preview, mission control. */
+/** Covers of the terminal area, including panes still opening. */
 const covers = new Set<string>();
 let panesCovered = false;
 
-/** The cover's owner releases the gate before it requests the full repaint. */
+/** True when the last cover was removed and the owner can repaint the panes. */
 export function coverPanes(covered: boolean, by = "preview") {
+  const wasCovered = panesCovered;
   if (covered) covers.add(by);
   else covers.delete(by);
   panesCovered = covers.size > 0;
   if (!panesCovered && (glWanted.size || warming)) scheduleWebgl();
+  return wasCovered && !panesCovered;
 }
 
 /**

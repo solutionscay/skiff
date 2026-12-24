@@ -249,9 +249,16 @@ test("covered panes skip queued and direct draws through renderer changes and la
   queued();
   assert.equal(draws, 0);
   assert.doesNotMatch(v.card(), /stale/);
+  runtime.coverPanes(true, "mission");
+  runtime.coverPanes(true, "settings");
   v.mod.closePreview();
   v.reads.shift()!.settle.ok(v.text("late"));
   await flush();
+  assert.equal(runtime.coverPanes(false, "mission"), false);
+  queued();
+  assert.equal(draws, 0);
+  assert.equal(runtime.coverPanes(false, "settings"), true);
+  assert.equal(runtime.coverPanes(false, "settings"), false);
   queued();
   assert.equal(draws, 1);
   assert.equal(events, 1);

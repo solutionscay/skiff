@@ -160,6 +160,10 @@ export function holdPanes() {
 export function releasePanes() {
   coverPanes(false, "mission");
   releaseFits();
+  repaintShownPanes();
+}
+
+export function repaintShownPanes() {
   step("fit", fitNow);
   for (const [, p] of shownPanes()) p.term.refresh(0, p.term.rows - 1);
 }
