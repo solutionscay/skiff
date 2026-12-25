@@ -220,6 +220,7 @@ test("covered panes skip queued and direct draws through renderer changes and la
   let reveals = 0;
   const runtime = moduleFromSource("../src/terminal/terminalRuntime.ts", {
     "../workspace/ledgerMotion": { coverLedgerMotion() {} },
+    "../diagnostics/stalls": { viewOpened() {} },
     "./terminalGlass": { startFrame() {} },
     "../app/render": { render: () => reveals++ },
   }, {

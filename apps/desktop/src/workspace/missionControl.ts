@@ -31,6 +31,7 @@
  * board. missionMotion.ts opens and closes it.
  */
 
+import { step, viewOpened } from "../diagnostics/stalls";
 import { tabIcon } from "../ui/tabIcons";
 import { invoke, invokeAt, pageRoute, routeOf, withinHost } from "../platform/invoke";
 
@@ -172,6 +173,7 @@ find.appendChild(tabs);
 
 /** Shows Crew or the Recorder. `store`: a change by the user, kept in the config. */
 function setView(v: MissionView, store = false) {
+  if (!root.hidden && v !== view) viewOpened();
   if (store && v !== view) invoke("set_mission_view", { view: v }).catch(console.error);
   view = v;
   for (const [k, b] of tabFor) {
@@ -447,7 +449,7 @@ function draw() {
     fault.textContent = faults.join(" · ");
     return recorder.draw();
   }
-  drawCrew();
+  step("crew.draw", drawCrew);
 }
 
 function drawCrew() {

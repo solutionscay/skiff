@@ -17,16 +17,46 @@ export interface StepTime {
 }
 
 interface Hooks {
-  stall(ms: number, steps: StepTime[]): void;
+  stall(ms: number, steps: StepTime[], context?: ReturnType<typeof stallContext>): void;
   work(name: string, ms: number): void;
 }
 
 let hooks: Hooks | null = null;
 let last = 0;
 let steps: { name: string; start: number; end: number }[] = [];
+const inputEvents = ["keydown", "wheel", "click"] as const;
+let lastAction: "none" | "key" | "wheel" | "click" | "open-view" = "none";
 
-/** Runs `fn` as a named step. Costs two clock reads while the trace is off. */
+export function viewOpened() {
+  if (hooks) lastAction = "open-view";
+}
+
+function input(e: Event) {
+  lastAction = e.type === "keydown" ? "key" : e.type === "wheel" ? "wheel" : "click";
+}
+
+/** Read the visible UI only for a stall with no step. All view names are fixed. */
+function openView() {
+  if (document.querySelector(".confirm-overlay, .fleet-name, .hosts-panel, #switcher:not([hidden]), #ctx-menu:not([hidden]), #launch-menu:not([hidden])")) return "dialog";
+  const mission = document.getElementById("mission-control");
+  if (mission && !mission.hidden) return mission.classList.contains("recording") ? "recorder" : "crew";
+  if (document.querySelector("#body > .peek:not([hidden])")) return "peek";
+  if (document.querySelector("#settings:not([hidden])")) return "settings";
+  if (document.querySelector(".peek:not([hidden])")) return "peek";
+  if (document.body.classList.contains("ledger-keys") || document.activeElement?.closest("#ledger"))
+    return document.querySelector('#ledger [data-tab="schedules"].on') ? "schedules" : "ledger";
+  if (document.body.classList.contains("maximize-mode")) return "maximize";
+  if (document.body.classList.contains("focus-mode")) return "focus-mode";
+  return document.querySelector('#sidebar-view [data-view="skippers"].on') ? "skippers" : "tree";
+}
+
+function stallContext() {
+  return { visible: document.visibilityState === "visible", focused: document.hasFocus(), view: openView(), lastAction };
+}
+
+/** Runs `fn` as a named step. The clock is read only while tracing. */
 export function step<T>(name: string, fn: () => T): T {
+  if (!hooks) return fn();
   const start = performance.now();
   try {
     return fn();
@@ -75,6 +105,8 @@ export function startStalls(h: Hooks) {
   steps = [];
   tallies = new Map();
   stepTimes = new Map();
+  lastAction = "none";
+  for (const type of inputEvents) window.addEventListener(type, input, { capture: true, passive: true });
   document.addEventListener("visibilitychange", reset);
   requestAnimationFrame(frame);
 }
@@ -82,6 +114,7 @@ export function startStalls(h: Hooks) {
 export function stopStalls() {
   hooks = null;
   steps = [];
+  for (const type of inputEvents) window.removeEventListener(type, input, true);
   document.removeEventListener("visibilitychange", reset);
 }
 
@@ -100,7 +133,7 @@ function frame() {
       .map((s) => ({ name: s.name, ms: Math.round((s.end - s.start) * 10) / 10 }))
       .sort((a, b) => b.ms - a.ms)
       .slice(0, 4);
-    hooks.stall(Math.round((now - from) * 10) / 10, ran);
+    hooks.stall(Math.round((now - from) * 10) / 10, ran, ran.length ? undefined : stallContext());
   }
   last = now;
   steps = steps.filter((s) => now - s.end < KEEP_MS);

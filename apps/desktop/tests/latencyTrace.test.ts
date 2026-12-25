@@ -13,6 +13,7 @@ test("the latency trace survives a page reload and stops only on stopTrace", asy
   };
   const written: string[] = [];
   const calls: string[] = [];
+  let stall!: (ms: number, steps: unknown[], context?: object) => void;
   let pagehide: (() => void) | null = null;
   const el = () => ({ title: "", isConnected: true, replaceChildren() {}, remove() {}, classList: { toggle() {} } });
   // One page load: a fresh module over the same window storage.
@@ -29,7 +30,7 @@ test("the latency trace survives a page reload and stops only on stopTrace", asy
             return "app debug, skiffd release";
           },
         },
-        "./stalls": { startStalls() {}, stopStalls() {}, takeTallies: () => ({ tally: new Map(), steps: new Map() }) },
+        "./stalls": { startStalls(h: { stall: typeof stall }) { stall = h.stall; }, stopStalls() {}, takeTallies: () => ({ tally: new Map(), steps: new Map() }) },
         "../ui/dom": { h: el, button: el },
         "../app/render": { scheduleRender() {} },
         "../app/state": { S: {}, sessions: new Map() },
@@ -61,6 +62,8 @@ test("the latency trace survives a page reload and stops only on stopTrace", asy
   assert.equal(first.traceEcho("pane", { wrote, read: wrote }), true);
   first.traceOutput("pane", 704)();
   first.traceRender("pane");
+  const context = { visible: true, focused: false, view: "recorder", lastAction: "wheel" };
+  stall(85, [], context);
   first.traceLine({ mark: "before-switch" });
   (pagehide as (() => void) | null)?.();
 
@@ -70,6 +73,8 @@ test("the latency trace survives a page reload and stops only on stopTrace", asy
   assert.equal(second.tracing(), true, "a reload keeps the trace on");
   second.stopTrace();
   assert.ok(written.some((l) => l.includes("before-switch")), "the unsent line reaches latency.jsonl");
+  const gap = written.map(line => JSON.parse(line)).find(row => row.stall === 85);
+  for (const [key, value] of Object.entries(context)) assert.equal(gap[key], value);
   const echo = written.map(line => JSON.parse(line)).find(row => row.sid === "pane");
   assert.equal(echo.bytes, 704);
   for (const stage of ["echo", "parse", "render", "program", "daemon-out"]) assert.equal(typeof echo[stage], "number");

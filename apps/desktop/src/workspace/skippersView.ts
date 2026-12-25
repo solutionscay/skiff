@@ -47,7 +47,7 @@ import { skipperEntries, type Entry } from "./skipperOrder";
 import { accent } from "../app/stateQueries";
 import { DEFAULT_ACCENT, S } from "../app/state";
 import { $, h, setAttr, setText } from "../ui/dom";
-import { tally } from "../diagnostics/stalls";
+import { tally, viewOpened } from "../diagnostics/stalls";
 import { render } from "../app/renderRequest";
 import { language, t, tn } from "../i18n";
 import { compactWhen } from "../i18n/time";
@@ -72,6 +72,7 @@ export const skippersOn = () => view === "skippers";
 /** Shows the tree or the Skippers list. The choice lasts across restarts. */
 export function setSidebarView(v: SidebarView) {
   if (v === view) return;
+  viewOpened();
   view = v;
   try {
     localStorage.setItem(VIEW_KEY, v);

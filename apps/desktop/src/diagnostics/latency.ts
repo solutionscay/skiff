@@ -173,10 +173,10 @@ export function startTrace() {
     }, 500),
   ];
   startStalls({
-    stall(ms, steps) {
+    stall(ms, steps, context) {
       const st: Stall = { at: Date.now(), stall: ms, steps, band: band(load) };
       stalls.push(st);
-      lines.push(JSON.stringify({ ...st, ...load, build }));
+      lines.push(JSON.stringify({ ...st, ...context, ...load, build }));
     },
     work(name, ms) {
       const w: Work = { at: Date.now(), work: name, ms: Math.round(ms * 10) / 10, band: band(load) };

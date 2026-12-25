@@ -17,7 +17,7 @@ import { applyPaneTheme } from "../appearance/themes";
 import { appKey } from "../app/keyboard";
 import { render, scheduleRender } from "../app/render";
 import { traceEcho, traceGl, traceKey, traceOutput, traceRender, traceSend } from "../diagnostics/latency";
-import { work } from "../diagnostics/stalls";
+import { viewOpened, work } from "../diagnostics/stalls";
 import { markClear, watchSelection } from "../diagnostics/clipTrace";
 
 import { FONT_DEFAULT, S, sessions } from "../app/state";
@@ -90,6 +90,7 @@ export const panelsCovered = () => covers.has("mission") || covers.has("settings
 export function coverPanes(covered: boolean, by = "preview") {
   const wasCovered = panesCovered;
   const panelsWereCovered = panelsCovered();
+  if (covered && !covers.has(by)) viewOpened();
   if (covered) covers.add(by);
   else covers.delete(by);
   panesCovered = covers.size > 0;

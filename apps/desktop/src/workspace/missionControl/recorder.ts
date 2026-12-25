@@ -1951,11 +1951,11 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
   function wheelTo(next: M.Win) {
     win = next;
     if (wheelFrame) return;
-    wheelFrame = requestAnimationFrame(() => {
+    wheelFrame = requestAnimationFrame(() => traceStep("recorder.wheel", () => {
       wheelFrame = 0;
       keepLen(win.len);
       moved();
-    });
+    }));
   }
   scroll.addEventListener("wheel", (e) => {
     const zoom = e.ctrlKey || e.metaKey;
@@ -1964,15 +1964,17 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     if (!zoom && !side) return;
     e.preventDefault();
     if (dragging) return;
-    readViewport();
-    const now = Date.now();
-    const tw = timeW();
-    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? tw : 1;
-    if (zoom) {
-      const r = M.range(win, now);
-      const px = e.clientX - scroll.getBoundingClientRect().left - nameW();
-      wheelTo(M.zoomAt(win, Math.exp(e.deltaY * unit * 0.0015), r.start + (px / tw) * (r.end - r.start), now, reachStart));
-    } else wheelTo(M.panPx(win, side * unit, tw, now, reachStart, false));
+    traceStep("recorder.wheel.input", () => {
+      readViewport();
+      const now = Date.now();
+      const tw = timeW();
+      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? tw : 1;
+      if (zoom) {
+        const r = M.range(win, now);
+        const px = e.clientX - scroll.getBoundingClientRect().left - nameW();
+        wheelTo(M.zoomAt(win, Math.exp(e.deltaY * unit * 0.0015), r.start + (px / tw) * (r.end - r.start), now, reachStart));
+      } else wheelTo(M.panPx(win, side * unit, tw, now, reachStart, false));
+    });
   }, { passive: false });
 
   // ---- Lanes: the pointer ----
@@ -1996,7 +1998,7 @@ export function createRecorder(dom: { parent: HTMLElement; search: HTMLInputElem
     }
   }
   scroll.addEventListener("scroll", () => {
-    if (!scrollFrame) scrollFrame = requestAnimationFrame(scrolled);
+    if (!scrollFrame) scrollFrame = requestAnimationFrame(() => traceStep("recorder.scroll", scrolled));
   });
   // The sweep waits while the pointer is over the lanes.
   body.addEventListener("pointerenter", () => (hover = true));

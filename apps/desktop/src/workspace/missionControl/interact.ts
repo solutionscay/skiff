@@ -1,4 +1,5 @@
 /** Pointer pan, zoom and selection on the board. The board scrolls inside its edges. */
+import { step } from "../../diagnostics/stalls";
 import type { BoardState } from "../missionControl";
 import * as G from "../missionLayout";
 import { ctxMenu } from "../../ui/contextMenu";
@@ -151,14 +152,16 @@ export function attachPointer(missionState: BoardState, canvas: HTMLElement, roo
   /** `pan`: bring the card into view, for keys. The pointer is already on it. */
   function light(id: string | null, pan = true, readScreen = true) {
     if (!id || !missionState.cards.has(id)) return;
-    missionState.lit = id;
-    for (const [k, el] of missionState.cards) el.classList.toggle("lit", k === id);
-    for (const [k, el] of missionState.clusters) el.classList.toggle("lit", k === id);
-    for (const el of world.querySelectorAll(".mission-face")) el.classList.toggle("lit", (el as HTMLElement).dataset.id === id);
-    find.style.setProperty("--pc", missionState.cards.get(id)?.style.getPropertyValue("--pc") ?? missionState.clusters.get(id)?.style.getPropertyValue("--pc") ?? "");
-    if (pan) panTo(id);
-    drawPanel();
-    if (readScreen) void read();
+    step("crew.light", () => {
+      missionState.lit = id;
+      for (const [k, el] of missionState.cards) el.classList.toggle("lit", k === id);
+      for (const [k, el] of missionState.clusters) el.classList.toggle("lit", k === id);
+      for (const el of world.querySelectorAll(".mission-face")) el.classList.toggle("lit", (el as HTMLElement).dataset.id === id);
+      find.style.setProperty("--pc", missionState.cards.get(id)?.style.getPropertyValue("--pc") ?? missionState.clusters.get(id)?.style.getPropertyValue("--pc") ?? "");
+      if (pan) panTo(id);
+      drawPanel();
+      if (readScreen) void read();
+    });
   }
 
   /** The next waiting card after the lit one, around the board. */

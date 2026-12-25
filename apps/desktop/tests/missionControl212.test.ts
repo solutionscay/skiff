@@ -45,7 +45,8 @@ function harness() {
   const storage = { getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, val: string) => stored.set(key, val) };
   const persistence = moduleFromSource("../src/workspace/missionControl/persistence.ts", {}, { localStorage: storage }, "");
   const render = moduleFromSource("../src/workspace/missionControl/render.ts", {}, {}, "");
-  const interact = moduleFromSource("../src/workspace/missionControl/interact.ts", { "../missionLayout": G }, { window: new EventTarget() }, "");
+  const stalls = { step: (_: string, run: () => void) => run(), viewOpened() {} };
+  const interact = moduleFromSource("../src/workspace/missionControl/interact.ts", { "../missionLayout": G, "../../diagnostics/stalls": stalls }, { window: new EventTarget() }, "");
   const routes = [0, 1].map(entry => ({entry, endpoint: entry ? "remote" : null, host: String(entry), generation: 1}));
   const connections = routes.map(r => ({...r, phase: "up"}));
   const session = { id: "same", state: "waiting", title: "shared" };
@@ -80,6 +81,7 @@ function harness() {
     },
   };
   const imports = {
+    "../diagnostics/stalls": stalls,
     "./missionControl/interact": interact, "./missionControl/persistence": persistence, "./missionControl/render": graphRenderer,
     "./missionControl/panel": {createPanel: (state: any) => ({drawPanel() {}, read() { if (state.panelOpen && !state.paused) counts.screenReads++; }})},
     "./missionControl/recorder": { createRecorder: () => ({ root: new El(), draw() {}, run: () => false, show() {}, hide() {}, reset() {} }) },
