@@ -26,7 +26,8 @@ import { restoreFocus } from "./sidebarFocus";
 import { setChildren } from "./sessionRows";
 import { BELL, FAILED, FLAG, workingIcon } from "../appearance/stateIcon";
 import { icon } from "../ui/icons";
-import { agentIcon, launchIcon } from "../appearance/agentIcon";
+import { appliedTheme, ownTheme, signatureColor } from "../appearance/themes";
+import { agentIcon, agentKind, launchIcon } from "../appearance/agentIcon";
 import { ledgerWaiting, ledgerWorkTitle } from "./ledger";
 import { reported } from "./programStatus";
 import { isMac } from "../app/keys";
@@ -45,10 +46,10 @@ import { dragPin, dragSkipper } from "./skipperDrag";
 import { skipperEntries, type Entry } from "./skipperOrder";
 import { accent } from "../app/stateQueries";
 import { DEFAULT_ACCENT, S } from "../app/state";
-import { $, h } from "../ui/dom";
+import { $, h, setAttr, setText } from "../ui/dom";
 import { tally } from "../diagnostics/stalls";
 import { render } from "../app/renderRequest";
-import { t, tn } from "../i18n";
+import { language, t, tn } from "../i18n";
 import { compactWhen } from "../i18n/time";
 
 type SidebarView = "tree" | "skippers";
@@ -159,16 +160,6 @@ function watchOf(e: Entry): { state: WatchState; text: string } | null {
   return e.kind === "admiral" ? skiffWatch(e.s) : projectWatch(e.s);
 }
 
-/** What a row shows, so an unchanged row is kept and its loops keep their phase. */
-function rowSig(e: Entry, watch: { state: WatchState; text: string } | null, num: number, face = faceSig(e.scope)): string {
-  const s = e.s;
-  return JSON.stringify([
-    e.kind, e.name, s?.id ?? null, s?.state ?? null, s?.unread ?? false, s?.exit_code ?? null, s?.agent_exit ?? null,
-    latestLine(e), wordOf(e, watch).text, when(s?.last_output_at ?? 0), watch, s ? S.selection.includes(s.id) : false,
-    face, num,
-  ]);
-}
-
 /** Opens a Skipper's pane, as a click on its row does. */
 function openEntry(e: Entry) {
   const s = e.s;
@@ -205,70 +196,118 @@ function lightRow(key: string) {
   });
 }
 
-/** `num`: the row's number key, 0 for none. `p`: the row is in the Pinned section. */
-function skipperRow(e: Entry, watch: { state: WatchState; text: string } | null, num: number, p?: PinnedRow): HTMLElement {
-  const s = e.s;
-  const off = !!p && p.c?.phase !== "up";
-  const color = e.project ? accent(e.project) : DEFAULT_ACCENT;
-  const row = h("button", "session-row sk-row" + (e.kind === "admiral" ? " sk-admiral" : "") + (s && !off ? ` st-${s.state}` : "") + (off ? " offline" : "") + (s && S.selection.includes(s.id) ? " selected" : ""));
+/** A row keeps its controls and event handlers when its session changes. */
+function skipperRow() {
+  const row = h("button", "session-row sk-row");
   row.type = "button";
-  row.style.setProperty("--pc", color);
-  if (s) row.dataset.session = s.id;
-  else row.dataset.key = p ? pinKey(p.pin) : SKIFF_AGENT_KEY;
-  if (p) row.dataset.pin = pinKey(p.pin);
-  if (p?.route) row.dataset.hostEntry = String(p.route.entry);
-  const name = h("span", "sk-name", e.kind === "fleet" ? scopeName(e.scope!) : e.name);
   const top = h("span", "sk-top");
-  // The number key shows only while Ctrl+Shift is held (body.mods-held).
-  if (num) top.appendChild(h("span", "sk-num", String(num)));
-  // The model beside the face, as the tree shows it: the running agent, or the one a start runs. Its own color.
-  // A pinned Skipper with no session has no model to show.
-  if (s) top.append(agentIcon(s));
-  else if (!p) top.append(launchIcon(skiffAgentChoice()));
-  top.append(name);
-  if (e.kind === "fleet") top.appendChild(h("span", "sk-tag", "fleet"));
-  const hostName = p && knownHosts().length ? hostPrefix(p.pin.host) : "";
-  if (hostName) {
-    const on = h("span", "sk-host");
-    on.append(hostIcon(p!.pin.host !== null), h("span", "sk-host-name", hostName));
-    top.appendChild(on);
-  }
-  const word = p ? pinWord(p, watch) : wordOf(e, watch);
-  const latest = p && !s ? "" : latestLine(e);
-  const state = h("span", `sk-state w-${word.key}`);
-  const m = word.mark();
-  if (m) state.appendChild(m);
-  state.appendChild(document.createTextNode(word.text));
+  const name = h("span", "sk-name");
+  const number = h("span", "sk-num");
+  const fleet = h("span", "sk-tag", "fleet");
+  const host = h("span", "sk-host");
+  const state = h("span", "sk-state");
+  const stateText = document.createTextNode("");
+  const title = h("span", "title");
   const line = h("span", "sk-line");
-  line.append(state, h("span", "title", latest));
+  line.append(state, title);
   const text = h("span", "sk-text");
   text.append(top, line);
-  const face = p && !p.route ? awayFace(p.pin.host, e.scope, 40) : skipperFace(e.scope, 40);
-  face.classList.add("sk-face");
-  row.append(face, text);
-  if (e.scope && !p) row.dataset.scope = e.scope;
-  const who = e.kind === "admiral" ? t("skippers.admiral", { name: e.name }) : t(e.kind === "fleet" ? "skipper.avatarFleet" : "skipper.avatarProject", { scope: scopeName(e.scope!), skipper: "Skipper" });
-  const what = hostName ? t("skippers.onHost", { what: who, host: hostName }) : who;
-  const vars = { what, line: latest, state: word.text, watch: watch?.text ?? "" };
-  row.setAttribute("aria-label", !latest ? t("skippers.rowLabelShort", vars) : watch?.text ? t("skippers.rowLabelWatch", vars) : t("skippers.rowLabel", vars));
-  const last = when(s?.last_output_at ?? 0);
-  const tip = [last ? t("skippers.lastOutput", { time: last }) : "", watch?.text ?? ""].filter(Boolean).join("\n");
-  if (tip) row.title = tip;
+  row.append(text);
+
+  let entry: Entry;
+  let pin: PinnedRow | undefined;
+  let sig = "", faceKey = "", iconKey = "", stateKey = "", stateClass = "";
+  let face: HTMLElement | undefined;
+  let glyph: HTMLElement | undefined;
   row.addEventListener("mousedown", (ev) => {
-    if (p) dragPin(ev, row, pinKey(p.pin), name.textContent ?? "");
-    else if (e.scope) dragSkipper(ev, row, e.scope, name.textContent ?? "");
+    if (pin) dragPin(ev, row, pinKey(pin.pin), name.textContent ?? "");
+    else if (entry.scope) dragSkipper(ev, row, entry.scope, name.textContent ?? "");
   });
-  row.addEventListener("click", () => (p ? openPin(p.pin) : openEntry(e)));
+  row.addEventListener("click", () => pin ? openPin(pin.pin) : openEntry(entry));
   row.addEventListener("contextmenu", (ev) => {
     ev.preventDefault();
-    // The press made the row's Host the bound one, so its name is this pin's Host.
-    const pin = pinEntry(p?.pin ?? { host: boundHost(), scope: e.scope });
-    if (s) rowMenu(s, ev.clientX, ev.clientY, [pin]);
-    else if (p && (off || p.pin.scope !== null)) ctxMenu.open(ev.clientX, ev.clientY, name.textContent ?? "", [pin]);
-    else skiffAgentMenu(null, ev.clientX, ev.clientY, [pin]);
+    const action = pinEntry(pin?.pin ?? { host: boundHost(), scope: entry.scope });
+    if (entry.s) rowMenu(entry.s, ev.clientX, ev.clientY, [action]);
+    else if (pin && (pin.c?.phase !== "up" || pin.pin.scope !== null)) ctxMenu.open(ev.clientX, ev.clientY, name.textContent ?? "", [action]);
+    else skiffAgentMenu(null, ev.clientX, ev.clientY, [action]);
   });
-  return row;
+
+  function update(e: Entry, num: number, p?: PinnedRow) {
+    entry = e;
+    pin = p;
+    const s = e.s;
+    const off = !!p && p.c?.phase !== "up";
+    const watch = !p || (p.route && !off) ? watchOf(e) : null;
+    const word = p ? pinWord(p, watch) : wordOf(e, watch);
+    const latest = p && !s ? "" : latestLine(e);
+    const last = when(s?.last_output_at ?? 0);
+    const tip = [last ? t("skippers.lastOutput", { time: last }) : "", watch?.text ?? ""].filter(Boolean).join("\n");
+    if (row.title !== tip) row.title = tip;
+
+    const nextFace = JSON.stringify([e.scope, p && !p.route ? awaySig(p.pin.host, e.scope) : faceSig(e.scope)]);
+    if (nextFace !== faceKey) {
+      faceKey = nextFace;
+      const next = p && !p.route ? awayFace(p.pin.host, e.scope, 40) : skipperFace(e.scope, 40);
+      next.classList.add("sk-face");
+      if (face) face.replaceWith(next);
+      else row.prepend(next);
+      face = next;
+    }
+    const launch = !s && !p ? skiffAgentChoice() : null;
+    const theme = s && ownTheme(s);
+    const nextIcon = JSON.stringify([s ? agentKind(s) : null, theme && signatureColor(theme), launch?.id, launch?.command, appliedTheme(), !!p]);
+    const color = e.project ? accent(e.project) : DEFAULT_ACCENT;
+    const selected = !!s && S.selection.includes(s.id);
+    const hostName = p && knownHosts().length ? hostPrefix(p.pin.host) : "";
+    const next = JSON.stringify([e.kind, e.name, e.scope, s?.id, s?.state, color, selected, off, p?.route?.entry, hostName, num, nextIcon, word.key, word.text, latest, watch?.text, language()]);
+    if (sig === next) return;
+    sig = next;
+    tally("sidebar.row");
+    row.classList.toggle("sk-admiral", e.kind === "admiral");
+    row.classList.toggle("offline", off);
+    row.classList.toggle("selected", selected);
+    const cls = s && !off ? `st-${s.state}` : "";
+    if (stateClass !== cls) {
+      if (stateClass) row.classList.remove(stateClass);
+      if (cls) row.classList.add(cls);
+      stateClass = cls;
+    }
+    if (row.style.getPropertyValue("--pc") !== color) row.style.setProperty("--pc", color);
+    const data = (attr: string, value: string | undefined) => {
+      if (value !== undefined) setAttr(row, attr, value);
+      else if (row.hasAttribute(attr)) row.removeAttribute(attr);
+    };
+    data("data-session", s?.id);
+    data("data-key", s ? undefined : p ? pinKey(p.pin) : SKIFF_AGENT_KEY);
+    data("data-pin", p && pinKey(p.pin));
+    data("data-host-entry", p?.route && String(p.route.entry));
+    data("data-scope", !p ? e.scope ?? undefined : undefined);
+
+    setText(name, e.kind === "fleet" ? scopeName(e.scope!) : e.name);
+    if (num) setText(number, String(num));
+    if (iconKey !== nextIcon) {
+      iconKey = nextIcon;
+      glyph = s ? agentIcon(s) : !p ? launchIcon(launch) : undefined;
+    }
+    if (p && hostName && host.textContent !== hostName) host.replaceChildren(hostIcon(p.pin.host !== null), h("span", "sk-host-name", hostName));
+    setChildren(top, [...(num ? [number] : []), ...(glyph ? [glyph] : []), name, ...(e.kind === "fleet" ? [fleet] : []), ...(hostName ? [host] : [])]);
+    if (stateKey !== word.key) {
+      stateKey = word.key;
+      state.className = `sk-state w-${word.key}`;
+      const mark = word.mark();
+      state.replaceChildren(...(mark ? [mark] : []), stateText);
+    }
+    if (stateText.data !== word.text) stateText.data = word.text;
+    setText(title, latest);
+    const who = e.kind === "admiral" ? t("skippers.admiral", { name: e.name }) : t(e.kind === "fleet" ? "skipper.avatarFleet" : "skipper.avatarProject", { scope: scopeName(e.scope!), skipper: "Skipper" });
+    const what = hostName ? t("skippers.onHost", { what: who, host: hostName }) : who;
+    const vars = { what, line: latest, state: word.text, watch: watch?.text ?? "" };
+    setAttr(row, "aria-label", !latest ? t("skippers.rowLabelShort", vars) : watch?.text ? t("skippers.rowLabelWatch", vars) : t("skippers.rowLabel", vars));
+  }
+  return { row, update };
 }
+
+type SkipperRow = ReturnType<typeof skipperRow>;
 
 /** Pin or Unpin. Only the menus of the Skippers list have it. */
 const pinEntry = (pin: Pin): MenuEntry => ({ icon: "view-pin", label: t(isPinned(pin) ? "skippers.unpin" : "skippers.pin"), run: () => togglePin(pin) });
@@ -340,7 +379,7 @@ function openPin(pin: Pin) {
 }
 
 let pinBox: { el: HTMLElement; list: HTMLElement } | null = null;
-let pinKept = new Map<string, [sig: string, row: HTMLElement]>();
+let pinKept = new Map<string, SkipperRow>();
 
 function pinSection() {
   if (pinBox) return pinBox;
@@ -370,20 +409,17 @@ export function renderPinned(): HTMLElement | null {
   const active = document.activeElement as HTMLElement | null;
   const key = active && list.contains(active) ? active.dataset.session ?? active.dataset.key : undefined;
   const nums = numberedPins().map(pinKey);
-  const next = new Map<string, [string, HTMLElement]>();
+  const next = new Map<string, SkipperRow>();
   for (const p of rows) {
     const id = pinKey(p.pin);
     const num = nums.indexOf(id) + 1;
-    const build = (): [string, HTMLElement] => {
-      const watch = p.route && p.c?.phase === "up" ? watchOf(p.e) : null;
-      const sig = JSON.stringify([rowSig(p.e, watch, num, p.route ? undefined : awaySig(p.pin.host, p.e.scope)), p.route?.entry ?? null, p.c?.phase ?? null, knownHosts().length ? hostPrefix(p.pin.host) : null]);
-      const old = pinKept.get(id);
-      return old && old[0] === sig ? old : [sig, (tally("sidebar.row"), skipperRow(p.e, watch, num, p))];
-    };
-    next.set(id, p.route ? withinHost(p.route, build) : build());
+    const kept = pinKept.get(id) ?? skipperRow();
+    if (p.route) withinHost(p.route, () => kept.update(p.e, num, p));
+    else kept.update(p.e, num, p);
+    next.set(id, kept);
   }
   pinKept = next;
-  const drawn = [...next.values()].map(([, row]) => row);
+  const drawn = [...next.values()].map(({ row }) => row);
   if (list.children.length !== drawn.length || drawn.some((row, i) => list.children[i] !== row)) {
     setChildren(list, drawn);
     // Only the focused Host's row takes the keys back: focus on another one would switch Hosts.
@@ -401,35 +437,31 @@ window.addEventListener("keydown", syncMods, true);
 window.addEventListener("keyup", syncMods, true);
 window.addEventListener("blur", () => document.body.classList.remove("mods-held"));
 
-let kept = new Map<string, [sig: string, row: HTMLElement]>();
+let kept = new Map<string | null, SkipperRow>();
 
-hostFields(() => ({ kept: new Map<string,[string,HTMLElement]>() }), () => ({ kept }),
+hostFields(() => ({ kept: new Map<string | null, SkipperRow>() }), () => ({ kept }),
   (f) => { ({ kept } = f); });
 
 /** Draws the Skippers list into the side panel. Unchanged rows stay. */
 export function renderSkippers(side: HTMLElement) {
-  const next = new Map<string, [string, HTMLElement]>();
+  const next = new Map<string | null, SkipperRow>();
   const rows: HTMLElement[] = [];
   const all = skipperEntries(true);
   const shown = hostRows(all);
   const nums = numberedRows(shown);
   const first = numberedPins().length + 1;
   for (const e of shown) {
-    const key = e.s?.id ?? SKIFF_AGENT_KEY;
-    const watch = watchOf(e);
     const at = nums.indexOf(e);
     const num = at < 0 ? 0 : first + at;
-    const sig = rowSig(e, watch, num);
-    const old = kept.get(key);
-    const row = old && old[0] === sig ? old[1] : (tally("sidebar.row"), skipperRow(e, watch, num));
-    next.set(key, [sig, row]);
-    rows.push(row);
+    const item = kept.get(e.scope) ?? skipperRow();
+    item.update(e, num);
+    next.set(e.scope, item);
+    rows.push(item.row);
   }
   kept = next;
   // With every Skipper pinned, the list is empty and says nothing.
   if (!all.length) rows.push(h("div", "note-row", t("skippers.none")));
-  if (side.children.length === rows.length && rows.every((r, i) => side.children[i] === r)) return;
-  side.replaceChildren(...rows);
+  setChildren(side, rows);
 }
 
 /** The TREE | SKIPPERS toggle at the top of the side panel, with the count of Skippers that wait. */
