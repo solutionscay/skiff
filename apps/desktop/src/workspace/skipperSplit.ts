@@ -19,7 +19,7 @@ import { leaf, replacePane, sessionsOf } from "./layout";
 import { isSlot } from "./layoutSlots";
 import { ledgerRows, ledgerTitle } from "./ledgerStore";
 import { ownPanes } from "./ledgerModel";
-import { scopeOrder, worktreeLines } from "./sidebarLines";
+import { lineIndex, scopeOrder, worktreeLines } from "./sidebarLines";
 import { focusPane } from "./view";
 
 /** The Skipper whose view can hold a split: its pane is the single view. */
@@ -52,7 +52,8 @@ export function splitChildren(sk: string | null = splitSkipper()): { id: string;
   if (scope === "grand") {
     const own = ownPanes(sk);
     // Shells have no Ledger row: each live shell of every project, then those in no project.
-    const ids = [...S.projects.flatMap((p) => scopeOrder(p.name)), ...worktreeLines(null).flatMap((l) => ("session" in l ? [l.session.id] : []))];
+    const index = lineIndex();
+    const ids = [...S.projects.flatMap((p) => scopeOrder(p.name, index)), ...worktreeLines(null, index).flatMap((l) => ("session" in l ? [l.session.id] : []))];
     const shells = ids.filter((id, i) => ids.indexOf(id) === i && sessions.get(id)?.role === "shell" && !own.some((c) => c.id === id));
     return [...own, ...shells.map((id) => ({ id, title: paneTask(id) }))];
   }

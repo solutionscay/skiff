@@ -67,6 +67,7 @@ function drafts(): Draft[] {
   const s = S.focused ? sessions.get(S.focused) : undefined;
   const shown = !!(S.focused && shownIds().includes(S.focused));
   const g = activeGroupObj();
+  const hasChildren = splitChildren().length > 0;
   const k = (a: Action) => keyLabel(a);
   const act = (a: Action) => () => runAction(a);
   return [
@@ -117,8 +118,8 @@ function drafts(): Draft[] {
     },
     { section: "view", id: "cmd.showTree", label: t(skippersOn() ? "cmd.showTree" : "cmd.showSkippers"), key: k("sidebar-view"), action: "sidebar-view", run: act("sidebar-view") },
     { section: "view", id: "cmd.showLedger", label: t(ledgerFolded() ? "cmd.showLedger" : "cmd.hideLedger"), key: k("ledger"), action: "ledger", run: act("ledger"), off: !ledgerShown() },
-    { section: "view", id: "cmd.childNext", key: k("child-next"), action: "child-next", run: act("child-next"), off: !splitChildren().length },
-    { section: "view", id: "cmd.childPrev", key: k("child-prev"), action: "child-prev", run: act("child-prev"), off: !splitChildren().length },
+    { section: "view", id: "cmd.childNext", key: k("child-next"), action: "child-next", run: act("child-next"), off: !hasChildren },
+    { section: "view", id: "cmd.childPrev", key: k("child-prev"), action: "child-prev", run: act("child-prev"), off: !hasChildren },
     { section: "view", id: "cmd.back", key: k("back"), action: "back", run: act("back"), off: !S.previous },
     { section: "view", id: "cmd.focusMode", label: t(S.focusMode ? "cmd.leaveFocusMode" : "cmd.focusMode"), key: k("focus-mode"), action: "focus-mode", run: act("focus-mode"), off: (!S.focusMode && !shown) || modeKeyBlocked("focus-mode") },
     { section: "view", id: "cmd.maximize", label: t(S.maximized ? "cmd.restore" : "cmd.maximize"), key: k("maximize"), action: "maximize", run: act("maximize"), off: (!S.maximized && !shown) || modeKeyBlocked("maximize") },

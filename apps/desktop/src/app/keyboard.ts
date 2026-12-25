@@ -183,33 +183,68 @@ function roveTarget(): HTMLElement | undefined {
 }
 
 /** Moves the one highlight to the current row. The row of the pane on screen, when it is another one, carries `shown`. */
-export function markCurrent() {
-  const items = listItems();
+export function markCurrent(items = listItems(), editing = document.querySelector<HTMLElement>("#sidebar-scroll .renaming"), cur = editing ? undefined : currentRow(items)) {
   // A row in rename is its name field, not a list item. It stays the current row until the rename ends.
-  const editing = document.querySelector<HTMLElement>("#sidebar-scroll .renaming");
-  const cur = editing ? undefined : currentRow(items);
   for (const x of items) x.classList.toggle("current", x === cur);
   editing?.classList.add("current");
-  for (const x of document.querySelectorAll<HTMLElement>("#sidebar-scroll [data-session]")) x.classList.toggle("shown", !!S.focused && x.dataset.session === S.focused && x !== cur && onFocusedHost(x));
+  for (const x of document.querySelectorAll<HTMLElement>("#sidebar-scroll [data-session], #sidebar-scroll .shown")) x.classList.toggle("shown", !!S.focused && x.dataset.session === S.focused && x !== cur && onFocusedHost(x));
   // The worktree marker goes with it: on the project row, no worktree is marked.
   const mark = editing ?? cur;
   if (mark) for (const w of document.querySelectorAll("#sidebar-scroll .wt")) w.classList.toggle("selected", w.contains(mark));
 }
 
-/**
- * One Tab stop per region: the session list, the terminal.
- * Everything else, the + buttons too, is reached by mouse, key, or palette.
- */
-export function applyTabOrder() {
-  const item = roveTarget();
-  for (const el of document.querySelectorAll<HTMLElement>("#app button, #app [tabindex]")) {
-    // Settings is its own screen with its own Tab order; xterm keeps its textarea.
-    if (el.closest("#settings, .xterm")) continue;
-    // Only a change is written: a write of the same value still restyles.
-    if (el.tabIndex !== -1 && el !== item) el.tabIndex = -1;
+const controls = "button, [tabindex]";
+const ownOrder = "#settings, .xterm";
+const newControls = new Set<HTMLElement>();
+let tabObserver: MutationObserver | undefined;
+let tabStop: HTMLElement | undefined;
+let rowsChanged = true;
+let tabRows: HTMLElement[] = [];
+let marked: { row?: HTMLElement; editing: HTMLElement | null; focused: typeof S.focused; host: ReturnType<typeof activeEntry> } | undefined;
+
+function tabChanges(records: MutationRecord[]) {
+  for (const r of records) {
+    const el = r.target as HTMLElement;
+    if (r.type === "attributes") {
+      if (r.attributeName !== "tabindex") rowsChanged = true;
+      else if (el !== tabStop && el.tabIndex !== -1) newControls.add(el);
+      continue;
+    }
+    if (![...r.addedNodes, ...r.removedNodes].some(node => node.nodeType === 1)) continue;
+    if (el.closest(ownOrder)) continue;
+    if (el.closest("#sidebar-scroll")) rowsChanged = true;
+    for (const node of r.addedNodes) {
+      if (!(node instanceof HTMLElement) || node.matches(ownOrder)) continue;
+      if (node.matches(controls)) newControls.add(node);
+      if (node.firstElementChild) for (const child of node.querySelectorAll<HTMLElement>(controls)) newControls.add(child);
+    }
   }
+}
+
+/** One Tab stop in the list. New buttons outside Settings and xterm join the existing order. */
+export function applyTabOrder() {
+  if (!tabObserver) {
+    tabObserver = new MutationObserver(tabChanges);
+    tabObserver.observe($("app"), { childList: true, subtree: true, attributes: true, attributeFilter: ["tabindex", "data-session", "data-host-entry"] });
+    for (const el of document.querySelectorAll<HTMLElement>("#app button, #app [tabindex]")) newControls.add(el);
+  } else tabChanges(tabObserver.takeRecords());
+  if (rowsChanged) tabRows = listItems();
+  const row = currentRow(tabRows);
+  const item = row ?? tabRows.find(onFocusedHost) ?? tabRows[0];
+  if (tabStop && tabStop !== item) newControls.add(tabStop);
+  for (const el of newControls) {
+    if (el !== item && el.tabIndex !== -1 && el.closest("#app") && !el.closest(ownOrder)) el.tabIndex = -1;
+  }
+  newControls.clear();
+  tabStop = item;
   if (item && item.tabIndex !== 0) item.tabIndex = 0;
-  markCurrent();
+  const editing = document.querySelector<HTMLElement>("#sidebar-scroll .renaming");
+  const host = activeEntry();
+  if (rowsChanged || !marked || marked.row !== row || marked.editing !== editing || marked.focused !== S.focused || marked.host !== host) {
+    markCurrent(tabRows, editing, editing ? undefined : row);
+    marked = { row, editing, focused: S.focused, host };
+    rowsChanged = false;
+  }
 }
 
 function regionOf(el: Element | null): number {

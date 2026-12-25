@@ -44,6 +44,7 @@ function keyboard(rows: Row[]) {
   const side = new EventTarget();
   const globals = {
     window: win,
+    MutationObserver: class { observe() {} takeRecords() { return []; } },
     document: {
       body: { classList: { add() {}, remove() {}, toggle() {} } },
       querySelector: () => null,
@@ -71,6 +72,7 @@ function keyboard(rows: Row[]) {
   };
   const mod = moduleFromSource("../src/app/keyboard.ts", {
     "./state": { S, sessions: new Map(), collapsed: new Set() },
+    "./connections": { activeEntry: () => undefined },
     "./keys": { isMac: true, actionFor: () => null },
     "../ui/dom": { $: () => side, modalOpen: () => false },
     "../ui/contextMenu": { ctxMenu: noMenu },
