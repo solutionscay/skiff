@@ -41,10 +41,29 @@ const trees = new WeakMap<HTMLElement, TreeCache>();
 const sections = new Map<number, HTMLElement>();
 /** With pins, the Hosts scroll in their own box, under the Pinned section. */
 const hostBox = h("div", "sk-hosts");
-export function renderSidebar() {
-  if (treeDrag.active) return;
+// Focus mode and Maximize read the kind of the roved row for the native menu.
+// A live pane and an absent row allow both. Other rows need the current tree structure.
+const menuInputs = () => [pageRoute()?.entry, S.projects, S.groups, sessions.size, S.roveKey, S.groupPicked, S.focused, S.renaming?.id, S.renamingSession, skippersOn()];
+let drawnInputs: unknown[] = [];
+
+export function menuNeedsSidebar(causes: Set<string>) {
+  if (!S.groupPicked && (!S.roveKey || sessions.has(S.roveKey))) return false;
+  const key = S.roveKey ?? "";
+  return menuInputs().some((x, i) => x !== drawnInputs[i]) || causes.has("workspace") ||
+    (causes.has("files") && /^files?:/.test(key)) || (causes.has("git") && /^changes?:/.test(key)) ||
+    (causes.has("skipper-pins") && skippersOn());
+}
+
+/** The status bar and the agent's settings stay current under a cover. */
+export function syncSidebar() {
   renderWorkspaceStatus();
   syncSkiffAgent();
+}
+
+export function renderSidebar() {
+  if (treeDrag.active) return;
+  drawnInputs = menuInputs();
+  syncSidebar();
   renderViewToggle();
   const side = $<HTMLElement>("sidebar-scroll");
   const hosts = orderedConnections();

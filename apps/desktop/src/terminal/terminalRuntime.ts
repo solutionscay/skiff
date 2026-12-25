@@ -6,6 +6,7 @@ import { SearchAddon } from "@xterm/addon-search";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
 
+import { coverLedgerMotion } from "../workspace/ledgerMotion";
 import { remoteWheelInput } from "./remoteWheel";
 import { handleOsc52 } from "./osc52";
 import { park } from "./terminalHost";
@@ -14,7 +15,7 @@ import { toBytes } from "../platform/ipcBytes";
 
 import { applyPaneTheme } from "../appearance/themes";
 import { appKey } from "../app/keyboard";
-import { scheduleRender } from "../app/render";
+import { render, scheduleRender } from "../app/render";
 import { traceEcho, traceGl, traceKey, traceOutput, traceRender, traceSend } from "../diagnostics/latency";
 import { work } from "../diagnostics/stalls";
 import { markClear, watchSelection } from "../diagnostics/clipTrace";
@@ -82,13 +83,21 @@ export function openPane(id: string): Promise<Pane> {
 /** Covers of the terminal area, including panes still opening. */
 const covers = new Set<string>();
 let panesCovered = false;
+/** These two covers also hide the side panel, the banner and the Ledger. */
+export const panelsCovered = () => covers.has("mission") || covers.has("settings");
 
 /** True when the last cover was removed and the owner can repaint the panes. */
 export function coverPanes(covered: boolean, by = "preview") {
   const wasCovered = panesCovered;
+  const panelsWereCovered = panelsCovered();
   if (covered) covers.add(by);
   else covers.delete(by);
   panesCovered = covers.size > 0;
+  if (panelsWereCovered !== panelsCovered()) {
+    document.body.classList.toggle("panels-covered", !panelsWereCovered);
+    coverLedgerMotion(!panelsWereCovered);
+    if (panelsWereCovered) render("uncover");
+  }
   if (!panesCovered && (glWanted.size || warming)) scheduleWebgl();
   return wasCovered && !panesCovered;
 }

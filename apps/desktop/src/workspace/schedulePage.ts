@@ -483,8 +483,11 @@ export function drawPage(uid: string, c: PageCtl): { bar: HTMLElement; body: HTM
 }
 
 /** The page is off the screen: what the person typed saves. */
-export function leavePage() {
+export function leavePage(keep?: string | null) {
   if (!view) return;
+  // An unchanged editor under a cover keeps its draft and its field elements.
+  if (keep && view.p === pages.get(keyOf(keep, pageRoute())) &&
+      (keep === NEW || scheduleError || schedules.some(s => s.uid === keep))) return;
   const { p } = view;
   view = null;
   void save(p, FIELDS);

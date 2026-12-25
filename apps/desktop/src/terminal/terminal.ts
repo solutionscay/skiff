@@ -158,9 +158,9 @@ export function holdPanes() {
 
 /** Back to work under the board, which still covers them: one fit and one full paint. */
 export function releasePanes() {
-  coverPanes(false, "mission");
+  const uncovered = coverPanes(false, "mission");
   releaseFits();
-  repaintShownPanes();
+  if (uncovered) repaintShownPanes();
 }
 
 export function repaintShownPanes() {

@@ -217,8 +217,13 @@ test("a page reload keeps its terminal tool until its owner has gone", async () 
 });
 
 test("covered panes skip queued and direct draws through renderer changes and late preview replies", async () => {
-  const runtime = moduleFromSource("../src/terminal/terminalRuntime.ts", { "./terminalGlass": { startFrame() {} } }, {
-    document: { fonts: { load: () => Promise.resolve([]) } },
+  let reveals = 0;
+  const runtime = moduleFromSource("../src/terminal/terminalRuntime.ts", {
+    "../workspace/ledgerMotion": { coverLedgerMotion() {} },
+    "./terminalGlass": { startFrame() {} },
+    "../app/render": { render: () => reveals++ },
+  }, {
+    document: { body: { classList: { toggle() {} } }, fonts: { load: () => Promise.resolve([]) } },
     window: { addEventListener() {} },
     performance,
   }, "\nexports.gatePaneRendering = gatePaneRendering;");
@@ -255,10 +260,12 @@ test("covered panes skip queued and direct draws through renderer changes and la
   v.reads.shift()!.settle.ok(v.text("late"));
   await flush();
   assert.equal(runtime.coverPanes(false, "mission"), false);
+  assert.equal(reveals, 0);
   queued();
   assert.equal(draws, 0);
   assert.equal(runtime.coverPanes(false, "settings"), true);
   assert.equal(runtime.coverPanes(false, "settings"), false);
+  assert.equal(reveals, 1);
   queued();
   assert.equal(draws, 1);
   assert.equal(events, 1);

@@ -13,7 +13,7 @@ import { maxReturn, toggleMaximize } from "../app/modes";
 import { board, missionOpen } from "./missionControl";
 import { refocusTerminal, revealSession } from "./view";
 import { holdPanes, releasePanes } from "../terminal/terminal";
-import { panesDrawn } from "../terminal/terminalRuntime";
+import { panelsCovered, panesDrawn } from "../terminal/terminalRuntime";
 import { fade, still } from "../ui/motion";
 
 /** The most frames a close waits under the board for the panes to write their screens. */
@@ -107,11 +107,16 @@ export function closeMission(go?: string, max = false) {
       toggleMaximize();
       maxReturn.to = (restore) => void openMission(restore);
     }
-    refocusTerminal();
-  } else if (returnTo?.isConnected) returnTo.focus();
-  else refocusTerminal();
-  releasePanes();
-  whenDrawn(my);
+  }
+  // Settings can open in the same turn. Release after it has taken its cover, before paint.
+  queueMicrotask(() => {
+    releasePanes();
+    if (my !== gen) return;
+    if (panelsCovered()) return settle();
+    if (!go && returnTo?.isConnected) returnTo.focus();
+    else refocusTerminal();
+    whenDrawn(my);
+  });
 }
 
 /** Ctrl+Shift+Enter here: the lit session, maximized. */

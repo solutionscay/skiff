@@ -3,6 +3,21 @@ import { fade, move } from "../ui/motion";
 
 const moving = new WeakMap<HTMLElement, Animation>();
 
+let paused: Animation[] = [];
+
+/** CSS pauses the loops. Hold scripted row moves until the new layout can take their place. */
+export function coverLedgerMotion(covered: boolean) {
+  if (covered) {
+    const ledger = document.getElementById("ledger");
+    if (!ledger || ledger.hidden) return;
+    paused = ledger.getAnimations({ subtree: true }).filter(a => a.constructor === Animation && a.playState === "running");
+    for (const a of paused) a.pause();
+  } else {
+    for (const a of paused) a.finish();
+    paused = [];
+  }
+}
+
 /**
  * Moves the rows of `list` from their places in `before`: a row that stays
  * slides from its old place, a new row fades in, a row that left fades out.

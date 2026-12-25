@@ -46,3 +46,9 @@ body.header-bar #topbar .search { display: none; }
 .fleet-name-label { height: calc(20 * var(--u)); display: flex; align-items: flex-end; padding: 0 calc(12 * var(--u)); font-size: calc(11px * var(--zoom, 1)); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-3); }
 .fleet-name input { height: calc(32 * var(--u)); margin: calc(4 * var(--u)) calc(12 * var(--u)) 0; padding: 0 calc(8 * var(--u)); background: var(--bg); border: 1px solid var(--state-working); border-radius: 0; color: var(--text); font: inherit; font-size: calc(13px * var(--zoom, 1)); outline: 0; }
 .fleet-name-hint { min-height: calc(28 * var(--u)); display: flex; align-items: center; padding: 0 calc(12 * var(--u)); font-size: calc(11px * var(--zoom, 1)); color: var(--text-3); }
+
+/* Settings and Mission control cover these panels. Their own controls and peeks stay live. */
+.panels-covered :is(#sidebar, #main, #ledger),
+.panels-covered :is(#sidebar, #main, #ledger) *,
+.panels-covered :is(#sidebar, #main, #ledger) ::before,
+.panels-covered :is(#sidebar, #main, #ledger) ::after { animation-play-state: paused !important; }

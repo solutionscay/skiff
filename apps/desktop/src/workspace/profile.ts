@@ -41,7 +41,7 @@ function announce(text: string) {
 
 /** The profile changed in memory: show it and save it. */
 function changed() {
-  render();
+  render("workspace");
   void transitions.save();
 }
 

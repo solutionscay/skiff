@@ -2,10 +2,10 @@
 import { syncMenuSoon } from "./commands";
 import { host } from "../terminal/terminalHost";
 import { applyTabOrder } from "./keyboard";
-import { syncPreview } from "../terminal/peek";
+import { previewOnScreen, syncPreview } from "../terminal/peek";
 import { renderModes, settleModes } from "./modes";
 import { renderSelectBar } from "../workspace/selection";
-import { renderSidebar } from "../workspace/sidebar";
+import { menuNeedsSidebar, renderSidebar, syncSidebar } from "../workspace/sidebar";
 import { projectOrder } from "../workspace/fleets";
 import { worktreeLines } from "../workspace/sidebarLines";
 import { renderHeader } from "../workspace/header";
@@ -16,6 +16,7 @@ import { paneSeen } from "./notify";
 
 import { savePlace } from "./stored";
 import { skipperSplit } from "./stateQueries";
+import { panelsCovered } from "../terminal/terminalRuntime";
 import { renderLayout } from "../terminal/terminal";
 import { renderLedger } from "../workspace/ledger";
 
@@ -76,6 +77,8 @@ function renderAll() {
   // A render takes every request made since the last one.
   tally("render");
   for (const c of causes) tally(`render.${c}`);
+  const covered = panelsCovered();
+  const drawSidebar = !covered || previewOnScreen() || menuNeedsSidebar(causes);
   causes.clear();
   settleModes();
   // App colors first: the sidebar's marks are inked against them.
@@ -88,15 +91,19 @@ function renderAll() {
   }
   // The last outside session ended: Other goes away, and the first project shows.
   if (S.selectedProject === OTHER && !worktreeLines(null).length) S.selectedProject = projectOrder()[0]?.name ?? null;
-  step("render.sidebar", renderSidebar);
-  step("render.selectbar", renderSelectBar);
-  step("render.layout", renderLayout);
-  step("render.ledger", renderLedger);
+  // A peek also reads the current row to check that its owner is still present.
+  if (drawSidebar) step("render.sidebar", renderSidebar);
+  else syncSidebar();
+  if (!covered) {
+    step("render.selectbar", renderSelectBar);
+    step("render.layout", renderLayout);
+  }
+  step("render.ledger", () => renderLedger(covered));
   step("render.modes", renderModes);
   step("render.themes", applyThemes);
   // Mission control's windows wear their panes' themes: a pick shows there too.
   step("render.backdrop", applyBackdrop);
-  step("render.header", renderHeader);
+  if (!covered) step("render.header", renderHeader);
   step("render.counts", renderCounts);
   step("render.tabs", applyTabOrder);
   // The current row may have changed: a preview whose row it no longer is ends.

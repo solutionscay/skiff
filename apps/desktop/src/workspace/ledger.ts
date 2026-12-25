@@ -51,6 +51,7 @@ import { still } from "../ui/motion";
 import { listen } from "@tauri-apps/api/event";
 import { keyLabel } from "../app/keys";
 import { render } from "../app/renderRequest";
+import { panelsCovered } from "../terminal/terminalRuntime";
 import { openSkiffAgent, projectSkipperOf, projectSkippers, skiffAgentSession } from "../app/skiffAgent";
 import { accent, place } from "../app/stateQueries";
 import { canSplitWith, showChild, splitChild } from "./skipperSplit";
@@ -240,7 +241,7 @@ export function startLedger() {
   void loadLedger();
   // The time to the next run moves with no change of the ledger. The same words draw nothing.
   setInterval(() => {
-    if (!document.hidden && drawn && scheduleTab()) renderLedger();
+    if (!document.hidden && drawn && scheduleTab() && !panelsCovered()) renderLedger();
   }, 30_000);
 }
 
@@ -540,7 +541,14 @@ function tabHead(panel: HTMLElement, tasks: number) {
 }
 
 /** Runs on each render, before the modes: shows, hides and fills the panel. */
-export function renderLedger() {
+export function renderLedger(covered = false) {
+  if (covered) {
+    const show = wanted() && !folded;
+    leavePage(show && scheduleTab() ? series : null);
+    drawn = false;
+    if (keys && !show) setKeys(false);
+    return;
+  }
   const panel = document.getElementById("ledger");
   if (!panel) return;
   const show = wanted();
