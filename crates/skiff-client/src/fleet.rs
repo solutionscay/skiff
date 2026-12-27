@@ -173,6 +173,9 @@ pub fn restart_rows(file: &Path, scope: &str, skipper: &SessionInfo, all: &[Sess
     }
     let mut db = ledger::open_write(file)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if fresh {
+        ledger::requeue_notices(&tx, scope, None)?;
+    }
     let mut owners = std::collections::BTreeMap::<String, Vec<String>>::new();
     for r in ledger::rows(&tx, "WHERE kind = 'handoff' AND project = ?1 AND state IN ('sent', 'blocked')", Some(&scope))? {
         let old = all.iter().find(|s| Some(s.id.as_str()) == r.pane_id.as_deref());

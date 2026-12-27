@@ -15,7 +15,7 @@ use skiff_core::{
 };
 
 use super::folder::{hash, past_agents, refresh, write_file, written};
-use crate::{Client, Coordinated, Coordinator};
+use crate::{ledger, Client, Coordinated, Coordinator};
 
 /// A project Skipper's `SKIPPER.md`: the project section only, as
 /// [`TEMPLATE`] is the base of every Skipper. `{{project}}`, `{{path}}`,
@@ -614,7 +614,14 @@ pub async fn open(c: &Client, how: Open) -> Result<Option<Coordinated>> {
             Coordinator { spec: Some(s), start: Some(start), resume, expect: None }
         }
     };
-    c.coordinator(ask).await
+    let found = c.coordinator(ask).await?;
+    if found.as_ref().is_some_and(|s| s.typed) {
+        let file = ledger::path()?;
+        if file.exists() {
+            ledger::requeue_notices(&ledger::open_write(&file)?, ledger::GRAND, None)?;
+        }
+    }
+    Ok(found)
 }
 
 /// A new session that runs `command` in `dir`, as the app's + menu starts one.

@@ -190,11 +190,7 @@ pub fn escalated(db: &Connection, ids: &[i64]) -> Result<()> {
 /// that is not processed, and that a Skipper of another generation took, is
 /// queued again. That Skipper's context is gone. Returns how many.
 pub fn requeue(db: &Connection, owner: &str, gen: i64) -> Result<usize> {
-    Ok(db.execute(
-        "UPDATE outbox SET delivered_at = NULL, repeats = NULL, next_at = NULL, told_gen = NULL
-         WHERE owner = ?1 AND delivered_at IS NOT NULL AND processed_at IS NULL AND told_gen IS NOT NULL AND told_gen <> ?2",
-        params![owner, gen],
-    )?)
+    skiff_client::ledger::requeue_notices(db, owner, Some(gen))
 }
 
 /// A Skipper of `owner` of a generation other than `gen` left its mark: its

@@ -414,6 +414,17 @@ pub fn open_write(file: &Path) -> Result<Connection> {
     Ok(db)
 }
 
+/// Give a replacement Skipper its open notices with a fresh repeat schedule.
+/// A watcher passes the current session generation to spare its own deliveries.
+/// A new agent started in the same shell has lost even those, so pass None.
+pub fn requeue_notices(db: &Connection, owner: &str, gen: Option<i64>) -> Result<usize> {
+    Ok(db.execute(
+        "UPDATE outbox SET delivered_at = NULL, repeats = NULL, next_at = NULL, told_gen = NULL
+         WHERE owner = ?1 AND delivered_at IS NOT NULL AND processed_at IS NULL AND (?2 IS NULL OR told_gen <> ?2)",
+        params![owner, gen],
+    )?)
+}
+
 /// The notes for `owner`, oldest first. No ledger yet gives none.
 pub fn notes(file: &Path, owner: &str) -> Result<Vec<(i64, String)>> {
     if !file.exists() {
