@@ -39,7 +39,7 @@
 .hp-name, .host-head-name { flex: 1; }
 .hp-act { align-self: stretch; border-left: 1px solid transparent; padding-inline: calc(12 * var(--u)); }
 .hp-foot { width: 100%; text-align: left; }
-.hp-foot:hover { background: var(--bg-panel); }
+.hp-foot:hover { background-image: linear-gradient(var(--hover), var(--hover)); }
 .hp-lines { white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); }
 .hp-error { color: var(--error); }
 .host-icon { display: inline-flex; color: var(--text-3); }
@@ -52,10 +52,12 @@
 .host-head .host-fold { flex: 1; text-align: left; }
 .host-tree.offline { opacity: .45; }
 .hosts-panel { background: var(--bg-raised); box-shadow: 0 calc(12 * var(--u)) calc(32 * var(--u)) var(--scrim); }
-.hosts-panel button, .host-head button { appearance: none; background: transparent; font: inherit; border: 0; }
+.hosts-panel button, .host-head button { appearance: none; background-color: transparent; font: inherit; border: 0; }
 .hosts-panel .hp-act { width: calc(108 * var(--u)); flex-shrink: 0; border-left: 1px solid transparent; }
 .hp-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .hp-title, .hp-state, .hp-time, .hp-error { font-size: calc(12px * var(--zoom, 1)); }
+.hp-time { font-variant-numeric: tabular-nums; }
+.hp-detail { border-bottom: 1px solid var(--rule); }
 .hp-title { color: var(--text-3); font-weight: 500; }
 .hp-title, .hp-foot, .hp-row { padding-left: calc(16 * var(--u)); }
 .hp-error, .hp-time { background: var(--bg-panel); padding-left: calc(50 * var(--u)); }
@@ -66,7 +68,6 @@
 .hosts-panel .hp-foot:last-child { border-radius: 0 0 calc(var(--radius-l) - 1px) calc(var(--radius-l) - 1px); }
 .host-more { visibility: hidden; }
 .host-head:is(:hover,:focus-within) .host-more { visibility: visible; }
-.hp-row:has(.hp-act:is(:hover,:focus-visible):not(:disabled)) { background: var(--bg-panel); box-shadow: inset 2px 0 0 var(--text-2); }
 
 .host-head .host-head-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .host-head .host-fold { min-width: 0; }
