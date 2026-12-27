@@ -9,6 +9,7 @@ import { ctxMenu } from "../ui/contextMenu";
 import { h } from "../ui/dom";
 import type { MenuEntry } from "../ui/menu";
 import { fleetSkipperName } from "../workspace/ledgerSchedules";
+import type { Target } from "../workspace/scheduleTarget";
 import { skipperFace } from "../workspace/skipperFace";
 import { treeSections } from "../workspace/tree";
 import { ALL_DAYS, every, fromCron, HOURS, hhmm, MINUTES, MON_FRI, toCron, WEEK, weekOf, withEvery, type When } from "./whenSentence";
@@ -150,9 +151,6 @@ function weekWords(days: number): string {
   return WEEK.filter(([n]) => days & (1 << n)).map(([, s]) => s).join(", ");
 }
 
-/** Who gets a schedule's task: a Skipper by its owner key, or a new session of a task type in a project. "" in either: not picked yet. */
-export type Target = { to: "skipper"; owner: string } | { to: "type"; project: string; type: string };
-
 interface ForOptions {
   mainName: string;
   /** The current Skipper's face. */
@@ -193,21 +191,6 @@ export function forSentence(now: Target, o: ForOptions): HTMLElement {
     pair(t("schedules.taskType"), pk("type", t("schedules.taskType"), now.type || t("schedules.chooseType"), types)),
   );
   return sent;
-}
-
-/** What keeps a target from its run. `missing`: the person did not pick it yet. A list that was not read says nothing. */
-export function targetFaults(x: Target): { text: string; missing: boolean }[] {
-  if (x.to === "skipper") return [];
-  const out: { text: string; missing: boolean }[] = [];
-  if (!x.project) out.push({ text: t("schedules.chooseProject"), missing: true });
-  else if (S.dataState === "ready" && ![...S.projects, ...S.closedProjects].some((p) => p.name === x.project)) out.push({ text: t("schedules.projectGone", { name: x.project }), missing: false });
-  if (!x.type) out.push({ text: t("schedules.chooseType"), missing: true });
-  else if (S.skiffAgent) {
-    const type = S.skiffAgent.tasks.find((y) => y.type === x.type);
-    if (!type) out.push({ text: t("schedules.typeGone", { name: x.type }), missing: false });
-    else if (type.error) out.push({ text: type.error, missing: false });
-  }
-  return out;
 }
 
 /** The Skipper picker: one list of every Skipper, running or not. Fire starts it. */

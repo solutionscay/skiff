@@ -19,7 +19,7 @@ import { hostInvoke } from "../app/hostCaps";
 import { render } from "../app/renderRequest";
 import { S } from "../app/state";
 import { skiffAgentName } from "../app/skiffAgent";
-import { forSentence, skipperChoices, targetFaults, whenSentence, type Target } from "../appearance/scheduleFields";
+import { forSentence, skipperChoices, whenSentence } from "../appearance/scheduleFields";
 import { fromCron, whenWords } from "../appearance/whenSentence";
 import { type MessageKey, t } from "../i18n";
 import { pageRoute, routeOf, withinHost, type HostRoute } from "../platform/invoke";
@@ -28,6 +28,7 @@ import { button, h, setHidden, setText } from "../ui/dom";
 import { BACK, failure, keepKeys, lead, moreButton, stateLine, tag, targetText, type ScheduleCtl } from "./ledgerSchedules";
 import { addSchedule, editSchedule, scheduleActs, textFlag } from "./scheduleActions";
 import { loadSchedules, scheduleError, schedules, targetProject, type Schedule } from "./scheduleStore";
+import { targetFaults, type Target } from "./scheduleTarget";
 import { skipperFace } from "./skipperFace";
 
 /** The page of a schedule that is not made yet. */
@@ -482,7 +483,10 @@ function update(v: View) {
   setField(v.name, value(p, "name"));
   fill(v, "nameError", p.error.name, () => [errorLine(p.error.name)]);
   const state = s && stateLine(s);
-  const failed = s ? failure(s, { on: p.on }) : [];
+  // A pick that is only missing shows in its picker. It is an error once a save or Run now needed it.
+  const faults = [...new Set([...(target ? targetFaults(target).filter((x) => !x.missing).map((x) => x.text) : []), ...(p.error.target ? [p.error.target] : [])])];
+  // What For shows already is not shown twice.
+  const failed = s ? failure(s, { on: p.on }).filter((x) => x.textContent !== faults.join(" ")) : [];
   fill(v, "state", [state?.outerHTML, failed.map((x) => x.textContent)], () => [state, ...failed]);
 
   const cron = value(p, "cron");
@@ -511,8 +515,6 @@ function update(v: View) {
     return [label(t("schedules.command")), h("div", "sp-code", s.command), h("div", "sp-note", [gate, t("schedules.seconds", { n: String(s.timeout ?? 600) })].filter(Boolean).join(" · "))];
   });
 
-  // A pick that is only missing shows in its picker. It is an error once a save or Run now needed it.
-  const faults = [...new Set([...(target ? targetFaults(target).filter((x) => !x.missing).map((x) => x.text) : []), ...(p.error.target ? [p.error.target] : [])])];
   fill(v, "owner", [s?.target, s?.pane, s?.project, s?.command, target, faults], () => {
     if (s && !s.target) return [];
     if (target)

@@ -41,7 +41,7 @@ async function act(st: SchedulesState, ctx: SchedulesCtx, s: Schedule, a: Schedu
     await scheduleAct(s, a, on);
     st.error = null;
   } catch (e) {
-    st.error = String(e);
+    st.error = e instanceof Error ? e.message : String(e);
   }
   ctx.render();
 }
