@@ -9,7 +9,14 @@ interface Size { width: number; height: number }
 
 /** The same xterm internals used by FitAddon, kept at this boundary. */
 interface FitCore {
-  _renderService: { dimensions: { css: { cell: Size } }; clear(): void };
+  _renderService: {
+    dimensions: { css: { cell: Size } };
+    clear(): void;
+    _isPaused?: boolean;
+    _needsFullRefresh?: boolean;
+    _pausedResizeTask?: { flush(): void };
+    _renderRows?(start: number, end: number): void;
+  };
   _charSizeService: { hasValidSize: boolean; measure(): void };
 }
 const coreOf = (term: Terminal) => (term as unknown as { _core: FitCore })._core;
@@ -100,8 +107,23 @@ export class TerminalFitter {
 
 /** Keep FitAddon's full renderer clear, with no second geometry or character read. */
 export function resizeTerminal(term: Terminal, grid: Pick<Grid, "cols" | "rows">) {
-  if (term.cols === grid.cols && term.rows === grid.rows) return;
   const core = coreOf(term);
+  const render = core._renderService;
+  // A pane moved out of the hidden park fits in ResizeObserver before xterm's
+  // IntersectionObserver unpauses its renderer. Without this, handleResize
+  // defers the screen and canvas resize until the next frame, shifting margins.
+  const resumed = !!render._isPaused;
+  if (resumed) {
+    render._isPaused = false;
+    render._pausedResizeTask?.flush();
+  }
+  if (term.cols === grid.cols && term.rows === grid.rows) {
+    if (resumed && render._needsFullRefresh) {
+      render._needsFullRefresh = false;
+      render._renderRows?.(0, grid.rows - 1);
+    }
+    return;
+  }
   const chars = core._charSizeService;
   const measure = chars.measure;
   // xterm's synchronous resize measures the same character again after reflow.
@@ -109,9 +131,12 @@ export function resizeTerminal(term: Terminal, grid: Pick<Grid, "cols" | "rows">
   // method even on failure, so xterm's font and DPR listeners keep working.
   chars.measure = () => {};
   try {
-    core._renderService.clear();
+    render.clear();
     term.resize(grid.cols, grid.rows);
   } finally {
     chars.measure = measure;
   }
+  // ResizeObserver runs after rAF, before paint. Paint the resized grid now so
+  // the new canvas is not blank for one frame.
+  render._renderRows?.(0, grid.rows - 1);
 }

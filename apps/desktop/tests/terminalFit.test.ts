@@ -138,6 +138,41 @@ test("pane fits share one frame, read before writes and reuse observer sizes and
   assert.equal(p.term._core._charSizeService.measure, measure);
 });
 
+test("resizeTerminal unpauses a parked renderer before resize and paints the new grid", () => {
+  const fitter = moduleFromSource("../src/terminal/terminalFit.ts", {}, { console }, "");
+  const log: string[] = [];
+  const render = {
+    dimensions: { css: { cell: { width: 7, height: 17 } } },
+    _isPaused: true,
+    _needsFullRefresh: false,
+    _pausedResizeTask: { flush() { log.push("flush"); } },
+    clear() { log.push("clear"); },
+    _renderRows(start: number, end: number) { log.push(`render:${start}-${end}`); },
+  };
+  const term = {
+    cols: 81,
+    rows: 34,
+    _core: { _renderService: render, _charSizeService: { hasValidSize: true, measure() {} } },
+    resize(cols: number, rows: number) {
+      assert.equal(render._isPaused, false);
+      log.push(`resize:${cols}x${rows}`);
+      term.cols = cols;
+      term.rows = rows;
+    },
+  };
+  fitter.resizeTerminal(term, { cols: 120, rows: 34 });
+  assert.deepEqual(log, ["flush", "clear", "resize:120x34", "render:0-33"]);
+
+  // A parked pane with a deferred option resize at the same grid still flushes and paints.
+  log.length = 0;
+  render._isPaused = true;
+  render._needsFullRefresh = true;
+  fitter.resizeTerminal(term, { cols: 120, rows: 34 });
+  assert.equal(render._isPaused, false);
+  assert.equal(render._needsFullRefresh, false);
+  assert.deepEqual(log, ["flush", "render:0-33"]);
+});
+
 test("WebGL waits for the split and keys, but live draws cannot delay visible panes or warm-up", () => {
   const loads: string[] = [];
   let output!: { onmessage(data: Uint8Array): void };
