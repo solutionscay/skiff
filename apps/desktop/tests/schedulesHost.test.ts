@@ -65,22 +65,37 @@ test("a Host that went away gets no call, and neither does the one on screen", a
 
 test("a save from a schedule's page keeps what the page does not edit", async () => {
   const t = twoHosts();
-  const { fieldFlags } = moduleFromSource("../src/workspace/schedulePage.ts", {
-    "../app/hostCaps": {}, "../app/renderRequest": {}, "../app/skiffAgent": { skiffAgentName: () => "Admiral" },
+  const { fieldFlags, targetFlags } = moduleFromSource("../src/workspace/schedulePage.ts", {
+    "../app/hostCaps": {}, "../app/renderRequest": {}, "../app/state": {}, "../app/skiffAgent": { skiffAgentName: () => "Admiral" },
     "../appearance/scheduleFields": { skipperChoices: () => [{ scope: "api", arg: "project:api", name: "api Skipper" }] },
     "../appearance/whenSentence": {}, "../i18n": {}, "../platform/invoke": t.invoke, "../ui/controls": {}, "../ui/dom": {},
     "./ledgerSchedules": {}, "./scheduleActions": t.acts, "./scheduleStore": {}, "./skipperFace": {},
   }, { Map, Set, Error, document: { addEventListener() {} }, window: { addEventListener() {} } }, "");
-  // `skiff schedule edit` keeps each field it gets no flag for: the command, its gate and time limit, a type or pane target.
-  for (const [field, value] of [["name", "daily"], ["cron", "0 9 * * *"], ["owner", "api"], ["text", "- one\n-"]]) {
-    const done = t.acts.editSchedule(s, fieldFlags(field, value), t.a);
+  // `skiff schedule edit` keeps each field it gets no flag for: the command, its gate and time limit, a pane target.
+  const fresh = { to: "type", project: "web", type: "review" };
+  const skipper = { to: "skipper", owner: "api" };
+  for (const flags of [
+    ...[["name", "daily"], ["cron", "0 9 * * *"], ["text", "- one\n-"]].map(([field, value]) => fieldFlags(field, value)),
+    // A target goes whole, in one call. Back to a Skipper clears the fresh pane's project.
+    targetFlags(fresh, "skipper", false),
+    targetFlags(skipper, "type", false),
+    targetFlags(skipper, "skipper", false),
+    // The project is also the command's folder: no change of target touches it.
+    targetFlags(fresh, "skipper", true),
+    targetFlags(skipper, "type", true),
+  ]) {
+    const done = t.acts.editSchedule(s, flags, t.a);
     t.answer();
     await done;
   }
   assert.deepEqual(t.sent.filter((x) => x.startsWith("schedule_call")), [
     "schedule_call edit u1 --name=daily @A",
     "schedule_call edit u1 --cron 0 9 * * * @A",
-    "schedule_call edit u1 --skipper project:api @A",
     "schedule_call edit u1 --text=- one\n-\n @A",
+    "schedule_call edit u1 --to type --project=web --type=review @A",
+    "schedule_call edit u1 --to skipper --skipper project:api --project= @A",
+    "schedule_call edit u1 --to skipper --skipper project:api @A",
+    "schedule_call edit u1 --to type --type=review @A",
+    "schedule_call edit u1 --to skipper --skipper project:api @A",
   ]);
 });

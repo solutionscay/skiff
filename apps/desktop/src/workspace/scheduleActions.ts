@@ -77,6 +77,6 @@ export const editSchedule = (s: Schedule, flags: string[], on: HostRoute | null)
 /** The flag of a task's text. One word with its value, so text can start with "-". The line break keeps a lone "-" from reading stdin. */
 export const textFlag = (text: string) => `--text=${text}\n`;
 
-/** Makes a schedule that gives its task to a Skipper. Its text goes in the same call: no run starts without it. */
-export const addSchedule = (d: { name: string; cron: string; skipper: string; text?: string }, on: HostRoute | null) =>
-  scheduleCall(["add", d.name, "--cron", d.cron, "--to", "skipper", "--skipper", d.skipper, ...(d.text === undefined ? [] : [textFlag(d.text)])], on);
+/** Makes a schedule. `target`: the flags that say who gets its task. Its text goes in the same call: no run starts without it. */
+export const addSchedule = (d: { name: string; cron: string; target: string[]; text?: string }, on: HostRoute | null) =>
+  scheduleCall(["add", d.name, "--cron", d.cron, ...d.target, ...(d.text === undefined ? [] : [textFlag(d.text)])], on);

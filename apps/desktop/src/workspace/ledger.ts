@@ -568,7 +568,7 @@ export function renderLedger(covered = false) {
     return;
   }
   rowContext = presentationKey();
-  const sig = JSON.stringify([projectionKey(), rowContext, scopeLabel(), filter(), loaded, error, splitChild(), tab, series, scheduleGeneration, scheduleActGeneration, pageGeneration, scheduleTab() ? scheduleClock() : "", pageRoute()?.entry, hostCan("schedules")]);
+  const sig = JSON.stringify([projectionKey(), rowContext, scopeLabel(), filter(), loaded, error, splitChild(), tab, series, scheduleGeneration, scheduleActGeneration, pageGeneration, scheduleTab() ? [scheduleClock(), S.dataState, S.skiffAgent?.tasks] : "", pageRoute()?.entry, hostCan("schedules")]);
   let list = panel.querySelector<HTMLElement>(".lg-list");
   let need = panel.querySelector<HTMLElement>(".lg-need");
   const fold = panel.querySelector<HTMLElement>(".lg-head .lg-fold");

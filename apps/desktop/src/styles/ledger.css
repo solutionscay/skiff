@@ -204,6 +204,9 @@ body.ledger-keys .cell.focused::after { display: none; }
 /* The sentence: its words, and each value a soft rounded button. A narrow panel breaks it between two of them. */
 .sp .sent { height: auto; flex-wrap: wrap; gap: calc(6 * var(--u)); padding: 0; overflow: visible; font-size: calc(14px * var(--zoom, 1)); color: var(--text-2); }
 .sp .pk { min-height: calc(28 * var(--u)); max-width: 100%; padding: 0 calc(10 * var(--u)); border: 0; border-radius: var(--radius); background: var(--btn-fill); font: 500 calc(14px * var(--zoom, 1)) var(--font); font-variant-numeric: tabular-nums; }
+.sp .sent-pair { display: inline-flex; align-items: center; gap: calc(6 * var(--u)); max-width: 100%; }
+.sp .sent-pair > .sent-w { flex: none; }
+.sp .sent-v { color: var(--text); font-weight: 500; }
 .sp .pk:is(:hover, .open) { background: var(--btn-fill-2); }
 .sp .sent-cron { flex: 1 1 calc(160 * var(--u)); min-width: 0; height: calc(28 * var(--u)); padding: 0 calc(10 * var(--u)); border: 0; border-radius: var(--radius); background: var(--field); color: var(--text); font: calc(13px * var(--zoom, 1)) var(--mono); }
 .sp .sent-cron:focus { outline: 1px solid var(--text-3); outline-offset: -1px; }
