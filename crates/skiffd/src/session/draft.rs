@@ -27,6 +27,8 @@ enum Key {
     Cancel,
     /// A lone Esc.
     Esc,
+    /// Unmodified Left, Right, Home or End.
+    Move,
     /// A focus or mouse report: no key.
     Report,
     /// Anything else: its effect on the line is not known.
@@ -92,7 +94,9 @@ impl Line {
                 }
             }
             (Chars(n) | Backslash(n), Key::Erase) => Chars(n.saturating_sub(1)),
-            (Chars(0), Key::Esc) => Line::EMPTY,
+            // Movement cannot recall history. On a nonempty line it makes
+            // the cursor position unknown, so keep the draft until submit.
+            (Chars(0), Key::Esc | Key::Move) => Line::EMPTY,
             _ => Unknown,
         }
     }
@@ -129,6 +133,11 @@ fn escape(data: &[u8]) -> (usize, Key) {
             None => data.len(),
         };
         return (len, Key::Other);
+    }
+    match data {
+        [0x1b, b'[' | b'O', b'C' | b'D' | b'H' | b'F', ..] => return (3, Key::Move),
+        [0x1b, b'[', b'1' | b'4' | b'7' | b'8', b'~', ..] => return (4, Key::Move),
+        _ => {}
     }
     match data.get(1) {
         None => (1, Key::Esc),

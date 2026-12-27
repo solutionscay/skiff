@@ -540,7 +540,9 @@ mod tests {
         pool.write(&info.id, b"\x7f", Terminal).unwrap();
         assert!(!draft(), "erased to empty");
         pool.write(&info.id, b"\x1b[D", Terminal).unwrap();
-        assert!(draft(), "an arrow: unknown");
+        assert!(!draft(), "Left on an empty line");
+        pool.write(&info.id, b"\x1b[A", Terminal).unwrap();
+        assert!(draft(), "Up may recall history");
         pool.write(&info.id, b"\r", Terminal).unwrap();
         assert!(!draft(), "sent");
         pool.write(&info.id, b"half", Terminal).unwrap();
