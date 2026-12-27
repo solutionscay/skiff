@@ -358,13 +358,15 @@ pub(super) fn read(file: &Path, host_id: HostId, from: u64, to: u64, min_ms: u64
     // oldest rows until the sessions, their states at the start and the
     // window fit. Each pass drops at least one group, so it ends.
     let mut prior = priors(&tx, &sessions, covered)?;
+    let mut sizes: Vec<usize> = window.iter().map(|t| size(t) + 1).collect();
+    let mut window_bytes: usize = sizes.iter().sum();
     loop {
         let fixed = size(&sessions) + size(&prior);
-        let sizes: Vec<usize> = window.iter().map(|t| size(t) + 1).collect();
-        let mut total: usize = sizes.iter().sum::<usize>() + fixed;
+        let mut total = window_bytes + fixed;
         if total <= bytes || window.is_empty() {
             break;
         }
+        let before = window.len();
         covered = cut_oldest(&mut window, covered, |g| {
             let over = total > bytes;
             if over {
@@ -372,6 +374,10 @@ pub(super) fn read(file: &Path, host_id: HostId, from: u64, to: u64, min_ms: u64
             }
             over
         });
+        let dropped = before - window.len();
+        if dropped > 0 {
+            window_bytes -= sizes.drain(..dropped).sum::<usize>();
+        }
         sessions.retain(|s| s.ended_at.is_none_or(|e| e >= covered));
         prior = priors(&tx, &sessions, covered)?;
     }
