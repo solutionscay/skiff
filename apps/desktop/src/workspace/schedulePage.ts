@@ -7,8 +7,9 @@
  * is kept by schedule and Host, apart from the elements: a refresh, the way
  * back, another tab, a folded panel or another Host never loses it. A field
  * saves when the person leaves it, a pick saves at once, one call at a time.
- * A save sends only the field that changed, so the command, the gate and the
- * target from `skiff schedule` stay as they are. A failed save leaves the
+ * A save sends only the field that changed, so the command, the gate and a
+ * pane target from `skiff schedule` stay as they are. Who gets the task is one
+ * field: its kind and its picks go in one call, once all are picked. A failed save leaves the
  * draft in its field with the CLI's line under it, and it goes again the next
  * time the person leaves the field.
  *
@@ -16,23 +17,33 @@
  */
 import { hostInvoke } from "../app/hostCaps";
 import { render } from "../app/renderRequest";
+import { S } from "../app/state";
 import { skiffAgentName } from "../app/skiffAgent";
-import { skipperChoices, skipperPicker, whenSentence } from "../appearance/scheduleFields";
+import { forSentence, skipperChoices, whenSentence } from "../appearance/scheduleFields";
 import { fromCron, whenWords } from "../appearance/whenSentence";
 import { type MessageKey, t } from "../i18n";
-import { pageRoute, type HostRoute } from "../platform/invoke";
+import { pageRoute, routeOf, withinHost, type HostRoute } from "../platform/invoke";
 import { smallButton } from "../ui/controls";
 import { button, h, setHidden, setText } from "../ui/dom";
 import { BACK, failure, keepKeys, lead, moreButton, stateLine, tag, targetText, type ScheduleCtl } from "./ledgerSchedules";
 import { addSchedule, editSchedule, scheduleActs, textFlag } from "./scheduleActions";
 import { loadSchedules, scheduleError, schedules, targetProject, type Schedule } from "./scheduleStore";
+import { targetFaults, type Target } from "./scheduleTarget";
 import { skipperFace } from "./skipperFace";
 
 /** The page of a schedule that is not made yet. */
 export const NEW = "new";
 
-type Field = "name" | "cron" | "owner" | "text";
-const FIELDS: Field[] = ["name", "cron", "owner", "text"];
+/** `target` holds a Target as text (`packed`). */
+type Field = "name" | "cron" | "target" | "text";
+const FIELDS: Field[] = ["name", "cron", "target", "text"];
+
+/** A target as one draft value. The same target always gives the same text. */
+const packed = (x: Target) => JSON.stringify(x.to === "skipper" ? [x.to, x.owner] : [x.to, x.project, x.type]);
+function unpacked(text: string): Target {
+  const [to, a, b] = JSON.parse(text) as [Target["to"], string, string];
+  return to === "skipper" ? { to, owner: a } : { to, project: a, type: b };
+}
 
 interface Page {
   uid: string;
@@ -56,6 +67,8 @@ interface Page {
   making: boolean;
   /** The person picked Custom for When. */
   custom: boolean;
+  /** The last target of each kind: a change of kind and back keeps the picks. */
+  kept: Partial<Record<Target["to"], string>>;
 }
 
 const pages = new Map<string, Page>();
@@ -67,7 +80,7 @@ const keyOf = (uid: string, on: HostRoute | null) => `${on?.entry ?? ""} ${uid}`
 function pageOf(uid: string, on: HostRoute | null, s: Schedule | null, owner: string): Page {
   const k = keyOf(uid, on);
   let p = pages.get(k);
-  if (!p) pages.set(k, (p = { uid, on, s, draft: s ? {} : { name: "", cron: "0 9 * * *", owner, text: "" }, sent: {}, error: {}, text: null, read: 0, readFor: null, queue: new Set(), saving: null, making: false, custom: false }));
+  if (!p) pages.set(k, (p = { uid, on, s, draft: s ? {} : { name: "", cron: "0 9 * * *", target: packed({ to: "skipper", owner }), text: "" }, sent: {}, error: {}, text: null, read: 0, readFor: null, queue: new Set(), saving: null, making: false, custom: false, kept: {} }));
   if (s) p.s = s;
   p.on = on;
   return p;
@@ -79,11 +92,26 @@ function saved(p: Page, f: Field): string {
   if (!s) return "";
   const sent = p.sent[f];
   if (sent?.s === s) return sent.value;
-  return { name: s.name, cron: s.cron, owner: s.owner ?? "grand", text: p.text ?? "" }[f];
+  if (f === "target") return s.target === "skipper" ? packed({ to: "skipper", owner: s.owner ?? "grand" }) : s.target === "type" ? packed({ to: "type", project: s.project ?? "", type: s.type ?? "" }) : "";
+  return { name: s.name, cron: s.cron, text: p.text ?? "" }[f];
 }
 
 /** The value on the page. */
 const value = (p: Page, f: Field): string => p.draft[f] ?? saved(p, f);
+
+/** The target on the page. Null: a named pane or no agent step, which the page does not change. */
+function targetOf(p: Page): Target | null {
+  const v = value(p, "target");
+  if (!v) return null;
+  const x = unpacked(v);
+  return x.to === "type" && p.s?.command ? { ...x, project: p.s.project ?? "" } : x;
+}
+
+/** Reads the lists of the page's own Host: a save can run after a change of Host. */
+function onHost<T>(p: Page, read: () => T): T {
+  const live = p.on && routeOf(p.on.entry);
+  return live ? withinHost(live, read) : read();
+}
 
 /** The rule of `skiff schedule` for a name. */
 const NAME = /^[A-Za-z0-9][\w.-]{0,59}$/;
@@ -91,13 +119,34 @@ const nameError = (name: string) => (NAME.test(name) ? null : t("schedules.badNa
 
 const skipperArg = (scope: string) => skipperChoices(skiffAgentName()).find((x) => x.scope === scope)?.arg ?? scope;
 
-/** The one flag that a changed field sends. */
-export function fieldFlags(f: Field, v: string): string[] {
+/**
+ * The flags of a whole target. `was`: the target that it replaces. A command
+ * runs in the schedule's project, so with one the project stays as it is.
+ */
+export function targetFlags(x: Target, was: Target["to"] | null, command: boolean): string[] {
+  if (x.to === "type") return ["--to", "type", ...(command ? [] : [`--project=${x.project}`]), `--type=${x.type}`];
+  // The CLI keeps the project of the fresh pane unless it is cleared.
+  return ["--to", "skipper", "--skipper", skipperArg(x.owner), ...(was === "type" && !command ? ["--project="] : [])];
+}
+
+/** The one flag that a changed text field sends. */
+export function fieldFlags(f: Exclude<Field, "target">, v: string): string[] {
   if (f === "name") return [`--name=${v}`];
   if (f === "cron") return ["--cron", v];
-  if (f === "owner") return ["--skipper", skipperArg(v)];
   return [textFlag(v)];
 }
+
+function flagsOf(p: Page, f: Field, v: string): string[] {
+  if (f !== "target") return fieldFlags(f, v);
+  const was = saved(p, "target");
+  return onHost(p, () => targetFlags(targetOf(p)!, was ? unpacked(was).to : null, !!p.s?.command));
+}
+
+/** Why the target cannot be saved, or null. */
+const targetError = (p: Page): string | null => {
+  const x = targetOf(p);
+  return (x && onHost(p, () => targetFaults(x))[0]?.text) ?? null;
+};
 
 function redraw(p: Page) {
   pageGeneration++;
@@ -127,19 +176,19 @@ async function drain(p: Page) {
     p.queue.delete(f);
     const typed = p.draft[f];
     if (typed === undefined || !p.s) continue;
-    const v = f === "cron" ? typed.trim().replace(/\s+/g, " ") : f === "owner" ? typed : typed.trim();
+    const v = f === "cron" ? typed.trim().replace(/\s+/g, " ") : f === "target" ? typed : typed.trim();
     if (v === saved(p, f).trim()) {
       delete p.draft[f];
       delete p.error[f];
       continue;
     }
-    const bad = f === "name" ? nameError(v) : null;
+    const bad = f === "name" ? nameError(v) : f === "target" ? targetError(p) : null;
     if (bad) {
       p.error[f] = bad;
       continue;
     }
     try {
-      await editSchedule(p.s, fieldFlags(f, v), p.on);
+      await editSchedule(p.s, flagsOf(p, f, v), p.on);
     } catch (e) {
       p.error[f] = e instanceof Error ? e.message : String(e);
       continue;
@@ -155,12 +204,12 @@ async function drain(p: Page) {
   }
 }
 
-/** Saves what is open on this schedule. True: the Host has the task and its Skipper as the page shows them. Run now waits for it. */
+/** Saves what is open on this schedule. True: the Host has the task and its target as the page shows them. Run now waits for it. */
 export async function settled(s: Schedule, on: HostRoute | null): Promise<boolean> {
   const p = pages.get(keyOf(s.uid, on));
   if (!p) return true;
   await save(p, FIELDS);
-  return p.draft.text === undefined && p.draft.owner === undefined;
+  return p.draft.text === undefined && p.draft.target === undefined;
 }
 
 /** The line of a save that failed, for the schedule's row in the list. */
@@ -203,11 +252,16 @@ async function make(p: Page, opened: (uid: string | null) => void) {
     p.error.name = bad;
     return redraw(p);
   }
+  const fault = targetError(p);
+  if (fault) {
+    p.error.target = fault;
+    return redraw(p);
+  }
   p.making = true;
   delete p.error.name;
   redraw(p);
   try {
-    await addSchedule({ name, cron: value(p, "cron"), skipper: skipperArg(value(p, "owner")), text: value(p, "text").trim() }, p.on);
+    await addSchedule({ name, cron: value(p, "cron"), target: targetFlags(targetOf(p)!, null, false), text: value(p, "text").trim() }, p.on);
   } catch (e) {
     p.making = false;
     p.error.name = e instanceof Error ? e.message : String(e);
@@ -346,15 +400,31 @@ function errorLine(text: string | undefined): HTMLElement | null {
   return e;
 }
 
-/** A pick is a change of its own: the draft shows at once and saves at once. */
-function picked(v: View, f: "cron" | "owner", next: string, id: string): Promise<void> {
+/** A pick is a change of its own: the draft shows at once and saves at once. A target with a pick to go waits for it. */
+function picked(v: View, f: "cron" | "target", next: string, id: string): Promise<void> {
   v.p.draft[f] = next;
+  if (f === "target") delete v.p.error.target;
   v.shows.delete(id);
   update(v);
   const el = v.body.querySelector<HTMLElement>(`[data-part="${id}"]`)!;
   focusPick(el, v.body.dataset.pick ?? "");
-  void save(v.p, [f]);
+  if (f === "cron" || !targetError(v.p)) void save(v.p, [f]);
   return Promise.resolve();
+}
+
+/** The other kind of target, with its last picks. A new fresh pane takes the project of the panel's filter. */
+function changeKind(v: View, to: Target["to"]) {
+  const { p, c } = v;
+  const now = targetOf(p)!;
+  if (now.to === to) return;
+  p.kept[now.to] = packed(now);
+  const was = saved(p, "target");
+  const next =
+    p.kept[to] ??
+    (was && unpacked(was).to === to
+      ? was
+      : packed(to === "skipper" ? { to, owner: c.owner } : { to, project: S.projects.find((x) => x.name === c.owner)?.name ?? "", type: "" }));
+  void picked(v, "target", next, "owner");
 }
 
 /** The cron line of a Custom schedule. It saves when the person leaves it. */
@@ -381,7 +451,7 @@ function update(v: View) {
 
   // The bar: Create on a new schedule, else its actions.
   const acts = s ? scheduleActs(s, p.on) : null;
-  const ready = !!value(p, "name").trim() && !!value(p, "text").trim() && !p.making;
+  const ready = !!value(p, "name").trim() && !!value(p, "text").trim() && !p.making && !targetError(p);
   const sig = JSON.stringify([s?.uid, acts?.runNow, acts?.pause, ready, c.menuOf]);
   if (v.shows.get("bar") !== sig) {
     v.shows.set("bar", sig);
@@ -404,15 +474,19 @@ function update(v: View) {
     (box.children[at] as HTMLElement | undefined)?.focus();
   }
 
-  const owner = value(p, "owner");
-  const scope = owner === "grand" ? null : owner;
-  const toSkipper = !s || s.target === "skipper";
+  const target = targetOf(p);
+  const scope = target?.to === "skipper" && target.owner !== "grand" ? target.owner : null;
   // The face follows the pick at once.
-  fill(v, "face", [toSkipper ? owner : null, s?.target, s?.type, s?.project, s?.command], () => [toSkipper ? skipperFace(scope, 48) : lead(s!)]);
+  fill(v, "face", [target, s?.target, s?.project, s?.command], () => [
+    target?.to === "skipper" ? skipperFace(scope, 48) : lead(target ? ({ ...s, target: "type", project: target.project, type: target.type } as Schedule) : s!),
+  ]);
   setField(v.name, value(p, "name"));
   fill(v, "nameError", p.error.name, () => [errorLine(p.error.name)]);
   const state = s && stateLine(s);
-  const failed = s ? failure(s, { on: p.on }) : [];
+  // A pick that is only missing shows in its picker. It is an error once a save or Run now needed it.
+  const faults = [...new Set([...(target ? targetFaults(target).filter((x) => !x.missing).map((x) => x.text) : []), ...(p.error.target ? [p.error.target] : [])])];
+  // What For shows already is not shown twice.
+  const failed = s ? failure(s, { on: p.on }).filter((x) => x.textContent !== faults.join(" ")) : [];
   fill(v, "state", [state?.outerHTML, failed.map((x) => x.textContent)], () => [state, ...failed]);
 
   const cron = value(p, "cron");
@@ -441,9 +515,21 @@ function update(v: View) {
     return [label(t("schedules.command")), h("div", "sp-code", s.command), h("div", "sp-note", [gate, t("schedules.seconds", { n: String(s.timeout ?? 600) })].filter(Boolean).join(" · "))];
   });
 
-  fill(v, "owner", [s?.target, s?.type, s?.pane, s?.project, owner, p.error.owner], () => {
+  fill(v, "owner", [s?.target, s?.pane, s?.project, s?.command, target, faults], () => {
     if (s && !s.target) return [];
-    if (toSkipper) return [label(t("schedules.for")), skipperPicker(owner, skiffAgentName(), (x) => void picked(v, "owner", x.scope, "owner"), skipperFace(scope, 20)), errorLine(p.error.owner)];
+    if (target)
+      return [
+        label(t("schedules.for")),
+        forSentence(target, {
+          mainName: skiffAgentName(),
+          face: skipperFace(scope, 20),
+          fixedProject: !!s?.command,
+          fresh: !s?.command || !!s.project,
+          kind: (to) => changeKind(v, to),
+          pick: (next) => void picked(v, "target", packed(next), "owner"),
+        }),
+        ...faults.map(errorLine),
+      ];
     const line = h("div", "sp-plain");
     line.append(...[tag(targetProject(s!)), h("span", "", targetText(s!))].filter((x): x is HTMLElement => !!x));
     return [label(t("schedules.for")), line];

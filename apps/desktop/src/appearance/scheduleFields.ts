@@ -1,13 +1,15 @@
 /**
- * The pickers of a schedule's page: the When sentence and the Skipper. A
- * picker shows its value as text, and a click opens the app menu.
+ * The pickers of a schedule's page: the When sentence, and who gets the task.
+ * A picker shows its value as text, and a click opens the app menu.
  */
 import { skipperWord } from "../app/skiffAgent";
 import { type MessageKey, t } from "../i18n";
+import { S } from "../app/state";
 import { ctxMenu } from "../ui/contextMenu";
 import { h } from "../ui/dom";
 import type { MenuEntry } from "../ui/menu";
 import { fleetSkipperName } from "../workspace/ledgerSchedules";
+import type { Target } from "../workspace/scheduleTarget";
 import { skipperFace } from "../workspace/skipperFace";
 import { treeSections } from "../workspace/tree";
 import { ALL_DAYS, every, fromCron, HOURS, hhmm, MINUTES, MON_FRI, toCron, WEEK, weekOf, withEvery, type When } from "./whenSentence";
@@ -149,16 +151,56 @@ function weekWords(days: number): string {
   return WEEK.filter(([n]) => days & (1 << n)).map(([, s]) => s).join(", ");
 }
 
-/** The Skipper picker: one list of every Skipper, running or not. Fire starts it. */
-export function skipperPicker(o: string, mainName: string, pick: (x: SkipperChoice) => void, face?: HTMLElement): HTMLElement {
+interface ForOptions {
+  mainName: string;
+  /** The current Skipper's face. */
+  face?: HTMLElement;
+  /** A command runs in the schedule's project, so that project stays. */
+  fixedProject: boolean;
+  /** The schedule can go to a fresh pane. */
+  fresh: boolean;
+  /** The other kind of target. */
+  kind: (to: Target["to"]) => void;
+  pick: (next: Target) => void;
+}
+
+/** The For sentence: Skipper or Fresh pane, then the pickers of that kind. */
+export function forSentence(now: Target, o: ForOptions): HTMLElement {
   const sent = h("div", "sent");
+  const kinds = (): MenuEntry[] => [
+    choice(t("schedules.skipperScope"), now.to === "skipper", () => o.kind("skipper")),
+    { ...choice(t("schedules.freshPane"), now.to === "type", () => o.kind("type")), disabled: !o.fresh && now.to !== "type" },
+  ];
+  sent.append(pk("to", t("schedules.for"), t(now.to === "skipper" ? "schedules.skipperScope" : "schedules.freshPane"), kinds));
+  if (now.to === "skipper") {
+    sent.append(skipperPick(now.owner, o.mainName, (x) => o.pick({ to: "skipper", owner: x.scope }), o.face));
+    return sent;
+  }
+  const list = (items: MenuEntry[], none: string): MenuEntry[] => (items.length ? items : [{ label: none, disabled: true }]);
+  const projects = () => list(S.projects.map((p) => choice(p.name, p.name === now.project, () => o.pick({ ...now, project: p.name }))), t("schedules.noProjects"));
+  // A type with an error starts nothing.
+  const types = () => list((S.skiffAgent?.tasks ?? []).filter((x) => !x.error).map((x) => choice(x.type, x.type === now.type, () => o.pick({ ...now, type: x.type }))), t("schedules.noTypes"));
+  // A narrow panel breaks the line between the parts, not between a word and its picker.
+  const pair = (label: string, value: HTMLElement) => {
+    const el = h("span", "sent-pair");
+    el.append(word(label), value);
+    return el;
+  };
+  sent.append(
+    pair(t("schedules.project"), o.fixedProject ? word(now.project, "sent-v") : pk("project", t("schedules.project"), now.project || t("schedules.chooseProject"), projects)),
+    pair(t("schedules.taskType"), pk("type", t("schedules.taskType"), now.type || t("schedules.chooseType"), types)),
+  );
+  return sent;
+}
+
+/** The Skipper picker: one list of every Skipper, running or not. Fire starts it. */
+function skipperPick(o: string, mainName: string, pick: (x: SkipperChoice) => void, face?: HTMLElement): HTMLElement {
   const skippers = skipperChoices(mainName);
   const shows = skippers.find((x) => x.scope === o)?.name ?? skipperName(mainName, o);
   // The face takes the check's place: the current Skipper gets the bar.
   const item = (x: SkipperChoice): MenuEntry => ({ label: x.name, current: x.scope === o, glyph: skipperFace(x.scope === "grand" ? null : x.scope, 16), run: () => pick(x) });
   const groups = [skippers.filter((x) => x.scope === "grand"), skippers.filter((x) => x.scope.startsWith("fleet:")), skippers.filter((x) => x.scope !== "grand" && !x.scope.startsWith("fleet:"))].filter((g) => g.length);
-  sent.append(pk("owner", t("schedules.skipperScope"), shows, () => groups.flatMap((g, i): MenuEntry[] => [...(i ? [{ sep: true as const }] : []), ...g.map(item)]), { glyph: face }));
-  return sent;
+  return pk("owner", t("schedules.skipperScope"), shows, () => groups.flatMap((g, i): MenuEntry[] => [...(i ? [{ sep: true as const }] : []), ...g.map(item)]), { glyph: face });
 }
 
 /** A Skipper the agent step can go to. `scope`: the owner key the ledger keeps. `arg`: what `--skipper` takes. */

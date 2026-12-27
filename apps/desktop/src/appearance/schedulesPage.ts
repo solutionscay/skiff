@@ -14,6 +14,7 @@ import { whenWords } from "./whenSentence";
 import { lastWord, tag, targetText } from "../workspace/ledgerSchedules";
 import { dateTime, parseUtc } from "../i18n/time";
 import { confirmDelete, scheduleAct, scheduleActs, type ScheduleAct } from "../workspace/scheduleActions";
+import { settled, unsaved } from "../workspace/schedulePage";
 import { loadSchedules, schedules, targetProject, type Schedule } from "../workspace/scheduleStore";
 
 /** What survives a redraw of the page: the line of the last change that failed. */
@@ -31,11 +32,16 @@ interface SchedulesCtx {
 
 /** Run now, Pause, Resume or Delete on the Host the page was drawn from. A refusal shows as the page's error line. */
 async function act(st: SchedulesState, ctx: SchedulesCtx, s: Schedule, a: ScheduleAct, on: HostRoute | null) {
+  // A run takes what the person last picked and typed on the schedule's page.
+  if (a === "run-now" && !(await settled(s, on))) {
+    st.error = unsaved(s, on);
+    return ctx.render();
+  }
   try {
     await scheduleAct(s, a, on);
     st.error = null;
   } catch (e) {
-    st.error = String(e);
+    st.error = e instanceof Error ? e.message : String(e);
   }
   ctx.render();
 }

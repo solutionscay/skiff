@@ -10,6 +10,7 @@ import { render } from "../app/renderRequest";
 import { t } from "../i18n";
 import { confirmAction } from "../ui/confirm";
 import { scheduleCall, type Schedule } from "./scheduleStore";
+import { runFault } from "./scheduleTarget";
 
 /** A command of `skiff schedule` that takes only the schedule. */
 export type ScheduleAct = "run-now" | "pause" | "resume" | "rm";
@@ -42,7 +43,7 @@ export function scheduleActs(s: Schedule, on: HostRoute | null) {
   };
 }
 
-/** Runs one action on the schedule's own Host. False: a call for it is open, and nothing ran. Throws the CLI's line. */
+/** Runs one action on the schedule's own Host. False: a call for it is open, and nothing ran. Throws the CLI's line, or for Run now why the fresh pane cannot start. */
 export async function scheduleAct(s: Schedule, act: ScheduleAct, on: HostRoute | null): Promise<boolean> {
   const k = key(s, on);
   if (running.has(k)) return false;
@@ -50,6 +51,8 @@ export async function scheduleAct(s: Schedule, act: ScheduleAct, on: HostRoute |
   failed.delete(on?.entry);
   changed();
   try {
+    const fault = act === "run-now" ? await runFault(s.uid, on) : null;
+    if (fault) throw new Error(fault);
     await scheduleCall([act, s.uid], on);
     return true;
   } finally {
@@ -72,11 +75,18 @@ export async function actInPane(s: Schedule, act: ScheduleAct, on: HostRoute | n
 export const confirmDelete = (s: Schedule) => confirmAction({ title: t("schedules.deleteTitle", { name: s.name }), body: t("schedules.deleteBody"), action: t("schedules.delete") });
 
 /** Changes only the fields that `flags` name: `skiff schedule edit` keeps the others. */
-export const editSchedule = (s: Schedule, flags: string[], on: HostRoute | null) => scheduleCall(["edit", s.uid, ...flags], on);
+export async function editSchedule(s: Schedule, flags: string[], on: HostRoute | null) {
+  await scheduleCall(["edit", s.uid, ...flags], on);
+  // A new target: what kept the old one from its run is over.
+  if (flags.includes("--to") && failed.get(on?.entry)?.uid === s.uid) {
+    failed.delete(on?.entry);
+    changed();
+  }
+}
 
 /** The flag of a task's text. One word with its value, so text can start with "-". The line break keeps a lone "-" from reading stdin. */
 export const textFlag = (text: string) => `--text=${text}\n`;
 
-/** Makes a schedule that gives its task to a Skipper. Its text goes in the same call: no run starts without it. */
-export const addSchedule = (d: { name: string; cron: string; skipper: string; text?: string }, on: HostRoute | null) =>
-  scheduleCall(["add", d.name, "--cron", d.cron, "--to", "skipper", "--skipper", d.skipper, ...(d.text === undefined ? [] : [textFlag(d.text)])], on);
+/** Makes a schedule. `target`: the flags that say who gets its task. Its text goes in the same call: no run starts without it. */
+export const addSchedule = (d: { name: string; cron: string; target: string[]; text?: string }, on: HostRoute | null) =>
+  scheduleCall(["add", d.name, "--cron", d.cron, ...d.target, ...(d.text === undefined ? [] : [textFlag(d.text)])], on);
