@@ -344,6 +344,8 @@ pub fn gen(s: &SessionInfo) -> Option<i64> {
 /// - `delivered_at` is set when a turn started after the message that
 ///   carried the row, or when `skiff inbox` printed it. A row without it
 ///   still waits: it is queued.
+/// - `inbox_only` keeps a note whose paste started no turn available to
+///   `skiff inbox` without typing it again, even across watcher restarts.
 /// - `processed_at` is set by `skiff inbox ack`: the Skipper acted. A fact
 ///   that is no longer true needs no ack: its row goes.
 /// - `repeats` counts how often a delivered row that is not processed went
@@ -367,14 +369,15 @@ CREATE TABLE IF NOT EXISTS outbox (
   repeats      INTEGER,
   next_at      INTEGER,
   escalated_at TEXT,
-  told_gen     INTEGER
+  told_gen     INTEGER,
+  inbox_only   INTEGER
 );
 CREATE UNIQUE INDEX IF NOT EXISTS outbox_key ON outbox (owner, key) WHERE key IS NOT NULL;
 ";
 
 /// The outbox columns that came after `delivered_at`, with their types.
-const OUTBOX_ADDED: [(&str, &str); 5] =
-    [("processed_at", "TEXT"), ("repeats", "INTEGER"), ("next_at", "INTEGER"), ("escalated_at", "TEXT"), ("told_gen", "INTEGER")];
+const OUTBOX_ADDED: [(&str, &str); 6] =
+    [("processed_at", "TEXT"), ("repeats", "INTEGER"), ("next_at", "INTEGER"), ("escalated_at", "TEXT"), ("told_gen", "INTEGER"), ("inbox_only", "INTEGER")];
 
 /// Makes the outbox, and adds the newer columns to a table from before
 /// them. One transaction, so two first opens at once add each column once.

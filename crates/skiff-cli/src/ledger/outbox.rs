@@ -100,9 +100,9 @@ pub fn note(db: &Connection, owner: &str, text: &str) -> Result<()> {
     skiff_client::ledger::add_note_for(db, owner, text)
 }
 
-/// The rows of `owner` that wait, oldest first.
+/// The rows of `owner` eligible for automatic delivery, oldest first.
 pub fn waiting(db: &Connection, owner: &str) -> Result<Vec<Entry>> {
-    let mut st = db.prepare("SELECT id, key, text FROM outbox WHERE owner = ?1 AND delivered_at IS NULL AND processed_at IS NULL ORDER BY id")?;
+    let mut st = db.prepare("SELECT id, key, text FROM outbox WHERE owner = ?1 AND delivered_at IS NULL AND processed_at IS NULL AND inbox_only IS NULL ORDER BY id")?;
     let it = st.query_map([owner], |r| Ok(Entry { id: r.get(0)?, key: r.get(1)?, text: r.get(2)? }))?;
     Ok(it.collect::<rusqlite::Result<_>>()?)
 }
@@ -114,9 +114,22 @@ pub fn waiting(db: &Connection, owner: &str) -> Result<Vec<Entry>> {
 /// longer `owner`'s stays as it is: a takeover moved it after it was read,
 /// and its new owner has not seen it.
 pub fn delivered(db: &mut Connection, owner: &str, ids: &[i64], gen: Option<i64>) -> Result<()> {
+    settle(db, owner, ids, gen, true)
+}
+
+/// A paste without a confirmed turn can still be in the input box. Keep
+/// notes for the inbox alone. Facts retain their normal repeat schedule.
+pub fn settle(db: &mut Connection, owner: &str, ids: &[i64], gen: Option<i64>, confirmed: bool) -> Result<()> {
     let tx = db.transaction()?;
     for id in ids {
-        tx.execute("DELETE FROM outbox WHERE id = ?1 AND owner = ?2 AND key IS NULL", params![id, owner])?;
+        let note = if confirmed {
+            "DELETE FROM outbox WHERE id = ?1 AND owner = ?2 AND key IS NULL"
+        } else {
+            "UPDATE outbox SET inbox_only = 1 WHERE id = ?1 AND owner = ?2 AND key IS NULL"
+        };
+        if tx.execute(note, params![id, owner])? != 0 {
+            continue;
+        }
         tx.execute(
             &format!("UPDATE outbox SET repeats = CASE WHEN delivered_at IS NULL THEN repeats ELSE coalesce(repeats, 0) + 1 END, delivered_at = {NOW}, next_at = NULL, told_gen = ?3 WHERE id = ?1 AND owner = ?2"),
             params![id, owner, gen],
