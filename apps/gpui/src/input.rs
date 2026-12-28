@@ -155,7 +155,7 @@ impl Workspace {
                 }
             }
             "o" => self.open_menu(Menu::AddProject, at),
-            "j" => self.next_waiting(),
+            "j" => self.next_attention(true),
             "d" => self.split(SplitDir::Row),
             "s" => self.split(SplitDir::Col),
             "up" | "down" => self.step(key == "up"),

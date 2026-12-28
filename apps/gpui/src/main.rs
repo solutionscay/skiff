@@ -488,14 +488,14 @@ impl Workspace {
         }
     }
 
-    /// A tree click on a session: show it alone, or in its group when it has one on screen.
+    /// A tree click on a session: its group shows when it has one, else the session alone.
     fn show_session(&mut self, id: &str) {
-        let in_group = self
-            .shown_group()
-            .is_some_and(|g| g.layout.sessions().iter().any(|s| s == id));
-        if !in_group {
-            self.group = None;
-        }
+        self.group = self
+            .connection
+            .groups
+            .iter()
+            .find(|g| g.layout.sessions().iter().any(|s| s == id))
+            .map(|g| g.id.clone());
         self.select(id);
         self.current = Some(format!("session:{id}"));
     }
@@ -710,13 +710,20 @@ impl Workspace {
         }
     }
 
-    /// The next session that waits, after the focused one.
-    fn next_waiting(&mut self) {
+    /// The next session that waits, or the next unread one, after the focused one.
+    fn next_attention(&mut self, waiting: bool) {
         let n = self.screens.len();
         let start = self.active_index().map_or(0, |i| i + 1);
+        let wants = |s: &SessionInfo| {
+            if waiting {
+                s.state == SessionState::Waiting
+            } else {
+                s.unread && s.state != SessionState::Waiting
+            }
+        };
         if let Some(i) = (0..n)
             .map(|k| (start + k) % n)
-            .find(|&i| self.screens[i].info.state == SessionState::Waiting)
+            .find(|&i| wants(&self.screens[i].info))
         {
             let id = self.screens[i].info.id.clone();
             self.show_session(&id);

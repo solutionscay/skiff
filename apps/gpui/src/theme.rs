@@ -17,7 +17,6 @@ pub struct Tokens {
     pub frame: u32,
     pub head: u32,
     pub item: u32,
-    pub sel: u32,
     pub sel_bar: u32,
     pub text: u32,
     pub text_2: u32,
@@ -29,8 +28,6 @@ pub struct Tokens {
     pub waiting_bg: u32,
     pub done: u32,
     pub error: u32,
-    /// `--diff-add`: added lines, and the unread flag.
-    pub diff_add: u32,
     pub project_default: u32,
     pub light: bool,
 }
@@ -39,6 +36,12 @@ impl Tokens {
     /// `--hover` and `--press`: one faint step over an item.
     pub fn hover(&self) -> gpui::Hsla {
         overlay(self.light, 0.05)
+    }
+    /// The current row's fill: the text at 7% over the item.
+    pub fn row_sel(&self) -> gpui::Hsla {
+        let mut c: gpui::Hsla = gpui::rgb(self.text).into();
+        c.a = 0.07;
+        c
     }
     /// `--btn-fill`: the fill of a quiet button under the pointer.
     pub fn btn_fill(&self) -> gpui::Hsla {
@@ -235,7 +238,6 @@ pub fn tokens(t: &TerminalTheme) -> Tokens {
         frame,
         head: v["head"],
         item,
-        sel: mix(item, v["text"], if light { 0.1 } else { 0.12 }),
         sel_bar: v["text"],
         text: v["text"],
         text_2: v["text_2"],
@@ -247,11 +249,6 @@ pub fn tokens(t: &TerminalTheme) -> Tokens {
         waiting_bg: v["waiting_bg"],
         done: v["done"],
         error: v["error"],
-        diff_add: if light {
-            readable(p[2], &surfaces, 4.5)
-        } else {
-            0x7fd08a
-        },
         project_default: v["project_default"],
         light,
     }

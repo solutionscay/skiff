@@ -22,7 +22,64 @@ use crate::{
 const HEAD: f32 = 40.;
 
 impl Workspace {
-    fn top_bar(&self) -> impl IntoElement {
+    /// A count cell of the top bar: Waiting, the one lit cell, or Unread. A
+    /// quiet button with a 28px rounded fill; a click goes to the next one.
+    fn count_cell(
+        &self,
+        id: &'static str,
+        icon: &'static str,
+        label: &'static str,
+        n: usize,
+        waiting: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let t = self.tokens;
+        let (ink, mark) = if waiting {
+            (t.waiting_text, t.waiting)
+        } else {
+            (t.text_3, t.text_3)
+        };
+        div()
+            .id(id)
+            .group(id)
+            .h_full()
+            .flex_none()
+            .flex()
+            .items_center()
+            .px(px(2.))
+            .cursor_pointer()
+            .child(
+                div()
+                    .h(px(28.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(14.))
+                    .rounded(px(6.))
+                    .text_color(rgb(ink))
+                    .when(waiting, |d| {
+                        d.bg(rgb(t.waiting_bg)).font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .when(!waiting, |d| {
+                        d.group_hover(id, |s| s.bg(t.btn_fill()).text_color(rgb(t.text)))
+                    })
+                    .child(
+                        svg()
+                            .path(icons::path(icon))
+                            .size(px(13.))
+                            .text_color(rgb(mark)),
+                    )
+                    .child(label)
+                    .child(num(n, ink)),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.next_attention(waiting);
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    fn top_bar(&self, cx: &Context<Self>) -> impl IntoElement {
         let t = self.tokens;
         let waiting = self
             .screens
@@ -54,34 +111,10 @@ impl Workspace {
             )
             .child(div().flex_1())
             .when(waiting > 0, |d| {
-                d.child(
-                    cell()
-                        .bg(rgb(t.waiting_bg))
-                        .text_color(rgb(t.waiting_text))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(
-                            svg()
-                                .path(icons::path("bell"))
-                                .size(px(16.))
-                                .text_color(rgb(t.waiting)),
-                        )
-                        .child("Waiting")
-                        .child(num(waiting, t.waiting_text)),
-                )
+                d.child(self.count_cell("next-waiting", "bell", "Waiting", waiting, true, cx))
             })
             .when(unread > 0, |d| {
-                d.child(
-                    cell()
-                        .text_color(rgb(t.text_2))
-                        .child(
-                            svg()
-                                .path(icons::path("flag"))
-                                .size(px(16.))
-                                .text_color(rgb(t.text_3)),
-                        )
-                        .child("Unread")
-                        .child(num(unread, t.text_3)),
-                )
+                d.child(self.count_cell("next-unread", "flag", "Unread", unread, false, cx))
             })
             .child(
                 // The Host this window shows: `hosts.thisComputerName`.
@@ -265,7 +298,14 @@ impl Workspace {
         let done = s.info.state == SessionState::Done;
         let head_bg = if waiting { t.waiting_bg } else { pane_bg };
         // `.cell-head .title`: strong on the focused pane, quiet on the others.
-        let title_color = if active { t.text } else { t.text_3 };
+        // A head that waits keeps the weight, and its amber words when unfocused.
+        let title_color = if active {
+            t.text
+        } else if waiting {
+            t.waiting_text
+        } else {
+            t.text_3
+        };
         let shown = self.shown_ids();
         let multi = shown.len() > 1;
         let grouped = self
@@ -293,12 +333,13 @@ impl Workspace {
                 div()
                     .min_w_0()
                     .truncate()
-                    .font_weight(if active {
+                    .text_size(px(13.))
+                    .font_weight(if active || waiting {
                         FontWeight::SEMIBOLD
                     } else {
                         FontWeight::MEDIUM
                     })
-                    .text_color(rgb(title_color))
+                    .text_color(rgba_of(title_color, if done { 0.5 } else { 1. }))
                     .child(s.name()),
             )
             .child(
@@ -322,6 +363,24 @@ impl Workspace {
                 )
             })
             .child(div().flex_1())
+            // The program's own progress, along the head's lower edge.
+            .when_some(progress_of(&s.info), |d, n| {
+                d.relative().child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .bottom_0()
+                        .w_full()
+                        .h(px(2.))
+                        .bg(rgb(t.rule))
+                        .child(
+                            div()
+                                .h_full()
+                                .w(relative(f32::from(n.min(100)) / 100.))
+                                .bg(rgb(t.working)),
+                        ),
+                )
+            })
             // A double-click zooms the pane: maximize in a split, focus mode alone.
             .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                 if e.click_count() == 2 {
@@ -894,6 +953,14 @@ impl Workspace {
     }
 }
 
+/// `progressOf` of programStatus.ts: the program's progress while it works.
+fn progress_of(s: &skiff_core::session::SessionInfo) -> Option<u8> {
+    let p = s.program_status.as_ref()?;
+    (s.state == SessionState::Working && !p.stalled)
+        .then_some(p.progress)
+        .flatten()
+}
+
 /// What a pane head button runs.
 #[derive(Clone, Copy)]
 enum HeadAct {
@@ -1003,7 +1070,7 @@ impl Render for Workspace {
                 MouseButton::Left,
                 cx.listener(|this, _, _, _| this.dragging = None),
             )
-            .when(chrome, |d| d.child(self.top_bar()))
+            .when(chrome, |d| d.child(self.top_bar(cx)))
             .child(
                 div()
                     .flex()

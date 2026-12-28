@@ -249,7 +249,7 @@ impl Workspace {
             .pl(px(EDGE))
             .cursor_pointer()
             .when(current, |d| {
-                d.bg(rgb(t.sel))
+                d.bg(t.row_sel())
                     .border_l_2()
                     .border_color(rgb(t.sel_bar))
                     .pl(px(EDGE - 2.))
@@ -400,7 +400,7 @@ impl Workspace {
             .pl(px(IN_PROJECT))
             .cursor_pointer()
             .when(current, |d| {
-                d.bg(rgb(t.sel))
+                d.bg(t.row_sel())
                     .border_l_2()
                     .border_color(rgb(t.sel_bar))
                     .pl(px(IN_PROJECT - 2.))
@@ -489,20 +489,13 @@ impl Workspace {
                 .pl(px(indent))
                 .cursor_pointer()
                 .when(current, |d| {
-                    d.bg(rgb(t.sel))
+                    d.bg(t.row_sel())
                         .border_l_2()
                         .border_color(rgb(t.sel_bar))
                         .pl(px(indent - 2.))
                 })
                 .when(!current, |d| d.hover(|s| s.bg(t.hover())))
-                .child(
-                    svg()
-                        .path(icons::path("group"))
-                        .w(px(14.))
-                        .h(px(11.))
-                        .flex_none()
-                        .text_color(rgb(gc)),
-                )
+                .child(layout_glyph(&g.layout, gc))
                 .child(
                     div()
                         .flex_1()
@@ -562,7 +555,7 @@ impl Workspace {
                 .border_color(rgb(t.waiting))
                 .pl(px(indent - 2.))
         } else if current {
-            row.bg(rgb(t.sel))
+            row.bg(t.row_sel())
                 .border_l_2()
                 .border_color(rgb(t.sel_bar))
                 .pl(px(indent - 2.))
@@ -650,7 +643,7 @@ impl Workspace {
                 .border_color(rgb(t.waiting))
                 .pl(px(indent - 2.))
         } else if current {
-            row.bg(rgb(t.sel))
+            row.bg(t.row_sel())
                 .border_l_2()
                 .border_color(rgb(t.sel_bar))
                 .pl(px(indent - 2.))
@@ -720,8 +713,8 @@ impl Workspace {
         let (name, color, w) = match s.state {
             _ if failed => ("failed", t.waiting_text, 11.),
             SessionState::Working => ("working", t.working, 10.),
-            SessionState::Waiting => ("bell", t.waiting_text, 11.),
-            SessionState::Idle if s.unread => ("flag", t.diff_add, 12.),
+            SessionState::Waiting => ("bell", t.waiting, 11.),
+            SessionState::Idle if s.unread => ("flag", t.text_3, 12.),
             SessionState::Idle => return None,
             SessionState::Done if s.exit_code.is_some_and(|c| c != 0) => {
                 ("failed", t.waiting_text, 11.)
@@ -803,6 +796,45 @@ impl Workspace {
             .children(part("flag", t.text_3, unread))
             .into_any_element()
     }
+}
+
+/// `glyph` of layoutIcon.ts: a 14 by 11 outline of the group's layout, one
+/// 1px box for each pane.
+fn layout_glyph(layout: &skiff_core::group::Layout, color: u32) -> AnyElement {
+    use skiff_core::group::{Layout, SplitDir};
+    fn rects(l: &Layout, x: f32, y: f32, w: f32, h: f32, out: &mut Vec<[f32; 4]>) {
+        match l {
+            Layout::Pane { .. } => out.push([x, y, w, h]),
+            Layout::Split { dir, ratio, a, b } if *dir == SplitDir::Row => {
+                let aw = (w * *ratio as f32).round();
+                rects(a, x, y, aw, h, out);
+                rects(b, x + aw, y, w - aw, h, out);
+            }
+            Layout::Split { ratio, a, b, .. } => {
+                let ah = (h * *ratio as f32).round();
+                rects(a, x, y, w, ah, out);
+                rects(b, x, y + ah, w, h - ah, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    rects(layout, 0., 0., 14., 11., &mut out);
+    div()
+        .w(px(14.))
+        .h(px(11.))
+        .flex_none()
+        .relative()
+        .children(out.into_iter().map(|[x, y, w, h]| {
+            div()
+                .absolute()
+                .left(px(x))
+                .top(px(y))
+                .w(px(w))
+                .h(px(h))
+                .border_1()
+                .border_color(rgb(color))
+        }))
+        .into_any_element()
 }
 
 fn theme_mix(a: u32, b: u32, t: f32) -> u32 {
