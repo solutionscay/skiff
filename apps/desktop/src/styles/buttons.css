@@ -94,7 +94,7 @@
 :is(.prompt-input, .ctl-field, .form-input, .find-input, .fp-filter, .tc-search, .lib-search, .keys-search, .mission-search, select):focus { outline: 1px solid var(--text-3); outline-offset: -1px; }
 :is(.ctl-field, .set-cards .tc-search):focus { outline-offset: calc(-4 * var(--u) - 1px); }
 body.kbd .ctl-pick:focus { outline-offset: calc(-4 * var(--u) - 1px); }
-body.kbd :is(.prompt-from, .ws-missing-acts) .ctl-pick:focus { outline-offset: -1px; }
+body.kbd .prompt-from .ctl-pick:focus { outline-offset: -1px; }
 body:not(.kbd) #settings :is(input, select):focus { outline: 0; }
 .ctl-combo:has(> .ctl-field:focus) { outline: 1px solid var(--text-3); outline-offset: calc(-4 * var(--u) - 1px); }
 body:not(.kbd) #settings .ctl-combo:has(> .ctl-field:focus) { outline: 0; }

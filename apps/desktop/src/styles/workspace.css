@@ -24,11 +24,11 @@ label.ws-sec:has(input) { gap: calc(8 * var(--u)); cursor: pointer; }
 .ws-check:hover { background: var(--bg-raised); }
 .ws-check.nested { padding-left: calc(44 * var(--u)); }
 .ws-check-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ws-missing { display: grid; grid-template-columns: 1fr; gap: calc(4 * var(--u)); padding: calc(8 * var(--u)) calc(20 * var(--u)); border-top: 1px solid var(--rule); font-size: calc(12px * var(--zoom, 1)); }
-.ws-missing-ref { font-family: var(--mono); color: var(--text-2); overflow-wrap: anywhere; }
-.ws-missing-why { color: var(--text-3); }
-.ws-missing-acts { height: calc(28 * var(--u)); display: flex; gap: calc(8 * var(--u)); }
-.ws-missing-acts .ctl-pick { flex-grow: 1; border: 0; border-radius: var(--radius); background-color: var(--field); }
+.ws-missing { min-height: calc(40 * var(--u)); display: flex; align-items: center; gap: calc(12 * var(--u)); padding: calc(4 * var(--u)) calc(20 * var(--u)); border-top: 1px solid var(--rule); font-size: calc(12px * var(--zoom, 1)); }
+.ws-missing-text { min-width: 0; flex: 1; display: flex; flex-direction: column; }
+.ws-missing-ref { font-family: var(--mono); color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-missing-why { color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-missing > .ctl-btn { flex: none; }
 
 /* The Ledger's scope: the workspace's work, or All work. */
 .lg-scope { min-width: 0; max-width: calc(120 * var(--u)); padding: 0; border: 0; background: none; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: calc(11px * var(--zoom, 1)); font-weight: 400; color: var(--text-dim); }

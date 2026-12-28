@@ -1,7 +1,7 @@
 /** The workspace dialog: New and Edit. */
 import { dialogFrame } from "../../ui/dialogParts";
 import { button, h } from "../../ui/dom";
-import { picker, smallButton } from "../../ui/controls";
+import { smallButton } from "../../ui/controls";
 import { t } from "../../i18n";
 import type { Project } from "../../platform/types";
 import { emptyProfile, type Profile, type createWorkspaceState } from "./state";
@@ -18,7 +18,7 @@ function trapTab(panel: HTMLElement, e: KeyboardEvent) {
 
 /**
  * New (`isNew`) or Edit: the name, the projects and fleets, and for each
- * reference that is not found, Remove or Use instead. Done creates the
+ * reference that is not found, Remove. Done creates the
  * workspace, or renames it and changes it; each is saved at once.
  */
 export function workspaceDialog(state: ReturnType<typeof createWorkspaceState>, isNew: boolean, hooks: {
@@ -147,37 +147,29 @@ export function workspaceDialog(state: ReturnType<typeof createWorkspaceState>, 
   body.append(head);
   if (!S.projects.length) body.append(h("div", "ws-note", t("workspace.noProjects")));
   body.append(tree);
-  /** What Done does with each reference that is not found: null keeps it, "" removes it, else the folder or fleet to use instead. */
-  const repairs = new Map<ReturnType<typeof state.missing>[number], string | null>();
+  /** The references that are not found and that Done removes. The others stay in the file. */
+  const removed = new Set<ReturnType<typeof state.missing>[number]>();
   const lost = isNew ? [] : state.missing();
   if (lost.length) {
     const sec = h("div", "ws-sec", t("workspace.notFound"));
     body.append(sec);
+    const rows: HTMLElement[] = [];
     for (const m of lost) {
       const row = h("div", "ws-missing");
-      repairs.set(m, null);
-      const choices = m.kind === "project"
-        ? S.projects.map((p) => ({ value: trimPath(p.path), label: t("workspace.useProject", { name: p.name, path: p.path }) }))
-        : fleets.map((f) => ({ value: f, label: t("workspace.useFleet", { name: f }) }));
-      const use = picker({
-        label: t("workspace.useInsteadLabel", { ref: m.ref }),
-        value: "",
-        shows: t("workspace.useInstead"),
-        entries: () => choices,
-        pick: (value) => {
-          repairs.set(m, value);
-          const shown = use.querySelector(".ctl-pick-value");
-          if (shown) shown.textContent = choices.find((c) => c.value === value)?.label ?? value;
-        },
-      });
+      const what = h("div", "ws-missing-text");
+      what.append(h("span", "ws-missing-ref", m.ref), h("span", "ws-missing-why", m.why));
+      what.title = m.ref;
       const remove = smallButton(t("workspace.remove"), () => {
-        repairs.set(m, "");
+        removed.add(m);
+        // The keys go to the next row's Remove, else to Done.
+        const at = rows.indexOf(row);
+        rows.splice(at, 1);
         row.remove();
-        if ([...repairs.values()].every((v) => v === "")) sec.remove();
+        if (!rows.length) sec.remove();
+        ((rows[at] ?? rows[at - 1])?.querySelector("button") ?? apply).focus();
       }, { label: t("workspace.removeLabel", { ref: m.ref }) });
-      const acts = h("div", "ws-missing-acts");
-      acts.append(use, remove);
-      row.append(h("span", "ws-missing-ref", m.ref), h("span", "ws-missing-why", m.why), acts);
+      row.append(what, remove);
+      rows.push(row);
       body.append(row);
     }
   }
@@ -199,22 +191,19 @@ export function workspaceDialog(state: ReturnType<typeof createWorkspaceState>, 
     if (d && state.doc !== d) return close();
     const next = clone(base);
     const shownBefore = new Set(S.projects.filter(shows).map((p) => trimPath(p.path)));
-    // References that are not found keep their place unless changed or removed.
+    // References that are not found keep their place unless removed.
     let projects = base.projects.filter((x) => !S.projects.some((p) => trimPath(p.path) === trimPath(x)));
     let fleetsNext = base.fleets.filter((f) => !fleets.includes(f));
     for (const path of projectBoxes.keys()) if (explicitProjects.has(path)) projects.push(path);
     for (const [f, c] of fleetBoxes) if (c.checked) fleetsNext.push(f);
-    for (const [m, to] of repairs) {
-      if (to === null) continue;
+    for (const m of removed) {
       if (m.kind === "project") {
         projects = projects.filter((x) => x !== m.ref);
-        if (to) projects.push(to);
-        next.folded_projects = next.folded_projects.map((x) => (x === m.ref && to ? to : x)).filter((x) => x !== m.ref);
-        if (next.selected === m.ref) next.selected = to || null;
+        next.folded_projects = next.folded_projects.filter((x) => x !== m.ref);
+        if (next.selected === m.ref) next.selected = null;
       } else {
         fleetsNext = fleetsNext.filter((x) => x !== m.ref);
-        if (to) fleetsNext.push(to);
-        next.folded_fleets = next.folded_fleets.map((x) => (x === m.ref && to ? to : x)).filter((x) => x !== m.ref);
+        next.folded_fleets = next.folded_fleets.filter((x) => x !== m.ref);
       }
     }
     next.projects = [...new Set(projects)];
