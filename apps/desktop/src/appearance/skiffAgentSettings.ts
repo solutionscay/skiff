@@ -14,7 +14,7 @@ import { AVATAR_SWATCHES, FINISHES, parseFinish } from "./skipperAvatar";
 import { scopeName } from "../workspace/model";
 import type { SkipperRow } from "./settingsFiles";
 import { refusal } from "./skipperRefusal";
-import { invoke } from "../platform/invoke";
+import { hostStore, invoke } from "../platform/invoke";
 import { ctxMenu } from "../ui/contextMenu";
 import { rune } from "../ui/runes";
 import { S, sessions } from "../app/state";
@@ -64,7 +64,7 @@ interface SkippersPageActs {
   redraw: () => void;
   files: InstructionActs;
   /** The rows of `skipper_rows`, and a read of them and the files again. `rows` null: a Host without the cleanup. */
-  cleanup?: { rows: SkipperRow[] | null; reload: () => Promise<void> };
+  cleanup?: { rows: SkipperRow[] | null | undefined; supported: boolean; reload: () => Promise<void> };
 }
 
 /** What the Task types page does with its rows. */
@@ -273,10 +273,15 @@ export function skippersPage(set: SkiffAgentSettings, agents: AgentInfo[], a: Sk
   );
   table.append(cont);
 
-  // Project and fleet Skippers, in the order of their files, else of their faces.
-  const scopes = a.files.files.flatMap((f) => (f.scope.kind === "fleet" ? [`fleet:${f.scope.name}`] : f.scope.kind === "project" ? [f.scope.name] : []));
-  const rows = scopes.length ? scopes : avatarScopes().filter((s) => s);
-  table.append(sectionHead(t("skipper.projectSkippers"), undefined, String(rows.length)));
+  const list = a.cleanup?.rows;
+  const pending = a.cleanup && list === undefined;
+  let fallback: string[] = [];
+  if (!pending && !list) {
+    fallback = a.files.files.flatMap((f) => (f.scope.kind === "fleet" ? [`fleet:${f.scope.name}`] : f.scope.kind === "project" ? [f.scope.name] : []));
+    if (!fallback.length) fallback = avatarScopes().filter((s) => s);
+  }
+  const band = sectionHead(t("skipper.projectSkippers"), undefined, pending ? undefined : String(list?.length ?? fallback.length));
+  table.append(band);
   const own = choices.find((x) => x.id === set.project_agent);
   const shared = own ?? chosen;
   const sharedRow = h("div", "set-row set-agent on");
@@ -318,19 +323,19 @@ export function skippersPage(set: SkiffAgentSettings, agents: AgentInfo[], a: Sk
     return [r, ...errorsOf(f)];
   };
 
-  const list = a.cleanup?.rows;
-  if (!list || !a.cleanup) {
-    for (const scope of rows) table.append(...skipperRow(scope, fileOf(scope), [], a.files));
+  if (list || (pending && a.cleanup?.supported)) {
+    table.classList.add("with-used");
+    cols.children[3].before(h("span", "", t("skipper.colLastUsed")));
+    const admiralRuns = [...sessions.values()].some((x) => x.coordinator && x.state !== "done");
+    admiral.children[3].before(usedCell(admiralRuns ? t("skipper.running") : ""));
+    sharedRow.children[3].before(h("span"));
+  }
+  if (!list) {
+    if (pending) table.append(h("div", "set-note", t("resume.loading")));
+    for (const scope of fallback) table.append(...skipperRow(scope, fileOf(scope), [], a.files));
     return table;
   }
-  // #307: the Last used column, on every row.
-  table.classList.add("with-used");
-  cols.children[3].before(h("span", "", t("skipper.colLastUsed")));
-  const admiralRuns = [...sessions.values()].some((x) => x.coordinator && x.state !== "done");
-  admiral.children[3].before(usedCell(admiralRuns ? t("skipper.running") : ""));
-  sharedRow.children[3].before(h("span"));
-  table.querySelector(".set-band .set-band-count")!.textContent = String(list.length);
-  addSkipperButton(table.querySelector<HTMLElement>(".set-band")!, list, a);
+  addSkipperButton(band, list, a);
   cleanupRows(table, list, a, word, skipperRow, (r) => fileOf(r.scope) ?? fileOfRow(r));
   return table;
 }
@@ -364,7 +369,8 @@ function skipperLabel(scope: string, word: string): string {
 }
 
 /** The Skippers page's own state: the fold, the last Remove's line and its refusals. */
-const cleanup = { open: false, line: null as string | null, errors: [] as string[] };
+let cleanup: { open: boolean; line: string | null; errors: string[] };
+hostStore(() => ({ open: false, line: null, errors: [] }), (state) => { cleanup = state; });
 
 /** A Skipper can go: it does not run and has no open work. The Host checks again when it removes. */
 const removable = (r: SkipperRow) => !r.running && !r.open_work;

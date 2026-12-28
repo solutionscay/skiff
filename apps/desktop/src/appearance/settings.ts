@@ -2,7 +2,7 @@ import { smallButton } from "../ui/controls";
 import { DEFAULT_THEME } from "./colors";
 import { escapeButton } from "../ui/dialogParts";
 import { h } from "../ui/dom";
-import { invoke } from "../platform/invoke";
+import { invoke, pageRoute } from "../platform/invoke";
 import { imageCount } from "../terminal/images";
 import { size as byteSize } from "./skiffFolderDialog";
 import type { AgentInfo, Appearance, TerminalTheme } from "../platform/types";
@@ -105,7 +105,8 @@ export function createSettings(onAgents: (a: AgentInfo[]) => void, onClose: () =
   /** The random faces of Settings › Appearance › Finish: one set per open. */
   let sampleSeeds: number[] = [];
   // Settings › Skippers › Instructions, and one error line per row.
-  const fs: FilesState<InstructionFile> = { files: [], rows: null, fileErrors: new Map(), typeErrors: new Map() };
+  let filesRoute = pageRoute();
+  const fs: FilesState<InstructionFile> = { files: [], rows: undefined, fileErrors: new Map(), typeErrors: new Map() };
   let error: string | null = null;
   let themeApplying = false;
   let themeResult: number | null = null;
@@ -143,6 +144,7 @@ export function createSettings(onAgents: (a: AgentInfo[]) => void, onClose: () =
 
   const { loadFiles, editFile, loadTypes, editTypeFile, resetFile } = createSettingsFiles<InstructionFile, SkiffAgentSettings, TaskType>({
     ask: invoke,
+    route: pageRoute,
     peek: peekOver,
     hostName,
     showing: (at) => !root.hidden && tab === (OLD_TABS[at] ?? at),
@@ -616,7 +618,7 @@ export function createSettings(onAgents: (a: AgentInfo[]) => void, onClose: () =
       save: (e) => void setSkiffAgent(e),
       redraw: draw,
       files: { files: fs.files, errors: fs.fileErrors, editable: hostCan("skipper_file"), edit: (f) => void editFile(f), reset: (f) => void resetFile(f) },
-      cleanup: { rows: fs.rows, reload: loadFiles },
+      cleanup: { rows: fs.rows, supported: hostCan("skipper_cleanup"), reload: loadFiles },
     }));
     return main;
   }
@@ -756,6 +758,18 @@ export function createSettings(onAgents: (a: AgentInfo[]) => void, onClose: () =
         tab = "hosts";
         hostsTab.open(at);
       }
+      const route = pageRoute();
+      if (filesRoute !== route) {
+        filesRoute = route;
+        fs.files = [];
+        fs.rows = undefined;
+        fs.fileErrors.clear();
+        fs.typeErrors.clear();
+        agentSet = null;
+        agents = [];
+        error = null;
+        root.replaceChildren();
+      }
       root.hidden = false;
       // New random faces and colors for the Finish samples on each open; a redraw keeps them.
       sampleSeeds = [];
@@ -792,16 +806,17 @@ export function createSettings(onAgents: (a: AgentInfo[]) => void, onClose: () =
         invoke<OpenSettings>("open_settings").catch(() => null),
         invoke<OpenChoices>("open_choices").catch(() => ({})),
         hostInvoke<SkiffAgentSettings>("skipper", "get_skiff_agent").catch(() => null),
-        loadAgents().catch((e) => { error = String(e); return []; }),
+        loadAgents().catch((e) => { if (route === pageRoute()) error = String(e); return []; }),
         hostsTab.load(),
       ]).then(([open, found, agent, list]) => {
+        if (route !== pageRoute()) return;
         openSet = open;
         openFound = found;
         agentSet = agent;
         agents = list;
       });
       await Promise.all([appearanceRead, otherReads]);
-      if (root.hidden) return;
+      if (root.hidden || route !== pageRoute()) return;
       if (tab !== "appearance") render();
       if (tab === "hosts") hostsTab.focusServer();
       if (tab === "skippers") void loadFiles();

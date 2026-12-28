@@ -40,8 +40,8 @@ export interface SkipperRow {
 /** The state settings.ts reads to draw the pages. This module reads and writes it in place. */
 export interface FilesState<F extends FileRow = FileRow> {
   files: F[];
-  /** Settings › Skippers' rows, read once when the page opens. `null`: a Host without `skipper_cleanup@1`. */
-  rows: SkipperRow[] | null;
+  /** Undefined until the first read finishes. Null selects the file and avatar fallback. */
+  rows: SkipperRow[] | null | undefined;
   fileErrors: Map<string, string>;
   /** Task types › Edit faults, by type. */
   typeErrors: Map<string, string>;
@@ -54,6 +54,7 @@ interface FilesEnv<A> {
   ask<T>(cmd: string, args?: Record<string, unknown>): Promise<T>;
   /** Shows a file in the peek over Settings; `done` runs when the peek ends. */
   peek(script: string, cwd: string, file: string, done: () => unknown): void;
+  route(): unknown;
   hostName(): string;
   /** True when Settings is open on this tab. */
   showing(tab: TabName): boolean;
@@ -65,17 +66,29 @@ interface FilesEnv<A> {
 type Opened = { kind: "run"; script: string; cwd: string } | { kind: "default" } | { kind: "no_app"; message: string };
 
 export function createSettingsFiles<F extends FileRow, A, T extends TypeRow>(env: FilesEnv<A>, st: FilesState<F>) {
+  let request = 0;
+
   /** Settings › Skippers › Instructions: each file's status, read again on each show. */
   async function loadFiles() {
+    const route = env.route();
+    const id = ++request;
+    const stale = () => id !== request || route !== env.route();
     try {
-      st.files = await env.ask<F[]>("skipper_files");
-      st.rows = await env.ask<SkipperRow[] | null>("skipper_rows").catch(() => null);
+      const files = await env.ask<F[]>("skipper_files");
+      if (stale()) return;
+      const rows = await env.ask<SkipperRow[] | null>("skipper_rows").catch(() => null);
+      if (stale()) return;
       // A save of a remote Host's copy that did not go back: one line under its row.
       const host = env.hostName();
-      for (const f of await env.ask<{ file: string; conflict: boolean; message: string }[]>("skipper_file_errors")) {
+      const errors = await env.ask<{ file: string; conflict: boolean; message: string }[]>("skipper_file_errors");
+      if (stale()) return;
+      st.files = files;
+      st.rows = rows;
+      for (const f of errors) {
         st.fileErrors.set(f.file, f.conflict ? t("settings.remote.fileConflict", { host }) : f.message);
       }
     } catch (e) {
+      if (stale()) return;
       st.files = [];
       st.rows = null;
       env.setError(String(e));
