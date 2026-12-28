@@ -1,0 +1,250 @@
+//! App colors from a terminal theme, as `apps/desktop/src/appearance/appTheme.ts`
+//! derives them: surfaces step from the background toward the foreground,
+//! text steps back, and the states take the theme's blue, yellow and red.
+use std::collections::BTreeMap;
+
+use skiff_core::theme::{DEFAULT_THEME, TerminalTheme};
+
+/// The roles of `styles/tokens.css`, as 0xRRGGBB.
+#[derive(Clone, Copy)]
+pub struct Tokens {
+    pub bg: u32,
+    pub bg_deep: u32,
+    pub bg_panel: u32,
+    pub bg_raised: u32,
+    pub rule: u32,
+    pub rule_strong: u32,
+    pub frame: u32,
+    pub head: u32,
+    pub item: u32,
+    pub sel: u32,
+    pub sel_bar: u32,
+    pub text: u32,
+    pub text_2: u32,
+    pub text_3: u32,
+    pub text_dim: u32,
+    pub working: u32,
+    pub waiting: u32,
+    pub waiting_text: u32,
+    pub waiting_bg: u32,
+    pub done: u32,
+    pub error: u32,
+    pub project_default: u32,
+    pub light: bool,
+}
+
+impl Tokens {
+    /// `--hover` and `--press`: one faint step over an item.
+    pub fn hover(&self) -> gpui::Hsla {
+        overlay(self.light, 0.05)
+    }
+    /// The color of a mark (icon, project letters) readable on the surfaces: 3:1.
+    pub fn ink(&self, c: u32) -> u32 {
+        readable(c, &[self.bg, self.bg_panel, self.bg_raised, self.head], 3.)
+    }
+}
+
+fn overlay(light: bool, alpha: f32) -> gpui::Hsla {
+    let mut c: gpui::Hsla = gpui::rgb(if light { 0 } else { 0xffffff }).into();
+    c.a = alpha;
+    c
+}
+
+/// A terminal's colors: the theme's 16 ANSI colors, text and ground.
+#[derive(Clone)]
+pub struct TermColors {
+    pub fg: u32,
+    pub bg: u32,
+    pub cursor: u32,
+    pub cursor_fg: u32,
+    pub selection: u32,
+    pub selection_fg: Option<u32>,
+    pub ansi: [u32; 16],
+}
+
+pub fn hex(s: &str) -> Option<u32> {
+    let s = s.trim().strip_prefix('#')?;
+    (s.len() >= 6).then(|| u32::from_str_radix(&s[..6], 16).ok())?
+}
+
+fn parts(c: u32) -> [f64; 3] {
+    [(c >> 16 & 255) as f64, (c >> 8 & 255) as f64, (c & 255) as f64]
+}
+
+pub fn mix(a: u32, b: u32, t: f64) -> u32 {
+    let (x, y) = (parts(a), parts(b));
+    let v = |i: usize| (x[i] + (y[i] - x[i]) * t).round().clamp(0., 255.) as u32;
+    v(0) << 16 | v(1) << 8 | v(2)
+}
+
+fn luminance(c: u32) -> f64 {
+    let lin = |v: f64| {
+        let c = v / 255.;
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    let [r, g, b] = parts(c);
+    0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+}
+
+fn contrast(a: u32, b: u32) -> f64 {
+    let (x, y) = (luminance(a), luminance(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+fn is_light(bg: u32) -> bool {
+    contrast(0, bg) > contrast(0xffffff, bg)
+}
+
+fn readable(c: u32, on: &[u32], ratio: f64) -> u32 {
+    let end = if is_light(on[0]) { 0 } else { 0xffffff };
+    (0..=100)
+        .map(|i| mix(c, end, i as f64 / 100.))
+        .find(|&candidate| on.iter().all(|&bg| contrast(candidate, bg) >= ratio))
+        .unwrap_or(end)
+}
+
+/// The app theme id: Settings › Appearance in `client.toml`, else the default.
+pub fn app_theme(client_toml: Option<std::path::PathBuf>) -> TerminalTheme {
+    let id = client_toml
+        .filter(|p| p.exists())
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok())
+        .and_then(|doc| doc.get("appearance")?.get("theme")?.as_str().map(str::to_owned))
+        .unwrap_or_else(|| DEFAULT_THEME.to_owned());
+    find(&id).or_else(|| find(DEFAULT_THEME)).expect("the default theme is bundled")
+}
+
+pub fn find(id: &str) -> Option<TerminalTheme> {
+    skiff_core::theme::list().into_iter().find(|t| t.id == id)
+}
+
+pub fn term_colors(t: &TerminalTheme) -> TermColors {
+    let fg = hex(&t.foreground).unwrap_or(0xe6e8eb);
+    let bg = hex(&t.background).unwrap_or(0x0f1216);
+    let mut ansi = [0; 16];
+    for (i, c) in ansi.iter_mut().enumerate() {
+        *c = t.palette.get(i).and_then(|s| hex(s)).unwrap_or(fg);
+    }
+    TermColors {
+        fg,
+        bg,
+        cursor: t.cursor.as_deref().and_then(hex).unwrap_or(fg),
+        cursor_fg: t.cursor_foreground.as_deref().and_then(hex).unwrap_or(bg),
+        selection: t.selection.as_deref().and_then(hex).unwrap_or(mix(bg, fg, 0.3)),
+        selection_fg: t.selection_foreground.as_deref().and_then(hex),
+        ansi,
+    }
+}
+
+/// `themeVars` of appTheme.ts, without Glass.
+pub fn tokens(t: &TerminalTheme) -> Tokens {
+    let term = term_colors(t);
+    let (bg, fg) = (term.bg, term.fg);
+    let p = term.ansi;
+    let light = is_light(bg);
+    let (red, yellow, blue, magenta) = (p[1], p[3], p[4], p[5]);
+    let mut v: BTreeMap<&str, u32> = match &t.ui {
+        Some(u) => from_ui(u, &term),
+        None => BTreeMap::from([
+            ("bg", bg),
+            ("bg_deep", if light { mix(bg, fg, 0.04) } else { mix(bg, 0, 0.25) }),
+            ("bg_panel", mix(bg, fg, 0.05)),
+            ("bg_raised", mix(bg, fg, 0.1)),
+            ("rule", mix(bg, fg, 0.14)),
+            ("rule_strong", mix(bg, fg, 0.22)),
+            ("text", fg),
+            ("text_2", mix(fg, bg, 0.15)),
+            ("text_3", mix(fg, bg, 0.35)),
+            ("text_dim", mix(fg, bg, 0.5)),
+            ("working", blue),
+            ("waiting", yellow),
+            ("waiting_text", mix(yellow, fg, 0.3)),
+            ("waiting_bg", mix(bg, yellow, 0.12)),
+            ("done", mix(fg, bg, 0.35)),
+            ("idle", mix(fg, bg, 0.5)),
+            ("error", red),
+            ("project_default", magenta),
+        ]),
+    };
+    // The value scale: the frame is the darkest surface, the item the lightest.
+    let mut scale = [v["bg"], v["bg_deep"], v["bg_panel"]];
+    scale.sort_by(|a, b| contrast(0, *a).total_cmp(&contrast(0, *b)));
+    let (frame, item) = (scale[0], scale[2]);
+    v.insert("frame", frame);
+    v.insert("item", item);
+    v.insert("head", mix(frame, item, 0.5));
+    let surfaces = [v["bg"], v["bg_panel"], v["bg_raised"], v["head"]];
+    for (k, min) in [
+        ("text", 7.),
+        ("text_2", 5.5),
+        ("text_3", 4.5),
+        ("text_dim", 3.2),
+        ("waiting_text", 4.5),
+        ("done", 4.5),
+        ("idle", 3.2),
+        ("error", 4.5),
+        ("working", 3.),
+        ("waiting", 3.),
+        ("project_default", 3.),
+    ] {
+        let c = readable(v[k], &surfaces, min);
+        v.insert(k, c);
+    }
+    let light = is_light(v["bg"]);
+    Tokens {
+        bg: v["bg"],
+        bg_deep: v["bg_deep"],
+        bg_panel: v["bg_panel"],
+        bg_raised: v["bg_raised"],
+        rule: v["rule"],
+        rule_strong: v["rule_strong"],
+        frame,
+        head: v["head"],
+        item,
+        sel: mix(item, v["text"], if light { 0.1 } else { 0.12 }),
+        sel_bar: v["text"],
+        text: v["text"],
+        text_2: v["text_2"],
+        text_3: v["text_3"],
+        text_dim: v["text_dim"],
+        working: v["working"],
+        waiting: v["waiting"],
+        waiting_text: v["waiting_text"],
+        waiting_bg: v["waiting_bg"],
+        done: v["done"],
+        error: v["error"],
+        project_default: v["project_default"],
+        light,
+    }
+}
+
+/// A theme file's own app colors (the `[ui]` table, shadcn names).
+fn from_ui(u: &BTreeMap<String, String>, t: &TermColors) -> BTreeMap<&'static str, u32> {
+    let get = |k: &str| u.get(k).and_then(|s| hex(s));
+    let bg = get("background").unwrap_or(t.bg);
+    let fg = get("foreground").unwrap_or(t.fg);
+    let muted = get("mutedForeground").unwrap_or(mix(fg, bg, 0.45));
+    let warning = get("warning").unwrap_or(t.ansi[3]);
+    let border = get("border").unwrap_or(mix(bg, fg, 0.14));
+    let deep = if is_light(bg) { mix(bg, fg, 0.04) } else { mix(bg, 0, 0.25) };
+    BTreeMap::from([
+        ("bg", bg),
+        ("bg_deep", get("tertiary").or(get("sidebar")).unwrap_or(deep)),
+        ("bg_panel", get("sidebar").or(get("card")).unwrap_or(mix(bg, fg, 0.05))),
+        ("bg_raised", get("secondary").or(get("muted")).unwrap_or(mix(bg, fg, 0.1))),
+        ("rule", border),
+        ("rule_strong", mix(border, fg, 0.12)),
+        ("text", fg),
+        ("text_2", get("sidebarForeground").unwrap_or(mix(fg, bg, 0.15))),
+        ("text_3", mix(fg, muted, 0.5)),
+        ("text_dim", muted),
+        ("working", get("working").or(get("primary")).unwrap_or(t.ansi[4])),
+        ("waiting", warning),
+        ("waiting_text", mix(warning, fg, 0.3)),
+        ("waiting_bg", mix(bg, warning, 0.12)),
+        ("done", mix(fg, muted, 0.5)),
+        ("idle", muted),
+        ("error", get("destructive").unwrap_or(t.ansi[1])),
+        ("project_default", get("primary").unwrap_or(t.ansi[5])),
+    ])
+}
