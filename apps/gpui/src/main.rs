@@ -94,6 +94,8 @@ pub struct Workspace {
     /// Each Skipper's face choice by scope, and the faces drawn so far.
     avatars: HashMap<String, (u32, Option<String>)>,
     faces: std::cell::RefCell<HashMap<String, std::sync::Arc<Image>>>,
+    /// The finish of every face: plush, gummy or flat.
+    avatar_finish: face::Finish,
     focus: FocusHandle,
     face: Font,
     width: Pixels,
@@ -224,7 +226,9 @@ impl Workspace {
             }
         })
         .detach();
-        let app = theme::app_theme(Some(launch.client_toml.clone()));
+        // The theme this client set in its own client.toml, else the person's.
+        let app = theme::app_theme(Some(skiff_core::config::client::path()))
+            .or_else(|| theme::app_theme(Some(launch.client_toml.clone())));
         let screens: Vec<Screen> = connection.sessions.drain(..).map(Screen::new).collect();
         let active = screens.first().map(|s| s.info.id.clone());
         Self {
@@ -255,6 +259,8 @@ impl Workspace {
             app_signature: theme::signature(app.as_ref().unwrap_or(&theme::default_theme())),
             avatars: HashMap::new(),
             faces: Default::default(),
+            avatar_finish: store::get("skiff.avatarFinish")
+                .map_or(face::Finish::DEFAULT, |f| face::Finish::parse(&f)),
             project_themes: HashMap::new(),
             themes: HashMap::new(),
             focus,

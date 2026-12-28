@@ -1,29 +1,953 @@
-//! Settings › Sessions.
-use gpui::{AnyElement, Context, Window};
+//! Settings › Sessions, as `appearance/daemonActivity.ts` draws it: one line
+//! for skiffd (version, up time, session count, memory, Sink), then a table
+//! with one row for each session. The page reads the list again each 5 s.
+use std::{
+    cmp::Ordering,
+    collections::HashSet,
+    iter::Peekable,
+    path::Path,
+    rc::Rc,
+    str::Chars,
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering as AtomicOrdering},
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
-use crate::Workspace;
+use gpui::{
+    AnyElement, ClickEvent, Context, FontWeight, Hsla, InteractiveElement, IntoElement,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, TextRun, Timer, Window, div,
+    font, prelude::FluentBuilder, px, rgb,
+};
+use skiff_core::{
+    project::{Project, Worktree},
+    protocol::DaemonMetrics,
+    session::{Role, SessionInfo, SessionState},
+};
+
+use super::{
+    Tab,
+    kit::{Btn, Col},
+};
+use crate::{
+    Workspace, base_name,
+    daemon::Command,
+    theme::mix,
+    ui::{Act, Confirm},
+};
+
+/// The key of the pick that the Abandon Ship dialog sends: its value is the session ids, one for each line.
+const SINK: &str = "set.sessions.sink";
+
+/// More names than this and the dialog gives the count only.
+const NAMES_SHOWN: usize = 5;
+
+/// A column head that sorts.
+#[derive(Clone, Copy, PartialEq)]
+enum SortKey {
+    State,
+    Session,
+    Program,
+    Workspace,
+    Folder,
+    Out,
+    Age,
+}
+
+/// The chosen sort and its direction (`true`: up). It holds while the app runs.
+static SORT: Mutex<Option<(SortKey, bool)>> = Mutex::new(None);
+
+/// The number of the last refresh timer. An older timer stops.
+static TIMERS: AtomicU64 = AtomicU64::new(0);
 
 /// What the page keeps while Settings is open.
 #[derive(Default)]
-pub struct State {}
+pub struct State {
+    /// The sessions of skiffd, without the peeks.
+    list: Vec<SessionInfo>,
+    metrics: Option<DaemonMetrics>,
+    /// The closed projects, for "closed: name".
+    closed: Vec<Project>,
+    error: Option<String>,
+    /// The number of this page's refresh timer.
+    timer: u64,
+    /// The selected session ids, and the start of a range.
+    sel: HashSet<String>,
+    anchor: Option<String>,
+}
+
+impl State {
+    /// `pickRow`: a click on a row. Plain: that row alone. `toggle`: add or
+    /// drop that row. `range`: the rows from the anchor to that row.
+    fn pick(&mut self, order: &[String], id: &str, toggle: bool, range: bool) {
+        let Some(b) = order.iter().position(|x| x == id) else {
+            return;
+        };
+        if range {
+            let a = self
+                .anchor
+                .as_ref()
+                .and_then(|a| order.iter().position(|x| x == a))
+                .unwrap_or(b);
+            if !toggle {
+                self.sel.clear();
+            }
+            self.sel.extend(order[a.min(b)..=a.max(b)].iter().cloned());
+            if !self.anchor.as_ref().is_some_and(|a| order.contains(a)) {
+                self.anchor = Some(id.to_owned());
+            }
+        } else {
+            if !toggle {
+                self.sel.clear();
+                self.sel.insert(id.to_owned());
+            } else if !self.sel.remove(id) {
+                self.sel.insert(id.to_owned());
+            }
+            self.anchor = Some(id.to_owned());
+        }
+    }
+}
+
+/// What a refresh reads: the sessions, the metrics, and the first error of a kill.
+type Loaded = (
+    Result<Vec<SessionInfo>, String>,
+    Option<DaemonMetrics>,
+    Option<String>,
+);
+
+/// One session with the words of its row.
+struct Row<'a> {
+    s: &'a SessionInfo,
+    title: String,
+    program: String,
+    /// The Workspace cell. `out`: the session is out of the workspace.
+    place: String,
+    out: bool,
+    /// The closed project that holds the session's folder.
+    closed: Option<String>,
+}
+
+/// A value under a sorted head.
+enum Val {
+    Num(u64),
+    Text(String),
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+fn bytes(n: u64) -> String {
+    if n < 1024 {
+        format!("{n} B")
+    } else if n < 1_048_576 {
+        format!("{:.1} KB", n as f64 / 1024.)
+    } else {
+        format!("{:.1} MB", n as f64 / 1_048_576.)
+    }
+}
+
+/// The last two parts of a long path.
+fn folder(path: &Path) -> String {
+    let text = path.display().to_string();
+    let parts: Vec<&str> = text.split('/').filter(|p| !p.is_empty()).collect();
+    if parts.len() > 2 {
+        format!("…/{}", parts[parts.len() - 2..].join("/"))
+    } else {
+        text
+    }
+}
+
+/// "now", "5m", "3h", "2d". `zero`: under a minute reads "0m", as an up time does.
+fn age(at: u64, zero: bool, now: u64) -> String {
+    if at == 0 {
+        return "—".to_owned();
+    }
+    let seconds = now.saturating_sub(at) / 1000;
+    if seconds < 60 {
+        if zero {
+            "0m".to_owned()
+        } else {
+            "now".to_owned()
+        }
+    } else if seconds < 3600 {
+        format!("{}m", seconds / 60)
+    } else if seconds < 86400 {
+        format!("{}h", seconds / 3600)
+    } else {
+        format!("{}d", seconds / 86400)
+    }
+}
+
+fn state_rank(s: &SessionInfo) -> u64 {
+    match s.state {
+        SessionState::Waiting => 0,
+        SessionState::Working => 1,
+        SessionState::Idle => 2,
+        SessionState::Done => 3,
+    }
+}
+
+fn state_word(state: SessionState) -> &'static str {
+    match state {
+        SessionState::Working => "working",
+        SessionState::Waiting => "waiting",
+        SessionState::Idle => "idle",
+        SessionState::Done => "done",
+    }
+}
+
+/// The program in front, else the command line.
+fn program(s: &SessionInfo) -> String {
+    match s.foreground_program.as_deref().filter(|p| !p.is_empty()) {
+        Some(p) => p.to_owned(),
+        None => {
+            let mut words = vec![s.command.clone()];
+            words.extend(s.args.iter().cloned());
+            words.join(" ")
+        }
+    }
+}
+
+/// `agentName`: the program of the session's command, else its role.
+fn agent_name(s: &SessionInfo) -> String {
+    if s.command.is_empty() {
+        return match s.role {
+            Role::Agent => "agent",
+            Role::Task => "task",
+            Role::Server => "server",
+            Role::Shell => "shell",
+        }
+        .to_owned();
+    }
+    s.command
+        .rsplit('/')
+        .next()
+        .unwrap_or(&s.command)
+        .to_owned()
+}
+
+/// `branchName`: the branch, else "(detached)", else the folder's name.
+fn branch_name(w: &Worktree) -> String {
+    w.branch.clone().unwrap_or_else(|| {
+        if w.head.is_empty() {
+            base_name(&w.path)
+        } else {
+            "(detached)".to_owned()
+        }
+    })
+}
+
+/// `locate`: the project whose longest worktree path holds `cwd`.
+fn locate<'a>(projects: &'a [Project], cwd: &Path) -> Option<&'a Project> {
+    let mut best: Option<(usize, &Project)> = None;
+    for p in projects {
+        for w in &p.worktrees {
+            let len = w.path.as_os_str().len();
+            if cwd.starts_with(&w.path) && best.is_none_or(|(l, _)| len > l) {
+                best = Some((len, p));
+            }
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+/// The digits at the front of `it`, without the zeros at their front.
+fn digits(it: &mut Peekable<Chars<'_>>) -> String {
+    let mut n = String::new();
+    while let Some(c) = it.peek().copied().filter(|c| c.is_ascii_digit()) {
+        if c != '0' || !n.is_empty() {
+            n.push(c);
+        }
+        it.next();
+    }
+    n
+}
+
+/// Text order with no case, and numbers by their value.
+fn natural(a: &str, b: &str) -> Ordering {
+    let (a, b) = (a.to_lowercase(), b.to_lowercase());
+    let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
+    loop {
+        match (x.peek().copied(), y.peek().copied()) {
+            (None, None) => return Ordering::Equal,
+            (None, _) => return Ordering::Less,
+            (_, None) => return Ordering::Greater,
+            (Some(p), Some(q)) if p.is_ascii_digit() && q.is_ascii_digit() => {
+                let (m, n) = (digits(&mut x), digits(&mut y));
+                let c = m.len().cmp(&n.len()).then_with(|| m.cmp(&n));
+                if c != Ordering::Equal {
+                    return c;
+                }
+            }
+            (Some(p), Some(q)) => {
+                if p != q {
+                    return p.cmp(&q);
+                }
+                x.next();
+                y.next();
+            }
+        }
+    }
+}
+
+/// Default order: out of the workspace first, then state, then start time.
+fn by_default(a: &Row, b: &Row) -> Ordering {
+    b.out
+        .cmp(&a.out)
+        .then(state_rank(a.s).cmp(&state_rank(b.s)))
+        .then(a.s.started_at.cmp(&b.s.started_at))
+        .then_with(|| a.s.id.cmp(&b.s.id))
+}
+
+/// A row's value under a head. `None` is a missing value: it sorts last both ways.
+fn sort_value(r: &Row, key: SortKey, now: u64) -> Option<Val> {
+    let text = |t: String| (!t.is_empty()).then_some(Val::Text(t));
+    match key {
+        SortKey::State => Some(Val::Num(state_rank(r.s))),
+        SortKey::Session => Some(Val::Text(r.title.clone())),
+        SortKey::Program => text(r.program.clone()),
+        SortKey::Workspace => Some(Val::Text(r.place.clone())),
+        SortKey::Folder => text(r.s.cwd.display().to_string()),
+        SortKey::Out => (r.s.output_bytes != 0).then_some(Val::Num(r.s.output_bytes)),
+        SortKey::Age => {
+            (r.s.started_at != 0).then_some(Val::Num(now.saturating_sub(r.s.started_at)))
+        }
+    }
+}
+
+fn compare(a: &Row, b: &Row, sort: Option<(SortKey, bool)>, now: u64) -> Ordering {
+    let Some((key, up)) = sort else {
+        return by_default(a, b);
+    };
+    let c = match (sort_value(a, key, now), sort_value(b, key, now)) {
+        (None, None) => return by_default(a, b),
+        (None, _) => return Ordering::Greater,
+        (_, None) => return Ordering::Less,
+        (Some(Val::Num(x)), Some(Val::Num(y))) => x.cmp(&y),
+        (Some(Val::Text(x)), Some(Val::Text(y))) => natural(&x, &y),
+        (Some(Val::Num(_)), Some(Val::Text(_))) => Ordering::Less,
+        (Some(Val::Text(_)), Some(Val::Num(_))) => Ordering::Greater,
+    };
+    let c = if up { c } else { c.reverse() };
+    c.then_with(|| by_default(a, b))
+}
+
+/// The width of `text` in the app's font, in px.
+fn text_w(window: &Window, text: &str, size: f32, weight: FontWeight) -> f32 {
+    if text.is_empty() {
+        return 0.;
+    }
+    let text = text.replace('\n', " ");
+    let mut face = font("Inter");
+    face.weight = weight;
+    let run = TextRun {
+        len: text.len(),
+        font: face,
+        color: Hsla::default(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window
+        .text_system()
+        .shape_line(text.into(), px(size), &[run], None);
+    f32::from(line.width)
+}
 
 impl Workspace {
-    /// The page reads its data. `shown`: it is the page on screen.
-    pub fn open_sessions(&mut self, _shown: bool, _cx: &mut Context<Self>) {}
-
-    /// A field of the page gave up the keys with `text`.
-    pub fn commit_sessions(&mut self, _key: &str, _text: &str, _cx: &mut Context<Self>) {}
-
-    /// A pick in one of the page's pickers.
-    pub fn pick_sessions(&mut self, _key: &str, _value: &str, _cx: &mut Context<Self>) {}
-
-    /// The count on the page's tab.
-    pub fn count_sessions(&self) -> String {
-        String::new()
+    /// `taskTitle`: the Skiff agent's name, a Skipper's name and scope, else the session's name.
+    fn ses_title(&self, s: &SessionInfo) -> String {
+        if s.coordinator {
+            return self.main_name.clone();
+        }
+        let pick = |v: &Option<String>| v.as_deref().filter(|x| !x.is_empty()).map(str::to_owned);
+        let label = (!s.label.is_empty()).then(|| s.label.clone());
+        if let Some(scope) = s.skipper.as_deref() {
+            let name = pick(&s.name)
+                .or(label)
+                .unwrap_or_else(|| "Skipper".to_owned());
+            let at = scope.strip_prefix("fleet:").unwrap_or(scope);
+            let base = name.strip_prefix(&format!("{at} ")).unwrap_or(&name);
+            return format!("{base} · {at}");
+        }
+        pick(&s.name)
+            .or_else(|| {
+                if s.role == Role::Agent {
+                    label.clone().or(pick(&s.title))
+                } else {
+                    pick(&s.title).or(label.clone())
+                }
+            })
+            .unwrap_or_else(|| agent_name(s))
     }
 
-    /// The page: its head, then its rows.
-    pub fn page_sessions(&self, _window: &Window, cx: &Context<Self>) -> Vec<AnyElement> {
-        vec![self.set_head("Sessions", Vec::new(), cx)]
+    /// The Workspace cell of a session, if it is out of the workspace, and
+    /// the closed project that holds its folder.
+    fn ses_place(&self, s: &SessionInfo, closed: &[Project]) -> (String, bool, Option<String>) {
+        let shut = locate(closed, &s.cwd).map(|p| p.name.clone());
+        if let Some(pl) = self.session_place(s) {
+            let p = &self.projects[pl.project];
+            let w = crate::worktrees(p)[pl.worktree];
+            return (format!("{} / {}", p.name, branch_name(w)), false, shut);
+        }
+        let is = |i: Option<usize>| i.is_some_and(|i| self.screens[i].info.id == s.id);
+        if s.coordinator && is(self.admiral()) {
+            return ("Skiff agent".to_owned(), false, shut);
+        }
+        if let Some(scope) = s.skipper.as_deref() {
+            let fleet = scope.strip_prefix("fleet:");
+            let shown = match fleet {
+                Some(fleet) => self
+                    .projects
+                    .iter()
+                    .any(|p| p.fleet.as_deref() == Some(fleet)),
+                None => self.projects.iter().any(|p| p.name == scope),
+            };
+            if shown && is(self.skipper_of(scope)) {
+                return (fleet.unwrap_or(scope).to_owned(), false, shut);
+            }
+            if !s.coordinator {
+                return ("owner missing".to_owned(), true, shut);
+            }
+        }
+        match shut {
+            Some(name) => (format!("closed: {name}"), true, Some(name)),
+            None => ("no project".to_owned(), true, None),
+        }
+    }
+
+    /// Ends the sessions `kill`, then reads the list and the metrics again.
+    fn ses_refresh(&mut self, kill: Vec<String>, cx: &mut Context<Self>) {
+        let sunk = !kill.is_empty();
+        self.bg_client(
+            cx,
+            move |client| async move {
+                let mut failed: Option<String> = None;
+                for id in &kill {
+                    if let Err(e) = client.kill(id).await
+                        && failed.is_none()
+                    {
+                        failed = Some(e.to_string());
+                    }
+                }
+                let list: Result<Vec<SessionInfo>, String> =
+                    client.list_sessions().await.map_err(|e| e.to_string());
+                // An older skiffd has no metrics request: the table still lists its sessions.
+                let metrics = client.daemon_metrics().await.ok();
+                let loaded: Loaded = (list, metrics, failed);
+                loaded
+            },
+            move |this, loaded: Loaded, _| {
+                let (list, metrics, failed) = loaded;
+                let Some(settings) = this.settings.as_mut() else {
+                    return;
+                };
+                let s = &mut settings.sessions;
+                if sunk {
+                    s.sel.clear();
+                }
+                match list {
+                    Ok(list) => {
+                        s.list = list.into_iter().filter(|x| !x.peek).collect();
+                        s.metrics = metrics;
+                        s.error = None;
+                        // Ended sessions leave the selection.
+                        let ids: HashSet<&str> = s.list.iter().map(|x| x.id.as_str()).collect();
+                        s.sel.retain(|id| ids.contains(id.as_str()));
+                        if s.anchor.as_deref().is_some_and(|a| !ids.contains(a)) {
+                            s.anchor = None;
+                        }
+                    }
+                    Err(e) => s.error = Some(e),
+                }
+                if failed.is_some() {
+                    s.error = failed;
+                }
+            },
+        );
+    }
+
+    /// The shown page reads its data now, then again each 5 s until the page or Settings goes.
+    pub fn open_sessions(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if !shown {
+            return;
+        }
+        let Some(settings) = self.settings.as_mut() else {
+            return;
+        };
+        let id = TIMERS.fetch_add(1, AtomicOrdering::Relaxed) + 1;
+        settings.sessions.timer = id;
+        self.ses_refresh(Vec::new(), cx);
+        self.bg(
+            cx,
+            || {
+                skiff_core::project::list()
+                    .map(|all| {
+                        all.into_iter()
+                            .filter(|p| p.closed)
+                            .collect::<Vec<Project>>()
+                    })
+                    .unwrap_or_default()
+            },
+            |this, closed: Vec<Project>, _| {
+                if let Some(s) = this.settings.as_mut() {
+                    s.sessions.closed = closed;
+                }
+            },
+        );
+        cx.spawn(async move |this, cx| {
+            loop {
+                Timer::after(Duration::from_secs(5)).await;
+                let on = this.update(cx, |view, cx| {
+                    let on = view
+                        .settings
+                        .as_ref()
+                        .is_some_and(|s| s.tab == Tab::Sessions && s.sessions.timer == id);
+                    if on {
+                        view.ses_refresh(Vec::new(), cx);
+                    }
+                    on
+                });
+                if !matches!(on, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// The page has no field.
+    pub fn commit_sessions(&mut self, _key: &str, _text: &str, _cx: &mut Context<Self>) {}
+
+    /// The Abandon Ship dialog said yes: the sessions of `value` end.
+    pub fn pick_sessions(&mut self, key: &str, value: &str, cx: &mut Context<Self>) {
+        if key != SINK || self.live() {
+            return;
+        }
+        let ids: Vec<String> = value
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(str::to_owned)
+            .collect();
+        if !ids.is_empty() {
+            self.ses_refresh(ids, cx);
+        }
+    }
+
+    /// The sessions the app holds, without the peeks.
+    pub fn count_sessions(&self) -> String {
+        self.screens
+            .iter()
+            .filter(|s| !s.info.peek)
+            .count()
+            .to_string()
+    }
+
+    /// Sink: asks with the Abandon Ship dialog. `picked`: each selected session's id and name.
+    fn ses_ask_sink(&mut self, picked: &[(String, String)]) {
+        if self.live() || picked.is_empty() {
+            return;
+        }
+        let n = picked.len();
+        let names: Vec<&str> = picked.iter().map(|p| p.1.as_str()).collect();
+        let (body, action) = if n == 1 {
+            (
+                format!("Kills {}.\nUnsaved work in its terminal is lost.", names[0]),
+                "Sink session".to_owned(),
+            )
+        } else {
+            let list = if n <= NAMES_SHOWN {
+                format!("Kills {n} sessions:\n{}", names.join("\n"))
+            } else {
+                format!("Kills {n} sessions.")
+            };
+            (
+                format!("{list}\nUnsaved work in their terminals is lost."),
+                format!("Sink {n} sessions"),
+            )
+        };
+        let ids: Vec<&str> = picked.iter().map(|p| p.0.as_str()).collect();
+        self.confirm = Some(Confirm {
+            title: "Abandon Ship".to_owned(),
+            body,
+            action,
+            act: Act::Pick(SINK.to_owned(), ids.join("\n")),
+        });
+    }
+
+    /// Reveal: Settings closes and the session's pane shows. A closed project opens again.
+    fn ses_reveal(
+        &mut self,
+        id: &str,
+        closed: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_settings(window, cx);
+        self.run(Act::Show(id.to_owned()), window, cx);
+        if let Some(name) = closed
+            && !self.live()
+        {
+            let project = name.clone();
+            self.bg(
+                cx,
+                move || {
+                    skiff_core::config::set_project_closed(&project, false)
+                        .map_err(|e| e.to_string())
+                },
+                move |this, done: Result<(), String>, _| match done {
+                    Ok(()) => {
+                        this.selected_project = Some(name);
+                        this.send(Command::Projects);
+                    }
+                    Err(e) => this.error = Some(e),
+                },
+            );
+        }
+    }
+
+    /// The page: its head, the skiffd line, the column heads, then one row for each session.
+    pub fn page_sessions(&self, window: &Window, cx: &Context<Self>) -> Vec<AnyElement> {
+        let t = self.tokens;
+        let mut page = vec![self.set_head("Sessions", Vec::new(), cx)];
+        let Some(state) = self.settings.as_ref().map(|s| &s.sessions) else {
+            return page;
+        };
+        let live = self.live();
+        let sort = SORT.lock().ok().and_then(|s| *s);
+        let now = now_ms();
+        let mut rows: Vec<Row> = state
+            .list
+            .iter()
+            .map(|s| {
+                let (place, out, closed) = self.ses_place(s, &state.closed);
+                Row {
+                    s,
+                    title: self.ses_title(s),
+                    program: program(s),
+                    place,
+                    out,
+                    closed,
+                }
+            })
+            .collect();
+        rows.sort_by(|a, b| compare(a, b, sort, now));
+        let order: Rc<Vec<String>> = Rc::new(rows.iter().map(|r| r.s.id.clone()).collect());
+        let picked: Vec<(String, String)> = rows
+            .iter()
+            .filter(|r| state.sel.contains(&r.s.id))
+            .map(|r| (r.s.id.clone(), r.title.clone()))
+            .collect();
+        let n = picked.len();
+
+        // The skiffd line. A value the daemon did not report shows a dash.
+        let m = state.metrics.as_ref();
+        let version = m
+            .map(|m| m.version.clone())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| self.connection.version.clone());
+        let up = m
+            .filter(|m| m.started_at != 0)
+            .map_or("—".to_owned(), |m| age(m.started_at, true, now));
+        let memory = m
+            .filter(|m| m.memory_bytes != 0)
+            .map_or("—".to_owned(), |m| bytes(m.memory_bytes));
+        let count = state.list.len();
+        let span = |text: String| div().flex_none().ml(px(24.)).child(text);
+        let word = if n > 1 { "Sink Selected…" } else { "Sink…" };
+        // Sink kills the selected sessions. It asks first.
+        let sink = if n > 0 && !live {
+            self.set_btn("ses-sink", word, Btn::Danger)
+                .ml(px(12.))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.ses_ask_sink(&picked);
+                    cx.notify();
+                }))
+                .into_any_element()
+        } else {
+            div()
+                .h(px(28.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .ml(px(12.))
+                .px(px(12.))
+                .rounded(px(6.))
+                .bg(t.btn_fill())
+                .text_size(px(13.))
+                .text_color(rgb(t.error))
+                .whitespace_nowrap()
+                .opacity(0.45)
+                .child(word)
+                .into_any_element()
+        };
+        page.push(
+            div()
+                .h(px(40.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .px(px(12.))
+                .bg(rgb(t.head))
+                .border_b_1()
+                .border_color(rgb(t.rule))
+                .child(div().flex_none().child(if version.is_empty() {
+                    "skiffd".to_owned()
+                } else {
+                    format!("skiffd {version}")
+                }))
+                .child(span(format!("Up {up}")))
+                .child(span(if count == 1 {
+                    "1 session".to_owned()
+                } else {
+                    format!("{count} sessions")
+                }))
+                .child(span(format!("Memory {memory}")))
+                .child(div().flex_1())
+                .child(div().flex_none().text_color(rgb(t.text_3)).child(if n > 0 {
+                    format!("{n} selected")
+                } else {
+                    String::new()
+                }))
+                .child(sink)
+                .into_any_element(),
+        );
+
+        // The first three columns are as wide as their widest text, up to a limit.
+        let plain = FontWeight::default();
+        let head_w = |label: &str, key: SortKey| {
+            let arrow = if sort.is_some_and(|s| s.0 == key) {
+                4. + text_w(window, "↑", 11., FontWeight::MEDIUM)
+            } else {
+                0.
+            };
+            text_w(window, label, 12., FontWeight::MEDIUM) + arrow
+        };
+        let fit = |head: f32, cells: f32, cap: f32| (head.max(cells) + 26.).ceil().min(cap);
+        let state_w = rows
+            .iter()
+            .map(|r| 16. + text_w(window, state_word(r.s.state), 12., plain))
+            .fold(0., f32::max);
+        let name_w = rows
+            .iter()
+            .map(|r| text_w(window, &r.title, 13., plain))
+            .fold(0., f32::max);
+        let program_w = rows
+            .iter()
+            .map(|r| text_w(window, &r.program, 12., plain))
+            .fold(0., f32::max);
+        let cols = [
+            Col::W(fit(head_w("State", SortKey::State), state_w, 120.)),
+            Col::W(fit(head_w("Session", SortKey::Session), name_w, 300.)),
+            Col::W(fit(head_w("Program", SortKey::Program), program_w, 140.)),
+            Col::Grow,
+            Col::Grow,
+            Col::W(80.),
+            Col::W(52.),
+            Col::W(88.),
+        ];
+
+        // A head that sorts: a click sorts by it, and again reverses.
+        let heads: [(&'static str, Option<SortKey>, bool); 8] = [
+            ("State", Some(SortKey::State), false),
+            ("Session", Some(SortKey::Session), false),
+            ("Program", Some(SortKey::Program), false),
+            ("Workspace", Some(SortKey::Workspace), false),
+            ("Folder", Some(SortKey::Folder), false),
+            ("Out", Some(SortKey::Out), true),
+            ("Age", Some(SortKey::Age), true),
+            ("Actions", None, false),
+        ];
+        let head_cells: Vec<AnyElement> = heads
+            .into_iter()
+            .map(|(label, key, num)| {
+                let Some(key) = key else {
+                    return div().px(px(12.)).truncate().child(label).into_any_element();
+                };
+                let on = sort.filter(|s| s.0 == key);
+                div()
+                    .id(SharedString::from(format!("ses-sort:{label}")))
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .px(px(12.))
+                    .cursor_pointer()
+                    .when(num, |d| d.justify_end())
+                    .when(on.is_some(), |d| d.text_color(rgb(t.text)))
+                    .hover(|s| s.text_color(rgb(t.text)))
+                    .child(div().min_w_0().truncate().child(label))
+                    .when_some(on, |d, (_, up)| {
+                        d.child(div().flex_none().text_size(px(11.)).child(if up {
+                            "↑"
+                        } else {
+                            "↓"
+                        }))
+                    })
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        if let Ok(mut sort) = SORT.lock() {
+                            let up = match *sort {
+                                Some((k, up)) if k == key => !up,
+                                _ => true,
+                            };
+                            *sort = Some((key, up));
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        page.push(
+            self.set_row(&cols, head_cells)
+                .text_size(px(12.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(t.text_3))
+                .into_any_element(),
+        );
+
+        let cell = |text: String, bad: bool| {
+            div()
+                .px(px(12.))
+                .truncate()
+                .text_size(px(12.))
+                .text_color(rgb(if bad { t.error_text } else { t.text_2 }))
+                .child(text)
+                .into_any_element()
+        };
+        let num = |text: String| {
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_end()
+                .px(px(12.))
+                .text_size(px(12.))
+                .text_color(rgb(t.text_2))
+                .child(text)
+                .into_any_element()
+        };
+        if rows.is_empty() {
+            page.push(
+                self.set_row(&[Col::Grow], vec![cell("No sessions".to_owned(), false)])
+                    .into_any_element(),
+            );
+        }
+        for r in &rows {
+            let id = r.s.id.clone();
+            let sel = state.sel.contains(&id);
+            // The side panel's state mark, in its state color.
+            let dot = match r.s.state {
+                SessionState::Working => t.working,
+                SessionState::Waiting => t.waiting,
+                SessionState::Idle => t.text_dim,
+                SessionState::Done => t.done,
+            };
+            let state_cell = div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(12.))
+                .text_size(px(12.))
+                .text_color(rgb(t.text_2))
+                .child(div().size(px(8.)).flex_none().bg(rgb(dot)))
+                .child(state_word(r.s.state))
+                .into_any_element();
+            let name = div()
+                .px(px(12.))
+                .truncate()
+                .child(r.title.clone())
+                .into_any_element();
+            // A Skipper with no owner in the workspace has no pane to show.
+            // So does a session this window does not hold.
+            let can =
+                self.find(&id).is_some() && !(r.s.skipper.is_some() && !r.s.coordinator && r.out);
+            let (reveal_id, shut) = (id.clone(), r.closed.clone());
+            let group = SharedString::from(format!("ses-reveal:{id}"));
+            let reveal = div()
+                .id(group.clone())
+                .group(group.clone())
+                .size_full()
+                .flex()
+                .items_center()
+                .px(px(2.))
+                .text_size(px(12.))
+                .text_color(rgb(t.text_3))
+                .when(!can, |d| d.opacity(0.45))
+                .when(can, |d| {
+                    d.cursor_pointer()
+                        .hover(|s| s.text_color(rgb(t.text)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.ses_reveal(&reveal_id, shut.clone(), window, cx);
+                            cx.notify();
+                        }))
+                })
+                .child(
+                    div()
+                        .h(px(28.))
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(6.))
+                        .when(can, |d| d.group_hover(group, |s| s.bg(t.btn_fill())))
+                        .child("Reveal"),
+                )
+                .into_any_element();
+            let cells = vec![
+                state_cell,
+                name,
+                cell(r.program.clone(), false),
+                cell(r.place.clone(), r.out),
+                cell(folder(&r.s.cwd), false),
+                num(if r.s.output_bytes != 0 {
+                    bytes(r.s.output_bytes)
+                } else {
+                    "—".to_owned()
+                }),
+                num(age(r.s.started_at, false, now)),
+                reveal,
+            ];
+            // Click selects. Shift+click adds the range, Ctrl+click (⌘ on macOS) adds or drops the row.
+            let (pick_id, pick_order) = (id.clone(), order.clone());
+            page.push(
+                self.set_row(&cols, cells)
+                    .id(SharedString::from(format!("ses-row:{id}")))
+                    .relative()
+                    .when(sel, |d| d.bg(t.row_sel()))
+                    .when(!sel, |d| d.hover(|s| s.bg(rgb(mix(t.bg, t.text, 0.06)))))
+                    // A selected row has the selection bar. A row out of the workspace has a red bar.
+                    .when(sel || r.out, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top_0()
+                                .bottom_0()
+                                .w(px(2.))
+                                .bg(rgb(if r.out { t.error } else { t.sel_bar })),
+                        )
+                    })
+                    .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                        if let Some(s) = this.settings.as_mut() {
+                            let m = e.modifiers();
+                            s.sessions
+                                .pick(&pick_order, &pick_id, m.secondary(), m.shift);
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
+        if let Some(e) = &state.error {
+            page.push(self.set_error(e));
+        }
+        page
     }
 }

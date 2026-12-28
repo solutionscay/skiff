@@ -62,6 +62,8 @@ impl Workspace {
                 self.close_settings(window, cx);
             } else if shortcut && matches!(key.as_str(), "up" | "down") {
                 self.step_tab(key == "up", window, cx);
+            } else if !m.control && !m.alt && !m.platform {
+                self.settings_key(&key, cx);
             }
         } else if self.menu.is_some() && self.menu_key(&key, cx) {
         } else {

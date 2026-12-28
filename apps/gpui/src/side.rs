@@ -134,15 +134,17 @@ impl Workspace {
         let stored = choice.and_then(|c| c.1.as_deref());
         let color = face::avatar_color(name, stored, Some(self.face_theme(scope)));
         let seed = choice.map(|c| c.0);
-        let key = format!("{name}\0{seed:?}\0{color}\0{size}");
+        // Settings › Appearance › Avatar finish.
+        let finish = self.avatar_finish;
+        let key = format!("{name}\0{seed:?}\0{color}\0{size}\0{}", finish.as_str());
         let image = self
             .faces
             .borrow_mut()
             .entry(key)
             .or_insert_with(|| {
                 let svg = match scope {
-                    None => face::admiral_svg(seed, &color, face::Finish::DEFAULT),
-                    Some(scope) => face::skipper_svg(scope, seed, &color, face::Finish::DEFAULT),
+                    None => face::admiral_svg(seed, &color, finish),
+                    Some(scope) => face::skipper_svg(scope, seed, &color, finish),
                 };
                 std::sync::Arc::new(Image::from_bytes(
                     ImageFormat::Svg,

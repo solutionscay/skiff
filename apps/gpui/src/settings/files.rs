@@ -1,32 +1,1160 @@
-//! Settings › Files.
-use gpui::{AnyElement, Context, Window};
+//! Settings › Files, as `appearance/imagesPage.ts` and `styles/images.css`
+//! draw it: the size limit of one cached file, a tool row (search, count,
+//! Open, Insert, Pin, Copy path, Delete), then the library as a gallery. A
+//! tile shows a thumbnail for an image and a type icon for another file.
+use std::{
+    collections::HashSet,
+    path::PathBuf,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
-use crate::Workspace;
+use gpui::{
+    AnyElement, ClickEvent, ClipboardItem, Context, Div, FontWeight, InteractiveElement,
+    IntoElement, ObjectFit, ParentElement, SharedString, Stateful, StatefulInteractiveElement,
+    Styled, StyledImage, Window, div, img, prelude::FluentBuilder, px, rgb, svg,
+};
+use skiff_client::cache::{self, Image, Who};
+use skiff_core::{
+    config::{self, SkiffAgentKey},
+    open::{self, Plan},
+    protocol::InputOrigin,
+    session::SessionState,
+    shell::quote_word,
+};
+
+use super::kit::Col;
+use crate::{
+    Workspace,
+    field::Look,
+    icons,
+    theme::mix,
+    ui::{Act, Confirm},
+};
+
+/// The search field, the size limit's picker, and the pick that a confirmed Delete sends.
+const SEARCH: &str = "set.files.search";
+const LIMIT: &str = "set.files.limit";
+const DELETE: &str = "set.files.delete";
+
+/// The size limit's choices, in MB.
+const LIMITS: [u32; 7] = [10, 25, 50, 100, 250, 500, 1024];
+
+/// `--set-label`, the content, `--set-end`.
+const LIMIT_COLS: [Col; 3] = [Col::W(200.), Col::Grow, Col::W(380.)];
+
+/// The width of the Settings page list, and the least width of a tile.
+const NAV_W: f32 = 284.;
+const TILE_W: f32 = 208.;
 
 /// What the page keeps while Settings is open.
 #[derive(Default)]
-pub struct State {}
+pub struct State {
+    /// The library, newest first.
+    list: Vec<Image>,
+    /// This computer's size limit in MB. `None` until read.
+    limit: Option<u32>,
+    /// Why the library did not load.
+    error: Option<String>,
+    /// Why the last Open, Pin, Delete or limit change failed.
+    fault: Option<String>,
+    /// The selected paths.
+    sel: HashSet<String>,
+    /// Where a Shift+click starts.
+    anchor: Option<String>,
+}
+
+/// A time in the system's zone.
+pub(super) struct Local {
+    pub year: i32,
+    pub yday: i32,
+    pub mon: usize,
+    pub mday: i32,
+    pub wday: usize,
+    pub hour: i32,
+    pub min: i32,
+}
+
+pub(super) fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Unix ms as a date and a time in the system's zone.
+pub(super) fn local(ms: u64) -> Local {
+    let secs = (ms / 1000) as libc::time_t;
+    // SAFETY: `localtime_r` reads `secs` and writes only `tm`.
+    let tm = unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&secs, &mut tm);
+        tm
+    };
+    Local {
+        year: tm.tm_year,
+        yday: tm.tm_yday,
+        mon: tm.tm_mon.clamp(0, 11) as usize,
+        mday: tm.tm_mday,
+        wday: tm.tm_wday.clamp(0, 6) as usize,
+        hour: tm.tm_hour,
+        min: tm.tm_min,
+    }
+}
+
+/// `clockTime`: "2:05 PM".
+pub(super) fn clock_time(ms: u64) -> String {
+    let l = local(ms);
+    let hour = match l.hour % 12 {
+        0 => 12,
+        h => h,
+    };
+    format!(
+        "{hour}:{:02} {}",
+        l.min,
+        if l.hour < 12 { "AM" } else { "PM" }
+    )
+}
+
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/// `compactWhen`: the time today, else the day: "Oct 29".
+fn compact_when(ms: u64) -> String {
+    let (at, now) = (local(ms), local(now_ms()));
+    if at.year == now.year && at.yday == now.yday {
+        clock_time(ms)
+    } else {
+        format!("{} {}", MONTHS[at.mon], at.mday)
+    }
+}
+
+/// `size`: "512 B", "1.5 MB".
+fn size_text(n: u64) -> String {
+    let f = n as f64;
+    if n < 1024 {
+        format!("{n} B")
+    } else if n < 1024 * 1024 {
+        format!("{:.1} KB", f / 1024.)
+    } else if n < 1024 * 1024 * 1024 {
+        format!("{:.1} MB", f / (1024. * 1024.))
+    } else {
+        format!("{:.1} GB", f / (1024. * 1024. * 1024.))
+    }
+}
+
+/// "100 MB", "1 GB".
+fn mb_text(mb: u32) -> String {
+    if mb >= 1024 && mb % 1024 == 0 {
+        format!("{} GB", mb / 1024)
+    } else {
+        format!("{mb} MB")
+    }
+}
+
+/// Lower case with no accents.
+fn fold_char(c: char) -> char {
+    let c = c.to_lowercase().next().unwrap_or(c);
+    match c {
+        'à'..='å' => 'a',
+        'ç' => 'c',
+        'è'..='ë' => 'e',
+        'ì'..='ï' => 'i',
+        'ñ' => 'n',
+        'ò'..='ö' => 'o',
+        'ù'..='ü' => 'u',
+        'ý' | 'ÿ' => 'y',
+        _ => c,
+    }
+}
+
+fn fold(text: &str) -> String {
+    text.chars().map(fold_char).collect()
+}
+
+/// The query's words, folded.
+fn query_words(query: &str) -> Vec<String> {
+    fold(query).split_whitespace().map(str::to_owned).collect()
+}
+
+/// An image, as the cache keeps it: not in `files/`.
+fn is_image(i: &Image) -> bool {
+    !i.entry.file.starts_with("files/")
+}
+
+/// The last part of the file's key in the cache.
+fn file_base(i: &Image) -> &str {
+    i.entry.file.rsplit('/').next().unwrap_or(&i.entry.file)
+}
+
+/// `shownName`: the dropped file's name; "Pasted image" for a paste; else
+/// the kind of image, never its cache hash.
+fn shown_name(i: &Image) -> String {
+    if let Some(name) = i.entry.name.as_deref().filter(|n| !n.is_empty()) {
+        return name.to_owned();
+    }
+    if !is_image(i) {
+        return file_base(i).to_owned();
+    }
+    if i.entry.session.as_deref().is_some_and(|s| !s.is_empty()) {
+        return "Pasted image".to_owned();
+    }
+    match i.entry.file.rsplit_once('.') {
+        Some((_, ext)) if !ext.is_empty() => format!("{} image", ext.to_uppercase()),
+        _ => "Image".to_owned(),
+    }
+}
+
+/// `extOf`: the file's extension in capitals, five characters at most. Empty with none.
+fn ext_of(i: &Image) -> String {
+    let name = i
+        .entry
+        .name
+        .as_deref()
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| file_base(i));
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() => {
+            ext.to_uppercase().chars().take(5).collect()
+        }
+        _ => String::new(),
+    }
+}
+
+/// "1 file", "3 files".
+fn files_text(n: usize) -> String {
+    format!("{n} file{}", if n == 1 { "" } else { "s" })
+}
+
+/// The cache folder, made when it is missing.
+fn cache_dir() -> anyhow::Result<PathBuf> {
+    let cfg = config::load().unwrap_or_default();
+    cache::ensure(&cfg)
+}
+
+/// `open_image`: an image opens with Open with › Images, else the system's
+/// app. Another file opens as its kind says.
+fn open_file(path: PathBuf) -> anyhow::Result<()> {
+    if !path.is_file() {
+        anyhow::bail!("The file is gone: {}", path.display());
+    }
+    let open = config::load().map(|c| c.open).unwrap_or_default();
+    if cache::is_image(&path) {
+        if let Some(cmd) = open
+            .image
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+        {
+            return open::launch(cmd, &path);
+        }
+        return open::open_default(&path);
+    }
+    match open::plan_file(&path, &open) {
+        Plan::Run(script) if !open::previews_file(&path, &open) => {
+            let cwd = path
+                .parent()
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("/"));
+            open::start(&script, &cwd)
+        }
+        _ => open::open_default(&path),
+    }
+}
 
 impl Workspace {
-    /// The page reads its data. `shown`: it is the page on screen.
-    pub fn open_files(&mut self, _shown: bool, _cx: &mut Context<Self>) {}
+    /// The page reads the library and the size limit. `shown`: it is the page on screen.
+    pub fn open_files(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if shown && !self.inputs.contains_key(SEARCH) {
+            self.input_set(SEARCH, "", false);
+        }
+        self.load_files(cx);
+    }
 
-    /// A field of the page gave up the keys with `text`.
+    /// Reads the library again. Live mode makes no folder.
+    fn load_files(&mut self, cx: &mut Context<Self>) {
+        let live = self.live();
+        self.bg(
+            cx,
+            move || {
+                let cfg = config::load().unwrap_or_default();
+                let limit = cfg.skiff_agent.cache_max_mb();
+                let dir = if live {
+                    cache::dir(&cfg)
+                } else {
+                    cache::ensure(&cfg)
+                };
+                let list = dir.map(|d| cache::list(&d)).map_err(|e| format!("{e:#}"));
+                (limit, list)
+            },
+            |this, (limit, list), _| {
+                let Some(s) = &mut this.settings else { return };
+                let st = &mut s.files;
+                st.limit = Some(limit);
+                match list {
+                    Ok(list) => {
+                        st.list = list;
+                        st.error = None;
+                    }
+                    Err(e) => {
+                        st.list = Vec::new();
+                        st.error = Some(e);
+                    }
+                }
+                this.files_prune();
+            },
+        );
+    }
+
+    /// The search field keeps its text: it filters, and has nothing to save.
     pub fn commit_files(&mut self, _key: &str, _text: &str, _cx: &mut Context<Self>) {}
 
-    /// A pick in one of the page's pickers.
-    pub fn pick_files(&mut self, _key: &str, _value: &str, _cx: &mut Context<Self>) {}
+    /// A pick of a size limit, or the Delete that the person confirmed.
+    pub fn pick_files(&mut self, key: &str, value: &str, cx: &mut Context<Self>) {
+        if self.live() {
+            return;
+        }
+        if key == DELETE {
+            return self.files_delete_now(cx);
+        }
+        if key != LIMIT {
+            return;
+        }
+        let Ok(mb) = value.parse::<u32>() else { return };
+        self.bg(
+            cx,
+            move || config::set_skiff_agent(SkiffAgentKey::CacheMaxMb(mb)),
+            move |this, done, cx| {
+                if let Some(s) = &mut this.settings
+                    && done.is_ok()
+                {
+                    s.files.limit = Some(mb);
+                }
+                this.files_done(done, cx);
+            },
+        );
+    }
 
-    /// A field of the page changed while it has the keys.
-    pub fn typed_files(&mut self, _key: &str, _cx: &mut Context<Self>) {}
+    /// The search field changed: the selection keeps the files that still match.
+    pub fn typed_files(&mut self, key: &str, cx: &mut Context<Self>) {
+        if key == SEARCH {
+            self.files_prune();
+            cx.notify();
+        }
+    }
 
     /// The count on the page's tab.
     pub fn count_files(&self) -> String {
-        String::new()
+        self.settings
+            .as_ref()
+            .map_or(0, |s| s.files.list.len())
+            .to_string()
     }
 
-    /// The page: its head, then its rows.
-    pub fn page_files(&self, _window: &Window, cx: &Context<Self>) -> Vec<AnyElement> {
-        vec![self.set_head("Files", Vec::new(), cx)]
+    /// `matches`: every word is in the shown name, the session title, the
+    /// project letters or the project name.
+    fn file_matches(&self, i: &Image, words: &[String]) -> bool {
+        if words.is_empty() {
+            return true;
+        }
+        let project = i.entry.project.as_deref();
+        let short = project
+            .and_then(|name| self.projects.iter().find(|p| p.name == name))
+            .map(|p| p.short.as_str());
+        let hay = fold(&format!(
+            "{}\n{}\n{}\n{}",
+            shown_name(i),
+            i.entry.title.as_deref().unwrap_or_default(),
+            short.unwrap_or_default(),
+            project.unwrap_or_default(),
+        ));
+        words.iter().all(|w| hay.contains(w.as_str()))
+    }
+
+    /// The files that match the search: the pinned ones first, each part newest first.
+    fn files_shown(&self) -> Vec<&Image> {
+        let Some(s) = &self.settings else {
+            return Vec::new();
+        };
+        let words = query_words(self.input_text(SEARCH));
+        let part = |pinned: bool| {
+            s.files
+                .list
+                .iter()
+                .filter(move |i| i.entry.pinned == pinned)
+        };
+        part(true)
+            .chain(part(false))
+            .filter(|i| self.file_matches(i, &words))
+            .collect()
+    }
+
+    /// The selected files, in the order shown.
+    fn files_picked(&self) -> Vec<Image> {
+        let Some(s) = &self.settings else {
+            return Vec::new();
+        };
+        self.files_shown()
+            .into_iter()
+            .filter(|i| s.files.sel.contains(&i.path))
+            .cloned()
+            .collect()
+    }
+
+    /// The selection drops each file that is not shown now.
+    fn files_prune(&mut self) {
+        let shown: HashSet<String> = self
+            .files_shown()
+            .into_iter()
+            .map(|i| i.path.clone())
+            .collect();
+        if let Some(s) = &mut self.settings {
+            let st = &mut s.files;
+            st.sel.retain(|p| shown.contains(p));
+            if st.anchor.as_ref().is_some_and(|a| !shown.contains(a)) {
+                st.anchor = None;
+            }
+        }
+    }
+
+    /// `click`: a press on a tile, as in a file manager. `add`: with Ctrl or
+    /// Cmd. `extend`: with Shift, from the last tile pressed.
+    fn files_click(&mut self, path: &str, add: bool, extend: bool) {
+        let shown: Vec<String> = self
+            .files_shown()
+            .into_iter()
+            .map(|i| i.path.clone())
+            .collect();
+        let Some(s) = &mut self.settings else { return };
+        let st = &mut s.files;
+        if extend {
+            if !add {
+                st.sel.clear();
+            }
+            let at = |p: &str| shown.iter().position(|x| x == p);
+            let Some(to) = at(path) else { return };
+            let from = st.anchor.as_deref().and_then(at).unwrap_or(to);
+            for p in &shown[from.min(to)..=from.max(to)] {
+                st.sel.insert(p.clone());
+            }
+        } else {
+            if add {
+                if !st.sel.remove(path) {
+                    st.sel.insert(path.to_owned());
+                }
+            } else {
+                st.sel = HashSet::from([path.to_owned()]);
+            }
+            st.anchor = Some(path.to_owned());
+        }
+    }
+
+    /// An edit ended: its fault shows, and the library reads again.
+    fn files_done(&mut self, done: anyhow::Result<()>, cx: &mut Context<Self>) {
+        if let Some(s) = &mut self.settings {
+            s.files.fault = done.err().map(|e| format!("{e:#}"));
+        }
+        self.load_files(cx);
+    }
+
+    /// Open: each selected file opens in its app.
+    fn files_open(&mut self, cx: &mut Context<Self>) {
+        if self.live() {
+            return;
+        }
+        let paths: Vec<PathBuf> = self
+            .files_picked()
+            .iter()
+            .map(|i| PathBuf::from(&i.path))
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        self.bg(
+            cx,
+            move || paths.into_iter().try_for_each(open_file),
+            |this, done: anyhow::Result<()>, _| {
+                if let Some(s) = &mut this.settings {
+                    s.files.fault = done.err().map(|e| format!("{e:#}"));
+                }
+            },
+        );
+    }
+
+    /// Copy path: the paths go to the clipboard, one for each line.
+    fn files_copy(&mut self, cx: &mut Context<Self>) {
+        let paths: Vec<String> = self.files_picked().into_iter().map(|i| i.path).collect();
+        if !paths.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(paths.join("\n")));
+        }
+    }
+
+    /// The pane Insert types into: the focused one, while its program runs.
+    fn files_target(&self) -> Option<usize> {
+        let i = self.find(self.active.as_deref()?)?;
+        (!self.screens[i].exited).then_some(i)
+    }
+
+    /// Insert: Settings closes, the paths go into the pane as a paste, and
+    /// the files go to the top of the library with that session.
+    fn files_insert(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.live() {
+            return;
+        }
+        let Some(at) = self.files_target() else {
+            return;
+        };
+        let sel = self.files_picked();
+        if sel.is_empty() {
+            return;
+        }
+        let s = &self.screens[at];
+        let id = s.info.id.clone();
+        let who = Who {
+            session: id.clone(),
+            title: s.name(),
+            project: self
+                .session_place(&s.info)
+                .map(|p| self.projects[p.project].name.clone()),
+        };
+        let paths: Vec<PathBuf> = sel.iter().map(|i| PathBuf::from(&i.path)).collect();
+        let text: String = sel
+            .iter()
+            .map(|i| format!("{} ", quote_word(&i.path)))
+            .collect();
+        // Close first: the keys go to that pane.
+        self.close_settings(window, cx);
+        if let Err(e) =
+            self.connection
+                .client
+                .input_now(&id, text.into_bytes(), true, InputOrigin::Terminal)
+        {
+            self.error = Some(e.to_string());
+        }
+        self.bg(
+            cx,
+            move || -> anyhow::Result<()> {
+                let dir = cache_dir()?;
+                // The first path ends up newest.
+                paths
+                    .iter()
+                    .rev()
+                    .try_for_each(|p| cache::record(&dir, p, None, Some(&who)))
+            },
+            |this, done, _| {
+                if let Err(e) = done {
+                    this.error = Some(format!("{e:#}"));
+                }
+            },
+        );
+    }
+
+    /// Pin, or Unpin when every selected file is pinned.
+    fn files_pin(&mut self, cx: &mut Context<Self>) {
+        if self.live() {
+            return;
+        }
+        let sel = self.files_picked();
+        if sel.is_empty() {
+            return;
+        }
+        let on = !sel.iter().all(|i| i.entry.pinned);
+        let paths: Vec<PathBuf> = sel.iter().map(|i| PathBuf::from(&i.path)).collect();
+        self.bg(
+            cx,
+            move || -> anyhow::Result<()> {
+                let dir = cache_dir()?;
+                paths.iter().try_for_each(|p| cache::pin(&dir, p, on))
+            },
+            |this, done, cx| this.files_done(done, cx),
+        );
+    }
+
+    /// Delete: one file goes at once. Two or more ask first.
+    fn files_delete(&mut self, cx: &mut Context<Self>) {
+        if self.live() {
+            return;
+        }
+        let sel = self.files_picked();
+        if sel.len() < 2 {
+            return self.files_delete_now(cx);
+        }
+        let pinned = sel.iter().filter(|i| i.entry.pinned).count();
+        let bytes: u64 = sel.iter().map(|i| i.size).sum();
+        let mut body = format!(
+            "Delete {} ({}) from cache/.",
+            files_text(sel.len()),
+            size_text(bytes)
+        );
+        if pinned == 1 {
+            body.push_str("\n1 of them is pinned.");
+        } else if pinned > 1 {
+            body.push_str(&format!("\n{pinned} of them are pinned."));
+        }
+        self.confirm = Some(Confirm {
+            title: format!("Delete {}?", files_text(sel.len())),
+            body,
+            action: "Delete".to_owned(),
+            act: Act::Pick(DELETE.to_owned(), String::new()),
+        });
+    }
+
+    /// The selected files go from the page at once, then from the cache.
+    fn files_delete_now(&mut self, cx: &mut Context<Self>) {
+        let sel = self.files_picked();
+        if sel.is_empty() {
+            return;
+        }
+        let gone: HashSet<String> = sel.into_iter().map(|i| i.path).collect();
+        if let Some(s) = &mut self.settings {
+            let st = &mut s.files;
+            st.list.retain(|i| !gone.contains(&i.path));
+            st.sel.clear();
+            st.anchor = None;
+        }
+        self.bg(
+            cx,
+            move || -> anyhow::Result<()> {
+                let dir = cache_dir()?;
+                gone.iter()
+                    .try_for_each(|p| cache::delete(&dir, &PathBuf::from(p)))
+            },
+            |this, done, cx| this.files_done(done, cx),
+        );
+    }
+
+    /// `.img-btn`: a quiet button of the tool row, as high as the row. The
+    /// caller adds `on_click` when it is enabled.
+    fn files_btn(
+        &self,
+        id: &'static str,
+        label: AnyElement,
+        enabled: bool,
+        danger: bool,
+    ) -> Stateful<Div> {
+        let t = self.tokens;
+        div()
+            .id(id)
+            .h_full()
+            .flex_none()
+            .flex()
+            .items_center()
+            .px(px(2.))
+            .when(!enabled, |d| d.opacity(0.45))
+            .when(enabled, |d| d.cursor_pointer())
+            .child(
+                div()
+                    .h(px(28.))
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .px(px(12.))
+                    .rounded(px(6.))
+                    .text_size(px(12.))
+                    .text_color(rgb(t.text_3))
+                    .whitespace_nowrap()
+                    .when(enabled, |d| {
+                        d.hover(move |s| {
+                            if danger {
+                                s.bg(rgb(mix(t.bg, t.error, 0.14))).text_color(rgb(t.error))
+                            } else {
+                                s.bg(t.btn_fill()).text_color(rgb(t.text))
+                            }
+                        })
+                    })
+                    .child(label),
+            )
+    }
+
+    /// The words of Insert: with a target, "Insert into", the project
+    /// letters in their color, then the session's title.
+    fn files_insert_label(&self) -> AnyElement {
+        let Some(at) = self.files_target() else {
+            return div().child("Insert").into_any_element();
+        };
+        let s = &self.screens[at];
+        let project = self
+            .session_place(&s.info)
+            .map(|p| &self.projects[p.project]);
+        div()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .child(div().flex_none().mr(px(4.)).child("Insert into"))
+            .when_some(project, |d, p| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .mr(px(5.))
+                        .text_size(px(9.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(self.project_color(Some(p))))
+                        .child(p.short.clone()),
+                )
+            })
+            .child(div().min_w_0().truncate().child(s.name()))
+            .into_any_element()
+    }
+
+    /// `.img-tools`: the search, the count, then the actions on the selection.
+    fn files_tools(&self, shown: usize, window: &Window, cx: &Context<Self>) -> AnyElement {
+        let t = self.tokens;
+        let live = self.live();
+        let Some(st) = self.settings.as_ref().map(|s| &s.files) else {
+            return div().into_any_element();
+        };
+        let picked = self.files_picked();
+        let none = picked.is_empty();
+        let words = query_words(self.input_text(SEARCH));
+        let mut count = if words.is_empty() {
+            st.list.len().to_string()
+        } else {
+            format!("{shown} of {}", st.list.len())
+        };
+        if !none {
+            count.push_str(&format!(" · {} selected", picked.len()));
+        }
+        let look = Look {
+            mono: false,
+            size: 13.,
+            medium: false,
+        };
+        // An empty library has nothing to search.
+        let field = if st.list.is_empty() {
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(px(13.))
+                .text_color(rgb(t.text_dim))
+                .child("Search")
+                .into_any_element()
+        } else {
+            self.input_el(SEARCH, look, t.text, "Search", window, cx)
+                .into_any_element()
+        };
+        let unpin = !none && picked.iter().all(|i| i.entry.pinned);
+        let word = |w: &str| div().child(w.to_owned()).into_any_element();
+        let can_edit = !none && !live;
+        let can_insert = can_edit && self.files_target().is_some();
+        div()
+            .h(px(40.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .border_b_1()
+            .border_color(rgb(t.rule))
+            .child(
+                svg()
+                    .path(icons::path("search"))
+                    .size(px(14.))
+                    .flex_none()
+                    .ml(px(16.))
+                    .text_color(rgb(t.text_3)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .px(px(12.))
+                    .child(field),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .pr(px(16.))
+                    .text_size(px(12.))
+                    .text_color(rgb(t.text_3))
+                    .whitespace_nowrap()
+                    .child(count),
+            )
+            .child(
+                self.files_btn("files-open", word("Open"), can_edit, false)
+                    .when(can_edit, |d| {
+                        d.on_click(cx.listener(|this, _, _, cx| {
+                            this.files_open(cx);
+                            cx.notify();
+                        }))
+                    }),
+            )
+            .child(
+                self.files_btn("files-insert", self.files_insert_label(), can_insert, false)
+                    .max_w(px(300.))
+                    .when(can_insert, |d| {
+                        d.on_click(cx.listener(|this, _, window, cx| {
+                            this.files_insert(window, cx);
+                            cx.notify();
+                        }))
+                    }),
+            )
+            .child(
+                self.files_btn(
+                    "files-pin",
+                    word(if unpin { "Unpin" } else { "Pin" }),
+                    can_edit,
+                    false,
+                )
+                .when(can_edit, |d| {
+                    d.on_click(cx.listener(|this, _, _, cx| {
+                        this.files_pin(cx);
+                        cx.notify();
+                    }))
+                }),
+            )
+            .child(
+                self.files_btn("files-copy", word("Copy path"), !none, false)
+                    .when(!none, |d| {
+                        d.on_click(cx.listener(|this, _, _, cx| {
+                            this.files_copy(cx);
+                            cx.notify();
+                        }))
+                    }),
+            )
+            .child(
+                self.files_btn("files-delete", word("Delete"), can_edit, true)
+                    .when(can_edit, |d| {
+                        d.on_click(cx.listener(|this, _, _, cx| {
+                            this.files_delete(cx);
+                            cx.notify();
+                        }))
+                    }),
+            )
+            .into_any_element()
+    }
+
+    /// `.lib-sec` in Settings: a 40px band with the section's name and count.
+    fn files_section(&self, name: &str, n: usize) -> AnyElement {
+        let t = self.tokens;
+        div()
+            .h(px(40.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_between()
+            .px(px(12.))
+            .bg(rgb(t.bg_raised))
+            .border_b_1()
+            .border_color(rgb(t.rule))
+            .text_size(px(12.))
+            .child(
+                div()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(t.text_2))
+                    .child(name.to_owned()),
+            )
+            .child(div().text_color(rgb(t.text_3)).child(n.to_string()))
+            .into_any_element()
+    }
+
+    /// `.img-tile`: the picture, then the name and time over the session and size.
+    fn files_tile(&self, i: &Image, on: bool, cx: &Context<Self>) -> AnyElement {
+        let t = self.tokens;
+        let path = i.path.clone();
+        let picture = if is_image(i) {
+            div()
+                .absolute()
+                .top(px(8.))
+                .bottom(px(8.))
+                .left(px(12.))
+                .right(px(12.))
+                .child(
+                    img(PathBuf::from(&i.path))
+                        .size_full()
+                        .object_fit(ObjectFit::Contain),
+                )
+        } else {
+            // A file that is not an image: a file outline and its extension.
+            let ext = ext_of(i);
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(6.))
+                .child(
+                    svg()
+                        .path(icons::path("documents-file"))
+                        .size(px(40.))
+                        .flex_none()
+                        .text_color(rgb(t.text_3)),
+                )
+                .when(!ext.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .font_family("JetBrains Mono")
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(t.text_2))
+                            .child(ext),
+                    )
+                })
+        };
+        // Line 2: the project letters in its color and the session title. Dim once that session ended.
+        let session = i.entry.session.as_deref().filter(|s| !s.is_empty());
+        let ended = session
+            .and_then(|id| self.find(id))
+            .is_none_or(|at| self.screens[at].info.state == SessionState::Done);
+        let project = i
+            .entry
+            .project
+            .as_deref()
+            .and_then(|name| self.projects.iter().find(|p| p.name == name));
+        let who = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .text_size(px(11.))
+            .text_color(rgb(if ended { t.text_dim } else { t.text_3 }))
+            .when(session.is_some(), |d| {
+                d.when_some(project, |d, p| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .mr(px(5.))
+                            .text_size(px(9.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(self.project_color(Some(p))))
+                            .when(ended, |d| d.opacity(0.6))
+                            .child(p.short.clone()),
+                    )
+                })
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(i.entry.title.clone().unwrap_or_default()),
+                )
+            });
+        let small = |text: String| {
+            div()
+                .flex_none()
+                .font_family("JetBrains Mono")
+                .text_size(px(11.))
+                .text_color(rgb(t.text_dim))
+                .child(text)
+        };
+        let caption = div()
+            .h(px(40.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .justify_center()
+            .px(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .line_height(px(17.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(13.))
+                            .text_color(rgb(t.text))
+                            .child(shown_name(i)),
+                    )
+                    .child(small(compact_when(i.entry.at))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .line_height(px(14.))
+                    .child(who)
+                    .child(small(size_text(i.size))),
+            );
+        div()
+            .id(SharedString::from(format!("file:{}", i.path)))
+            .relative()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .border_r_1()
+            .border_b_1()
+            .border_color(rgb(t.rule))
+            .map(|d| {
+                if on {
+                    d.bg(t.row_sel())
+                } else {
+                    d.bg(rgb(t.bg))
+                        .hover(|s| s.bg(rgb(mix(t.bg, t.text, 0.06))))
+                }
+            })
+            .child(
+                div()
+                    .relative()
+                    .h(px(160.))
+                    .flex_none()
+                    .bg(rgb(if on {
+                        mix(t.bg_deep, t.sel_bar, 0.08)
+                    } else {
+                        t.bg_deep
+                    }))
+                    .border_b_1()
+                    .border_color(rgb(t.rule))
+                    .child(picture),
+            )
+            .child(caption)
+            // The selection mark, as in the tree.
+            .when(on, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(2.))
+                        .bg(rgb(t.sel_bar)),
+                )
+            })
+            .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                // The scroll area under the tile clears the selection: the press stops here.
+                cx.stop_propagation();
+                let m = e.modifiers();
+                if e.click_count() >= 2 {
+                    // The first click of the two selected the tile.
+                    let picked = this
+                        .settings
+                        .as_ref()
+                        .is_some_and(|s| s.files.sel.contains(&path));
+                    if !picked {
+                        this.files_click(&path, false, false);
+                    }
+                    this.files_open(cx);
+                } else {
+                    this.files_click(&path, m.control || m.platform, m.shift);
+                }
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    /// `.img-grid`: as many columns of 208px or more as the page holds.
+    fn files_grid(&self, part: &[&Image], cols: u16, cx: &Context<Self>) -> AnyElement {
+        let sel = self.settings.as_ref().map(|s| &s.files.sel);
+        div()
+            .grid()
+            .grid_cols(cols)
+            .flex_none()
+            .children(
+                part.iter()
+                    .map(|i| self.files_tile(i, sel.is_some_and(|s| s.contains(&i.path)), cx)),
+            )
+            .into_any_element()
+    }
+
+    /// Size limit: this computer's limit for one cached file.
+    fn files_limit_row(&self, cx: &Context<Self>) -> AnyElement {
+        let t = self.tokens;
+        let mb = self.settings.as_ref().and_then(|s| s.files.limit);
+        let mut values = LIMITS.to_vec();
+        if let Some(mb) = mb.filter(|mb| !LIMITS.contains(mb)) {
+            values.push(mb);
+            values.sort_unstable();
+        }
+        // Not read yet, or live mode: the picker does not open.
+        let options: Vec<(String, String)> = if mb.is_some() && !self.live() {
+            values
+                .into_iter()
+                .map(|n| (n.to_string(), mb_text(n)))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let label = div()
+            .px(px(12.))
+            .truncate()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(t.text_3))
+            .child("Size limit")
+            .into_any_element();
+        let picker = self.set_picker(
+            LIMIT,
+            &mb.map(mb_text).unwrap_or_default(),
+            false,
+            options,
+            &mb.map(|n| n.to_string()).unwrap_or_default(),
+            cx,
+        );
+        self.set_row(&LIMIT_COLS, vec![label, picker, self.cell_none()])
+            .into_any_element()
+    }
+
+    /// The page: its head, the size limit, the tool row, then the gallery.
+    pub fn page_files(&self, window: &Window, cx: &Context<Self>) -> Vec<AnyElement> {
+        let t = self.tokens;
+        let head = self.set_head("Files", Vec::new(), cx);
+        let Some(st) = self.settings.as_ref().map(|s| &s.files) else {
+            return vec![head];
+        };
+        let shown = self.files_shown();
+        let width = f32::from(window.viewport_size().width) - NAV_W;
+        let cols = (((width + 1.) / (TILE_W + 1.)).floor() as u16).max(1);
+        let none = |words: &str| {
+            div()
+                .h(px(40.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .px(px(16.))
+                .text_size(px(13.))
+                .text_color(rgb(t.text_3))
+                .child(words.to_owned())
+                .into_any_element()
+        };
+        let mut kids = Vec::new();
+        if let Some(e) = &st.fault {
+            kids.push(self.set_error(e));
+        }
+        if let Some(e) = &st.error {
+            kids.push(self.set_error(e));
+        } else if st.list.is_empty() {
+            kids.push(none("No files"));
+        } else if shown.is_empty() {
+            kids.push(none("No files match"));
+        }
+        let pins: Vec<&Image> = shown.iter().copied().filter(|i| i.entry.pinned).collect();
+        let rest: Vec<&Image> = shown.iter().copied().filter(|i| !i.entry.pinned).collect();
+        if !pins.is_empty() {
+            kids.push(self.files_section("Pinned", pins.len()));
+            kids.push(self.files_grid(&pins, cols, cx));
+        }
+        if !rest.is_empty() {
+            if !pins.is_empty() {
+                kids.push(self.files_section("Recent", rest.len()));
+            }
+            kids.push(self.files_grid(&rest, cols, cx));
+        }
+        let scroll = div()
+            .id("files-scroll")
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .overflow_y_scroll()
+            .children(kids)
+            // A press on the ground of the gallery clears the selection.
+            .on_click(cx.listener(|this, _, _, cx| {
+                if let Some(s) = &mut this.settings
+                    && !s.files.sel.is_empty()
+                {
+                    s.files.sel.clear();
+                    cx.notify();
+                }
+            }))
+            .into_any_element();
+        vec![
+            head,
+            self.files_limit_row(cx),
+            self.files_tools(shown.len(), window, cx),
+            scroll,
+        ]
     }
 }

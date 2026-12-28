@@ -108,7 +108,6 @@ pub struct Settings {
     pub files: files::State,
     pub appearance: appearance::State,
     pub open_with: open_with::State,
-    pub hosts: hosts::State,
 }
 
 impl Workspace {
@@ -135,7 +134,6 @@ impl Workspace {
                 files: Default::default(),
                 appearance: Default::default(),
                 open_with: Default::default(),
-                hosts: Default::default(),
             });
             // The nav shows each page's count: every page reads what it counts.
             for t in HOST_TABS.into_iter().chain(APP_TABS) {
@@ -190,6 +188,14 @@ impl Workspace {
         let at = all.iter().position(|t| *t == now).unwrap_or(0);
         let n = all.len();
         self.show_tab(all[(at + if up { n - 1 } else { 1 }) % n], cx);
+    }
+
+    /// A key in Settings that no field took. True: a page used it.
+    pub fn settings_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        match self.settings.as_ref().map(|s| s.tab) {
+            Some(Tab::Disk) => self.key_disk(key, cx),
+            _ => false,
+        }
     }
 
     /// A field of a page gave up the keys: Enter, Tab or a press elsewhere. `by_key`: by a key.

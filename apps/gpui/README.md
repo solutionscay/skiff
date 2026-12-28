@@ -137,9 +137,10 @@ The keys and the mouse follow the desktop app.
   highlighted group. It asks first.
 - Ctrl+Shift+P, or the search cell of the top bar, opens the command
   palette: commands, sessions and worktrees.
-- Ctrl+Shift+comma, or the gear, opens Settings. Its Agents page turns
-  agents on and off, sets each program and its approval flag, and adds and
-  removes agents.
+- Ctrl+Shift+comma, or the gear, opens Settings with the desktop app's
+  eleven pages. Ctrl+Shift+Up and Down step the pages, and Esc closes it.
+  A text field has a caret, a selection by keys and mouse, and cut, copy
+  and paste. Tab goes to the next field.
 - Click a pane or use Ctrl+Alt+Shift+Arrow to focus it.
 - Scroll with the wheel. Drag to select, double-click a word or triple-click
   a line. Ctrl+Shift+C copies and Ctrl+Shift+V pastes. Ctrl+C goes to the PTY.
@@ -164,8 +165,11 @@ reporting, extended keyboard protocols and full cursor and text styles.
 
 Skipper faces are drawn at rest: they do not blink or turn, and only the
 plush finish is drawn. The client reads each face's `avatar.toml` and writes
-none. Settings has the Agents page only. Menus have no theme, file or
-Skipper items. There is no Mission control, Ledger, remote Host, shortcut
+none. In Settings, Usage reads no usage (that needs skiff-host), Hosts
+shows this computer only, and Appearance has the theme grid and the avatar
+finish but no language, time zone, clock, menu or Glass row. The client
+keeps the agent name lists and the avatar finish in its own state file.
+Menus have no theme, file or Skipper items. There is no Mission control, Ledger, remote Host, shortcut
 sheet, project menu, file tree, changes view, new worktree, pane drag,
 `[keys]` override, zoom or localization. GPUI is pre-1.0. Keep the lockfile when building.
 The archive dependency still needs an older `libc` for `ENOATTR`.

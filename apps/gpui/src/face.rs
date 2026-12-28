@@ -40,8 +40,6 @@ pub const VIEW_MARGIN: f32 = 16.0;
 
 /// The avatar finish: "flat", "gummy" or "plush".
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-// Settings › Appearance › Avatar finish is not ported: only the default finish is drawn.
-#[allow(dead_code)]
 pub enum Finish {
     Flat,
     Gummy,
@@ -53,7 +51,6 @@ impl Finish {
     pub const DEFAULT: Finish = Finish::Plush;
 
     /// A stored finish, else the default.
-    #[allow(dead_code)]
     pub fn parse(s: &str) -> Finish {
         match s {
             "flat" => Finish::Flat,

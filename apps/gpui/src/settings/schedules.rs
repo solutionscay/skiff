@@ -1,29 +1,2395 @@
-//! Settings › Schedules.
-use gpui::{AnyElement, Context, Window};
+//! Settings › Schedules, as `appearance/schedulesPage.ts` draws it: one row
+//! for each schedule with Run now, Pause or Resume, Edit and −. Add… and
+//! Edit show the schedule's page (`workspace/schedulePage.ts`) in place of
+//! the list: the name, When, For and the task. The page reads the ledger.
+//! Each change runs `skiff schedule`, the ledger's only writer.
+use std::collections::VecDeque;
 
-use crate::Workspace;
+use gpui::{
+    AnyElement, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    Pixels, Point, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder, px, rgb, svg,
+};
+use skiff_client::{
+    ledger,
+    schedule::{
+        self, Summary, When,
+        cron::{self, WEEK},
+        when::{ALL_DAYS, MON_FRI},
+    },
+    skipper,
+};
+use skiff_core::{
+    project::{AgentInfo, ProjectError},
+    session::SessionInfo,
+    tasks::{self, TaskType},
+};
+
+use super::kit::{Btn, Col};
+use crate::{
+    Workspace,
+    field::Look,
+    icons,
+    tree::rgba_of,
+    ui::{Act, Confirm, CtxMenu, Entry, Item},
+};
+
+/// `.set-table.g-sched .set-row`: the mark, Name, When, Target, Next run, Last run, the buttons.
+const COLS: [Col; 7] = [
+    Col::W(40.),
+    Col::W(170.),
+    Col::Grow,
+    Col::W(190.),
+    Col::W(130.),
+    Col::W(130.),
+    Col::W(300.),
+];
+
+const K_NAME: &str = "set.schedules.name";
+const K_CRON: &str = "set.schedules.cron";
+const K_TEXT: &str = "set.schedules.text";
+
+const BAD_NAME: &str =
+    "A name is up to 60 letters, digits, ., _ and -. It starts with a letter or a digit.";
+
+/// Who gets a schedule's task. An empty project or type: not picked yet.
+#[derive(Clone, PartialEq)]
+enum Target {
+    /// A Skipper by its owner key: `grand`, `fleet:<fleet>` or a project.
+    Skipper(String),
+    /// A new session of a task type in a project.
+    Type { project: String, kind: String },
+}
+
+/// A field of a schedule's page.
+#[derive(Clone, Copy, PartialEq)]
+enum Fld {
+    Name,
+    Cron,
+    Target,
+    Text,
+}
+
+/// A command of `skiff schedule` that takes only the schedule.
+#[derive(Clone, Copy, PartialEq)]
+enum Do {
+    RunNow,
+    Pause,
+    Resume,
+    Rm,
+}
+
+impl Do {
+    fn word(self) -> &'static str {
+        match self {
+            Do::RunNow => "run-now",
+            Do::Pause => "pause",
+            Do::Resume => "resume",
+            Do::Rm => "rm",
+        }
+    }
+}
+
+/// One call of `skiff schedule`. The calls run one at a time, in order.
+enum Job {
+    Act {
+        uid: String,
+        act: Do,
+    },
+    /// `value`: the saved text, for the task.
+    Edit {
+        uid: String,
+        field: Fld,
+        value: String,
+        flags: Vec<String>,
+    },
+    Add {
+        name: String,
+        args: Vec<String>,
+    },
+}
+
+/// The page of one schedule, or of a new one.
+#[derive(Default)]
+struct Form {
+    /// `None`: a new schedule. Nothing goes to skiffd before Create.
+    uid: Option<String>,
+    /// The values on the page.
+    name: String,
+    cron: String,
+    text: String,
+    /// `None`: a named pane or no agent step, which the page does not change.
+    target: Option<Target>,
+    /// The person picked Custom for When.
+    custom: bool,
+    /// The last target of each kind: a change of kind and back keeps the picks.
+    kept_skipper: Option<Target>,
+    kept_type: Option<Target>,
+    /// The task in its file. `None`: not read yet.
+    saved_text: Option<String>,
+    /// The person changed the task: a read does not replace it.
+    text_typed: bool,
+    name_err: Option<String>,
+    cron_err: Option<String>,
+    target_err: Option<String>,
+    text_err: Option<String>,
+    /// Create runs.
+    making: bool,
+    /// Where the last picker opened its menu: a menu that opens again opens there.
+    menu_at: Option<Point<Pixels>>,
+}
+
+impl Form {
+    fn when(&self) -> When {
+        if self.custom {
+            When::Custom(self.cron.clone())
+        } else {
+            When::from_cron(&self.cron)
+        }
+    }
+}
 
 /// What the page keeps while Settings is open.
 #[derive(Default)]
-pub struct State {}
+pub struct State {
+    list: Vec<Summary>,
+    /// The line of the last change that failed, and of a list that was not read.
+    error: Option<String>,
+    read_error: Option<String>,
+    /// The task types and the project names in the config. `None`: not read.
+    tasks: Option<Vec<TaskType>>,
+    projects: Option<Vec<String>>,
+    /// `[appearance] clock = "24"`. Else times show as "2:05 PM".
+    clock24: bool,
+    form: Option<Form>,
+    queue: VecDeque<Job>,
+    running: bool,
+    /// The schedules with a call in the queue.
+    acting: Vec<String>,
+    /// The newest read of the list.
+    asked: u64,
+    /// Create is done: the page of the schedule with this name opens.
+    made: Option<String>,
+}
+
+/// One read of the page's data.
+struct Read {
+    list: Result<Vec<Summary>, String>,
+    tasks: Option<Vec<TaskType>>,
+    projects: Option<Vec<String>>,
+    clock24: bool,
+}
+
+/// A line of a picker's menu: the pick goes to the page as `key` and `value`.
+#[derive(Clone)]
+struct Choice {
+    key: &'static str,
+    value: String,
+    label: String,
+    on: bool,
+    off: bool,
+}
+
+fn choice(
+    key: &'static str,
+    value: impl Into<String>,
+    label: impl Into<String>,
+    on: bool,
+) -> Choice {
+    Choice {
+        key,
+        value: value.into(),
+        label: label.into(),
+        on,
+        off: false,
+    }
+}
+
+fn menu_of(title: &str, choices: &[Choice], at: Point<Pixels>, pc: u32) -> CtxMenu {
+    CtxMenu {
+        title: title.to_owned(),
+        entries: choices
+            .iter()
+            .map(|c| {
+                Entry::Item(Item {
+                    icon: c.on.then_some("indicators-check"),
+                    glyph: false,
+                    flip: false,
+                    label: c.label.clone(),
+                    hint: String::new(),
+                    key: None,
+                    danger: false,
+                    disabled: c.off,
+                    act: Act::Pick(c.key.to_owned(), c.value.clone()),
+                })
+            })
+            .collect(),
+        at,
+        lit: choices.iter().position(|c| c.on).unwrap_or(0),
+        pc,
+    }
+}
+
+// ---- Reads, off the window's thread ----
+
+/// Every schedule, as `schedule_list` of skiff-host reads them from the ledger.
+fn read_list(all: &[SessionInfo]) -> Result<Vec<Summary>, String> {
+    let file = ledger::path().map_err(|e| format!("{e:#}"))?;
+    if !file.exists() {
+        return Ok(Vec::new());
+    }
+    let db = ledger::open_read(&file).map_err(|e| format!("{e:#}"))?;
+    let dir = file
+        .parent()
+        .ok_or_else(|| "the ledger has no folder".to_owned())?;
+    schedule::summaries(&db, dir, Some(all), 0).map_err(|e| format!("{e:#}"))
+}
+
+/// The task types, the project names and the clock, from the config.
+fn read_lists() -> (Option<Vec<TaskType>>, Option<Vec<String>>, bool) {
+    let cfg = skiff_core::config::load().ok();
+    let tasks = cfg.as_ref().and_then(|c| {
+        let dir = skipper::configured(c).ok()?;
+        Some(tasks::resolve(
+            &c.skiff_agent.tasks,
+            &skiff_core::project::agents(),
+            &dir,
+        ))
+    });
+    let projects = cfg
+        .as_ref()
+        .map(|c| c.projects.iter().map(|p| p.name.clone()).collect());
+    let clock24 = cfg.as_ref().and_then(|c| c.appearance.clock.as_deref()) == Some("24");
+    (tasks, projects, clock24)
+}
+
+fn read_all(all: &[SessionInfo]) -> Read {
+    let (tasks, projects, clock24) = read_lists();
+    Read {
+        list: read_list(all),
+        tasks,
+        projects,
+        clock24,
+    }
+}
+
+/// The task of schedule `uid`, from its file.
+fn read_task(uid: &str) -> Result<String, String> {
+    let file = ledger::path().map_err(|e| format!("{e:#}"))?;
+    let dir = file
+        .parent()
+        .ok_or_else(|| "the ledger has no folder".to_owned())?;
+    Ok(schedule::prompt(dir, uid).unwrap_or_default())
+}
+
+/// `skiff schedule ARGS`, as `schedule_call` of skiff-host runs it. The error is the CLI's line.
+fn call(socket: &str, args: &[String]) -> Result<(), String> {
+    let Some(skiff) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.join("skiff")))
+        .filter(|p| p.is_file())
+    else {
+        return Err("The skiff command is not beside this program".to_owned());
+    };
+    let out = std::process::Command::new(skiff)
+        .arg("--socket")
+        .arg(socket)
+        .arg("schedule")
+        .args(args)
+        .arg("--person")
+        .env_remove("SKIFF_SESSION")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("cannot run skiff schedule: {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let err = String::from_utf8_lossy(&out.stderr);
+    let line = err
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("skiff schedule failed");
+    Err(line.trim().trim_start_matches("skiff: ").to_owned())
+}
+
+/// `targetFaults`: what keeps a target from its run, with `true` for a pick
+/// that is only missing. A list that is `None` says nothing.
+fn target_faults(
+    x: &Target,
+    projects: Option<&[String]>,
+    types: Option<&[TaskType]>,
+    agents: Option<&[AgentInfo]>,
+    no_folder: &[String],
+) -> Vec<(String, bool)> {
+    let Target::Type { project, kind } = x else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if project.is_empty() {
+        out.push(("Choose a project".to_owned(), true));
+    } else if projects.is_some_and(|p| !p.iter().any(|n| n == project)) {
+        out.push((format!("The project {project} is not on this Host."), false));
+    } else if no_folder.iter().any(|n| n == project) {
+        out.push((
+            format!("The folder of the project {project} is not on this Host."),
+            false,
+        ));
+    }
+    let found = types.and_then(|t| t.iter().find(|y| y.name == *kind));
+    if kind.is_empty() {
+        out.push(("Choose a task type".to_owned(), true));
+    } else if types.is_some() && found.is_none() {
+        out.push((format!("The task type {kind} is not on this Host."), false));
+    } else if let Some(y) = found
+        && y.command.is_none()
+    {
+        // A type with no command starts nothing.
+        let why = y.error.as_deref().unwrap_or_default();
+        out.push((
+            format!("The task type {kind} cannot start. {why}")
+                .trim()
+                .to_owned(),
+            false,
+        ));
+    } else if let Some(y) = found
+        && agents.is_some_and(|a| a.iter().any(|a| a.id == y.agent && !a.installed))
+    {
+        out.push((
+            format!(
+                "The agent {} of the task type {kind} is not installed on this Host.",
+                y.agent
+            ),
+            false,
+        ));
+    }
+    out
+}
+
+/// `runFault`: why a run of the schedule cannot start its fresh pane, from the lists as they are now.
+fn run_fault(uid: &str, all: &[SessionInfo], no_folder: &[String]) -> Option<String> {
+    let s = read_list(all)
+        .ok()?
+        .into_iter()
+        .find(|s| s.schedule.uid == uid)?;
+    if s.schedule.target.as_deref() != Some("type") {
+        return None;
+    }
+    let (types, projects, _) = read_lists();
+    let agents = skiff_core::project::agents();
+    let x = Target::Type {
+        project: s.schedule.project.unwrap_or_default(),
+        kind: s.schedule.task_type.unwrap_or_default(),
+    };
+    let texts: Vec<String> = target_faults(
+        &x,
+        projects.as_deref(),
+        types.as_deref(),
+        Some(agents.as_slice()),
+        no_folder,
+    )
+    .into_iter()
+    .map(|f| f.0)
+    .collect();
+    (!texts.is_empty()).then(|| texts.join(" "))
+}
+
+// ---- Words and times ----
+
+/// `wallClock`: "09:00" or "9:00 AM".
+fn wall(h: u8, m: u8, clock24: bool) -> String {
+    let h = h % 24;
+    if clock24 {
+        return format!("{h:02}:{m:02}");
+    }
+    let n = if h % 12 == 0 { 12 } else { h % 12 };
+    format!("{n}:{m:02} {}", if h < 12 { "AM" } else { "PM" })
+}
+
+/// A cron time. Hour 24 is the end of a day's window.
+fn hhmm(at: (u8, u8), clock24: bool) -> String {
+    if at.0 == 24 && clock24 {
+        "24:00".to_owned()
+    } else {
+        wall(at.0, at.1, clock24)
+    }
+}
+
+/// `dateTime` of a UTC stamp, in local time: "Nov 11, 1:30 AM".
+fn date_time(utc: &str, clock24: bool) -> Option<String> {
+    let short = cron::short_time(cron::parse_utc(utc)?);
+    let mut parts = short.split(' ');
+    let (month, day, time) = (parts.next()?, parts.next()?, parts.next()?);
+    let (h, m) = time.split_once(':')?;
+    Some(format!(
+        "{month} {day}, {}",
+        wall(h.parse().ok()?, m.parse().ok()?, clock24)
+    ))
+}
+
+/// `listWords`: "Mon", "Mon and Wed", "Mon, Wed, and Fri".
+fn list_words(words: &[String]) -> String {
+    match words {
+        [] => String::new(),
+        [one] => one.clone(),
+        [a, b] => format!("{a} and {b}"),
+        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
+    }
+}
+
+/// `whenWords`: when a cron line runs, in the app's words and clock.
+/// `other`: skiff's own words, for a cron line no words here show.
+fn when_words(line: &str, other: &str, c24: bool) -> String {
+    match When::from_cron(line) {
+        When::Day { at } => format!("Every day at {}", hhmm(at, c24)),
+        When::Weekday { at } => format!("Weekdays at {}", hhmm(at, c24)),
+        When::Week { days, at } => {
+            let on: Vec<&(u8, &str, &str)> =
+                WEEK.iter().filter(|d| days & (1u8 << d.0) != 0).collect();
+            let one = on.len() == 1;
+            let names: Vec<String> = on
+                .iter()
+                .map(|d| (if one { d.2 } else { d.1 }).to_owned())
+                .collect();
+            format!("Every {} at {}", list_words(&names), hhmm(at, c24))
+        }
+        When::Month { day, at } => format!("Every month on day {day} at {}", hhmm(at, c24)),
+        When::Interval {
+            minutes,
+            window,
+            days,
+        } => {
+            let every = if minutes == 60 {
+                "Every hour".to_owned()
+            } else if minutes < 60 {
+                format!("Every {minutes} min")
+            } else {
+                format!("Every {} h", minutes / 60)
+            };
+            let hours = window
+                .map(|(a, z)| format!("{}–{}", hhmm((a, 0), c24), hhmm((z, 0), c24)))
+                .unwrap_or_default();
+            let on = if days == ALL_DAYS {
+                String::new()
+            } else if days == MON_FRI {
+                "Mon–Fri".to_owned()
+            } else {
+                WEEK.iter()
+                    .filter(|d| days & (1u8 << d.0) != 0)
+                    .map(|d| d.1)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            [every, hours, on]
+                .into_iter()
+                .filter(|x| !x.is_empty())
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+        When::Custom(c) => {
+            // A fixed time on listed days of the month: "15 9 1,15 * *".
+            let f: Vec<&str> = c.split_whitespace().collect();
+            let num = |s: &str, hi: u8| {
+                (s.len() <= 2 && s.bytes().all(|b| b.is_ascii_digit()))
+                    .then(|| s.parse::<u8>().ok())
+                    .flatten()
+                    .filter(|n| *n <= hi)
+            };
+            if f.len() != 5 || f[3] != "*" || f[4] != "*" {
+                return other.to_owned();
+            }
+            let days: Option<Vec<String>> = f[2]
+                .split(',')
+                .map(|d| num(d, 31).filter(|n| *n > 0).map(|n| n.to_string()))
+                .collect();
+            match (num(f[1], 23), num(f[0], 59), days) {
+                (Some(h), Some(m), Some(days)) => format!(
+                    "Every month on day {} at {}",
+                    list_words(&days),
+                    hhmm((h, m), c24)
+                ),
+                _ => other.to_owned(),
+            }
+        }
+    }
+}
+
+/// The first picker's value: `day`, `weekday`, `week`, `month`, `30m`, `2h` or `custom`.
+fn every(w: &When) -> String {
+    match w {
+        When::Day { .. } => "day".to_owned(),
+        When::Weekday { .. } => "weekday".to_owned(),
+        When::Week { .. } => "week".to_owned(),
+        When::Month { .. } => "month".to_owned(),
+        When::Interval { minutes, .. } if *minutes < 60 => format!("{minutes}m"),
+        When::Interval { minutes, .. } => format!("{}h", minutes / 60),
+        When::Custom(_) => "custom".to_owned(),
+    }
+}
+
+/// The words of a first-picker value: "day", "30 min", "2 h", "Custom".
+fn every_label(v: &str) -> String {
+    if let Some(n) = v.strip_suffix('m')
+        && n.parse::<u32>().is_ok()
+    {
+        return format!("{n} min");
+    }
+    if let Some(n) = v.strip_suffix('h')
+        && n.parse::<u32>().is_ok()
+    {
+        return format!("{n} h");
+    }
+    if v == "custom" {
+        return "Custom".to_owned();
+    }
+    v.to_owned()
+}
+
+/// The time a shape keeps when the first picker changes, else 09:00.
+fn at_of(w: &When) -> (u8, u8) {
+    match w {
+        When::Day { at }
+        | When::Weekday { at }
+        | When::Week { at, .. }
+        | When::Month { at, .. } => *at,
+        _ => (9, 0),
+    }
+}
+
+/// The days a shape runs on.
+fn days_of(w: &When) -> u8 {
+    match w {
+        When::Weekday { .. } => MON_FRI,
+        When::Week { days, .. } | When::Interval { days, .. } => *days,
+        _ => ALL_DAYS,
+    }
+}
+
+/// `weekOf`: a week of Mon to Fri is a weekday schedule; every day is a day schedule.
+fn week_of(days: u8, at: (u8, u8)) -> When {
+    match days {
+        MON_FRI => When::Weekday { at },
+        ALL_DAYS => When::Day { at },
+        days => When::Week { days, at },
+    }
+}
+
+/// `withEvery`: the shape for a new first-picker value, keeping what carries over.
+fn with_every(w: &When, value: &str) -> When {
+    let at = at_of(w);
+    let days = match w {
+        When::Week { days, .. } | When::Interval { days, .. } => *days,
+        _ => ALL_DAYS,
+    };
+    match value {
+        "day" => When::Day { at },
+        "weekday" => When::Weekday { at },
+        "week" => When::Week {
+            days: if days == ALL_DAYS { 1 << 1 } else { days },
+            at,
+        },
+        "month" => When::Month { day: 1, at },
+        "custom" => When::Custom(w.cron()),
+        v => {
+            let n: u32 = v[..v.len().saturating_sub(1)].parse().unwrap_or(5);
+            When::Interval {
+                minutes: if v.ends_with('h') { n * 60 } else { n },
+                window: match w {
+                    When::Interval { window, .. } => *window,
+                    _ => None,
+                },
+                days,
+            }
+        }
+    }
+}
+
+fn with_at(w: &When, at: (u8, u8)) -> When {
+    match w {
+        When::Day { .. } => When::Day { at },
+        When::Weekday { .. } => When::Weekday { at },
+        When::Week { days, .. } => When::Week { days: *days, at },
+        When::Month { day, .. } => When::Month { day: *day, at },
+        other => other.clone(),
+    }
+}
+
+fn with_days(w: &When, days: u8) -> When {
+    match w {
+        When::Interval {
+            minutes, window, ..
+        } => When::Interval {
+            minutes: *minutes,
+            window: *window,
+            days,
+        },
+        When::Day { at } | When::Weekday { at } | When::Week { at, .. } => week_of(days, *at),
+        other => other.clone(),
+    }
+}
+
+fn with_window(w: &When, window: Option<(u8, u8)>) -> When {
+    match w {
+        When::Interval { minutes, days, .. } => When::Interval {
+            minutes: *minutes,
+            window,
+            days: *days,
+        },
+        other => other.clone(),
+    }
+}
+
+/// `Mon, Thu`, `Mon–Fri`, `Mon–Sun`.
+fn week_words(days: u8) -> String {
+    match days {
+        ALL_DAYS => "Mon–Sun".to_owned(),
+        MON_FRI => "Mon–Fri".to_owned(),
+        d => WEEK
+            .iter()
+            .filter(|x| d & (1u8 << x.0) != 0)
+            .map(|x| x.1)
+            .collect::<Vec<_>>()
+            .join(", "),
+    }
+}
+
+/// The days menu: a pick checks or clears a day.
+fn days_choices(days: u8) -> Vec<Choice> {
+    let mut out: Vec<Choice> = WEEK
+        .iter()
+        .map(|d| {
+            choice(
+                "set.schedules.days",
+                format!("t{}", d.0),
+                d.1,
+                days & (1u8 << d.0) != 0,
+            )
+        })
+        .collect();
+    out.push(choice(
+        "set.schedules.days",
+        "monfri",
+        "Mon–Fri",
+        days == MON_FRI,
+    ));
+    out.push(choice(
+        "set.schedules.days",
+        "all",
+        "Every day",
+        days == ALL_DAYS,
+    ));
+    out
+}
+
+/// The minutes of `hour`, in steps of five. A time from `skiff schedule` can be between two steps.
+fn minute_choices(hour: u8, at: (u8, u8), c24: bool) -> Vec<Choice> {
+    let mut list: Vec<u8> = (0..12u8).map(|i| i * 5).collect();
+    if hour == at.0 && at.1 % 5 != 0 {
+        list.push(at.1);
+    }
+    list.sort();
+    list.into_iter()
+        .map(|m| {
+            choice(
+                "set.schedules.time",
+                format!("{hour}:{m}"),
+                hhmm((hour, m), c24),
+                hour == at.0 && m == at.1,
+            )
+        })
+        .collect()
+}
+
+/// The rule of `skiff schedule` for a name.
+fn name_ok(name: &str) -> bool {
+    let mut c = name.chars();
+    name.len() <= 60
+        && c.next().is_some_and(|x| x.is_ascii_alphanumeric())
+        && c.all(|x| x.is_ascii_alphanumeric() || matches!(x, '_' | '.' | '-'))
+}
+
+/// The target of a schedule that the page can change.
+fn saved_target(s: &Summary) -> Option<Target> {
+    match s.schedule.target.as_deref() {
+        Some("skipper") => Some(Target::Skipper(
+            s.schedule
+                .owner
+                .clone()
+                .unwrap_or_else(|| "grand".to_owned()),
+        )),
+        Some("type") => Some(Target::Type {
+            project: s.schedule.project.clone().unwrap_or_default(),
+            kind: s.schedule.task_type.clone().unwrap_or_default(),
+        }),
+        _ => None,
+    }
+}
+
+/// `targetProject`: the project whose letters lead the target.
+fn target_project(s: &Summary) -> Option<&str> {
+    if s.schedule.target.as_deref() == Some("skipper") {
+        return s
+            .schedule
+            .owner
+            .as_deref()
+            .filter(|o| *o != "grand" && !o.starts_with("fleet:"));
+    }
+    s.schedule.project.as_deref()
+}
 
 impl Workspace {
-    /// The page reads its data. `shown`: it is the page on screen.
-    pub fn open_schedules(&mut self, _shown: bool, _cx: &mut Context<Self>) {}
+    fn sched(&self) -> Option<&State> {
+        self.settings.as_ref().map(|s| &s.schedules)
+    }
 
-    /// A field of the page gave up the keys with `text`.
-    pub fn commit_schedules(&mut self, _key: &str, _text: &str, _cx: &mut Context<Self>) {}
+    /// The page reads the schedules, and makes the fields of an open schedule's page.
+    pub fn open_schedules(&mut self, shown: bool, cx: &mut Context<Self>) {
+        self.load_schedules(cx);
+        if shown {
+            self.schedule_fields();
+        }
+    }
 
-    /// A pick in one of the page's pickers.
-    pub fn pick_schedules(&mut self, _key: &str, _value: &str, _cx: &mut Context<Self>) {}
+    /// Reads the schedules again. A newer read wins.
+    fn load_schedules(&mut self, cx: &mut Context<Self>) {
+        let Some(s) = &mut self.settings else { return };
+        s.schedules.asked += 1;
+        let mine = s.schedules.asked;
+        let all: Vec<SessionInfo> = self.screens.iter().map(|s| s.info.clone()).collect();
+        self.bg(
+            cx,
+            move || read_all(&all),
+            move |this, read: Read, cx| {
+                let Some(st) = this.settings.as_mut().map(|s| &mut s.schedules) else {
+                    return;
+                };
+                if mine != st.asked {
+                    return;
+                }
+                st.tasks = read.tasks;
+                st.projects = read.projects;
+                st.clock24 = read.clock24;
+                match read.list {
+                    Ok(list) => {
+                        st.list = list;
+                        st.read_error = None;
+                        // The schedule of the open page is gone: the list shows.
+                        let gone = st
+                            .form
+                            .as_ref()
+                            .and_then(|f| f.uid.as_ref())
+                            .is_some_and(|u| !st.list.iter().any(|s| &s.schedule.uid == u));
+                        if gone {
+                            st.form = None;
+                        }
+                    }
+                    // A list that could not be read says nothing about the open schedule.
+                    Err(e) => st.read_error = Some(e),
+                }
+                let made = st
+                    .made
+                    .take()
+                    .and_then(|n| st.list.iter().find(|s| s.schedule.name == n))
+                    .map(|s| s.schedule.uid.clone());
+                if let Some(uid) = made {
+                    this.open_schedule(Some(uid), cx);
+                }
+            },
+        );
+    }
+
+    /// The fields of the open schedule's page, with the page's values.
+    fn schedule_fields(&mut self) {
+        let Some(f) = self.sched().and_then(|s| s.form.as_ref()) else {
+            return;
+        };
+        let (name, line, text) = (f.name.clone(), f.cron.clone(), f.text.clone());
+        self.input_set(K_NAME, &name, false);
+        self.input_set(K_CRON, &line, false);
+        self.input_set(K_TEXT, &text, true);
+    }
+
+    /// Opens a schedule's page, or with `None` the page of a new one.
+    fn open_schedule(&mut self, uid: Option<String>, cx: &mut Context<Self>) {
+        if self.live() {
+            return;
+        }
+        let Some(st) = self.settings.as_mut().map(|s| &mut s.schedules) else {
+            return;
+        };
+        let form = match &uid {
+            None => Form {
+                cron: "0 9 * * *".to_owned(),
+                target: Some(Target::Skipper("grand".to_owned())),
+                saved_text: Some(String::new()),
+                ..Form::default()
+            },
+            Some(id) => {
+                let Some(s) = st.list.iter().find(|s| &s.schedule.uid == id) else {
+                    return;
+                };
+                Form {
+                    uid: Some(id.clone()),
+                    name: s.schedule.name.clone(),
+                    cron: s.schedule.cron.clone(),
+                    target: saved_target(s),
+                    // No prompt: there is no file to read.
+                    saved_text: s.prompt.is_none().then(String::new),
+                    ..Form::default()
+                }
+            }
+        };
+        let unread = form.saved_text.is_none();
+        st.form = Some(form);
+        for key in [K_NAME, K_CRON, K_TEXT] {
+            self.inputs.remove(key);
+        }
+        self.schedule_fields();
+        match uid {
+            // A new schedule's page takes the keys in its name.
+            None => self.input_focus = Some(K_NAME.to_owned()),
+            Some(id) if unread => self.sched_load_task(id, cx),
+            Some(_) => {}
+        }
+    }
+
+    /// Reads the task of the open schedule. A task the person changed stays.
+    fn sched_load_task(&mut self, uid: String, cx: &mut Context<Self>) {
+        let id = uid.clone();
+        self.bg(
+            cx,
+            move || read_task(&id),
+            move |this, read: Result<String, String>, _| {
+                let Some(f) = this
+                    .settings
+                    .as_mut()
+                    .and_then(|s| s.schedules.form.as_mut())
+                    .filter(|f| f.uid.as_deref() == Some(uid.as_str()))
+                else {
+                    return;
+                };
+                match read {
+                    Ok(text) => {
+                        f.saved_text = Some(text.clone());
+                        if !f.text_typed {
+                            f.text = text.clone();
+                            f.text_err = None;
+                            this.input_set(K_TEXT, &text, true);
+                        }
+                    }
+                    Err(e) => f.text_err = Some(e),
+                }
+            },
+        );
+    }
+
+    // ---- Calls ----
+
+    /// Adds a call of `skiff schedule` to the queue.
+    fn sched_queue(&mut self, job: Job, cx: &mut Context<Self>) {
+        if self.live() {
+            return;
+        }
+        let Some(st) = self.settings.as_mut().map(|s| &mut s.schedules) else {
+            return;
+        };
+        st.queue.push_back(job);
+        self.pump_schedules(cx);
+    }
+
+    /// Runs the next call when none runs.
+    fn pump_schedules(&mut self, cx: &mut Context<Self>) {
+        let job = {
+            let Some(st) = self.settings.as_mut().map(|s| &mut s.schedules) else {
+                return;
+            };
+            if st.running {
+                return;
+            }
+            let Some(job) = st.queue.pop_front() else {
+                return;
+            };
+            st.running = true;
+            job
+        };
+        // A run takes what the person last picked and typed on the schedule's page.
+        if let Job::Act { uid, act } = &job
+            && *act == Do::RunNow
+            && let Some(e) = self
+                .sched()
+                .and_then(|s| s.form.as_ref())
+                .filter(|f| f.uid.as_deref() == Some(uid.as_str()))
+                .and_then(|f| f.text_err.clone().or_else(|| f.target_err.clone()))
+        {
+            self.sched_job_done(job, Err(e), cx);
+            return;
+        }
+        let (args, check): (Vec<String>, Option<String>) = match &job {
+            Job::Act { uid, act } => (
+                vec![act.word().to_owned(), uid.clone()],
+                (*act == Do::RunNow).then(|| uid.clone()),
+            ),
+            Job::Edit { uid, flags, .. } => {
+                let mut args = vec!["edit".to_owned(), uid.clone()];
+                args.extend(flags.iter().cloned());
+                (args, None)
+            }
+            Job::Add { args, .. } => (args.clone(), None),
+        };
+        let socket = self.socket.clone();
+        let all: Vec<SessionInfo> = self.screens.iter().map(|s| s.info.clone()).collect();
+        let no_folder = self.sched_no_folder();
+        self.bg(
+            cx,
+            move || {
+                if let Some(uid) = check
+                    && let Some(fault) = run_fault(&uid, &all, &no_folder)
+                {
+                    return Err(fault);
+                }
+                call(&socket, &args)
+            },
+            move |this, result: Result<(), String>, cx| this.sched_job_done(job, result, cx),
+        );
+    }
+
+    /// A call ended: its line shows where the change was made, and the list is read again.
+    fn sched_job_done(&mut self, job: Job, result: Result<(), String>, cx: &mut Context<Self>) {
+        let Some(st) = self.settings.as_mut().map(|s| &mut s.schedules) else {
+            return;
+        };
+        st.running = false;
+        match job {
+            Job::Act { uid, act } => {
+                st.acting.retain(|u| *u != uid);
+                if act == Do::Rm
+                    && result.is_ok()
+                    && st
+                        .form
+                        .as_ref()
+                        .is_some_and(|f| f.uid.as_deref() == Some(uid.as_str()))
+                {
+                    st.form = None;
+                }
+                st.error = result.err();
+            }
+            Job::Edit {
+                uid, field, value, ..
+            } => {
+                if let Some(f) = st
+                    .form
+                    .as_mut()
+                    .filter(|f| f.uid.as_deref() == Some(uid.as_str()))
+                {
+                    if result.is_ok() && field == Fld::Text {
+                        f.saved_text = Some(value);
+                    }
+                    let line = result.err();
+                    match field {
+                        Fld::Name => f.name_err = line,
+                        Fld::Cron => f.cron_err = line,
+                        Fld::Target => f.target_err = line,
+                        Fld::Text => f.text_err = line,
+                    }
+                }
+            }
+            Job::Add { name, .. } => match result {
+                Ok(()) => {
+                    if st.form.as_ref().is_some_and(|f| f.uid.is_none()) {
+                        st.form = None;
+                        st.made = Some(name);
+                    }
+                }
+                Err(e) => {
+                    if let Some(f) = st.form.as_mut().filter(|f| f.uid.is_none()) {
+                        f.making = false;
+                        f.name_err = Some(e);
+                    }
+                }
+            },
+        }
+        self.load_schedules(cx);
+        self.pump_schedules(cx);
+    }
+
+    /// Run now, Pause, Resume or Delete. One call runs for a schedule at a time.
+    fn schedule_act(&mut self, uid: &str, act: Do, cx: &mut Context<Self>) {
+        if self.live() {
+            return;
+        }
+        let Some(st) = self.settings.as_mut().map(|s| &mut s.schedules) else {
+            return;
+        };
+        if st.acting.iter().any(|u| u == uid) {
+            return;
+        }
+        st.acting.push(uid.to_owned());
+        self.sched_queue(
+            Job::Act {
+                uid: uid.to_owned(),
+                act,
+            },
+            cx,
+        );
+    }
+
+    /// −: asks first.
+    fn sched_ask_delete(&mut self, uid: &str) {
+        if self.live() {
+            return;
+        }
+        let Some(name) = self
+            .sched()
+            .and_then(|st| st.list.iter().find(|s| s.schedule.uid == uid))
+            .map(|s| s.schedule.name.clone())
+        else {
+            return;
+        };
+        self.confirm = Some(Confirm {
+            title: format!("Delete schedule {name}?"),
+            body: "Its runs stay in the ledger.".to_owned(),
+            action: "Delete".to_owned(),
+            act: Act::Pick("set.schedules.rm".to_owned(), uid.to_owned()),
+        });
+    }
+
+    // ---- Who gets the task ----
+
+    /// The projects whose folder is gone.
+    fn sched_no_folder(&self) -> Vec<String> {
+        self.projects
+            .iter()
+            .filter(|p| {
+                matches!(
+                    p.error_kind,
+                    Some(ProjectError::Missing | ProjectError::NotFolder)
+                )
+            })
+            .map(|p| p.name.clone())
+            .collect()
+    }
+
+    /// `targetFaults` with the lists on the page.
+    fn sched_faults(&self, x: &Target) -> Vec<(String, bool)> {
+        let Some(st) = self.sched() else {
+            return Vec::new();
+        };
+        target_faults(
+            x,
+            st.projects.as_deref(),
+            st.tasks.as_deref(),
+            None,
+            &self.sched_no_folder(),
+        )
+    }
+
+    /// `skipperChoices`: the Skiff agent, each fleet's Skipper, then the Skipper
+    /// of each project in no fleet, as (owner key, `--skipper` value, name).
+    fn sched_skippers(&self) -> Vec<(String, String, String)> {
+        let mut fleets: Vec<&str> = Vec::new();
+        for p in &self.projects {
+            if let Some(f) = p.fleet.as_deref()
+                && !fleets.contains(&f)
+            {
+                fleets.push(f);
+            }
+        }
+        let mut out = vec![(
+            "grand".to_owned(),
+            "grand".to_owned(),
+            self.main_name.clone(),
+        )];
+        for f in &fleets {
+            out.push((
+                format!("fleet:{f}"),
+                format!("fleet:{f}"),
+                format!("{f} {}", self.skipper_word),
+            ));
+        }
+        for p in self
+            .projects
+            .iter()
+            .filter(|p| p.fleet.is_none() && !p.closed)
+        {
+            // A project that shares a fleet's name needs the prefix.
+            let arg = if fleets.contains(&p.name.as_str()) {
+                format!("project:{}", p.name)
+            } else {
+                p.name.clone()
+            };
+            out.push((
+                p.name.clone(),
+                arg,
+                format!("{} {}", p.name, self.skipper_word),
+            ));
+        }
+        out
+    }
+
+    /// A Skipper by its owner key, as its session is named.
+    fn sched_skipper_name(&self, owner: &str) -> String {
+        if owner == "grand" {
+            return self.main_name.clone();
+        }
+        let who = owner.strip_prefix("fleet:").unwrap_or(owner);
+        format!("{who} {}", self.skipper_word)
+    }
+
+    /// `targetFlags`: the flags of a whole target. `was_type`: the target it
+    /// replaces is a fresh pane. A command runs in the schedule's project, so
+    /// with one the project stays as it is.
+    fn sched_target_flags(&self, x: &Target, was_type: bool, command: bool) -> Vec<String> {
+        match x {
+            Target::Type { project, kind } => {
+                let mut out = vec!["--to".to_owned(), "type".to_owned()];
+                if !command {
+                    out.push(format!("--project={project}"));
+                }
+                out.push(format!("--type={kind}"));
+                out
+            }
+            Target::Skipper(owner) => {
+                let arg = self
+                    .sched_skippers()
+                    .into_iter()
+                    .find(|c| c.0 == *owner)
+                    .map_or_else(|| owner.clone(), |c| c.1);
+                let mut out = vec![
+                    "--to".to_owned(),
+                    "skipper".to_owned(),
+                    "--skipper".to_owned(),
+                    arg,
+                ];
+                // The CLI keeps the project of the fresh pane unless it is cleared.
+                if was_type && !command {
+                    out.push("--project=".to_owned());
+                }
+                out
+            }
+        }
+    }
+
+    /// A pick is a change of its own: it shows at once and saves at once. A
+    /// target with a pick to go waits for it.
+    fn sched_pick_target(&mut self, next: Target, cx: &mut Context<Self>) {
+        let Some(st) = self.sched() else { return };
+        let Some(f) = &st.form else { return };
+        let saved = f
+            .uid
+            .as_ref()
+            .and_then(|u| st.list.iter().find(|s| &s.schedule.uid == u));
+        let command = saved.is_some_and(|s| s.schedule.command.is_some());
+        let next = match (next, saved) {
+            (Target::Type { kind, .. }, Some(s)) if command => Target::Type {
+                project: s.schedule.project.clone().unwrap_or_default(),
+                kind,
+            },
+            (x, _) => x,
+        };
+        let fault = self.sched_faults(&next).into_iter().next();
+        let job = saved
+            .filter(|_| fault.is_none())
+            .filter(|s| saved_target(s).as_ref() != Some(&next))
+            .map(|s| {
+                (
+                    s.schedule.uid.clone(),
+                    self.sched_target_flags(
+                        &next,
+                        s.schedule.target.as_deref() == Some("type"),
+                        command,
+                    ),
+                )
+            });
+        if let Some(f) = self
+            .settings
+            .as_mut()
+            .and_then(|s| s.schedules.form.as_mut())
+        {
+            f.target = Some(next);
+            f.target_err = None;
+        }
+        if let Some((uid, flags)) = job {
+            self.sched_queue(
+                Job::Edit {
+                    uid,
+                    field: Fld::Target,
+                    value: String::new(),
+                    flags,
+                },
+                cx,
+            );
+        }
+    }
+
+    /// The other kind of target, with its last picks.
+    fn sched_change_kind(&mut self, to_type: bool, cx: &mut Context<Self>) {
+        let Some(st) = self.settings.as_mut().map(|s| &mut s.schedules) else {
+            return;
+        };
+        let saved = st
+            .form
+            .as_ref()
+            .and_then(|f| f.uid.as_ref())
+            .and_then(|u| st.list.iter().find(|s| &s.schedule.uid == u))
+            .and_then(saved_target);
+        let Some(f) = st.form.as_mut() else { return };
+        let Some(now) = f.target.clone() else { return };
+        if matches!(now, Target::Type { .. }) == to_type {
+            return;
+        }
+        match now {
+            Target::Skipper(_) => f.kept_skipper = Some(now),
+            Target::Type { .. } => f.kept_type = Some(now),
+        }
+        let kept = if to_type {
+            f.kept_type.clone()
+        } else {
+            f.kept_skipper.clone()
+        };
+        let next = kept
+            .or_else(|| saved.filter(|x| matches!(x, Target::Type { .. }) == to_type))
+            .unwrap_or_else(|| {
+                if to_type {
+                    Target::Type {
+                        project: String::new(),
+                        kind: String::new(),
+                    }
+                } else {
+                    Target::Skipper("grand".to_owned())
+                }
+            });
+        self.sched_pick_target(next, cx);
+    }
+
+    /// A new When: the cron line shows at once and saves at once.
+    fn sched_put_when(&mut self, next: When, cx: &mut Context<Self>) {
+        let Some(st) = self.settings.as_mut().map(|s| &mut s.schedules) else {
+            return;
+        };
+        let Some(f) = st.form.as_mut() else { return };
+        f.custom = next.is_custom();
+        f.cron = next.cron();
+        f.cron_err = None;
+        let line = f.cron.clone();
+        let job = f.uid.clone().filter(|u| {
+            st.list
+                .iter()
+                .any(|s| &s.schedule.uid == u && s.schedule.cron != line)
+        });
+        self.inputs.remove(K_CRON);
+        self.input_set(K_CRON, &line, false);
+        if let Some(uid) = job {
+            self.sched_queue(
+                Job::Edit {
+                    uid,
+                    field: Fld::Cron,
+                    value: line.clone(),
+                    flags: vec!["--cron".to_owned(), line],
+                },
+                cx,
+            );
+        }
+    }
+
+    /// A pick in a picker of the schedule's page, and the answer of the delete dialog.
+    pub fn pick_schedules(&mut self, key: &str, value: &str, cx: &mut Context<Self>) {
+        if self.live() {
+            return;
+        }
+        let Some(what) = key.strip_prefix("set.schedules.") else {
+            return;
+        };
+        match what {
+            "rm" => return self.schedule_act(value, Do::Rm, cx),
+            "kind" => return self.sched_change_kind(value == "type", cx),
+            "owner" => return self.sched_pick_target(Target::Skipper(value.to_owned()), cx),
+            "project" | "type" => {
+                let Some(Target::Type { project, kind }) = self
+                    .sched()
+                    .and_then(|s| s.form.as_ref())
+                    .and_then(|f| f.target.clone())
+                else {
+                    return;
+                };
+                let next = if what == "project" {
+                    Target::Type {
+                        project: value.to_owned(),
+                        kind,
+                    }
+                } else {
+                    Target::Type {
+                        project,
+                        kind: value.to_owned(),
+                    }
+                };
+                return self.sched_pick_target(next, cx);
+            }
+            _ => {}
+        }
+        let pc = self.project_color(None);
+        let Some(st) = self.settings.as_mut().map(|s| &mut s.schedules) else {
+            return;
+        };
+        let c24 = st.clock24;
+        let Some(f) = st.form.as_mut() else { return };
+        let w = f.when();
+        let n: u8 = value.parse().unwrap_or(0);
+        let window = match &w {
+            When::Interval { window, .. } => *window,
+            _ => None,
+        };
+        // A menu that opens again in place: the minutes of a time, and the days.
+        let mut again: Option<(&str, Vec<Choice>)> = None;
+        let next: Option<When> = match what {
+            "every" => Some(with_every(&w, value)),
+            "hour" => {
+                again = Some(("Time", minute_choices(n.min(23), at_of(&w), c24)));
+                None
+            }
+            "time" => value
+                .split_once(':')
+                .and_then(|(h, m)| Some((h.parse::<u8>().ok()?, m.parse::<u8>().ok()?)))
+                .filter(|at| at.0 < 24 && at.1 < 60)
+                .map(|at| with_at(&w, at)),
+            "days" => {
+                let now = days_of(&w);
+                let picked = match value {
+                    "monfri" => MON_FRI,
+                    "all" => ALL_DAYS,
+                    v => now ^ (1u8 << v.trim_start_matches('t').parse::<u8>().unwrap_or(0).min(6)),
+                };
+                // A week keeps one day at least.
+                let days = if picked == 0 { now } else { picked };
+                if value.starts_with('t') {
+                    again = Some(("Days", days_choices(days)));
+                }
+                (days != now).then(|| with_days(&w, days))
+            }
+            "day" => match &w {
+                When::Month { at, .. } if (1..=28).contains(&n) => {
+                    Some(When::Month { day: n, at: *at })
+                }
+                _ => None,
+            },
+            "window" | "from" if value == "all" => Some(with_window(&w, None)),
+            "window" => Some(with_window(&w, Some((n.min(23), (n.min(23) + 9).min(24))))),
+            "from" => window
+                .filter(|(_, z)| n < *z)
+                .map(|(_, z)| with_window(&w, Some((n, z)))),
+            "to" => window
+                .filter(|(a, _)| n > *a && n <= 24)
+                .map(|(a, _)| with_window(&w, Some((a, n)))),
+            _ => None,
+        };
+        if let (Some((title, choices)), Some(at)) = (again, f.menu_at) {
+            self.ctx = Some(menu_of(title, &choices, at, pc));
+        }
+        if let Some(next) = next {
+            self.sched_put_when(next, cx);
+        }
+    }
+
+    /// A field of the schedule's page gave up the keys: its text saves. A new
+    /// schedule keeps it until Create.
+    pub fn commit_schedules(&mut self, key: &str, text: &str, cx: &mut Context<Self>) {
+        if self.live() {
+            return;
+        }
+        let Some(st) = self.settings.as_mut().map(|s| &mut s.schedules) else {
+            return;
+        };
+        let Some(f) = st.form.as_mut() else { return };
+        let saved = f
+            .uid
+            .as_ref()
+            .and_then(|u| st.list.iter().find(|s| &s.schedule.uid == u));
+        let mut job = None;
+        // The field shows the text as the page keeps it.
+        let mut shows: Option<String> = None;
+        match key {
+            K_NAME => {
+                // A name has no spaces: one that is typed is a "-".
+                let v = text.split_whitespace().collect::<Vec<_>>().join("-");
+                f.name = v.clone();
+                f.name_err = None;
+                if let Some(s) = saved
+                    && v != s.schedule.name
+                {
+                    if name_ok(&v) {
+                        job = Some(Job::Edit {
+                            uid: s.schedule.uid.clone(),
+                            field: Fld::Name,
+                            value: v.clone(),
+                            flags: vec![format!("--name={v}")],
+                        });
+                    } else {
+                        f.name_err = Some(BAD_NAME.to_owned());
+                    }
+                }
+                shows = Some(v);
+            }
+            K_CRON => {
+                let v = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                f.cron = v.clone();
+                f.cron_err = None;
+                if let Some(s) = saved
+                    && v != s.schedule.cron
+                {
+                    job = Some(Job::Edit {
+                        uid: s.schedule.uid.clone(),
+                        field: Fld::Cron,
+                        value: v.clone(),
+                        flags: vec!["--cron".to_owned(), v.clone()],
+                    });
+                }
+                shows = Some(v);
+            }
+            K_TEXT => {
+                let v = text.trim().to_owned();
+                f.text = text.to_owned();
+                if f.saved_text.as_deref().map(str::trim) == Some(v.as_str()) {
+                    f.text_err = None;
+                } else {
+                    f.text_typed = true;
+                    if let Some(s) = saved {
+                        // One word with its value, so text can start with "-". The
+                        // line break keeps a lone "-" from reading stdin.
+                        job = Some(Job::Edit {
+                            uid: s.schedule.uid.clone(),
+                            field: Fld::Text,
+                            value: v.clone(),
+                            flags: vec![format!("--text={v}\n")],
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+        if let Some(v) = shows {
+            self.inputs.remove(key);
+            self.input_set(key, &v, false);
+        }
+        if let Some(job) = job {
+            self.sched_queue(job, cx);
+        }
+    }
+
+    /// Create: the schedule goes to skiffd with its task in the same call.
+    fn make_schedule(&mut self, cx: &mut Context<Self>) {
+        let Some(f) = self.sched().and_then(|s| s.form.as_ref()) else {
+            return;
+        };
+        if f.uid.is_some() || f.making {
+            return;
+        }
+        let Some(target) = f.target.clone() else {
+            return;
+        };
+        let (name, line, text) = (
+            f.name.trim().to_owned(),
+            f.cron.clone(),
+            f.text.trim().to_owned(),
+        );
+        let bad_name = (!name_ok(&name)).then(|| BAD_NAME.to_owned());
+        let fault = self.sched_faults(&target).into_iter().next().map(|x| x.0);
+        let mut args = vec!["add".to_owned(), name.clone(), "--cron".to_owned(), line];
+        args.extend(self.sched_target_flags(&target, false, false));
+        args.push(format!("--text={text}\n"));
+        let Some(f) = self
+            .settings
+            .as_mut()
+            .and_then(|s| s.schedules.form.as_mut())
+        else {
+            return;
+        };
+        if bad_name.is_some() {
+            f.name_err = bad_name;
+            return;
+        }
+        if fault.is_some() {
+            f.target_err = fault;
+            return;
+        }
+        f.making = true;
+        f.name_err = None;
+        self.sched_queue(Job::Add { name, args }, cx);
+    }
 
     /// The count on the page's tab.
     pub fn count_schedules(&self) -> String {
-        String::new()
+        self.sched().map_or(0, |s| s.list.len()).to_string()
     }
 
-    /// The page: its head, then its rows.
-    pub fn page_schedules(&self, _window: &Window, cx: &Context<Self>) -> Vec<AnyElement> {
-        vec![self.set_head("Schedules", Vec::new(), cx)]
+    // ---- The list ----
+
+    /// `.lg-tag`: a project's letters in its color.
+    fn schedule_tag(&self, project: Option<&str>) -> Option<AnyElement> {
+        let p = self
+            .projects
+            .iter()
+            .find(|p| Some(p.name.as_str()) == project)?;
+        let pc = self.project_color(Some(p));
+        Some(
+            div()
+                .size(px(14.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.))
+                .bg(rgba_of(pc, 0.14))
+                .font_family("JetBrains Mono")
+                .font_weight(FontWeight::BOLD)
+                .text_size(px(8.))
+                .text_color(rgb(pc))
+                .child(p.short.clone())
+                .into_any_element(),
+        )
+    }
+
+    /// `targetText`: `type fix`, `pane brief`, the Skipper's name, `command`.
+    fn sched_target_text(&self, s: &Summary) -> String {
+        match s.schedule.target.as_deref() {
+            Some("type") => format!(
+                "type {}",
+                s.schedule.task_type.as_deref().unwrap_or_default()
+            ),
+            Some("pane") => format!("pane {}", s.schedule.pane.as_deref().unwrap_or_default()),
+            Some("skipper") => {
+                self.sched_skipper_name(s.schedule.owner.as_deref().unwrap_or("grand"))
+            }
+            _ if s.schedule.command.is_some() => "command".to_owned(),
+            _ => "nothing".to_owned(),
+        }
+    }
+
+    /// A button of a row or of the page's head. `on`: it can be pressed.
+    fn schedule_btn(
+        &self,
+        id: String,
+        word: &str,
+        kind: Btn,
+        on: bool,
+        cx: &Context<Self>,
+        run: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        self.set_btn(id, word, kind)
+            .when(!on, |d| d.opacity(0.45))
+            .when(on, |d| {
+                d.on_click(cx.listener(move |this, _, _, cx| {
+                    run(this, cx);
+                    cx.notify();
+                }))
+            })
+            .into_any_element()
+    }
+
+    /// Run now, and Pause or Resume, for a schedule.
+    fn schedule_acts(&self, s: &Summary, st: &State, cx: &Context<Self>) -> Vec<AnyElement> {
+        let uid = s.schedule.uid.clone();
+        let busy = st.acting.iter().any(|u| *u == uid);
+        let paused = s.schedule.paused_at.is_some();
+        let (run, pause) = (uid.clone(), uid.clone());
+        vec![
+            self.schedule_btn(
+                format!("sched-run:{uid}"),
+                "Run now",
+                Btn::Std,
+                !s.open && !busy,
+                cx,
+                move |this, cx| this.schedule_act(&run, Do::RunNow, cx),
+            ),
+            self.schedule_btn(
+                format!("sched-pause:{uid}"),
+                if paused { "Resume" } else { "Pause" },
+                Btn::Std,
+                !busy,
+                cx,
+                move |this, cx| {
+                    this.schedule_act(&pause, if paused { Do::Resume } else { Do::Pause }, cx)
+                },
+            ),
+        ]
+    }
+
+    /// One schedule: its mark, name, when, target, next run, last run and buttons.
+    fn schedule_row(&self, s: &Summary, st: &State, cx: &Context<Self>) -> AnyElement {
+        let t = self.tokens;
+        let uid = s.schedule.uid.clone();
+        let paused = s.schedule.paused_at.is_some();
+        let live = self.live();
+        let lead = div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(div().size(px(8.)).flex_none().bg(rgb(if paused {
+                t.rule_strong
+            } else {
+                t.ok
+            })))
+            .into_any_element();
+        let name = div()
+            .px(px(12.))
+            .truncate()
+            .text_size(px(13.))
+            .font_weight(FontWeight::MEDIUM)
+            .when(paused, |d| d.text_color(rgb(t.text_dim)))
+            .child(s.schedule.name.clone())
+            .into_any_element();
+        let words = div()
+            .size_full()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .px(px(12.))
+            .text_size(px(12.))
+            .text_color(rgb(if paused { t.text_dim } else { t.text_2 }))
+            .child(div().min_w_0().truncate().child(when_words(
+                &s.schedule.cron,
+                &s.when,
+                st.clock24,
+            )))
+            .when(s.custom, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .font_family("JetBrains Mono")
+                        .text_size(px(12.))
+                        .text_color(rgb(t.text_3))
+                        .child(s.schedule.cron.clone()),
+                )
+            })
+            .into_any_element();
+        let target = div()
+            .size_full()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(12.))
+            .text_size(px(12.))
+            .text_color(rgb(if paused { t.text_dim } else { t.text_2 }))
+            .children(self.schedule_tag(target_project(s)))
+            .child(div().min_w_0().truncate().child(self.sched_target_text(s)))
+            .into_any_element();
+        // The next run in local time. An older ledger's own text otherwise.
+        let next = match &s.next {
+            None => "paused".to_owned(),
+            Some(own) => s
+                .schedule
+                .next_at
+                .as_deref()
+                .and_then(|at| date_time(at, st.clock24))
+                .unwrap_or_else(|| own.clone()),
+        };
+        let last = match s.last {
+            None => self.cell_none(),
+            Some(word) => {
+                let dot = div().size(px(7.)).flex_none().rounded(px(3.5));
+                let dot = match word {
+                    "succeeded" => dot.bg(rgb(t.done)),
+                    "running" => dot.bg(rgb(t.working)),
+                    "failed" => dot.bg(rgb(t.error)),
+                    _ => dot.border_1().border_color(rgb(t.text_dim)),
+                };
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(12.))
+                    .text_size(px(12.))
+                    .child(dot)
+                    .child(div().min_w_0().truncate().child(word))
+                    .into_any_element()
+            }
+        };
+        let end = if live {
+            self.cell_none()
+        } else {
+            let (edit, remove) = (uid.clone(), uid.clone());
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap(px(8.))
+                .px(px(12.))
+                .children(self.schedule_acts(s, st, cx))
+                .child(self.schedule_btn(
+                    format!("sched-edit:{uid}"),
+                    "Edit",
+                    Btn::Std,
+                    true,
+                    cx,
+                    move |this, cx| this.open_schedule(Some(edit.clone()), cx),
+                ))
+                .child(
+                    // − deletes the schedule. It asks first.
+                    div()
+                        .id(SharedString::from(format!("sched-rm:{uid}")))
+                        .size(px(28.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(6.))
+                        .text_size(px(14.))
+                        .text_color(rgb(t.text_3))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgba_of(t.error, 0.14)).text_color(rgb(t.error)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.sched_ask_delete(&remove);
+                            cx.notify();
+                        }))
+                        .child("−"),
+                )
+                .into_any_element()
+        };
+        self.set_row(
+            &COLS,
+            vec![lead, name, words, target, self.cell_mono(next), last, end],
+        )
+        .into_any_element()
+    }
+
+    // ---- The page of one schedule ----
+
+    /// `.pk`: a picker in a sentence, a soft button with its value. A press opens its menu.
+    fn schedule_pk(
+        &self,
+        id: &str,
+        title: &'static str,
+        shows: String,
+        choices: Vec<Choice>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let t = self.tokens;
+        div()
+            .id(SharedString::from(format!("sched-pk:{id}")))
+            .min_h(px(28.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .px(px(10.))
+            .rounded(px(6.))
+            .bg(t.btn_fill())
+            .text_size(px(14.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(t.text))
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .hover(|s| s.bg(rgba_of(t.text, 0.14)))
+            .child(shows)
+            .child(
+                svg()
+                    .path(icons::path("pick"))
+                    .w(px(8.))
+                    .h(px(4.))
+                    .flex_none()
+                    .text_color(rgb(t.text_dim)),
+            )
+            .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                let at = e.position();
+                if let Some(f) = this
+                    .settings
+                    .as_mut()
+                    .and_then(|s| s.schedules.form.as_mut())
+                {
+                    f.menu_at = Some(at);
+                }
+                let pc = this.project_color(None);
+                this.ctx = Some(menu_of(title, &choices, at, pc));
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    /// `.sent`: the words and pickers of a sentence, on one line that can wrap.
+    fn schedule_sentence(&self, parts: Vec<AnyElement>) -> AnyElement {
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.))
+            .text_size(px(14.))
+            .text_color(rgb(self.tokens.text_2))
+            .children(parts)
+            .into_any_element()
+    }
+
+    /// `whenSentence`: the When sentence, as pickers.
+    fn sched_when_sentence(
+        &self,
+        f: &Form,
+        c24: bool,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let t = self.tokens;
+        let w = f.when();
+        let now = every(&w);
+        let word = |text: &str| div().flex_none().child(text.to_owned()).into_any_element();
+        let first: Vec<Choice> = ["day", "weekday", "week", "month"]
+            .iter()
+            .map(|v| (*v).to_owned())
+            .chain([5, 10, 15, 20, 30].iter().map(|m| format!("{m}m")))
+            .chain([1, 2, 3, 4, 6, 8, 12].iter().map(|h| format!("{h}h")))
+            .chain(["custom".to_owned()])
+            .map(|v| {
+                let (label, on) = (every_label(&v), v == now);
+                choice("set.schedules.every", v, label, on)
+            })
+            .collect();
+        let first = self.schedule_pk("every", "When", every_label(&now), first, cx);
+        let time = |at: (u8, u8)| {
+            self.schedule_pk(
+                "time",
+                "Time",
+                hhmm(at, c24),
+                (0..24u8)
+                    .map(|n| {
+                        choice(
+                            "set.schedules.hour",
+                            n.to_string(),
+                            hhmm((n, 0), c24),
+                            n == at.0,
+                        )
+                    })
+                    .collect(),
+                cx,
+            )
+        };
+        let days_pk =
+            |days: u8| self.schedule_pk("days", "Days", week_words(days), days_choices(days), cx);
+        let mut parts = Vec::new();
+        match &w {
+            When::Custom(_) => {
+                let focused = self.input_focused(K_CRON);
+                let look = Look {
+                    mono: true,
+                    size: 13.,
+                    medium: false,
+                };
+                parts.push(first);
+                // `.sent-cron`: the cron line. It saves when the person leaves it.
+                parts.push(
+                    div()
+                        .flex_1()
+                        .min_w(px(160.))
+                        .h(px(28.))
+                        .flex()
+                        .items_center()
+                        .px(px(10.))
+                        .rounded(px(6.))
+                        .bg(rgba_of(t.text, 0.06))
+                        .when(focused, |d| {
+                            d.border_1().border_color(rgb(t.text_3)).px(px(9.))
+                        })
+                        .child(self.input_el(K_CRON, look, t.text, "", window, cx))
+                        .into_any_element(),
+                );
+            }
+            When::Day { at } | When::Weekday { at } => {
+                parts.extend([word("Every"), first, word("at"), time(*at)]);
+            }
+            When::Week { days, at } => {
+                parts.extend([
+                    word("Every"),
+                    first,
+                    word("on"),
+                    days_pk(*days),
+                    word("at"),
+                    time(*at),
+                ]);
+            }
+            When::Month { day, at } => {
+                let day_pk = self.schedule_pk(
+                    "day",
+                    "Day of month",
+                    day.to_string(),
+                    (1..=28u8)
+                        .map(|n| {
+                            choice("set.schedules.day", n.to_string(), n.to_string(), n == *day)
+                        })
+                        .collect(),
+                    cx,
+                );
+                parts.extend([
+                    word("Every"),
+                    first,
+                    word("on day"),
+                    day_pk,
+                    word("at"),
+                    time(*at),
+                ]);
+            }
+            When::Interval {
+                window: hours,
+                days,
+                ..
+            } => {
+                parts.extend([word("Every"), first]);
+                let all = choice("set.schedules.window", "all", "all day", hours.is_none());
+                match hours {
+                    None => {
+                        let mut list = vec![all];
+                        list.extend((0..24u8).map(|n| {
+                            choice(
+                                "set.schedules.window",
+                                n.to_string(),
+                                format!("from {}", hhmm((n, 0), c24)),
+                                false,
+                            )
+                        }));
+                        parts.push(self.schedule_pk(
+                            "window",
+                            "Hours",
+                            "all day".to_owned(),
+                            list,
+                            cx,
+                        ));
+                    }
+                    Some((a, z)) => {
+                        let (a, z) = (*a, *z);
+                        let mut from = vec![choice("set.schedules.from", "all", "all day", false)];
+                        from.extend((0..z).map(|n| {
+                            choice(
+                                "set.schedules.from",
+                                n.to_string(),
+                                hhmm((n, 0), c24),
+                                n == a,
+                            )
+                        }));
+                        let to = (a + 1..=24u8)
+                            .map(|n| {
+                                choice("set.schedules.to", n.to_string(), hhmm((n, 0), c24), n == z)
+                            })
+                            .collect();
+                        parts.extend([
+                            word("from"),
+                            self.schedule_pk("from", "from", hhmm((a, 0), c24), from, cx),
+                            word("to"),
+                            self.schedule_pk("to", "to", hhmm((z, 0), c24), to, cx),
+                        ]);
+                    }
+                }
+                parts.extend([word("on"), days_pk(*days)]);
+            }
+        }
+        self.schedule_sentence(parts)
+    }
+
+    /// `forSentence`: Skipper or Fresh pane, then the pickers of that kind.
+    /// `fixed`: a command runs in the schedule's project, so that project stays.
+    /// `fresh`: the schedule can go to a fresh pane.
+    fn sched_for_sentence(
+        &self,
+        now: &Target,
+        st: &State,
+        fixed: bool,
+        fresh: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let t = self.tokens;
+        let is_type = matches!(now, Target::Type { .. });
+        let mut kinds = vec![
+            choice("set.schedules.kind", "skipper", "Skipper", !is_type),
+            choice("set.schedules.kind", "type", "Fresh pane", is_type),
+        ];
+        kinds[1].off = !fresh && !is_type;
+        let mut parts = vec![self.schedule_pk(
+            "to",
+            "For",
+            if is_type { "Fresh pane" } else { "Skipper" }.to_owned(),
+            kinds,
+            cx,
+        )];
+        let pair = |label: &str, value: AnyElement| {
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(div().flex_none().child(label.to_owned()))
+                .child(value)
+                .into_any_element()
+        };
+        // A list with nothing to pick says so.
+        let or_none = |mut list: Vec<Choice>, key: &'static str, none: &str| {
+            if list.is_empty() {
+                let mut c = choice(key, "", none, false);
+                c.off = true;
+                list.push(c);
+            }
+            list
+        };
+        match now {
+            Target::Skipper(owner) => {
+                let all = self.sched_skippers();
+                let shows = all
+                    .iter()
+                    .find(|c| c.0 == *owner)
+                    .map_or_else(|| self.sched_skipper_name(owner), |c| c.2.clone());
+                let list = all
+                    .into_iter()
+                    .map(|c| {
+                        let on = c.0 == *owner;
+                        choice("set.schedules.owner", c.0, c.2, on)
+                    })
+                    .collect();
+                parts.push(self.schedule_pk("owner", "Skipper", shows, list, cx));
+            }
+            Target::Type { project, kind } => {
+                let project_el = if fixed {
+                    div()
+                        .flex_none()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(t.text))
+                        .child(project.clone())
+                        .into_any_element()
+                } else {
+                    let list = self
+                        .projects
+                        .iter()
+                        .filter(|p| !p.closed)
+                        .map(|p| {
+                            choice(
+                                "set.schedules.project",
+                                p.name.clone(),
+                                p.name.clone(),
+                                p.name == *project,
+                            )
+                        })
+                        .collect();
+                    self.schedule_pk(
+                        "project",
+                        "Project",
+                        if project.is_empty() {
+                            "Choose a project".to_owned()
+                        } else {
+                            project.clone()
+                        },
+                        or_none(list, "set.schedules.project", "No projects"),
+                        cx,
+                    )
+                };
+                // A type with an error starts nothing.
+                let types = st
+                    .tasks
+                    .iter()
+                    .flatten()
+                    .filter(|x| x.error.is_none())
+                    .map(|x| {
+                        choice(
+                            "set.schedules.type",
+                            x.name.clone(),
+                            x.name.clone(),
+                            x.name == *kind,
+                        )
+                    })
+                    .collect();
+                let type_el = self.schedule_pk(
+                    "type",
+                    "Task type",
+                    if kind.is_empty() {
+                        "Choose a task type".to_owned()
+                    } else {
+                        kind.clone()
+                    },
+                    or_none(types, "set.schedules.type", "No task types"),
+                    cx,
+                );
+                parts.push(pair("Project", project_el));
+                parts.push(pair("Task type", type_el));
+            }
+        }
+        self.schedule_sentence(parts)
+    }
+
+    /// `.sp-label`: the name of a part of the page.
+    fn schedule_label(&self, text: &str) -> AnyElement {
+        div()
+            .mt(px(24.))
+            .mb(px(6.))
+            .flex_none()
+            .text_size(px(11.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(self.tokens.text_3))
+            .child(text.to_owned())
+            .into_any_element()
+    }
+
+    /// `.sc-err`: the line of a change that failed, under its field.
+    fn schedule_err(&self, text: &str) -> AnyElement {
+        div()
+            .pt(px(6.))
+            .flex_none()
+            .text_size(px(12.))
+            .text_color(rgb(self.tokens.error_text))
+            .child(text.to_owned())
+            .into_any_element()
+    }
+
+    /// `.sp-note`: a quiet line under a part.
+    fn schedule_note(&self, text: String) -> AnyElement {
+        div()
+            .pt(px(6.))
+            .flex_none()
+            .text_size(px(12.))
+            .text_color(rgb(self.tokens.text_3))
+            .child(text)
+            .into_any_element()
+    }
+
+    /// The page of one schedule: its head, then the name, When, the command, For and the task.
+    fn schedule_page(
+        &self,
+        f: &Form,
+        st: &State,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
+        let t = self.tokens;
+        let s = f
+            .uid
+            .as_ref()
+            .and_then(|u| st.list.iter().find(|s| &s.schedule.uid == u));
+        // The head: the way back, then Create on a new schedule, else its actions.
+        let mut acts = vec![self.schedule_btn(
+            "sched-back".to_owned(),
+            "Back to the schedules",
+            Btn::Std,
+            !f.making,
+            cx,
+            |this, _| {
+                if let Some(s) = &mut this.settings {
+                    s.schedules.form = None;
+                }
+            },
+        )];
+        match s {
+            Some(s) => acts.extend(self.schedule_acts(s, st, cx)),
+            None if f.uid.is_none() => {
+                let ready = !self.input_text(K_NAME).trim().is_empty()
+                    && !self.input_text(K_TEXT).trim().is_empty()
+                    && !f.making
+                    && f.target
+                        .as_ref()
+                        .is_some_and(|x| self.sched_faults(x).is_empty());
+                acts.push(self.schedule_btn(
+                    "sched-create".to_owned(),
+                    "Create",
+                    Btn::Go,
+                    ready,
+                    cx,
+                    |this, cx| this.make_schedule(cx),
+                ));
+            }
+            None => {}
+        }
+        let mut body = Vec::new();
+
+        // The name.
+        let name_on = self.input_focused(K_NAME);
+        let name_look = Look {
+            mono: false,
+            size: 18.,
+            medium: true,
+        };
+        body.push(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .px(px(10.))
+                .py(px(4.))
+                .rounded(px(6.))
+                .when(name_on || self.input_text(K_NAME).is_empty(), |d| {
+                    d.bg(rgba_of(t.text, 0.06))
+                })
+                .when(name_on, |d| {
+                    d.border_1()
+                        .border_color(rgb(t.text_3))
+                        .px(px(9.))
+                        .py(px(3.))
+                })
+                .child(self.input_el(K_NAME, name_look, t.text, "Name", window, cx))
+                .into_any_element(),
+        );
+        if let Some(e) = &f.name_err {
+            body.push(self.schedule_err(e));
+        }
+
+        // When.
+        body.push(self.schedule_label("When"));
+        body.push(self.sched_when_sentence(f, st.clock24, window, cx));
+        // skiff's words for its own cron line.
+        if let Some(s) = s
+            && f.when().is_custom()
+            && f.cron == s.schedule.cron
+        {
+            body.push(self.schedule_note(when_words(&f.cron, &s.when, st.clock24)));
+        }
+        if let Some(e) = &f.cron_err {
+            body.push(self.schedule_err(e));
+        }
+
+        // A command, with its time limit and what makes its agent step run.
+        if let Some(s) = s
+            && let Some(command) = &s.schedule.command
+        {
+            let gate_word = match s.schedule.gate.as_deref() {
+                Some("on-fail") => "on fail",
+                Some("on-output") => "on output",
+                _ => "always",
+            };
+            let gate = s.schedule.target.as_ref().map(|_| gate_word.to_owned());
+            let limit = format!("{} s", s.schedule.timeout.unwrap_or(schedule::TIMEOUT));
+            body.push(self.schedule_label("Command"));
+            body.push(
+                div()
+                    .flex_none()
+                    .font_family("JetBrains Mono")
+                    .text_size(px(12.))
+                    .text_color(rgb(t.text))
+                    .child(command.clone())
+                    .into_any_element(),
+            );
+            body.push(
+                self.schedule_note(
+                    gate.into_iter()
+                        .chain([limit])
+                        .collect::<Vec<_>>()
+                        .join(" · "),
+                ),
+            );
+        }
+
+        // For and the task. A schedule with no agent step has neither.
+        let agent_step = s.is_none_or(|s| s.schedule.target.is_some());
+        if agent_step {
+            body.push(self.schedule_label("For"));
+            match (&f.target, s) {
+                (Some(x), _) => {
+                    let command = s.is_some_and(|s| s.schedule.command.is_some());
+                    let fresh = !command || s.is_some_and(|s| s.schedule.project.is_some());
+                    body.push(self.sched_for_sentence(x, st, command, fresh, cx));
+                    // A pick that is only missing shows in its picker.
+                    let mut faults: Vec<String> = self
+                        .sched_faults(x)
+                        .into_iter()
+                        .filter(|x| !x.1)
+                        .map(|x| x.0)
+                        .collect();
+                    if let Some(e) = &f.target_err
+                        && !faults.contains(e)
+                    {
+                        faults.push(e.clone());
+                    }
+                    body.extend(faults.iter().map(|e| self.schedule_err(e)));
+                }
+                // A named pane: the page does not change it.
+                (None, Some(s)) => body.push(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .text_size(px(14.))
+                        .children(self.schedule_tag(target_project(s)))
+                        .child(self.sched_target_text(s))
+                        .into_any_element(),
+                ),
+                (None, None) => {}
+            }
+
+            body.push(self.schedule_label("Task"));
+            // Never an empty field in place of a task that was not read: a save would replace it.
+            if f.saved_text.is_some() || f.text_typed {
+                let text_on = self.input_focused(K_TEXT);
+                let empty = self.input_text(K_TEXT).is_empty();
+                let text_look = Look {
+                    mono: false,
+                    size: 14.,
+                    medium: false,
+                };
+                body.push(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .px(px(10.))
+                        .py(px(8.))
+                        .rounded(px(6.))
+                        .when(empty, |d| d.min_h(px(132.)))
+                        .when(text_on || empty, |d| d.bg(rgba_of(t.text, 0.06)))
+                        .when(text_on, |d| {
+                            d.border_1()
+                                .border_color(rgb(t.text_3))
+                                .px(px(9.))
+                                .py(px(7.))
+                        })
+                        .child(self.input_el(K_TEXT, text_look, t.text, "", window, cx))
+                        .into_any_element(),
+                );
+            }
+            if let Some(e) = &f.text_err {
+                body.push(self.schedule_err(e));
+            }
+        }
+
+        vec![
+            self.set_head("Schedules", acts, cx),
+            // `.sp`: the page, 720px wide at most.
+            div()
+                .w_full()
+                .max_w(px(720.))
+                .flex_none()
+                .flex()
+                .flex_col()
+                .px(px(16.))
+                .py(px(12.))
+                .text_color(rgb(t.text_2))
+                .when(f.making, |d| d.opacity(0.6))
+                .children(body)
+                .into_any_element(),
+        ]
+    }
+
+    /// The page: its head, then the schedules, or the page of the open schedule.
+    pub fn page_schedules(&self, window: &Window, cx: &Context<Self>) -> Vec<AnyElement> {
+        let Some(st) = self.sched() else {
+            return vec![self.set_head("Schedules", Vec::new(), cx)];
+        };
+        if let Some(f) = &st.form {
+            return self.schedule_page(f, st, window, cx);
+        }
+        let mut acts = Vec::new();
+        if !self.live() {
+            acts.push(self.schedule_btn(
+                "sched-add".to_owned(),
+                "Add…",
+                Btn::Go,
+                true,
+                cx,
+                |this, cx| this.open_schedule(None, cx),
+            ));
+        }
+        let mut rows = vec![self.set_head("Schedules", acts, cx)];
+        if let Some(e) = st.error.as_deref().or(st.read_error.as_deref()) {
+            rows.push(self.set_error(e));
+        }
+        rows.push(self.set_cols(&[
+            (COLS[0], ""),
+            (COLS[1], "Name"),
+            (COLS[2], "When"),
+            (COLS[3], "Target"),
+            (COLS[4], "Next run"),
+            (COLS[5], "Last run"),
+            (COLS[6], ""),
+        ]));
+        rows.extend(st.list.iter().map(|s| self.schedule_row(s, st, cx)));
+        rows
     }
 }
