@@ -86,7 +86,12 @@ impl Workspace {
         }
         for (fleet, projects) in sections {
             if let Some(name) = &fleet {
-                list = list.child(self.head(SharedString::from(format!("fleet:{name}")), name, false, cx));
+                list = list.child(self.head(
+                    SharedString::from(format!("fleet:{name}")),
+                    name,
+                    false,
+                    cx,
+                ));
             }
             for pi in projects {
                 list = list.children(self.project_rows(pi, &placed_groups, &grouped, cx));
@@ -125,7 +130,13 @@ impl Workspace {
 
     /// A section head: 28px of quiet words with 12px above. The Projects
     /// head carries the + that adds a project.
-    fn head(&self, id: impl Into<SharedString>, label: &str, add: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn head(
+        &self,
+        id: impl Into<SharedString>,
+        label: &str,
+        add: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = self.tokens;
         let id: SharedString = id.into();
         div()
@@ -151,7 +162,12 @@ impl Workspace {
                         .justify_center()
                         .cursor_pointer()
                         .hover(|s| s.bg(t.hover()))
-                        .child(svg().path(icons::path("plus")).size(px(14.)).text_color(rgb(t.text_3)))
+                        .child(
+                            svg()
+                                .path(icons::path("plus"))
+                                .size(px(14.))
+                                .text_color(rgb(t.text_3)),
+                        )
                         .on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
                             this.open_menu(Menu::AddProject, e.position());
                             cx.notify();
@@ -180,11 +196,15 @@ impl Workspace {
             (0..self.screens.len())
                 .filter(|&i| {
                     let s = &self.screens[i].info;
-                    !grouped.contains(&s.id) && self.session_place(s).is_some_and(|pl| pl.project == pi && pl.worktree == wi)
+                    !grouped.contains(&s.id)
+                        && self
+                            .session_place(s)
+                            .is_some_and(|pl| pl.project == pi && pl.worktree == wi)
                 })
                 .collect()
         };
-        let has_children = !bare || !sessions_in(0).is_empty() || placed_groups.iter().any(|(gp, ..)| *gp == pi);
+        let has_children =
+            !bare || !sessions_in(0).is_empty() || placed_groups.iter().any(|(gp, ..)| *gp == pi);
         let mut rows = Vec::new();
 
         let badge = div()
@@ -212,7 +232,12 @@ impl Workspace {
             .gap(px(8.))
             .pl(px(EDGE))
             .cursor_pointer()
-            .when(current, |d| d.bg(rgb(t.sel)).border_l_2().border_color(rgb(t.sel_bar)).pl(px(EDGE - 2.)))
+            .when(current, |d| {
+                d.bg(rgb(t.sel))
+                    .border_l_2()
+                    .border_color(rgb(t.sel_bar))
+                    .pl(px(EDGE - 2.))
+            })
             .when(!current && has_children, |d| d.hover(|s| s.bg(t.hover())))
             .child(badge)
             .child(
@@ -226,9 +251,13 @@ impl Workspace {
                     .child(p.name.clone()),
             )
             .when_some(p.error.clone(), |d, e| {
-                d.child(div().id(SharedString::from(format!("{key}-alert"))).text_color(rgb(t.error)).child("!").tooltip(move |_, cx| {
-                    cx.new(|_| Tip(e.clone())).into()
-                }))
+                d.child(
+                    div()
+                        .id(SharedString::from(format!("{key}-alert")))
+                        .text_color(rgb(t.error))
+                        .child("!")
+                        .tooltip(move |_, cx| cx.new(|_| Tip(e.clone())).into()),
+                )
             })
             .when(!open, |d| d.child(self.rollup(pi)))
             .when_some(launch_target, |d, (cwd, title)| {
@@ -241,14 +270,27 @@ impl Workspace {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .when(!current, |d| d.invisible().group_hover(group_name.clone(), |s| s.visible()))
+                        .when(!current, |d| {
+                            d.invisible()
+                                .group_hover(group_name.clone(), |s| s.visible())
+                        })
                         .hover(|s| s.bg(t.hover()))
-                        .child(svg().path(icons::path("plus")).size(px(14.)).text_color(rgb(t.text_2)))
+                        .child(
+                            svg()
+                                .path(icons::path("plus"))
+                                .size(px(14.))
+                                .text_color(rgb(t.text_2)),
+                        )
                         .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                             cx.stop_propagation();
                             this.current = Some(format!("project:{project}"));
                             this.open_menu(
-                                Menu::Launch { cwd: cwd.clone(), title: title.clone(), project: Some(project.clone()), split: None },
+                                Menu::Launch {
+                                    cwd: cwd.clone(),
+                                    title: title.clone(),
+                                    project: Some(project.clone()),
+                                    split: None,
+                                },
                                 e.position(),
                             );
                             cx.notify();
@@ -266,8 +308,15 @@ impl Workspace {
                                 .path(icons::path("chevron"))
                                 .size(px(14.))
                                 .text_color(rgb(t.text_dim))
-                                .when(!open, |s| s.with_transformation(Transformation::rotate(gpui::radians(-std::f32::consts::FRAC_PI_2))))
-                                .when(open && !current, |s| s.invisible().group_hover(group_name.clone(), |s| s.visible())),
+                                .when(!open, |s| {
+                                    s.with_transformation(Transformation::rotate(gpui::radians(
+                                        -std::f32::consts::FRAC_PI_2,
+                                    )))
+                                })
+                                .when(open && !current, |s| {
+                                    s.invisible()
+                                        .group_hover(group_name.clone(), |s| s.visible())
+                                }),
                         )
                     }),
             )
@@ -292,7 +341,10 @@ impl Workspace {
             if !bare {
                 rows.push(self.worktree_row(p, w, cx));
             }
-            for (_, _, g) in placed_groups.iter().filter(|(gp, gw, _)| *gp == pi && *gw == wi) {
+            for (_, _, g) in placed_groups
+                .iter()
+                .filter(|(gp, gw, _)| *gp == pi && *gw == wi)
+            {
                 rows.extend(self.group_rows(g, indent, cx));
             }
             for i in sessions_in(wi) {
@@ -307,7 +359,13 @@ impl Workspace {
         let t = self.tokens;
         let key = w.path.display().to_string();
         let current = self.current.as_deref() == Some(key.as_str());
-        let name = w.branch.clone().unwrap_or_else(|| if w.head.is_empty() { crate::base_name(&w.path) } else { "(detached)".into() });
+        let name = w.branch.clone().unwrap_or_else(|| {
+            if w.head.is_empty() {
+                crate::base_name(&w.path)
+            } else {
+                "(detached)".into()
+            }
+        });
         let group_name = SharedString::from(format!("wt-{key}"));
         let (cwd, title, project) = (w.path.clone(), crate::start_in(w), p.name.clone());
         div()
@@ -320,9 +378,20 @@ impl Workspace {
             .gap(px(8.))
             .pl(px(IN_PROJECT))
             .cursor_pointer()
-            .when(current, |d| d.bg(rgb(t.sel)).border_l_2().border_color(rgb(t.sel_bar)).pl(px(IN_PROJECT - 2.)))
+            .when(current, |d| {
+                d.bg(rgb(t.sel))
+                    .border_l_2()
+                    .border_color(rgb(t.sel_bar))
+                    .pl(px(IN_PROJECT - 2.))
+            })
             .when(!current, |d| d.hover(|s| s.bg(t.hover())))
-            .child(svg().path(icons::path("branch")).size(px(14.)).flex_none().text_color(rgb(t.text_dim)))
+            .child(
+                svg()
+                    .path(icons::path("branch"))
+                    .size(px(14.))
+                    .flex_none()
+                    .text_color(rgb(t.text_dim)),
+            )
             .child(
                 div()
                     .flex_1()
@@ -341,14 +410,26 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .when(!current, |d| d.invisible().group_hover(group_name, |s| s.visible()))
+                    .when(!current, |d| {
+                        d.invisible().group_hover(group_name, |s| s.visible())
+                    })
                     .hover(|s| s.bg(t.hover()))
-                    .child(svg().path(icons::path("plus")).size(px(14.)).text_color(rgb(t.text_2)))
+                    .child(
+                        svg()
+                            .path(icons::path("plus"))
+                            .size(px(14.))
+                            .text_color(rgb(t.text_2)),
+                    )
                     .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                         cx.stop_propagation();
                         this.current = Some(cwd.display().to_string());
                         this.open_menu(
-                            Menu::Launch { cwd: cwd.clone(), title: title.clone(), project: Some(project.clone()), split: None },
+                            Menu::Launch {
+                                cwd: cwd.clone(),
+                                title: title.clone(),
+                                project: Some(project.clone()),
+                                split: None,
+                            },
                             e.position(),
                         );
                         cx.notify();
@@ -377,10 +458,26 @@ impl Workspace {
                 .gap(px(8.))
                 .pl(px(indent))
                 .cursor_pointer()
-                .when(current, |d| d.bg(rgb(t.sel)).border_l_2().border_color(rgb(t.sel_bar)).pl(px(indent - 2.)))
-                .when(!current && shown, |d| d.border_l_2().border_color(rgb(t.sel_bar)).pl(px(indent - 2.)))
+                .when(current, |d| {
+                    d.bg(rgb(t.sel))
+                        .border_l_2()
+                        .border_color(rgb(t.sel_bar))
+                        .pl(px(indent - 2.))
+                })
+                .when(!current && shown, |d| {
+                    d.border_l_2()
+                        .border_color(rgb(t.sel_bar))
+                        .pl(px(indent - 2.))
+                })
                 .when(!current, |d| d.hover(|s| s.bg(t.hover())))
-                .child(svg().path(icons::path("group")).w(px(14.)).h(px(12.)).flex_none().text_color(rgba_of(t.text_3, 0.75)))
+                .child(
+                    svg()
+                        .path(icons::path("group"))
+                        .w(px(14.))
+                        .h(px(12.))
+                        .flex_none()
+                        .text_color(rgba_of(t.text_3, 0.75)),
+                )
                 .child(
                     div()
                         .flex_1()
@@ -414,7 +511,11 @@ impl Workspace {
         let waiting = s.state == SessionState::Waiting;
         let done = s.state == SessionState::Done;
         let kind = icons::agent_kind(s);
-        let title_color = if waiting && !current { t.waiting_text } else { t.text };
+        let title_color = if waiting && !current {
+            t.waiting_text
+        } else {
+            t.text
+        };
         let mut row = div()
             .id(SharedString::from(format!("session:{id}")))
             .h(px(ROW))
@@ -426,13 +527,26 @@ impl Workspace {
             .pr(px(16.))
             .cursor_pointer();
         row = if waiting {
-            let bg = if current { theme_mix(t.waiting, t.item, 0.68) } else { t.waiting_bg };
-            row.bg(rgb(bg)).border_l_2().border_color(rgb(t.waiting)).pl(px(indent - 2.))
+            let bg = if current {
+                theme_mix(t.waiting, t.item, 0.68)
+            } else {
+                t.waiting_bg
+            };
+            row.bg(rgb(bg))
+                .border_l_2()
+                .border_color(rgb(t.waiting))
+                .pl(px(indent - 2.))
         } else if current {
-            row.bg(rgb(t.sel)).border_l_2().border_color(rgb(t.sel_bar)).pl(px(indent - 2.))
+            row.bg(rgb(t.sel))
+                .border_l_2()
+                .border_color(rgb(t.sel_bar))
+                .pl(px(indent - 2.))
         } else if on_screen {
             // The keys are elsewhere: the pane's row keeps the bar without the tint.
-            row.border_l_2().border_color(rgb(t.sel_bar)).pl(px(indent - 2.)).hover(|st| st.bg(t.hover()))
+            row.border_l_2()
+                .border_color(rgb(t.sel_bar))
+                .pl(px(indent - 2.))
+                .hover(|st| st.bg(t.hover()))
         } else {
             row.hover(|st| st.bg(t.hover()))
         };
@@ -441,7 +555,10 @@ impl Workspace {
                 .path(icons::path(kind))
                 .size(px(14.))
                 .flex_none()
-                .text_color(rgba_of(icons::agent_color(kind), if done { 0.5 } else { 1. })),
+                .text_color(rgba_of(
+                    icons::agent_color(kind),
+                    if done { 0.5 } else { 1. },
+                )),
         )
         .child(
             div()
@@ -450,7 +567,9 @@ impl Workspace {
                 .truncate()
                 .text_size(px(13.))
                 .text_color(rgba_of(title_color, if done { 0.5 } else { 1. }))
-                .when(s.unread || waiting && current, |d| d.font_weight(FontWeight::MEDIUM))
+                .when(s.unread || waiting && current, |d| {
+                    d.font_weight(FontWeight::MEDIUM)
+                })
                 .child(screen.name()),
         )
         .children(self.state_mark(s))
@@ -473,7 +592,9 @@ impl Workspace {
             SessionState::Waiting => ("bell", t.waiting, 11.),
             SessionState::Idle if s.unread => ("flag", t.text_3, 12.),
             SessionState::Idle => return None,
-            SessionState::Done if s.exit_code.is_some_and(|c| c != 0) => ("failed", t.waiting_text, 11.),
+            SessionState::Done if s.exit_code.is_some_and(|c| c != 0) => {
+                ("failed", t.waiting_text, 11.)
+            }
             SessionState::Done => ("ok", t.done, 11.),
         };
         let mark = div()
@@ -483,11 +604,24 @@ impl Workspace {
             .flex()
             .items_center()
             .justify_center()
-            .child(svg().path(icons::path(name)).size(px(w)).text_color(rgb(color)));
+            .child(
+                svg()
+                    .path(icons::path(name))
+                    .size(px(w))
+                    .text_color(rgb(color)),
+            );
         Some(if name == "working" {
             // The water under the skiff.
             mark.relative()
-                .child(div().absolute().bottom_0().left_0().w_full().h(px(1.)).bg(rgba_of(t.working, 0.6)))
+                .child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .w_full()
+                        .h(px(1.))
+                        .bg(rgba_of(t.working, 0.6)),
+                )
                 .into_any_element()
         } else {
             mark.into_any_element()
@@ -499,7 +633,10 @@ impl Workspace {
         let t = self.tokens;
         let (mut waiting, mut working, mut unread) = (0, 0, 0);
         for s in &self.screens {
-            if self.session_place(&s.info).is_some_and(|pl| pl.project == pi) {
+            if self
+                .session_place(&s.info)
+                .is_some_and(|pl| pl.project == pi)
+            {
                 match s.info.state {
                     SessionState::Waiting => waiting += 1,
                     SessionState::Working => working += 1,
@@ -515,7 +652,12 @@ impl Workspace {
                     .items_center()
                     .gap(px(3.))
                     .text_color(rgb(color))
-                    .child(svg().path(icons::path(icon)).size(px(10.)).text_color(rgb(color)))
+                    .child(
+                        svg()
+                            .path(icons::path(icon))
+                            .size(px(10.))
+                            .text_color(rgb(color)),
+                    )
                     .child(n.to_string())
             })
         };
@@ -540,6 +682,12 @@ fn theme_mix(a: u32, b: u32, t: f32) -> u32 {
 pub struct Tip(pub String);
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().px_2().py_1().bg(rgb(0x1b2129)).text_color(rgb(0xe6e8eb)).text_size(px(12.)).child(self.0.clone())
+        div()
+            .px_2()
+            .py_1()
+            .bg(rgb(0x1b2129))
+            .text_color(rgb(0xe6e8eb))
+            .text_size(px(12.))
+            .child(self.0.clone())
     }
 }

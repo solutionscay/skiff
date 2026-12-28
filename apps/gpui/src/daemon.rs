@@ -58,12 +58,15 @@ pub struct Connection {
 /// and the event that announces it share one stream.
 type Followed = Arc<Mutex<HashSet<String>>>;
 
-pub async fn connect(socket: PathBuf, inventory: PathBuf) -> Result<(Connection, Receiver<Update>)> {
+pub async fn connect(
+    socket: PathBuf,
+    inventory: PathBuf,
+) -> Result<(Connection, Receiver<Update>)> {
     let client = Arc::new(Client::connect(&socket).await?);
     let mut sessions = client.list_sessions().await?;
     sessions.retain(|s| s.state != SessionState::Done);
     let groups = client.list_groups().await?;
-    let (tx, updates) = async_channel::unbounded();
+    let (tx, updates) = async_channel::bounded(1024);
     let (commands, rx) = async_channel::unbounded();
     let followed: Followed = Default::default();
     for session in &sessions {
@@ -72,9 +75,23 @@ pub async fn connect(socket: PathBuf, inventory: PathBuf) -> Result<(Connection,
     // Subscribe before anything else can start a session.
     let events = client.events();
     tokio::spawn(listen(client.clone(), events, followed.clone(), tx.clone()));
-    tokio::spawn(run(client.clone(), rx, tx.clone(), followed, inventory.clone()));
+    tokio::spawn(run(
+        client.clone(),
+        rx,
+        tx.clone(),
+        followed,
+        inventory.clone(),
+    ));
     tokio::spawn(catalog(client.clone(), tx.clone(), inventory));
-    Ok((Connection { client, commands, sessions, groups }, updates))
+    Ok((
+        Connection {
+            client,
+            commands,
+            sessions,
+            groups,
+        },
+        updates,
+    ))
 }
 
 /// The agent list and the projects: both read config and run git, so they
@@ -100,7 +117,11 @@ async fn projects(tx: &Sender<Update>, inventory: PathBuf) {
             .unwrap_or_default()
             .into_iter()
             .filter(|p| !p.closed && p.path.is_dir())
-            .filter(|p| !mine.iter().any(|m| skiff_core::project::same_path(&m.path, &p.path)))
+            .filter(|p| {
+                !mine
+                    .iter()
+                    .any(|m| skiff_core::project::same_path(&m.path, &p.path))
+            })
             .map(|p| Project::from_config(&p))
             .collect();
         Ok((mine.into_iter().filter(|p| !p.closed).collect(), theirs))
@@ -140,12 +161,16 @@ async fn listen(
                 continue;
             }
             Err(RecvError::Closed) => {
-                let _ = tx.send(Update::Error("skiffd closed the connection".into())).await;
+                let _ = tx
+                    .send(Update::Error("skiffd closed the connection".into()))
+                    .await;
                 return;
             }
         };
         match &event {
-            Event::SessionCreated { session } => follow(&client, &followed, session.id.clone(), &tx),
+            Event::SessionCreated { session } => {
+                follow(&client, &followed, session.id.clone(), &tx)
+            }
             Event::SessionRemoved { session } => {
                 followed.lock().unwrap().remove(session);
             }
@@ -163,7 +188,13 @@ async fn listen(
     }
 }
 
-async fn run(client: Arc<Client>, rx: Receiver<Command>, tx: Sender<Update>, followed: Followed, inventory: PathBuf) {
+async fn run(
+    client: Arc<Client>,
+    rx: Receiver<Command>,
+    tx: Sender<Update>,
+    followed: Followed,
+    inventory: PathBuf,
+) {
     while let Ok(cmd) = rx.recv().await {
         let result = match cmd {
             Command::Resize(id, cols, rows) => client.resize(&id, cols, rows).await,
@@ -173,7 +204,15 @@ async fn run(client: Arc<Client>, rx: Receiver<Command>, tx: Sender<Update>, fol
                 let dir = path.clone();
                 match tokio::task::spawn_blocking(move || {
                     let Some(p) = from else {
-                        return skiff_core::config::add_project(&dir, None, None, None, None, Vec::new(), None);
+                        return skiff_core::config::add_project(
+                            &dir,
+                            None,
+                            None,
+                            None,
+                            None,
+                            Vec::new(),
+                            None,
+                        );
                     };
                     let added = skiff_core::config::add_project(
                         &dir,
@@ -219,7 +258,9 @@ fn split_leaf(layout: &mut Layout, split: &Split, id: &str) -> bool {
                 dir: split.dir,
                 ratio: 0.5,
                 a: Box::new(layout.clone()),
-                b: Box::new(Layout::Pane { session: id.to_owned() }),
+                b: Box::new(Layout::Pane {
+                    session: id.to_owned(),
+                }),
             };
             true
         }
@@ -249,10 +290,15 @@ async fn open(
                 name: format!("Split {}", groups.len() + 1),
                 focus: None,
                 cwd: spec.cwd.as_ref().map(|c| c.display().to_string()),
-                layout: Layout::Pane { session: split.session.clone() },
+                layout: Layout::Pane {
+                    session: split.session.clone(),
+                },
             }
         };
-        ensure!(group.layout.sessions().contains(&split.session), "Pane closed");
+        ensure!(
+            group.layout.sessions().contains(&split.session),
+            "Pane closed"
+        );
         target = Some((group, split));
     }
     // The configured command line runs as it is: no flag is added to it.
@@ -311,5 +357,10 @@ fn follow(client: &Arc<Client>, followed: &Followed, id: String, tx: &Sender<Upd
 }
 
 pub fn shell_spec(cwd: Option<PathBuf>, cols: u16, rows: u16) -> SessionSpec {
-    SessionSpec { cwd, cols, rows, ..Default::default() }
+    SessionSpec {
+        cwd,
+        cols,
+        rows,
+        ..Default::default()
+    }
 }

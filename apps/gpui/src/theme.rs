@@ -68,7 +68,11 @@ pub fn hex(s: &str) -> Option<u32> {
 }
 
 fn parts(c: u32) -> [f64; 3] {
-    [(c >> 16 & 255) as f64, (c >> 8 & 255) as f64, (c & 255) as f64]
+    [
+        (c >> 16 & 255) as f64,
+        (c >> 8 & 255) as f64,
+        (c & 255) as f64,
+    ]
 }
 
 pub fn mix(a: u32, b: u32, t: f64) -> u32 {
@@ -80,7 +84,11 @@ pub fn mix(a: u32, b: u32, t: f64) -> u32 {
 fn luminance(c: u32) -> f64 {
     let lin = |v: f64| {
         let c = v / 255.;
-        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
     };
     let [r, g, b] = parts(c);
     0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
@@ -109,9 +117,16 @@ pub fn app_theme(client_toml: Option<std::path::PathBuf>) -> TerminalTheme {
         .filter(|p| p.exists())
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok())
-        .and_then(|doc| doc.get("appearance")?.get("theme")?.as_str().map(str::to_owned))
+        .and_then(|doc| {
+            doc.get("appearance")?
+                .get("theme")?
+                .as_str()
+                .map(str::to_owned)
+        })
         .unwrap_or_else(|| DEFAULT_THEME.to_owned());
-    find(&id).or_else(|| find(DEFAULT_THEME)).expect("the default theme is bundled")
+    find(&id)
+        .or_else(|| find(DEFAULT_THEME))
+        .expect("the default theme is bundled")
 }
 
 pub fn find(id: &str) -> Option<TerminalTheme> {
@@ -130,7 +145,11 @@ pub fn term_colors(t: &TerminalTheme) -> TermColors {
         bg,
         cursor: t.cursor.as_deref().and_then(hex).unwrap_or(fg),
         cursor_fg: t.cursor_foreground.as_deref().and_then(hex).unwrap_or(bg),
-        selection: t.selection.as_deref().and_then(hex).unwrap_or(mix(bg, fg, 0.3)),
+        selection: t
+            .selection
+            .as_deref()
+            .and_then(hex)
+            .unwrap_or(mix(bg, fg, 0.3)),
         selection_fg: t.selection_foreground.as_deref().and_then(hex),
         ansi,
     }
@@ -147,7 +166,14 @@ pub fn tokens(t: &TerminalTheme) -> Tokens {
         Some(u) => from_ui(u, &term),
         None => BTreeMap::from([
             ("bg", bg),
-            ("bg_deep", if light { mix(bg, fg, 0.04) } else { mix(bg, 0, 0.25) }),
+            (
+                "bg_deep",
+                if light {
+                    mix(bg, fg, 0.04)
+                } else {
+                    mix(bg, 0, 0.25)
+                },
+            ),
             ("bg_panel", mix(bg, fg, 0.05)),
             ("bg_raised", mix(bg, fg, 0.1)),
             ("rule", mix(bg, fg, 0.14)),
@@ -226,19 +252,40 @@ fn from_ui(u: &BTreeMap<String, String>, t: &TermColors) -> BTreeMap<&'static st
     let muted = get("mutedForeground").unwrap_or(mix(fg, bg, 0.45));
     let warning = get("warning").unwrap_or(t.ansi[3]);
     let border = get("border").unwrap_or(mix(bg, fg, 0.14));
-    let deep = if is_light(bg) { mix(bg, fg, 0.04) } else { mix(bg, 0, 0.25) };
+    let deep = if is_light(bg) {
+        mix(bg, fg, 0.04)
+    } else {
+        mix(bg, 0, 0.25)
+    };
     BTreeMap::from([
         ("bg", bg),
-        ("bg_deep", get("tertiary").or(get("sidebar")).unwrap_or(deep)),
-        ("bg_panel", get("sidebar").or(get("card")).unwrap_or(mix(bg, fg, 0.05))),
-        ("bg_raised", get("secondary").or(get("muted")).unwrap_or(mix(bg, fg, 0.1))),
+        (
+            "bg_deep",
+            get("tertiary").or(get("sidebar")).unwrap_or(deep),
+        ),
+        (
+            "bg_panel",
+            get("sidebar").or(get("card")).unwrap_or(mix(bg, fg, 0.05)),
+        ),
+        (
+            "bg_raised",
+            get("secondary")
+                .or(get("muted"))
+                .unwrap_or(mix(bg, fg, 0.1)),
+        ),
         ("rule", border),
         ("rule_strong", mix(border, fg, 0.12)),
         ("text", fg),
-        ("text_2", get("sidebarForeground").unwrap_or(mix(fg, bg, 0.15))),
+        (
+            "text_2",
+            get("sidebarForeground").unwrap_or(mix(fg, bg, 0.15)),
+        ),
         ("text_3", mix(fg, muted, 0.5)),
         ("text_dim", muted),
-        ("working", get("working").or(get("primary")).unwrap_or(t.ansi[4])),
+        (
+            "working",
+            get("working").or(get("primary")).unwrap_or(t.ansi[4]),
+        ),
         ("waiting", warning),
         ("waiting_text", mix(warning, fg, 0.3)),
         ("waiting_bg", mix(bg, warning, 0.12)),

@@ -14,45 +14,138 @@ const GLYPH: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 
 
 const ICONS: &[(&str, &str, &str)] = &[
     // Agents: a plain shape per agent, not a vendor logo.
-    ("claude", GLYPH, r##"<g stroke="#000" stroke-width="2" stroke-linecap="round"><path d="M8 1.5v13M1.5 8h13M3.4 3.4l9.2 9.2M12.6 3.4l-9.2 9.2"/></g>"##),
-    ("codex", GLYPH, r##"<path d="M8 1.5l5.6 3.25v6.5L8 14.5l-5.6-3.25v-6.5z" fill="none" stroke="#000" stroke-width="1.8" stroke-linejoin="round"/><circle cx="8" cy="8" r="1.8" fill="#000"/>"##),
-    ("gemini", GLYPH, r##"<path d="M8 1c.6 4.4 2.6 6.4 7 7-4.4.6-6.4 2.6-7 7-.6-4.4-2.6-6.4-7-7 4.4-.6 6.4-2.6 7-7z" fill="#000"/>"##),
-    ("grok", GLYPH, r##"<circle cx="8" cy="8" r="5.8" fill="none" stroke="#000" stroke-width="1.8"/><path d="M3.2 12.8L12.8 3.2" stroke="#000" stroke-width="1.8" stroke-linecap="round"/>"##),
-    ("opencode", GLYPH, r##"<path d="M5.5 2.5H2.5v11h3M10.5 2.5h3v11h-3" fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="square"/>"##),
-    ("hermes", GLYPH, r##"<path d="M8 1.5v13M3 3.5c1.5 1.5 3.5 1.5 5 0 1.5 1.5 3.5 1.5 5 0" fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"##),
-    ("pi", GLYPH, r##"<path d="M2 4h12M5.5 4v9.5M10.5 4v7.5c0 1.2.6 2 2 2" fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"##),
-    ("shell", GLYPH, r##"<path d="M2.5 4l4 4-4 4M8 12.5h5.5" fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"##),
-    ("other", GLYPH, r##"<rect x="2" y="3" width="12" height="10" fill="none" stroke="#000" stroke-width="1.6"/><path d="M4.5 6.5l2 1.5-2 1.5" fill="none" stroke="#000" stroke-width="1.4"/>"##),
+    (
+        "claude",
+        GLYPH,
+        r##"<g stroke="#000" stroke-width="2" stroke-linecap="round"><path d="M8 1.5v13M1.5 8h13M3.4 3.4l9.2 9.2M12.6 3.4l-9.2 9.2"/></g>"##,
+    ),
+    (
+        "codex",
+        GLYPH,
+        r##"<path d="M8 1.5l5.6 3.25v6.5L8 14.5l-5.6-3.25v-6.5z" fill="none" stroke="#000" stroke-width="1.8" stroke-linejoin="round"/><circle cx="8" cy="8" r="1.8" fill="#000"/>"##,
+    ),
+    (
+        "gemini",
+        GLYPH,
+        r##"<path d="M8 1c.6 4.4 2.6 6.4 7 7-4.4.6-6.4 2.6-7 7-.6-4.4-2.6-6.4-7-7 4.4-.6 6.4-2.6 7-7z" fill="#000"/>"##,
+    ),
+    (
+        "grok",
+        GLYPH,
+        r##"<circle cx="8" cy="8" r="5.8" fill="none" stroke="#000" stroke-width="1.8"/><path d="M3.2 12.8L12.8 3.2" stroke="#000" stroke-width="1.8" stroke-linecap="round"/>"##,
+    ),
+    (
+        "opencode",
+        GLYPH,
+        r##"<path d="M5.5 2.5H2.5v11h3M10.5 2.5h3v11h-3" fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="square"/>"##,
+    ),
+    (
+        "hermes",
+        GLYPH,
+        r##"<path d="M8 1.5v13M3 3.5c1.5 1.5 3.5 1.5 5 0 1.5 1.5 3.5 1.5 5 0" fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"##,
+    ),
+    (
+        "pi",
+        GLYPH,
+        r##"<path d="M2 4h12M5.5 4v9.5M10.5 4v7.5c0 1.2.6 2 2 2" fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"##,
+    ),
+    (
+        "shell",
+        GLYPH,
+        r##"<path d="M2.5 4l4 4-4 4M8 12.5h5.5" fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"##,
+    ),
+    (
+        "other",
+        GLYPH,
+        r##"<rect x="2" y="3" width="12" height="10" fill="none" stroke="#000" stroke-width="1.6"/><path d="M4.5 6.5l2 1.5-2 1.5" fill="none" stroke="#000" stroke-width="1.4"/>"##,
+    ),
     // State marks.
-    ("working", MARK, r##"<path d="M2 15h20l-4 5H6z"/><path d="M12 15V3l7 10h-7"/>"##),
-    ("bell", MARK, r##"<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>"##),
-    ("flag", MARK, r##"<path d="M5 21V4"/><path d="M5 4h13l-3 4.5 3 4.5H5"/>"##),
-    ("ok", MARK, r##"<circle cx="12" cy="12" r="10"/><path d="M8 12l3 3 5-6"/>"##),
-    ("failed", MARK, r##"<circle cx="12" cy="12" r="10"/><path d="M9 9l6 6M15 9l-6 6"/>"##),
+    (
+        "working",
+        MARK,
+        r##"<path d="M2 15h20l-4 5H6z"/><path d="M12 15V3l7 10h-7"/>"##,
+    ),
+    (
+        "bell",
+        MARK,
+        r##"<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>"##,
+    ),
+    (
+        "flag",
+        MARK,
+        r##"<path d="M5 21V4"/><path d="M5 4h13l-3 4.5 3 4.5H5"/>"##,
+    ),
+    (
+        "ok",
+        MARK,
+        r##"<circle cx="12" cy="12" r="10"/><path d="M8 12l3 3 5-6"/>"##,
+    ),
+    (
+        "failed",
+        MARK,
+        r##"<circle cx="12" cy="12" r="10"/><path d="M9 9l6 6M15 9l-6 6"/>"##,
+    ),
     // Lucide outlines.
     ("chevron", LUCIDE, r##"<path d="m6 9 6 6 6-6"/>"##),
-    ("plus", LUCIDE, r##"<path d="M5 12h14"/><path d="M12 5v14"/>"##),
-    ("branch", LUCIDE, r##"<line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>"##),
-    ("group", LUCIDE, r##"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M12 3v18"/>"##),
-    ("tree", LUCIDE, r##"<path d="M21 12h-8"/><path d="M21 6H8"/><path d="M21 18h-8"/><path d="M3 6v4c0 1.1.9 2 2 2h3"/><path d="M3 10v6c0 1.1.9 2 2 2h3"/>"##),
-    ("monitor", LUCIDE, r##"<rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/>"##),
-    ("folder", LUCIDE, r##"<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>"##),
-    ("split-right", LUCIDE, r##"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M12 3v18"/>"##),
-    ("split-down", LUCIDE, r##"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 12h18"/>"##),
+    (
+        "plus",
+        LUCIDE,
+        r##"<path d="M5 12h14"/><path d="M12 5v14"/>"##,
+    ),
+    (
+        "branch",
+        LUCIDE,
+        r##"<line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>"##,
+    ),
+    (
+        "group",
+        LUCIDE,
+        r##"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M12 3v18"/>"##,
+    ),
+    (
+        "tree",
+        LUCIDE,
+        r##"<path d="M21 12h-8"/><path d="M21 6H8"/><path d="M21 18h-8"/><path d="M3 6v4c0 1.1.9 2 2 2h3"/><path d="M3 10v6c0 1.1.9 2 2 2h3"/>"##,
+    ),
+    (
+        "monitor",
+        LUCIDE,
+        r##"<rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/>"##,
+    ),
+    (
+        "folder",
+        LUCIDE,
+        r##"<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>"##,
+    ),
+    (
+        "split-right",
+        LUCIDE,
+        r##"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M12 3v18"/>"##,
+    ),
+    (
+        "split-down",
+        LUCIDE,
+        r##"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 12h18"/>"##,
+    ),
 ];
 
 pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        let name = path.strip_prefix("icons/").and_then(|p| p.strip_suffix(".svg"));
+        let name = path
+            .strip_prefix("icons/")
+            .and_then(|p| p.strip_suffix(".svg"));
         Ok(ICONS
             .iter()
             .find(|(n, ..)| Some(*n) == name)
             .map(|(_, head, body)| Cow::Owned(format!("{head}{body}</svg>").into_bytes())))
     }
     fn list(&self, _: &str) -> Result<Vec<SharedString>> {
-        Ok(ICONS.iter().map(|(n, ..)| format!("icons/{n}.svg").into()).collect())
+        Ok(ICONS
+            .iter()
+            .map(|(n, ..)| format!("icons/{n}.svg").into())
+            .collect())
     }
 }
 
@@ -74,7 +167,9 @@ fn by_program(word: &str) -> Option<&'static str> {
     })
 }
 
-const SHELLS: &[&str] = &["bash", "zsh", "fish", "sh", "dash", "nu", "elvish", "xonsh", "ksh", "tcsh"];
+const SHELLS: &[&str] = &[
+    "bash", "zsh", "fish", "sh", "dash", "nu", "elvish", "xonsh", "ksh", "tcsh",
+];
 
 fn base(p: &str) -> String {
     p.rsplit('/').next().unwrap_or(p).to_lowercase()
@@ -84,20 +179,46 @@ fn base(p: &str) -> String {
 pub fn agent_kind(s: &SessionInfo) -> &'static str {
     if let Some(prog) = &s.foreground_program {
         let prog = base(prog);
-        return by_program(&prog).unwrap_or(if SHELLS.contains(&prog.as_str()) { "shell" } else { "other" });
+        return by_program(&prog).unwrap_or(if SHELLS.contains(&prog.as_str()) {
+            "shell"
+        } else {
+            "other"
+        });
     }
-    let known = |v: &str| v.to_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).find_map(by_program);
-    if let Some(k) = s.title.as_deref().and_then(known).or_else(|| known(&s.label)) {
+    let known = |v: &str| {
+        v.to_lowercase()
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .find_map(by_program)
+    };
+    if let Some(k) = s
+        .title
+        .as_deref()
+        .and_then(known)
+        .or_else(|| known(&s.label))
+    {
         return k;
     }
     let prog = base(&s.command);
-    by_program(&prog).unwrap_or(if s.role == Role::Shell || SHELLS.contains(&prog.as_str()) { "shell" } else { "other" })
+    by_program(&prog).unwrap_or(
+        if s.role == Role::Shell || SHELLS.contains(&prog.as_str()) {
+            "shell"
+        } else {
+            "other"
+        },
+    )
 }
 
 /// The agent kind of a launch menu entry, from its id and command line.
 pub fn agent_id_kind(id: &str, command: &str) -> &'static str {
     by_program(id)
-        .or_else(|| command.split_whitespace().next().map(base).as_deref().and_then(by_program))
+        .or_else(|| {
+            command
+                .split_whitespace()
+                .next()
+                .map(base)
+                .as_deref()
+                .and_then(by_program)
+        })
         .unwrap_or("other")
 }
 

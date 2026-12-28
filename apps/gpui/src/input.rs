@@ -107,7 +107,15 @@ impl Workspace {
             // New session: the + menu of the current row's worktree, else the focused pane's.
             "t" => {
                 if let Some((cwd, title, project)) = self.target_worktree() {
-                    self.open_menu(Menu::Launch { cwd, title, project, split: None }, at);
+                    self.open_menu(
+                        Menu::Launch {
+                            cwd,
+                            title,
+                            project,
+                            split: None,
+                        },
+                        at,
+                    );
                 }
             }
             "o" => self.open_menu(Menu::AddProject, at),
@@ -126,7 +134,10 @@ impl Workspace {
         if order.is_empty() {
             return;
         }
-        let at = self.active.as_ref().and_then(|a| order.iter().position(|id| id == a));
+        let at = self
+            .active
+            .as_ref()
+            .and_then(|a| order.iter().position(|id| id == a));
         let next = match (at, up) {
             (None, _) => 0,
             (Some(i), true) => (i + order.len() - 1) % order.len(),
@@ -143,7 +154,9 @@ impl Workspace {
             .iter()
             .enumerate()
             .map(|(i, s)| {
-                let (p, w) = self.session_place(&s.info).map_or((usize::MAX, 0), |pl| (pl.project, pl.worktree));
+                let (p, w) = self
+                    .session_place(&s.info)
+                    .map_or((usize::MAX, 0), |pl| (pl.project, pl.worktree));
                 (p, w, i, s.info.id.clone())
             })
             .collect();

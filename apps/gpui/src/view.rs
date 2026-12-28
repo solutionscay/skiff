@@ -24,8 +24,16 @@ const HEAD: f32 = 40.;
 impl Workspace {
     fn top_bar(&self) -> impl IntoElement {
         let t = self.tokens;
-        let waiting = self.screens.iter().filter(|s| s.info.state == SessionState::Waiting).count();
-        let unread = self.screens.iter().filter(|s| s.info.unread && s.info.state != SessionState::Waiting).count();
+        let waiting = self
+            .screens
+            .iter()
+            .filter(|s| s.info.state == SessionState::Waiting)
+            .count();
+        let unread = self
+            .screens
+            .iter()
+            .filter(|s| s.info.unread && s.info.state != SessionState::Waiting)
+            .count();
         let cell = || div().h_full().flex().items_center().gap(px(8.)).px(px(16.));
         div()
             .h(px(48.))
@@ -50,7 +58,12 @@ impl Workspace {
                         .bg(rgb(t.waiting_bg))
                         .text_color(rgb(t.waiting_text))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(svg().path(icons::path("bell")).size(px(16.)).text_color(rgb(t.waiting)))
+                        .child(
+                            svg()
+                                .path(icons::path("bell"))
+                                .size(px(16.))
+                                .text_color(rgb(t.waiting)),
+                        )
                         .child("Waiting")
                         .child(num(waiting, t.waiting_text)),
                 )
@@ -59,7 +72,12 @@ impl Workspace {
                 d.child(
                     cell()
                         .text_color(rgb(t.text_2))
-                        .child(svg().path(icons::path("flag")).size(px(16.)).text_color(rgb(t.text_3)))
+                        .child(
+                            svg()
+                                .path(icons::path("flag"))
+                                .size(px(16.))
+                                .text_color(rgb(t.text_3)),
+                        )
                         .child("Unread")
                         .child(num(unread, t.text_3)),
                 )
@@ -67,8 +85,17 @@ impl Workspace {
             .child(
                 cell()
                     .text_color(rgb(t.text_2))
-                    .child(svg().path(icons::path("monitor")).size(px(16.)).text_color(rgb(t.text_3)))
-                    .child(if self.user_mode { "This computer (private skiffd)" } else { "Test skiffd" }),
+                    .child(
+                        svg()
+                            .path(icons::path("monitor"))
+                            .size(px(16.))
+                            .text_color(rgb(t.text_3)),
+                    )
+                    .child(if self.user_mode {
+                        "This computer (private skiffd)"
+                    } else {
+                        "Test skiffd"
+                    }),
             )
     }
 
@@ -77,12 +104,21 @@ impl Workspace {
         let count = |st: SessionState| self.screens.iter().filter(|s| s.info.state == st).count();
         let unread = self.screens.iter().filter(|s| s.info.unread).count();
         let mut summary = vec![format!("{} sessions", self.screens.len())];
-        for (n, word) in [(count(SessionState::Waiting), "waiting"), (unread, "unread"), (count(SessionState::Working), "working")] {
+        for (n, word) in [
+            (count(SessionState::Waiting), "waiting"),
+            (unread, "unread"),
+            (count(SessionState::Working), "working"),
+        ] {
             if n > 0 {
                 summary.push(format!("{n} {word}"));
             }
         }
-        let pid = self.connection.client.daemon_pid.map(|p| format!(" · pid {p}")).unwrap_or_default();
+        let pid = self
+            .connection
+            .client
+            .daemon_pid
+            .map(|p| format!(" · pid {p}"))
+            .unwrap_or_default();
         div()
             .h(px(32.))
             .flex_none()
@@ -105,9 +141,16 @@ impl Workspace {
             )
             .child("All projects")
             .child(summary.join(" · "))
-            .when_some(self.error.clone(), |d, e| d.child(div().truncate().min_w_0().text_color(rgb(t.error)).child(e)))
+            .when_some(self.error.clone(), |d, e| {
+                d.child(div().truncate().min_w_0().text_color(rgb(t.error)).child(e))
+            })
             .child(div().flex_1())
-            .child(div().font_family("JetBrains Mono").truncate().child(format!("{}{pid}", self.socket)))
+            .child(
+                div()
+                    .font_family("JetBrains Mono")
+                    .truncate()
+                    .child(format!("{}{pid}", self.socket)),
+            )
     }
 
     fn pane(&self, i: usize, cx: &Context<Self>) -> AnyElement {
@@ -126,10 +169,16 @@ impl Workspace {
             |_, _, _| (),
             move |bounds, _, window, cx| {
                 if active {
-                    window.handle_input(&view.read(cx).focus, ElementInputHandler::new(bounds, view.clone()), cx);
+                    window.handle_input(
+                        &view.read(cx).focus,
+                        ElementInputHandler::new(bounds, view.clone()),
+                        cx,
+                    );
                 }
                 view.update(cx, |this, cx| {
-                    let Some(i) = this.find(&surface_id) else { return };
+                    let Some(i) = this.find(&surface_id) else {
+                        return;
+                    };
                     let width = this.width;
                     let screen = &mut this.screens[i];
                     screen.bounds = bounds;
@@ -140,7 +189,11 @@ impl Workspace {
                     if !screen.exited && screen.requested != Some(size) {
                         screen.term.resize(size);
                         screen.requested = Some(size);
-                        let _ = this.connection.commands.try_send(Command::Resize(screen.info.id.clone(), size.0, size.1));
+                        let _ = this.connection.commands.try_send(Command::Resize(
+                            screen.info.id.clone(),
+                            size.0,
+                            size.1,
+                        ));
                     }
                     let colors = colors.clone();
                     let face = this.face.clone();
@@ -156,7 +209,12 @@ impl Workspace {
                             underline: None,
                             strikethrough: None,
                         };
-                        let line = window.text_system().shape_line(text.into(), px(screen::FONT_SIZE), &[run], None);
+                        let line = window.text_system().shape_line(
+                            text.into(),
+                            px(screen::FONT_SIZE),
+                            &[run],
+                            None,
+                        );
                         let origin = this.screens[i].caret.origin;
                         let height = px(screen::HEIGHT);
                         let _ = line.paint_background(origin, height, window, cx);
@@ -170,7 +228,13 @@ impl Workspace {
         let kind = icons::agent_kind(&s.info);
         let note = status_note(&s.info);
         let head_bg = if waiting { t.waiting_bg } else { pane_bg };
-        let title_color = if active { t.text } else if waiting { t.waiting_text } else { t.text_3 };
+        let title_color = if active {
+            t.text
+        } else if waiting {
+            t.waiting_text
+        } else {
+            t.text_3
+        };
         let (down_id, wheel_id) = (id.clone(), id.clone());
         let head = div()
             .id(SharedString::from(format!("head:{id}")))
@@ -184,19 +248,42 @@ impl Workspace {
             .bg(rgb(head_bg))
             .text_size(px(12.))
             .text_color(rgb(t.text_2))
-            .child(svg().path(icons::path(kind)).size(px(14.)).flex_none().text_color(rgb(icons::agent_color(kind))))
+            .child(
+                svg()
+                    .path(icons::path(kind))
+                    .size(px(14.))
+                    .flex_none()
+                    .text_color(rgb(icons::agent_color(kind))),
+            )
             .child(
                 div()
                     .min_w_0()
                     .truncate()
                     .text_size(px(13.))
-                    .font_weight(if active || waiting { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                    .text_color(rgba_of(title_color, if s.info.state == SessionState::Done { 0.5 } else { 1. }))
+                    .font_weight(if active || waiting {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(rgba_of(
+                        title_color,
+                        if s.info.state == SessionState::Done {
+                            0.5
+                        } else {
+                            1.
+                        },
+                    ))
                     .child(s.name()),
             )
             .children(self.state_mark(&s.info))
             .when_some(note, |d, n| {
-                d.child(div().min_w_0().truncate().text_color(rgb(if waiting { t.waiting_text } else { t.text_3 })).child(n))
+                d.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(rgb(if waiting { t.waiting_text } else { t.text_3 }))
+                        .child(n),
+                )
             })
             .child(div().flex_1())
             .when(active, |d| {
@@ -235,7 +322,9 @@ impl Workspace {
                 }),
             )
             .on_scroll_wheel(cx.listener(move |this, e: &ScrollWheelEvent, _, cx| {
-                let Some(i) = this.find(&wheel_id) else { return };
+                let Some(i) = this.find(&wheel_id) else {
+                    return;
+                };
                 let s = &mut this.screens[i];
                 s.wheel += e.delta.pixel_delta(px(screen::HEIGHT)).y / px(screen::HEIGHT);
                 let lines = s.wheel.trunc() as i32;
@@ -244,10 +333,27 @@ impl Workspace {
                 cx.notify();
             }))
             .child(head)
-            .child(div().flex_1().min_h_0().pt(px(8.)).pb(px(8.)).px(px(16.)).overflow_hidden().child(surface))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .pt(px(8.))
+                    .pb(px(8.))
+                    .px(px(16.))
+                    .overflow_hidden()
+                    .child(surface),
+            )
             // The focused pane: a 2px line in the project color. A pane that waits: amber.
             .when(active || waiting, |d| {
-                d.child(div().absolute().top_0().left_0().w_full().h(px(2.)).bg(rgb(if active { pc } else { t.waiting })))
+                d.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w_full()
+                        .h(px(2.))
+                        .bg(rgb(if active { pc } else { t.waiting })),
+                )
             })
             .into_any_element()
     }
@@ -263,7 +369,12 @@ impl Workspace {
             .justify_center()
             .cursor_pointer()
             .hover(|s| s.bg(t.hover()))
-            .child(svg().path(icons::path(icon)).size(px(14.)).text_color(rgb(t.text_2)))
+            .child(
+                svg()
+                    .path(icons::path(icon))
+                    .size(px(14.))
+                    .text_color(rgb(t.text_2)),
+            )
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.split(dir);
                 cx.notify();
@@ -313,17 +424,29 @@ impl Workspace {
             Menu::Launch { title, project, .. } => (title.to_uppercase(), project.as_deref()),
             Menu::AddProject => ("ADD PROJECT".into(), None),
         };
-        let pc = self.project_color(project.and_then(|n| self.projects.iter().find(|p| p.name == n)));
+        let pc =
+            self.project_color(project.and_then(|n| self.projects.iter().find(|p| p.name == n)));
         let mut rows: Vec<(String, Option<AnyElement>, String, String)> = Vec::new();
         match menu {
             Menu::Launch { .. } => {
                 for (i, c) in self.launch_choices().into_iter().enumerate() {
                     let (kind, name, hint) = match c {
                         None => ("shell", "Shell".to_owned(), String::new()),
-                        Some(a) => (icons::agent_id_kind(&a.id, &a.command), a.id.clone(), a.command.clone()),
+                        Some(a) => (
+                            icons::agent_id_kind(&a.id, &a.command),
+                            a.id.clone(),
+                            a.command.clone(),
+                        ),
                     };
-                    let icon = svg().path(icons::path(kind)).size(px(14.)).text_color(rgb(icons::agent_color(kind)));
-                    let key = if i < 9 { (i + 1).to_string() } else { String::new() };
+                    let icon = svg()
+                        .path(icons::path(kind))
+                        .size(px(14.))
+                        .text_color(rgb(icons::agent_color(kind)));
+                    let key = if i < 9 {
+                        (i + 1).to_string()
+                    } else {
+                        String::new()
+                    };
                     rows.push((key, Some(icon.into_any_element()), name, hint));
                 }
             }
@@ -340,15 +463,32 @@ impl Workspace {
                         .text_color(rgb(self.project_color(Some(p))))
                         .bg(rgba_of(self.project_color(Some(p)), 0.1))
                         .child(p.short.clone());
-                    rows.push((String::new(), Some(badge.into_any_element()), p.name.clone(), short_path(&p.path)));
+                    rows.push((
+                        String::new(),
+                        Some(badge.into_any_element()),
+                        p.name.clone(),
+                        short_path(&p.path),
+                    ));
                 }
-                let folder = svg().path(icons::path("folder")).size(px(14.)).text_color(rgb(t.text_2));
-                rows.push((String::new(), Some(folder.into_any_element()), "Choose folder…".into(), String::new()));
+                let folder = svg()
+                    .path(icons::path("folder"))
+                    .size(px(14.))
+                    .text_color(rgb(t.text_2));
+                rows.push((
+                    String::new(),
+                    Some(folder.into_any_element()),
+                    "Choose folder…".into(),
+                    String::new(),
+                ));
             }
         }
         let mut list = div()
             .id("menu")
-            .w(px(if matches!(menu, Menu::AddProject) { 360. } else { 280. }))
+            .w(px(if matches!(menu, Menu::AddProject) {
+                360.
+            } else {
+                280.
+            }))
             .flex()
             .flex_col()
             .rounded(px(8.))
@@ -372,9 +512,21 @@ impl Workspace {
                     .truncate()
                     .child(title),
             );
-        if matches!(menu, Menu::Launch { .. }) && self.agents.as_ref().is_some_and(|a| !a.iter().any(|a| a.enabled)) {
+        if matches!(menu, Menu::Launch { .. })
+            && self
+                .agents
+                .as_ref()
+                .is_some_and(|a| !a.iter().any(|a| a.enabled))
+        {
             list = list.child(
-                div().h(px(32.)).flex().items_center().px(px(16.)).text_size(px(12.)).text_color(rgb(t.text_dim)).child("No agent found on PATH"),
+                div()
+                    .h(px(32.))
+                    .flex()
+                    .items_center()
+                    .px(px(16.))
+                    .text_size(px(12.))
+                    .text_color(rgb(t.text_dim))
+                    .child("No agent found on PATH"),
             );
         }
         for (i, (key, icon, name, hint)) in rows.into_iter().enumerate() {
@@ -389,10 +541,28 @@ impl Workspace {
                     .px(px(16.))
                     .cursor_pointer()
                     .text_color(rgb(t.text))
-                    .when(lit, |d| d.bg(rgba_of(pc, 0.22)).border_l_2().border_color(rgb(pc)).pl(px(14.)))
-                    .child(div().w(px(10.)).text_size(px(11.)).text_color(rgb(t.text_dim)).child(key))
+                    .when(lit, |d| {
+                        d.bg(rgba_of(pc, 0.22))
+                            .border_l_2()
+                            .border_color(rgb(pc))
+                            .pl(px(14.))
+                    })
+                    .child(
+                        div()
+                            .w(px(10.))
+                            .text_size(px(11.))
+                            .text_color(rgb(t.text_dim))
+                            .child(key),
+                    )
                     .children(icon)
-                    .child(div().flex_1().min_w_0().truncate().text_size(px(14.)).child(name))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(14.))
+                            .child(name),
+                    )
                     .child(
                         div()
                             .max_w(px(150.))
@@ -430,7 +600,9 @@ impl Workspace {
 
     pub fn menu_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
         let n = self.menu_len();
-        let Some((_, _, lit)) = &mut self.menu else { return false };
+        let Some((_, _, lit)) = &mut self.menu else {
+            return false;
+        };
         match key {
             "escape" => self.menu = None,
             "down" => *lit = (*lit + 1) % n.max(1),
@@ -473,7 +645,11 @@ fn status_note(s: &skiff_core::session::SessionInfo) -> Option<String> {
         _ => what.to_owned(),
     };
     // A message says more only while the program waits or after its turn.
-    let msg = if s.state != SessionState::Working && p.state != "idle" { p.msg.clone().unwrap_or_default() } else { String::new() };
+    let msg = if s.state != SessionState::Working && p.state != "idle" {
+        p.msg.clone().unwrap_or_default()
+    } else {
+        String::new()
+    };
     let note = match (what.is_empty(), msg.is_empty()) {
         (false, false) => format!("{what}: {msg}"),
         (false, true) => what,
@@ -491,7 +667,11 @@ fn short_path(p: &std::path::Path) -> String {
         s = format!("~{rest}");
     }
     let chars: Vec<char> = s.chars().collect();
-    if chars.len() > 24 { format!("…{}", chars[chars.len() - 23..].iter().collect::<String>()) } else { s }
+    if chars.len() > 24 {
+        format!("…{}", chars[chars.len() - 23..].iter().collect::<String>())
+    } else {
+        s
+    }
 }
 
 fn num(n: usize, color: u32) -> impl IntoElement {
@@ -536,7 +716,10 @@ impl Render for Workspace {
                     cx.notify();
                 }
             }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = None))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.dragging = None),
+            )
             .child(self.top_bar())
             .child(
                 div()
@@ -555,10 +738,13 @@ impl Render for Workspace {
                         .absolute()
                         .inset_0()
                         .occlude()
-                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                            this.menu = None;
-                            cx.notify();
-                        })),
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.menu = None;
+                                cx.notify();
+                            }),
+                        ),
                 )
             })
             .children(menu)

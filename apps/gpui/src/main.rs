@@ -26,7 +26,12 @@ use theme::{TermColors, Tokens};
 
 /// A menu over the window: the + menu of a worktree, or Add project.
 pub enum Menu {
-    Launch { cwd: PathBuf, title: String, project: Option<String>, split: Option<SplitDir> },
+    Launch {
+        cwd: PathBuf,
+        title: String,
+        project: Option<String>,
+        split: Option<SplitDir>,
+    },
     AddProject,
 }
 
@@ -174,8 +179,17 @@ impl Workspace {
             // Stay in the group when it still has panes, else the next session.
             let next = self
                 .shown_group()
-                .and_then(|g| g.layout.sessions().into_iter().find(|s| s != id && self.find(s).is_some()))
-                .or_else(|| self.screens.get(i.min(self.screens.len().saturating_sub(1))).map(|s| s.info.id.clone()));
+                .and_then(|g| {
+                    g.layout
+                        .sessions()
+                        .into_iter()
+                        .find(|s| s != id && self.find(s).is_some())
+                })
+                .or_else(|| {
+                    self.screens
+                        .get(i.min(self.screens.len().saturating_sub(1)))
+                        .map(|s| s.info.id.clone())
+                });
             self.active = next;
         }
         if self.current.as_deref() == Some(&format!("session:{id}")) {
@@ -193,14 +207,19 @@ impl Workspace {
                     if let Some(id) = &p.theme
                         && let Some(t) = theme::find(id)
                     {
-                        self.project_terms.insert(p.name.clone(), theme::term_colors(&t));
+                        self.project_terms
+                            .insert(p.name.clone(), theme::term_colors(&t));
                     }
                 }
                 self.projects = mine;
                 self.inventory = theirs;
             }
             Update::Added(path) => {
-                if let Some(p) = self.projects.iter().find(|p| skiff_core::project::same_path(&p.path, &path)) {
+                if let Some(p) = self
+                    .projects
+                    .iter()
+                    .find(|p| skiff_core::project::same_path(&p.path, &path))
+                {
                     self.folds.remove(&format!("project:{}", p.name));
                     self.current = Some(format!("project:{}", p.name));
                 }
@@ -213,7 +232,12 @@ impl Workspace {
             }
             Update::Sessions(list) => {
                 let ids: HashSet<String> = list.iter().map(|s| s.id.clone()).collect();
-                let gone: Vec<String> = self.screens.iter().map(|s| s.info.id.clone()).filter(|id| !ids.contains(id)).collect();
+                let gone: Vec<String> = self
+                    .screens
+                    .iter()
+                    .map(|s| s.info.id.clone())
+                    .filter(|id| !ids.contains(id))
+                    .collect();
                 for id in gone {
                     self.remove(&id);
                 }
@@ -268,7 +292,9 @@ impl Workspace {
         let Some(i) = self.find(&id) else { return };
         let screen = &mut self.screens[i];
         match event {
-            Event::Snapshot { cols, rows, data, .. } => screen.feed(&data, Some(GridSize(cols, rows))),
+            Event::Snapshot {
+                cols, rows, data, ..
+            } => screen.feed(&data, Some(GridSize(cols, rows))),
             Event::Output { data, .. } => screen.feed(&data, None),
             Event::Title { title, .. } => screen.info.title = title,
             Event::State { state, .. } => {
@@ -326,7 +352,9 @@ impl Workspace {
 
     /// A tree click on a session: show it alone, or in its group when it has one on screen.
     fn show_session(&mut self, id: &str) {
-        let in_group = self.shown_group().is_some_and(|g| g.layout.sessions().iter().any(|s| s == id));
+        let in_group = self
+            .shown_group()
+            .is_some_and(|g| g.layout.sessions().iter().any(|s| s == id));
         if !in_group {
             self.group = None;
         }
@@ -335,7 +363,9 @@ impl Workspace {
     }
 
     fn show_group(&mut self, gid: &str) {
-        let Some(g) = self.connection.groups.iter().find(|g| g.id == gid) else { return };
+        let Some(g) = self.connection.groups.iter().find(|g| g.id == gid) else {
+            return;
+        };
         let ids = g.layout.sessions();
         let target = g
             .focus
@@ -358,7 +388,13 @@ impl Workspace {
                 if cwd.starts_with(&w.path) {
                     let len = w.path.as_os_str().len();
                     if best.is_none_or(|(l, _)| len > l) {
-                        best = Some((len, Place { project: pi, worktree: wi }));
+                        best = Some((
+                            len,
+                            Place {
+                                project: pi,
+                                worktree: wi,
+                            },
+                        ));
                     }
                 }
             }
@@ -371,14 +407,24 @@ impl Workspace {
     }
 
     pub fn group_place(&self, g: &Group) -> Option<Place> {
-        g.cwd.as_deref().and_then(|c| self.place(Path::new(c))).or_else(|| {
-            g.layout.sessions().iter().filter_map(|id| self.find(id)).find_map(|i| self.session_place(&self.screens[i].info))
-        })
+        g.cwd
+            .as_deref()
+            .and_then(|c| self.place(Path::new(c)))
+            .or_else(|| {
+                g.layout
+                    .sessions()
+                    .iter()
+                    .filter_map(|id| self.find(id))
+                    .find_map(|i| self.session_place(&self.screens[i].info))
+            })
     }
 
     /// The project color, readable on the surfaces.
     pub fn project_color(&self, p: Option<&Project>) -> u32 {
-        let c = p.and_then(|p| p.color.as_deref()).and_then(theme::hex).unwrap_or(self.tokens.project_default);
+        let c = p
+            .and_then(|p| p.color.as_deref())
+            .and_then(theme::hex)
+            .unwrap_or(self.tokens.project_default);
         self.tokens.ink(c)
     }
 
@@ -397,7 +443,12 @@ impl Workspace {
                 let w = worktrees(p).into_iter().next()?;
                 return Some((w.path.clone(), start_in(w), Some(p.name.clone())));
             }
-            let p = self.projects.iter().find_map(|p| worktrees(p).into_iter().find(|w| w.path.as_os_str() == key).map(|w| (p, w)));
+            let p = self.projects.iter().find_map(|p| {
+                worktrees(p)
+                    .into_iter()
+                    .find(|w| w.path.as_os_str() == key)
+                    .map(|w| (p, w))
+            });
             p.map(|(p, w)| (w.path.clone(), start_in(w), Some(p.name.clone())))
         });
         from_row.or_else(|| {
@@ -408,7 +459,11 @@ impl Workspace {
                     let w = worktrees(p)[pl.worktree];
                     Some((w.path.clone(), start_in(w), Some(p.name.clone())))
                 }
-                None => Some((s.cwd.clone(), format!("Start in {}", base_name(&s.cwd)), None)),
+                None => Some((
+                    s.cwd.clone(),
+                    format!("Start in {}", base_name(&s.cwd)),
+                    None,
+                )),
             }
         })
     }
@@ -441,7 +496,11 @@ impl Workspace {
             spec.args = words.into_iter().skip(1).collect();
         }
         let split = split.and_then(|dir| {
-            Some(Split { session: self.active.clone()?, dir, group: self.group.clone() })
+            Some(Split {
+                session: self.active.clone()?,
+                dir,
+                group: self.group.clone(),
+            })
         });
         self.send(Command::Create(Box::new(spec), split));
     }
@@ -457,7 +516,9 @@ impl Workspace {
             let chosen = paths.await;
             let _ = this.update(cx, |view, cx| {
                 match chosen {
-                    Ok(Ok(Some(mut p))) if !p.is_empty() => view.send(Command::AddProject(p.remove(0), None)),
+                    Ok(Ok(Some(mut p))) if !p.is_empty() => {
+                        view.send(Command::AddProject(p.remove(0), None))
+                    }
                     Ok(Ok(_)) => {}
                     Ok(Err(e)) => view.error = Some(format!("Folder picker: {e}")),
                     Err(_) => view.error = Some("Folder picker closed".into()),
@@ -470,7 +531,9 @@ impl Workspace {
 
     /// Run the lit or picked menu entry.
     fn pick(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some((menu, ..)) = self.menu.take() else { return };
+        let Some((menu, ..)) = self.menu.take() else {
+            return;
+        };
         match menu {
             Menu::Launch { cwd, split, .. } => {
                 let choice = self.launch_choices().get(index).map(|c| c.cloned());
@@ -500,7 +563,10 @@ impl Workspace {
     fn next_waiting(&mut self) {
         let n = self.screens.len();
         let start = self.active_index().map_or(0, |i| i + 1);
-        if let Some(i) = (0..n).map(|k| (start + k) % n).find(|&i| self.screens[i].info.state == SessionState::Waiting) {
+        if let Some(i) = (0..n)
+            .map(|k| (start + k) % n)
+            .find(|&i| self.screens[i].info.state == SessionState::Waiting)
+        {
             let id = self.screens[i].info.id.clone();
             self.show_session(&id);
         }
@@ -513,12 +579,20 @@ pub fn worktrees(p: &Project) -> Vec<&Worktree> {
 }
 
 pub fn base_name(p: &Path) -> String {
-    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string())
+    p.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| p.display().to_string())
 }
 
 /// The + menu's title: "Start in main".
 pub fn start_in(w: &Worktree) -> String {
-    let name = w.branch.clone().unwrap_or_else(|| if w.head.is_empty() { base_name(&w.path) } else { "detached".into() });
+    let name = w.branch.clone().unwrap_or_else(|| {
+        if w.head.is_empty() {
+            base_name(&w.path)
+        } else {
+            "detached".into()
+        }
+    });
     format!("Start in {name}")
 }
 
@@ -526,16 +600,49 @@ pub fn start_in(w: &Worktree) -> String {
 fn callsign<'a>(existing: impl IntoIterator<Item = &'a str>) -> String {
     use std::hash::{BuildHasher, Hasher};
     const RANKS: &[&str] = &[
-        "Captain", "First Mate", "Bosun", "Commodore", "Quartermaster", "Deckhand", "Buccaneer", "Corsair", "Skipper",
-        "Sea Dog", "Navigator", "Privateer",
+        "Captain",
+        "First Mate",
+        "Bosun",
+        "Commodore",
+        "Quartermaster",
+        "Deckhand",
+        "Buccaneer",
+        "Corsair",
+        "Skipper",
+        "Sea Dog",
+        "Navigator",
+        "Privateer",
     ];
     const NOUNS: &[&str] = &[
-        "Anchovy", "Barnacle", "Blackbeard", "Cannon", "Cutlass", "Doubloon", "Galleon", "Jolly Roger", "Kraken",
-        "Marlin", "Mermaid", "Parrot", "Pegleg", "Pelican", "Porthole", "Rumrunner", "Sextant", "Starfish", "Tidepool",
-        "Tortuga", "Treasure", "Triton", "Tugboat", "Whirlpool",
+        "Anchovy",
+        "Barnacle",
+        "Blackbeard",
+        "Cannon",
+        "Cutlass",
+        "Doubloon",
+        "Galleon",
+        "Jolly Roger",
+        "Kraken",
+        "Marlin",
+        "Mermaid",
+        "Parrot",
+        "Pegleg",
+        "Pelican",
+        "Porthole",
+        "Rumrunner",
+        "Sextant",
+        "Starfish",
+        "Tidepool",
+        "Tortuga",
+        "Treasure",
+        "Triton",
+        "Tugboat",
+        "Whirlpool",
     ];
     let pick = |items: &[&'static str]| {
-        let n = std::collections::hash_map::RandomState::new().build_hasher().finish();
+        let n = std::collections::hash_map::RandomState::new()
+            .build_hasher()
+            .finish();
         items[(n % items.len() as u64) as usize]
     };
     let used: HashSet<&str> = existing.into_iter().collect();
@@ -562,32 +669,50 @@ const FONTS: &[&[u8]] = &[
 fn main() -> anyhow::Result<()> {
     let launch = launch::prepare()?;
     if let Some(pid) = launch.started {
-        eprintln!("skiff-gpui: started skiffd {pid} on {}", launch.socket.display());
+        eprintln!(
+            "skiff-gpui: started skiffd {pid} on {}",
+            launch.socket.display()
+        );
     }
     let runtime = tokio::runtime::Runtime::new()?;
-    let (connection, updates) =
-        runtime.block_on(daemon::connect(launch.socket.clone(), launch.inventory.clone()))?;
-    Application::new().with_assets(icons::Assets).run(move |cx| {
-        let _ = cx.text_system().add_fonts(FONTS.iter().map(|f| Cow::Borrowed(*f)).collect());
-        // Closing the window ends this client only. skiffd keeps the sessions.
-        cx.on_window_closed(|cx| {
-            if cx.windows().is_empty() {
-                cx.quit()
-            }
-        })
-        .detach();
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1400.), px(880.)), cx))),
-                titlebar: Some(TitlebarOptions { title: Some("Skiff".into()), ..Default::default() }),
-                app_id: Some("skiff-gpui".into()),
-                ..Default::default()
-            },
-            move |window, cx| cx.new(|cx| Workspace::new(connection, updates, &launch, window, cx)),
-        )
-        .unwrap();
-        cx.activate(true);
-    });
+    let (connection, updates) = runtime.block_on(daemon::connect(
+        launch.socket.clone(),
+        launch.inventory.clone(),
+    ))?;
+    Application::new()
+        .with_assets(icons::Assets)
+        .run(move |cx| {
+            let _ = cx
+                .text_system()
+                .add_fonts(FONTS.iter().map(|f| Cow::Borrowed(*f)).collect());
+            // Closing the window ends this client only. skiffd keeps the sessions.
+            cx.on_window_closed(|cx| {
+                if cx.windows().is_empty() {
+                    cx.quit()
+                }
+            })
+            .detach();
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                        None,
+                        size(px(1400.), px(880.)),
+                        cx,
+                    ))),
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("Skiff".into()),
+                        ..Default::default()
+                    }),
+                    app_id: Some("skiff-gpui".into()),
+                    ..Default::default()
+                },
+                move |window, cx| {
+                    cx.new(|cx| Workspace::new(connection, updates, &launch, window, cx))
+                },
+            )
+            .unwrap();
+            cx.activate(true);
+        });
     drop(runtime);
     Ok(())
 }

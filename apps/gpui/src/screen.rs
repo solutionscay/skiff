@@ -75,7 +75,13 @@ impl Screen {
         let pick = |v: &Option<String>| v.as_deref().filter(|s| !s.is_empty()).map(str::to_owned);
         let label = (!i.label.is_empty()).then(|| i.label.clone());
         pick(&i.name)
-            .or_else(|| if i.role == Role::Agent { label.clone().or(pick(&i.title)) } else { pick(&i.title).or(label.clone()) })
+            .or_else(|| {
+                if i.role == Role::Agent {
+                    label.clone().or(pick(&i.title))
+                } else {
+                    pick(&i.title).or(label.clone())
+                }
+            })
             .unwrap_or_else(|| crate::icons::agent_kind(i).to_owned())
     }
 
@@ -166,7 +172,10 @@ impl Screen {
                 window.paint_quad(fill(rect, rgb(bg)))
             }
             if cursor && content.cursor.shape == CursorShape::Beam {
-                window.paint_quad(fill(Bounds::new(origin, size(px(2.), height)), rgb(colors.cursor)));
+                window.paint_quad(fill(
+                    Bounds::new(origin, size(px(2.), height)),
+                    rgb(colors.cursor),
+                ));
             }
             if flags.intersects(Flags::ALL_UNDERLINES)
                 || (cursor && content.cursor.shape == CursorShape::Underline)

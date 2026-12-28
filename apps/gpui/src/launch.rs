@@ -43,7 +43,13 @@ pub fn prepare() -> Result<Launch> {
             state::private_dir().is_some() && !state::is_live(&socket),
             "Set SKIFF_SOCKET to a private skiffd socket"
         );
-        return Ok(Launch { socket, inventory: real, client_toml, started: None, user_mode: false });
+        return Ok(Launch {
+            socket,
+            inventory: real,
+            client_toml,
+            started: None,
+            user_mode: false,
+        });
     }
     ensure!(
         std::env::var(state::REAL_ENV).as_deref() != Ok("1"),
@@ -53,7 +59,10 @@ pub fn prepare() -> Result<Launch> {
         .or_else(dirs::data_local_dir)
         .context("no state folder")?
         .join("skiff-gpui");
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)?;
     let socket = dir.join("skiffd.sock");
     ensure!(!state::is_live(&socket), "refusing the live Skiff socket");
     // A Unix socket path has a size limit of about 100 bytes.
@@ -73,7 +82,13 @@ pub fn prepare() -> Result<Launch> {
     } else {
         Some(start_daemon(&dir, &socket)?)
     };
-    Ok(Launch { socket, inventory: real, client_toml, started, user_mode: true })
+    Ok(Launch {
+        socket,
+        inventory: real,
+        client_toml,
+        started,
+        user_mode: true,
+    })
 }
 
 /// Starts `skiffd` beside this executable, in its own session, so closing
@@ -110,7 +125,9 @@ fn start_daemon(dir: &Path, socket: &Path) -> Result<u32> {
             Ok(())
         });
     }
-    let mut child = cmd.spawn().with_context(|| format!("start {}", daemon.display()))?;
+    let mut child = cmd
+        .spawn()
+        .with_context(|| format!("start {}", daemon.display()))?;
     let pid = child.id();
     let until = Instant::now() + Duration::from_secs(15);
     while Instant::now() < until {
@@ -120,7 +137,10 @@ fn start_daemon(dir: &Path, socket: &Path) -> Result<u32> {
             return Ok(pid);
         }
         if let Some(status) = child.try_wait()? {
-            bail!("skiffd exited with {status}. See {}", dir.join("skiffd.log").display());
+            bail!(
+                "skiffd exited with {status}. See {}",
+                dir.join("skiffd.log").display()
+            );
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -130,7 +150,9 @@ fn start_daemon(dir: &Path, socket: &Path) -> Result<u32> {
 /// Copies the `[agents]` table of the person's `projects.toml` into the
 /// private one. Nothing else is copied. The person's file is only read.
 fn mirror_agents(real: &Path, private: &Path) -> Result<()> {
-    let Ok(text) = std::fs::read_to_string(real) else { return Ok(()) };
+    let Ok(text) = std::fs::read_to_string(real) else {
+        return Ok(());
+    };
     let source: toml_edit::DocumentMut = text.parse()?;
     let agents = source.get("agents").cloned();
     let old = std::fs::read_to_string(private).unwrap_or_default();
@@ -146,7 +168,10 @@ fn mirror_agents(real: &Path, private: &Path) -> Result<()> {
     let new = doc.to_string();
     if new != old {
         if let Some(parent) = private.parent() {
-            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(parent)?;
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent)?;
         }
         std::fs::write(private, new)?;
     }
