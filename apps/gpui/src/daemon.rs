@@ -66,7 +66,8 @@ pub enum Update {
     Event(Event),
     Groups(Vec<Group>),
     /// This daemon's projects, then the person's own not added yet.
-    Projects(Vec<Project>, Vec<Project>),
+    /// The open projects, the person's own to add, and the closed ones.
+    Projects(Vec<Project>, Vec<Project>, Vec<Project>),
     Agents(Vec<AgentInfo>),
     /// The Skiff agent's name and the word for a Skipper, from `projects.toml`.
     /// Then the agent that Settings names for the Skiff agent.
@@ -168,30 +169,37 @@ async fn projects(tx: &Sender<Update>, inventory: PathBuf, live: bool) {
     if let Ok((main, word, agent)) = names {
         let _ = tx.send(Update::Names(main, word, agent)).await;
     }
-    let read = tokio::task::spawn_blocking(move || -> Result<(Vec<Project>, Vec<Project>)> {
-        let mine = skiff_core::project::list()?;
-        if live {
-            // Every project is the daemon's own: nothing to add.
-            return Ok((mine.into_iter().filter(|p| !p.closed).collect(), Vec::new()));
-        }
-        // The person's projects, read only. In test mode this is the temporary HOME's.
-        let theirs = skiff_core::config::load_from(&inventory)
-            .map(|c| c.projects)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|p| !p.closed && p.path.is_dir())
-            .filter(|p| {
-                !mine
-                    .iter()
-                    .any(|m| skiff_core::project::same_path(&m.path, &p.path))
-            })
-            .map(|p| Project::from_config(&p))
-            .collect();
-        Ok((mine.into_iter().filter(|p| !p.closed).collect(), theirs))
-    })
+    let read = tokio::task::spawn_blocking(
+        move || -> Result<(Vec<Project>, Vec<Project>, Vec<Project>)> {
+            let mine = skiff_core::project::list()?;
+            if live {
+                // Every project is the daemon's own: nothing to add.
+                return Ok((
+                    mine.into_iter().filter(|p| !p.closed).collect(),
+                    Vec::new(),
+                    Vec::new(),
+                ));
+            }
+            // The person's projects, read only. In test mode this is the temporary HOME's.
+            let theirs = skiff_core::config::load_from(&inventory)
+                .map(|c| c.projects)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|p| !p.closed && p.path.is_dir())
+                .filter(|p| {
+                    !mine
+                        .iter()
+                        .any(|m| skiff_core::project::same_path(&m.path, &p.path))
+                })
+                .map(|p| Project::from_config(&p))
+                .collect();
+            let (closed, open) = mine.into_iter().partition(|p| p.closed);
+            Ok((open, theirs, closed))
+        },
+    )
     .await;
     let update = match read {
-        Ok(Ok((mine, theirs))) => Update::Projects(mine, theirs),
+        Ok(Ok((mine, theirs, closed))) => Update::Projects(mine, theirs, closed),
         Ok(Err(e)) => Update::Error(format!("Projects: {e}")),
         Err(e) => Update::Error(e.to_string()),
     };

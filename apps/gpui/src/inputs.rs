@@ -67,6 +67,18 @@ impl Workspace {
         match key {
             PALETTE => self.palette_key("enter", window, cx),
             RENAME => self.finish_rename(true),
+            // A dialog's field keeps the keys: Enter runs the dialog.
+            crate::prompt::FIELD => {
+                self.input_focus = Some(key.to_owned());
+                if by_key {
+                    self.prompt_submit(cx);
+                }
+            }
+            crate::prompt::HEX => {
+                if by_key {
+                    self.color_submit(cx);
+                }
+            }
             _ => {
                 let text = self.input_text(key).to_owned();
                 self.settings_commit(key, &text, by_key, cx);
@@ -81,6 +93,8 @@ impl Workspace {
         match key {
             PALETTE => self.palette_key("escape", window, cx),
             RENAME => self.finish_rename(false),
+            crate::prompt::FIELD => self.close_prompt(),
+            crate::prompt::HEX => self.close_color(),
             _ => self.settings_cancel(key, cx),
         }
     }
@@ -94,6 +108,8 @@ impl Workspace {
                 }
             }
             RENAME => {}
+            crate::prompt::FIELD => self.prompt_typed(),
+            crate::prompt::HEX => self.color_typed(),
             _ => self.settings_typed(key, cx),
         }
     }

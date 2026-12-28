@@ -52,6 +52,10 @@ impl Workspace {
                 return;
             }
             self.ctx_key(&key, shortcut, window, cx);
+        } else if self.prompt.is_some() || self.color.is_some() {
+            if !self.prompt_key(&key, m, window, cx) {
+                return;
+            }
         } else if self.info.is_some() {
             // The F1 sheet: Esc or F1 closes it, and its search takes the rest.
             if !self.info_key(&key) && !self.input_key(&key, m, window, cx) {
@@ -130,7 +134,7 @@ impl Workspace {
                     false,
                     "t" | "o" | "j" | "d" | "s" | "e" | "w" | "enter" | "up" | "down" | "left"
                     | "right" | "home" | "c" | "v" | "p" | "r" | "k" | "," | "<" | "q" | "m" | "b"
-                    | "l",
+                    | "l" | "n" | "z" | "y" | "i",
                 ) => self.app_key(&key, window, cx),
                 // Maximize shows one pane: the pane keys do nothing.
                 (true, "left" | "right" | "up" | "down") if self.maximized.is_some() => {}
@@ -394,6 +398,27 @@ impl Workspace {
             }
             "p" => self.toggle_palette(),
             "m" => self.row_menu_key(),
+            // New worktree in the highlighted project.
+            "n" => {
+                if let Some(name) = self.key_project() {
+                    self.new_worktree(&name, cx);
+                }
+            }
+            // The project's folder, its path and its color.
+            "z" | "y" | "i" => {
+                let found = self
+                    .key_project()
+                    .and_then(|n| self.projects.iter().find(|p| p.name == n))
+                    .map(|p| (p.name.clone(), p.path.clone()));
+                if let Some((name, path)) = found {
+                    let act = match key {
+                        "z" => crate::ui::Act::Reveal(path),
+                        "y" => crate::ui::Act::CopyPath(path),
+                        _ => crate::ui::Act::ProjectColor(name),
+                    };
+                    self.run(act, window, cx);
+                }
+            }
             // Back to the last session.
             "b" => {
                 if let Some(id) = self.previous.clone().filter(|id| self.find(id).is_some()) {

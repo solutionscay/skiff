@@ -140,6 +140,13 @@ The keys and the mouse follow the desktop app.
 - The menus are in a menu bar or behind the menu button of the top bar, as
   Settings › Appearance › Menu says. F1 shows the keys. Ctrl+Shift+M, the
   Menu key and Shift+F10 open the menu of the highlighted row.
+- A right-click on a project's row or a worktree's row opens its menu:
+  new session, New worktree…, the folder, the path, color, theme and
+  initials, Close project, Remove project… and Remove worktree…. A menu
+  item with more choices opens them beside it. Ctrl+Shift+N asks for a new
+  worktree, Ctrl+Shift+Z opens the project's folder, Ctrl+Shift+Y copies its
+  path and Ctrl+Shift+I sets its color. File › Open closed project opens a
+  closed project again.
 - Ctrl+Shift+B goes back to the last session and Ctrl+Shift+L shows or
   starts the Skiff agent. Ctrl+Shift+= and - change a pane's text size, and
   Ctrl+Shift+0 resets it. With Alt, they change every terminal.

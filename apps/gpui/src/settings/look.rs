@@ -129,7 +129,7 @@ impl Workspace {
             lit,
             pc: self.project_color(None),
             filter: true,
-            query: String::new(),
+            ..Default::default()
         });
     }
 

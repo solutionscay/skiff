@@ -7,6 +7,8 @@ mod input;
 mod inputs;
 mod launch;
 mod menubar;
+mod project;
+mod prompt;
 mod screen;
 mod settings;
 mod side;
@@ -121,6 +123,16 @@ pub struct Workspace {
     themes_cleared: Option<usize>,
     /// The F1 sheet or About Skiff.
     info: Option<menubar::Info>,
+    /// The dialog that asks for a branch or for initials, and the color picker.
+    prompt: Option<prompt::Prompt>,
+    color: Option<prompt::ColorPick>,
+    /// Where the picker's area and hue bar stand, and the one the pointer drags: 1 or 2.
+    color_at: [Option<Bounds<Pixels>>; 2],
+    color_drag: u8,
+    /// The worktrees git removes now.
+    removing: std::collections::HashSet<PathBuf>,
+    /// The closed projects, for File › Open closed project.
+    closed: Vec<Project>,
     dragging: Option<String>,
     /// A pane divider under the pointer's press: the split's path in the
     /// group's layout ("a" and "b" from the root), and its box on screen.
@@ -306,6 +318,12 @@ impl Workspace {
             ground: Default::default(),
             themes_cleared: None,
             info: None,
+            prompt: None,
+            color: None,
+            color_at: [None, None],
+            color_drag: 0,
+            removing: Default::default(),
+            closed: Vec::new(),
             dragging: None,
             divider: None,
             marked: String::new(),
@@ -502,7 +520,8 @@ impl Workspace {
                 self.skipper_word = word;
                 self.agent_pick = agent;
             }
-            Update::Projects(mine, theirs) => {
+            Update::Projects(mine, theirs, closed) => {
+                self.closed = closed;
                 self.project_themes.clear();
                 for p in &mine {
                     if let Some(id) = &p.theme {

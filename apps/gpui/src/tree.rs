@@ -409,6 +409,13 @@ impl Workspace {
                         )
                     }),
             )
+            .on_mouse_down(MouseButton::Right, {
+                let name = p.name.clone();
+                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    this.project_menu(&name, e.position);
+                    cx.notify();
+                })
+            })
             .on_click(cx.listener(move |this, _, _, cx| {
                 let k = key.clone();
                 if this.current.as_deref() == Some(&k) && has_children {
@@ -536,6 +543,13 @@ impl Workspace {
                         cx.notify();
                     })),
             )
+            .on_mouse_down(MouseButton::Right, {
+                let (name, path) = (p.name.clone(), w.path.clone());
+                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    this.worktree_menu(&name, &path, e.position);
+                    cx.notify();
+                })
+            })
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.selected_project = Some(row_project.clone());
                 this.current = Some(key.clone());

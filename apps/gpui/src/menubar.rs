@@ -182,6 +182,7 @@ impl Workspace {
         };
         let mut out: Vec<Line> = vec![
             ("File", "New session in the highlighted worktree, as its + does".into(), k("t")),
+            ("File", "New worktree in the highlighted project".into(), k("n")),
             ("File", "Add project".into(), k("o")),
             ("File", "Settings".into(), k(",")),
             ("File", "Quit Skiff. Sessions keep running in skiffd".into(), k("q")),
@@ -190,6 +191,9 @@ impl Workspace {
             ("Edit", "Rename the session, or the group or session row in the list".into(), k("r")),
             ("Edit", "End the highlighted session, or the focused pane's session. On a group row, kill all its sessions. It asks first".into(), k("k")),
             ("Project", "Menu for the highlighted row: project, group or session".into(), k("m")),
+            ("Project", "Open the project's folder in the file manager".into(), k("z")),
+            ("Project", "Copy the project's path".into(), k("y")),
+            ("Project", "Set the project's color".into(), k("i")),
             ("View", "Command palette".into(), k("p")),
             ("View", "Add pane right".into(), k("d")),
             ("View", "Add pane below".into(), k("s")),
@@ -486,7 +490,16 @@ impl Workspace {
             return;
         };
         let at = point(px(36.), px(200.));
-        if let Some(id) = row.strip_prefix("session:") {
+        if let Some(name) = row.strip_prefix("project:") {
+            self.project_menu(&name.to_owned(), at);
+        } else if let Some((project, path)) = self.projects.iter().find_map(|p| {
+            p.worktrees
+                .iter()
+                .find(|w| w.path == std::path::Path::new(&row))
+                .map(|w| (p.name.clone(), w.path.clone()))
+        }) {
+            self.worktree_menu(&project, &path, at);
+        } else if let Some(id) = row.strip_prefix("session:") {
             self.row_menu(&id.to_owned(), at);
         } else if let Some(gid) = row.strip_prefix("group:") {
             self.group_menu(&gid.to_owned(), at);

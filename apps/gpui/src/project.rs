@@ -1,0 +1,822 @@
+//! The menus of a project's row and a worktree's row, and what they run:
+//! new worktree, the folder, the path, color, theme and initials, close and
+//! remove. `workspace/menus.ts`, `menus/worktree.ts` and `projectClose.ts`
+//! of the desktop app.
+use std::path::{Path, PathBuf};
+
+use gpui::{ClipboardItem, Context, Pixels, Point, Window, point, px};
+use skiff_core::{
+    project::{Project, ProjectKind, Worktree},
+    session::{SessionInfo, SessionState},
+};
+
+use crate::{
+    Keys, Menu, Workspace,
+    daemon::Command,
+    prompt::{Ask, Prompt},
+    tree::bare_worktree,
+    ui::{Act, Confirm, CtxMenu, Entry, Item, item},
+    worktrees,
+};
+
+/// `branchName`: the branch, else the folder for a plain folder, else "(detached)".
+pub fn branch_name(w: &Worktree) -> String {
+    w.branch.clone().unwrap_or_else(|| {
+        if w.head.is_empty() {
+            crate::base_name(&w.path)
+        } else {
+            "(detached)".into()
+        }
+    })
+}
+
+/// Where a flyout of `menu` opens: beside the lit item, its first item in
+/// line with it. With no room on the right of a window `wide`, on the left.
+fn beside(menu: &CtxMenu, wide: f32) -> Point<Pixels> {
+    let mut y = 0.;
+    for e in menu.entries.iter().take(menu.lit) {
+        y += match e {
+            Entry::Sep => 1.,
+            Entry::Head(_) => 28.,
+            Entry::Item(i) if menu.shows(i) => 40.,
+            Entry::Item(_) => 0.,
+        };
+    }
+    // The window keeps a menu inside its edge.
+    let x = f32::from(menu.at.x).min(wide - 328.).max(8.);
+    // A flyout of a flyout that opened on the left goes on to the left.
+    let leftward = menu
+        .parent
+        .as_ref()
+        .is_some_and(|p| menu.at.x < p.at.x.min(px(wide - 328.)));
+    let x = if (leftward || x + 318. + 328. > wide) && x >= 318. {
+        x - 318.
+    } else {
+        x + 318.
+    };
+    point(px(x), menu.at.y + px(y))
+}
+
+fn plural(n: usize) -> &'static str {
+    if n == 1 { "session" } else { "sessions" }
+}
+
+impl Workspace {
+    /// An open project, else a closed one.
+    fn project_named(&self, name: &str) -> Option<&Project> {
+        self.projects
+            .iter()
+            .chain(&self.closed)
+            .find(|p| p.name == name)
+    }
+
+    /// The project of the highlighted row, else the selected project.
+    pub fn key_project(&self) -> Option<String> {
+        let row = self.current.as_deref()?;
+        if let Some(name) = row.strip_prefix("project:") {
+            return Some(name.to_owned());
+        }
+        self.projects
+            .iter()
+            .find(|p| p.worktrees.iter().any(|w| w.path == Path::new(row)))
+            .map(|p| p.name.clone())
+            .or_else(|| self.selected_project.clone())
+    }
+
+    /// `projectMenu`: the project row's menu.
+    pub fn project_menu(&mut self, name: &str, at: Point<Pixels>) {
+        let Some(p) = self.project_named(name).cloned() else {
+            return;
+        };
+        let live = self.live();
+        let wts = worktrees(&p);
+        let bare = bare_worktree(&p);
+        let off = p.error.is_some() || wts.is_empty() || live;
+        let name = p.name.clone();
+        let mut entries = Vec::new();
+        // One worktree: its start choices show here, as on a worktree's +.
+        // More: pick the worktree first.
+        if let (true, false, Some(w)) = (bare, off, wts.first()) {
+            let cwd = w.path.clone();
+            entries.extend(self.launch_items(|i| Act::StartAt(cwd.clone(), i), false));
+            entries.push(Entry::Sep);
+        } else {
+            entries.push(Entry::Item(Item {
+                disabled: off,
+                ..item(
+                    "indicators-plus",
+                    "New session",
+                    None,
+                    Act::ProjectSub(name.clone(), "session"),
+                )
+            }));
+        }
+        // A plain folder has no git: no worktrees.
+        if p.kind != ProjectKind::Folder {
+            entries.push(Entry::Item(Item {
+                disabled: p.error.is_some() || live,
+                ..item(
+                    "code-git-branch",
+                    "New worktree…",
+                    Some("n"),
+                    Act::NewWorktree(name.clone()),
+                )
+            }));
+        }
+        entries.push(Entry::Sep);
+        entries.push(Entry::Item(item(
+            "documents-folder-open",
+            "Show in file manager",
+            Some("z"),
+            Act::Reveal(p.path.clone()),
+        )));
+        entries.push(Entry::Item(item(
+            "code-copy",
+            "Copy path",
+            Some("y"),
+            Act::CopyPath(p.path.clone()),
+        )));
+        entries.push(Entry::Item(Item {
+            disabled: live,
+            ..item(
+                "tools-sparkles",
+                "Appearance",
+                None,
+                Act::ProjectSub(name.clone(), "appearance"),
+            )
+        }));
+        entries.push(Entry::Sep);
+        entries.push(Entry::Item(Item {
+            disabled: live,
+            ..item(
+                "indicators-minus",
+                "Close project",
+                None,
+                Act::AskCloseProject(name.clone()),
+            )
+        }));
+        entries.push(Entry::Sep);
+        entries.push(Entry::Item(Item {
+            danger: true,
+            disabled: live,
+            ..item(
+                "tools-trash-2",
+                "Remove project…",
+                None,
+                Act::AskRemoveProject(name.clone()),
+            )
+        }));
+        self.open_ctx(
+            p.path.display().to_string(),
+            entries,
+            at,
+            self.project_color(Some(&p)),
+        );
+    }
+
+    /// A flyout of the project menu, beside it.
+    fn project_sub(&mut self, name: &str, which: &str, from: Option<CtxMenu>, wide: f32) {
+        let (Some(p), Some(from)) = (self.project_named(name).cloned(), from) else {
+            return;
+        };
+        let name = p.name.clone();
+        let (title, entries) = match which {
+            // A closed project: open it again, or remove it.
+            "closed" => (
+                "Closed project",
+                vec![
+                    Entry::Item(item(
+                        "documents-folder-open",
+                        "Open",
+                        None,
+                        Act::OpenClosed(name.clone()),
+                    )),
+                    Entry::Item(Item {
+                        danger: true,
+                        ..item(
+                            "tools-trash-2",
+                            "Remove…",
+                            None,
+                            Act::AskRemoveProject(name.clone()),
+                        )
+                    }),
+                ],
+            ),
+            "session" => (
+                "New session",
+                worktrees(&p)
+                    .into_iter()
+                    .map(|w| {
+                        Entry::Item(item(
+                            "code-git-branch",
+                            &branch_name(w),
+                            None,
+                            Act::StartMenu(name.clone(), w.path.clone()),
+                        ))
+                    })
+                    .collect(),
+            ),
+            _ => (
+                "Appearance",
+                vec![
+                    Entry::Item(item(
+                        "tools-sparkles",
+                        "Color…",
+                        Some("i"),
+                        Act::ProjectColor(name.clone()),
+                    )),
+                    Entry::Item(item(
+                        "tools-sparkles",
+                        "Project theme…",
+                        None,
+                        Act::ProjectTheme(name.clone()),
+                    )),
+                    Entry::Item(item(
+                        "tools-pencil",
+                        "Initials…",
+                        None,
+                        Act::Initials(name.clone()),
+                    )),
+                ],
+            ),
+        };
+        let at = beside(&from, wide);
+        self.open_ctx(title.to_owned(), entries, at, from.pc);
+        if let Some(m) = &mut self.ctx {
+            m.parent = Some(Box::new(from));
+        }
+    }
+
+    /// `worktreeMenu`: a right-click on a worktree's branch row.
+    pub fn worktree_menu(&mut self, project: &str, path: &Path, at: Point<Pixels>) {
+        let Some(p) = self.project_named(project).cloned() else {
+            return;
+        };
+        let Some(w) = p.worktrees.iter().find(|w| w.path == path) else {
+            return;
+        };
+        let live = self.live();
+        let mut entries = vec![
+            Entry::Item(Item {
+                disabled: p.error.is_some() || live,
+                ..item(
+                    "indicators-plus",
+                    "New session…",
+                    Some("t"),
+                    Act::StartMenu(p.name.clone(), w.path.clone()),
+                )
+            }),
+            Entry::Item(item(
+                "documents-folder-open",
+                "Show in file manager",
+                None,
+                Act::Reveal(w.path.clone()),
+            )),
+            Entry::Item(item(
+                "code-copy",
+                "Copy path",
+                None,
+                Act::CopyPath(w.path.clone()),
+            )),
+        ];
+        // It refuses while one of its sessions runs there.
+        if !w.is_main {
+            entries.push(Entry::Item(Item {
+                danger: true,
+                disabled: live || self.removing.contains(&w.path),
+                ..item(
+                    "tools-trash-2",
+                    "Remove worktree…",
+                    None,
+                    Act::AskRemoveWorktree(p.name.clone(), w.path.clone()),
+                )
+            }));
+        }
+        self.open_ctx(branch_name(w), entries, at, self.project_color(Some(&p)));
+    }
+
+    /// Runs a project or worktree action. An action of another kind comes back.
+    pub fn project_act(
+        &mut self,
+        act: Act,
+        from: Option<CtxMenu>,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Act> {
+        let wide = f32::from(window.viewport_size().width);
+        match act {
+            Act::ProjectMenu(name) => self.project_menu(&name, at),
+            Act::WorktreeMenu(name, path) => self.worktree_menu(&name, &path, at),
+            Act::ProjectSub(name, which) => self.project_sub(&name, which, from, wide),
+            Act::StartMenu(name, path) => {
+                let w = self
+                    .project_named(&name)
+                    .and_then(|p| p.worktrees.iter().find(|w| w.path == path));
+                if let Some(title) = w.map(crate::start_in) {
+                    self.current = Some(path.display().to_string());
+                    self.selected_project = Some(name.clone());
+                    self.open_menu(
+                        Menu::Launch {
+                            cwd: path,
+                            title,
+                            project: Some(name),
+                            split: None,
+                        },
+                        at,
+                    );
+                }
+            }
+            Act::StartAt(cwd, index) => {
+                let choice = self.launch_choices().get(index).map(|c| c.cloned());
+                if let Some(agent) = choice {
+                    self.start(cwd, agent, None);
+                }
+            }
+            Act::NewWorktree(name) => self.new_worktree(&name, cx),
+            Act::Reveal(path) => self.reveal(path, cx),
+            Act::CopyPath(path) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
+            }
+            Act::ProjectColor(name) => self.open_color(&name),
+            Act::ProjectTheme(name) => self.project_theme_menu(&name, at),
+            Act::SetProjectTheme(name, theme) => {
+                self.project_edit(cx, move || {
+                    skiff_core::config::set_project_theme(&name, theme.as_deref())
+                });
+            }
+            Act::Initials(name) => self.ask_initials(&name),
+            Act::AskCloseProject(name) => self.ask_close_project(&name, cx),
+            Act::CloseProject(name) => self.end_project(&name, false, cx),
+            Act::AskRemoveProject(name) => self.ask_remove_project(&name),
+            Act::RemoveProject(name) => self.end_project(&name, true, cx),
+            Act::AskRemoveWorktree(name, path) => self.ask_remove_worktree(&name, &path),
+            Act::RemoveWorktree(name, path, force) => self.remove_worktree(name, path, force, cx),
+            Act::ClosedMenu => {
+                let mut entries: Vec<Entry> = self
+                    .closed
+                    .iter()
+                    .map(|p| {
+                        Entry::Item(item(
+                            "documents-folder-open",
+                            &p.name,
+                            None,
+                            Act::ProjectSub(p.name.clone(), "closed"),
+                        ))
+                    })
+                    .collect();
+                if entries.is_empty() {
+                    entries.push(Entry::Item(Item {
+                        icon: None,
+                        disabled: true,
+                        ..item("", "No closed projects", None, Act::ClosedMenu)
+                    }));
+                }
+                // From the File menu it is a flyout. From the palette it stands alone.
+                let at = from.as_ref().map_or(at, |m| beside(m, wide));
+                self.open_ctx(
+                    "Open closed project".into(),
+                    entries,
+                    at,
+                    self.project_color(None),
+                );
+                if let Some(m) = &mut self.ctx {
+                    m.parent = from.map(Box::new);
+                }
+            }
+            Act::OpenClosed(name) => {
+                self.selected_project = Some(name.clone());
+                self.current = Some(format!("project:{name}"));
+                self.folds.remove(&format!("project:{name}"));
+                self.project_edit(cx, move || {
+                    skiff_core::config::set_project_closed(&name, false)
+                });
+            }
+            Act::PromptFrom(branch) => {
+                if let Some(p) = &mut self.prompt {
+                    p.from = branch;
+                }
+            }
+            other => return Some(other),
+        }
+        None
+    }
+
+    /// An edit of `projects.toml`, then the projects again. A refusal shows.
+    pub fn project_edit(
+        &mut self,
+        cx: &mut Context<Self>,
+        work: impl FnOnce() -> anyhow::Result<()> + Send + 'static,
+    ) {
+        if self.live() {
+            return;
+        }
+        self.bg(
+            cx,
+            move || work().map_err(|e| e.to_string()),
+            |this, result, _| {
+                if let Err(e) = result {
+                    this.error = Some(e);
+                }
+                this.send(Command::Projects);
+            },
+        );
+    }
+
+    /// Opens the folder in the system's file manager.
+    fn reveal(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let opener = if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        self.bg(
+            cx,
+            move || {
+                std::process::Command::new(opener)
+                    .arg(&path)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .map(|_| ())
+                    .map_err(|e| format!("{opener}: {e}"))
+            },
+            |this, result, _| {
+                if let Err(e) = result {
+                    this.error = Some(e);
+                }
+            },
+        );
+    }
+
+    // ---- New worktree ----
+
+    /// `newWorktree`: reads the branches, then asks for one.
+    pub fn new_worktree(&mut self, name: &str, cx: &mut Context<Self>) {
+        let Some(p) = self.project_named(name) else {
+            return;
+        };
+        if self.live() || p.kind == ProjectKind::Folder || p.error.is_some() {
+            return;
+        }
+        let name = name.to_owned();
+        let project = name.clone();
+        self.bg(
+            cx,
+            move || skiff_core::project::branches(&project).ok(),
+            move |this, read, _| {
+                let known = read.is_some();
+                let (head, branches) = read.unwrap_or_default();
+                let local: Vec<&str> = branches
+                    .iter()
+                    .filter(|b| !b.remote)
+                    .map(|b| b.name.as_str())
+                    .collect();
+                // A remote's branch is offered by its own name, as git checks it out.
+                let mut free: Vec<String> = Vec::new();
+                for b in &branches {
+                    let own = if b.remote {
+                        let short = b.name.split_once('/').map_or(b.name.as_str(), |(_, n)| n);
+                        (!local.contains(&short)).then(|| short.to_owned())
+                    } else {
+                        (!b.worktree).then(|| b.name.clone())
+                    };
+                    if let Some(n) = own.filter(|n| !free.contains(n)) {
+                        free.push(n);
+                    }
+                }
+                let mut from_list: Vec<String> = Vec::new();
+                if known && head.is_none() {
+                    from_list.push(String::new());
+                }
+                from_list.extend(branches.iter().map(|b| b.name.clone()));
+                let head = head.unwrap_or_default();
+                this.open_prompt(Prompt {
+                    title: format!("New worktree in {name}"),
+                    body: if free.is_empty() {
+                        "Git makes a new branch and checks it out in its own folder next to the project."
+                    } else {
+                        "Type a new branch name, or pick a branch with no worktree. Git checks it out in its own folder next to the project."
+                    }
+                    .into(),
+                    placeholder: "a branch name".into(),
+                    action: "Create".into(),
+                    options: free,
+                    options_head: "Branches without a worktree".into(),
+                    from: head.clone(),
+                    from_list,
+                    ask: Ask::Worktree {
+                        project: name,
+                        head,
+                        known,
+                    },
+                    ..Default::default()
+                });
+            },
+        );
+    }
+
+    /// The dialog's Create: git makes the worktree, and its row is the current one.
+    pub fn add_worktree(
+        &mut self,
+        project: String,
+        branch: String,
+        base: Option<String>,
+        checkout: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let name = project.clone();
+        self.bg(
+            cx,
+            move || {
+                skiff_core::project::add_worktree(&project, &branch, base.as_deref(), checkout)
+                    .map_err(|e| e.to_string())
+            },
+            move |this, result, _| match result {
+                Ok(w) => {
+                    this.close_prompt();
+                    this.folds.remove(&format!("project:{name}"));
+                    this.selected_project = Some(name);
+                    this.current = Some(w.path.display().to_string());
+                    this.keys = Keys::Tree;
+                    this.send(Command::Projects);
+                }
+                // The error stays in the dialog.
+                Err(e) => {
+                    if let Some(p) = &mut this.prompt {
+                        p.busy = false;
+                        p.error = Some(e);
+                    }
+                }
+            },
+        );
+    }
+
+    fn ask_initials(&mut self, name: &str) {
+        let Some(p) = self.project_named(name) else {
+            return;
+        };
+        let short = p.short.clone();
+        self.open_prompt(Prompt {
+            title: format!("Initials for {name}"),
+            body: "Up to 3 characters on the project's row in the side panel. Leave the field empty to use the first 3 letters of the name. A project icon replaces the letters.".into(),
+            placeholder: "the initials".into(),
+            action: "Set initials".into(),
+            value: short,
+            allow_empty: true,
+            max: Some(3),
+            ask: Ask::Initials(name.to_owned()),
+            ..Default::default()
+        });
+    }
+
+    // ---- Project theme ----
+
+    /// The themes for the project. The first row is the level above: the app's.
+    fn project_theme_menu(&mut self, name: &str, at: Point<Pixels>) {
+        let Some(p) = self.project_named(name) else {
+            return;
+        };
+        let now = p.theme.clone();
+        let pc = self.project_color(Some(p));
+        let row = |id: Option<&str>, label: &str| {
+            Entry::Item(Item {
+                icon: (id == now.as_deref()).then_some("indicators-check"),
+                glyph: false,
+                flip: false,
+                label: label.to_owned(),
+                hint: String::new(),
+                key: None,
+                danger: false,
+                disabled: false,
+                act: Act::SetProjectTheme(name.to_owned(), id.map(str::to_owned)),
+            })
+        };
+        let themes = skiff_core::theme::list();
+        let mut entries = vec![row(None, "Same as app"), Entry::Sep];
+        entries.extend(themes.iter().map(|t| row(Some(&t.id), &t.name)));
+        let lit = themes
+            .iter()
+            .position(|t| Some(&t.id) == now.as_ref())
+            .map_or(0, |i| i + 2);
+        self.menu = None;
+        self.ctx = Some(CtxMenu {
+            title: format!("Project theme: {name}"),
+            entries,
+            at,
+            lit,
+            pc,
+            filter: true,
+            ..Default::default()
+        });
+    }
+
+    // ---- Close and remove ----
+
+    /// The project's sessions, the ones that run, and one line per worktree
+    /// that has any, for a confirmation.
+    fn project_sessions(&self, name: &str) -> (Vec<String>, usize, String) {
+        let Some(pi) = self.projects.iter().position(|p| p.name == name) else {
+            return Default::default();
+        };
+        let (mut ids, mut running, mut lines) = (Vec::new(), 0, Vec::new());
+        for (wi, w) in worktrees(&self.projects[pi]).into_iter().enumerate() {
+            let list: Vec<usize> = (0..self.screens.len())
+                .filter(|&i| {
+                    self.session_place(&self.screens[i].info)
+                        .is_some_and(|pl| pl.project == pi && pl.worktree == wi)
+                })
+                .collect();
+            if list.is_empty() {
+                continue;
+            }
+            lines.push(format!("{}:", branch_name(w)));
+            for i in list {
+                let s: &SessionInfo = &self.screens[i].info;
+                ids.push(s.id.clone());
+                if s.state != SessionState::Done {
+                    running += 1;
+                }
+                let state = match s.state {
+                    SessionState::Working => " (working)",
+                    SessionState::Waiting => " (waiting)",
+                    _ => "",
+                };
+                lines.push(format!(
+                    "  {} · {}{state}",
+                    Self::agent_name(s),
+                    self.screens[i].name()
+                ));
+            }
+        }
+        (ids, running, lines.join("\n"))
+    }
+
+    /// `closeProject`: with running sessions, asks first: they end.
+    fn ask_close_project(&mut self, name: &str, cx: &mut Context<Self>) {
+        let (_, running, list) = self.project_sessions(name);
+        if running == 0 {
+            return self.end_project(name, false, cx);
+        }
+        self.confirm = Some(Confirm {
+            title: format!("Close {name}?"),
+            body: format!(
+                "Ends {running} running {}. Their unsaved work in the terminal is lost.\n\n{list}\n\nThe project keeps its settings. Open it again from File › Open closed project.",
+                plural(running)
+            ),
+            action: format!("End {running} {} and close", plural(running)),
+            act: Act::CloseProject(name.to_owned()),
+        });
+    }
+
+    /// `removeProject`: always asks.
+    fn ask_remove_project(&mut self, name: &str) {
+        let Some(p) = self.project_named(name) else {
+            return;
+        };
+        let path = p.path.display().to_string();
+        let (_, running, list) = self.project_sessions(name);
+        let forgets = format!(
+            "Skiff forgets this project and its settings: color, icon, background and theme. The folder {path} and its worktrees stay on disk."
+        );
+        self.confirm = Some(Confirm {
+            title: format!("Remove {name}?"),
+            body: if running == 0 {
+                forgets
+            } else {
+                format!(
+                    "{forgets}\n\nEnds {running} running {}. Their unsaved work in the terminal is lost.\n\n{list}",
+                    plural(running)
+                )
+            },
+            action: if running == 0 {
+                "Remove project".into()
+            } else {
+                format!("End {running} {} and remove", plural(running))
+            },
+            act: Act::RemoveProject(name.to_owned()),
+        });
+    }
+
+    /// Ends the project's sessions, then closes the project or removes it.
+    /// The folder stays on disk.
+    fn end_project(&mut self, name: &str, remove: bool, cx: &mut Context<Self>) {
+        if self.live() {
+            return;
+        }
+        let (ids, ..) = self.project_sessions(name);
+        if !ids.is_empty() {
+            self.send(Command::Kill(ids));
+        }
+        // A neighbor shows: the project after it, else the one before.
+        let at = self.projects.iter().position(|p| p.name == name);
+        let next = at.and_then(|i| {
+            self.projects
+                .get(i + 1)
+                .or_else(|| i.checked_sub(1).and_then(|j| self.projects.get(j)))
+                .map(|p| p.name.clone())
+        });
+        if self.selected_project.as_deref() == Some(name) {
+            self.selected_project = next.clone();
+        }
+        let gone = self
+            .current
+            .as_deref()
+            .and_then(|row| self.row_project(row))
+            .is_some_and(|p| p == name);
+        if gone {
+            self.current = next.map(|n| format!("project:{n}"));
+        }
+        if self.just_added.as_deref() == Some(name) {
+            self.just_added = None;
+        }
+        let name = name.to_owned();
+        self.project_edit(cx, move || {
+            if remove {
+                skiff_core::config::remove_project(&name)
+            } else {
+                skiff_core::config::set_project_closed(&name, true)
+            }
+        });
+    }
+
+    /// The project a tree row is in: a project's row or one of its worktrees.
+    fn row_project(&self, row: &str) -> Option<String> {
+        if let Some(name) = row.strip_prefix("project:") {
+            return Some(name.to_owned());
+        }
+        self.projects
+            .iter()
+            .find(|p| p.worktrees.iter().any(|w| w.path == Path::new(row)))
+            .map(|p| p.name.clone())
+    }
+
+    // ---- Remove worktree ----
+
+    fn ask_remove_worktree(&mut self, project: &str, path: &Path) {
+        let Some(w) = self
+            .project_named(project)
+            .and_then(|p| p.worktrees.iter().find(|w| w.path == path))
+        else {
+            return;
+        };
+        self.confirm = Some(Confirm {
+            title: format!("Remove worktree {}?", branch_name(w)),
+            body: format!(
+                "Deletes the folder {}.\nThe branch stays. Git also deletes ignored files in it, such as .env and build output.",
+                path.display()
+            ),
+            action: "Remove worktree".into(),
+            act: Act::RemoveWorktree(project.to_owned(), path.to_owned(), false),
+        });
+    }
+
+    /// Git removes the worktree. It refuses uncommitted changes: then this
+    /// asks again, and forces only on a yes.
+    fn remove_worktree(
+        &mut self,
+        project: String,
+        path: PathBuf,
+        force: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.live() || !self.removing.insert(path.clone()) {
+            return;
+        }
+        let branch = self
+            .project_named(&project)
+            .and_then(|p| p.worktrees.iter().find(|w| w.path == path))
+            .map(branch_name)
+            .unwrap_or_default();
+        let sessions: Vec<SessionInfo> = self.screens.iter().map(|s| s.info.clone()).collect();
+        let (name, dir) = (project.clone(), path.clone());
+        self.bg(
+            cx,
+            move || {
+                skiff_core::project::remove_worktree(&name, &dir, force, &sessions)
+                    .map_err(|e| e.to_string())
+            },
+            move |this, result, _| {
+                this.removing.remove(&path);
+                match result {
+                    Ok(()) => {
+                        if this.current.as_deref() == Some(&path.display().to_string()) {
+                            this.current = Some(format!("project:{project}"));
+                        }
+                        this.send(Command::Projects);
+                    }
+                    Err(e) if !force && e.contains("uncommitted changes") => {
+                        this.confirm = Some(Confirm {
+                            title: format!("Worktree {branch} has uncommitted changes"),
+                            body: "Removing it deletes them. You cannot get them back.\nCommits on the branch stay.".into(),
+                            action: "Remove anyway".into(),
+                            act: Act::RemoveWorktree(project, path, true),
+                        });
+                    }
+                    Err(e) => this.error = Some(e),
+                }
+            },
+        );
+    }
+}

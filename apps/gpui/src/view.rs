@@ -1722,6 +1722,7 @@ impl Render for Workspace {
         let menu = self.menu_view(cx);
         let ctx = self.ctx_view(window, cx);
         let confirm = self.confirm_view(cx);
+        let prompt = self.prompt_view(window, cx);
         let palette = self.palette_view(window, cx);
         let settings = self.settings_view(window, cx);
         // Typed text comes through the platform's input handler, for the
@@ -1757,6 +1758,10 @@ impl Render for Workspace {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, window, cx| {
+                if e.dragging() && this.color_drag > 0 {
+                    this.color_drag_to(e.position);
+                    return cx.notify();
+                }
                 if e.dragging() && this.slider_drag {
                     this.look_slide(e.position, cx);
                     return cx.notify();
@@ -1786,6 +1791,7 @@ impl Render for Workspace {
                     this.dragging = None;
                     this.input_drag = None;
                     this.slider_drag = false;
+                    this.color_drag = 0;
                     if this.divider.is_some() {
                         this.drop_divider();
                         cx.notify();
@@ -1834,6 +1840,7 @@ impl Render for Workspace {
                         ),
                 )
             })
+            .children(prompt)
             .children(menu)
             .when(ctx.is_some(), |d| {
                 d.child(

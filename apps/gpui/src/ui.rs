@@ -54,6 +54,43 @@ pub enum Act {
     Admiral,
     SidebarView,
     Quit,
+    /// The menu of a project's row, and of a worktree's row.
+    ProjectMenu(String),
+    WorktreeMenu(String, PathBuf),
+    /// A flyout of the project menu: "session" or "appearance".
+    ProjectSub(String, &'static str),
+    /// The start choices at a worktree, and one of them started there.
+    StartMenu(String, PathBuf),
+    StartAt(PathBuf, usize),
+    NewWorktree(String),
+    Reveal(PathBuf),
+    CopyPath(PathBuf),
+    ProjectColor(String),
+    ProjectTheme(String),
+    /// The project's theme. `None`: the app's.
+    SetProjectTheme(String, Option<String>),
+    Initials(String),
+    /// Close project: asks first while a session runs.
+    AskCloseProject(String),
+    CloseProject(String),
+    /// Remove project…: always asks.
+    AskRemoveProject(String),
+    RemoveProject(String),
+    AskRemoveWorktree(String, PathBuf),
+    /// Remove the worktree. True: also with uncommitted changes.
+    RemoveWorktree(String, PathBuf, bool),
+    /// File › Open closed project: the closed projects, and one opened again.
+    ClosedMenu,
+    OpenClosed(String),
+    /// The From branch of the New worktree dialog.
+    PromptFrom(String),
+}
+
+impl Act {
+    /// The item opens a flyout beside the menu.
+    pub fn flyout(&self) -> bool {
+        matches!(self, Act::ProjectSub(..) | Act::ClosedMenu)
+    }
 }
 
 pub struct Item {
@@ -90,6 +127,8 @@ pub struct CtxMenu {
     /// Typed text hides the items whose name lacks it. The title shows the text.
     pub filter: bool,
     pub query: String,
+    /// The menu this one is a flyout of. It shows beside it.
+    pub parent: Option<Box<CtxMenu>>,
 }
 
 impl CtxMenu {
@@ -191,7 +230,7 @@ fn fuzzy(query: &str, text: &str) -> i32 {
     total
 }
 
-fn item(icon: &'static str, label: &str, key: Option<&'static str>, act: Act) -> Item {
+pub(crate) fn item(icon: &'static str, label: &str, key: Option<&'static str>, act: Act) -> Item {
     Item {
         icon: Some(icon),
         glyph: false,
@@ -226,7 +265,7 @@ pub fn key_label(key: &'static str) -> String {
 
 impl Workspace {
     /// `agentName`: the program of the session's command, else its role.
-    fn agent_name(s: &SessionInfo) -> String {
+    pub(crate) fn agent_name(s: &SessionInfo) -> String {
         if s.command.is_empty() {
             return match s.role {
                 Role::Agent => "agent",
@@ -284,7 +323,7 @@ impl Workspace {
     }
 
     /// Shell, then the enabled agents, with their digits.
-    fn launch_items(&self, act: impl Fn(usize) -> Act, disabled: bool) -> Vec<Entry> {
+    pub(crate) fn launch_items(&self, act: impl Fn(usize) -> Act, disabled: bool) -> Vec<Entry> {
         const DIGITS: [&str; 9] = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
         self.launch_choices()
             .into_iter()
@@ -309,7 +348,13 @@ impl Workspace {
             .collect()
     }
 
-    fn open_ctx(&mut self, title: String, entries: Vec<Entry>, at: Point<Pixels>, pc: u32) {
+    pub(crate) fn open_ctx(
+        &mut self,
+        title: String,
+        entries: Vec<Entry>,
+        at: Point<Pixels>,
+        pc: u32,
+    ) {
         let lit = entries
             .iter()
             .position(|e| matches!(e, Entry::Item(i) if !i.disabled))
@@ -625,8 +670,12 @@ impl Workspace {
 
     /// Runs an action. The key, the menu item and the palette entry all come here.
     pub fn run(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
-        let at = self.ctx.as_ref().map_or(point(px(300.), px(56.)), |m| m.at);
-        self.ctx = None;
+        let from = self.ctx.take();
+        let at = from.as_ref().map_or(point(px(300.), px(56.)), |m| m.at);
+        let act = match self.project_act(act, from, at, window, cx) {
+            Some(act) => act,
+            None => return,
+        };
         match act {
             Act::Key(key) => self.app_key(key, window, cx),
             Act::Rename(id) => self.start_rename(Renaming::Session(id)),
@@ -755,6 +804,8 @@ impl Workspace {
             },
             Act::SidebarView => self.skippers_view = !self.skippers_view,
             Act::Quit => cx.quit(),
+            // `project_act` took every other action.
+            _ => {}
         }
     }
 
@@ -925,6 +976,19 @@ impl Workspace {
                 self.ctx = None;
                 self.keys = self.back.0.clone();
             }
+            // A flyout closes to its menu.
+            "left" if menu.parent.is_some() => {
+                self.ctx = menu.parent.take().map(|m| *m);
+            }
+            "right" => {
+                if let Some(Entry::Item(i)) = menu.entries.get(menu.lit)
+                    && !i.disabled
+                    && i.act.flyout()
+                {
+                    let act = i.act.clone();
+                    self.run(act, window, cx);
+                }
+            }
             "down" if !live.is_empty() => menu.lit = live[at.map_or(0, |i| (i + 1) % live.len())],
             "up" if !live.is_empty() => {
                 menu.lit = live[at.map_or(0, |i| (i + live.len() - 1) % live.len())]
@@ -947,11 +1011,37 @@ impl Workspace {
     }
 
     pub fn ctx_view(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
-        let t = self.tokens;
         let menu = self.ctx.as_ref()?;
+        // The direct menu under a flyout takes the pointer. The ones under it only show.
+        let mut under = Vec::new();
+        let mut next = menu.parent.as_deref();
+        while let Some(parent) = next {
+            under.push(self.ctx_panel(parent, under.len() + 1, window, cx));
+            next = parent.parent.as_deref();
+        }
+        under.reverse();
+        Some(
+            div()
+                .children(under)
+                .child(self.ctx_panel(menu, 0, window, cx))
+                .into_any_element(),
+        )
+    }
+
+    /// One menu. `depth` 0: it has the keys. 1: the menu under a flyout: the
+    /// pointer on another of its items closes the flyout. More: it only shows.
+    fn ctx_panel(
+        &self,
+        menu: &CtxMenu,
+        depth: usize,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let t = self.tokens;
         let pc = menu.pc;
+        let top = depth == 0;
         let list = div()
-            .id("ctx-menu")
+            .id(("ctx-menu", depth))
             .w(px(320.))
             .flex()
             .flex_col()
@@ -984,7 +1074,7 @@ impl Workspace {
         // A long list scrolls inside the window.
         let room = (f32::from(window.viewport_size().height) - 64.).max(120.);
         let mut body = div()
-            .id("ctx-body")
+            .id(("ctx-body", depth))
             .flex()
             .flex_col()
             .max_h(px(room))
@@ -1030,9 +1120,12 @@ impl Workspace {
                         t.text_dim
                     };
                     let act = i.act.clone();
+                    let flyout = i.act.flyout();
+                    let disabled = i.disabled;
+                    let over = act.clone();
                     body = body.child(
                         div()
-                            .id(("ctx-item", n))
+                            .id(gpui::SharedString::from(format!("ctx-item-{depth}-{n}")))
                             .h(px(40.))
                             .flex_none()
                             .flex()
@@ -1089,15 +1182,40 @@ impl Workspace {
                                     }))
                                     .child(i.hint.clone()),
                             )
-                            .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                                if let Some(m) = &mut this.ctx
-                                    && m.lit != n
-                                {
+                            .when(flyout, |d| {
+                                d.child(
+                                    svg()
+                                        .path(icons::path("chevron"))
+                                        .size(px(14.))
+                                        .flex_none()
+                                        .text_color(rgb(t.text_dim))
+                                        .with_transformation(gpui::Transformation::rotate(
+                                            gpui::radians(-std::f32::consts::FRAC_PI_2),
+                                        )),
+                                )
+                            })
+                            .on_mouse_move(cx.listener(move |this, _, window, cx| {
+                                let Some(m) = &mut this.ctx else { return };
+                                if depth > 1 {
+                                } else if !top {
+                                    // Back on the menu under the flyout.
+                                    if m.parent.as_ref().is_some_and(|p| p.lit != n)
+                                        && let Some(mut parent) = m.parent.take()
+                                    {
+                                        parent.lit = n;
+                                        this.ctx = Some(*parent);
+                                        cx.notify();
+                                    }
+                                } else if m.lit != n {
                                     m.lit = n;
+                                    // An item with a flyout opens it under the pointer.
+                                    if flyout && !disabled {
+                                        this.run(over.clone(), window, cx);
+                                    }
                                     cx.notify();
                                 }
                             }))
-                            .when(!i.disabled, |d| {
+                            .when(!i.disabled && top, |d| {
                                 d.on_click(cx.listener(move |this, _, window, cx| {
                                     this.run(act.clone(), window, cx);
                                     cx.notify();
@@ -1107,16 +1225,14 @@ impl Workspace {
                 }
             }
         }
-        Some(
-            deferred(
-                anchored()
-                    .position(menu.at)
-                    .snap_to_window_with_margin(px(8.))
-                    .child(list.child(body)),
-            )
-            .with_priority(2)
-            .into_any_element(),
+        deferred(
+            anchored()
+                .position(menu.at)
+                .snap_to_window_with_margin(px(8.))
+                .child(list.child(body)),
         )
+        .with_priority(if top { 3 } else { 2 })
+        .into_any_element()
     }
 
     // ---- The confirm dialog ----
@@ -1203,7 +1319,11 @@ impl Workspace {
                                 .text_color(rgb(t.text_2))
                                 .flex()
                                 .flex_col()
-                                .children(c.body.lines().map(|l| div().child(l.to_owned()))),
+                                .children(
+                                    c.body
+                                        .lines()
+                                        .map(|l| div().min_h(px(21.)).child(l.to_owned())),
+                                ),
                         )
                         .child(
                             div()
@@ -1272,6 +1392,26 @@ impl Workspace {
                 Some("t"),
                 Act::Key("t"),
                 !live && self.target_worktree().is_some(),
+            ),
+            (
+                "File",
+                "New worktree…".into(),
+                Some("n"),
+                Act::Key("n"),
+                !live
+                    && self
+                        .key_project()
+                        .and_then(|n| self.projects.iter().find(|p| p.name == n))
+                        .is_some_and(|p| {
+                            p.kind != skiff_core::project::ProjectKind::Folder && p.error.is_none()
+                        }),
+            ),
+            (
+                "File",
+                "Open closed project".into(),
+                None,
+                Act::ClosedMenu,
+                !live && !self.closed.is_empty(),
             ),
             (
                 "File",
