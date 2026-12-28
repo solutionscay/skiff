@@ -924,8 +924,15 @@ impl Workspace {
     }
 
     /// `w` and `h`: the room the layout has, for the tiles of an empty pane.
-    fn layout(&self, layout: &Layout, w: f32, h: f32, cx: &Context<Self>) -> AnyElement {
+    fn layout(
+        &self,
+        layout: &Layout,
+        path: &str,
+        at: Bounds<Pixels>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let t = self.tokens;
+        let (w, h) = (f32::from(at.size.width), f32::from(at.size.height));
         match layout {
             Layout::Pane { session } => match self.find(session) {
                 Some(i) => self.pane(i, cx),
@@ -939,10 +946,20 @@ impl Workspace {
                 } else {
                     (w, (h * *ratio as f32).round())
                 };
-                let (bw, bh) = if row { (w - aw, h) } else { (w, h - ah) };
-                // Panes touch; one 1px rule between them.
+                let a_at = Bounds::new(at.origin, size(px(aw), px(ah)));
+                let b_at = if row {
+                    Bounds::new(at.origin + point(px(aw), px(0.)), size(px(w - aw), px(h)))
+                } else {
+                    Bounds::new(at.origin + point(px(0.), px(ah)), size(px(w), px(h - ah)))
+                };
+                let dragged = self.divider.as_ref().is_some_and(|d| d.0 == path);
+                let grip = SharedString::from(format!("divider:{path}"));
+                let own = path.to_owned();
+                // Panes touch; one 1px rule between them. The divider takes no
+                // room: 7px over the edge take the press, and a drag moves the edge.
                 div()
                     .size_full()
+                    .relative()
                     .flex()
                     .when(!row, |d| d.flex_col())
                     .child(
@@ -950,18 +967,83 @@ impl Workspace {
                             .flex_none()
                             .when(row, |d| d.w(relative(*ratio)).h_full().border_r_1())
                             .when(!row, |d| d.h(relative(*ratio)).w_full().border_b_1())
-                            .border_color(rgb(t.rule))
-                            .child(self.layout(a, aw, ah, cx)),
+                            .border_color(rgb(if dragged { t.text_dim } else { t.rule }))
+                            .child(self.layout(a, &format!("{path}a"), a_at, cx)),
                     )
+                    .child(div().flex_1().min_w_0().min_h_0().child(self.layout(
+                        b,
+                        &format!("{path}b"),
+                        b_at,
+                        cx,
+                    )))
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .child(self.layout(b, bw, bh, cx)),
+                            .id(grip)
+                            .absolute()
+                            .when(row, |d| {
+                                d.left(px(aw - 4.))
+                                    .top_0()
+                                    .w(px(7.))
+                                    .h_full()
+                                    .cursor_col_resize()
+                            })
+                            .when(!row, |d| {
+                                d.top(px(ah - 4.))
+                                    .left_0()
+                                    .h(px(7.))
+                                    .w_full()
+                                    .cursor_row_resize()
+                            })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.divider = Some((own.clone(), at));
+                                    cx.notify();
+                                }),
+                            ),
                     )
                     .into_any_element()
             }
+        }
+    }
+
+    /// A divider drag: the split at the divider's path takes the pointer's
+    /// place in its box as its ratio, kept in 0.1 to 0.9.
+    fn drag_divider(&mut self, to: Point<Pixels>) {
+        let Some((path, at)) = self.divider.clone() else {
+            return;
+        };
+        let Some(gid) = self.group.clone() else {
+            return;
+        };
+        let Some(g) = self.connection.groups.iter_mut().find(|g| g.id == gid) else {
+            return;
+        };
+        let mut node = &mut g.layout;
+        for step in path.chars() {
+            let Layout::Split { a, b, .. } = node else {
+                return;
+            };
+            node = if step == 'a' { a } else { b };
+        }
+        if let Layout::Split { dir, ratio, .. } = node {
+            let part = if *dir == SplitDir::Row {
+                (to.x - at.origin.x) / at.size.width
+            } else {
+                (to.y - at.origin.y) / at.size.height
+            };
+            *ratio = part.clamp(0.1, 0.9).into();
+        }
+    }
+
+    /// The divider drag ended: the group keeps its new shape.
+    fn drop_divider(&mut self) {
+        if self.divider.take().is_none() || self.live() {
+            return;
+        }
+        if let Some(g) = self.shown_group().cloned() {
+            self.send(Command::SaveGroup(g));
         }
     }
 
@@ -1606,7 +1688,14 @@ impl Render for Workspace {
             (Some(i), ..) => self.pane(i, cx),
             (None, Some(g), _) => {
                 let (w, h) = self.area_size(window);
-                self.layout(&g.layout.clone(), w, h, cx)
+                // Where the panes stand: right of the side panel, under the top bar.
+                let origin = if self.modes_on() {
+                    point(px(0.), px(0.))
+                } else {
+                    point(px(284.), px(48.))
+                };
+                let at = Bounds::new(origin, size(px(w), px(h)));
+                self.layout(&g.layout.clone(), "", at, cx)
             }
             (None, None, Some(i)) => self.pane(i, cx),
             (None, None, None) => self.welcome(cx),
@@ -1624,6 +1713,10 @@ impl Render for Workspace {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
+                if e.dragging() && this.divider.is_some() {
+                    this.drag_divider(e.position);
+                    return cx.notify();
+                }
                 if e.dragging()
                     && let Some(i) = this.dragging.as_deref().and_then(|id| this.find(id))
                 {
@@ -1638,7 +1731,13 @@ impl Render for Workspace {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| this.dragging = None),
+                cx.listener(|this, _, _, cx| {
+                    this.dragging = None;
+                    if this.divider.is_some() {
+                        this.drop_divider();
+                        cx.notify();
+                    }
+                }),
             )
             .when(chrome, |d| d.child(self.top_bar(cx)))
             .child(

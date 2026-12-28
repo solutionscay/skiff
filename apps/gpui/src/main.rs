@@ -77,6 +77,9 @@ pub struct Workspace {
     face: Font,
     width: Pixels,
     dragging: Option<String>,
+    /// A pane divider under the pointer's press: the split's path in the
+    /// group's layout ("a" and "b" from the root), and its box on screen.
+    divider: Option<(String, Bounds<Pixels>)>,
     marked: String,
     error: Option<String>,
     socket: String,
@@ -225,6 +228,7 @@ impl Workspace {
             face,
             width,
             dragging: None,
+            divider: None,
             marked: String::new(),
             error: None,
             socket: launch.socket.display().to_string(),
