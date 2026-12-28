@@ -1,5 +1,9 @@
 //! How the client finds its daemon.
 //!
+//! - `--live`: live mode. The client attaches to the default socket, the one
+//!   the desktop app uses, and ignores any `SKIFF_SOCKET` it inherits. It
+//!   starts nothing, copies nothing and writes no file. It shows the
+//!   daemon's sessions, groups and projects. See `Mode::Live`.
 //! - `SKIFF_SOCKET` set: test mode. The client attaches to that private
 //!   socket and starts nothing.
 //! - No `SKIFF_SOCKET`: user mode. The client uses a private socket in
@@ -22,6 +26,29 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use skiff_core::state;
 
+/// Whose daemon the client uses.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// The private daemon that this client starts.
+    Private,
+    /// A private test socket from `SKIFF_SOCKET`.
+    Test,
+    /// The running Skiff daemon, shared with the desktop app. The client only
+    /// watches: it sends no resize, no input, no seen mark and no change to
+    /// sessions, groups or files, until the person picks Type on a pane.
+    Live,
+}
+
+/// The environment that points a process at other Skiff state. Live mode
+/// drops it, so the client and `skiff-core` read the person's own files.
+const OVERRIDES: &[&str] = &[
+    "SKIFF_SOCKET",
+    state::REAL_ENV,
+    "SKIFF_CONFIG",
+    "SKIFF_STATE",
+    "SKIFF_LEDGER",
+];
+
 pub struct Launch {
     pub socket: PathBuf,
     /// The person's `projects.toml`: read only, for the Add project list.
@@ -30,11 +57,14 @@ pub struct Launch {
     pub client_toml: PathBuf,
     /// The daemon this run started, if any.
     pub started: Option<u32>,
-    pub user_mode: bool,
+    pub mode: Mode,
 }
 
 /// Call first in `main`, before any thread starts: it sets `SKIFF_SOCKET`.
 pub fn prepare() -> Result<Launch> {
+    if std::env::args().skip(1).any(|a| a == "--live") {
+        return live();
+    }
     let real = state::real_config_path();
     let client_toml = real.with_file_name("client.toml");
     if std::env::var_os("SKIFF_SOCKET").is_some() {
@@ -48,7 +78,7 @@ pub fn prepare() -> Result<Launch> {
             inventory: real,
             client_toml,
             started: None,
-            user_mode: false,
+            mode: Mode::Test,
         });
     }
     ensure!(
@@ -87,7 +117,36 @@ pub fn prepare() -> Result<Launch> {
         inventory: real,
         client_toml,
         started,
-        user_mode: true,
+        mode: Mode::Private,
+    })
+}
+
+/// Live mode: the default socket, with no override. Nothing starts when it
+/// does not answer.
+fn live() -> Result<Launch> {
+    for name in OVERRIDES {
+        // SAFETY: no other thread runs yet.
+        unsafe { std::env::remove_var(name) };
+    }
+    let socket = state::live_socket();
+    ensure!(
+        state::private_dir().is_none(),
+        "{} is not the default Skiff socket",
+        socket.display()
+    );
+    if let Err(e) = UnixStream::connect(&socket) {
+        bail!(
+            "No Skiff daemon answers at {} ({e}). Open Skiff, then try again",
+            socket.display()
+        );
+    }
+    let real = state::real_config_path();
+    Ok(Launch {
+        socket,
+        client_toml: real.with_file_name("client.toml"),
+        inventory: real,
+        started: None,
+        mode: Mode::Live,
     })
 }
 

@@ -91,10 +91,10 @@ impl Workspace {
                             .size(px(16.))
                             .text_color(rgb(t.text_3)),
                     )
-                    .child(if self.user_mode {
-                        "This computer (private skiffd)"
-                    } else {
-                        "Test skiffd"
+                    .child(match self.mode {
+                        crate::launch::Mode::Private => "This computer (private skiffd)",
+                        crate::launch::Mode::Test => "Test skiffd",
+                        crate::launch::Mode::Live => "This computer (live skiffd)",
                     }),
             )
     }
@@ -179,6 +179,9 @@ impl Workspace {
                     let Some(i) = this.find(&surface_id) else {
                         return;
                     };
+                    // Live mode: the desktop app owns the PTY size. The grid
+                    // keeps the size of the daemon's snapshot, clipped to the pane.
+                    let live = this.live();
                     let width = this.width;
                     let screen = &mut this.screens[i];
                     screen.bounds = bounds;
@@ -186,7 +189,7 @@ impl Workspace {
                         ((bounds.size.width / width) as u16).max(2),
                         ((bounds.size.height / px(screen::HEIGHT)) as u16).max(1),
                     );
-                    if !screen.exited && screen.requested != Some(size) {
+                    if !live && !screen.exited && screen.requested != Some(size) {
                         screen.term.resize(size);
                         screen.requested = Some(size);
                         let _ = this.connection.commands.try_send(Command::Resize(
@@ -286,10 +289,14 @@ impl Workspace {
                 )
             })
             .child(div().flex_1())
-            .when(active, |d| {
+            .when(active && !self.live(), |d| {
                 d.child(self.head_button("split-right", SplitDir::Row, cx))
                     .child(self.head_button("split-down", SplitDir::Col, cx))
-            });
+            })
+            .when(
+                self.live() && !s.exited && (active || self.typing.as_deref() == Some(&id)),
+                |d| d.child(self.type_button(&id, cx)),
+            );
 
         div()
             .size_full()
@@ -377,6 +384,46 @@ impl Workspace {
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.split(dir);
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    /// Live mode: Type gives this client's keys to the session, and Stop
+    /// typing takes them back. Only one session takes them at a time.
+    fn type_button(&self, id: &str, cx: &Context<Self>) -> AnyElement {
+        let t = self.tokens;
+        let on = self.typing.as_deref() == Some(id);
+        let id = id.to_owned();
+        div()
+            .id("type")
+            .h_full()
+            .px(px(12.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .cursor_pointer()
+            .text_size(px(12.))
+            .text_color(rgb(if on { t.text } else { t.text_2 }))
+            .when(on, |d| d.bg(t.hover()).font_weight(FontWeight::SEMIBOLD))
+            .hover(|s| s.bg(t.hover()))
+            .child(
+                svg()
+                    .path(icons::path("keyboard"))
+                    .size(px(14.))
+                    .text_color(rgb(if on { t.working } else { t.text_2 })),
+            )
+            .child(if on { "Stop typing" } else { "Type" })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if this.typing.as_deref() == Some(id.as_str()) {
+                    this.typing = None;
+                } else {
+                    this.typing = Some(id.clone());
+                    this.select(&id);
+                    this.current = Some(format!("session:{id}"));
+                }
+                window.focus(&this.focus);
                 cx.notify();
             }))
             .into_any_element()

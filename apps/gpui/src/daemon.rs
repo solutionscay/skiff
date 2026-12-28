@@ -41,6 +41,8 @@ pub enum Update {
     /// This daemon's projects, then the person's own not added yet.
     Projects(Vec<Project>, Vec<Project>),
     Agents(Vec<AgentInfo>),
+    /// The Skiff agent's name and the word for a Skipper, from `projects.toml`.
+    Names(String, String),
     /// The event stream lagged: the whole list again.
     Sessions(Vec<SessionInfo>),
     Added(PathBuf),
@@ -58,9 +60,11 @@ pub struct Connection {
 /// and the event that announces it share one stream.
 type Followed = Arc<Mutex<HashSet<String>>>;
 
+/// `live`: the daemon is the running Skiff's. The client only reads it.
 pub async fn connect(
     socket: PathBuf,
     inventory: PathBuf,
+    live: bool,
 ) -> Result<(Connection, Receiver<Update>)> {
     let client = Arc::new(Client::connect(&socket).await?);
     let mut sessions = client.list_sessions().await?;
@@ -81,8 +85,9 @@ pub async fn connect(
         tx.clone(),
         followed,
         inventory.clone(),
+        live,
     ));
-    tokio::spawn(catalog(client.clone(), tx.clone(), inventory));
+    tokio::spawn(catalog(client.clone(), tx.clone(), inventory, live));
     Ok((
         Connection {
             client,
@@ -95,8 +100,12 @@ pub async fn connect(
 }
 
 /// The agent list and the projects: both read config and run git, so they
-/// load after the window opens.
-async fn catalog(client: Arc<Client>, tx: Sender<Update>, inventory: PathBuf) {
+/// load after the window opens. Live mode starts nothing, so it needs no
+/// agent list.
+async fn catalog(client: Arc<Client>, tx: Sender<Update>, inventory: PathBuf, live: bool) {
+    if live {
+        return projects(&tx, inventory, live).await;
+    }
     match client.list_agents().await {
         Ok(a) => {
             let _ = tx.send(Update::Agents(a)).await;
@@ -105,12 +114,28 @@ async fn catalog(client: Arc<Client>, tx: Sender<Update>, inventory: PathBuf) {
             let _ = tx.send(Update::Error(format!("Agents: {e}"))).await;
         }
     }
-    projects(&tx, inventory).await;
+    projects(&tx, inventory, live).await;
 }
 
-async fn projects(tx: &Sender<Update>, inventory: PathBuf) {
+/// Reads `projects.toml` and runs git with optional locks off: no file changes.
+async fn projects(tx: &Sender<Update>, inventory: PathBuf, live: bool) {
+    let names = tokio::task::spawn_blocking(|| {
+        let cfg = skiff_core::config::load().unwrap_or_default();
+        (
+            skiff_client::skipper::name(&cfg),
+            cfg.skiff_agent.skipper_word(),
+        )
+    })
+    .await;
+    if let Ok((main, word)) = names {
+        let _ = tx.send(Update::Names(main, word)).await;
+    }
     let read = tokio::task::spawn_blocking(move || -> Result<(Vec<Project>, Vec<Project>)> {
         let mine = skiff_core::project::list()?;
+        if live {
+            // Every project is the daemon's own: nothing to add.
+            return Ok((mine.into_iter().filter(|p| !p.closed).collect(), Vec::new()));
+        }
         // The person's projects, read only. In test mode this is the temporary HOME's.
         let theirs = skiff_core::config::load_from(&inventory)
             .map(|c| c.projects)
@@ -194,8 +219,16 @@ async fn run(
     tx: Sender<Update>,
     followed: Followed,
     inventory: PathBuf,
+    live: bool,
 ) {
     while let Ok(cmd) = rx.recv().await {
+        // The workspace sends none of these in live mode. Refuse them here too.
+        if live && !matches!(cmd, Command::Projects) {
+            let _ = tx
+                .send(Update::Error("View only: live skiffd".into()))
+                .await;
+            continue;
+        }
         let result = match cmd {
             Command::Resize(id, cols, rows) => client.resize(&id, cols, rows).await,
             Command::Create(spec, split) => open(&client, &tx, &followed, *spec, split).await,
@@ -231,7 +264,7 @@ async fn run(
                 .await
                 {
                     Ok(Ok(p)) => {
-                        projects(&tx, inventory.clone()).await;
+                        projects(&tx, inventory.clone(), live).await;
                         let _ = tx.send(Update::Added(p.path)).await;
                         Ok(())
                     }
@@ -240,7 +273,7 @@ async fn run(
                 }
             }
             Command::Projects => {
-                projects(&tx, inventory.clone()).await;
+                projects(&tx, inventory.clone(), live).await;
                 Ok(())
             }
         };

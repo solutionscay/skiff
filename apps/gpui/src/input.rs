@@ -10,6 +10,9 @@ use std::ops::Range;
 impl Workspace {
     fn type_bytes(&mut self, bytes: Vec<u8>, paste: bool, cx: &mut Context<Self>) {
         let Some(i) = self.active_index() else { return };
+        if !self.takes_keys(&self.screens[i].info.id) {
+            return;
+        }
         let s = &mut self.screens[i];
         if s.exited || bytes.is_empty() {
             return;
@@ -103,6 +106,10 @@ impl Workspace {
     /// The app keys of the desktop keymap that this client has.
     fn app_key(&mut self, key: &str, cx: &mut Context<Self>) {
         let at = gpui::point(gpui::px(300.), gpui::px(56.));
+        // Live mode starts nothing and saves no group.
+        if self.live() && matches!(key, "t" | "o" | "d" | "s") {
+            return;
+        }
         match key {
             // New session: the + menu of the current row's worktree, else the focused pane's.
             "t" => {

@@ -37,8 +37,8 @@ the client starts `target/debug/skiffd` there. The daemon:
 - keeps running when you close the window. Open the client again to see the
   same sessions.
 
-The client never connects to the running Skiff daemon and never changes your
-Skiff files. It reads your `~/.config/skiff/projects.toml` for two things:
+In this mode the client does not connect to the running Skiff daemon (see
+[Live mode](#live-mode)) and does not change your Skiff files. It reads your `~/.config/skiff/projects.toml` for two things:
 
 - the `[agents]` table, which it copies into its private `projects.toml` at
   each start, so custom and enabled agents are the same;
@@ -57,6 +57,37 @@ SKIFF_SOCKET=~/.local/state/skiff-gpui/skiffd.sock target/debug/skiff daemon sto
 ```
 
 The daemon log is `~/.local/state/skiff-gpui/skiffd.log`.
+
+## Live mode
+
+```sh
+target/debug/skiff-gpui --live
+```
+
+The client attaches to the default socket, the one the desktop app uses
+(`$XDG_RUNTIME_DIR/skiff/skiffd.sock`). It drops any `SKIFF_SOCKET`,
+`SKIFF_REAL_STATE`, `SKIFF_CONFIG`, `SKIFF_STATE` and `SKIFF_LEDGER` that it
+inherits. When no daemon answers, it prints the socket and exits with
+status 1. It starts no daemon or watcher and writes no file.
+
+The window title is "Skiff live" and the top bar says "This computer (live
+skiffd)". The tree shows your projects from `projects.toml` (read only),
+the daemon's groups and live sessions, the Admiral above Projects, each
+project Skipper under its project and each fleet Skipper under its fleet
+head. skiffd's `coordinator` and `skipper` marks identify them.
+
+The desktop app and this client share the PTYs, so the client only watches:
+
+- It sends no resize. Each terminal keeps the size the daemon reports and
+  is clipped to the pane.
+- It sends no input. Terminal query replies are dropped.
+- It sends no seen mark. It does not create, end or rename sessions, and it
+  does not save groups. The + buttons, Projects ›, splits, Ctrl+Shift+T, O,
+  D and S are off.
+
+To type into a session, select its pane and push **Type** in the pane head.
+Only that session takes keys and paste, at its current size. **Stop typing**
+or the end of the session takes the keys back.
 
 ## Test mode
 
@@ -106,7 +137,7 @@ support. Check Wayland, macOS, font fallback, IME composition and non-US
 keys separately. The renderer shapes each cell. It lacks terminal mouse
 reporting, extended keyboard protocols and full cursor and text styles.
 
-There is no Skiff agent (Admiral), Skippers list, Mission control, Ledger,
+Admiral and Skippers have tree rows only. There is no Skippers list, Mission control, Ledger,
 remote Host, settings, file tree, changes view, rename, end session, split
 dragging or localization. GPUI is pre-1.0. Keep the lockfile when building.
 The archive dependency still needs an older `libc` for `ENOATTR`.

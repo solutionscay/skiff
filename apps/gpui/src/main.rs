@@ -60,7 +60,13 @@ pub struct Workspace {
     marked: String,
     error: Option<String>,
     socket: String,
-    user_mode: bool,
+    mode: launch::Mode,
+    /// Live mode: the one session that takes keys, after the person picks
+    /// Type on its pane. No other session gets input from this client.
+    typing: Option<String>,
+    /// The Skiff agent's name ("Admiral") and the word for a Skipper.
+    main_name: String,
+    skipper_word: String,
 }
 
 /// Where a session or group lives: a project and one of its worktrees.
@@ -134,8 +140,50 @@ impl Workspace {
             marked: String::new(),
             error: None,
             socket: launch.socket.display().to_string(),
-            user_mode: launch.user_mode,
+            mode: launch.mode,
+            typing: None,
+            main_name: "Admiral".into(),
+            skipper_word: "Skipper".into(),
         }
+    }
+
+    /// The daemon is the running Skiff's: this client only watches it.
+    pub fn live(&self) -> bool {
+        self.mode == launch::Mode::Live
+    }
+
+    /// The session takes this client's keys: always outside live mode, and
+    /// in live mode only the one the person picked Type on.
+    pub fn takes_keys(&self, id: &str) -> bool {
+        !self.live() || self.typing.as_deref() == Some(id)
+    }
+
+    /// The Skiff agent's session, as skiffd marks it.
+    pub fn admiral(&self) -> Option<usize> {
+        self.screens
+            .iter()
+            .position(|s| s.info.coordinator && s.info.state != SessionState::Done)
+    }
+
+    /// A project or fleet Skipper's scope: a project name or `fleet:<name>`.
+    pub fn skipper_scope(s: &SessionInfo) -> Option<&str> {
+        if s.coordinator || s.retiring || s.state == SessionState::Done {
+            return None;
+        }
+        s.skipper.as_deref()
+    }
+
+    /// The session has its own row: the Admiral's above the projects, a
+    /// Skipper's under its project or fleet head.
+    pub fn has_own_row(&self, s: &SessionInfo) -> bool {
+        (s.coordinator && s.state != SessionState::Done) || Self::skipper_scope(s).is_some()
+    }
+
+    /// The Skipper of a project name or a `fleet:<name>` scope.
+    pub fn skipper_of(&self, scope: &str) -> Option<usize> {
+        self.screens
+            .iter()
+            .position(|s| Self::skipper_scope(&s.info) == Some(scope))
     }
 
     fn find(&self, id: &str) -> Option<usize> {
@@ -159,7 +207,8 @@ impl Workspace {
 
     fn upsert(&mut self, info: SessionInfo) {
         // A result that ends in the focused pane is in sight: it is seen.
-        if info.unread && self.active.as_deref() == Some(info.id.as_str()) {
+        // Live mode leaves the mark to the desktop app.
+        if info.unread && !self.live() && self.active.as_deref() == Some(info.id.as_str()) {
             self.send(Command::Seen(info.id.clone()));
         }
         match self.find(&info.id) {
@@ -175,6 +224,9 @@ impl Workspace {
     fn remove(&mut self, id: &str) {
         let Some(i) = self.find(id) else { return };
         self.screens.remove(i);
+        if self.typing.as_deref() == Some(id) {
+            self.typing = None;
+        }
         if self.active.as_deref() == Some(id) {
             // Stay in the group when it still has panes, else the next session.
             let next = self
@@ -201,6 +253,10 @@ impl Workspace {
         match update {
             Update::Error(message) => self.error = Some(message),
             Update::Agents(a) => self.agents = Some(a),
+            Update::Names(main, word) => {
+                self.main_name = main;
+                self.skipper_word = word;
+            }
             Update::Projects(mine, theirs) => {
                 self.project_terms.clear();
                 for p in &mine {
@@ -345,7 +401,7 @@ impl Workspace {
                 self.group = None;
             }
         }
-        if self.screens[i].info.unread {
+        if self.screens[i].info.unread && !self.live() {
             self.send(Command::Seen(id.to_owned()));
         }
     }
@@ -469,6 +525,10 @@ impl Workspace {
     }
 
     fn open_menu(&mut self, menu: Menu, at: Point<Pixels>) {
+        // Both menus start sessions or add projects: live mode has neither.
+        if self.live() {
+            return;
+        }
         self.menu = Some((menu, at, 0));
     }
 
@@ -481,6 +541,9 @@ impl Workspace {
 
     /// Start Shell or an agent in `cwd`, as the desktop app's newSession does.
     fn start(&mut self, cwd: PathBuf, agent: Option<AgentInfo>, split: Option<SplitDir>) {
+        if self.live() {
+            return;
+        }
         let (cols, rows) = self
             .active_index()
             .map(|i| (self.screens[i].term_size().0, self.screens[i].term_size().1))
@@ -667,7 +730,14 @@ const FONTS: &[&[u8]] = &[
 ];
 
 fn main() -> anyhow::Result<()> {
-    let launch = launch::prepare()?;
+    let launch = match launch::prepare() {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("skiff-gpui: {e:#}");
+            std::process::exit(1);
+        }
+    };
+    let live = launch.mode == launch::Mode::Live;
     if let Some(pid) = launch.started {
         eprintln!(
             "skiff-gpui: started skiffd {pid} on {}",
@@ -678,6 +748,7 @@ fn main() -> anyhow::Result<()> {
     let (connection, updates) = runtime.block_on(daemon::connect(
         launch.socket.clone(),
         launch.inventory.clone(),
+        live,
     ))?;
     Application::new()
         .with_assets(icons::Assets)
@@ -700,10 +771,17 @@ fn main() -> anyhow::Result<()> {
                         cx,
                     ))),
                     titlebar: Some(TitlebarOptions {
-                        title: Some("Skiff".into()),
+                        title: Some(if live { "Skiff live" } else { "Skiff" }.into()),
                         ..Default::default()
                     }),
-                    app_id: Some("skiff-gpui".into()),
+                    app_id: Some(
+                        if live {
+                            "skiff-gpui-live"
+                        } else {
+                            "skiff-gpui"
+                        }
+                        .into(),
+                    ),
                     ..Default::default()
                 },
                 move |window, cx| {

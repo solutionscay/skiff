@@ -19,6 +19,9 @@ const EDGE: f32 = 12.;
 const IN_PROJECT: f32 = 40.;
 const IN_WORKTREE: f32 = 62.;
 const NESTED: f32 = 22.;
+/// Admiral: a 60px row with a 40px face. A project or fleet Skipper: 34px.
+const ADMIRAL_ROW: f32 = 60.;
+const SKIPPER_ROW: f32 = 34.;
 
 pub fn rgba_of(c: u32, a: f32) -> Hsla {
     let mut h: Hsla = rgb(c).into();
@@ -73,7 +76,10 @@ impl Workspace {
             .flat_map(|g| g.layout.sessions())
             .collect();
 
-        list = list.child(self.head("projects-head", "Projects", true, cx));
+        if let Some(i) = self.admiral() {
+            list = list.child(self.crew_row(i, EDGE, true, cx));
+        }
+        list = list.child(self.head("projects-head", "Projects", !self.live(), cx));
         let mut sections: Vec<(Option<String>, Vec<usize>)> = vec![(None, Vec::new())];
         for (i, p) in self.projects.iter().enumerate() {
             match &p.fleet {
@@ -92,6 +98,9 @@ impl Workspace {
                     false,
                     cx,
                 ));
+                if let Some(i) = self.skipper_of(&format!("fleet:{name}")) {
+                    list = list.child(self.crew_row(i, EDGE, false, cx));
+                }
             }
             for pi in projects {
                 list = list.children(self.project_rows(pi, &placed_groups, &grouped, cx));
@@ -102,7 +111,7 @@ impl Workspace {
         let other: Vec<usize> = (0..self.screens.len())
             .filter(|&i| {
                 let s = &self.screens[i].info;
-                self.session_place(s).is_none() && !grouped.contains(&s.id)
+                self.session_place(s).is_none() && !grouped.contains(&s.id) && !self.has_own_row(s)
             })
             .collect();
         if !other.is_empty() || !other_groups.is_empty() {
@@ -197,14 +206,18 @@ impl Workspace {
                 .filter(|&i| {
                     let s = &self.screens[i].info;
                     !grouped.contains(&s.id)
+                        && !self.has_own_row(s)
                         && self
                             .session_place(s)
                             .is_some_and(|pl| pl.project == pi && pl.worktree == wi)
                 })
                 .collect()
         };
-        let has_children =
-            !bare || !sessions_in(0).is_empty() || placed_groups.iter().any(|(gp, ..)| *gp == pi);
+        let skipper = self.skipper_of(&p.name);
+        let has_children = !bare
+            || skipper.is_some()
+            || !sessions_in(0).is_empty()
+            || placed_groups.iter().any(|(gp, ..)| *gp == pi);
         let mut rows = Vec::new();
 
         let badge = div()
@@ -220,7 +233,10 @@ impl Workspace {
             .font_weight(FontWeight::MEDIUM)
             .text_color(rgb(pc))
             .child(p.short.clone());
-        let launch_target = wts.first().map(|w| (w.path.clone(), crate::start_in(w)));
+        let launch_target = wts
+            .first()
+            .filter(|_| !self.live())
+            .map(|w| (w.path.clone(), crate::start_in(w)));
         let group_name = SharedString::from(format!("prow-{}", p.name));
         let row = div()
             .id(SharedString::from(key.clone()))
@@ -336,6 +352,10 @@ impl Workspace {
         if !open {
             return rows;
         }
+        // The project Skipper sits first under its project, in the worktree column.
+        if let Some(i) = skipper {
+            rows.push(self.crew_row(i, IN_PROJECT, false, cx));
+        }
         for (wi, w) in wts.iter().enumerate() {
             let indent = if bare { IN_PROJECT } else { IN_WORKTREE };
             if !bare {
@@ -368,6 +388,7 @@ impl Workspace {
         });
         let group_name = SharedString::from(format!("wt-{key}"));
         let (cwd, title, project) = (w.path.clone(), crate::start_in(w), p.name.clone());
+        let live = self.live();
         div()
             .id(SharedString::from(format!("wt:{key}")))
             .group(group_name.clone())
@@ -410,7 +431,8 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .when(!current, |d| {
+                    .when(live, |d| d.invisible())
+                    .when(!current && !live, |d| {
                         d.invisible().group_hover(group_name, |s| s.visible())
                     })
                     .hover(|s| s.bg(t.hover()))
@@ -571,6 +593,112 @@ impl Workspace {
                     d.font_weight(FontWeight::MEDIUM)
                 })
                 .child(screen.name()),
+        )
+        .children(self.state_mark(s))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.show_session(&id);
+            window.focus(&this.focus);
+            cx.notify();
+        }))
+        .into_any_element()
+    }
+
+    /// The Admiral's row (`admiral`) or a project or fleet Skipper's: a face
+    /// with the agent glyph, the name, and the agent and state on a second
+    /// line for the Admiral.
+    fn crew_row(&self, i: usize, indent: f32, admiral: bool, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.tokens;
+        let screen = &self.screens[i];
+        let s = &screen.info;
+        let id = s.id.clone();
+        let current = self.current.as_deref() == Some(format!("session:{id}").as_str());
+        let on_screen = self.active.as_deref() == Some(id.as_str());
+        let waiting = s.state == SessionState::Waiting;
+        let kind = icons::agent_kind(s);
+        let (height, face) = if admiral {
+            (ADMIRAL_ROW, 40.)
+        } else {
+            (SKIPPER_ROW, 24.)
+        };
+        let name = if admiral {
+            self.main_name.clone()
+        } else {
+            self.skipper_word.clone()
+        };
+        let state = match s.state {
+            SessionState::Waiting => "Needs you",
+            SessionState::Working => "Working",
+            SessionState::Idle => "Idle",
+            SessionState::Done => "Done",
+        };
+        let mut row = div()
+            .id(SharedString::from(format!("session:{id}")))
+            .h(px(height))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .pl(px(indent))
+            .pr(px(16.))
+            .cursor_pointer();
+        row = if waiting {
+            row.bg(rgb(t.waiting_bg))
+                .border_l_2()
+                .border_color(rgb(t.waiting))
+                .pl(px(indent - 2.))
+        } else if current {
+            row.bg(rgb(t.sel))
+                .border_l_2()
+                .border_color(rgb(t.sel_bar))
+                .pl(px(indent - 2.))
+        } else if on_screen {
+            row.border_l_2()
+                .border_color(rgb(t.sel_bar))
+                .pl(px(indent - 2.))
+                .hover(|st| st.bg(t.hover()))
+        } else {
+            row.hover(|st| st.bg(t.hover()))
+        };
+        let color = icons::agent_color(kind);
+        row.child(
+            div()
+                .size(px(face))
+                .flex_none()
+                .rounded(px(if admiral { 8. } else { 6. }))
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(rgba_of(color, 0.14))
+                .child(
+                    svg()
+                        .path(icons::path(kind))
+                        .size(px(face / 2.))
+                        .text_color(rgb(color)),
+                ),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(if admiral { 14. } else { 13. }))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(if waiting { t.waiting_text } else { t.text }))
+                        .child(name),
+                )
+                .when(admiral, |d| {
+                    d.child(
+                        div()
+                            .truncate()
+                            .text_size(px(11.))
+                            .text_color(rgb(t.text_3))
+                            .child(format!("{kind} · {state}")),
+                    )
+                }),
         )
         .children(self.state_mark(s))
         .on_click(cx.listener(move |this, _, window, cx| {
