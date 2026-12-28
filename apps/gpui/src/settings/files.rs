@@ -103,6 +103,10 @@ pub(super) fn local(ms: u64) -> Local {
 /// `clockTime`: "2:05 PM".
 pub(super) fn clock_time(ms: u64) -> String {
     let l = local(ms);
+    // Settings › Appearance › Clock.
+    if !crate::timeset::hour12() {
+        return format!("{:02}:{:02}", l.hour, l.min);
+    }
     let hour = match l.hour % 12 {
         0 => 12,
         h => h,

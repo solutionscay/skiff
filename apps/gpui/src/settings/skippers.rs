@@ -768,6 +768,7 @@ impl Workspace {
             at,
             lit: counts.iter().position(|n| *n > 0).unwrap_or(0),
             pc: self.project_color(None),
+            ..Default::default()
         });
     }
 
@@ -877,6 +878,7 @@ impl Workspace {
             at,
             lit: 0,
             pc: self.project_color(None),
+            ..Default::default()
         });
     }
 

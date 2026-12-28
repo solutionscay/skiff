@@ -439,7 +439,7 @@ impl Workspace {
 
     /// A pick in the Avatar finish picker.
     pub fn pick_appearance(&mut self, key: &str, value: &str, cx: &mut Context<Self>) {
-        if key != FINISH {
+        if self.look_pick(key, value, cx) || key != FINISH {
             return;
         }
         let finish = Finish::parse(value).as_str().to_owned();
@@ -972,11 +972,13 @@ impl Workspace {
             return rows;
         };
         let width = (f32::from(window.viewport_size().width) - NAV_WIDTH).max(CARD_MIN);
+        rows.extend(self.look_rows(cx));
         rows.push(self.look_finish_row(a, width, cx));
         if let Some(e) = a.error.as_deref() {
             rows.push(self.set_error(e));
         }
-        rows.push(self.set_band("App theme", "", Vec::new()));
+        rows.push(self.look_theme_band(cx));
+        rows.push(self.look_glass(cx));
         // A color matches by its name; every word of the search must match.
         let query = self.input_text(SEARCH).to_lowercase();
         let words: Vec<&str> = query.split_whitespace().collect();

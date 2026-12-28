@@ -1,15 +1,18 @@
 mod daemon;
 mod face;
 mod field;
+mod glass;
 mod icons;
 mod input;
 mod inputs;
 mod launch;
+mod menubar;
 mod screen;
 mod settings;
 mod side;
 mod store;
 mod theme;
+mod timeset;
 mod tree;
 mod ui;
 mod view;
@@ -98,7 +101,26 @@ pub struct Workspace {
     avatar_finish: face::Finish,
     focus: FocusHandle,
     face: Font,
-    width: Pixels,
+    /// The app's terminal text size, in px.
+    font_px: f32,
+    /// The session shown before this one, for Back.
+    previous: Option<String>,
+    /// Settings › Appearance: the time zone, the clock, the menu layout as
+    /// set and as this window took it, and the glass as set.
+    time_zone: Option<String>,
+    clock: Option<String>,
+    menu_set: Option<String>,
+    menu_now: String,
+    glass_set: Option<u8>,
+    /// The Glass slider's track on screen, and a drag on it.
+    slider_at: Option<Bounds<Pixels>>,
+    slider_drag: bool,
+    /// The picture under the glass, for the theme it was drawn for.
+    ground: std::cell::RefCell<Option<(String, std::sync::Arc<Image>)>>,
+    /// How many theme overrides "Apply app theme to workspace" cleared.
+    themes_cleared: Option<usize>,
+    /// The F1 sheet or About Skiff.
+    info: Option<menubar::Info>,
     dragging: Option<String>,
     /// A pane divider under the pointer's press: the split's path in the
     /// group's layout ("a" and "b" from the root), and its box on screen.
@@ -167,9 +189,16 @@ impl Workspace {
         window.focus(&focus);
         let fonts = window.text_system();
         let face = font("JetBrains Mono");
-        let width = fonts
-            .ch_advance(fonts.resolve_font(&face), px(screen::FONT_SIZE))
-            .unwrap_or(px(8.4));
+        // This client's own look, from its client.toml.
+        let look = skiff_core::config::client::load()
+            .map(|c| c.appearance)
+            .unwrap_or_default();
+        timeset::apply(look.time_zone.as_deref(), look.clock.as_deref());
+        let menu_now = look
+            .menu_layout
+            .clone()
+            .unwrap_or_else(|| menubar::auto_layout().to_owned());
+        let _ = fonts;
         cx.spawn(async move |this, cx| {
             while let Ok(update) = updates.recv().await {
                 if this
@@ -253,8 +282,8 @@ impl Workspace {
             input_at: Default::default(),
             input_drag: None,
             back: (Keys::Terminal, None),
-            tokens: theme::tokens(app.as_ref().unwrap_or(&theme::default_theme())),
-            app_tokens: theme::tokens(app.as_ref().unwrap_or(&theme::default_theme())),
+            tokens: app.as_ref().map_or(theme::HARBOR, theme::tokens),
+            app_tokens: app.as_ref().map_or(theme::HARBOR, theme::tokens),
             app_term: theme::term_colors(app.as_ref().unwrap_or(&theme::default_theme())),
             app_signature: theme::signature(app.as_ref().unwrap_or(&theme::default_theme())),
             avatars: HashMap::new(),
@@ -265,7 +294,18 @@ impl Workspace {
             themes: HashMap::new(),
             focus,
             face,
-            width,
+            font_px: look.font_size.map_or(screen::FONT_SIZE, f32::from),
+            previous: None,
+            time_zone: look.time_zone.clone(),
+            clock: look.clock.clone(),
+            menu_set: look.menu_layout.clone(),
+            menu_now,
+            glass_set: look.glass,
+            slider_at: None,
+            slider_drag: false,
+            ground: Default::default(),
+            themes_cleared: None,
+            info: None,
             dragging: None,
             divider: None,
             marked: String::new(),
@@ -622,6 +662,9 @@ impl Workspace {
         let Some(i) = self.find(id) else { return };
         self.marked.clear();
         self.dragging = None;
+        if self.active.as_deref() != Some(id) {
+            self.previous = self.active.clone();
+        }
         self.active = Some(id.to_owned());
         if let Some(pl) = self.session_place(&self.screens[i].info) {
             self.selected_project = Some(self.projects[pl.project].name.clone());

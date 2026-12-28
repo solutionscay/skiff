@@ -13,7 +13,10 @@ use crate::theme::TermColors;
 
 /// The desktop terminal: 14px JetBrains Mono, line height 1.3.
 pub const FONT_SIZE: f32 = 14.;
-pub const HEIGHT: f32 = 18.;
+/// The line height of a text size: 1.3 times it, on a whole pixel.
+pub fn line_of(size: f32) -> f32 {
+    (size * 1.3).round()
+}
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct GridSize(pub u16, pub u16);
@@ -38,6 +41,11 @@ pub struct Screen {
     pub requested: Option<GridSize>,
     pub exited: bool,
     pub wheel: f32,
+    /// This pane's own text size. `None`: the app's.
+    pub own_px: Option<f32>,
+    /// The text size and the cell width the pane is drawn with.
+    pub px: f32,
+    pub cell: Pixels,
     pub timer: Option<std::time::Instant>,
 }
 
@@ -53,6 +61,9 @@ impl Screen {
             requested: None,
             exited: false,
             wheel: 0.,
+            own_px: None,
+            px: FONT_SIZE,
+            cell: px(8.4),
             timer: None,
         }
     }
@@ -98,10 +109,16 @@ impl Screen {
         }
     }
 
-    pub fn hit(&self, pos: Point<Pixels>, width: Pixels) -> (CellPoint, Side) {
+    /// The height of one line of the pane.
+    pub fn line(&self) -> f32 {
+        line_of(self.px)
+    }
+
+    pub fn hit(&self, pos: Point<Pixels>) -> (CellPoint, Side) {
+        let width = self.cell;
         let p = pos - self.bounds.origin;
         let x = (p.x / width).clamp(0., self.term.columns() as f32 - 0.001);
-        let y = ((p.y / px(HEIGHT)) as usize).min(self.term.screen_lines() - 1);
+        let y = ((p.y / px(self.line())) as usize).min(self.term.screen_lines() - 1);
         let side = if x.fract() < 0.5 {
             Side::Left
         } else {
@@ -120,13 +137,13 @@ impl Screen {
         &mut self,
         active: bool,
         font: &Font,
-        width: Pixels,
         colors: &TermColors,
         window: &mut Window,
         cx: &mut App,
     ) {
+        let (width, text_px) = (self.cell, self.px);
         let content = self.term.renderable_content();
-        let height = px(HEIGHT);
+        let height = px(line_of(text_px));
         for item in content.display_iter {
             let flags = item.flags;
             if flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
@@ -225,7 +242,7 @@ impl Screen {
             };
             let line = window
                 .text_system()
-                .shape_line(text.into(), px(FONT_SIZE), &[run], None);
+                .shape_line(text.into(), px(text_px), &[run], None);
             let _ = line.paint(origin, height, window, cx);
         }
     }

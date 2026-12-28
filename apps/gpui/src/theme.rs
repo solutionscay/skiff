@@ -135,7 +135,7 @@ fn readable(c: u32, on: &[u32], ratio: f64) -> u32 {
 }
 
 /// The app theme: Settings › Appearance in `client.toml`. `None`: no theme
-/// is set, and the app wears the default theme.
+/// is set, and the app wears Harbor.
 pub fn app_theme(client_toml: Option<std::path::PathBuf>) -> Option<TerminalTheme> {
     let id = client_toml
         .filter(|p| p.exists())
@@ -159,6 +159,37 @@ pub fn default_theme() -> TerminalTheme {
 pub fn signature(t: &TerminalTheme) -> String {
     t.main_color.clone().unwrap_or_else(|| t.foreground.clone())
 }
+
+/// Harbor: the stylesheet's own colors (`styles/tokens.css`). The app wears
+/// them while `[appearance] theme` is absent.
+pub const HARBOR: Tokens = Tokens {
+    bg: 0x0f1216,
+    bg_deep: 0x0b0e12,
+    bg_panel: 0x13171c,
+    bg_raised: 0x1b2129,
+    rule: 0x232a33,
+    rule_strong: 0x2f3742,
+    frame: 0x0b0e12,
+    head: 0x0f1217,
+    item: 0x13171c,
+    sel_bar: 0xe6e8eb,
+    text: 0xe6e8eb,
+    text_2: 0xc3c9d1,
+    text_3: 0x9aa3ae,
+    text_dim: 0x7d8794,
+    working: 0x6b9cff,
+    waiting: 0xffb454,
+    waiting_text: 0xffcf8a,
+    waiting_bg: 0x2a1f0e,
+    done: 0x9aa3ae,
+    error: 0xff8a80,
+    error_text: 0xffb3b3,
+    danger: 0x7a2a2e,
+    danger_text: 0xffe0e0,
+    ok: 0x7ee0cb,
+    project_default: 0xb69cff,
+    light: false,
+};
 
 pub fn find(id: &str) -> Option<TerminalTheme> {
     skiff_core::theme::list().into_iter().find(|t| t.id == id)

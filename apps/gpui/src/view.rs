@@ -10,13 +10,7 @@ use skiff_core::{
     session::SessionState,
 };
 
-use crate::{
-    Keys, Menu, Workspace,
-    daemon::Command,
-    icons,
-    screen::{self, GridSize},
-    tree::rgba_of,
-};
+use crate::{Keys, Menu, Workspace, daemon::Command, icons, screen::GridSize, tree::rgba_of};
 
 /// The pane head; the terminal keeps 8px above and below, 16px at the sides.
 const HEAD: f32 = 40.;
@@ -97,7 +91,7 @@ impl Workspace {
             .flex_none()
             .flex()
             .items_center()
-            .bg(rgb(t.frame))
+            .bg(self.panel(t.frame))
             .border_b_1()
             .border_color(rgb(t.rule))
             .child(
@@ -134,6 +128,9 @@ impl Workspace {
                         format!("This computer ({})", self.host)
                     }),
             )
+            .when(self.menu_now != "menu-bar", |d| {
+                d.child(self.menu_button(cx))
+            })
             .child(
                 crate::ui::bar_button("open-settings", "gear", t.text_3, t.btn_fill())
                     .tooltip(|_, cx| cx.new(|_| crate::tree::Tip("Settings".into())).into())
@@ -189,7 +186,7 @@ impl Workspace {
             .gap(px(20.))
             .px(px(16.))
             .overflow_hidden()
-            .bg(rgb(t.frame))
+            .bg(self.panel(t.frame))
             .border_t_1()
             .border_color(rgb(t.rule))
             .text_size(px(12.))
@@ -249,12 +246,20 @@ impl Workspace {
                     // Live mode: the desktop app owns the PTY size. The grid
                     // keeps the size of the daemon's snapshot, clipped to the pane.
                     let live = this.live();
-                    let width = this.width;
+                    // The pane's own text size, else the app's, and its cell width.
+                    let face = this.face.clone();
+                    let size = this.screens[i].own_px.unwrap_or(this.font_px);
+                    let fonts = window.text_system();
+                    let width = fonts
+                        .ch_advance(fonts.resolve_font(&face), px(size))
+                        .unwrap_or(px(size * 0.6));
                     let screen = &mut this.screens[i];
                     screen.bounds = bounds;
+                    screen.px = size;
+                    screen.cell = width;
                     let size = GridSize(
                         ((bounds.size.width / width) as u16).max(2),
-                        ((bounds.size.height / px(screen::HEIGHT)) as u16).max(1),
+                        ((bounds.size.height / px(screen.line())) as u16).max(1),
                     );
                     if !live && !screen.exited && screen.requested != Some(size) {
                         screen.term.resize(size);
@@ -266,12 +271,10 @@ impl Workspace {
                         ));
                     }
                     let colors = colors.clone();
-                    let face = this.face.clone();
                     let screen = &mut this.screens[i];
                     screen.paint(
                         active && this.keys == Keys::Terminal,
                         &face,
-                        width,
                         &colors,
                         window,
                         cx,
@@ -288,12 +291,12 @@ impl Workspace {
                         };
                         let line = window.text_system().shape_line(
                             text.into(),
-                            px(screen::FONT_SIZE),
+                            px(this.screens[i].px),
                             &[run],
                             None,
                         );
                         let origin = this.screens[i].caret.origin;
-                        let height = px(screen::HEIGHT);
+                        let height = px(this.screens[i].line());
                         let _ = line.paint_background(origin, height, window, cx);
                         let _ = line.paint(origin, height, window, cx);
                     }
@@ -336,7 +339,8 @@ impl Workspace {
             .items_center()
             .gap(px(10.))
             .pl(px(16.))
-            .bg(rgb(head_bg))
+            // On the glass, the terminal's ground shows behind the head.
+            .when(waiting || self.glass_level() == 0, |d| d.bg(rgb(head_bg)))
             .text_size(px(12.))
             .text_color(rgb(t.text_2))
             .child(
@@ -463,7 +467,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .bg(rgb(pane_bg))
+            .bg(self.pane_fill(pane_bg))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, e: &MouseDownEvent, window, cx| {
@@ -473,11 +477,10 @@ impl Workspace {
                     this.current = Some(format!("session:{down_id}"));
                     this.keys = Keys::Terminal;
                     window.focus(&this.focus);
-                    let width = this.width;
                     let Some(i) = this.find(&down_id) else { return };
                     let screen = &mut this.screens[i];
                     if screen.bounds.contains(&e.position) {
-                        let (p, side) = screen.hit(e.position, width);
+                        let (p, side) = screen.hit(e.position);
                         let ty = match e.click_count {
                             2 => SelectionType::Semantic,
                             3 => SelectionType::Lines,
@@ -502,7 +505,8 @@ impl Workspace {
                     return;
                 };
                 let s = &mut this.screens[i];
-                s.wheel += e.delta.pixel_delta(px(screen::HEIGHT)).y / px(screen::HEIGHT);
+                let line = px(s.line());
+                s.wheel += e.delta.pixel_delta(line).y / line;
                 let lines = s.wheel.trunc() as i32;
                 s.wheel -= lines as f32;
                 s.term.scroll_display(Scroll::Delta(lines));
@@ -808,7 +812,7 @@ impl Workspace {
             .items_center()
             .justify_center()
             .gap(px(16.))
-            .bg(rgb(t.bg_deep))
+            .bg(self.pane_fill(t.bg_deep))
             .text_center();
         let project = self.current_project().map(|pi| &self.projects[pi]);
         let main = project.and_then(|p| {
@@ -1222,7 +1226,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .bg(rgb(t.bg_deep))
+            .bg(self.pane_fill(t.bg_deep))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| {
@@ -1328,7 +1332,8 @@ impl Workspace {
         if self.modes_on() {
             (w, h)
         } else {
-            ((w - 284.).max(0.), (h - 80.).max(0.))
+            let bar = if self.menu_now == "menu-bar" { 28. } else { 0. };
+            ((w - 284.).max(0.), (h - 80. - bar).max(0.))
         }
     }
 
@@ -1696,7 +1701,14 @@ impl Render for Workspace {
                 let origin = if self.modes_on() {
                     point(px(0.), px(0.))
                 } else {
-                    point(px(284.), px(48.))
+                    point(
+                        px(284.),
+                        px(if self.menu_now == "menu-bar" {
+                            76.
+                        } else {
+                            48.
+                        }),
+                    )
                 };
                 let at = Bounds::new(origin, size(px(w), px(h)));
                 self.layout(&g.layout.clone(), "", at, cx)
@@ -1704,8 +1716,11 @@ impl Render for Workspace {
             (None, None, Some(i)) => self.pane(i, cx),
             (None, None, None) => self.welcome(cx),
         };
+        let covered = self.settings.is_some() && self.glass_level() > 0;
+        let bar = chrome && self.menu_now == "menu-bar";
+        let info = self.info_view(window, cx);
         let menu = self.menu_view(cx);
-        let ctx = self.ctx_view(cx);
+        let ctx = self.ctx_view(window, cx);
         let confirm = self.confirm_view(cx);
         let palette = self.palette_view(window, cx);
         let settings = self.settings_view(window, cx);
@@ -1734,13 +1749,18 @@ impl Render for Workspace {
             }))
             .flex()
             .flex_col()
-            .bg(rgb(t.bg_deep))
+            .when(self.glass_level() == 0, |d| d.bg(rgb(t.bg_deep)))
+            .children(self.ground_el())
             .text_color(rgb(t.text))
             .text_size(px(13.))
             .font_family("Inter")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, window, cx| {
+                if e.dragging() && this.slider_drag {
+                    this.look_slide(e.position, cx);
+                    return cx.notify();
+                }
                 if e.dragging() && this.input_drag.is_some() {
                     this.input_drag_to(e.position, window);
                     return cx.notify();
@@ -1752,9 +1772,8 @@ impl Render for Workspace {
                 if e.dragging()
                     && let Some(i) = this.dragging.as_deref().and_then(|id| this.find(id))
                 {
-                    let width = this.width;
                     let s = &mut this.screens[i];
-                    let (p, side) = s.hit(e.position, width);
+                    let (p, side) = s.hit(e.position);
                     if let Some(selection) = &mut s.term.selection {
                         selection.update(p, side)
                     }
@@ -1766,12 +1785,14 @@ impl Render for Workspace {
                 cx.listener(|this, _, _, cx| {
                     this.dragging = None;
                     this.input_drag = None;
+                    this.slider_drag = false;
                     if this.divider.is_some() {
                         this.drop_divider();
                         cx.notify();
                     }
                 }),
             )
+            .when(bar, |d| d.child(self.menu_bar(cx)))
             .when(chrome, |d| d.child(self.top_bar(window, cx)))
             .child(
                 div()
@@ -1779,8 +1800,19 @@ impl Render for Workspace {
                     .flex_1()
                     .min_h_0()
                     .relative()
-                    .when(chrome, |d| d.child(self.render_tree(window, cx)))
-                    .child(div().flex_1().min_w_0().bg(rgb(t.bg_deep)).child(area))
+                    // A page over the panes is glass too: what it covers goes.
+                    .when(chrome && !covered, |d| {
+                        d.child(self.render_tree(window, cx))
+                    })
+                    .when(!covered, |d| {
+                        d.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .when(self.glass_level() == 0, |d| d.bg(rgb(t.bg_deep)))
+                                .child(area),
+                        )
+                    })
                     // Settings covers the side panel and the terminal.
                     .children(settings),
             )
@@ -1818,6 +1850,7 @@ impl Render for Workspace {
             })
             .children(ctx)
             .children(palette)
+            .children(info)
             .children(confirm)
     }
 }

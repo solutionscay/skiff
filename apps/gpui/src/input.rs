@@ -45,8 +45,18 @@ impl Workspace {
         // What is open over the window keeps the keys until it closes.
         if self.confirm.is_some() {
             self.confirm_key(&key, window, cx);
-        } else if self.ctx.is_some() {
+        } else if let Some(menu) = &self.ctx {
+            // A list that filters takes a typed character as text.
+            let typed = key.chars().count() == 1 && !m.control && !m.alt && !m.platform;
+            if menu.filter && typed {
+                return;
+            }
             self.ctx_key(&key, shortcut, window, cx);
+        } else if self.info.is_some() {
+            // The F1 sheet: Esc or F1 closes it, and its search takes the rest.
+            if !self.info_key(&key) && !self.input_key(&key, m, window, cx) {
+                return;
+            }
         } else if self.palette.is_some() && shortcut && key == "p" {
             self.toggle_palette();
         } else if self.input_focus.is_some() {
@@ -86,7 +96,25 @@ impl Workspace {
         let k = &e.keystroke;
         let m = k.modifiers;
         let key = key.to_owned();
-        if key == "f6" && !m.control && !m.alt && !m.platform {
+        let plain = !m.control && !m.alt && !m.platform;
+        // Shift can change a key's character and leave the Shift flag off.
+        let sized = match key.as_str() {
+            "=" | "+" => Some(1),
+            "-" | "_" => Some(-1),
+            "0" | ")" => Some(0),
+            _ => None,
+        };
+        if key == "f1" && plain {
+            self.open_info(crate::menubar::Info::Keys);
+        } else if key == "menu" && plain || key == "f10" && m.shift && !m.control {
+            // The Menu key and Shift+F10: the menu of the highlighted row.
+            self.row_menu_key();
+        } else if let Some(step) = sized.filter(|_| {
+            m.control
+                && (m.shift || key.len() == 1 && !key.as_bytes()[0].is_ascii_digit() || shortcut)
+        }) {
+            self.font_key(step, m.alt, cx);
+        } else if key == "f6" && !m.control && !m.alt && !m.platform {
             self.cycle_region();
         } else if m.control && !m.alt && key == "<" {
             // Ctrl+Shift+comma, when Shift changes the key's character.
@@ -101,7 +129,8 @@ impl Workspace {
                 (
                     false,
                     "t" | "o" | "j" | "d" | "s" | "e" | "w" | "enter" | "up" | "down" | "left"
-                    | "right" | "home" | "c" | "v" | "p" | "r" | "k" | "," | "<" | "q",
+                    | "right" | "home" | "c" | "v" | "p" | "r" | "k" | "," | "<" | "q" | "m" | "b"
+                    | "l",
                 ) => self.app_key(&key, window, cx),
                 // Maximize shows one pane: the pane keys do nothing.
                 (true, "left" | "right" | "up" | "down") if self.maximized.is_some() => {}
@@ -364,6 +393,18 @@ impl Workspace {
                 }
             }
             "p" => self.toggle_palette(),
+            "m" => self.row_menu_key(),
+            // Back to the last session.
+            "b" => {
+                if let Some(id) = self.previous.clone().filter(|id| self.find(id).is_some()) {
+                    self.show_session(&id);
+                    self.keys = Keys::Terminal;
+                }
+            }
+            "l" => self.run(crate::ui::Act::Admiral, window, cx),
+            "=" => self.font_key(1, false, cx),
+            "-" => self.font_key(-1, false, cx),
+            "0" => self.font_key(0, false, cx),
             "r" => self.rename_key(),
             "k" => self.end_key(window, cx),
             "," | "<" => self.open_settings(cx),
@@ -375,6 +416,45 @@ impl Workspace {
             _ => return,
         }
         cx.notify();
+    }
+
+    /// Bigger, smaller or reset text. `app`: every terminal, and the size is
+    /// kept. Else the pane of the highlighted or focused session only.
+    pub fn font_key(&mut self, step: i32, app: bool, cx: &mut Context<Self>) {
+        const DEFAULT: f32 = crate::screen::FONT_SIZE;
+        if app {
+            self.font_px = match step {
+                0 => DEFAULT,
+                s => (self.font_px + s as f32).clamp(8., 32.),
+            };
+            if !self.live() {
+                let size = (self.font_px != DEFAULT).then_some(self.font_px as u8);
+                self.bg(
+                    cx,
+                    move || skiff_core::config::set_font_size(size).map_err(|e| e.to_string()),
+                    |this, result, _| {
+                        if let Err(e) = result {
+                            this.error = Some(e);
+                        }
+                    },
+                );
+            }
+            return;
+        }
+        let id = self
+            .current
+            .as_deref()
+            .and_then(|c| c.strip_prefix("session:"))
+            .map(str::to_owned)
+            .or_else(|| self.active.clone());
+        let Some(i) = id.and_then(|id| self.find(&id)) else {
+            return;
+        };
+        let now = self.screens[i].own_px.unwrap_or(self.font_px);
+        self.screens[i].own_px = match step {
+            0 => None,
+            s => Some((now + s as f32).clamp(8., 32.)),
+        };
     }
 
     /// `landOn`: a row becomes the current one. A session opens and its
@@ -595,8 +675,13 @@ impl EntityInputHandler for Workspace {
         cx: &mut Context<Self>,
     ) {
         self.marked.clear();
-        if self.confirm.is_some() || self.ctx.is_some() {
+        if self.confirm.is_some() {
             return;
+        }
+        // A list that filters takes typed text.
+        if let Some(menu) = &mut self.ctx {
+            menu.typed(text);
+            return cx.notify();
         }
         if self.input_typed(text, cx) {
             return cx.notify();

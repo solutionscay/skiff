@@ -922,6 +922,7 @@ impl Workspace {
             at,
             lit,
             pc,
+            ..Default::default()
         });
     }
 

@@ -8,6 +8,7 @@ mod disk;
 mod files;
 mod hosts;
 pub mod kit;
+mod look;
 mod open_with;
 mod schedules;
 mod sessions;
@@ -337,7 +338,12 @@ impl Workspace {
             .flex()
             .flex_col()
             .overflow_y_scroll()
-            .bg(rgb(t.item))
+            // On the glass a list is a wash over its page, not a ground of its own.
+            .bg(if self.glass_level() > 0 {
+                crate::tree::rgba_of(t.text, 0.03)
+            } else {
+                rgb(t.item).into()
+            })
             .border_r_1()
             .border_color(rgb(t.rule))
             .child(
@@ -387,7 +393,7 @@ impl Workspace {
                     },
                 ))
                 .flex()
-                .bg(rgb(t.bg))
+                .bg(self.panel(t.bg))
                 .child(nav)
                 .child(
                     div()

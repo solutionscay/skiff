@@ -239,6 +239,7 @@ const ICONS: &[(&str, &str, &str)] = &[
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 5">"##,
         r##"<path d="M0 0h10L5 5z" fill="#000"/>"##,
     ),
+    ("menu", LUCIDE, r##"<path d="M4 6h16M4 12h16M4 18h16"/>"##),
     ("x", LUCIDE, r##"<path d="M6 6l12 12M18 6L6 18"/>"##),
     (
         "memory",

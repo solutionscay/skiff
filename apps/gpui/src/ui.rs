@@ -42,6 +42,11 @@ pub enum Act {
     Show(String),
     Worktree(String, PathBuf),
     Settings,
+    /// The F1 sheet, and About Skiff.
+    Shortcuts,
+    About,
+    /// A menu of the menu bar, by its name.
+    BarMenu(&'static str),
     /// A pick in a Settings picker: its key and the picked value.
     Pick(String, String),
     /// A page of Settings.
@@ -68,10 +73,13 @@ pub struct Item {
 
 pub enum Entry {
     Head(String),
+    /// A 1px rule between groups of items.
+    Sep,
     Item(Item),
 }
 
-/// The right-click menu of a session row, a pane or a group.
+/// The right-click menu of a session row, a pane or a group, and the list of a picker.
+#[derive(Default)]
 pub struct CtxMenu {
     pub title: String,
     pub entries: Vec<Entry>,
@@ -79,6 +87,40 @@ pub struct CtxMenu {
     pub lit: usize,
     /// The project color of its target, for the lit item.
     pub pc: u32,
+    /// Typed text hides the items whose name lacks it. The title shows the text.
+    pub filter: bool,
+    pub query: String,
+}
+
+impl CtxMenu {
+    /// The item passes the typed filter.
+    pub fn shows(&self, item: &Item) -> bool {
+        !self.filter
+            || self.query.is_empty()
+            || item
+                .label
+                .to_lowercase()
+                .contains(&self.query.to_lowercase())
+    }
+
+    /// The items a key can reach: on, and not hidden by the filter.
+    fn live(&self) -> Vec<usize> {
+        self.entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| matches!(e, Entry::Item(i) if !i.disabled && self.shows(i)))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// Typed text for the filter: the first item that is left is lit.
+    pub fn typed(&mut self, text: &str) {
+        if !self.filter {
+            return;
+        }
+        self.query.push_str(text);
+        self.lit = self.live().first().copied().unwrap_or(0);
+    }
 }
 
 /// The modal for an action that cannot be undone.
@@ -95,6 +137,9 @@ pub enum Renaming {
     Session(String),
     Group(String),
 }
+
+/// A command: its menu, its words, its key after Ctrl+Shift, what it runs, and whether it can run now.
+pub type Cmd = (&'static str, String, Option<&'static str>, Act, bool);
 
 /// One row of the palette.
 pub struct Found {
@@ -172,6 +217,8 @@ pub fn key_label(key: &'static str) -> String {
         "up" => "Up".to_owned(),
         "down" => "Down".to_owned(),
         "home" => "Home".to_owned(),
+        "f1" => return "F1".to_owned(),
+        "," => ",".to_owned(),
         k => k.to_uppercase(),
     };
     format!("{mods}{word}")
@@ -274,6 +321,7 @@ impl Workspace {
             at,
             lit,
             pc,
+            ..Default::default()
         });
     }
 
@@ -692,6 +740,9 @@ impl Workspace {
                 self.keys = Keys::Tree;
             }
             Act::Settings => self.open_settings(cx),
+            Act::Shortcuts => self.open_info(crate::menubar::Info::Keys),
+            Act::About => self.open_info(crate::menubar::Info::About),
+            Act::BarMenu(name) => self.bar_menu(name, at),
             Act::Pick(key, value) => self.settings_pick(&key, &value, cx),
             Act::SettingsTab(tab) => self.open_settings_at(tab, cx),
             Act::Admiral => match self.admiral() {
@@ -850,14 +901,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(menu) = &mut self.ctx else { return };
-        let live: Vec<usize> = menu
-            .entries
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| matches!(e, Entry::Item(i) if !i.disabled))
-            .map(|(i, _)| i)
-            .collect();
+        let live = menu.live();
         let at = live.iter().position(|i| *i == menu.lit);
+        if key == "backspace" && menu.filter && !menu.query.is_empty() {
+            menu.query.pop();
+            menu.lit = menu.live().first().copied().unwrap_or(0);
+            return;
+        }
         // A key that an item shows picks that item. Enter always picks the lit one.
         let by_hint = (key != "enter" || !shortcut)
             .then(|| {
@@ -879,6 +929,7 @@ impl Workspace {
             "up" if !live.is_empty() => {
                 menu.lit = live[at.map_or(0, |i| (i + live.len() - 1) % live.len())]
             }
+            "space" if menu.filter => {}
             "enter" | "space" => {
                 if let Some(Entry::Item(i)) = menu.entries.get(menu.lit)
                     && !i.disabled
@@ -895,11 +946,11 @@ impl Workspace {
         }
     }
 
-    pub fn ctx_view(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    pub fn ctx_view(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
         let t = self.tokens;
         let menu = self.ctx.as_ref()?;
         let pc = menu.pc;
-        let mut list = div()
+        let list = div()
             .id("ctx-menu")
             .w(px(320.))
             .flex()
@@ -924,13 +975,28 @@ impl Workspace {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(t.text_3))
                     .truncate()
-                    .child(menu.title.clone()),
+                    .child(if menu.query.is_empty() {
+                        menu.title.clone()
+                    } else {
+                        format!("{}: {}", menu.title, menu.query)
+                    }),
             );
+        // A long list scrolls inside the window.
+        let room = (f32::from(window.viewport_size().height) - 64.).max(120.);
+        let mut body = div()
+            .id("ctx-body")
+            .flex()
+            .flex_col()
+            .max_h(px(room))
+            .overflow_y_scroll();
         let mut after_item = false;
         for (n, entry) in menu.entries.iter().enumerate() {
             match entry {
+                Entry::Sep => {
+                    body = body.child(div().h(px(1.)).flex_none().bg(rgb(t.rule)));
+                }
                 Entry::Head(words) => {
-                    list = list.child(
+                    body = body.child(
                         div()
                             .h(px(28.))
                             .flex_none()
@@ -948,6 +1014,7 @@ impl Workspace {
                     );
                     after_item = false;
                 }
+                Entry::Item(i) if !menu.shows(i) => {}
                 Entry::Item(i) => {
                     after_item = true;
                     let lit = n == menu.lit && !i.disabled;
@@ -963,7 +1030,7 @@ impl Workspace {
                         t.text_dim
                     };
                     let act = i.act.clone();
-                    list = list.child(
+                    body = body.child(
                         div()
                             .id(("ctx-item", n))
                             .h(px(40.))
@@ -1045,7 +1112,7 @@ impl Workspace {
                 anchored()
                     .position(menu.at)
                     .snap_to_window_with_margin(px(8.))
-                    .child(list),
+                    .child(list.child(body)),
             )
             .with_priority(2)
             .into_any_element(),
@@ -1181,8 +1248,9 @@ impl Workspace {
     // ---- The command palette ----
 
     /// `paletteCommands`: every command that can run now, then the sessions and the worktrees.
-    pub fn palette_items(&self) -> Vec<Found> {
-        let t = self.tokens;
+    /// The commands of the menu bar and the palette, in menu order: the
+    /// section, the words, the key after Ctrl+Shift, what it runs, and whether it can run now.
+    pub fn commands(&self) -> Vec<Cmd> {
         let s = self.key_session().and_then(|id| self.find(&id));
         let shown = self
             .active
@@ -1197,7 +1265,7 @@ impl Workspace {
             .active
             .as_ref()
             .is_some_and(|a| self.shown_group().is_some() && self.shown_ids().contains(a));
-        let mut cmds: Vec<(&str, String, Option<&'static str>, Act, bool)> = vec![
+        let mut cmds: Vec<Cmd> = vec![
             (
                 "File",
                 "New session…".into(),
@@ -1343,9 +1411,60 @@ impl Workspace {
                 self.maximized.is_some() || shown,
             ),
         ]);
+        cmds.extend([
+            (
+                "View",
+                "Command palette".to_owned(),
+                Some("p"),
+                Act::Key("p"),
+                true,
+            ),
+            (
+                "View",
+                "Back to last session".to_owned(),
+                Some("b"),
+                Act::Key("b"),
+                self.previous.is_some(),
+            ),
+            (
+                "View",
+                "Bigger text".to_owned(),
+                Some("="),
+                Act::Key("="),
+                s.is_some(),
+            ),
+            (
+                "View",
+                "Smaller text".to_owned(),
+                Some("-"),
+                Act::Key("-"),
+                s.is_some(),
+            ),
+            (
+                "View",
+                "Reset text size".to_owned(),
+                Some("0"),
+                Act::Key("0"),
+                s.is_some(),
+            ),
+            (
+                "Help",
+                "Keyboard shortcuts".to_owned(),
+                Some("f1"),
+                Act::Shortcuts,
+                true,
+            ),
+            ("Help", "About Skiff".to_owned(), None, Act::About, true),
+        ]);
+        cmds
+    }
+
+    pub fn palette_items(&self) -> Vec<Found> {
+        let t = self.tokens;
+        let cmds = self.commands();
         let mut out: Vec<Found> = cmds
             .into_iter()
-            .filter(|c| c.4)
+            .filter(|c| c.4 && c.3 != Act::Key("p"))
             .map(|(section, primary, key, act, _)| Found {
                 kind: "command",
                 state: None,
@@ -1353,13 +1472,7 @@ impl Workspace {
                 text: format!("{section} {primary}"),
                 primary,
                 secondary: section.to_owned(),
-                meta: match key {
-                    Some("," | "q") => {
-                        format!("Ctrl+Shift+{}", key.unwrap_or_default().to_uppercase())
-                    }
-                    Some(k) => key_label(k),
-                    None => String::new(),
-                },
+                meta: key.map(key_label).unwrap_or_default(),
                 act,
             })
             .collect();

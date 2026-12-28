@@ -227,6 +227,7 @@ fn menu_of(title: &str, choices: &[Choice], at: Point<Pixels>, pc: u32) -> CtxMe
         at,
         lit: choices.iter().position(|c| c.on).unwrap_or(0),
         pc,
+        ..Default::default()
     }
 }
 
@@ -259,7 +260,7 @@ fn read_lists() -> (Option<Vec<TaskType>>, Option<Vec<String>>, bool) {
     let projects = cfg
         .as_ref()
         .map(|c| c.projects.iter().map(|p| p.name.clone()).collect());
-    let clock24 = cfg.as_ref().and_then(|c| c.appearance.clock.as_deref()) == Some("24");
+    let clock24 = !crate::timeset::hour12();
     (tasks, projects, clock24)
 }
 

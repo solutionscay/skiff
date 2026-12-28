@@ -137,6 +137,12 @@ The keys and the mouse follow the desktop app.
   highlighted group. It asks first.
 - Ctrl+Shift+P, or the search cell of the top bar, opens the command
   palette: commands, sessions and worktrees.
+- The menus are in a menu bar or behind the menu button of the top bar, as
+  Settings › Appearance › Menu says. F1 shows the keys. Ctrl+Shift+M, the
+  Menu key and Shift+F10 open the menu of the highlighted row.
+- Ctrl+Shift+B goes back to the last session and Ctrl+Shift+L shows or
+  starts the Skiff agent. Ctrl+Shift+= and - change a pane's text size, and
+  Ctrl+Shift+0 resets it. With Alt, they change every terminal.
 - Ctrl+Shift+comma, or the gear, opens Settings with the desktop app's
   eleven pages. Ctrl+Shift+Up and Down step the pages, and Esc closes it.
   A text field has a caret, a selection by keys and mouse, and cut, copy
@@ -166,8 +172,8 @@ reporting, extended keyboard protocols and full cursor and text styles.
 Skipper faces are drawn at rest: they do not blink or turn, and only the
 plush finish is drawn. The client reads each face's `avatar.toml` and writes
 none. In Settings, Usage reads no usage (that needs skiff-host), Hosts
-shows this computer only, and Appearance has the theme grid and the avatar
-finish but no language, time zone, clock, menu or Glass row. The client
+shows this computer only, and Appearance has no Language row: the client
+has English only. Glass draws its own ground picture under the app. The client
 keeps the agent name lists and the avatar finish in its own state file.
 Menus have no theme, file or Skipper items. There is no Mission control, Ledger, remote Host, shortcut
 sheet, project menu, file tree, changes view, new worktree, pane drag,

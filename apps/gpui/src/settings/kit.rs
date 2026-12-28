@@ -434,6 +434,7 @@ impl Workspace {
                             at: e.position(),
                             lit,
                             pc: this.project_color(None),
+                            ..Default::default()
                         });
                         cx.notify();
                     }))
