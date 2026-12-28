@@ -21,6 +21,7 @@ import { viewOpened, work } from "../diagnostics/stalls";
 import { markClear, watchSelection } from "../diagnostics/clipTrace";
 
 import { FONT_DEFAULT, S, sessions } from "../app/state";
+import { alignCellWidth } from "./terminalFit";
 import { paneFontSize } from "./terminalFont";
 import { place, shownIds } from "../app/stateQueries";
 import { bySessionPriority } from "../workspace/model";
@@ -188,6 +189,7 @@ async function createPane(id: string): Promise<Pane> {
   const pane: Pane = { hostId: info?.hostId, el, term, fit, search, parked: false, stream: 0, wrote: 0, unacked: 0, acking: false, sub: Promise.resolve() };
   applyPaneTheme(id, pane);
   term.open(box);
+  alignCellWidth(term);
   guardPasteEvents(term, box);
   watchSelection(id, term);
   gatePaneRendering(term);

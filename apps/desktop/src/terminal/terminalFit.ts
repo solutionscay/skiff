@@ -17,9 +17,35 @@ interface FitCore {
     _pausedResizeTask?: { flush(): void };
     _renderRows?(start: number, end: number): void;
   };
-  _charSizeService: { hasValidSize: boolean; measure(): void };
+  _charSizeService: {
+    hasValidSize: boolean;
+    measure(): void;
+    _measureStrategy?: { measure(): Size };
+  };
 }
 const coreOf = (term: Terminal) => (term as unknown as { _core: FitCore })._core;
+
+/**
+ * WebGL floors each glyph width to device pixels. Give the DOM renderer
+ * the same advance from the first fit, including after font and DPR changes.
+ * Keep the strategy's cached measurement intact for the next scale.
+ */
+export function alignCellWidth(term: Terminal) {
+  const chars = coreOf(term)._charSizeService;
+  const strategy = chars._measureStrategy;
+  if (!strategy) return;
+  const measure = strategy.measure.bind(strategy);
+  strategy.measure = () => {
+    const size = measure();
+    const dpr = window.devicePixelRatio;
+    const pixels = Math.floor(size.width * dpr);
+    if (!pixels || pixels === size.width * dpr) return size;
+    const width = pixels / dpr;
+    // WebGL floors again. A fractional DPR can put the product just below an integer.
+    return { width: width * dpr < pixels ? width + width * Number.EPSILON : width, height: size.height };
+  };
+  if (chars.hasValidSize) chars.measure();
+}
 
 interface Box {
   element: HTMLElement;
@@ -96,9 +122,13 @@ export class TerminalFitter {
     if (!core._charSizeService.hasValidSize) return;
     const cell = core._renderService.dimensions.css.cell;
     if (!(cell.width > 0 && cell.height > 0)) return;
+    // DOM divides the rounded canvas width by the column count. Recover
+    // the device-pixel advance so switching renderers cannot cost a column.
+    const dpr = window.devicePixelRatio;
+    const width = Math.round(cell.width * dpr) / dpr;
     // Match FitAddon's rounding, minimum grid and default scrollbar width.
     const scrollbar = o.scrollback === 0 ? 0 : (o.overviewRuler?.width || 14);
-    const room = Math.max(2, Math.floor((Math.floor(box.size.width) - box.paddingX - scrollbar) / cell.width));
+    const room = Math.max(2, Math.floor((Math.floor(box.size.width) - box.paddingX - scrollbar) / width));
     const cols = Math.min(room, most);
     const rows = Math.max(1, Math.floor((Math.floor(box.size.height) - box.paddingY) / cell.height));
     if (Number.isFinite(cols) && Number.isFinite(rows)) return { cols, rows, centered: room > cols };
