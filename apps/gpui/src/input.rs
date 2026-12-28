@@ -75,6 +75,8 @@ impl Workspace {
                 // Maximize shows one pane: the pane keys do nothing.
                 (true, "left" | "right" | "up" | "down") if self.maximized.is_some() => {}
                 (true, "left" | "right" | "up" | "down") => self.focus_beside(&key),
+                // The side panel's two views: the tree and the Skippers list.
+                (true, "s") => self.skippers_view = !self.skippers_view,
                 _ => return,
             }
         } else {
@@ -166,7 +168,12 @@ impl Workspace {
     fn tree_key(&mut self, key: &str, k: &Keystroke, cx: &mut Context<Self>) -> bool {
         let m = k.modifiers;
         let row = self.current.clone().unwrap_or_default();
-        if row.starts_with("project:") {
+        if row == crate::side::AGENT_KEY {
+            // The Skiff agent's row with no session: Enter starts it, as a click does.
+            if key == "enter" {
+                self.start_admiral();
+            }
+        } else if row.starts_with("project:") {
             if !self.foldable.borrow().contains(&row) {
                 return true;
             }

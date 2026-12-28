@@ -139,6 +139,17 @@ const ICONS: &[(&str, &str, &str)] = &[
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.6">"##,
         r##"<rect x="3" y="4" width="18" height="12"/><path d="M8 20h8M12 16v4"/>"##,
     ),
+    // The view tabs of `ui/tabIcons.ts`.
+    (
+        "tab-tree",
+        LUCIDE,
+        r##"<path d="M21 12h-8M21 6H8M21 18h-8M3 6v4c0 1.1.9 2 2 2h3M3 10v6c0 1.1.9 2 2 2h3"/>"##,
+    ),
+    (
+        "tab-skippers",
+        LUCIDE,
+        r##"<path d="M5 10v5a5 5 0 0 0 5 5h4a5 5 0 0 0 5-5v-5M3 10h18M6 10a6 6 0 0 1 12 0M9.5 14v1.5M14.5 14v1.5"/>"##,
+    ),
     ("x", LUCIDE, r##"<path d="M6 6l12 12M18 6L6 18"/>"##),
     (
         "memory",

@@ -8,7 +8,7 @@ use skiff_core::{
     session::{SessionInfo, SessionState},
 };
 
-use crate::{Keys, Menu, Workspace, icons, worktrees};
+use crate::{Keys, Menu, Workspace, icons, side::Crew, worktrees};
 
 /// Child rows (worktree, group, session) are 26px; project rows 40px.
 const ROW: f32 = 26.;
@@ -19,10 +19,6 @@ const EDGE: f32 = 12.;
 const IN_PROJECT: f32 = 40.;
 const IN_WORKTREE: f32 = 62.;
 const NESTED: f32 = 22.;
-/// Admiral: a 60px row with a 40px face. A project or fleet Skipper: 34px.
-const ADMIRAL_ROW: f32 = 60.;
-const SKIPPER_ROW: f32 = 34.;
-
 pub fn rgba_of(c: u32, a: f32) -> Hsla {
     let mut h: Hsla = rgb(c).into();
     h.a = a;
@@ -47,12 +43,12 @@ pub fn bare_worktree(p: &Project) -> bool {
 
 impl Workspace {
     /// The row with the keys shows a line above and below it, after keyboard use.
-    fn ringed(&self, key: &str) -> bool {
+    pub fn ringed(&self, key: &str) -> bool {
         self.kbd && self.keys == Keys::Tree && self.current.as_deref() == Some(key)
     }
 
     /// The session's pane is the focused one of the view on screen.
-    fn on_screen(&self, id: &str) -> bool {
+    pub fn on_screen(&self, id: &str) -> bool {
         self.active.as_deref() == Some(id)
             && self
                 .shown_group()
@@ -70,11 +66,11 @@ impl Workspace {
     }
 
     /// A row joins the list that Ctrl+Shift+Up and Down step through.
-    fn note_row(&self, key: &str) {
+    pub fn note_row(&self, key: &str) {
         self.rows.borrow_mut().push(key.to_owned());
     }
 
-    pub fn render_tree(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub fn render_tree(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = self.tokens;
         self.rows.borrow_mut().clear();
         self.foldable.borrow_mut().clear();
@@ -110,9 +106,23 @@ impl Workspace {
             .flat_map(|g| g.layout.sessions())
             .collect();
 
-        if let Some(i) = self.admiral() {
-            list = list.child(self.crew_row(i, EDGE, true, cx));
+        if self.skippers_view {
+            list = list.children(self.skipper_rows(cx));
+            return div()
+                .id("sidebar")
+                .w(px(284.))
+                .flex_none()
+                .h_full()
+                .flex()
+                .flex_col()
+                .bg(rgb(t.item))
+                .border_r_1()
+                .border_color(rgb(t.rule))
+                .child(self.view_tabs(cx))
+                .child(list);
         }
+        // The Skiff agent: one fixed row above the projects, with or without a session.
+        list = list.child(self.crew_row(Crew::Admiral, self.admiral(), None, cx));
         list = list.child(self.head("projects-head", "Projects", !self.live(), cx));
         let mut sections: Vec<(Option<String>, Vec<usize>)> = vec![(None, Vec::new())];
         for (i, p) in self.projects.iter().enumerate() {
@@ -132,8 +142,9 @@ impl Workspace {
                     false,
                     cx,
                 ));
-                if let Some(i) = self.skipper_of(&format!("fleet:{name}")) {
-                    list = list.child(self.crew_row(i, EDGE, false, cx));
+                let scope = format!("fleet:{name}");
+                if let Some(i) = self.skipper_of(&scope) {
+                    list = list.child(self.crew_row(Crew::Fleet, Some(i), Some(&scope), cx));
                 }
             }
             for pi in projects {
@@ -169,6 +180,7 @@ impl Workspace {
             .bg(rgb(t.item))
             .border_r_1()
             .border_color(rgb(t.rule))
+            .child(self.view_tabs(cx))
             .child(list)
     }
 
@@ -399,7 +411,7 @@ impl Workspace {
         }
         // The project Skipper sits first under its project, in the worktree column.
         if let Some(i) = skipper {
-            rows.push(self.crew_row(i, IN_PROJECT, false, cx));
+            rows.push(self.crew_row(Crew::Project, Some(i), Some(&p.name), cx));
         }
         for (wi, w) in wts.iter().enumerate() {
             let indent = if bare { IN_PROJECT } else { IN_WORKTREE };
@@ -647,117 +659,6 @@ impl Workspace {
                     d.font_weight(FontWeight::MEDIUM)
                 })
                 .child(screen.name()),
-        )
-        .children(self.state_mark(s))
-        .on_click(cx.listener(move |this, _, window, cx| {
-            // The keys stay on the row. Typing still reaches the terminal.
-            this.show_session(&id);
-            this.keys = Keys::Tree;
-            window.focus(&this.focus);
-            cx.notify();
-        }))
-        .into_any_element()
-    }
-
-    /// The Admiral's row (`admiral`) or a project or fleet Skipper's: a face
-    /// with the agent glyph, the name, and the agent and state on a second
-    /// line for the Admiral.
-    fn crew_row(&self, i: usize, indent: f32, admiral: bool, cx: &mut Context<Self>) -> AnyElement {
-        let t = self.tokens;
-        let screen = &self.screens[i];
-        let s = &screen.info;
-        let id = s.id.clone();
-        let current = self.current.as_deref() == Some(format!("session:{id}").as_str());
-        self.note_row(&format!("session:{id}"));
-        let ringed = self.ringed(&format!("session:{id}"));
-        let on_screen = self.on_screen(&id);
-        let waiting = s.state == SessionState::Waiting;
-        let kind = icons::agent_kind(s);
-        let (height, face) = if admiral {
-            (ADMIRAL_ROW, 40.)
-        } else {
-            (SKIPPER_ROW, 24.)
-        };
-        let name = if admiral {
-            self.main_name.clone()
-        } else {
-            self.skipper_word.clone()
-        };
-        let state = match s.state {
-            SessionState::Waiting => "Needs you",
-            SessionState::Working => "Working",
-            SessionState::Idle => "Idle",
-            SessionState::Done => "Done",
-        };
-        let mut row = div()
-            .id(SharedString::from(format!("session:{id}")))
-            .h(px(height))
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .pl(px(indent))
-            .pr(px(16.))
-            .cursor_pointer();
-        row = if waiting {
-            row.bg(rgb(t.waiting_bg))
-                .border_l_2()
-                .border_color(rgb(t.waiting))
-                .pl(px(indent - 2.))
-        } else if current {
-            row.bg(t.row_sel())
-                .border_l_2()
-                .border_color(rgb(t.sel_bar))
-                .pl(px(indent - 2.))
-        } else if on_screen {
-            row.border_l_2()
-                .border_color(rgb(t.sel_bar))
-                .pl(px(indent - 2.))
-                .hover(|st| st.bg(t.hover()))
-        } else {
-            row.hover(|st| st.bg(t.hover()))
-        };
-        let row = row.when(ringed, |d| d.border_t_1().border_b_1());
-        let color = t.ink(icons::agent_color(kind));
-        row.child(
-            div()
-                .size(px(face))
-                .flex_none()
-                .rounded(px(if admiral { 8. } else { 6. }))
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(rgba_of(color, 0.14))
-                .child(
-                    svg()
-                        .path(icons::path(kind))
-                        .size(px(face / 2.))
-                        .text_color(rgb(color)),
-                ),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .truncate()
-                        .text_size(px(if admiral { 14. } else { 13. }))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(if waiting { t.waiting_text } else { t.text }))
-                        .child(name),
-                )
-                .when(admiral, |d| {
-                    d.child(
-                        div()
-                            .truncate()
-                            .text_size(px(11.))
-                            .text_color(rgb(t.text_3))
-                            .child(format!("{kind} · {state}")),
-                    )
-                }),
         )
         .children(self.state_mark(s))
         .on_click(cx.listener(move |this, _, window, cx| {

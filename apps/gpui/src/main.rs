@@ -3,6 +3,7 @@ mod icons;
 mod input;
 mod launch;
 mod screen;
+mod side;
 mod theme;
 mod tree;
 mod view;
@@ -77,6 +78,14 @@ pub struct Workspace {
     /// `S.selectedProject`: the project of the last focused pane or picked
     /// project row. The app wears its theme.
     selected_project: Option<String>,
+    /// The side panel shows the Skippers list in place of the tree.
+    skippers_view: bool,
+    /// The agent that Settings names for the Skiff agent.
+    agent_pick: Option<String>,
+    /// The Skiff agent was asked to start: its pane shows when its session arrives.
+    admiral_wanted: bool,
+    /// Errors from work off the window's thread.
+    errors: async_channel::Sender<String>,
     keys: Keys,
     /// The lit tile of the empty pane with the keys.
     slot_lit: usize,
@@ -168,6 +177,20 @@ impl Workspace {
             }
         })
         .detach();
+        let (errors, failed) = async_channel::unbounded::<String>();
+        cx.spawn(async move |this, cx| {
+            while let Ok(message) = failed.recv().await {
+                let ok = this.update(cx, |view, cx| {
+                    view.admiral_wanted = false;
+                    view.error = Some(message);
+                    cx.notify();
+                });
+                if ok.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         let app = theme::app_theme(Some(launch.client_toml.clone()));
         let screens: Vec<Screen> = connection.sessions.drain(..).map(Screen::new).collect();
         let active = screens.first().map(|s| s.info.id.clone());
@@ -196,6 +219,10 @@ impl Workspace {
             socket: launch.socket.display().to_string(),
             mode: launch.mode,
             selected_project: None,
+            skippers_view: false,
+            agent_pick: None,
+            admiral_wanted: false,
+            errors,
             keys: Keys::Terminal,
             slot_lit: 0,
             starting: HashMap::new(),
@@ -354,9 +381,10 @@ impl Workspace {
                 self.error = Some(message)
             }
             Update::Agents(a) => self.agents = Some(a),
-            Update::Names(main, word) => {
+            Update::Names(main, word, agent) => {
                 self.main_name = main;
                 self.skipper_word = word;
+                self.agent_pick = agent;
             }
             Update::Projects(mine, theirs) => {
                 self.project_themes.clear();
@@ -441,8 +469,14 @@ impl Workspace {
                 // and leaves the focus where it is.
                 let first = self.active.is_none();
                 let id = session.id.clone();
+                let wanted = self.admiral_wanted && session.coordinator;
                 self.upsert(session);
-                if first {
+                if wanted {
+                    // The Skiff agent this window started: its pane shows, and its row keeps the keys.
+                    self.admiral_wanted = false;
+                    self.show_session(&id);
+                    self.keys = Keys::Tree;
+                } else if first {
                     self.select(&id);
                 }
                 return;

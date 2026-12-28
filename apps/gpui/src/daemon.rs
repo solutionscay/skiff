@@ -51,7 +51,8 @@ pub enum Update {
     Projects(Vec<Project>, Vec<Project>),
     Agents(Vec<AgentInfo>),
     /// The Skiff agent's name and the word for a Skipper, from `projects.toml`.
-    Names(String, String),
+    /// Then the agent that Settings names for the Skiff agent.
+    Names(String, String, Option<String>),
     /// The event stream lagged: the whole list again.
     Sessions(Vec<SessionInfo>),
     Added(PathBuf),
@@ -137,11 +138,12 @@ async fn projects(tx: &Sender<Update>, inventory: PathBuf, live: bool) {
         (
             skiff_client::skipper::name(&cfg),
             cfg.skiff_agent.skipper_word(),
+            cfg.skiff_agent.agent.clone(),
         )
     })
     .await;
-    if let Ok((main, word)) = names {
-        let _ = tx.send(Update::Names(main, word)).await;
+    if let Ok((main, word, agent)) = names {
+        let _ = tx.send(Update::Names(main, word, agent)).await;
     }
     let read = tokio::task::spawn_blocking(move || -> Result<(Vec<Project>, Vec<Project>)> {
         let mine = skiff_core::project::list()?;
