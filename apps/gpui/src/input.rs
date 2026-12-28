@@ -134,7 +134,7 @@ impl Workspace {
                     false,
                     "t" | "o" | "j" | "d" | "s" | "e" | "w" | "enter" | "up" | "down" | "left"
                     | "right" | "home" | "c" | "v" | "p" | "r" | "k" | "," | "<" | "q" | "m" | "b"
-                    | "l" | "n" | "z" | "y" | "i" | "g",
+                    | "l" | "n" | "z" | "y" | "i" | "g" | "h",
                 ) => self.app_key(&key, window, cx),
                 // Maximize shows one pane: the pane keys do nothing.
                 (true, "left" | "right" | "up" | "down") if self.maximized.is_some() => {}
@@ -153,6 +153,11 @@ impl Workspace {
                 // A key the row does not use stays free for the text it types.
                 Keys::Tree => {
                     if !self.tree_key(&key, k, cx) {
+                        return;
+                    }
+                }
+                Keys::Peek => {
+                    if !self.peek_key(&key, k, cx) {
                         return;
                     }
                 }
@@ -212,7 +217,10 @@ impl Workspace {
             return;
         }
         if self.keys == Keys::Tree {
-            if self.active_index().is_some() {
+            // A preview covers the panes: it takes the keys, not a pane.
+            if self.peek_on() {
+                self.keys = Keys::Peek;
+            } else if self.active_index().is_some() {
                 self.keys = Keys::Terminal;
             }
         } else {
@@ -221,6 +229,53 @@ impl Workspace {
             }
             if self.current.is_some() {
                 self.keys = Keys::Tree;
+            }
+        }
+    }
+
+    /// The path of the current row of Files or Changes, and whether it is a file.
+    fn row_path(&self) -> Option<(std::path::PathBuf, bool)> {
+        let row = self.current.as_deref()?;
+        let path = row
+            .strip_prefix("change:")
+            .or_else(|| row.strip_prefix("file:"))?;
+        let path = std::path::PathBuf::from(path);
+        let file = !path.is_dir();
+        Some((path, file))
+    }
+
+    /// The file of the current row: a file row, or a changed file that is on disk.
+    pub fn row_file(&self) -> Option<std::path::PathBuf> {
+        let row = self.current.as_deref()?;
+        let path = row.strip_prefix("change:").or_else(|| {
+            matches!(
+                self.previews.borrow().get(row),
+                Some(crate::peek::Preview::File(_))
+            )
+            .then(|| row.strip_prefix("file:"))
+            .flatten()
+        })?;
+        let path = std::path::PathBuf::from(path);
+        path.is_file().then_some(path)
+    }
+
+    /// Space, Left and Right on the current row: `open` sets it, none flips it.
+    pub fn fold_current(&mut self, open: Option<bool>, cx: &mut Context<Self>) {
+        let Some(row) = self.current.clone() else {
+            return;
+        };
+        if row.starts_with("changes:") {
+            self.changes_toggle(&row, open);
+        } else if row.starts_with("files:") || row.starts_with("file:") {
+            if self.foldable.borrow().contains(&row) {
+                self.files_toggle(&row, open, cx);
+            }
+        } else if self.foldable.borrow().contains(&row) {
+            let now = !self.folds.contains(&row);
+            if open.unwrap_or(!now) {
+                self.folds.remove(&row);
+            } else {
+                self.folds.insert(row);
             }
         }
     }
@@ -243,22 +298,32 @@ impl Workspace {
             self.delete_key(gpui::point(gpui::px(36.), gpui::px(200.)));
             return true;
         }
+        // A row of Changes or Files, and a worktree's row: Enter goes into the
+        // preview, Shift+Enter opens the file itself, Space, Left and Right
+        // open or close the row.
+        let previewed = self.previews.borrow().contains_key(&row);
+        if previewed || !row.starts_with("project:") && self.foldable.borrow().contains(&row) {
+            let bare = !m.control && !m.alt && !m.platform;
+            match key {
+                "enter" if bare && m.shift => {
+                    if let Some(path) = self.row_file() {
+                        self.open_path(path, cx);
+                    }
+                }
+                "enter" if plain && previewed => self.enter_preview(cx),
+                "enter" | "space" if plain => self.fold_current(None, cx),
+                "right" if plain => self.fold_current(Some(true), cx),
+                "left" if plain => self.fold_current(Some(false), cx),
+                "escape" if plain => self.close_preview(),
+                _ => {}
+            }
+            return true;
+        }
         if row == crate::side::AGENT_KEY {
             // The Skiff agent's row with no session: Enter starts it, as a click does.
             if key == "enter" {
                 self.start_admiral();
             }
-        } else if row.starts_with("changes:") {
-            // A Changes row opens and closes its files.
-            let open = self.changes_open.contains(&row);
-            let want = match key {
-                "enter" | "space" => !open,
-                "right" => true,
-                "left" => false,
-                _ => return true,
-            };
-            self.changes_toggle(&row, Some(want));
-        } else if row.starts_with("change:") {
         } else if row.starts_with("project:") {
             if !self.foldable.borrow().contains(&row) {
                 return true;
@@ -359,6 +424,8 @@ impl Workspace {
         match key {
             "e" => self.toggle_focus_mode(),
             "enter" => self.toggle_maximize(),
+            // Close pane closes a preview on screen.
+            "w" if self.peek_on() => self.close_preview(),
             "w" => {
                 if let Some(id) = self.active.clone() {
                     self.close_pane(&id);
@@ -404,7 +471,11 @@ impl Workspace {
             }
             "v" => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    self.type_bytes(text.into_bytes(), true, cx);
+                    if self.keys == Keys::Peek {
+                        self.peek_type(text.into_bytes(), true);
+                    } else {
+                        self.type_bytes(text.into_bytes(), true, cx);
+                    }
                 }
             }
             "p" => self.toggle_palette(),
@@ -419,6 +490,23 @@ impl Workspace {
             "g" => {
                 if let Some(name) = self.key_project() {
                     self.toggle_changes(&name, cx);
+                }
+            }
+            // The project's rows show its files, or not.
+            "h" => {
+                if let Some(name) = self.key_project() {
+                    self.toggle_files(&name, cx);
+                }
+            }
+            // The highlighted file or folder: its place in the file manager, and its path.
+            "z" | "y" if self.row_path().is_some() => {
+                if let Some((path, file)) = self.row_path() {
+                    let act = match (key, file) {
+                        ("z", true) => crate::ui::Act::RevealFile(path),
+                        ("z", false) => crate::ui::Act::Reveal(path),
+                        _ => crate::ui::Act::CopyPath(path),
+                    };
+                    self.run(act, window, cx);
                 }
             }
             // The project's folder, its path and its color.
@@ -613,7 +701,7 @@ impl Workspace {
 }
 
 // Printable text goes through the platform input handler exactly once.
-fn encode(k: &Keystroke, app_cursor: bool) -> Option<Vec<u8>> {
+pub(crate) fn encode(k: &Keystroke, app_cursor: bool) -> Option<Vec<u8>> {
     let m = k.modifiers;
     if m.platform {
         return None;
@@ -740,6 +828,10 @@ impl EntityInputHandler for Workspace {
                 self.keys = Keys::Terminal;
             }
             Keys::Slot(_) => return,
+            Keys::Peek => {
+                self.peek_type(text.as_bytes().to_vec(), false);
+                return cx.notify();
+            }
         }
         self.type_bytes(text.as_bytes().to_vec(), false, cx);
     }

@@ -21,6 +21,8 @@ pub enum Command {
     /// Start a session. `split` puts it beside a pane and saves the group.
     Create(Box<SessionSpec>, Option<Placement>),
     Seen(String),
+    /// Start a command for the peek of preview `u64`: no pane, no group.
+    Peek(Box<SessionSpec>, u64),
     /// End sessions: stop each process and drop it from the list.
     Kill(Vec<String>),
     /// Give a session a name. An empty name clears it.
@@ -75,6 +77,8 @@ pub enum Update {
     /// The event stream lagged: the whole list again.
     Sessions(Vec<SessionInfo>),
     Added(PathBuf),
+    /// skiffd started the peek command of a preview, or refused.
+    Peeked(u64, Result<SessionInfo, String>),
     /// Each Skipper's face from its own folder, by scope: the seed and the picked color.
     Avatars(std::collections::HashMap<String, (u32, Option<String>)>),
     Error(String),
@@ -321,10 +325,23 @@ async fn run(
             Command::Resize(id, cols, rows) => client.resize(&id, cols, rows).await,
             Command::Create(spec, split) => open(&client, &tx, &followed, *spec, split).await,
             Command::Seen(id) => client.seen(&id).await,
+            Command::Peek(spec, preview) => {
+                let started = client.create_session(*spec).await;
+                if let Ok(info) = &started {
+                    follow(&client, &followed, info.id.clone(), &tx);
+                }
+                let _ = tx
+                    .send(Update::Peeked(preview, started.map_err(|e| e.to_string())))
+                    .await;
+                Ok(())
+            }
             Command::Kill(ids) => {
                 let mut result = Ok(());
                 for id in ids {
-                    if let Err(e) = client.kill(&id).await {
+                    // A session that ended by itself is gone already: no error.
+                    if let Err(e) = client.kill(&id).await
+                        && !e.to_string().contains("no such session")
+                    {
                         result = Err(e);
                     }
                 }

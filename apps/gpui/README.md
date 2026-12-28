@@ -150,6 +150,13 @@ The keys and the mouse follow the desktop app.
 - A worktree with changed files has a Changes row. It opens to the files,
   each with its status letter and its line counts. Ctrl+Shift+G, or Sidebar ›
   Changes in the project menu, shows or hides them for the project.
+- Ctrl+Shift+H, or Sidebar › Files in the project menu, shows a Files row
+  under each worktree: its folders and files. A worktree's row folds, and
+  a folded one shows its line counts.
+- The current row of Changes or Files shows its preview over the panes: a
+  card for a folder, the diff for a changed file, and the Open with tool
+  for a file. Enter goes into the preview, Shift+Enter opens the file
+  itself, and Esc closes the preview.
 - Ctrl+Shift+B goes back to the last session and Ctrl+Shift+L shows or
   starts the Skiff agent. Ctrl+Shift+= and - change a pane's text size, and
   Ctrl+Shift+0 resets it. With Alt, they change every terminal.

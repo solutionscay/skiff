@@ -5069,6 +5069,7 @@ dependencies = [
  "dirs 6.0.0",
  "gpui",
  "libc",
+ "serde_json",
  "skiff-client",
  "skiff-core",
  "tokio",

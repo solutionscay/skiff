@@ -16,6 +16,7 @@ dirs = "6"
 gpui = "=0.2.2"
 # zed-async-tar uses xattr 0.2, which still references libc::ENOATTR.
 libc = "=0.2.189"
+serde_json = "1"
 skiff-client = { path = "../../crates/skiff-client" }
 skiff-core = { path = "../../crates/skiff-core" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync"] }

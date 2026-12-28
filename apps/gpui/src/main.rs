@@ -2,12 +2,14 @@ mod changes;
 mod daemon;
 mod face;
 mod field;
+mod files;
 mod glass;
 mod icons;
 mod input;
 mod inputs;
 mod launch;
 mod menubar;
+mod peek;
 mod project;
 mod prompt;
 mod screen;
@@ -55,6 +57,8 @@ pub enum Keys {
     Tree,
     Terminal,
     Slot(String),
+    /// On the preview over the panes: its tool, or its card.
+    Peek,
 }
 
 pub struct Workspace {
@@ -138,6 +142,26 @@ pub struct Workspace {
     changes_asked: std::cell::RefCell<std::collections::HashSet<PathBuf>>,
     changes_stale: std::cell::RefCell<std::collections::HashSet<PathBuf>>,
     changes_open: HashSet<String>,
+    /// The sessions of the peek: commands with no row and no pane.
+    tools: Vec<Screen>,
+    /// The preview of the current row, the count of previews, the row the
+    /// preview logic saw last, and the size a new command starts with.
+    peek: Option<peek::Peek>,
+    peek_gen: u64,
+    peek_row: Option<String>,
+    peek_grid: (u16, u16),
+    /// This run's id on the peek sessions it starts.
+    peek_owner: String,
+    /// Apps let go from the peek. Their session goes when they exit.
+    released: HashSet<String>,
+    /// What each row of the tree previews, as the rows last drew.
+    previews: std::cell::RefCell<HashMap<String, peek::Preview>>,
+    /// Each folder as last read, the folders a read runs for, the open
+    /// Files sections and the open folders.
+    listings: HashMap<PathBuf, Result<skiff_core::files::Listing, String>>,
+    files_reading: std::cell::RefCell<std::collections::HashSet<PathBuf>>,
+    files_open: HashSet<String>,
+    folders_open: HashSet<String>,
     /// The closed projects, for File › Open closed project.
     closed: Vec<Project>,
     dragging: Option<String>,
@@ -277,7 +301,12 @@ impl Workspace {
         // The theme this client set in its own client.toml, else the person's.
         let app = theme::app_theme(Some(skiff_core::config::client::path()))
             .or_else(|| theme::app_theme(Some(launch.client_toml.clone())));
-        let screens: Vec<Screen> = connection.sessions.drain(..).map(Screen::new).collect();
+        // A peek session is no session to the person: it gets no row and no pane.
+        let (tools, screens): (Vec<Screen>, Vec<Screen>) = connection
+            .sessions
+            .drain(..)
+            .map(Screen::new)
+            .partition(|s| s.info.peek);
         let active = screens.first().map(|s| s.info.id.clone());
         Self {
             connection,
@@ -331,6 +360,30 @@ impl Workspace {
             color_drag: 0,
             removing: Default::default(),
             closed: Vec::new(),
+            tools,
+            peek: None,
+            peek_gen: 0,
+            peek_row: None,
+            peek_grid: (120, 40),
+            peek_owner: format!(
+                "gpui-{}-{:x}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_nanos())
+            ),
+            released: HashSet::new(),
+            previews: Default::default(),
+            listings: HashMap::new(),
+            files_reading: Default::default(),
+            files_open: store::lines("files_open")
+                .unwrap_or_default()
+                .into_iter()
+                .collect(),
+            folders_open: store::lines("folders_open")
+                .unwrap_or_default()
+                .into_iter()
+                .collect(),
             changes: HashMap::new(),
             changes_asked: Default::default(),
             changes_stale: Default::default(),
@@ -468,6 +521,29 @@ impl Workspace {
     }
 
     fn upsert(&mut self, info: SessionInfo) {
+        if info.peek {
+            let id = info.id.clone();
+            match self.tool_screen(&id) {
+                Some(i) => {
+                    let s = &mut self.tools[i];
+                    s.exited = info.state == SessionState::Done;
+                    s.info = info;
+                }
+                None => {
+                    // Left by an app run that is gone: a tool has no screen, so it ends.
+                    let stray = info
+                        .peek_owner
+                        .as_ref()
+                        .is_none_or(|o| o.starts_with("gpui-") && *o != self.peek_owner)
+                        && (info.interactive || info.state == SessionState::Done);
+                    self.tools.push(Screen::new(info));
+                    if stray && !self.live() {
+                        self.send(Command::Kill(vec![id.clone()]));
+                    }
+                }
+            }
+            return self.tool_changed(&id);
+        }
         // A result that ends in the focused pane is in sight: it is seen.
         // Live mode leaves the mark to the desktop app.
         if info.unread && !self.live() && self.active.as_deref() == Some(info.id.as_str()) {
@@ -492,6 +568,9 @@ impl Workspace {
     }
 
     fn remove(&mut self, id: &str) {
+        if self.tool_screen(id).is_some() {
+            return self.tool_removed(id);
+        }
         let Some(i) = self.find(id) else { return };
         self.screens.remove(i);
         if self.active.as_deref() == Some(id) {
@@ -558,6 +637,7 @@ impl Workspace {
                         .map(|pl| self.projects[pl.project].name.clone());
                 }
             }
+            Update::Peeked(preview, started) => self.peek_started(preview, started),
             Update::Added(path) => {
                 if let Some(p) = self
                     .projects
@@ -585,6 +665,7 @@ impl Workspace {
                 let gone: Vec<String> = self
                     .screens
                     .iter()
+                    .chain(&self.tools)
                     .map(|s| s.info.id.clone())
                     .filter(|id| !ids.contains(id))
                     .collect();
@@ -626,6 +707,7 @@ impl Workspace {
 
     fn event(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
+            Event::SessionCreated { session } if session.peek => return self.upsert(session),
             Event::SessionCreated { session } => {
                 // Started elsewhere (the CLI, another client): it joins the tree
                 // and leaves the focus where it is.
@@ -655,8 +737,19 @@ impl Workspace {
             | Event::State { session, .. } => session.clone(),
             _ => return,
         };
-        let Some(i) = self.find(&id) else { return };
-        let screen = &mut self.screens[i];
+        let tool = self.find(&id).is_none();
+        let screen = match self.find(&id) {
+            Some(i) => &mut self.screens[i],
+            None => match self.tools.iter_mut().find(|s| s.info.id == id) {
+                Some(s) => s,
+                None => return,
+            },
+        };
+        // A command that ended before the subscribe gives its output in the snapshot.
+        let fed = matches!(
+            event,
+            Event::Output { ref data, .. } | Event::Snapshot { ref data, .. } if !data.is_empty()
+        );
         match event {
             Event::Snapshot {
                 cols, rows, data, ..
@@ -674,6 +767,7 @@ impl Workspace {
             }
             _ => {}
         }
+        let own = id.clone();
         // A program can leave synchronized output open. Flush it at the
         // parser deadline even if no more bytes arrive.
         if let Some(deadline) = screen.sync_deadline()
@@ -683,8 +777,11 @@ impl Workspace {
             cx.spawn(async move |this, cx| {
                 Timer::after(deadline.saturating_duration_since(std::time::Instant::now())).await;
                 let _ = this.update(cx, |view, cx| {
-                    if let Some(i) = view.find(&id) {
-                        let screen = &mut view.screens[i];
+                    let screen = match view.find(&id) {
+                        Some(i) => view.screens.get_mut(i),
+                        None => view.tools.iter_mut().find(|s| s.info.id == id),
+                    };
+                    if let Some(screen) = screen {
                         if screen.sync_deadline() == Some(deadline) {
                             screen.flush();
                             cx.notify();
@@ -693,6 +790,13 @@ impl Workspace {
                 });
             })
             .detach();
+        }
+        // A peek command's output and its end decide what the peek shows.
+        if tool {
+            if fed {
+                self.tool_fed(&own);
+            }
+            self.tool_changed(&own);
         }
     }
 

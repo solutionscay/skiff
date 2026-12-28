@@ -146,17 +146,15 @@ impl Workspace {
             )
         }));
         // What the project's row shows in the side panel. A check marks what shows.
-        if p.kind != ProjectKind::Folder {
-            entries.push(Entry::Item(Item {
-                disabled: live,
-                ..item(
-                    "layouts-panel-left",
-                    "Sidebar",
-                    None,
-                    Act::ProjectSub(name.clone(), "sidebar"),
-                )
-            }));
-        }
+        entries.push(Entry::Item(Item {
+            disabled: live,
+            ..item(
+                "layouts-panel-left",
+                "Sidebar",
+                None,
+                Act::ProjectSub(name.clone(), "sidebar"),
+            )
+        }));
         entries.push(Entry::Sep);
         entries.push(Entry::Item(Item {
             disabled: live,
@@ -216,10 +214,20 @@ impl Workspace {
             ),
             "sidebar" => (
                 "Sidebar",
-                vec![Entry::Item(Item {
-                    icon: crate::changes::shows_changes(&p).then_some("indicators-check"),
-                    ..item("", "Changes", Some("g"), Act::ToggleChanges(name.clone()))
-                })],
+                // A plain folder has no git: no Changes.
+                (p.kind != ProjectKind::Folder)
+                    .then(|| {
+                        Entry::Item(Item {
+                            icon: crate::changes::shows_changes(&p).then_some("indicators-check"),
+                            ..item("", "Changes", Some("g"), Act::ToggleChanges(name.clone()))
+                        })
+                    })
+                    .into_iter()
+                    .chain([Entry::Item(Item {
+                        icon: p.files.then_some("indicators-check"),
+                        ..item("", "Files", Some("h"), Act::ToggleFiles(name.clone()))
+                    })])
+                    .collect(),
             ),
             "session" => (
                 "New session",
@@ -275,29 +283,40 @@ impl Workspace {
             return;
         };
         let live = self.live();
-        let mut entries = vec![
-            Entry::Item(Item {
-                disabled: p.error.is_some() || live,
-                ..item(
-                    "indicators-plus",
-                    "New session…",
-                    Some("t"),
-                    Act::StartMenu(p.name.clone(), w.path.clone()),
-                )
-            }),
-            Entry::Item(item(
-                "documents-folder-open",
-                "Show in file manager",
+        let mut entries = vec![Entry::Item(Item {
+            disabled: p.error.is_some() || live,
+            ..item(
+                "indicators-plus",
+                "New session…",
+                Some("t"),
+                Act::StartMenu(p.name.clone(), w.path.clone()),
+            )
+        })];
+        if crate::changes::shows_changes(&p)
+            && self
+                .changes
+                .get(&w.path)
+                .is_some_and(|c| !c.files.is_empty())
+        {
+            entries.push(Entry::Item(item(
+                "code-git-branch",
+                "Review all changes",
                 None,
-                Act::Reveal(w.path.clone()),
-            )),
-            Entry::Item(item(
-                "code-copy",
-                "Copy path",
-                None,
-                Act::CopyPath(w.path.clone()),
-            )),
-        ];
+                Act::ReviewChanges(w.path.clone()),
+            )));
+        }
+        entries.push(Entry::Item(item(
+            "documents-folder-open",
+            "Show in file manager",
+            None,
+            Act::Reveal(w.path.clone()),
+        )));
+        entries.push(Entry::Item(item(
+            "code-copy",
+            "Copy path",
+            None,
+            Act::CopyPath(w.path.clone()),
+        )));
         // It refuses while one of its sessions runs there.
         if !w.is_main {
             entries.push(Entry::Item(Item {
@@ -353,7 +372,47 @@ impl Workspace {
                 }
             }
             Act::NewWorktree(name) => self.new_worktree(&name, cx),
-            Act::Reveal(path) => self.reveal(path, cx),
+            Act::Reveal(path) => self.reveal_path(path, false, cx),
+            Act::RevealFile(path) => self.reveal_path(path, true, cx),
+            Act::OpenFile(path) => self.open_path(path, cx),
+            Act::RefreshFolder(dir) => {
+                if let Some(root) = self.root_of(&dir) {
+                    self.refresh_folder(&root, &dir, cx);
+                }
+            }
+            Act::ToggleFiles(name) => self.toggle_files(&name, cx),
+            Act::ShowDiff(key) => {
+                self.current = Some(key.clone());
+                self.peek_row = Some(key.clone());
+                self.keys = Keys::Tree;
+                self.start_preview(Some(key), true, true, cx);
+            }
+            Act::ReviewChanges(wt) => {
+                // The row must be in the list to be current.
+                self.folds.remove(&wt.display().to_string());
+                let key = crate::changes::head_key(&wt);
+                self.current = Some(key.clone());
+                self.peek_row = Some(key.clone());
+                self.keys = Keys::Tree;
+                // The rows draw first, so the row's preview is known.
+                self.previews.borrow_mut().insert(
+                    key.clone(),
+                    crate::peek::Preview::Diff {
+                        branch: self
+                            .projects
+                            .iter()
+                            .flat_map(|p| &p.worktrees)
+                            .find(|w| w.path == wt)
+                            .map(branch_name)
+                            .unwrap_or_default(),
+                        base: self.changes.get(&wt).and_then(|c| c.base.clone()),
+                        wt,
+                        file: None,
+                        wait: true,
+                    },
+                );
+                self.start_preview(Some(key), true, true, cx);
+            }
             Act::CopyPath(path) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
             }
@@ -446,24 +505,62 @@ impl Workspace {
         );
     }
 
-    /// Opens the folder in the system's file manager.
-    fn reveal(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let opener = if cfg!(target_os = "macos") {
-            "open"
-        } else {
-            "xdg-open"
+    /// Opens the folder in the system's file manager. `select`: the path is
+    /// a file, and the file manager shows it selected in its folder. One
+    /// without that opens the folder.
+    pub fn reveal_path(&mut self, path: PathBuf, select: bool, cx: &mut Context<Self>) {
+        let run = |program: &str, args: &[&str]| {
+            std::process::Command::new(program)
+                .args(args)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
         };
         self.bg(
             cx,
-            move || {
-                std::process::Command::new(opener)
-                    .arg(&path)
+            move || -> Result<(), String> {
+                let shown = path.display().to_string();
+                if cfg!(target_os = "macos") {
+                    let args: &[&str] = if select { &["-R", &shown] } else { &[&shown] };
+                    return run("open", args)
+                        .map(|_| ())
+                        .map_err(|e| format!("open: {e}"));
+                }
+                if select {
+                    let uri = format!("['file://{shown}']");
+                    let asked = run(
+                        "gdbus",
+                        &[
+                            "call",
+                            "--session",
+                            "--dest",
+                            "org.freedesktop.FileManager1",
+                            "--object-path",
+                            "/org/freedesktop/FileManager1",
+                            "--method",
+                            "org.freedesktop.FileManager1.ShowItems",
+                            &uri,
+                            "",
+                        ],
+                    );
+                    if asked.is_ok_and(|s| s.success()) {
+                        return Ok(());
+                    }
+                }
+                let dir = if select {
+                    path.parent().unwrap_or(&path).to_owned()
+                } else {
+                    path.clone()
+                };
+                std::process::Command::new("xdg-open")
+                    .arg(dir)
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null())
                     .spawn()
                     .map(|_| ())
-                    .map_err(|e| format!("{opener}: {e}"))
+                    .map_err(|e| format!("xdg-open: {e}"))
             },
             |this, result, _| {
                 if let Err(e) = result {

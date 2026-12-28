@@ -85,6 +85,15 @@ pub enum Act {
     /// Read a worktree's changes again, and show a project's changes or not.
     RefreshChanges(PathBuf),
     ToggleChanges(String),
+    /// Read a folder of the Files section again, and show a project's files or not.
+    RefreshFolder(PathBuf),
+    ToggleFiles(String),
+    /// Select the file in the file manager, and open it as Open with says.
+    RevealFile(PathBuf),
+    OpenFile(PathBuf),
+    /// Show the diff of a row, by its key, and of a worktree's every change.
+    ShowDiff(String),
+    ReviewChanges(PathBuf),
     /// The From branch of the New worktree dialog.
     PromptFrom(String),
 }

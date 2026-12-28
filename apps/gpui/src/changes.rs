@@ -15,8 +15,9 @@ use skiff_core::{
 
 use crate::{
     Keys, Workspace, icons,
+    peek::Preview,
     theme::mix,
-    ui::{Act, Entry, item},
+    ui::{Act, Entry, Item, item},
 };
 
 const ROW: f32 = 26.;
@@ -109,6 +110,16 @@ impl Workspace {
         let current = self.current.as_deref() == Some(key.as_str());
         self.note_row(&key);
         self.foldable.borrow_mut().insert(key.clone());
+        self.previews.borrow_mut().insert(
+            key.clone(),
+            Preview::Diff {
+                wt: w.path.clone(),
+                branch: crate::project::branch_name(w),
+                base: list.base.clone(),
+                file: None,
+                wait: true,
+            },
+        );
         let ringed = self.ringed(&key);
         let label = match &list.base {
             Some(base) => format!("Changes since {base}"),
@@ -185,7 +196,7 @@ impl Workspace {
         ];
         if open {
             for c in &list.files {
-                rows.push(self.change_row(p, w, c, indent, cx));
+                rows.push(self.change_row(p, w, c, list.base.clone(), indent, cx));
             }
         }
         rows
@@ -196,6 +207,7 @@ impl Workspace {
         p: &Project,
         w: &Worktree,
         c: &Change,
+        base: Option<String>,
         indent: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -203,6 +215,17 @@ impl Workspace {
         let key = file_key(&w.path, &c.path);
         let current = self.current.as_deref() == Some(key.as_str());
         self.note_row(&key);
+        // The row's diff shows while it is current.
+        self.previews.borrow_mut().insert(
+            key.clone(),
+            Preview::Diff {
+                wt: w.path.clone(),
+                branch: crate::project::branch_name(w),
+                base,
+                file: Some(c.path.clone()),
+                wait: false,
+            },
+        );
         let ringed = self.ringed(&key);
         let (name, dir) = match c.path.rsplit_once('/') {
             Some((dir, name)) => (name.to_owned(), dir.to_owned()),
@@ -245,6 +268,7 @@ impl Workspace {
         let path = w.path.join(&c.path);
         let (k, project, menu_name) = (key.clone(), p.name.clone(), name.clone());
         let gone = c.status == 'D';
+        let (menu_key, open_path) = (key.clone(), path.clone());
         div()
             .id(SharedString::from(key))
             .h(px(ROW))
@@ -297,14 +321,18 @@ impl Workspace {
             .on_mouse_down(MouseButton::Right, {
                 let path = path.clone();
                 cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                    this.change_menu(&menu_name, &path, gone, e.position);
+                    this.change_menu(&menu_name, &menu_key, &path, gone, e.position);
                     cx.notify();
                 })
             })
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
                 this.selected_project = Some(project.clone());
                 this.current = Some(k.clone());
                 this.keys = Keys::Tree;
+                // A double-click opens the file itself.
+                if !gone && e.click_count() >= 2 {
+                    this.open_path(open_path.clone(), cx);
+                }
                 cx.notify();
             }))
             .into_any_element()
@@ -312,30 +340,55 @@ impl Workspace {
 
     /// A right-click on a Changes row.
     fn changes_menu(&mut self, wt: &Path, at: Point<Pixels>) {
-        let entries = vec![Entry::Item(item(
-            "schedule-refresh-cw",
-            "Refresh",
-            None,
-            Act::RefreshChanges(wt.to_owned()),
-        ))];
+        let entries = vec![
+            Entry::Item(item(
+                "code-git-branch",
+                "Review all changes",
+                None,
+                Act::ReviewChanges(wt.to_owned()),
+            )),
+            Entry::Item(item(
+                "schedule-refresh-cw",
+                "Refresh",
+                None,
+                Act::RefreshChanges(wt.to_owned()),
+            )),
+        ];
         self.open_ctx("Changes".into(), entries, at, self.project_color(None));
     }
 
     /// A right-click on a changed file's row.
-    fn change_menu(&mut self, name: &str, path: &Path, gone: bool, at: Point<Pixels>) {
-        let mut entries = Vec::new();
-        if !gone && let Some(dir) = path.parent() {
+    fn change_menu(&mut self, name: &str, key: &str, path: &Path, gone: bool, at: Point<Pixels>) {
+        let mut entries = vec![Entry::Item(Item {
+            hint: "Enter".into(),
+            ..item(
+                "code-git-branch",
+                "Show diff",
+                None,
+                Act::ShowDiff(key.to_owned()),
+            )
+        })];
+        if !gone {
+            entries.push(Entry::Item(Item {
+                hint: "Shift+Enter".into(),
+                ..item(
+                    "indicators-square-arrow-out-up-right",
+                    "Open file",
+                    None,
+                    Act::OpenFile(path.to_owned()),
+                )
+            }));
             entries.push(Entry::Item(item(
                 "documents-folder-open",
                 "Show in file manager",
-                None,
-                Act::Reveal(dir.to_owned()),
+                Some("z"),
+                Act::RevealFile(path.to_owned()),
             )));
         }
         entries.push(Entry::Item(item(
             "code-copy",
             "Copy path",
-            None,
+            Some("y"),
             Act::CopyPath(path.to_owned()),
         )));
         self.open_ctx(name.to_owned(), entries, at, self.project_color(None));

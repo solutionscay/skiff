@@ -73,6 +73,7 @@ impl Workspace {
     pub fn render_tree(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = self.tokens;
         self.rows.borrow_mut().clear();
+        self.previews.borrow_mut().clear();
         self.foldable.borrow_mut().clear();
         let mut list = div()
             .id("sidebar-scroll")
@@ -286,6 +287,7 @@ impl Workspace {
             || !sessions_in(0).is_empty()
             || placed_groups.iter().any(|(gp, ..)| *gp == pi)
             // A project with one worktree shows its changes under its own row.
+            || p.files
             || crate::changes::shows_changes(p)
                 && wts.first().is_some_and(|w| {
                     self.changes_of(&w.path, cx)
@@ -447,7 +449,21 @@ impl Workspace {
         for (wi, w) in wts.iter().enumerate() {
             let indent = if bare { IN_PROJECT } else { IN_WORKTREE };
             if !bare {
-                rows.push(self.worktree_row(p, w, cx));
+                // Nothing under the worktree: no chevron and no fold.
+                let kids = !sessions_in(wi).is_empty()
+                    || placed_groups
+                        .iter()
+                        .any(|(gp, gw, _)| *gp == pi && *gw == wi)
+                    || p.files
+                    || crate::changes::shows_changes(p)
+                        && self
+                            .changes_of(&w.path, cx)
+                            .is_some_and(|c| !c.files.is_empty());
+                let unfolded = kids && !self.folds.contains(&w.path.display().to_string());
+                rows.push(self.worktree_row(p, w, kids, unfolded, cx));
+                if !unfolded {
+                    continue;
+                }
             }
             for (_, _, g) in placed_groups
                 .iter()
@@ -459,12 +475,20 @@ impl Workspace {
                 rows.push(self.session_row(i, indent, window, cx));
             }
             rows.extend(self.changes_rows(p, w, indent, cx));
+            rows.extend(self.files_rows(p, w, indent, cx));
         }
         rows.push(div().h(px(6.)).flex_none().into_any_element());
         rows
     }
 
-    fn worktree_row(&self, p: &Project, w: &Worktree, cx: &mut Context<Self>) -> AnyElement {
+    fn worktree_row(
+        &self,
+        p: &Project,
+        w: &Worktree,
+        kids: bool,
+        open: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = self.tokens;
         let key = w.path.display().to_string();
         let current = self.current.as_deref() == Some(key.as_str());
@@ -476,6 +500,20 @@ impl Workspace {
             }
         });
         self.note_row(&key);
+        if kids {
+            self.foldable.borrow_mut().insert(key.clone());
+        }
+        // The rows under an open worktree show the detail.
+        let counts = (!open && crate::changes::shows_changes(p))
+            .then(|| self.changes.get(&w.path))
+            .flatten()
+            .filter(|c| !c.files.is_empty())
+            .map(|c| {
+                c.files.iter().fold((0, 0), |(add, del), f| {
+                    (add + f.added.unwrap_or(0), del + f.removed.unwrap_or(0))
+                })
+            });
+        let chevron_group = SharedString::from(format!("wt-{}", w.path.display()));
         let ringed = self.ringed(&key);
         let group_name = SharedString::from(format!("wt-{key}"));
         let (cwd, title, project) = (w.path.clone(), crate::start_in(w), p.name.clone());
@@ -557,7 +595,44 @@ impl Workspace {
                     cx.notify();
                 })
             })
+            .when_some(counts, |d, (add, del)| {
+                let quiet = |ink: u32| rgb(crate::theme::mix(ink, t.bg_panel, 0.35));
+                d.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .gap(px(4.))
+                        .font_family("JetBrains Mono")
+                        .text_size(px(11.))
+                        .child(div().text_color(quiet(t.ok)).child(format!("+{add}")))
+                        .child(div().text_color(quiet(t.error)).child(format!("−{del}"))),
+                )
+            })
+            .child(div().w(px(16.)).mr(px(8.)).flex_none().when(kids, |d| {
+                d.child(
+                    svg()
+                        .path(icons::path("chevron"))
+                        .size(px(14.))
+                        .text_color(rgb(t.text_dim))
+                        .when(!open, |s| {
+                            s.with_transformation(Transformation::rotate(gpui::radians(
+                                -std::f32::consts::FRAC_PI_2,
+                            )))
+                        })
+                        .when(open && !current, |s| {
+                            s.invisible().group_hover(chevron_group, |s| s.visible())
+                        }),
+                )
+            }))
             .on_click(cx.listener(move |this, _, _, cx| {
+                // A click on the current row opens or folds it. On another row it opens it.
+                if kids && this.current.as_deref() == Some(key.as_str()) {
+                    if !this.folds.remove(&key) {
+                        this.folds.insert(key.clone());
+                    }
+                } else {
+                    this.folds.remove(&key);
+                }
                 this.selected_project = Some(row_project.clone());
                 this.current = Some(key.clone());
                 this.keys = Keys::Tree;
