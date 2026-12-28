@@ -461,6 +461,12 @@ impl Workspace {
                     self.run(crate::ui::Act::SplitMenu(id, dir), window, cx);
                 }
             }
+            // Copy works in the peek's command too.
+            "c" if self.peek_on() => {
+                if let Some(text) = self.peek_selection() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+            }
             "c" => {
                 if let Some(text) = self
                     .active_index()

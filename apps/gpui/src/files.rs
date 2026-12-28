@@ -236,10 +236,26 @@ impl Workspace {
         rows
     }
 
+    /// One guide per level, under each parent's chevron.
+    fn guides(&self, depth: usize, indent: f32) -> impl Iterator<Item = gpui::Div> + use<> {
+        let ink = self.tokens.rule_strong;
+        (0..depth).map(move |level| {
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(indent + 12. + level as f32 * 12.))
+                .w(px(1.))
+                .bg(rgb(ink))
+        })
+    }
+
     /// One 20px line under a folder: "…", "Empty", or an error.
     fn file_note(&self, text: &str, depth: usize, indent: f32, error: bool) -> AnyElement {
         let t = self.tokens;
         div()
+            .relative()
+            .children(self.guides(depth, indent))
             .h(px(NOTE))
             .flex_none()
             .flex()
@@ -323,6 +339,8 @@ impl Workspace {
             rows.push(
                 div()
                     .id(SharedString::from(key))
+                    .relative()
+                    .children(self.guides(depth, indent))
                     .h(px(ROW))
                     .flex_none()
                     .flex()

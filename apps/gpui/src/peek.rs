@@ -10,7 +10,11 @@
 //! never shows.
 use std::path::{Path, PathBuf};
 
-use alacritty_terminal::{grid::Scroll, term::TermMode};
+use alacritty_terminal::{
+    grid::Scroll,
+    selection::{Selection, SelectionType},
+    term::TermMode,
+};
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, Keystroke, ParentElement,
     ScrollWheelEvent, StatefulInteractiveElement, Styled, canvas, div, px, rgb, svg,
@@ -98,6 +102,8 @@ pub struct Tool {
     /// It took the terminal: it closes the peek when it exits.
     pub interactive: bool,
     pub got: bool,
+    /// skiffd dropped the session: no exit code comes after this.
+    pub gone: bool,
 }
 
 pub struct Peek {
@@ -374,13 +380,13 @@ impl Workspace {
         }
     }
 
-    /// The preview leaves the screen: its command ends, an app runs on.
+    /// The preview leaves the screen: a file tool parks, other commands end, apps run on.
     pub fn end_preview(&mut self) {
         let Some(mut p) = self.peek.take() else {
             return;
         };
         if let Some(tool) = p.tool.take() {
-            self.drop_tool(tool);
+            self.retire(tool);
         }
         if self.keys == Keys::Peek {
             self.keys = Keys::Tree;
@@ -443,6 +449,25 @@ impl Workspace {
         } else {
             self.drop_tool(tool);
         }
+    }
+
+    /// A command whose preview is gone: an editor parks and keeps what it
+    /// holds, a shown command ends, one still starting runs on as an app.
+    fn retire(&mut self, mut tool: Tool) {
+        if tool.kind == "file" && tool.interactive && !tool.exited && !tool.render {
+            tool.shown = false;
+            self.parked.insert(tool.request.clone(), tool);
+        } else {
+            self.drop_tool(tool);
+        }
+    }
+
+    /// The parked tool of a session, by its request.
+    fn parked_of(&self, id: &str) -> Option<String> {
+        self.parked
+            .iter()
+            .find(|(_, t)| t.session.as_deref() == Some(id))
+            .map(|(k, _)| k.clone())
     }
 
     /// Takes a command down. A shown one ends; one still hidden is an app that runs on.
@@ -514,7 +539,10 @@ impl Workspace {
                     skiff_core::open::Plan::Run(script) => Ok(Some(script)),
                     skiff_core::open::Plan::Default => skiff_core::open::open_default(&file)
                         .map(|_| None)
-                        .map_err(|e| format!("{e:#}")),
+                        .map_err(|_| {
+                            let name = file.file_name().unwrap_or_default().to_string_lossy();
+                            format!("No app opens {name}.")
+                        }),
                 }
             },
             move |this, opened, cx| {
@@ -581,7 +609,15 @@ impl Workspace {
             return;
         }
         if let Some(old) = p.tool.take() {
-            self.drop_tool(old);
+            self.retire(old);
+        }
+        // A tool parked for this file shows again, with what it holds.
+        if let Some(mut saved) = self.parked.remove(&request) {
+            saved.shown = true;
+            if let Some(p) = &mut self.peek {
+                p.tool = Some(saved);
+            }
+            return;
         }
         let (cols, rows) = self.peek_grid;
         let spec = SessionSpec {
@@ -609,6 +645,7 @@ impl Workspace {
                 exited: false,
                 interactive: false,
                 got: false,
+                gone: false,
             });
         }
         self.send(Command::Peek(Box::new(spec), mine));
@@ -692,12 +729,23 @@ impl Workspace {
             .and_then(|p| p.tool.as_ref())
             .is_some_and(|t| t.session.as_deref() == Some(id));
         if !ours {
-            // An app let go, or a stray: its session goes when it exits.
-            if ended && (self.released.remove(id) || self.tools[i].info.peek_owner.is_none()) {
+            // A parked tool that ended goes. So does an app let go, and a stray.
+            let parked = self.parked_of(id);
+            if ended
+                && (parked.is_some()
+                    || self.released.remove(id)
+                    || self.tools[i].info.peek_owner.is_none())
+            {
+                if let Some(request) = parked {
+                    self.parked.remove(&request);
+                }
+                self.tools.retain(|s| s.info.id != id);
                 self.send(Command::Kill(vec![id.to_owned()]));
             }
             return;
         }
+        let printed = self.tools[i].printed();
+        let missing = self.tools[i].not_found();
         let Some(tool) = self.peek.as_mut().and_then(|p| p.tool.as_mut()) else {
             return;
         };
@@ -709,19 +757,46 @@ impl Workspace {
         if !ended || tool.exited {
             return;
         }
+        // The state can change before the exit code comes. The code, or the
+        // session's removal, ends the wait.
+        if code.is_none() && !tool.gone {
+            return;
+        }
         tool.exited = true;
-        let (took, got, was_shown, program) =
-            (tool.interactive, tool.got, tool.shown, tool.program.clone());
-        if took && !tool.render || !got && !was_shown {
-            // A tool that exits closes the peek. A command that printed
-            // nothing is an app: it ends unseen.
+        let ok = matches!(code, Some(0) | None);
+        // A tool that took the terminal is done with it, and it cleared up
+        // after itself. Nothing printed and no error: an app took the file.
+        if tool.interactive && code == Some(0) && !printed
+            || !tool.shown && ok && !tool.got && !printed
+        {
             return self.close_tool(false);
+        }
+        // `sh` could not find the program: name it.
+        if code == Some(127) {
+            let name = missing.unwrap_or_else(|| tool.program.clone());
+            self.close_tool(false);
+            self.error = Some(format!("{name} not found"));
+            return;
         }
         // It printed and exited: the output shows until a key.
         tool.shown = true;
-        let line = match code {
-            Some(0) | None => "Press any key to close.".to_owned(),
-            Some(code) => format!("{program} exited with code {code}. Press any key to close."),
+        let program = &tool.program;
+        // Only a code from the program blames the program. The diff runner
+        // names the stage that failed.
+        let line = match (code, tool.render) {
+            (None, _) | (Some(130), true) => {
+                "The session was ended. Press any key to close.".into()
+            }
+            (Some(90), true) => "Git could not make the diff. Press any key to close.".into(),
+            (Some(91), true) => "The folder is gone. Press any key to close.".into(),
+            (Some(92), true) => {
+                format!("{program} was stopped by a signal. Press any key to close.")
+            }
+            (Some(126), true) => format!("{program} cannot start. Press any key to close."),
+            (Some(0), _) => "Press any key to close.".to_owned(),
+            (Some(code), _) => {
+                format!("{program} exited with code {code}. Press any key to close.")
+            }
         };
         self.tools[i].feed(format!("\r\n\x1b[2m{line}\x1b[0m").as_bytes(), None);
     }
@@ -748,12 +823,18 @@ impl Workspace {
             .and_then(|p| p.tool.as_ref())
             .is_some_and(|t| t.session.as_deref() == Some(id));
         if !ours {
+            if let Some(request) = self.parked_of(id) {
+                self.parked.remove(&request);
+            }
             self.tools.retain(|s| s.info.id != id);
             return;
         }
         if let Some(i) = self.tool_screen(id) {
             self.tools[i].exited = true;
             self.tools[i].info.state = SessionState::Done;
+        }
+        if let Some(t) = self.peek.as_mut().and_then(|p| p.tool.as_mut()) {
+            t.gone = true;
         }
         self.tool_changed(id);
     }
@@ -801,6 +882,59 @@ impl Workspace {
         }
     }
 
+    /// The text selected in the command on screen.
+    pub fn peek_selection(&self) -> Option<String> {
+        self.tools[self.shown_tool()?].term.selection_to_string()
+    }
+
+    /// The wheel over the command, as a terminal takes it: a program that
+    /// reads the mouse gets the wheel, a full-screen program gets arrow
+    /// keys, and printed output scrolls.
+    fn peek_wheel(&mut self, e: &ScrollWheelEvent) {
+        let Some(i) = self.shown_tool() else { return };
+        let s = &mut self.tools[i];
+        let line = px(s.line());
+        s.wheel += e.delta.pixel_delta(line).y / line;
+        let lines = s.wheel.trunc() as i32;
+        s.wheel -= lines as f32;
+        if lines == 0 {
+            return;
+        }
+        let mode = *s.term.mode();
+        let bytes = if mode.intersects(TermMode::MOUSE_MODE) && mode.contains(TermMode::SGR_MOUSE) {
+            let (at, _) = s.hit(e.position);
+            let button = if lines > 0 { 64 } else { 65 };
+            let one = format!(
+                "\x1b[<{button};{};{}M",
+                at.column.0 + 1,
+                at.line.0.max(0) + 1
+            );
+            one.repeat(lines.unsigned_abs() as usize).into_bytes()
+        } else if mode.contains(TermMode::ALT_SCREEN) {
+            let app = mode.contains(TermMode::APP_CURSOR);
+            let key = match (lines > 0, app) {
+                (true, true) => "\x1bOA",
+                (true, false) => "\x1b[A",
+                (false, true) => "\x1bOB",
+                (false, false) => "\x1b[B",
+            };
+            key.repeat(lines.unsigned_abs() as usize).into_bytes()
+        } else {
+            s.term.scroll_display(Scroll::Delta(lines));
+            return;
+        };
+        if s.exited {
+            return;
+        }
+        if let Err(e) =
+            self.connection
+                .client
+                .input_now(&s.info.id, bytes, false, InputOrigin::Terminal)
+        {
+            self.error = Some(e.to_string());
+        }
+    }
+
     /// Bytes for the command on screen.
     pub fn peek_type(&mut self, bytes: Vec<u8>, paste: bool) {
         let Some(i) = self.shown_tool() else { return };
@@ -808,6 +942,7 @@ impl Workspace {
         if s.exited || bytes.is_empty() {
             return;
         }
+        s.term.selection = None;
         s.term.scroll_display(Scroll::Bottom);
         if let Err(e) =
             self.connection
@@ -830,6 +965,17 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> AnyElement {
         let t = self.tokens;
+        // A tool that took the terminal keeps Esc: the keycap names Close pane.
+        let keycap = if self
+            .peek
+            .as_ref()
+            .and_then(|p| p.tool.as_ref())
+            .is_some_and(|t| t.shown && t.interactive && !t.exited)
+        {
+            crate::ui::key_label("w")
+        } else {
+            "Esc".to_owned()
+        };
         let pc = self.project_color(self.current_project().and_then(|i| self.projects.get(i)));
         div()
             .relative()
@@ -899,7 +1045,7 @@ impl Workspace {
                     .font_weight(FontWeight::MEDIUM)
                     .cursor_pointer()
                     .hover(|s| s.border_color(rgb(t.text_3)).text_color(rgb(t.text)))
-                    .child("Esc")
+                    .child(keycap)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.close_preview();
                         cx.notify();
@@ -970,7 +1116,7 @@ impl Workspace {
                 },
             )
             .size_full();
-            let wheel = s.info.id.clone();
+            let down = s.info.id.clone();
             return Some(
                 frame()
                     .bg(rgb(COLORS.bg))
@@ -984,18 +1130,31 @@ impl Workspace {
                             .pb(px(8.))
                             .pl(px(16.))
                             .child(surface)
-                            .on_scroll_wheel(cx.listener(
-                                move |this, e: &ScrollWheelEvent, _, cx| {
-                                    let Some(i) = this.tool_screen(&wheel) else {
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
+                                    this.keys = Keys::Peek;
+                                    let Some(i) = this.tool_screen(&down) else {
                                         return;
                                     };
-                                    let s = &mut this.tools[i];
-                                    let lines =
-                                        f32::from(e.delta.pixel_delta(px(s.line())).y) / s.line();
-                                    s.term.scroll_display(Scroll::Delta(lines.round() as i32));
+                                    let screen = &mut this.tools[i];
+                                    if screen.bounds.contains(&e.position) {
+                                        let (p, side) = screen.hit(e.position);
+                                        let ty = match e.click_count {
+                                            2 => SelectionType::Semantic,
+                                            3 => SelectionType::Lines,
+                                            _ => SelectionType::Simple,
+                                        };
+                                        screen.term.selection = Some(Selection::new(ty, p, side));
+                                        this.dragging = Some(down.clone());
+                                    }
                                     cx.notify();
-                                },
-                            )),
+                                }),
+                            )
+                            .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, cx| {
+                                this.peek_wheel(e);
+                                cx.notify();
+                            })),
                     )
                     .into_any_element(),
             );

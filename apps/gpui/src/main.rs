@@ -152,6 +152,8 @@ pub struct Workspace {
     peek_grid: (u16, u16),
     /// This run's id on the peek sessions it starts.
     peek_owner: String,
+    /// File tools kept running off screen while another row is current, by request.
+    parked: HashMap<String, peek::Tool>,
     /// Apps let go from the peek. Their session goes when they exit.
     released: HashSet<String>,
     /// What each row of the tree previews, as the rows last drew.
@@ -373,6 +375,7 @@ impl Workspace {
                     .map_or(0, |d| d.as_nanos())
             ),
             released: HashSet::new(),
+            parked: HashMap::new(),
             previews: Default::default(),
             listings: HashMap::new(),
             files_reading: Default::default(),
@@ -531,10 +534,9 @@ impl Workspace {
                 }
                 None => {
                     // Left by an app run that is gone: a tool has no screen, so it ends.
-                    let stray = info
-                        .peek_owner
-                        .as_ref()
-                        .is_none_or(|o| o.starts_with("gpui-") && *o != self.peek_owner)
+                    // skiffd names the owner only while it lives: with no
+                    // name, any app may clean up.
+                    let stray = info.peek_owner.is_none()
                         && (info.interactive || info.state == SessionState::Done);
                     self.tools.push(Screen::new(info));
                     if stray && !self.live() {

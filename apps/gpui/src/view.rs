@@ -1777,6 +1777,17 @@ impl Render for Workspace {
                     this.drag_divider(e.position);
                     return cx.notify();
                 }
+                // A drag over the peek's command selects its text.
+                if e.dragging()
+                    && let Some(i) = this.dragging.as_deref().and_then(|id| this.tool_screen(id))
+                {
+                    let s = &mut this.tools[i];
+                    let (p, side) = s.hit(e.position);
+                    if let Some(selection) = &mut s.term.selection {
+                        selection.update(p, side)
+                    }
+                    return cx.notify();
+                }
                 if e.dragging()
                     && let Some(i) = this.dragging.as_deref().and_then(|id| this.find(id))
                 {

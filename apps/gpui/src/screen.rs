@@ -75,6 +75,38 @@ impl Screen {
         }
     }
 
+    /// Every line the terminal holds, scrollback too.
+    fn text(&self) -> String {
+        use alacritty_terminal::{
+            grid::Dimensions,
+            index::{Column, Point as GridPoint},
+        };
+        let g = self.term.grid();
+        self.term.bounds_to_string(
+            GridPoint::new(g.topmost_line(), Column(0)),
+            GridPoint::new(g.bottommost_line(), g.last_column()),
+        )
+    }
+
+    /// The terminal holds text: the command printed something.
+    pub fn printed(&self) -> bool {
+        !self.text().trim().is_empty()
+    }
+
+    /// The program `sh` could not find, from its message: dash, bash and busybox word it apart.
+    pub fn not_found(&self) -> Option<String> {
+        self.text().lines().find_map(|l| {
+            let at = l
+                .find(": not found")
+                .or_else(|| l.find(": command not found"))?;
+            l[..at]
+                .rsplit(|c: char| c.is_whitespace() || c == ':')
+                .next()
+                .filter(|w| !w.is_empty())
+                .map(str::to_owned)
+        })
+    }
+
     pub fn term_size(&self) -> (u16, u16) {
         (self.term.columns() as u16, self.term.screen_lines() as u16)
     }
