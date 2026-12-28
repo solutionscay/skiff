@@ -110,7 +110,7 @@ impl Workspace {
             .child(div().font_family("JetBrains Mono").truncate().child(format!("{}{pid}", self.socket)))
     }
 
-    fn pane(&self, i: usize, in_group: bool, cx: &Context<Self>) -> AnyElement {
+    fn pane(&self, i: usize, cx: &Context<Self>) -> AnyElement {
         let t = self.tokens;
         let s = &self.screens[i];
         let id = s.info.id.clone();
@@ -168,11 +168,7 @@ impl Workspace {
         .size_full();
 
         let kind = icons::agent_kind(&s.info);
-        let note = s
-            .info
-            .waiting_cause
-            .clone()
-            .or_else(|| s.info.program_status.as_ref().and_then(|p| p.msg.clone()));
+        let note = status_note(&s.info);
         let head_bg = if waiting { t.waiting_bg } else { pane_bg };
         let title_color = if active { t.text } else if waiting { t.waiting_text } else { t.text_3 };
         let (down_id, wheel_id) = (id.clone(), id.clone());
@@ -220,9 +216,7 @@ impl Workspace {
                 cx.listener(move |this, e: &MouseDownEvent, window, cx| {
                     this.menu = None;
                     this.select(&down_id);
-                    if !in_group {
-                        this.current = Some(format!("session:{down_id}"));
-                    }
+                    this.current = Some(format!("session:{down_id}"));
                     window.focus(&this.focus);
                     let width = this.width;
                     let Some(i) = this.find(&down_id) else { return };
@@ -288,7 +282,7 @@ impl Workspace {
         let t = self.tokens;
         match layout {
             Layout::Pane { session } => match self.find(session) {
-                Some(i) => self.pane(i, true, cx),
+                Some(i) => self.pane(i, cx),
                 None => div().size_full().bg(rgb(t.bg_deep)).into_any_element(),
             },
             Layout::Split { dir, ratio, a, b } => {
@@ -458,6 +452,36 @@ impl Workspace {
     }
 }
 
+/// `statusNote` of programStatus.ts: what the program's own report (OSC
+/// 7501) adds to the state. `None` when it adds nothing.
+fn status_note(s: &skiff_core::session::SessionInfo) -> Option<String> {
+    let p = s.program_status.as_ref()?;
+    let what = match (s.state, p.state.as_str()) {
+        (SessionState::Waiting, "blocked") => match p.kind.as_deref() {
+            Some("permission") => "asks for permission",
+            Some("question") => "asks a question",
+            Some("auth") => "asks to sign in",
+            _ => "",
+        },
+        (SessionState::Idle, "done") if s.unread => "finished",
+        (SessionState::Idle, "error") if s.unread => "failed",
+        (SessionState::Working, _) if p.stalled => "no output for 5 minutes",
+        _ => "",
+    };
+    let what = match (s.state, p.progress) {
+        (SessionState::Working, Some(n)) if what.is_empty() && !p.stalled => format!("{n}% done"),
+        _ => what.to_owned(),
+    };
+    // A message says more only while the program waits or after its turn.
+    let msg = if s.state != SessionState::Working && p.state != "idle" { p.msg.clone().unwrap_or_default() } else { String::new() };
+    let note = match (what.is_empty(), msg.is_empty()) {
+        (false, false) => format!("{what}: {msg}"),
+        (false, true) => what,
+        _ => msg,
+    };
+    (!note.is_empty()).then_some(note)
+}
+
 /// A folder as the menu shows it: `~` for the home folder, and its tail when long.
 fn short_path(p: &std::path::Path) -> String {
     let mut s = p.display().to_string();
@@ -484,7 +508,7 @@ impl Render for Workspace {
         let t = self.tokens;
         let area = match (self.shown_group(), self.active_index()) {
             (Some(g), _) => self.layout(&g.layout.clone(), cx),
-            (None, Some(i)) => self.pane(i, false, cx),
+            (None, Some(i)) => self.pane(i, cx),
             (None, None) => div().size_full().bg(rgb(t.bg_deep)).into_any_element(),
         };
         let menu = self.menu_view(cx);
