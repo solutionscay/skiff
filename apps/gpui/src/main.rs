@@ -6,7 +6,7 @@ use alacritty_terminal::{
     grid::Scroll,
     selection::{Selection, SelectionType},
 };
-use daemon::{Command, Connection, Update};
+use daemon::{Command, Connection, Split, Update};
 use gpui::{prelude::*, *};
 use screen::{BG, GridSize, Screen, TEXT};
 use skiff_core::{
@@ -21,6 +21,7 @@ struct Workspace {
     group: Option<usize>,
     focus: FocusHandle,
     face: Font,
+    inter: bool,
     width: Pixels,
     dragging: Option<usize>,
     marked: String,
@@ -55,7 +56,7 @@ impl Workspace {
             while let Ok(update) = updates.recv().await {
                 if this
                     .update(cx, |view, cx| {
-                        view.apply(update);
+                        view.apply(update, cx);
                         cx.notify();
                     })
                     .is_err()
@@ -71,6 +72,7 @@ impl Workspace {
             screens,
             focus,
             face,
+            inter: names.iter().any(|n| n == "Inter"),
             width,
             active: 0,
             group: None,
@@ -84,12 +86,16 @@ impl Workspace {
         self.screens.iter().position(|s| s.info.id == id)
     }
 
-    fn apply(&mut self, update: Update) {
+    fn apply(&mut self, update: Update, cx: &mut Context<Self>) {
         match update {
             Update::Error(message) => self.error = Some(message),
             Update::Open(info, group) => {
                 self.screens.push(Screen::new(*info));
                 self.group = group.map(|g| {
+                    if let Some(i) = self.connection.groups.iter().position(|old| old.id == g.id) {
+                        self.connection.groups[i] = g;
+                        return i;
+                    }
                     self.connection.groups.push(g);
                     self.connection.groups.len() - 1
                 });
@@ -114,6 +120,25 @@ impl Workspace {
                     Event::Title { title, .. } => screen.info.title = title,
                     _ => screen.exited = true,
                 }
+                // A program can leave synchronized output open. Flush it at
+                // the parser deadline even if no more bytes arrive.
+                if let Some(deadline) = screen.sync_deadline()
+                    && screen.timer != Some(deadline)
+                {
+                    screen.timer = Some(deadline);
+                    cx.spawn(async move |this, cx| {
+                        Timer::after(deadline.saturating_duration_since(std::time::Instant::now()))
+                            .await;
+                        let _ = this.update(cx, |view, cx| {
+                            let screen = &mut view.screens[i];
+                            if screen.sync_deadline() == Some(deadline) {
+                                screen.flush();
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .detach();
+                }
             }
         }
     }
@@ -122,10 +147,17 @@ impl Workspace {
         self.marked.clear();
         self.dragging = None;
         self.active = i;
+        if let Some(index) = self.group {
+            self.connection.groups[index].focus = Some(self.screens[i].info.id.clone());
+        }
     }
 
     fn open(&mut self, dir: Option<SplitDir>) {
-        let split = dir.map(|d| (self.screens[self.active].info.id.clone(), d));
+        let split = dir.map(|dir| Split {
+            session: self.screens[self.active].info.id.clone(),
+            dir,
+            group: self.group.map(|i| self.connection.groups[i].id.clone()),
+        });
         if self
             .connection
             .commands
@@ -175,6 +207,27 @@ impl Workspace {
                         ));
                     }
                     screen.paint(active, &this.face, this.width, window, cx);
+                    if active && !this.marked.is_empty() {
+                        let text = this.marked.clone();
+                        let run = TextRun {
+                            len: text.len(),
+                            font: this.face.clone(),
+                            color: rgb(BG).into(),
+                            background_color: Some(rgb(TEXT).into()),
+                            underline: None,
+                            strikethrough: None,
+                        };
+                        let line = window.text_system().shape_line(
+                            text.into(),
+                            px(screen::FONT_SIZE),
+                            &[run],
+                            None,
+                        );
+                        let origin = screen.caret.origin;
+                        let height = px(screen::HEIGHT);
+                        let _ = line.paint_background(origin, height, window, cx);
+                        let _ = line.paint(origin, height, window, cx);
+                    }
                 });
             },
         )
@@ -208,10 +261,11 @@ impl Workspace {
                 }),
             )
             .on_scroll_wheel(cx.listener(move |this, e: &ScrollWheelEvent, _, cx| {
-                let lines = e.delta.pixel_delta(px(screen::HEIGHT)).y / px(screen::HEIGHT);
-                this.screens[i]
-                    .term
-                    .scroll_display(Scroll::Delta(lines.round() as i32));
+                let s = &mut this.screens[i];
+                s.wheel += e.delta.pixel_delta(px(screen::HEIGHT)).y / px(screen::HEIGHT);
+                let lines = s.wheel.trunc() as i32;
+                s.wheel -= lines as f32;
+                s.term.scroll_display(Scroll::Delta(lines));
                 cx.notify();
             }))
             .child(
@@ -222,7 +276,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .text_color(rgb(0xc3c9d1))
-                    .child(self.screens[i].name()),
+                    .child(self.screens[i].name(i)),
             )
             .child(
                 div()
@@ -284,7 +338,7 @@ impl Render for Workspace {
             self.screens
                 .iter()
                 .enumerate()
-                .map(|(i, s)| (None, i, s.name())),
+                .map(|(i, s)| (None, i, s.name(i))),
         );
         for (index, (group, target, label)) in rows.into_iter().enumerate() {
             if index == 0 || index == count {
@@ -365,6 +419,7 @@ impl Render for Workspace {
             .bg(rgb(BG))
             .text_color(rgb(TEXT))
             .text_size(px(13.))
+            .when(self.inter, |d| d.font_family("Inter"))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {

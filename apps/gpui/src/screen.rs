@@ -36,6 +36,8 @@ pub struct Screen {
     pub caret: Bounds<Pixels>,
     pub requested: Option<GridSize>,
     pub exited: bool,
+    pub wheel: f32,
+    pub timer: Option<std::time::Instant>,
 }
 
 impl Screen {
@@ -49,20 +51,30 @@ impl Screen {
             caret: Default::default(),
             requested: None,
             exited: false,
+            wheel: 0.,
+            timer: None,
         }
     }
 
-    pub fn name(&self) -> String {
+    pub fn sync_deadline(&self) -> Option<std::time::Instant> {
+        self.parser.sync_timeout().sync_timeout()
+    }
+    pub fn flush(&mut self) {
+        self.parser.stop_sync(&mut self.term);
+    }
+
+    pub fn name(&self, index: usize) -> String {
         let name = self
             .info
             .name
             .as_ref()
             .or(self.info.title.as_ref())
-            .unwrap_or(&self.info.label);
+            .cloned()
+            .unwrap_or_else(|| format!("{} {}", self.info.label, index + 1));
         if self.exited {
             format!("{name} · Exited")
         } else {
-            name.clone()
+            name
         }
     }
 

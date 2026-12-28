@@ -14,7 +14,13 @@ use tokio::sync::broadcast::error::RecvError;
 
 pub enum Command {
     Resize(String, u16, u16),
-    Shell(Option<(String, SplitDir)>),
+    Shell(Option<Split>),
+}
+
+pub struct Split {
+    pub session: String,
+    pub dir: SplitDir,
+    pub group: Option<String>,
 }
 
 pub enum Update {
@@ -99,29 +105,57 @@ async fn run(client: Arc<Client>, rx: Receiver<Command>, tx: Sender<Update>) {
     }
 }
 
-async fn open(
-    client: &Arc<Client>,
-    tx: &Sender<Update>,
-    split: Option<(String, SplitDir)>,
-) -> Result<()> {
+// Change only the focused leaf. Preserve the other panes and their ratios.
+fn split_leaf(layout: &mut Layout, split: &Split, id: &str) -> bool {
+    match layout {
+        Layout::Pane { session } if session == &split.session => {
+            *layout = Layout::Split {
+                dir: split.dir,
+                ratio: 0.5,
+                a: Box::new(layout.clone()),
+                b: Box::new(Layout::Pane {
+                    session: id.to_owned(),
+                }),
+            };
+            true
+        }
+        Layout::Pane { .. } => false,
+        Layout::Split { a, b, .. } => split_leaf(a, split, id) || split_leaf(b, split, id),
+    }
+}
+
+async fn open(client: &Arc<Client>, tx: &Sender<Update>, split: Option<Split>) -> Result<()> {
+    let mut target = None;
+    if let Some(split) = split {
+        let groups = client.list_groups().await?;
+        let group = if let Some(id) = &split.group {
+            groups
+                .into_iter()
+                .find(|g| g.id == *id)
+                .ok_or_else(|| anyhow::anyhow!("Group closed"))?
+        } else {
+            Group {
+                id: String::new(),
+                name: format!("Split {}", groups.len() + 1),
+                focus: None,
+                cwd: None,
+                layout: Layout::Pane {
+                    session: split.session.clone(),
+                },
+            }
+        };
+        ensure!(
+            group.layout.sessions().contains(&split.session),
+            "Pane closed"
+        );
+        target = Some((group, split));
+    }
     let info = shell(client).await?;
     let id = info.id.clone();
     let mut saved = None;
-    if let Some((session, dir)) = split {
-        let group = Group {
-            id: String::new(),
-            name: "Split".into(),
-            focus: Some(id.clone()),
-            cwd: None,
-            layout: Layout::Split {
-                dir,
-                ratio: 0.5,
-                a: Box::new(Layout::Pane { session }),
-                b: Box::new(Layout::Pane {
-                    session: id.clone(),
-                }),
-            },
-        };
+    if let Some((mut group, split)) = target {
+        split_leaf(&mut group.layout, &split, &id);
+        group.focus = Some(id.clone());
         match client.save_group(group).await {
             Ok(group) => saved = Some(group),
             Err(e) => tx.send(Update::Error(e.to_string())).await?,
