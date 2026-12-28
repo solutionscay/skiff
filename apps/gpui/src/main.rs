@@ -1,11 +1,14 @@
 mod daemon;
 mod face;
+mod field;
 mod icons;
 mod input;
+mod inputs;
 mod launch;
 mod screen;
 mod settings;
 mod side;
+mod store;
 mod theme;
 mod tree;
 mod ui;
@@ -68,7 +71,15 @@ pub struct Workspace {
     ctx: Option<ui::CtxMenu>,
     confirm: Option<ui::Confirm>,
     palette: Option<ui::Palette>,
-    renaming: Option<(ui::Renaming, ui::Field)>,
+    renaming: Option<ui::Renaming>,
+    /// The text fields by key, the one with the keys, where each was drawn
+    /// last, and the one a press drags a selection in.
+    /// The runtime that owns the socket, for a page's own daemon calls.
+    rt: tokio::runtime::Handle,
+    inputs: HashMap<String, field::Field>,
+    input_focus: Option<String>,
+    input_at: std::cell::RefCell<HashMap<String, (Bounds<Pixels>, field::Look)>>,
+    input_drag: Option<String>,
     /// Where the keys were before a palette or a rename took them.
     back: (Keys, Option<String>),
     /// The colors the app wears now: the current project's theme, else the app theme.
@@ -146,6 +157,7 @@ impl Workspace {
         mut connection: Connection,
         updates: async_channel::Receiver<Update>,
         launch: &launch::Launch,
+        rt: tokio::runtime::Handle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -231,6 +243,11 @@ impl Workspace {
             confirm: None,
             palette: None,
             renaming: None,
+            rt,
+            inputs: HashMap::new(),
+            input_focus: None,
+            input_at: Default::default(),
+            input_drag: None,
             back: (Keys::Terminal, None),
             tokens: theme::tokens(app.as_ref().unwrap_or(&theme::default_theme())),
             app_tokens: theme::tokens(app.as_ref().unwrap_or(&theme::default_theme())),
@@ -426,7 +443,10 @@ impl Workspace {
                     None => self.error = Some(message),
                 }
             }
-            Update::Agents(a) => self.agents = Some(a),
+            Update::Agents(a) => {
+                self.agents = Some(a);
+                self.agents_fields();
+            }
             Update::Avatars(a) => {
                 self.avatars = a;
                 self.faces.borrow_mut().clear();
@@ -1029,59 +1049,21 @@ pub fn start_in(w: &Worktree) -> String {
 /// A new call sign, as the desktop app picks one, avoiding names in use.
 fn callsign<'a>(existing: impl IntoIterator<Item = &'a str>) -> String {
     use std::hash::{BuildHasher, Hasher};
-    const RANKS: &[&str] = &[
-        "Captain",
-        "First Mate",
-        "Bosun",
-        "Commodore",
-        "Quartermaster",
-        "Deckhand",
-        "Buccaneer",
-        "Corsair",
-        "Skipper",
-        "Sea Dog",
-        "Navigator",
-        "Privateer",
-    ];
-    const NOUNS: &[&str] = &[
-        "Anchovy",
-        "Barnacle",
-        "Blackbeard",
-        "Cannon",
-        "Cutlass",
-        "Doubloon",
-        "Galleon",
-        "Jolly Roger",
-        "Kraken",
-        "Marlin",
-        "Mermaid",
-        "Parrot",
-        "Pegleg",
-        "Pelican",
-        "Porthole",
-        "Rumrunner",
-        "Sextant",
-        "Starfish",
-        "Tidepool",
-        "Tortuga",
-        "Treasure",
-        "Triton",
-        "Tugboat",
-        "Whirlpool",
-    ];
-    let pick = |items: &[&'static str]| {
+    let ranks = settings::name_list("ranks");
+    let nouns = settings::name_list("nouns");
+    let pick = |items: &[String]| {
         let n = std::collections::hash_map::RandomState::new()
             .build_hasher()
             .finish();
-        items[(n % items.len() as u64) as usize]
+        items[(n % items.len() as u64) as usize].clone()
     };
     let used: HashSet<&str> = existing.into_iter().collect();
-    let mut name = format!("{} {}", pick(RANKS), pick(NOUNS));
+    let mut name = format!("{} {}", pick(&ranks), pick(&nouns));
     for _ in 0..12 {
         if !used.contains(name.as_str()) {
             break;
         }
-        name = format!("{} {}", pick(RANKS), pick(NOUNS));
+        name = format!("{} {}", pick(&ranks), pick(&nouns));
     }
     name
 }
@@ -1112,6 +1094,7 @@ fn main() -> anyhow::Result<()> {
         );
     }
     let runtime = tokio::runtime::Runtime::new()?;
+    let rt = runtime.handle().clone();
     let (connection, updates) = runtime.block_on(daemon::connect(
         launch.socket.clone(),
         launch.inventory.clone(),
@@ -1152,7 +1135,7 @@ fn main() -> anyhow::Result<()> {
                     ..Default::default()
                 },
                 move |window, cx| {
-                    cx.new(|cx| Workspace::new(connection, updates, &launch, window, cx))
+                    cx.new(|cx| Workspace::new(connection, updates, &launch, rt, window, cx))
                 },
             )
             .unwrap();

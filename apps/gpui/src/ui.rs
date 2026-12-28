@@ -42,8 +42,10 @@ pub enum Act {
     Show(String),
     Worktree(String, PathBuf),
     Settings,
-    /// Settings › Agents › Flags: ask for approvals, or skip them.
-    AgentFlags(String, bool),
+    /// A pick in a Settings picker: its key and the picked value.
+    Pick(String, String),
+    /// A page of Settings.
+    SettingsTab(crate::settings::Tab),
     Admiral,
     SidebarView,
     Quit,
@@ -87,64 +89,6 @@ pub struct Confirm {
     pub act: Act,
 }
 
-/// A one-line text field. The caret stands at the end. `all`: the whole
-/// text is selected, and the next typed character replaces it.
-#[derive(Default)]
-pub struct Field {
-    pub text: String,
-    pub all: bool,
-}
-
-impl Field {
-    pub fn selected(text: String) -> Self {
-        Self {
-            all: !text.is_empty(),
-            text,
-        }
-    }
-
-    pub fn insert(&mut self, typed: &str) {
-        if std::mem::take(&mut self.all) {
-            self.text.clear();
-        }
-        self.text.push_str(typed);
-    }
-
-    /// A key of the field. False: the field does not use it.
-    pub fn key(&mut self, key: &str, control: bool) -> bool {
-        match key {
-            "backspace" | "delete" => {
-                if std::mem::take(&mut self.all) {
-                    self.text.clear();
-                } else {
-                    self.text.pop();
-                }
-            }
-            "a" if control => self.all = !self.text.is_empty(),
-            "left" | "right" | "home" | "end" => self.all = false,
-            _ => return false,
-        }
-        true
-    }
-
-    /// The text with its selection or its caret.
-    fn show(&self, text: u32, select: u32, caret: u32) -> Div {
-        div()
-            .flex()
-            .items_center()
-            .min_w_0()
-            .child(
-                div()
-                    .when(self.all, |d| d.bg(rgba_of(select, 0.35)))
-                    .text_color(rgb(text))
-                    .child(self.text.clone()),
-            )
-            .when(!self.all, |d| {
-                d.child(div().w(px(1.)).h(px(16.)).flex_none().bg(rgb(caret)))
-            })
-    }
-}
-
 /// What a rename edits: a session's name or a group's.
 #[derive(Clone, PartialEq)]
 pub enum Renaming {
@@ -165,10 +109,9 @@ pub struct Found {
     pub act: Act,
 }
 
-/// The command palette: its query and the lit row.
+/// The command palette: the lit row. Its query is the field `inputs::PALETTE`.
 #[derive(Default)]
 pub struct Palette {
-    pub query: Field,
     pub active: usize,
 }
 
@@ -748,8 +691,9 @@ impl Workspace {
                 });
                 self.keys = Keys::Tree;
             }
-            Act::Settings => self.open_settings(),
-            Act::AgentFlags(id, skip) => self.set_agent_flags(&id, skip),
+            Act::Settings => self.open_settings(cx),
+            Act::Pick(key, value) => self.settings_pick(&key, &value, cx),
+            Act::SettingsTab(tab) => self.open_settings_at(tab, cx),
             Act::Admiral => match self.admiral() {
                 Some(i) => {
                     let id = self.screens[i].info.id.clone();
@@ -839,20 +783,23 @@ impl Workspace {
         self.leave_modes();
         self.skippers_view = false;
         self.back = (self.keys.clone(), self.current.clone());
-        self.renaming = Some((what, Field::selected(text)));
+        self.renaming = Some(what);
+        self.input_open(crate::inputs::RENAME, crate::field::Field::selected(text));
     }
 
-    /// Enter, or a click away, ends the rename with the typed name. `None`: Esc.
+    /// Enter, or a press away, ends the rename with the typed name. `keep` false: Esc.
     pub fn finish_rename(&mut self, keep: bool) {
-        let Some((what, field)) = self.renaming.take() else {
+        let Some(what) = self.renaming.take() else {
             return;
         };
+        let text = self.input_text(crate::inputs::RENAME).to_owned();
+        self.inputs_clear(crate::inputs::RENAME);
         if keep {
             match what {
                 // An empty name gives the session its terminal title again.
-                Renaming::Session(id) => self.send(Command::Rename(id, field.text)),
+                Renaming::Session(id) => self.send(Command::Rename(id, text)),
                 Renaming::Group(gid) => {
-                    let name = field.text.trim().to_owned();
+                    let name = text.trim().to_owned();
                     if let Some(g) = self.connection.groups.iter_mut().find(|g| g.id == gid)
                         && !name.is_empty()
                         && name != g.name
@@ -869,10 +816,28 @@ impl Workspace {
     }
 
     /// The field of the row in rename, as the tree draws it.
-    pub fn rename_field(&self, what: &Renaming) -> Option<Div> {
-        let t = self.tokens;
-        let (now, field) = self.renaming.as_ref()?;
-        (now == what).then(|| field.show(t.text, t.working, t.text).flex_1())
+    pub fn rename_field(
+        &self,
+        what: &Renaming,
+        mono: bool,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let look = crate::field::Look {
+            mono,
+            size: 13.,
+            medium: false,
+        };
+        (self.renaming.as_ref() == Some(what)).then(|| {
+            self.input_el(
+                crate::inputs::RENAME,
+                look,
+                self.tokens.text,
+                "",
+                window,
+                cx,
+            )
+        })
     }
 
     // ---- The context menu ----
@@ -1499,10 +1464,10 @@ impl Workspace {
     /// The rows for the query: all of them, or the fuzzy matches by score. Fifty at most.
     fn palette_found(&self) -> Vec<Found> {
         let all = self.palette_items();
-        let Some(p) = &self.palette else {
+        if self.palette.is_none() {
             return all;
-        };
-        let q = p.query.text.trim();
+        }
+        let q = self.input_text(crate::inputs::PALETTE).trim();
         if q.is_empty() {
             return all.into_iter().take(50).collect();
         }
@@ -1520,6 +1485,7 @@ impl Workspace {
 
     pub fn toggle_palette(&mut self) {
         if self.palette.take().is_some() {
+            self.inputs_clear(crate::inputs::PALETTE);
             self.keys = self.back.0.clone();
             return;
         }
@@ -1527,44 +1493,30 @@ impl Workspace {
         self.ctx = None;
         self.back = (self.keys.clone(), self.current.clone());
         self.palette = Some(Palette::default());
+        self.input_open(crate::inputs::PALETTE, crate::field::Field::new(""));
     }
 
-    pub fn palette_key(
-        &mut self,
-        key: &str,
-        control: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    /// The palette's own keys: the arrows move, Enter runs the lit row, Escape closes.
+    pub fn palette_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let n = self.palette_found().len();
-        let Some(p) = &mut self.palette else {
-            return false;
-        };
+        let Some(p) = &mut self.palette else { return };
         match key {
             "down" if n > 0 => p.active = (p.active + 1) % n,
             "up" if n > 0 => p.active = (p.active + n - 1) % n,
-            "down" | "up" => {}
-            "enter" => {
+            "enter" | "escape" => {
                 let at = p.active;
-                let act = self.palette_found().into_iter().nth(at).map(|f| f.act);
+                let act = (key == "enter")
+                    .then(|| self.palette_found().into_iter().nth(at).map(|f| f.act))
+                    .flatten();
                 self.palette = None;
+                self.inputs_clear(crate::inputs::PALETTE);
                 self.keys = self.back.0.clone();
                 if let Some(act) = act {
                     self.run(act, window, cx);
                 }
             }
-            "escape" => {
-                self.palette = None;
-                self.keys = self.back.0.clone();
-            }
-            _ => {
-                if !p.query.key(key, control) {
-                    return false;
-                }
-                p.active = 0;
-            }
+            _ => {}
         }
-        true
     }
 
     pub fn palette_view(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
@@ -1676,7 +1628,7 @@ impl Workspace {
                         if let Some(p) = &mut this.palette {
                             p.active = i;
                         }
-                        this.palette_key("enter", false, window, cx);
+                        this.palette_key("enter", window, cx);
                         cx.notify();
                     })),
             );
@@ -1689,7 +1641,6 @@ impl Workspace {
                 .children(keys.into_iter().map(kbd))
                 .child(word)
         };
-        let empty = p.query.text.is_empty();
         Some(
             div()
                 .id("switcher")
@@ -1701,6 +1652,7 @@ impl Workspace {
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
                         this.palette = None;
+                        this.inputs_clear(crate::inputs::PALETTE);
                         this.keys = this.back.0.clone();
                         cx.notify();
                     }),
@@ -1730,22 +1682,18 @@ impl Workspace {
                                 .border_b_1()
                                 .border_color(rgb(t.rule))
                                 .text_size(px(14.))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .flex()
-                                        .items_center()
-                                        .child(p.query.show(t.text, t.working, t.text))
-                                        .when(empty, |d| {
-                                            d.child(
-                                                div()
-                                                    .truncate()
-                                                    .text_color(rgb(t.text_dim))
-                                                    .child("Jump to project, worktree, or session"),
-                                            )
-                                        }),
-                                )
+                                .child(self.input_el(
+                                    crate::inputs::PALETTE,
+                                    crate::field::Look {
+                                        mono: false,
+                                        size: 14.,
+                                        medium: false,
+                                    },
+                                    t.text,
+                                    "Jump to project, worktree, or session",
+                                    window,
+                                    cx,
+                                ))
                                 .child(kbd("Esc")),
                         )
                         .child(list)

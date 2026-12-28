@@ -70,7 +70,7 @@ impl Workspace {
         self.rows.borrow_mut().push(key.to_owned());
     }
 
-    pub fn render_tree(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub fn render_tree(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = self.tokens;
         self.rows.borrow_mut().clear();
         self.foldable.borrow_mut().clear();
@@ -165,7 +165,7 @@ impl Workspace {
                 }
             }
             for pi in projects {
-                list = list.children(self.project_rows(pi, &placed_groups, &grouped, cx));
+                list = list.children(self.project_rows(pi, &placed_groups, &grouped, window, cx));
             }
         }
 
@@ -180,10 +180,10 @@ impl Workspace {
         if !other.is_empty() || !other_groups.is_empty() {
             list = list.child(self.head("other-head", "Other", false, cx));
             for g in other_groups {
-                list = list.children(self.group_rows(g, EDGE, cx));
+                list = list.children(self.group_rows(g, EDGE, window, cx));
             }
             for i in other {
-                list = list.child(self.session_row(i, EDGE, cx));
+                list = list.child(self.session_row(i, EDGE, window, cx));
             }
         }
 
@@ -255,6 +255,7 @@ impl Workspace {
         pi: usize,
         placed_groups: &[(usize, usize, &Group)],
         grouped: &std::collections::HashSet<String>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let t = self.tokens;
@@ -439,10 +440,10 @@ impl Workspace {
                 .iter()
                 .filter(|(gp, gw, _)| *gp == pi && *gw == wi)
             {
-                rows.extend(self.group_rows(g, indent, cx));
+                rows.extend(self.group_rows(g, indent, window, cx));
             }
             for i in sessions_in(wi) {
-                rows.push(self.session_row(i, indent, cx));
+                rows.push(self.session_row(i, indent, window, cx));
             }
         }
         rows.push(div().h(px(6.)).flex_none().into_any_element());
@@ -544,7 +545,13 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn group_rows(&self, g: &Group, indent: f32, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn group_rows(
+        &self,
+        g: &Group,
+        indent: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let t = self.tokens;
         let gid = g.id.clone();
         let menu_gid = g.id.clone();
@@ -580,11 +587,14 @@ impl Workspace {
                 .when(ringed, |d| d.border_t_1().border_b_1())
                 .when(!current, |d| d.hover(|s| s.bg(t.hover())))
                 .child(layout_glyph(&g.layout, gc))
-                .map(
-                    |d| match self.rename_field(&crate::ui::Renaming::Group(gid.clone())) {
-                        Some(field) => {
-                            d.child(field.font_family("JetBrains Mono").text_size(px(13.)))
-                        }
+                .map(|d| {
+                    match self.rename_field(
+                        &crate::ui::Renaming::Group(gid.clone()),
+                        true,
+                        window,
+                        cx,
+                    ) {
+                        Some(field) => d.child(field),
                         None => d.child(
                             div()
                                 .flex_1()
@@ -594,8 +604,8 @@ impl Workspace {
                                 .text_color(rgb(if current { t.text } else { t.text_3 }))
                                 .child(g.name.clone()),
                         ),
-                    },
-                )
+                    }
+                })
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, e: &MouseDownEvent, _, cx| {
@@ -616,13 +626,19 @@ impl Workspace {
         ];
         for id in g.layout.sessions() {
             if let Some(i) = self.find(&id) {
-                rows.push(self.session_row(i, indent + NESTED, cx));
+                rows.push(self.session_row(i, indent + NESTED, window, cx));
             }
         }
         rows
     }
 
-    pub fn session_row(&self, i: usize, indent: f32, cx: &mut Context<Self>) -> AnyElement {
+    pub fn session_row(
+        &self,
+        i: usize,
+        indent: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = self.tokens;
         let screen = &self.screens[i];
         let s = &screen.info;
@@ -634,7 +650,8 @@ impl Workspace {
         let waiting = s.state == SessionState::Waiting;
         let done = s.state == SessionState::Done;
         let kind = icons::agent_kind(s);
-        let renaming = self.rename_field(&crate::ui::Renaming::Session(id.clone()));
+        let renaming =
+            self.rename_field(&crate::ui::Renaming::Session(id.clone()), false, window, cx);
         let menu_id = id.clone();
         let title_color = if waiting && !current {
             t.waiting_text
@@ -688,10 +705,7 @@ impl Workspace {
         )
         .map(|d| match renaming {
             // The row in rename: its name is a field, with the field's underline.
-            Some(field) => d
-                .border_b_1()
-                .border_color(rgb(t.working))
-                .child(field.text_size(px(13.))),
+            Some(field) => d.border_b_1().border_color(rgb(t.working)).child(field),
             None => d
                 .child(
                     div()

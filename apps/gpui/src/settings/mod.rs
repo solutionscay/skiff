@@ -1,0 +1,400 @@
+//! Settings, over the side panel and the terminal, as
+//! `appearance/settings.ts` and `styles/settings.css` draw it: the page list
+//! at the left, in two groups, and the shown page at the right. Each page is
+//! a module here; `kit` holds the parts they share.
+mod agents;
+mod appearance;
+mod disk;
+mod files;
+mod hosts;
+pub mod kit;
+mod open_with;
+mod schedules;
+mod sessions;
+mod skippers;
+mod tasks;
+mod usage;
+
+use gpui::{
+    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, rgb,
+};
+
+pub use agents::name_list;
+
+use crate::Workspace;
+
+/// A page of Settings. The first eight are the shown Host's; the last three are the app's.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tab {
+    Agents,
+    Usage,
+    Skippers,
+    Tasks,
+    Schedules,
+    Sessions,
+    Disk,
+    Files,
+    Appearance,
+    OpenWith,
+    Hosts,
+}
+
+const HOST_TABS: [Tab; 8] = [
+    Tab::Agents,
+    Tab::Usage,
+    Tab::Skippers,
+    Tab::Tasks,
+    Tab::Schedules,
+    Tab::Sessions,
+    Tab::Disk,
+    Tab::Files,
+];
+const APP_TABS: [Tab; 3] = [Tab::Appearance, Tab::OpenWith, Tab::Hosts];
+
+impl Tab {
+    fn name(self) -> &'static str {
+        match self {
+            Tab::Agents => "Agents",
+            Tab::Usage => "Usage",
+            Tab::Skippers => "Skippers",
+            Tab::Tasks => "Task types",
+            Tab::Schedules => "Schedules",
+            Tab::Sessions => "Sessions",
+            Tab::Disk => "Disk use",
+            Tab::Files => "Files",
+            Tab::Appearance => "Appearance",
+            Tab::OpenWith => "Open with",
+            Tab::Hosts => "Hosts",
+        }
+    }
+
+    /// The first part of the keys of the page's fields and pickers: `set.agents.`.
+    fn prefix(self) -> &'static str {
+        match self {
+            Tab::Agents => "set.agents.",
+            Tab::Usage => "set.usage.",
+            Tab::Skippers => "set.skippers.",
+            Tab::Tasks => "set.tasks.",
+            Tab::Schedules => "set.schedules.",
+            Tab::Sessions => "set.sessions.",
+            Tab::Disk => "set.disk.",
+            Tab::Files => "set.files.",
+            Tab::Appearance => "set.appearance.",
+            Tab::OpenWith => "set.open.",
+            Tab::Hosts => "set.hosts.",
+        }
+    }
+
+    fn of_key(key: &str) -> Option<Tab> {
+        HOST_TABS
+            .into_iter()
+            .chain(APP_TABS)
+            .find(|t| key.starts_with(t.prefix()))
+    }
+}
+
+/// The open Settings screen: the shown page and what each page keeps.
+pub struct Settings {
+    pub tab: Tab,
+    /// The error of the last edit on the Agents page, under its table.
+    pub error: Option<String>,
+    pub usage: usage::State,
+    pub skippers: skippers::State,
+    pub tasks: tasks::State,
+    pub schedules: schedules::State,
+    pub sessions: sessions::State,
+    pub disk: disk::State,
+    pub files: files::State,
+    pub appearance: appearance::State,
+    pub open_with: open_with::State,
+    pub hosts: hosts::State,
+}
+
+impl Workspace {
+    pub fn open_settings(&mut self, cx: &mut Context<Self>) {
+        self.open_settings_at(Tab::Agents, cx);
+    }
+
+    pub fn open_settings_at(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        if self.settings.is_none() {
+            self.menu = None;
+            self.ctx = None;
+            self.palette = None;
+            self.back = (self.keys.clone(), self.current.clone());
+            self.leave_modes();
+            self.settings = Some(Settings {
+                tab,
+                error: None,
+                usage: Default::default(),
+                skippers: Default::default(),
+                tasks: Default::default(),
+                schedules: Default::default(),
+                sessions: Default::default(),
+                disk: Default::default(),
+                files: Default::default(),
+                appearance: Default::default(),
+                open_with: Default::default(),
+                hosts: Default::default(),
+            });
+            // The nav shows each page's count: every page reads what it counts.
+            for t in HOST_TABS.into_iter().chain(APP_TABS) {
+                if t != tab {
+                    self.open_tab(t, false, cx);
+                }
+            }
+        }
+        self.show_tab(tab, cx);
+    }
+
+    /// Leaving a field saves it first, as a click on a tab does.
+    pub fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.input_blur(window, cx);
+        if self.settings.take().is_some() {
+            self.inputs_clear("set.");
+            self.keys = self.back.0.clone();
+        }
+    }
+
+    fn show_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        if let Some(s) = &mut self.settings {
+            s.tab = tab;
+        }
+        self.open_tab(tab, true, cx);
+    }
+
+    /// A page reads its data. `shown`: it is the page on screen.
+    fn open_tab(&mut self, tab: Tab, shown: bool, cx: &mut Context<Self>) {
+        match tab {
+            Tab::Agents => self.open_agents(shown, cx),
+            Tab::Usage => self.open_usage(shown, cx),
+            Tab::Skippers => self.open_skippers(shown, cx),
+            Tab::Tasks => self.open_tasks(shown, cx),
+            Tab::Schedules => self.open_schedules(shown, cx),
+            Tab::Sessions => self.open_sessions(shown, cx),
+            Tab::Disk => self.open_disk(shown, cx),
+            Tab::Files => self.open_files(shown, cx),
+            Tab::Appearance => self.open_appearance(shown, cx),
+            Tab::OpenWith => self.open_open_with(shown, cx),
+            Tab::Hosts => self.open_hosts(shown, cx),
+        }
+    }
+
+    /// Ctrl+Shift+Up and Down in Settings: the previous or next page.
+    pub fn step_tab(&mut self, up: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(now) = self.settings.as_ref().map(|s| s.tab) else {
+            return;
+        };
+        self.input_blur(window, cx);
+        let all: Vec<Tab> = HOST_TABS.into_iter().chain(APP_TABS).collect();
+        let at = all.iter().position(|t| *t == now).unwrap_or(0);
+        let n = all.len();
+        self.show_tab(all[(at + if up { n - 1 } else { 1 }) % n], cx);
+    }
+
+    /// A field of a page gave up the keys: Enter, Tab or a press elsewhere. `by_key`: by a key.
+    pub fn settings_commit(&mut self, key: &str, text: &str, by_key: bool, cx: &mut Context<Self>) {
+        if self.settings.is_none() {
+            return;
+        }
+        let _ = by_key;
+        match Tab::of_key(key) {
+            Some(Tab::Agents) => self.commit_agents(key, text, cx),
+            Some(Tab::Usage) => self.commit_usage(key, text, cx),
+            Some(Tab::Skippers) => self.commit_skippers(key, text, cx),
+            Some(Tab::Tasks) => self.commit_tasks(key, text, cx),
+            Some(Tab::Schedules) => self.commit_schedules(key, text, cx),
+            Some(Tab::Sessions) => self.commit_sessions(key, text, cx),
+            Some(Tab::Disk) => self.commit_disk(key, text, cx),
+            Some(Tab::Files) => self.commit_files(key, text, cx),
+            Some(Tab::Appearance) => self.commit_appearance(key, text, cx),
+            Some(Tab::OpenWith) => self.commit_open_with(key, text, cx),
+            Some(Tab::Hosts) => self.commit_hosts(key, text, cx),
+            None => {}
+        }
+    }
+
+    /// Escape in a field: the page puts the field's own text back.
+    pub fn settings_cancel(&mut self, key: &str, cx: &mut Context<Self>) {
+        if let Some(tab) = Tab::of_key(key) {
+            self.open_tab(tab, true, cx);
+        }
+    }
+
+    /// A field's text changed: a page that filters by it draws again.
+    pub fn settings_typed(&mut self, key: &str, cx: &mut Context<Self>) {
+        match Tab::of_key(key) {
+            Some(Tab::Appearance) => self.typed_appearance(key, cx),
+            Some(Tab::Files) => self.typed_files(key, cx),
+            _ => {}
+        }
+    }
+
+    /// A pick in a page's picker.
+    pub fn settings_pick(&mut self, key: &str, value: &str, cx: &mut Context<Self>) {
+        if self.settings.is_none() {
+            return;
+        }
+        match Tab::of_key(key) {
+            Some(Tab::Agents) => self.pick_agents(key, value, cx),
+            Some(Tab::Usage) => self.pick_usage(key, value, cx),
+            Some(Tab::Skippers) => self.pick_skippers(key, value, cx),
+            Some(Tab::Tasks) => self.pick_tasks(key, value, cx),
+            Some(Tab::Schedules) => self.pick_schedules(key, value, cx),
+            Some(Tab::Sessions) => self.pick_sessions(key, value, cx),
+            Some(Tab::Disk) => self.pick_disk(key, value, cx),
+            Some(Tab::Files) => self.pick_files(key, value, cx),
+            Some(Tab::Appearance) => self.pick_appearance(key, value, cx),
+            Some(Tab::OpenWith) => self.pick_open_with(key, value, cx),
+            Some(Tab::Hosts) => self.pick_hosts(key, value, cx),
+            None => {}
+        }
+    }
+
+    /// The count at the right of a page's tab. Empty: none.
+    fn tab_count(&self, tab: Tab) -> String {
+        match tab {
+            Tab::Agents => self.count_agents(),
+            Tab::Usage => self.count_usage(),
+            Tab::Skippers => self.count_skippers(),
+            Tab::Tasks => self.count_tasks(),
+            Tab::Schedules => self.count_schedules(),
+            Tab::Sessions => self.count_sessions(),
+            Tab::Disk => self.count_disk(),
+            Tab::Files => self.count_files(),
+            Tab::Appearance => self.count_appearance(),
+            Tab::OpenWith => self.count_open_with(),
+            Tab::Hosts => self.count_hosts(),
+        }
+    }
+
+    pub fn settings_view(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
+        let t = self.tokens;
+        let settings = self.settings.as_ref()?;
+        let now = settings.tab;
+        let band = |words: String| {
+            div()
+                .h(px(40.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .px(px(16.))
+                .bg(rgb(t.head))
+                .border_b_1()
+                .border_color(rgb(t.rule))
+                .text_size(px(11.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(t.text_3))
+                .child(div().truncate().child(words))
+        };
+        let tab = |tab: Tab| {
+            let on = tab == now;
+            div()
+                .id(tab.name())
+                .h(px(40.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(16.))
+                .border_b_1()
+                .border_color(rgb(t.rule))
+                .text_size(px(13.))
+                .cursor_pointer()
+                // The current page: the selection mark, as in the tree.
+                .when(on, |d| {
+                    d.bg(t.row_sel())
+                        .border_l_2()
+                        .border_color(rgb(t.sel_bar))
+                        .pl(px(14.))
+                })
+                .when(!on, |d| d.hover(|s| s.bg(t.hover())))
+                .child(div().flex_1().min_w_0().truncate().child(tab.name()))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(12.))
+                        .text_color(rgb(t.text_3))
+                        .child(self.tab_count(tab)),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.input_blur(window, cx);
+                    this.show_tab(tab, cx);
+                    cx.notify();
+                }))
+        };
+        let nav = div()
+            .id("set-nav")
+            .w(px(284.))
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .overflow_y_scroll()
+            .bg(rgb(t.item))
+            .border_r_1()
+            .border_color(rgb(t.rule))
+            .child(
+                div()
+                    .h(px(40.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .px(px(16.))
+                    .border_b_1()
+                    .border_color(rgb(t.rule))
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::BOLD)
+                    .child("Settings"),
+            )
+            .child(band(if self.host.is_empty() {
+                "This computer".to_owned()
+            } else {
+                format!("This computer ({})", self.host)
+            }))
+            .children(HOST_TABS.map(tab))
+            .child(band("App".to_owned()))
+            .children(APP_TABS.map(tab));
+        let rows = match now {
+            Tab::Agents => self.page_agents(window, cx),
+            Tab::Usage => self.page_usage(window, cx),
+            Tab::Skippers => self.page_skippers(window, cx),
+            Tab::Tasks => self.page_tasks(window, cx),
+            Tab::Schedules => self.page_schedules(window, cx),
+            Tab::Sessions => self.page_sessions(window, cx),
+            Tab::Disk => self.page_disk(window, cx),
+            Tab::Files => self.page_files(window, cx),
+            Tab::Appearance => self.page_appearance(window, cx),
+            Tab::OpenWith => self.page_open_with(window, cx),
+            Tab::Hosts => self.page_hosts(window, cx),
+        };
+        Some(
+            div()
+                .id("settings")
+                .absolute()
+                .inset_0()
+                .occlude()
+                // A press outside the field with the keys ends its edit.
+                .capture_any_mouse_down(cx.listener(
+                    |this, e: &gpui::MouseDownEvent, window, cx| {
+                        this.input_press_away(e.position, window, cx);
+                    },
+                ))
+                .flex()
+                .bg(rgb(t.bg))
+                .child(nav)
+                .child(
+                    div()
+                        .id("set-main")
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .overflow_y_scroll()
+                        .children(rows),
+                )
+                .into_any_element(),
+        )
+    }
+}

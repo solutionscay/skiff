@@ -47,24 +47,21 @@ impl Workspace {
             self.confirm_key(&key, window, cx);
         } else if self.ctx.is_some() {
             self.ctx_key(&key, shortcut, window, cx);
-        } else if self.settings.is_some() {
-            // Settings holds the keys: Esc and its own key close it.
-            if key == "escape" || (shortcut || m.control) && matches!(key.as_str(), "," | "<") {
-                self.close_settings();
-            }
-        } else if self.palette.is_some() {
-            if shortcut && key == "p" {
-                self.toggle_palette();
-            } else if !self.palette_key(&key, m.control, window, cx) {
+        } else if self.palette.is_some() && shortcut && key == "p" {
+            self.toggle_palette();
+        } else if self.input_focus.is_some() {
+            // A field has the keys: the palette's query, a row's name or a Settings field.
+            if !self.input_key(&key, m, window, cx) {
                 // A typed character goes to the field as text.
                 return;
             }
-        } else if let Some((_, field)) = &mut self.renaming {
-            match key.as_str() {
-                "enter" => self.finish_rename(true),
-                "escape" => self.finish_rename(false),
-                _ if field.key(&key, m.control) => {}
-                _ => return,
+        } else if self.settings.is_some() {
+            // Settings holds the keys: Esc and its own key close it, and
+            // Ctrl+Shift+Up and Down step its pages.
+            if key == "escape" || (shortcut || m.control) && matches!(key.as_str(), "," | "<") {
+                self.close_settings(window, cx);
+            } else if shortcut && matches!(key.as_str(), "up" | "down") {
+                self.step_tab(key == "up", window, cx);
             }
         } else if self.menu.is_some() && self.menu_key(&key, cx) {
         } else {
@@ -91,7 +88,7 @@ impl Workspace {
             self.cycle_region();
         } else if m.control && !m.alt && key == "<" {
             // Ctrl+Shift+comma, when Shift changes the key's character.
-            self.open_settings();
+            self.open_settings(cx);
         } else if let Some(n) = project_digit(&key).filter(|_| {
             // Shift can change the digit's character and leave the Shift flag off.
             !m.alt && (shortcut || m.control && "!@#$%^&*(".contains(key.as_str()))
@@ -367,7 +364,7 @@ impl Workspace {
             "p" => self.toggle_palette(),
             "r" => self.rename_key(),
             "k" => self.end_key(window, cx),
-            "," | "<" => self.open_settings(),
+            "," | "<" => self.open_settings(cx),
             "q" => cx.quit(),
             "up" | "down" => self.step_list(key == "up"),
             "left" => self.to_project(),
@@ -596,16 +593,10 @@ impl EntityInputHandler for Workspace {
         cx: &mut Context<Self>,
     ) {
         self.marked.clear();
-        if self.confirm.is_some() || self.ctx.is_some() || self.settings.is_some() {
+        if self.confirm.is_some() || self.ctx.is_some() {
             return;
         }
-        if let Some(p) = &mut self.palette {
-            p.query.insert(text);
-            p.active = 0;
-            return cx.notify();
-        }
-        if let Some((_, field)) = &mut self.renaming {
-            field.insert(text);
+        if self.input_typed(text, cx) {
             return cx.notify();
         }
         // The row keeps the keys until a typed key: the session on screen takes it.

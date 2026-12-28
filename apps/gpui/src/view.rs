@@ -138,7 +138,7 @@ impl Workspace {
                 crate::ui::bar_button("open-settings", "gear", t.text_3, t.btn_fill())
                     .tooltip(|_, cx| cx.new(|_| crate::tree::Tip("Settings".into())).into())
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.open_settings();
+                        this.open_settings(cx);
                         cx.notify();
                     })),
             )
@@ -1729,11 +1729,8 @@ impl Render for Workspace {
             .relative()
             .child(typed)
             // A press away from the row in rename ends the rename with its name.
-            .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
-                if this.renaming.is_some() {
-                    this.finish_rename(true);
-                    cx.notify();
-                }
+            .capture_any_mouse_down(cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                this.input_press_away(e.position, window, cx);
             }))
             .flex()
             .flex_col()
@@ -1743,7 +1740,11 @@ impl Render for Workspace {
             .font_family("Inter")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
-            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, window, cx| {
+                if e.dragging() && this.input_drag.is_some() {
+                    this.input_drag_to(e.position, window);
+                    return cx.notify();
+                }
                 if e.dragging() && this.divider.is_some() {
                     this.drag_divider(e.position);
                     return cx.notify();
@@ -1764,6 +1765,7 @@ impl Render for Workspace {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     this.dragging = None;
+                    this.input_drag = None;
                     if this.divider.is_some() {
                         this.drop_divider();
                         cx.notify();
@@ -1777,7 +1779,7 @@ impl Render for Workspace {
                     .flex_1()
                     .min_h_0()
                     .relative()
-                    .when(chrome, |d| d.child(self.render_tree(cx)))
+                    .when(chrome, |d| d.child(self.render_tree(window, cx)))
                     .child(div().flex_1().min_w_0().bg(rgb(t.bg_deep)).child(area))
                     // Settings covers the side panel and the terminal.
                     .children(settings),
