@@ -70,7 +70,7 @@ export function renderLayout() {
   const changed = view.sync(layout);
   const shown = new Set(sessionsOf(layout));
   for (const [id, p] of panes) if (!shown.has(id) && (!p.parked || p.el.parentElement !== park)) parkPane(id, p);
-  if (changed === "resized") fitShown();
+  if (changed === "resized") fitWithLayout();
   if (changed === "rebuilt") {
     fitWithLayout();
     requestAnimationFrame(() => {
