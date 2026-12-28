@@ -1,20 +1,31 @@
 //! Tokio owns socket I/O. Only the GPUI thread touches the terminal grids.
-use std::sync::Arc;
+use std::{
+    collections::HashSet,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
 
 use anyhow::{Result, ensure};
 use async_channel::{Receiver, Sender};
 use skiff_client::Client;
 use skiff_core::{
     group::{Group, Layout, SplitDir},
+    project::{AgentInfo, Project},
     protocol::Event,
     session::{SessionInfo, SessionSpec, SessionState},
-    socket, state,
 };
 use tokio::sync::broadcast::error::RecvError;
 
 pub enum Command {
     Resize(String, u16, u16),
-    Shell(Option<Split>),
+    /// Start a session. `split` puts it beside a pane and saves the group.
+    Create(Box<SessionSpec>, Option<Split>),
+    Seen(String),
+    /// Add the folder as a project in this daemon's `projects.toml`. A
+    /// project from the person's list keeps its name, letters, color, fleet
+    /// and theme.
+    AddProject(PathBuf, Option<Box<Project>>),
+    Projects,
 }
 
 pub struct Split {
@@ -26,6 +37,13 @@ pub struct Split {
 pub enum Update {
     Open(Box<SessionInfo>, Option<Group>),
     Event(Event),
+    Groups(Vec<Group>),
+    /// This daemon's projects, then the person's own not added yet.
+    Projects(Vec<Project>, Vec<Project>),
+    Agents(Vec<AgentInfo>),
+    /// The event stream lagged: the whole list again.
+    Sessions(Vec<SessionInfo>),
+    Added(PathBuf),
     Error(String),
 }
 
@@ -36,68 +54,156 @@ pub struct Connection {
     pub groups: Vec<Group>,
 }
 
-async fn shell(client: &Client) -> Result<SessionInfo> {
-    client
-        .create_session(SessionSpec {
-            cols: 100,
-            rows: 32,
-            ..Default::default()
-        })
-        .await
-}
+/// The sessions whose output this client follows, so a session it starts
+/// and the event that announces it share one stream.
+type Followed = Arc<Mutex<HashSet<String>>>;
 
-pub async fn connect() -> Result<(Connection, Receiver<Update>)> {
-    let path = socket::socket_path();
-    ensure!(
-        state::private_dir().is_some() && !state::is_live(&path.canonicalize()?),
-        "Set SKIFF_SOCKET to a private skiffd socket"
-    );
-    let client = Arc::new(Client::connect(&path).await?);
+pub async fn connect(socket: PathBuf, inventory: PathBuf) -> Result<(Connection, Receiver<Update>)> {
+    let client = Arc::new(Client::connect(&socket).await?);
     let mut sessions = client.list_sessions().await?;
     sessions.retain(|s| s.state != SessionState::Done);
-    if sessions.is_empty() {
-        sessions.push(shell(&client).await?);
-    }
     let groups = client.list_groups().await?;
-    let (tx, updates) = async_channel::bounded(256);
+    let (tx, updates) = async_channel::unbounded();
     let (commands, rx) = async_channel::unbounded();
+    let followed: Followed = Default::default();
     for session in &sessions {
-        follow(client.clone(), session.id.clone(), tx.clone());
+        follow(&client, &followed, session.id.clone(), &tx);
     }
-    let mut events = client.events();
-    let notices = tx.clone();
-    tokio::spawn(async move {
-        loop {
-            match events.recv().await {
-                Ok(
-                    e @ (Event::Exit { .. } | Event::Title { .. } | Event::SessionRemoved { .. }),
-                ) => {
-                    if notices.send(Update::Event(e)).await.is_err() {
-                        break;
-                    }
-                }
-                Err(RecvError::Closed) => break,
-                _ => (),
-            }
-        }
-    });
-    tokio::spawn(run(client.clone(), rx, tx));
-    Ok((
-        Connection {
-            client,
-            commands,
-            sessions,
-            groups,
-        },
-        updates,
-    ))
+    // Subscribe before anything else can start a session.
+    let events = client.events();
+    tokio::spawn(listen(client.clone(), events, followed.clone(), tx.clone()));
+    tokio::spawn(run(client.clone(), rx, tx.clone(), followed, inventory.clone()));
+    tokio::spawn(catalog(client.clone(), tx.clone(), inventory));
+    Ok((Connection { client, commands, sessions, groups }, updates))
 }
 
-async fn run(client: Arc<Client>, rx: Receiver<Command>, tx: Sender<Update>) {
+/// The agent list and the projects: both read config and run git, so they
+/// load after the window opens.
+async fn catalog(client: Arc<Client>, tx: Sender<Update>, inventory: PathBuf) {
+    match client.list_agents().await {
+        Ok(a) => {
+            let _ = tx.send(Update::Agents(a)).await;
+        }
+        Err(e) => {
+            let _ = tx.send(Update::Error(format!("Agents: {e}"))).await;
+        }
+    }
+    projects(&tx, inventory).await;
+}
+
+async fn projects(tx: &Sender<Update>, inventory: PathBuf) {
+    let read = tokio::task::spawn_blocking(move || -> Result<(Vec<Project>, Vec<Project>)> {
+        let mine = skiff_core::project::list()?;
+        // The person's projects, read only. In test mode this is the temporary HOME's.
+        let theirs = skiff_core::config::load_from(&inventory)
+            .map(|c| c.projects)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| !p.closed && p.path.is_dir())
+            .filter(|p| !mine.iter().any(|m| skiff_core::project::same_path(&m.path, &p.path)))
+            .map(|p| Project::from_config(&p))
+            .collect();
+        Ok((mine.into_iter().filter(|p| !p.closed).collect(), theirs))
+    })
+    .await;
+    let update = match read {
+        Ok(Ok((mine, theirs))) => Update::Projects(mine, theirs),
+        Ok(Err(e)) => Update::Error(format!("Projects: {e}")),
+        Err(e) => Update::Error(e.to_string()),
+    };
+    let _ = tx.send(update).await;
+}
+
+/// Every event besides output: state, title, exit, program changes, new and
+/// removed sessions, and group changes. The daemon derives them from the PTY
+/// and the foreground process for any program, an agent typed in a shell too.
+async fn listen(
+    client: Arc<Client>,
+    mut events: tokio::sync::broadcast::Receiver<Event>,
+    followed: Followed,
+    tx: Sender<Update>,
+) {
+    loop {
+        let event = match events.recv().await {
+            Ok(e) => e,
+            Err(RecvError::Lagged(_)) => {
+                // Missed events: read the lists again. Output streams are separate.
+                if let Ok(list) = client.list_sessions().await {
+                    for s in &list {
+                        follow(&client, &followed, s.id.clone(), &tx);
+                    }
+                    let _ = tx.send(Update::Sessions(list)).await;
+                }
+                if let Ok(g) = client.list_groups().await {
+                    let _ = tx.send(Update::Groups(g)).await;
+                }
+                continue;
+            }
+            Err(RecvError::Closed) => {
+                let _ = tx.send(Update::Error("skiffd closed the connection".into())).await;
+                return;
+            }
+        };
+        match &event {
+            Event::SessionCreated { session } => follow(&client, &followed, session.id.clone(), &tx),
+            Event::SessionRemoved { session } => {
+                followed.lock().unwrap().remove(session);
+            }
+            Event::GroupsChanged {} => {
+                if let Ok(g) = client.list_groups().await {
+                    let _ = tx.send(Update::Groups(g)).await;
+                }
+                continue;
+            }
+            _ => {}
+        }
+        if tx.send(Update::Event(event)).await.is_err() {
+            return;
+        }
+    }
+}
+
+async fn run(client: Arc<Client>, rx: Receiver<Command>, tx: Sender<Update>, followed: Followed, inventory: PathBuf) {
     while let Ok(cmd) = rx.recv().await {
         let result = match cmd {
             Command::Resize(id, cols, rows) => client.resize(&id, cols, rows).await,
-            Command::Shell(split) => open(&client, &tx, split).await,
+            Command::Create(spec, split) => open(&client, &tx, &followed, *spec, split).await,
+            Command::Seen(id) => client.seen(&id).await,
+            Command::AddProject(path, from) => {
+                let dir = path.clone();
+                match tokio::task::spawn_blocking(move || {
+                    let Some(p) = from else {
+                        return skiff_core::config::add_project(&dir, None, None, None, None, Vec::new(), None);
+                    };
+                    let added = skiff_core::config::add_project(
+                        &dir,
+                        Some(p.name.clone()),
+                        Some(p.short.clone()),
+                        p.color.clone(),
+                        None,
+                        Vec::new(),
+                        p.fleet.clone(),
+                    )?;
+                    if p.theme.is_some() {
+                        skiff_core::config::set_project_theme(&added.name, p.theme.as_deref())?;
+                    }
+                    Ok(added)
+                })
+                .await
+                {
+                    Ok(Ok(p)) => {
+                        projects(&tx, inventory.clone()).await;
+                        let _ = tx.send(Update::Added(p.path)).await;
+                        Ok(())
+                    }
+                    Ok(Err(e)) => Err(e),
+                    Err(e) => Err(e.into()),
+                }
+            }
+            Command::Projects => {
+                projects(&tx, inventory.clone()).await;
+                Ok(())
+            }
         };
         if let Err(e) = result {
             let _ = tx.send(Update::Error(e.to_string())).await;
@@ -113,9 +219,7 @@ fn split_leaf(layout: &mut Layout, split: &Split, id: &str) -> bool {
                 dir: split.dir,
                 ratio: 0.5,
                 a: Box::new(layout.clone()),
-                b: Box::new(Layout::Pane {
-                    session: id.to_owned(),
-                }),
+                b: Box::new(Layout::Pane { session: id.to_owned() }),
             };
             true
         }
@@ -124,7 +228,13 @@ fn split_leaf(layout: &mut Layout, split: &Split, id: &str) -> bool {
     }
 }
 
-async fn open(client: &Arc<Client>, tx: &Sender<Update>, split: Option<Split>) -> Result<()> {
+async fn open(
+    client: &Arc<Client>,
+    tx: &Sender<Update>,
+    followed: &Followed,
+    spec: SessionSpec,
+    split: Option<Split>,
+) -> Result<()> {
     let mut target = None;
     if let Some(split) = split {
         let groups = client.list_groups().await?;
@@ -138,19 +248,15 @@ async fn open(client: &Arc<Client>, tx: &Sender<Update>, split: Option<Split>) -
                 id: String::new(),
                 name: format!("Split {}", groups.len() + 1),
                 focus: None,
-                cwd: None,
-                layout: Layout::Pane {
-                    session: split.session.clone(),
-                },
+                cwd: spec.cwd.as_ref().map(|c| c.display().to_string()),
+                layout: Layout::Pane { session: split.session.clone() },
             }
         };
-        ensure!(
-            group.layout.sessions().contains(&split.session),
-            "Pane closed"
-        );
+        ensure!(group.layout.sessions().contains(&split.session), "Pane closed");
         target = Some((group, split));
     }
-    let info = shell(client).await?;
+    // The configured command line runs as it is: no flag is added to it.
+    let info = client.create_session(spec).await?;
     let id = info.id.clone();
     let mut saved = None;
     if let Some((mut group, split)) = target {
@@ -162,16 +268,24 @@ async fn open(client: &Arc<Client>, tx: &Sender<Update>, split: Option<Split>) -
         }
     }
     tx.send(Update::Open(Box::new(info), saved)).await?;
-    follow(client.clone(), id, tx.clone());
+    follow(client, followed, id, tx);
     Ok(())
 }
 
-fn follow(client: Arc<Client>, id: String, tx: Sender<Update>) {
+fn follow(client: &Arc<Client>, followed: &Followed, id: String, tx: &Sender<Update>) {
+    if !followed.lock().unwrap().insert(id.clone()) {
+        return;
+    }
+    let (client, followed, tx) = (client.clone(), followed.clone(), tx.clone());
     tokio::spawn(async move {
         let mut output = client.output(&id);
         loop {
             if let Err(e) = client.subscribe(&id).await {
-                let _ = tx.send(Update::Error(e.to_string())).await;
+                followed.lock().unwrap().remove(&id);
+                // A session that ended before the subscribe is no error.
+                if !e.to_string().contains("no such session") {
+                    let _ = tx.send(Update::Error(e.to_string())).await;
+                }
                 return;
             }
             loop {
@@ -182,15 +296,20 @@ fn follow(client: Arc<Client>, id: String, tx: Sender<Update>) {
                         }
                     }
                     Err(RecvError::Lagged(_)) => {
+                        // Subscribe again: the daemon sends a fresh snapshot.
                         output.clear();
                         break;
                     }
                     Err(RecvError::Closed) => {
-                        let _ = tx.send(Update::Error("Session stream closed".into())).await;
+                        followed.lock().unwrap().remove(&id);
                         return;
                     }
                 }
             }
         }
     });
+}
+
+pub fn shell_spec(cwd: Option<PathBuf>, cols: u16, rows: u16) -> SessionSpec {
+    SessionSpec { cwd, cols, rows, ..Default::default() }
 }

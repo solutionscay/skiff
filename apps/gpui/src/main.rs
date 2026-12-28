@@ -1,57 +1,85 @@
 mod daemon;
+mod icons;
 mod input;
+mod launch;
 mod screen;
+mod theme;
+mod tree;
+mod view;
 
-use alacritty_terminal::{
-    grid::Scroll,
-    selection::{Selection, SelectionType},
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
 };
+
 use daemon::{Command, Connection, Split, Update};
 use gpui::{prelude::*, *};
-use screen::{BG, GridSize, Screen, TEXT};
+use screen::{GridSize, Screen};
 use skiff_core::{
-    group::{Group, Layout, SplitDir},
+    group::{Group, SplitDir},
+    project::{AgentInfo, Project, Worktree},
     protocol::Event,
+    session::{Role, SessionInfo, SessionSpec, SessionState},
 };
+use theme::{TermColors, Tokens};
 
-struct Workspace {
+/// A menu over the window: the + menu of a worktree, or Add project.
+pub enum Menu {
+    Launch { cwd: PathBuf, title: String, project: Option<String>, split: Option<SplitDir> },
+    AddProject,
+}
+
+pub struct Workspace {
     connection: Connection,
     screens: Vec<Screen>,
-    active: usize,
-    group: Option<usize>,
+    /// The focused session.
+    active: Option<String>,
+    /// The group on screen, by id. `None`: the active session alone.
+    group: Option<String>,
+    /// The current tree row: `project:<name>`, a worktree path, or `session:<id>`.
+    current: Option<String>,
+    projects: Vec<Project>,
+    /// The person's own projects not added here yet.
+    inventory: Vec<Project>,
+    agents: Option<Vec<AgentInfo>>,
+    folds: HashSet<String>,
+    menu: Option<(Menu, Point<Pixels>, usize)>,
+    tokens: Tokens,
+    app_term: TermColors,
+    project_terms: HashMap<String, TermColors>,
     focus: FocusHandle,
     face: Font,
-    inter: bool,
     width: Pixels,
-    dragging: Option<usize>,
+    dragging: Option<String>,
     marked: String,
     error: Option<String>,
+    socket: String,
+    user_mode: bool,
+}
+
+/// Where a session or group lives: a project and one of its worktrees.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Place {
+    pub project: usize,
+    pub worktree: usize,
 }
 
 impl Workspace {
     fn new(
         mut connection: Connection,
         updates: async_channel::Receiver<Update>,
+        launch: &launch::Launch,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus);
         let fonts = window.text_system();
-        let names = fonts.all_font_names();
-        let family = [
-            "JetBrains Mono",
-            "Menlo",
-            "DejaVu Sans Mono",
-            "Liberation Mono",
-        ]
-        .into_iter()
-        .find(|f| names.iter().any(|n| n == f))
-        .unwrap_or("monospace");
-        let face = font(family);
+        let face = font("JetBrains Mono");
         let width = fonts
             .ch_advance(fonts.resolve_font(&face), px(screen::FONT_SIZE))
-            .unwrap_or(px(9.));
+            .unwrap_or(px(8.4));
         cx.spawn(async move |this, cx| {
             while let Ok(update) = updates.recv().await {
                 if this
@@ -66,19 +94,42 @@ impl Workspace {
             }
         })
         .detach();
-        let screens = connection.sessions.drain(..).map(Screen::new).collect();
+        // Branches and worktrees change outside: read the projects again now and then.
+        let refresh = connection.commands.clone();
+        cx.spawn(async move |_, _| {
+            loop {
+                Timer::after(std::time::Duration::from_secs(20)).await;
+                if refresh.send(Command::Projects).await.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let app = theme::app_theme(Some(launch.client_toml.clone()));
+        let screens: Vec<Screen> = connection.sessions.drain(..).map(Screen::new).collect();
+        let active = screens.first().map(|s| s.info.id.clone());
         Self {
             connection,
+            current: active.as_ref().map(|id| format!("session:{id}")),
+            active,
             screens,
+            group: None,
+            projects: Vec::new(),
+            inventory: Vec::new(),
+            agents: None,
+            folds: HashSet::new(),
+            menu: None,
+            tokens: theme::tokens(&app),
+            app_term: theme::term_colors(&app),
+            project_terms: HashMap::new(),
             focus,
             face,
-            inter: names.iter().any(|n| n == "Inter"),
             width,
-            active: 0,
-            group: None,
             dragging: None,
             marked: String::new(),
             error: None,
+            socket: launch.socket.display().to_string(),
+            user_mode: launch.user_mode,
         }
     }
 
@@ -86,374 +137,439 @@ impl Workspace {
         self.screens.iter().position(|s| s.info.id == id)
     }
 
-    fn apply(&mut self, update: Update, cx: &mut Context<Self>) {
-        match update {
-            Update::Error(message) => self.error = Some(message),
-            Update::Open(info, group) => {
-                self.screens.push(Screen::new(*info));
-                self.group = group.map(|g| {
-                    if let Some(i) = self.connection.groups.iter().position(|old| old.id == g.id) {
-                        self.connection.groups[i] = g;
-                        return i;
-                    }
-                    self.connection.groups.push(g);
-                    self.connection.groups.len() - 1
-                });
-                self.select(self.screens.len() - 1);
-            }
-            Update::Event(event) => {
-                let id = match &event {
-                    Event::Snapshot { session, .. }
-                    | Event::Output { session, .. }
-                    | Event::Exit { session, .. }
-                    | Event::Title { session, .. }
-                    | Event::SessionRemoved { session } => session,
-                    _ => return,
-                };
-                let Some(i) = self.find(id) else { return };
-                let screen = &mut self.screens[i];
-                match event {
-                    Event::Snapshot {
-                        cols, rows, data, ..
-                    } => screen.feed(&data, Some(GridSize(cols, rows))),
-                    Event::Output { data, .. } => screen.feed(&data, None),
-                    Event::Title { title, .. } => screen.info.title = title,
-                    _ => screen.exited = true,
-                }
-                // A program can leave synchronized output open. Flush it at
-                // the parser deadline even if no more bytes arrive.
-                if let Some(deadline) = screen.sync_deadline()
-                    && screen.timer != Some(deadline)
-                {
-                    screen.timer = Some(deadline);
-                    cx.spawn(async move |this, cx| {
-                        Timer::after(deadline.saturating_duration_since(std::time::Instant::now()))
-                            .await;
-                        let _ = this.update(cx, |view, cx| {
-                            let screen = &mut view.screens[i];
-                            if screen.sync_deadline() == Some(deadline) {
-                                screen.flush();
-                                cx.notify();
-                            }
-                        });
-                    })
-                    .detach();
-                }
-            }
-        }
+    fn active_index(&self) -> Option<usize> {
+        self.active.as_deref().and_then(|id| self.find(id))
     }
 
-    fn select(&mut self, i: usize) {
-        self.marked.clear();
-        self.dragging = None;
-        self.active = i;
-        if let Some(index) = self.group {
-            self.connection.groups[index].focus = Some(self.screens[i].info.id.clone());
-        }
+    fn shown_group(&self) -> Option<&Group> {
+        let id = self.group.as_deref()?;
+        self.connection.groups.iter().find(|g| g.id == id)
     }
 
-    fn open(&mut self, dir: Option<SplitDir>) {
-        let split = dir.map(|dir| Split {
-            session: self.screens[self.active].info.id.clone(),
-            dir,
-            group: self.group.map(|i| self.connection.groups[i].id.clone()),
-        });
-        if self
-            .connection
-            .commands
-            .try_send(Command::Shell(split))
-            .is_err()
-        {
+    fn send(&mut self, command: Command) {
+        if self.connection.commands.try_send(command).is_err() {
             self.error = Some("Connection closed".into());
         }
     }
 
-    fn group_focus(&self, g: &Group) -> Option<usize> {
-        let ids = g.layout.sessions();
-        g.focus
-            .as_ref()
-            .filter(|id| ids.contains(id))
-            .and_then(|id| self.find(id))
-            .or_else(|| ids.iter().find_map(|id| self.find(id)))
+    fn upsert(&mut self, info: SessionInfo) {
+        // A result that ends in the focused pane is in sight: it is seen.
+        if info.unread && self.active.as_deref() == Some(info.id.as_str()) {
+            self.send(Command::Seen(info.id.clone()));
+        }
+        match self.find(&info.id) {
+            Some(i) => {
+                let s = &mut self.screens[i];
+                s.exited = info.state == SessionState::Done;
+                s.info = info;
+            }
+            None => self.screens.push(Screen::new(info)),
+        }
     }
 
-    fn pane(&self, i: usize, cx: &Context<Self>) -> AnyElement {
-        let active = self.active == i;
-        let view = cx.entity();
-        let surface = canvas(
-            |_, _, _| (),
-            move |bounds, _, window, cx| {
-                if active {
-                    window.handle_input(
-                        &view.read(cx).focus,
-                        ElementInputHandler::new(bounds, view.clone()),
-                        cx,
-                    );
-                }
-                view.update(cx, |this, cx| {
-                    let screen = &mut this.screens[i];
-                    screen.bounds = bounds;
-                    let size = GridSize(
-                        ((bounds.size.width / this.width) as u16).max(2),
-                        ((bounds.size.height / px(screen::HEIGHT)) as u16).max(1),
-                    );
-                    if !screen.exited && screen.requested != Some(size) {
-                        screen.term.resize(size);
-                        screen.requested = Some(size);
-                        let _ = this.connection.commands.try_send(Command::Resize(
-                            screen.info.id.clone(),
-                            size.0,
-                            size.1,
-                        ));
+    fn remove(&mut self, id: &str) {
+        let Some(i) = self.find(id) else { return };
+        self.screens.remove(i);
+        if self.active.as_deref() == Some(id) {
+            // Stay in the group when it still has panes, else the next session.
+            let next = self
+                .shown_group()
+                .and_then(|g| g.layout.sessions().into_iter().find(|s| s != id && self.find(s).is_some()))
+                .or_else(|| self.screens.get(i.min(self.screens.len().saturating_sub(1))).map(|s| s.info.id.clone()));
+            self.active = next;
+        }
+        if self.current.as_deref() == Some(&format!("session:{id}")) {
+            self.current = self.active.as_ref().map(|a| format!("session:{a}"));
+        }
+    }
+
+    fn apply(&mut self, update: Update, cx: &mut Context<Self>) {
+        match update {
+            Update::Error(message) => self.error = Some(message),
+            Update::Agents(a) => self.agents = Some(a),
+            Update::Projects(mine, theirs) => {
+                self.project_terms.clear();
+                for p in &mine {
+                    if let Some(id) = &p.theme
+                        && let Some(t) = theme::find(id)
+                    {
+                        self.project_terms.insert(p.name.clone(), theme::term_colors(&t));
                     }
-                    screen.paint(active, &this.face, this.width, window, cx);
-                    if active && !this.marked.is_empty() {
-                        let text = this.marked.clone();
-                        let run = TextRun {
-                            len: text.len(),
-                            font: this.face.clone(),
-                            color: rgb(BG).into(),
-                            background_color: Some(rgb(TEXT).into()),
-                            underline: None,
-                            strikethrough: None,
-                        };
-                        let line = window.text_system().shape_line(
-                            text.into(),
-                            px(screen::FONT_SIZE),
-                            &[run],
-                            None,
-                        );
-                        let origin = screen.caret.origin;
-                        let height = px(screen::HEIGHT);
-                        let _ = line.paint_background(origin, height, window, cx);
-                        let _ = line.paint(origin, height, window, cx);
+                }
+                self.projects = mine;
+                self.inventory = theirs;
+            }
+            Update::Added(path) => {
+                if let Some(p) = self.projects.iter().find(|p| skiff_core::project::same_path(&p.path, &path)) {
+                    self.folds.remove(&format!("project:{}", p.name));
+                    self.current = Some(format!("project:{}", p.name));
+                }
+            }
+            Update::Groups(groups) => {
+                self.connection.groups = groups;
+                if self.group.is_some() && self.shown_group().is_none() {
+                    self.group = None;
+                }
+            }
+            Update::Sessions(list) => {
+                let ids: HashSet<String> = list.iter().map(|s| s.id.clone()).collect();
+                let gone: Vec<String> = self.screens.iter().map(|s| s.info.id.clone()).filter(|id| !ids.contains(id)).collect();
+                for id in gone {
+                    self.remove(&id);
+                }
+                for s in list {
+                    self.upsert(s);
+                }
+            }
+            Update::Open(info, group) => {
+                let id = info.id.clone();
+                self.upsert(*info);
+                if let Some(g) = group {
+                    self.group = Some(g.id.clone());
+                    match self.connection.groups.iter_mut().find(|old| old.id == g.id) {
+                        Some(old) => *old = g,
+                        None => self.connection.groups.push(g),
+                    }
+                } else {
+                    self.group = None;
+                }
+                self.select(&id);
+                self.current = Some(format!("session:{id}"));
+            }
+            Update::Event(event) => self.event(event, cx),
+        }
+    }
+
+    fn event(&mut self, event: Event, cx: &mut Context<Self>) {
+        match event {
+            Event::SessionCreated { session } => {
+                // Started elsewhere (the CLI, another client): it joins the tree
+                // and leaves the focus where it is.
+                let first = self.active.is_none();
+                let id = session.id.clone();
+                self.upsert(session);
+                if first {
+                    self.select(&id);
+                }
+                return;
+            }
+            Event::SessionUpdated { session } => return self.upsert(session),
+            Event::SessionRemoved { session } => return self.remove(&session),
+            _ => {}
+        }
+        let id = match &event {
+            Event::Snapshot { session, .. }
+            | Event::Output { session, .. }
+            | Event::Exit { session, .. }
+            | Event::Title { session, .. }
+            | Event::State { session, .. } => session.clone(),
+            _ => return,
+        };
+        let Some(i) = self.find(&id) else { return };
+        let screen = &mut self.screens[i];
+        match event {
+            Event::Snapshot { cols, rows, data, .. } => screen.feed(&data, Some(GridSize(cols, rows))),
+            Event::Output { data, .. } => screen.feed(&data, None),
+            Event::Title { title, .. } => screen.info.title = title,
+            Event::State { state, .. } => {
+                screen.info.state = state;
+                screen.exited = state == SessionState::Done;
+            }
+            Event::Exit { code, .. } => {
+                screen.exited = true;
+                screen.info.state = SessionState::Done;
+                screen.info.exit_code = code;
+            }
+            _ => {}
+        }
+        // A program can leave synchronized output open. Flush it at the
+        // parser deadline even if no more bytes arrive.
+        if let Some(deadline) = screen.sync_deadline()
+            && screen.timer != Some(deadline)
+        {
+            screen.timer = Some(deadline);
+            cx.spawn(async move |this, cx| {
+                Timer::after(deadline.saturating_duration_since(std::time::Instant::now())).await;
+                let _ = this.update(cx, |view, cx| {
+                    if let Some(i) = view.find(&id) {
+                        let screen = &mut view.screens[i];
+                        if screen.sync_deadline() == Some(deadline) {
+                            screen.flush();
+                            cx.notify();
+                        }
                     }
                 });
-            },
-        )
-        .size_full();
-
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .bg(rgb(BG))
-            .border_t_2()
-            .border_color(rgb(if active { 0xb69cff } else { 0x2f3742 }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, e: &MouseDownEvent, window, cx| {
-                    this.select(i);
-                    window.focus(&this.focus);
-                    let screen = &mut this.screens[i];
-                    if screen.bounds.contains(&e.position) {
-                        let (p, side) = screen.hit(e.position, this.width);
-                        let ty = match e.click_count {
-                            2 => SelectionType::Semantic,
-                            3 => SelectionType::Lines,
-                            _ => SelectionType::Simple,
-                        };
-                        screen.term.selection = Some(Selection::new(ty, p, side));
-                        this.dragging = Some(i);
-                    }
-                    cx.notify();
-                }),
-            )
-            .on_scroll_wheel(cx.listener(move |this, e: &ScrollWheelEvent, _, cx| {
-                let s = &mut this.screens[i];
-                s.wheel += e.delta.pixel_delta(px(screen::HEIGHT)).y / px(screen::HEIGHT);
-                let lines = s.wheel.trunc() as i32;
-                s.wheel -= lines as f32;
-                s.term.scroll_display(Scroll::Delta(lines));
-                cx.notify();
-            }))
-            .child(
-                div()
-                    .flex_none()
-                    .h(px(36.))
-                    .px(px(12.))
-                    .flex()
-                    .items_center()
-                    .text_color(rgb(0xc3c9d1))
-                    .child(self.screens[i].name(i)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .px(px(10.))
-                    .overflow_hidden()
-                    .child(surface),
-            )
-            .into_any_element()
-    }
-
-    fn layout(&self, layout: &Layout, cx: &Context<Self>) -> AnyElement {
-        match layout {
-            Layout::Pane { session } => self
-                .find(session)
-                .map(|i| self.pane(i, cx))
-                .unwrap_or_else(|| div().p_3().child("Empty pane").into_any_element()),
-            Layout::Split { dir, ratio, a, b } => {
-                let row = *dir == SplitDir::Row;
-                div()
-                    .size_full()
-                    .flex()
-                    .when(!row, |d| d.flex_col())
-                    .child(
-                        div()
-                            .flex_none()
-                            .when(row, |d| d.w(relative(*ratio)).h_full().border_r_1())
-                            .when(!row, |d| d.h(relative(*ratio)).w_full().border_b_1())
-                            .border_color(rgb(0x2f3742))
-                            .child(self.layout(a, cx)),
-                    )
-                    .child(div().flex_1().min_w_0().min_h_0().child(self.layout(b, cx)))
-                    .into_any_element()
-            }
+            })
+            .detach();
         }
     }
-}
 
-impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut tree = div()
-            .id("tree")
-            .overflow_y_scroll()
-            .w(px(208.))
-            .flex_none()
-            .h_full()
-            .bg(rgb(0x13171c))
-            .border_r_1()
-            .border_color(rgb(0x232a33));
-        let mut rows = Vec::new();
-        for (i, g) in self.connection.groups.iter().enumerate() {
-            if let Some(target) = self.group_focus(g) {
-                rows.push((Some(i), target, g.name.clone()));
+    /// Focus a session. In a group, only the focus moves; the layout stays.
+    fn select(&mut self, id: &str) {
+        let Some(i) = self.find(id) else { return };
+        self.marked.clear();
+        self.dragging = None;
+        self.active = Some(id.to_owned());
+        if let Some(gid) = self.group.clone()
+            && let Some(g) = self.connection.groups.iter_mut().find(|g| g.id == gid)
+        {
+            if g.layout.sessions().iter().any(|s| s == id) {
+                g.focus = Some(id.to_owned());
+            } else {
+                self.group = None;
             }
         }
-        let count = rows.len();
-        rows.extend(
-            self.screens
-                .iter()
-                .enumerate()
-                .map(|(i, s)| (None, i, s.name(i))),
-        );
-        for (index, (group, target, label)) in rows.into_iter().enumerate() {
-            if index == 0 || index == count {
-                tree = tree.child(
-                    div()
-                        .mt(px(12.))
-                        .h(px(28.))
-                        .pl(px(14.))
-                        .text_color(rgb(0x9aa3ae))
-                        .child(if index == count { "Sessions" } else { "Groups" }),
-                );
-            }
-            let selected = group == self.group && (group.is_some() || self.active == target);
-            tree = tree.child(
-                div()
-                    .id(("row", index))
-                    .flex()
-                    .items_center()
-                    .h(px(26.))
-                    .px(px(16.))
-                    .cursor_pointer()
-                    .border_l_2()
-                    .border_color(rgb(0x13171c))
-                    .when(selected, |d| d.bg(rgb(0x2c3035)).border_color(rgb(TEXT)))
-                    .when(!selected, |d| d.hover(|d| d.bg(rgb(0x1b2129))))
-                    .child(div().truncate().child(label))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.group = group;
-                        this.select(target);
-                        cx.notify();
-                    })),
-            );
+        if self.screens[i].info.unread {
+            self.send(Command::Seen(id.to_owned()));
         }
-        let mut bar = div()
-            .h(px(48.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .px(px(12.))
-            .gap(px(8.))
-            .bg(rgb(0x0b0e12))
-            .border_b_1()
-            .border_color(rgb(0x232a33))
-            .child(
-                div()
-                    .w(px(188.))
-                    .font_weight(FontWeight::BOLD)
-                    .child("Skiff"),
-            );
-        for (label, dir) in [
-            ("New session", None),
-            ("Split right", Some(SplitDir::Row)),
-            ("Split down", Some(SplitDir::Col)),
-        ] {
-            bar = bar.child(
-                div()
-                    .id(label)
-                    .cursor_pointer()
-                    .rounded(px(6.))
-                    .px(px(10.))
-                    .py(px(5.))
-                    .hover(|d| d.bg(rgb(0x1b2129)))
-                    .child(label)
-                    .on_click(cx.listener(move |this, _, _, _| this.open(dir))),
-            );
+    }
+
+    /// A tree click on a session: show it alone, or in its group when it has one on screen.
+    fn show_session(&mut self, id: &str) {
+        let in_group = self.shown_group().is_some_and(|g| g.layout.sessions().iter().any(|s| s == id));
+        if !in_group {
+            self.group = None;
         }
-        if let Some(e) = &self.error {
-            bar = bar.child(div().text_color(rgb(0xff8a80)).child(e.clone()))
+        self.select(id);
+        self.current = Some(format!("session:{id}"));
+    }
+
+    fn show_group(&mut self, gid: &str) {
+        let Some(g) = self.connection.groups.iter().find(|g| g.id == gid) else { return };
+        let ids = g.layout.sessions();
+        let target = g
+            .focus
+            .clone()
+            .filter(|f| ids.contains(f) && self.find(f).is_some())
+            .or_else(|| ids.into_iter().find(|s| self.find(s).is_some()));
+        self.group = Some(gid.to_owned());
+        if let Some(t) = target {
+            self.select(&t);
         }
-        let area = match self.group {
-            Some(g) => self.layout(&self.connection.groups[g].layout, cx),
-            None => self.pane(self.active, cx),
-        };
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(rgb(BG))
-            .text_color(rgb(TEXT))
-            .text_size(px(13.))
-            .when(self.inter, |d| d.font_family("Inter"))
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::key))
-            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
-                if e.dragging()
-                    && let Some(i) = this.dragging
-                {
-                    let s = &mut this.screens[i];
-                    let (p, side) = s.hit(e.position, this.width);
-                    if let Some(selection) = &mut s.term.selection {
-                        selection.update(p, side)
+        self.current = Some(format!("group:{gid}"));
+    }
+
+    /// The project and worktree that hold `cwd`: the longest worktree path.
+    pub fn place(&self, cwd: &Path) -> Option<Place> {
+        let mut best: Option<(usize, Place)> = None;
+        for (pi, p) in self.projects.iter().enumerate() {
+            let worktrees = worktrees(p);
+            for (wi, w) in worktrees.iter().enumerate() {
+                if cwd.starts_with(&w.path) {
+                    let len = w.path.as_os_str().len();
+                    if best.is_none_or(|(l, _)| len > l) {
+                        best = Some((len, Place { project: pi, worktree: wi }));
                     }
-                    cx.notify();
                 }
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| this.dragging = None),
-            )
-            .child(bar)
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(tree)
-                    .child(div().flex_1().min_w_0().child(area)),
-            )
+            }
+        }
+        best.map(|(_, p)| p)
+    }
+
+    pub fn session_place(&self, s: &SessionInfo) -> Option<Place> {
+        self.place(&s.cwd)
+    }
+
+    pub fn group_place(&self, g: &Group) -> Option<Place> {
+        g.cwd.as_deref().and_then(|c| self.place(Path::new(c))).or_else(|| {
+            g.layout.sessions().iter().filter_map(|id| self.find(id)).find_map(|i| self.session_place(&self.screens[i].info))
+        })
+    }
+
+    /// The project color, readable on the surfaces.
+    pub fn project_color(&self, p: Option<&Project>) -> u32 {
+        let c = p.and_then(|p| p.color.as_deref()).and_then(theme::hex).unwrap_or(self.tokens.project_default);
+        self.tokens.ink(c)
+    }
+
+    pub fn term_colors(&self, s: &SessionInfo) -> &TermColors {
+        self.session_place(s)
+            .and_then(|pl| self.project_terms.get(&self.projects[pl.project].name))
+            .unwrap_or(&self.app_term)
+    }
+
+    /// The folder a new session starts in: the current row's worktree, else
+    /// the focused session's.
+    fn target_worktree(&self) -> Option<(PathBuf, String, Option<String>)> {
+        let from_row = self.current.as_deref().and_then(|key| {
+            if let Some(name) = key.strip_prefix("project:") {
+                let p = self.projects.iter().find(|p| p.name == name)?;
+                let w = worktrees(p).into_iter().next()?;
+                return Some((w.path.clone(), start_in(w), Some(p.name.clone())));
+            }
+            let p = self.projects.iter().find_map(|p| worktrees(p).into_iter().find(|w| w.path.as_os_str() == key).map(|w| (p, w)));
+            p.map(|(p, w)| (w.path.clone(), start_in(w), Some(p.name.clone())))
+        });
+        from_row.or_else(|| {
+            let s = &self.screens[self.active_index()?].info;
+            match self.session_place(s) {
+                Some(pl) => {
+                    let p = &self.projects[pl.project];
+                    let w = worktrees(p)[pl.worktree];
+                    Some((w.path.clone(), start_in(w), Some(p.name.clone())))
+                }
+                None => Some((s.cwd.clone(), format!("Start in {}", base_name(&s.cwd)), None)),
+            }
+        })
+    }
+
+    fn open_menu(&mut self, menu: Menu, at: Point<Pixels>) {
+        self.menu = Some((menu, at, 0));
+    }
+
+    /// The + menu's entries: Shell, then the enabled agents.
+    pub fn launch_choices(&self) -> Vec<Option<&AgentInfo>> {
+        let mut out = vec![None];
+        out.extend(self.agents.iter().flatten().filter(|a| a.enabled).map(Some));
+        out
+    }
+
+    /// Start Shell or an agent in `cwd`, as the desktop app's newSession does.
+    fn start(&mut self, cwd: PathBuf, agent: Option<AgentInfo>, split: Option<SplitDir>) {
+        let (cols, rows) = self
+            .active_index()
+            .map(|i| (self.screens[i].term_size().0, self.screens[i].term_size().1))
+            .unwrap_or((120, 40));
+        let mut spec: SessionSpec = daemon::shell_spec(Some(cwd), cols, rows);
+        if let Some(a) = agent {
+            let words: Vec<String> = a.command.split_whitespace().map(str::to_owned).collect();
+            let label = callsign(self.screens.iter().map(|s| s.info.label.as_str()));
+            spec.role = Role::Agent;
+            spec.name = Some(label.clone());
+            spec.label = label;
+            spec.command = words.first().cloned();
+            spec.args = words.into_iter().skip(1).collect();
+        }
+        let split = split.and_then(|dir| {
+            Some(Split { session: self.active.clone()?, dir, group: self.group.clone() })
+        });
+        self.send(Command::Create(Box::new(spec), split));
+    }
+
+    fn choose_folder(&mut self, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Add project".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let chosen = paths.await;
+            let _ = this.update(cx, |view, cx| {
+                match chosen {
+                    Ok(Ok(Some(mut p))) if !p.is_empty() => view.send(Command::AddProject(p.remove(0), None)),
+                    Ok(Ok(_)) => {}
+                    Ok(Err(e)) => view.error = Some(format!("Folder picker: {e}")),
+                    Err(_) => view.error = Some("Folder picker closed".into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Run the lit or picked menu entry.
+    fn pick(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some((menu, ..)) = self.menu.take() else { return };
+        match menu {
+            Menu::Launch { cwd, split, .. } => {
+                let choice = self.launch_choices().get(index).map(|c| c.cloned());
+                if let Some(agent) = choice {
+                    self.start(cwd, agent, split);
+                }
+            }
+            Menu::AddProject => match self.inventory.get(index) {
+                Some(p) => {
+                    let (path, from) = (p.path.clone(), Box::new(p.clone()));
+                    self.send(Command::AddProject(path, Some(from)));
+                }
+                None => self.choose_folder(cx),
+            },
+        }
+    }
+
+    pub fn menu_len(&self) -> usize {
+        match &self.menu {
+            Some((Menu::Launch { .. }, ..)) => self.launch_choices().len(),
+            Some((Menu::AddProject, ..)) => self.inventory.len() + 1,
+            None => 0,
+        }
+    }
+
+    /// The next session that waits, after the focused one.
+    fn next_waiting(&mut self) {
+        let n = self.screens.len();
+        let start = self.active_index().map_or(0, |i| i + 1);
+        if let Some(i) = (0..n).map(|k| (start + k) % n).find(|&i| self.screens[i].info.state == SessionState::Waiting) {
+            let id = self.screens[i].info.id.clone();
+            self.show_session(&id);
+        }
     }
 }
+
+/// A project's worktrees; a plain folder counts as one.
+pub fn worktrees(p: &Project) -> Vec<&Worktree> {
+    p.worktrees.iter().collect()
+}
+
+pub fn base_name(p: &Path) -> String {
+    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string())
+}
+
+/// The + menu's title: "Start in main".
+pub fn start_in(w: &Worktree) -> String {
+    let name = w.branch.clone().unwrap_or_else(|| if w.head.is_empty() { base_name(&w.path) } else { "detached".into() });
+    format!("Start in {name}")
+}
+
+/// A new call sign, as the desktop app picks one, avoiding names in use.
+fn callsign<'a>(existing: impl IntoIterator<Item = &'a str>) -> String {
+    use std::hash::{BuildHasher, Hasher};
+    const RANKS: &[&str] = &[
+        "Captain", "First Mate", "Bosun", "Commodore", "Quartermaster", "Deckhand", "Buccaneer", "Corsair", "Skipper",
+        "Sea Dog", "Navigator", "Privateer",
+    ];
+    const NOUNS: &[&str] = &[
+        "Anchovy", "Barnacle", "Blackbeard", "Cannon", "Cutlass", "Doubloon", "Galleon", "Jolly Roger", "Kraken",
+        "Marlin", "Mermaid", "Parrot", "Pegleg", "Pelican", "Porthole", "Rumrunner", "Sextant", "Starfish", "Tidepool",
+        "Tortuga", "Treasure", "Triton", "Tugboat", "Whirlpool",
+    ];
+    let pick = |items: &[&'static str]| {
+        let n = std::collections::hash_map::RandomState::new().build_hasher().finish();
+        items[(n % items.len() as u64) as usize]
+    };
+    let used: HashSet<&str> = existing.into_iter().collect();
+    let mut name = format!("{} {}", pick(RANKS), pick(NOUNS));
+    for _ in 0..12 {
+        if !used.contains(name.as_str()) {
+            break;
+        }
+        name = format!("{} {}", pick(RANKS), pick(NOUNS));
+    }
+    name
+}
+
+const FONTS: &[&[u8]] = &[
+    include_bytes!("../assets/fonts/inter-400.ttf"),
+    include_bytes!("../assets/fonts/inter-500.ttf"),
+    include_bytes!("../assets/fonts/inter-600.ttf"),
+    include_bytes!("../assets/fonts/inter-700.ttf"),
+    include_bytes!("../assets/fonts/jetbrains-mono-400.ttf"),
+    include_bytes!("../assets/fonts/jetbrains-mono-700.ttf"),
+    include_bytes!("../assets/fonts/skiff-wordmark.ttf"),
+];
 
 fn main() -> anyhow::Result<()> {
+    let launch = launch::prepare()?;
+    if let Some(pid) = launch.started {
+        eprintln!("skiff-gpui: started skiffd {pid} on {}", launch.socket.display());
+    }
     let runtime = tokio::runtime::Runtime::new()?;
-    let (connection, updates) = runtime.block_on(daemon::connect())?;
-    Application::new().run(move |cx| {
+    let (connection, updates) =
+        runtime.block_on(daemon::connect(launch.socket.clone(), launch.inventory.clone()))?;
+    Application::new().with_assets(icons::Assets).run(move |cx| {
+        let _ = cx.text_system().add_fonts(FONTS.iter().map(|f| Cow::Borrowed(*f)).collect());
+        // Closing the window ends this client only. skiffd keeps the sessions.
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
                 cx.quit()
@@ -462,21 +578,16 @@ fn main() -> anyhow::Result<()> {
         .detach();
         cx.open_window(
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                    None,
-                    size(px(1050.), px(660.)),
-                    cx,
-                ))),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Skiff GPUI".into()),
-                    ..Default::default()
-                }),
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1400.), px(880.)), cx))),
+                titlebar: Some(TitlebarOptions { title: Some("Skiff".into()), ..Default::default() }),
+                app_id: Some("skiff-gpui".into()),
                 ..Default::default()
             },
-            move |window, cx| cx.new(|cx| Workspace::new(connection, updates, window, cx)),
+            move |window, cx| cx.new(|cx| Workspace::new(connection, updates, &launch, window, cx)),
         )
         .unwrap();
         cx.activate(true);
     });
+    drop(runtime);
     Ok(())
 }

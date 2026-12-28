@@ -7,12 +7,13 @@ use alacritty_terminal::{
     vte::ansi::{Color, CursorShape, Processor, Rgb},
 };
 use gpui::{App, Bounds, Font, Pixels, Point, TextRun, Window, fill, point, px, rgb, size};
-use skiff_core::session::SessionInfo;
+use skiff_core::session::{Role, SessionInfo};
 
-pub const BG: u32 = 0x0f1216;
-pub const TEXT: u32 = 0xe6e8eb;
-pub const HEIGHT: f32 = 20.;
+use crate::theme::TermColors;
+
+/// The desktop terminal: 14px JetBrains Mono, line height 1.3.
 pub const FONT_SIZE: f32 = 14.;
+pub const HEIGHT: f32 = 18.;
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct GridSize(pub u16, pub u16);
@@ -56,6 +57,10 @@ impl Screen {
         }
     }
 
+    pub fn term_size(&self) -> (u16, u16) {
+        (self.term.columns() as u16, self.term.screen_lines() as u16)
+    }
+
     pub fn sync_deadline(&self) -> Option<std::time::Instant> {
         self.parser.sync_timeout().sync_timeout()
     }
@@ -63,19 +68,15 @@ impl Screen {
         self.parser.stop_sync(&mut self.term);
     }
 
-    pub fn name(&self, index: usize) -> String {
-        let name = self
-            .info
-            .name
-            .as_ref()
-            .or(self.info.title.as_ref())
-            .cloned()
-            .unwrap_or_else(|| format!("{} {}", self.info.label, index + 1));
-        if self.exited {
-            format!("{name} · Exited")
-        } else {
-            name
-        }
+    /// `taskTitle` of the desktop app: the name, else the label for an
+    /// agent and the title for anything else.
+    pub fn name(&self) -> String {
+        let i = &self.info;
+        let pick = |v: &Option<String>| v.as_deref().filter(|s| !s.is_empty()).map(str::to_owned);
+        let label = (!i.label.is_empty()).then(|| i.label.clone());
+        pick(&i.name)
+            .or_else(|| if i.role == Role::Agent { label.clone().or(pick(&i.title)) } else { pick(&i.title).or(label.clone()) })
+            .unwrap_or_else(|| crate::icons::agent_kind(i).to_owned())
     }
 
     pub fn feed(&mut self, data: &[u8], snapshot: Option<GridSize>) {
@@ -114,6 +115,7 @@ impl Screen {
         active: bool,
         font: &Font,
         width: Pixels,
+        colors: &TermColors,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -133,8 +135,11 @@ impl Screen {
                 width
             };
             let rect = Bounds::new(origin, size(w, height));
-            let mut fg = color(item.fg, content.colors);
-            let mut bg = color(item.bg, content.colors);
+            let mut fg = color(item.fg, content.colors, colors);
+            let mut bg = color(item.bg, content.colors, colors);
+            if flags.contains(Flags::DIM) {
+                fg = crate::theme::mix(fg, colors.bg, 0.35);
+            }
             if flags.contains(Flags::INVERSE) {
                 std::mem::swap(&mut fg, &mut bg)
             }
@@ -143,8 +148,8 @@ impl Screen {
                 .as_ref()
                 .is_some_and(|s| s.contains(item.point))
             {
-                bg = 0x40506b;
-                fg = TEXT;
+                bg = colors.selection;
+                fg = colors.selection_fg.unwrap_or(fg);
             }
             let cursor = active && item.point == content.cursor.point;
             if cursor {
@@ -153,15 +158,15 @@ impl Screen {
                     content.cursor.shape,
                     CursorShape::Block | CursorShape::HollowBlock
                 ) {
-                    bg = TEXT;
-                    fg = BG;
+                    bg = colors.cursor;
+                    fg = colors.cursor_fg;
                 }
             }
-            if bg != BG {
+            if bg != colors.bg {
                 window.paint_quad(fill(rect, rgb(bg)))
             }
             if cursor && content.cursor.shape == CursorShape::Beam {
-                window.paint_quad(fill(Bounds::new(origin, size(px(2.), height)), rgb(TEXT)));
+                window.paint_quad(fill(Bounds::new(origin, size(px(2.), height)), rgb(colors.cursor)));
             }
             if flags.intersects(Flags::ALL_UNDERLINES)
                 || (cursor && content.cursor.shape == CursorShape::Underline)
@@ -201,7 +206,7 @@ impl Screen {
     }
 }
 
-fn color(c: Color, overrides: &Colors) -> u32 {
+fn color(c: Color, overrides: &Colors, theme: &TermColors) -> u32 {
     let pack = |Rgb { r, g, b }| u32::from_be_bytes([0, r, g, b]);
     let index = match c {
         Color::Spec(c) => return pack(c),
@@ -211,21 +216,20 @@ fn color(c: Color, overrides: &Colors) -> u32 {
     if let Some(c) = overrides[index] {
         return pack(c);
     }
-    const ANSI: [u32; 16] = [
-        0x15191f, 0xf07178, 0x98c379, 0xe5c07b, 0x61afef, 0xc678dd, 0x56b6c2, 0xc3c9d1, 0x7d8794,
-        0xff8a80, 0x7fd08a, 0xffcf8a, 0x89baff, 0xd6afff, 0x7ee0cb, 0xffffff,
-    ];
+    let ansi = &theme.ansi;
     match index {
-        0..16 => ANSI[index],
+        0..16 => ansi[index],
         16..232 => {
             let n = index - 16;
             let component = |v: usize| [0u32, 95, 135, 175, 215, 255][v % 6];
             component(n / 36) << 16 | component(n / 6) << 8 | component(n)
         }
         232..256 => (8 + 10 * (index as u32 - 232)) * 0x010101,
-        256 => TEXT,
-        257 => BG,
-        259..267 => ANSI[index - 259],
-        _ => TEXT,
+        256 => theme.fg,
+        257 => theme.bg,
+        258 => theme.cursor,
+        // Dim colors.
+        259..267 => crate::theme::mix(ansi[index - 259], theme.bg, 0.35),
+        _ => theme.fg,
     }
 }

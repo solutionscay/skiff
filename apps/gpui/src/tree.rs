@@ -1,0 +1,545 @@
+//! The side panel's tree, as `workspace/tree.ts` and the tree styles draw it:
+//! section heads, project rows, worktree rows, groups and sessions. Sizes
+//! follow `styles/tree*.css` and `styles/loudness.css` at normal zoom.
+use gpui::{prelude::*, *};
+use skiff_core::{
+    group::Group,
+    project::{Project, ProjectKind, Worktree},
+    session::{SessionInfo, SessionState},
+};
+
+use crate::{Menu, Workspace, icons, worktrees};
+
+/// Child rows (worktree, group, session) are 26px; project rows 40px.
+const ROW: f32 = 26.;
+const PROJECT_ROW: f32 = 40.;
+/// The tree's indent grid: a project's badge at 12, its name and loose
+/// sessions at 40, a worktree's sessions at 62.
+const EDGE: f32 = 12.;
+const IN_PROJECT: f32 = 40.;
+const IN_WORKTREE: f32 = 62.;
+const NESTED: f32 = 22.;
+
+pub fn rgba_of(c: u32, a: f32) -> Hsla {
+    let mut h: Hsla = rgb(c).into();
+    h.a = a;
+    h
+}
+
+/// A worktree that needs no row of its own: the only one, on its usual branch.
+pub fn bare_worktree(p: &Project) -> bool {
+    if p.worktrees.len() != 1 {
+        return false;
+    }
+    let w = &p.worktrees[0];
+    if p.kind == ProjectKind::Folder {
+        return true;
+    }
+    let usual = match &p.default_branch {
+        Some(d) => w.branch.as_ref() == Some(d),
+        None => matches!(w.branch.as_deref(), Some("main" | "master")),
+    };
+    w.is_main && usual && !w.locked && !w.prunable
+}
+
+impl Workspace {
+    pub fn render_tree(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.tokens;
+        let mut list = div()
+            .id("sidebar-scroll")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .pb(px(8.));
+
+        // Where each session and group sits.
+        let mut placed_groups: Vec<(usize, usize, &Group)> = Vec::new();
+        let mut other_groups: Vec<&Group> = Vec::new();
+        for g in &self.connection.groups {
+            if g.layout.sessions().iter().all(|id| self.find(id).is_none()) {
+                continue;
+            }
+            match self.group_place(g) {
+                Some(pl) => placed_groups.push((pl.project, pl.worktree, g)),
+                None => other_groups.push(g),
+            }
+        }
+        let grouped: std::collections::HashSet<String> = self
+            .connection
+            .groups
+            .iter()
+            .flat_map(|g| g.layout.sessions())
+            .collect();
+
+        list = list.child(self.head("projects-head", "Projects", true, cx));
+        let mut sections: Vec<(Option<String>, Vec<usize>)> = vec![(None, Vec::new())];
+        for (i, p) in self.projects.iter().enumerate() {
+            match &p.fleet {
+                None => sections[0].1.push(i),
+                Some(f) => match sections.iter_mut().find(|(n, _)| n.as_ref() == Some(f)) {
+                    Some(s) => s.1.push(i),
+                    None => sections.push((Some(f.clone()), vec![i])),
+                },
+            }
+        }
+        for (fleet, projects) in sections {
+            if let Some(name) = &fleet {
+                list = list.child(self.head(SharedString::from(format!("fleet:{name}")), name, false, cx));
+            }
+            for pi in projects {
+                list = list.children(self.project_rows(pi, &placed_groups, &grouped, cx));
+            }
+        }
+
+        // Sessions in no project: the Other section.
+        let other: Vec<usize> = (0..self.screens.len())
+            .filter(|&i| {
+                let s = &self.screens[i].info;
+                self.session_place(s).is_none() && !grouped.contains(&s.id)
+            })
+            .collect();
+        if !other.is_empty() || !other_groups.is_empty() {
+            list = list.child(self.head("other-head", "Other", false, cx));
+            for g in other_groups {
+                list = list.children(self.group_rows(g, EDGE, cx));
+            }
+            for i in other {
+                list = list.child(self.session_row(i, EDGE, cx));
+            }
+        }
+
+        div()
+            .id("sidebar")
+            .w(px(284.))
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(t.item))
+            .border_r_1()
+            .border_color(rgb(t.rule))
+            .child(list)
+    }
+
+    /// A section head: 28px of quiet words with 12px above. The Projects
+    /// head carries the + that adds a project.
+    fn head(&self, id: impl Into<SharedString>, label: &str, add: bool, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.tokens;
+        let id: SharedString = id.into();
+        div()
+            .id(id.clone())
+            .flex()
+            .items_center()
+            .flex_none()
+            .h(px(28.))
+            .mt(px(12.))
+            .pl(px(EDGE))
+            .text_size(px(11.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(t.text_3))
+            .child(div().flex_1().min_w_0().truncate().child(label.to_owned()))
+            .when(add, |d| {
+                d.child(
+                    div()
+                        .id(SharedString::from(format!("{id}-add")))
+                        .w(px(40.))
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(t.hover()))
+                        .child(svg().path(icons::path("plus")).size(px(14.)).text_color(rgb(t.text_3)))
+                        .on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
+                            this.open_menu(Menu::AddProject, e.position());
+                            cx.notify();
+                        })),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn project_rows(
+        &self,
+        pi: usize,
+        placed_groups: &[(usize, usize, &Group)],
+        grouped: &std::collections::HashSet<String>,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let t = self.tokens;
+        let p = &self.projects[pi];
+        let key = format!("project:{}", p.name);
+        let open = !self.folds.contains(&key);
+        let current = self.current.as_deref() == Some(&key);
+        let pc = self.project_color(Some(p));
+        let bare = bare_worktree(p);
+        let wts = worktrees(p);
+        let sessions_in = |wi: usize| -> Vec<usize> {
+            (0..self.screens.len())
+                .filter(|&i| {
+                    let s = &self.screens[i].info;
+                    !grouped.contains(&s.id) && self.session_place(s).is_some_and(|pl| pl.project == pi && pl.worktree == wi)
+                })
+                .collect()
+        };
+        let has_children = !bare || !sessions_in(0).is_empty() || placed_groups.iter().any(|(gp, ..)| *gp == pi);
+        let mut rows = Vec::new();
+
+        let badge = div()
+            .size(px(20.))
+            .flex_none()
+            .rounded(px(4.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgba_of(pc, 0.1))
+            .font_family("JetBrains Mono")
+            .text_size(px(10.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(pc))
+            .child(p.short.clone());
+        let launch_target = wts.first().map(|w| (w.path.clone(), crate::start_in(w)));
+        let group_name = SharedString::from(format!("prow-{}", p.name));
+        let row = div()
+            .id(SharedString::from(key.clone()))
+            .group(group_name.clone())
+            .h(px(PROJECT_ROW))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .pl(px(EDGE))
+            .cursor_pointer()
+            .when(current, |d| d.bg(rgb(t.sel)).border_l_2().border_color(rgb(t.sel_bar)).pl(px(EDGE - 2.)))
+            .when(!current && has_children, |d| d.hover(|s| s.bg(t.hover())))
+            .child(badge)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(t.text))
+                    .child(p.name.clone()),
+            )
+            .when_some(p.error.clone(), |d, e| {
+                d.child(div().id(SharedString::from(format!("{key}-alert"))).text_color(rgb(t.error)).child("!").tooltip(move |_, cx| {
+                    cx.new(|_| Tip(e.clone())).into()
+                }))
+            })
+            .when(!open, |d| d.child(self.rollup(pi)))
+            .when_some(launch_target, |d, (cwd, title)| {
+                let project = p.name.clone();
+                d.child(
+                    div()
+                        .id(SharedString::from(format!("{key}-plus")))
+                        .w(px(40.))
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(!current, |d| d.invisible().group_hover(group_name.clone(), |s| s.visible()))
+                        .hover(|s| s.bg(t.hover()))
+                        .child(svg().path(icons::path("plus")).size(px(14.)).text_color(rgb(t.text_2)))
+                        .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.current = Some(format!("project:{project}"));
+                            this.open_menu(
+                                Menu::Launch { cwd: cwd.clone(), title: title.clone(), project: Some(project.clone()), split: None },
+                                e.position(),
+                            );
+                            cx.notify();
+                        })),
+                )
+            })
+            .child(
+                div()
+                    .w(px(16.))
+                    .mr(px(8.))
+                    .flex_none()
+                    .when(has_children, |d| {
+                        d.child(
+                            svg()
+                                .path(icons::path("chevron"))
+                                .size(px(14.))
+                                .text_color(rgb(t.text_dim))
+                                .when(!open, |s| s.with_transformation(Transformation::rotate(gpui::radians(-std::f32::consts::FRAC_PI_2))))
+                                .when(open && !current, |s| s.invisible().group_hover(group_name.clone(), |s| s.visible())),
+                        )
+                    }),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let k = key.clone();
+                if this.current.as_deref() == Some(&k) && has_children {
+                    if !this.folds.remove(&k) {
+                        this.folds.insert(k.clone());
+                    }
+                } else if has_children && this.folds.contains(&k) {
+                    this.folds.remove(&k);
+                }
+                this.current = Some(k);
+                cx.notify();
+            }));
+        rows.push(row.into_any_element());
+        if !open {
+            return rows;
+        }
+        for (wi, w) in wts.iter().enumerate() {
+            let indent = if bare { IN_PROJECT } else { IN_WORKTREE };
+            if !bare {
+                rows.push(self.worktree_row(p, w, cx));
+            }
+            for (_, _, g) in placed_groups.iter().filter(|(gp, gw, _)| *gp == pi && *gw == wi) {
+                rows.extend(self.group_rows(g, indent, cx));
+            }
+            for i in sessions_in(wi) {
+                rows.push(self.session_row(i, indent, cx));
+            }
+        }
+        rows.push(div().h(px(6.)).flex_none().into_any_element());
+        rows
+    }
+
+    fn worktree_row(&self, p: &Project, w: &Worktree, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.tokens;
+        let key = w.path.display().to_string();
+        let current = self.current.as_deref() == Some(key.as_str());
+        let name = w.branch.clone().unwrap_or_else(|| if w.head.is_empty() { crate::base_name(&w.path) } else { "(detached)".into() });
+        let group_name = SharedString::from(format!("wt-{key}"));
+        let (cwd, title, project) = (w.path.clone(), crate::start_in(w), p.name.clone());
+        div()
+            .id(SharedString::from(format!("wt:{key}")))
+            .group(group_name.clone())
+            .h(px(ROW))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .pl(px(IN_PROJECT))
+            .cursor_pointer()
+            .when(current, |d| d.bg(rgb(t.sel)).border_l_2().border_color(rgb(t.sel_bar)).pl(px(IN_PROJECT - 2.)))
+            .when(!current, |d| d.hover(|s| s.bg(t.hover())))
+            .child(svg().path(icons::path("branch")).size(px(14.)).flex_none().text_color(rgb(t.text_dim)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_family("JetBrains Mono")
+                    .text_size(px(12.))
+                    .text_color(rgb(t.text_3))
+                    .child(name),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("wt-plus:{key}")))
+                    .w(px(40.))
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(!current, |d| d.invisible().group_hover(group_name, |s| s.visible()))
+                    .hover(|s| s.bg(t.hover()))
+                    .child(svg().path(icons::path("plus")).size(px(14.)).text_color(rgb(t.text_2)))
+                    .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.current = Some(cwd.display().to_string());
+                        this.open_menu(
+                            Menu::Launch { cwd: cwd.clone(), title: title.clone(), project: Some(project.clone()), split: None },
+                            e.position(),
+                        );
+                        cx.notify();
+                    })),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.current = Some(key.clone());
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    fn group_rows(&self, g: &Group, indent: f32, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let t = self.tokens;
+        let gid = g.id.clone();
+        let key = format!("group:{gid}");
+        let current = self.current.as_deref() == Some(key.as_str());
+        let shown = self.group.as_deref() == Some(gid.as_str());
+        let mut rows = vec![
+            div()
+                .id(SharedString::from(key.clone()))
+                .h(px(ROW))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .pl(px(indent))
+                .cursor_pointer()
+                .when(current, |d| d.bg(rgb(t.sel)).border_l_2().border_color(rgb(t.sel_bar)).pl(px(indent - 2.)))
+                .when(!current && shown, |d| d.border_l_2().border_color(rgb(t.sel_bar)).pl(px(indent - 2.)))
+                .when(!current, |d| d.hover(|s| s.bg(t.hover())))
+                .child(svg().path(icons::path("group")).w(px(14.)).h(px(12.)).flex_none().text_color(rgba_of(t.text_3, 0.75)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(13.))
+                        .text_color(rgb(t.text_3))
+                        .child(g.name.clone()),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.show_group(&gid);
+                    cx.notify();
+                }))
+                .into_any_element(),
+        ];
+        for id in g.layout.sessions() {
+            if let Some(i) = self.find(&id) {
+                rows.push(self.session_row(i, indent + NESTED, cx));
+            }
+        }
+        rows
+    }
+
+    pub fn session_row(&self, i: usize, indent: f32, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.tokens;
+        let screen = &self.screens[i];
+        let s = &screen.info;
+        let id = s.id.clone();
+        let current = self.current.as_deref() == Some(format!("session:{id}").as_str());
+        let on_screen = self.active.as_deref() == Some(id.as_str());
+        let waiting = s.state == SessionState::Waiting;
+        let done = s.state == SessionState::Done;
+        let kind = icons::agent_kind(s);
+        let title_color = if waiting && !current { t.waiting_text } else { t.text };
+        let mut row = div()
+            .id(SharedString::from(format!("session:{id}")))
+            .h(px(ROW))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .pl(px(indent))
+            .pr(px(16.))
+            .cursor_pointer();
+        row = if waiting {
+            let bg = if current { theme_mix(t.waiting, t.item, 0.68) } else { t.waiting_bg };
+            row.bg(rgb(bg)).border_l_2().border_color(rgb(t.waiting)).pl(px(indent - 2.))
+        } else if current {
+            row.bg(rgb(t.sel)).border_l_2().border_color(rgb(t.sel_bar)).pl(px(indent - 2.))
+        } else if on_screen {
+            // The keys are elsewhere: the pane's row keeps the bar without the tint.
+            row.border_l_2().border_color(rgb(t.sel_bar)).pl(px(indent - 2.)).hover(|st| st.bg(t.hover()))
+        } else {
+            row.hover(|st| st.bg(t.hover()))
+        };
+        row.child(
+            svg()
+                .path(icons::path(kind))
+                .size(px(14.))
+                .flex_none()
+                .text_color(rgba_of(icons::agent_color(kind), if done { 0.5 } else { 1. })),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(13.))
+                .text_color(rgba_of(title_color, if done { 0.5 } else { 1. }))
+                .when(s.unread || waiting && current, |d| d.font_weight(FontWeight::MEDIUM))
+                .child(screen.name()),
+        )
+        .children(self.state_mark(s))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.show_session(&id);
+            window.focus(&this.focus);
+            cx.notify();
+        }))
+        .into_any_element()
+    }
+
+    /// The mark for a session's state, as stateIcon.ts picks it. Idle and a
+    /// shell at its prompt have none.
+    pub fn state_mark(&self, s: &SessionInfo) -> Option<AnyElement> {
+        let t = self.tokens;
+        let failed = s.agent_exit.is_some_and(|c| c != 0);
+        let (name, color, w) = match s.state {
+            _ if failed => ("failed", t.waiting_text, 11.),
+            SessionState::Working => ("working", t.working, 10.),
+            SessionState::Waiting => ("bell", t.waiting, 11.),
+            SessionState::Idle if s.unread => ("flag", t.text_3, 12.),
+            SessionState::Idle => return None,
+            SessionState::Done if s.exit_code.is_some_and(|c| c != 0) => ("failed", t.waiting_text, 11.),
+            SessionState::Done => ("ok", t.done, 11.),
+        };
+        let mark = div()
+            .w(px(18.))
+            .h(px(12.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(svg().path(icons::path(name)).size(px(w)).text_color(rgb(color)));
+        Some(if name == "working" {
+            // The water under the skiff.
+            mark.relative()
+                .child(div().absolute().bottom_0().left_0().w_full().h(px(1.)).bg(rgba_of(t.working, 0.6)))
+                .into_any_element()
+        } else {
+            mark.into_any_element()
+        })
+    }
+
+    /// A folded project's waiting, working and unread counts.
+    fn rollup(&self, pi: usize) -> AnyElement {
+        let t = self.tokens;
+        let (mut waiting, mut working, mut unread) = (0, 0, 0);
+        for s in &self.screens {
+            if self.session_place(&s.info).is_some_and(|pl| pl.project == pi) {
+                match s.info.state {
+                    SessionState::Waiting => waiting += 1,
+                    SessionState::Working => working += 1,
+                    _ if s.info.unread => unread += 1,
+                    _ => {}
+                }
+            }
+        }
+        let part = |icon: &'static str, color: u32, n: usize| {
+            (n > 0).then(|| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(3.))
+                    .text_color(rgb(color))
+                    .child(svg().path(icons::path(icon)).size(px(10.)).text_color(rgb(color)))
+                    .child(n.to_string())
+            })
+        };
+        div()
+            .flex()
+            .gap(px(8.))
+            .font_family("JetBrains Mono")
+            .text_size(px(11.))
+            .font_weight(FontWeight::BOLD)
+            .children(part("bell", t.waiting_text, waiting))
+            .children(part("working", t.working, working))
+            .children(part("flag", t.text_3, unread))
+            .into_any_element()
+    }
+}
+
+fn theme_mix(a: u32, b: u32, t: f32) -> u32 {
+    crate::theme::mix(a, b, t as f64)
+}
+
+/// A plain tooltip.
+pub struct Tip(pub String);
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().px_2().py_1().bg(rgb(0x1b2129)).text_color(rgb(0xe6e8eb)).text_size(px(12.)).child(self.0.clone())
+    }
+}

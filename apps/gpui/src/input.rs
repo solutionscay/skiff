@@ -1,4 +1,4 @@
-use super::Workspace;
+use super::{Menu, Workspace};
 use alacritty_terminal::{grid::Scroll, term::TermMode};
 use gpui::{
     Bounds, ClipboardItem, Context, EntityInputHandler, KeyDownEvent, Keystroke, Pixels, Point,
@@ -8,8 +8,9 @@ use skiff_core::{group::SplitDir, protocol::InputOrigin};
 use std::ops::Range;
 
 impl Workspace {
-    fn send(&mut self, bytes: Vec<u8>, paste: bool, cx: &mut Context<Self>) {
-        let s = &mut self.screens[self.active];
+    fn type_bytes(&mut self, bytes: Vec<u8>, paste: bool, cx: &mut Context<Self>) {
+        let Some(i) = self.active_index() else { return };
+        let s = &mut self.screens[i];
         if s.exited || bytes.is_empty() {
             return;
         }
@@ -34,41 +35,32 @@ impl Workspace {
             m.control && m.shift
         };
         let key = k.key.to_ascii_lowercase();
+        if self.menu.is_some() && self.menu_key(&key, cx) {
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
+        let Some(active) = self.active_index() else {
+            if shortcut && m.shift && !m.alt {
+                self.app_key(&key, cx);
+            }
+            return;
+        };
         if shortcut && !m.alt && matches!(key.as_str(), "c" | "v") {
             if key == "c" {
-                if let Some(text) = self.screens[self.active].term.selection_to_string() {
+                if let Some(text) = self.screens[active].term.selection_to_string() {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                 }
             } else if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                self.send(text.into_bytes(), true, cx);
+                self.type_bytes(text.into_bytes(), true, cx);
             }
         } else if shortcut && m.shift {
             match (m.alt, key.as_str()) {
-                (false, "t") => self.open(None),
-                (false, "d") => self.open(Some(SplitDir::Row)),
-                (false, "s") => self.open(Some(SplitDir::Col)),
-                (false, "up" | "down") => {
-                    let mut rows: Vec<_> = self
-                        .connection
-                        .groups
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(g, group)| self.group_focus(group).map(|i| (Some(g), i)))
-                        .collect();
-                    rows.extend((0..self.screens.len()).map(|i| (None, i)));
-                    let index = rows
-                        .iter()
-                        .position(|&(g, i)| g == self.group && (g.is_some() || i == self.active))
-                        .unwrap_or(0);
-                    let delta = if key == "up" { rows.len() - 1 } else { 1 };
-                    let (group, i) = rows[(index + delta) % rows.len()];
-                    self.group = group;
-                    self.select(i);
-                }
+                (false, "t" | "o" | "j" | "d" | "s" | "up" | "down") => self.app_key(&key, cx),
                 (true, "left" | "right" | "up" | "down") => {
-                    if let Some(g) = self.group {
-                        let ids = self.connection.groups[g].layout.sessions();
-                        let origin = self.screens[self.active].bounds.center();
+                    if let Some(g) = self.shown_group() {
+                        let ids = g.layout.sessions();
+                        let origin = self.screens[active].bounds.center();
                         let next = ids
                             .iter()
                             .filter_map(|id| self.find(id))
@@ -84,7 +76,8 @@ impl Workspace {
                             })
                             .min_by_key(|&(distance, _)| distance);
                         if let Some((_, i)) = next {
-                            self.select(i)
+                            let id = self.screens[i].info.id.clone();
+                            self.select(&id)
                         }
                     }
                 }
@@ -92,17 +85,70 @@ impl Workspace {
             }
             cx.notify();
         } else {
-            let app_cursor = self.screens[self.active]
+            let app_cursor = self.screens[active]
                 .term
                 .mode()
                 .contains(TermMode::APP_CURSOR);
             let Some(bytes) = encode(k, app_cursor) else {
                 return;
             };
-            self.send(bytes, false, cx);
+            self.type_bytes(bytes, false, cx);
         }
         window.prevent_default();
         cx.stop_propagation();
+    }
+}
+
+impl Workspace {
+    /// The app keys of the desktop keymap that this client has.
+    fn app_key(&mut self, key: &str, cx: &mut Context<Self>) {
+        let at = gpui::point(gpui::px(300.), gpui::px(56.));
+        match key {
+            // New session: the + menu of the current row's worktree, else the focused pane's.
+            "t" => {
+                if let Some((cwd, title, project)) = self.target_worktree() {
+                    self.open_menu(Menu::Launch { cwd, title, project, split: None }, at);
+                }
+            }
+            "o" => self.open_menu(Menu::AddProject, at),
+            "j" => self.next_waiting(),
+            "d" => self.split(SplitDir::Row),
+            "s" => self.split(SplitDir::Col),
+            "up" | "down" => self.step(key == "up"),
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    /// Ctrl+Shift+Up and Down: the previous or next session in tree order.
+    fn step(&mut self, up: bool) {
+        let order = self.tree_order();
+        if order.is_empty() {
+            return;
+        }
+        let at = self.active.as_ref().and_then(|a| order.iter().position(|id| id == a));
+        let next = match (at, up) {
+            (None, _) => 0,
+            (Some(i), true) => (i + order.len() - 1) % order.len(),
+            (Some(i), false) => (i + 1) % order.len(),
+        };
+        let id = order[next].clone();
+        self.show_session(&id);
+    }
+
+    /// Sessions in the order the tree lists them.
+    fn tree_order(&self) -> Vec<String> {
+        let mut keyed: Vec<(usize, usize, usize, String)> = self
+            .screens
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let (p, w) = self.session_place(&s.info).map_or((usize::MAX, 0), |pl| (pl.project, pl.worktree));
+                (p, w, i, s.info.id.clone())
+            })
+            .collect();
+        keyed.sort();
+        keyed.into_iter().map(|k| k.3).collect()
     }
 }
 
@@ -211,7 +257,7 @@ impl EntityInputHandler for Workspace {
         cx: &mut Context<Self>,
     ) {
         self.marked.clear();
-        self.send(text.as_bytes().to_vec(), false, cx);
+        self.type_bytes(text.as_bytes().to_vec(), false, cx);
     }
     fn replace_and_mark_text_in_range(
         &mut self,
@@ -231,7 +277,7 @@ impl EntityInputHandler for Workspace {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        Some(self.screens[self.active].caret)
+        Some(self.screens[self.active_index()?].caret)
     }
     fn character_index_for_point(
         &mut self,
