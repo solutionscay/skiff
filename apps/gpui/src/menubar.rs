@@ -194,6 +194,7 @@ impl Workspace {
             ("Project", "Open the project's folder in the file manager".into(), k("z")),
             ("Project", "Copy the project's path".into(), k("y")),
             ("Project", "Set the project's color".into(), k("i")),
+            ("Project", "Show or hide the project's changes in the list".into(), k("g")),
             ("View", "Command palette".into(), k("p")),
             ("View", "Add pane right".into(), k("d")),
             ("View", "Add pane below".into(), k("s")),

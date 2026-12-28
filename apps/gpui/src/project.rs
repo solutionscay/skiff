@@ -145,6 +145,18 @@ impl Workspace {
                 Act::ProjectSub(name.clone(), "appearance"),
             )
         }));
+        // What the project's row shows in the side panel. A check marks what shows.
+        if p.kind != ProjectKind::Folder {
+            entries.push(Entry::Item(Item {
+                disabled: live,
+                ..item(
+                    "layouts-panel-left",
+                    "Sidebar",
+                    None,
+                    Act::ProjectSub(name.clone(), "sidebar"),
+                )
+            }));
+        }
         entries.push(Entry::Sep);
         entries.push(Entry::Item(Item {
             disabled: live,
@@ -201,6 +213,13 @@ impl Workspace {
                         )
                     }),
                 ],
+            ),
+            "sidebar" => (
+                "Sidebar",
+                vec![Entry::Item(Item {
+                    icon: crate::changes::shows_changes(&p).then_some("indicators-check"),
+                    ..item("", "Changes", Some("g"), Act::ToggleChanges(name.clone()))
+                })],
             ),
             "session" => (
                 "New session",
@@ -392,6 +411,10 @@ impl Workspace {
                     skiff_core::config::set_project_closed(&name, false)
                 });
             }
+            Act::RefreshChanges(wt) => {
+                self.changes_stale.borrow_mut().insert(wt);
+            }
+            Act::ToggleChanges(name) => self.toggle_changes(&name, cx),
             Act::PromptFrom(branch) => {
                 if let Some(p) = &mut self.prompt {
                     p.from = branch;

@@ -1,3 +1,4 @@
+mod changes;
 mod daemon;
 mod face;
 mod field;
@@ -131,6 +132,12 @@ pub struct Workspace {
     color_drag: u8,
     /// The worktrees git removes now.
     removing: std::collections::HashSet<PathBuf>,
+    /// Each worktree's changes as git last gave them, the worktrees a read
+    /// runs for, the ones to read again, and the open Changes sections.
+    changes: HashMap<PathBuf, skiff_core::git::Changes>,
+    changes_asked: std::cell::RefCell<std::collections::HashSet<PathBuf>>,
+    changes_stale: std::cell::RefCell<std::collections::HashSet<PathBuf>>,
+    changes_open: HashSet<String>,
     /// The closed projects, for File › Open closed project.
     closed: Vec<Project>,
     dragging: Option<String>,
@@ -324,6 +331,13 @@ impl Workspace {
             color_drag: 0,
             removing: Default::default(),
             closed: Vec::new(),
+            changes: HashMap::new(),
+            changes_asked: Default::default(),
+            changes_stale: Default::default(),
+            changes_open: store::lines("changes_open")
+                .unwrap_or_default()
+                .into_iter()
+                .collect(),
             dragging: None,
             divider: None,
             marked: String::new(),
@@ -464,9 +478,14 @@ impl Workspace {
         }
         match self.find(&info.id) {
             Some(i) => {
+                // A turn that ends can leave new changes: git reads again.
+                let ended = self.screens[i].info.state != info.state;
                 let s = &mut self.screens[i];
                 s.exited = info.state == SessionState::Done;
                 s.info = info;
+                if ended {
+                    self.changes_reload();
+                }
             }
             None => self.screens.push(Screen::new(info)),
         }
@@ -522,6 +541,7 @@ impl Workspace {
             }
             Update::Projects(mine, theirs, closed) => {
                 self.closed = closed;
+                self.changes_reload();
                 self.project_themes.clear();
                 for p in &mine {
                     if let Some(id) = &p.theme {

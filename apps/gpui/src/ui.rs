@@ -82,6 +82,9 @@ pub enum Act {
     /// File › Open closed project: the closed projects, and one opened again.
     ClosedMenu,
     OpenClosed(String),
+    /// Read a worktree's changes again, and show a project's changes or not.
+    RefreshChanges(PathBuf),
+    ToggleChanges(String),
     /// The From branch of the New worktree dialog.
     PromptFrom(String),
 }

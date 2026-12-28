@@ -147,6 +147,9 @@ The keys and the mouse follow the desktop app.
   worktree, Ctrl+Shift+Z opens the project's folder, Ctrl+Shift+Y copies its
   path and Ctrl+Shift+I sets its color. File › Open closed project opens a
   closed project again.
+- A worktree with changed files has a Changes row. It opens to the files,
+  each with its status letter and its line counts. Ctrl+Shift+G, or Sidebar ›
+  Changes in the project menu, shows or hides them for the project.
 - Ctrl+Shift+B goes back to the last session and Ctrl+Shift+L shows or
   starts the Skiff agent. Ctrl+Shift+= and - change a pane's text size, and
   Ctrl+Shift+0 resets it. With Alt, they change every terminal.

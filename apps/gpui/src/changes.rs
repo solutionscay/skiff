@@ -1,0 +1,357 @@
+//! The Changes section under a worktree: the files changed since the branch
+//! left the default branch, or the uncommitted files on the default branch.
+//! `workspace/changes.ts` of the desktop app.
+use std::path::{Path, PathBuf};
+
+use gpui::{
+    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement, Styled, div,
+    prelude::FluentBuilder, px, rgb, svg,
+};
+use skiff_core::{
+    git::{Change, Changes},
+    project::{Project, ProjectKind, Worktree},
+};
+
+use crate::{
+    Keys, Workspace, icons,
+    theme::mix,
+    ui::{Act, Entry, item},
+};
+
+const ROW: f32 = 26.;
+
+/// `showsChanges`: Changes show by default. A plain folder never reads git.
+pub fn shows_changes(p: &Project) -> bool {
+    p.kind != ProjectKind::Folder && p.changes != Some(false)
+}
+
+/// The key of a worktree's Changes row, and of one changed file's row.
+pub fn head_key(wt: &Path) -> String {
+    format!("changes:{}", wt.display())
+}
+
+fn file_key(wt: &Path, rel: &str) -> String {
+    format!("change:{}/{rel}", wt.display())
+}
+
+impl Workspace {
+    /// The last read of the worktree's changes. The first call asks git.
+    pub fn changes_of(&self, wt: &Path, cx: &mut Context<Self>) -> Option<&Changes> {
+        if !self.changes.contains_key(wt) || self.changes_stale.borrow_mut().remove(wt) {
+            self.read_changes(wt, cx);
+        }
+        self.changes.get(wt)
+    }
+
+    /// Reads the worktree's changes off the window's thread. One read at a time.
+    pub fn read_changes(&self, wt: &Path, cx: &mut Context<Self>) {
+        if !self.changes_asked.borrow_mut().insert(wt.to_owned()) {
+            return;
+        }
+        let dir = wt.to_owned();
+        let path = dir.clone();
+        self.bg(
+            cx,
+            // Not a repository, or git is missing: the worktree shows no changes.
+            move || {
+                skiff_core::git::changes(&dir).unwrap_or(Changes {
+                    base: None,
+                    files: Vec::new(),
+                })
+            },
+            move |this, list, _| {
+                this.changes_asked.borrow_mut().remove(&path);
+                this.changes.insert(path, list);
+            },
+        );
+    }
+
+    /// Every worktree's changes are read again when its rows draw next.
+    pub fn changes_reload(&mut self) {
+        let all: Vec<PathBuf> = self.changes.keys().cloned().collect();
+        self.changes_stale.borrow_mut().extend(all);
+    }
+
+    /// Opens or closes a worktree's Changes section. Closed at first.
+    pub fn changes_toggle(&mut self, key: &str, open: Option<bool>) {
+        let now = self.changes_open.contains(key);
+        if open.unwrap_or(!now) {
+            self.changes_open.insert(key.to_owned());
+        } else {
+            self.changes_open.remove(key);
+        }
+        let mut list: Vec<&str> = self.changes_open.iter().map(String::as_str).collect();
+        list.sort_unstable();
+        crate::store::set("changes_open", Some(&list.join("\n")));
+    }
+
+    /// The section's rows, or none when the worktree has no changes.
+    pub fn changes_rows(
+        &self,
+        p: &Project,
+        w: &Worktree,
+        indent: f32,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        if !shows_changes(p) {
+            return Vec::new();
+        }
+        let Some(list) = self.changes_of(&w.path, cx) else {
+            return Vec::new();
+        };
+        if list.files.is_empty() {
+            return Vec::new();
+        }
+        let t = self.tokens;
+        let key = head_key(&w.path);
+        let open = self.changes_open.contains(&key);
+        let current = self.current.as_deref() == Some(key.as_str());
+        self.note_row(&key);
+        self.foldable.borrow_mut().insert(key.clone());
+        let ringed = self.ringed(&key);
+        let label = match &list.base {
+            Some(base) => format!("Changes since {base}"),
+            None => "Changes".to_owned(),
+        };
+        let pad = (indent - 16.).max(8.);
+        let (k, wt, name) = (key.clone(), w.path.clone(), p.name.clone());
+        let mut rows = vec![
+            div()
+                .id(SharedString::from(key.clone()))
+                .h(px(ROW))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .pl(px(pad))
+                .pr(px(12.))
+                .cursor_pointer()
+                .text_size(px(12.))
+                .text_color(rgb(t.text_dim))
+                .when(current, |d| {
+                    d.bg(t.row_sel())
+                        .border_l_2()
+                        .border_color(rgb(t.sel_bar))
+                        .pl(px(pad - 2.))
+                })
+                .when(ringed, |d| d.border_t_1().border_b_1())
+                .when(!current, |d| d.hover(|s| s.bg(t.hover())))
+                .child(
+                    svg()
+                        .path(icons::path("chevron"))
+                        .size(px(14.))
+                        .flex_none()
+                        .text_color(rgb(t.text_dim))
+                        .when(!open, |s| {
+                            s.with_transformation(gpui::Transformation::rotate(gpui::radians(
+                                -std::f32::consts::FRAC_PI_2,
+                            )))
+                        }),
+                )
+                .child(
+                    svg()
+                        .path(icons::path("changes"))
+                        .size(px(14.))
+                        .flex_none()
+                        .text_color(rgb(t.text_dim)),
+                )
+                .child(div().flex_1().min_w_0().truncate().child(label))
+                // Open, the rows show how many.
+                .when(!open, |d| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .font_family("JetBrains Mono")
+                            .text_color(rgb(t.text_3))
+                            .child(list.files.len().to_string()),
+                    )
+                })
+                .on_mouse_down(MouseButton::Right, {
+                    let wt = wt.clone();
+                    cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                        this.changes_menu(&wt, e.position);
+                        cx.notify();
+                    })
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.selected_project = Some(name.clone());
+                    this.current = Some(k.clone());
+                    this.keys = Keys::Tree;
+                    this.changes_toggle(&k, None);
+                    cx.notify();
+                }))
+                .into_any_element(),
+        ];
+        if open {
+            for c in &list.files {
+                rows.push(self.change_row(p, w, c, indent, cx));
+            }
+        }
+        rows
+    }
+
+    fn change_row(
+        &self,
+        p: &Project,
+        w: &Worktree,
+        c: &Change,
+        indent: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = self.tokens;
+        let key = file_key(&w.path, &c.path);
+        let current = self.current.as_deref() == Some(key.as_str());
+        self.note_row(&key);
+        let ringed = self.ringed(&key);
+        let (name, dir) = match c.path.rsplit_once('/') {
+            Some((dir, name)) => (name.to_owned(), dir.to_owned()),
+            None => (c.path.clone(), String::new()),
+        };
+        // A colored letter is an uncommitted edit. A committed change settles to grey.
+        let letter = if c.committed {
+            t.text_dim
+        } else {
+            match c.status {
+                'M' => t.waiting,
+                'A' => t.ok,
+                'D' | 'U' => t.error,
+                _ => t.text_dim,
+            }
+        };
+        let quiet = |ink: u32| rgb(mix(ink, t.bg_panel, 0.35));
+        let counts = div()
+            .flex_none()
+            .flex()
+            .gap(px(4.))
+            .font_family("JetBrains Mono")
+            .text_size(px(11.))
+            .text_color(rgb(t.text_dim));
+        let counts = match (c.added, c.removed) {
+            (None, _) => counts.child("bin"),
+            (Some(add), del) => counts
+                .when(add > 0, |d| {
+                    d.child(div().text_color(quiet(t.ok)).child(format!("+{add}")))
+                })
+                .when(del.unwrap_or(0) > 0, |d| {
+                    d.child(
+                        div()
+                            .text_color(quiet(t.error))
+                            .child(format!("−{}", del.unwrap_or(0))),
+                    )
+                }),
+        };
+        let pad = indent + 6.;
+        let path = w.path.join(&c.path);
+        let (k, project, menu_name) = (key.clone(), p.name.clone(), name.clone());
+        let gone = c.status == 'D';
+        div()
+            .id(SharedString::from(key))
+            .h(px(ROW))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .pl(px(pad))
+            .pr(px(12.))
+            .cursor_pointer()
+            .when(current, |d| {
+                d.bg(t.row_sel())
+                    .border_l_2()
+                    .border_color(rgb(t.sel_bar))
+                    .pl(px(pad - 2.))
+            })
+            .when(ringed, |d| d.border_t_1().border_b_1())
+            .when(!current, |d| d.hover(|s| s.bg(t.hover())))
+            .child(
+                div()
+                    .w(px(12.))
+                    .flex_none()
+                    .font_family("JetBrains Mono")
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(letter))
+                    .child(c.status.to_string()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .max_w_full()
+                    .truncate()
+                    .text_size(px(13.))
+                    .text_color(rgb(t.text_2))
+                    .when(gone, |d| d.line_through())
+                    .child(name),
+            )
+            // The folder shows on the current row.
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(11.))
+                    .text_color(rgb(t.text_dim))
+                    .when(current, |d| d.child(dir)),
+            )
+            .child(counts)
+            .on_mouse_down(MouseButton::Right, {
+                let path = path.clone();
+                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    this.change_menu(&menu_name, &path, gone, e.position);
+                    cx.notify();
+                })
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.selected_project = Some(project.clone());
+                this.current = Some(k.clone());
+                this.keys = Keys::Tree;
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    /// A right-click on a Changes row.
+    fn changes_menu(&mut self, wt: &Path, at: Point<Pixels>) {
+        let entries = vec![Entry::Item(item(
+            "schedule-refresh-cw",
+            "Refresh",
+            None,
+            Act::RefreshChanges(wt.to_owned()),
+        ))];
+        self.open_ctx("Changes".into(), entries, at, self.project_color(None));
+    }
+
+    /// A right-click on a changed file's row.
+    fn change_menu(&mut self, name: &str, path: &Path, gone: bool, at: Point<Pixels>) {
+        let mut entries = Vec::new();
+        if !gone && let Some(dir) = path.parent() {
+            entries.push(Entry::Item(item(
+                "documents-folder-open",
+                "Show in file manager",
+                None,
+                Act::Reveal(dir.to_owned()),
+            )));
+        }
+        entries.push(Entry::Item(item(
+            "code-copy",
+            "Copy path",
+            None,
+            Act::CopyPath(path.to_owned()),
+        )));
+        self.open_ctx(name.to_owned(), entries, at, self.project_color(None));
+    }
+
+    /// Sidebar › Changes: the project's rows show its changes, or not.
+    pub fn toggle_changes(&mut self, name: &str, cx: &mut Context<Self>) {
+        let Some(p) = self.projects.iter().find(|p| p.name == name) else {
+            return;
+        };
+        if p.kind == ProjectKind::Folder {
+            return;
+        }
+        let (name, on) = (name.to_owned(), !shows_changes(p));
+        self.project_edit(cx, move || {
+            skiff_core::config::set_project_changes(&name, on)
+        });
+    }
+}

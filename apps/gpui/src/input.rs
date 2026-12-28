@@ -134,7 +134,7 @@ impl Workspace {
                     false,
                     "t" | "o" | "j" | "d" | "s" | "e" | "w" | "enter" | "up" | "down" | "left"
                     | "right" | "home" | "c" | "v" | "p" | "r" | "k" | "," | "<" | "q" | "m" | "b"
-                    | "l" | "n" | "z" | "y" | "i",
+                    | "l" | "n" | "z" | "y" | "i" | "g",
                 ) => self.app_key(&key, window, cx),
                 // Maximize shows one pane: the pane keys do nothing.
                 (true, "left" | "right" | "up" | "down") if self.maximized.is_some() => {}
@@ -248,6 +248,17 @@ impl Workspace {
             if key == "enter" {
                 self.start_admiral();
             }
+        } else if row.starts_with("changes:") {
+            // A Changes row opens and closes its files.
+            let open = self.changes_open.contains(&row);
+            let want = match key {
+                "enter" | "space" => !open,
+                "right" => true,
+                "left" => false,
+                _ => return true,
+            };
+            self.changes_toggle(&row, Some(want));
+        } else if row.starts_with("change:") {
         } else if row.starts_with("project:") {
             if !self.foldable.borrow().contains(&row) {
                 return true;
@@ -402,6 +413,12 @@ impl Workspace {
             "n" => {
                 if let Some(name) = self.key_project() {
                     self.new_worktree(&name, cx);
+                }
+            }
+            // The project's rows show its changes, or not.
+            "g" => {
+                if let Some(name) = self.key_project() {
+                    self.toggle_changes(&name, cx);
                 }
             }
             // The project's folder, its path and its color.

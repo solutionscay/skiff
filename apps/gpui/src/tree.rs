@@ -284,7 +284,13 @@ impl Workspace {
         let has_children = !bare
             || skipper.is_some()
             || !sessions_in(0).is_empty()
-            || placed_groups.iter().any(|(gp, ..)| *gp == pi);
+            || placed_groups.iter().any(|(gp, ..)| *gp == pi)
+            // A project with one worktree shows its changes under its own row.
+            || crate::changes::shows_changes(p)
+                && wts.first().is_some_and(|w| {
+                    self.changes_of(&w.path, cx)
+                        .is_some_and(|c| !c.files.is_empty())
+                });
         let mut rows = Vec::new();
         self.note_row(&key);
         if has_children {
@@ -452,6 +458,7 @@ impl Workspace {
             for i in sessions_in(wi) {
                 rows.push(self.session_row(i, indent, window, cx));
             }
+            rows.extend(self.changes_rows(p, w, indent, cx));
         }
         rows.push(div().h(px(6.)).flex_none().into_any_element());
         rows
