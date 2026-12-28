@@ -1,85 +1,112 @@
-# Skiff GPUI prototype
+# Skiff GPUI client
 
-A native Rust client for a private local `skiffd`. The daemon owns the PTYs.
-The client uses `skiff-client` to receive a snapshot and live output for each
-session. Skiff's patched Alacritty and VTE crates decode those bytes. GPUI
-draws the cells and routes text, keys and pointer events. The prototype has
-its own Cargo workspace and lockfile.
+A native Rust client for Skiff. `skiffd` owns the PTYs. The client uses
+`skiff-client` for sessions, groups, agents and events, and `skiff-core` for
+projects and themes. Skiff's patched Alacritty and VTE crates decode the
+terminal bytes. GPUI draws the window. The client has its own Cargo
+workspace and lockfile.
 
 ## Build
 
 Run these commands from the repository root with current stable Rust.
 Linux needs the [GPUI 0.2.2 build dependencies](https://docs.rs/crate/gpui/0.2.2)
-and a Vulkan driver. The prototype uses JetBrains Mono if available.
+and a Vulkan driver.
 
 ```sh
-CARGO_BUILD_JOBS=8 cargo build --locked -p skiffd
+CARGO_BUILD_JOBS=8 cargo build --locked -p skiffd -p skiff-cli --target-dir target
 CARGO_BUILD_JOBS=8 cargo build --locked --manifest-path apps/gpui/Cargo.toml --target-dir target
 ```
 
-## Run on Linux
+## Run with your agents
 
-Use a private X11 display for clipboard tests. The following Bash block
-uses the current X11 display. Copy and paste use that display's clipboard.
-For a headless run, start Bash under `xvfb-run -a bash` first. Use a Vulkan
-software driver such as Mesa Lavapipe with Xvfb.
+Start the client from a terminal or a launcher:
 
-The block starts a private daemon with a clean environment. It disables the
-watcher and login shell probe. Closing the client normally leaves sessions
-running. This block stops its daemon on exit and removes its temporary files.
-Save any work outside the temporary home first.
-
-```bash
-(
-  set -eu
-  bin="$PWD/target/debug"
-  tmp=$(mktemp -d)
-  auth=${XAUTHORITY:-"$HOME/.Xauthority"}
-  cd "$tmp"
-  mkdir -m 700 runtime
-  clean=(env -i PATH=/usr/bin:/bin LANG=C.UTF-8 SHELL=/bin/bash HOME="$tmp"
-    XDG_RUNTIME_DIR="$tmp/runtime" XDG_CONFIG_HOME="$tmp/config"
-    XDG_DATA_HOME="$tmp/data" XDG_STATE_HOME="$tmp/state" XDG_CACHE_HOME="$tmp/cache"
-    SKIFF_SOCKET=./gp.sock SKIFF_WATCHER=0 SKIFF_SHELL_ENV=0)
-  "${clean[@]}" "$bin/skiffd" &
-  daemon=$!
-  cleanup() {
-    kill -TERM "$daemon" 2>/dev/null || true
-    wait "$daemon" || true
-    rm -rf -- "$tmp"
-  }
-  trap cleanup EXIT
-  for i in {1..100}; do
-    if [[ -S gp.sock ]]; then break; fi
-    sleep .05
-  done
-  "${clean[@]}" DISPLAY="${DISPLAY:?X11 display required}" XAUTHORITY="$auth" "$bin/skiff-gpui"
-)
+```sh
+target/debug/skiff-gpui
 ```
 
-The client rejects the default socket and `SKIFF_REAL_STATE=1`. Use a fresh
-socket. It attaches to all running sessions there and resizes visible PTYs.
-A temporary home does not sandbox commands.
+The client uses its own daemon on a private socket:
+`~/.local/state/skiff-gpui/skiffd.sock`. When that socket does not answer,
+the client starts `target/debug/skiffd` there. The daemon:
+
+- uses your HOME and the PATH of your login shell, so `claude`, `codex` and
+  other agents find their programs and their own sign-in;
+- keeps its state, `projects.toml` included, in
+  `~/.local/state/skiff-gpui/skiffd.state/`;
+- runs without the watcher;
+- keeps running when you close the window. Open the client again to see the
+  same sessions.
+
+The client never connects to the running Skiff daemon and never changes your
+Skiff files. It reads your `~/.config/skiff/projects.toml` for two things:
+
+- the `[agents]` table, which it copies into its private `projects.toml` at
+  each start, so custom and enabled agents are the same;
+- your projects, which **Projects ›** + and Ctrl+Shift+O offer to add.
+  **Choose folder…** opens the system folder picker.
+
+To start an agent, select a project row and push its + (or Ctrl+Shift+T).
+The menu lists Shell and each enabled agent with its command line. Digits
+pick an entry. The session starts in the worktree of the row with the
+configured command line. Nothing starts without a choice in the menu.
+
+To stop the private daemon and end its sessions:
+
+```sh
+SKIFF_SOCKET=~/.local/state/skiff-gpui/skiffd.sock target/debug/skiff daemon stop
+```
+
+The daemon log is `~/.local/state/skiff-gpui/skiffd.log`.
+
+## Test mode
+
+With `SKIFF_SOCKET` set, the client attaches to that socket and starts
+nothing. It refuses the default socket and `SKIFF_REAL_STATE=1`. Use a
+temporary HOME and XDG folders, and stand-in agent programs on PATH. A
+temporary home does not sandbox commands.
+
+On Linux, run the test on a private X11 display such as Xvfb with a Vulkan
+software driver (Mesa Lavapipe), so it does not use your clipboard. Xvfb
+paints the window after the first pointer or key event.
+
+A daemon refuses to start inside a Skiff pane's `skiff-sessions.slice`
+unless it can move itself out through the user bus. In a test with a
+temporary `XDG_RUNTIME_DIR`, start the run from its own scope:
+`systemd-run --user --scope --collect -- …`.
 
 ## Controls
 
-- An empty daemon starts with one shell. Ctrl+Shift+T opens another.
-- Ctrl+Shift+D splits right. Ctrl+Shift+S splits down. Both start a shell
-  and save the group. Click a group to reopen its layout.
-- Click a session to show it alone. Ctrl+Shift+Up or Down steps through
-  the tree. Click a pane or use Ctrl+Alt+Shift+Arrow to focus it.
+- Click a project row to select it. Click it again to fold or open it.
+- The + on a project or worktree row opens the start menu. Ctrl+Shift+T
+  opens it for the selected row, else for the focused session's worktree.
+- Ctrl+Shift+O adds a project. Ctrl+Shift+J goes to the next waiting session.
+- Ctrl+Shift+D splits right and Ctrl+Shift+S splits down, with a shell in
+  the focused session's folder. The split saves a group. Click a group row to
+  show its layout.
+- Click a session row to show it. Ctrl+Shift+Up or Down steps through the
+  sessions. Click a pane or use Ctrl+Alt+Shift+Arrow to focus it.
 - Scroll with the wheel. Drag to select, double-click a word or triple-click
   a line. Ctrl+Shift+C copies and Ctrl+Shift+V pastes. Ctrl+C goes to the PTY.
 
+## What it shows
+
+The daemon reports each session's state, title, foreground program, exit,
+unread result and program status (OSC 7501). The client applies these
+events as they come, for sessions that the client, the CLI or a shell
+started. It reads no agent's screen. The tree has projects, fleets,
+worktrees, groups and sessions. Agent glyphs follow the foreground program,
+so an agent typed in a shell shows its glyph, and the shell glyph returns
+when it exits. Colors come from the app theme in your `client.toml`, and
+each project's terminals use the project theme.
+
 ## Limits
 
-Only Linux X11 was exercised. The Unix socket client limits platform support.
-Check Wayland, macOS, font fallback, IME composition and non-US keys separately.
-The renderer shapes each cell. It lacks terminal mouse reporting, extended
-keyboard protocols and full cursor and text styles.
+Only Linux X11 was exercised. The Unix socket client limits platform
+support. Check Wayland, macOS, font fallback, IME composition and non-US
+keys separately. The renderer shapes each cell. It lacks terminal mouse
+reporting, extended keyboard protocols and full cursor and text styles.
 
-One client should control the socket. Reopen it to pick up sessions or groups
-created elsewhere. There is no automatic reconnect, split dragging, slot
-picker, project tree, remote Host, settings or localization. GPUI is pre-1.0.
-Keep the lockfile when building. The archive dependency still needs an older
-`libc` for `ENOATTR`.
+There is no Skiff agent (Admiral), Skippers list, Mission control, Ledger,
+remote Host, settings, file tree, changes view, rename, end session, split
+dragging or localization. GPUI is pre-1.0. Keep the lockfile when building.
+The archive dependency still needs an older `libc` for `ENOATTR`.

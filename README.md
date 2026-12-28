@@ -143,6 +143,9 @@ Without `SKIFF_SOCKET`, the dev app connects to the running daemon and uses its
 second dev app needs another port:
 `--config '{"build":{"devUrl":"http://127.0.0.1:1431","beforeDevCommand":"cargo build -p skiffd -p skiff-cli -p skiff-host && pnpm dev --port 1431"}}'`.
 
+The native GPUI client in `apps/gpui` runs your agents on its own private daemon. See
+[apps/gpui/README.md](apps/gpui/README.md) for its build and launch steps.
+
 A `v*` tag builds every package and the signed server bundles in CI. It attaches them to a draft release.
 
 ## License
