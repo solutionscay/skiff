@@ -94,23 +94,32 @@ fn parse_line(line: &str, now: u64) -> Option<skiff_host_api::UsageWindow> {
     Some(window(group, minutes, used, resets_at))
 }
 
-/// "Nov 23 at 9am", "Nov 23 at 8:59am" or "Nov 23, 8:59am" in `zone`, with no year: the year
-/// that puts it in the next 8 days. "9am" alone is its next time after now.
+/// Use the year in "Jan 4, 2027, 9am". For "Nov 23 at 9am" or "Nov 23, 8:59am",
+/// infer the year from the reset window in `zone`. "9am" alone means the next 9am.
 fn reset_time(when: &str, zone: &str, now: u64) -> Option<u64> {
     let tz = TimeZone::get(zone.trim()).ok()?;
     let now_ts = Timestamp::from_millisecond(i64::try_from(now).ok()?).ok()?;
     let today = now_ts.to_zoned(tz.clone());
-    let (date, time) = match when.split_once(" at ").or_else(|| when.split_once(", ")) {
+    let (date, time) = match when.split_once(" at ").or_else(|| when.rsplit_once(", ")) {
         Some((date, time)) => (Some(date), time),
         None => (None, when),
     };
     let time = clock(time)?;
     let window = |ms: i64| ms >= now as i64 - 86_400_000 && ms <= now as i64 + 8 * 86_400_000;
     let candidates: Vec<civil::Date> = match date {
-        Some(date) => {
-            let (month, day) = month_day(date)?;
-            (-1..=1).filter_map(|dy| civil::Date::new(today.year() + dy, month, day).ok()).collect()
-        }
+        Some(date) => match date.split_once(", ") {
+            Some((date, year)) => {
+                if year.len() != 4 || !year.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                let (month, day) = month_day(date)?;
+                vec![civil::Date::new(year.parse().ok()?, month, day).ok()?]
+            }
+            None => {
+                let (month, day) = month_day(date)?;
+                (-1..=1).filter_map(|dy| civil::Date::new(today.year() + dy, month, day).ok()).collect()
+            }
+        },
         None => (0..=1).filter_map(|dd: i64| today.date().checked_add(dd.days()).ok()).collect(),
     };
     candidates.into_iter().find_map(|d| {
@@ -212,6 +221,16 @@ mod tests {
         let dec: Timestamp = "2026-12-29T12:00:00Z".parse().unwrap();
         let read = parse(&with_result("Current week (all models): 40% used · resets Jan 2 at 9am (America/Chicago)"), dec.as_millisecond() as u64).unwrap();
         assert_eq!(read.windows[0].resets_at, Some(at("2027-01-02T09:00[America/Chicago]")));
+    }
+
+    #[test]
+    fn an_explicit_reset_year_is_binding() {
+        let now = at("2026-12-28T09:00[America/Chicago]");
+        let line = "Current week (all models): 0% used · resets Jan 4, 2027, 9am (America/Chicago)";
+        let read = parse(&with_result(line), now).unwrap();
+        assert_eq!(read.windows[0].used, 0);
+        assert_eq!(read.windows[0].resets_at, Some(at("2027-01-04T15:00[UTC]")));
+        assert!(parse(&with_result(&line.replace("2027", "2028")), now).is_err());
     }
 
     #[test]
