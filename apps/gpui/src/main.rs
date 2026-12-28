@@ -50,9 +50,13 @@ pub struct Workspace {
     agents: Option<Vec<AgentInfo>>,
     folds: HashSet<String>,
     menu: Option<(Menu, Point<Pixels>, usize)>,
+    /// The colors the app wears now: the current project's theme, else the app theme.
     tokens: Tokens,
+    app_tokens: Tokens,
     app_term: TermColors,
-    project_terms: HashMap<String, TermColors>,
+    /// Each project's theme id, and the themes in use by id.
+    project_themes: HashMap<String, String>,
+    themes: HashMap<String, (Tokens, TermColors)>,
     focus: FocusHandle,
     face: Font,
     width: Pixels,
@@ -61,9 +65,18 @@ pub struct Workspace {
     error: Option<String>,
     socket: String,
     mode: launch::Mode,
-    /// Live mode: the one session that takes keys, after the person picks
-    /// Type on its pane. No other session gets input from this client.
-    typing: Option<String>,
+    /// Focus mode hides the tree, the top bar and the status bar.
+    focus_mode: bool,
+    /// Maximize shows only this pane of the view.
+    maximized: Option<String>,
+    /// The sessions shown at the last render. Focus mode ends when none stays.
+    seen: Vec<String>,
+    /// This computer's name, for the top bar.
+    host: String,
+    /// This run started the daemon.
+    started: bool,
+    /// The client's and the daemon's memory in MB, for the status bar.
+    memory: Option<u64>,
     /// The Skiff agent's name ("Admiral") and the word for a Skipper.
     main_name: String,
     skipper_word: String,
@@ -116,6 +129,23 @@ impl Workspace {
             }
         })
         .detach();
+        // The status bar's memory reading.
+        cx.spawn(async move |this, cx| {
+            loop {
+                let ok = this.update(cx, |view, cx| {
+                    let now = memory_mb(view.connection.client.daemon_pid);
+                    if now != view.memory {
+                        view.memory = now;
+                        cx.notify();
+                    }
+                });
+                if ok.is_err() {
+                    break;
+                }
+                Timer::after(std::time::Duration::from_secs(5)).await;
+            }
+        })
+        .detach();
         let app = theme::app_theme(Some(launch.client_toml.clone()));
         let screens: Vec<Screen> = connection.sessions.drain(..).map(Screen::new).collect();
         let active = screens.first().map(|s| s.info.id.clone());
@@ -131,8 +161,10 @@ impl Workspace {
             folds: HashSet::new(),
             menu: None,
             tokens: theme::tokens(&app),
+            app_tokens: theme::tokens(&app),
             app_term: theme::term_colors(&app),
-            project_terms: HashMap::new(),
+            project_themes: HashMap::new(),
+            themes: HashMap::new(),
             focus,
             face,
             width,
@@ -141,7 +173,12 @@ impl Workspace {
             error: None,
             socket: launch.socket.display().to_string(),
             mode: launch.mode,
-            typing: None,
+            focus_mode: false,
+            maximized: None,
+            seen: Vec::new(),
+            host: host_name(),
+            started: launch.started.is_some(),
+            memory: None,
             main_name: "Admiral".into(),
             skipper_word: "Skipper".into(),
         }
@@ -152,10 +189,57 @@ impl Workspace {
         self.mode == launch::Mode::Live
     }
 
-    /// The session takes this client's keys: always outside live mode, and
-    /// in live mode only the one the person picked Type on.
-    pub fn takes_keys(&self, id: &str) -> bool {
-        !self.live() || self.typing.as_deref() == Some(id)
+    /// Keep a theme's colors at hand, by id.
+    fn learn_theme(&mut self, id: &str) {
+        if !self.themes.contains_key(id)
+            && let Some(t) = theme::find(id)
+        {
+            self.themes
+                .insert(id.to_owned(), (theme::tokens(&t), theme::term_colors(&t)));
+        }
+    }
+
+    /// The project the app's colors follow: the current row's, else the focused session's.
+    fn current_project(&self) -> Option<usize> {
+        let key = self.current.as_deref()?;
+        if let Some(name) = key.strip_prefix("project:") {
+            return self.projects.iter().position(|p| p.name == name);
+        }
+        if let Some(id) = key.strip_prefix("session:") {
+            let s = &self.screens[self.find(id)?].info;
+            return self.session_place(s).map(|pl| pl.project);
+        }
+        if let Some(id) = key.strip_prefix("group:") {
+            let g = self.connection.groups.iter().find(|g| g.id == id)?;
+            return self.group_place(g).map(|pl| pl.project);
+        }
+        self.place(Path::new(key)).map(|pl| pl.project)
+    }
+
+    /// `applyApp` of themes.ts: the app wears the current project's theme.
+    /// The Skiff agent and a fleet Skipper have no project: alone on screen,
+    /// the app takes their session theme, else the app theme.
+    fn settle_theme(&mut self) {
+        let alone = self.group.is_none().then(|| self.active_index()).flatten();
+        let no_project = alone.map(|i| &self.screens[i].info).filter(|s| {
+            s.coordinator
+                || s.skipper
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("fleet:"))
+        });
+        let id = match no_project {
+            Some(s) => s.theme.clone(),
+            None => self
+                .current_project()
+                .or_else(|| {
+                    let s = &self.screens[self.active_index()?].info;
+                    self.session_place(s).map(|pl| pl.project)
+                })
+                .and_then(|pi| self.project_themes.get(&self.projects[pi].name).cloned()),
+        };
+        self.tokens = id
+            .and_then(|id| self.themes.get(&id))
+            .map_or(self.app_tokens, |t| t.0);
     }
 
     /// The Skiff agent's session, as skiffd marks it.
@@ -211,6 +295,9 @@ impl Workspace {
         if info.unread && !self.live() && self.active.as_deref() == Some(info.id.as_str()) {
             self.send(Command::Seen(info.id.clone()));
         }
+        if let Some(id) = info.theme.clone() {
+            self.learn_theme(&id);
+        }
         match self.find(&info.id) {
             Some(i) => {
                 let s = &mut self.screens[i];
@@ -224,9 +311,6 @@ impl Workspace {
     fn remove(&mut self, id: &str) {
         let Some(i) = self.find(id) else { return };
         self.screens.remove(i);
-        if self.typing.as_deref() == Some(id) {
-            self.typing = None;
-        }
         if self.active.as_deref() == Some(id) {
             // Stay in the group when it still has panes, else the next session.
             let next = self
@@ -258,13 +342,11 @@ impl Workspace {
                 self.skipper_word = word;
             }
             Update::Projects(mine, theirs) => {
-                self.project_terms.clear();
+                self.project_themes.clear();
                 for p in &mine {
-                    if let Some(id) = &p.theme
-                        && let Some(t) = theme::find(id)
-                    {
-                        self.project_terms
-                            .insert(p.name.clone(), theme::term_colors(&t));
+                    if let Some(id) = &p.theme {
+                        self.learn_theme(id);
+                        self.project_themes.insert(p.name.clone(), id.clone());
                     }
                 }
                 self.projects = mine;
@@ -485,9 +567,15 @@ impl Workspace {
     }
 
     pub fn term_colors(&self, s: &SessionInfo) -> &TermColors {
-        self.session_place(s)
-            .and_then(|pl| self.project_terms.get(&self.projects[pl.project].name))
-            .unwrap_or(&self.app_term)
+        // `themeIdFor`: the session's own theme, else its project's, else the app's.
+        s.theme
+            .as_ref()
+            .or_else(|| {
+                let pl = self.session_place(s)?;
+                self.project_themes.get(&self.projects[pl.project].name)
+            })
+            .and_then(|id| self.themes.get(id))
+            .map_or(&self.app_term, |t| &t.1)
     }
 
     /// The folder a new session starts in: the current row's worktree, else
@@ -634,6 +722,30 @@ impl Workspace {
             self.show_session(&id);
         }
     }
+}
+
+/// This computer's name, as the top bar shows it.
+fn host_name() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .ok()
+        .or_else(|| {
+            let out = std::process::Command::new("hostname").output().ok()?;
+            String::from_utf8(out.stdout).ok()
+        })
+        .map(|s| s.trim().to_owned())
+        .unwrap_or_default()
+}
+
+/// The resident memory of this client plus skiffd, in MB. Linux only.
+fn memory_mb(daemon: Option<i32>) -> Option<u64> {
+    let rss = |pid: String| -> Option<u64> {
+        let text = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+        let line = text.lines().find(|l| l.starts_with("VmRSS:"))?;
+        line.split_whitespace().nth(1)?.parse().ok()
+    };
+    let app = rss("self".into())?;
+    let daemon = daemon.and_then(|p| rss(p.to_string())).unwrap_or(0);
+    Some((app + daemon) / 1024)
 }
 
 /// A project's worktrees; a plain folder counts as one.

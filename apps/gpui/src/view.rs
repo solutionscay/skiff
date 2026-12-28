@@ -45,7 +45,8 @@ impl Workspace {
             .border_color(rgb(t.rule))
             .child(
                 cell()
-                    .w(px(284.))
+                    .w(px(356.))
+                    .flex_shrink()
                     .font_family("Skiff Wordmark")
                     .text_size(px(17.))
                     .text_color(rgb(t.text))
@@ -83,42 +84,61 @@ impl Workspace {
                 )
             })
             .child(
+                // The Host this window shows: `hosts.thisComputerName`.
                 cell()
-                    .text_color(rgb(t.text_2))
+                    .text_size(px(12.))
+                    .text_color(rgb(t.text_3))
                     .child(
                         svg()
-                            .path(icons::path("monitor"))
-                            .size(px(16.))
+                            .path(icons::path("host"))
+                            .size(px(14.))
                             .text_color(rgb(t.text_3)),
                     )
-                    .child(match self.mode {
-                        crate::launch::Mode::Private => "This computer (private skiffd)",
-                        crate::launch::Mode::Test => "Test skiffd",
-                        crate::launch::Mode::Live => "This computer (live skiffd)",
+                    .child(if self.host.is_empty() {
+                        "This computer".to_owned()
+                    } else {
+                        format!("This computer ({})", self.host)
                     }),
             )
     }
 
-    fn status_bar(&self) -> impl IntoElement {
+    /// `#statusbar`: the daemon, the workspace, the counts, then the memory
+    /// and the socket. A narrow window drops the socket first.
+    fn status_bar(&self, window: &Window) -> impl IntoElement {
         let t = self.tokens;
         let count = |st: SessionState| self.screens.iter().filter(|s| s.info.state == st).count();
-        let unread = self.screens.iter().filter(|s| s.info.unread).count();
-        let mut summary = vec![format!("{} sessions", self.screens.len())];
-        for (n, word) in [
-            (count(SessionState::Waiting), "waiting"),
-            (unread, "unread"),
-            (count(SessionState::Working), "working"),
-        ] {
-            if n > 0 {
-                summary.push(format!("{n} {word}"));
-            }
-        }
-        let pid = self
-            .connection
-            .client
-            .daemon_pid
-            .map(|p| format!(" · pid {p}"))
-            .unwrap_or_default();
+        let n = self.screens.len();
+        let unread = self
+            .screens
+            .iter()
+            .filter(|s| s.info.unread && s.info.state != SessionState::Waiting)
+            .count();
+        let counts = format!(
+            "{n} session{} · {} waiting · {unread} unread · {} working",
+            if n == 1 { "" } else { "s" },
+            count(SessionState::Waiting),
+            count(SessionState::Working),
+        );
+        let version = &self.connection.version;
+        let daemon = if self.started {
+            format!("skiffd {version} (started)")
+        } else {
+            format!("skiffd {version}")
+        };
+        let socket = match self.connection.client.daemon_pid {
+            Some(pid) => format!("{} · pid {pid}", self.socket),
+            None => self.socket.clone(),
+        };
+        let memory = match self.memory {
+            Some(mb) if mb >= 1024 => format!("{:.1} GB", mb as f64 / 1024.),
+            Some(mb) => format!("{mb} MB"),
+            None => "mem ?".into(),
+        };
+        // Whole items only: the socket goes when the bar has no room for it.
+        let used = (daemon.len() + counts.len() + memory.len() + 12) as f32 * 7. + 220.;
+        let room = f32::from(window.viewport_size().width) - used;
+        let fits = socket.chars().count() as f32 * 7.3 <= room;
+        let item = || div().flex().flex_none().items_center().gap(px(6.));
         div()
             .h(px(32.))
             .flex_none()
@@ -126,31 +146,43 @@ impl Workspace {
             .items_center()
             .gap(px(20.))
             .px(px(16.))
+            .overflow_hidden()
             .bg(rgb(t.frame))
             .border_t_1()
             .border_color(rgb(t.rule))
             .text_size(px(12.))
             .text_color(rgb(t.text_3))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
+                item()
                     .child(div().size(px(7.)).bg(rgb(t.working)))
-                    .child("skiffd"),
+                    .child(daemon),
             )
-            .child("All projects")
-            .child(summary.join(" · "))
+            .child(item().text_color(rgb(t.text_2)).child("All projects"))
+            .child(item().child(counts))
             .when_some(self.error.clone(), |d, e| {
                 d.child(div().truncate().min_w_0().text_color(rgb(t.error)).child(e))
             })
             .child(div().flex_1())
             .child(
-                div()
+                item()
                     .font_family("JetBrains Mono")
-                    .truncate()
-                    .child(format!("{}{pid}", self.socket)),
+                    .text_color(rgb(t.text_dim))
+                    .child(
+                        svg()
+                            .path(icons::path("memory"))
+                            .size(px(13.))
+                            .text_color(rgb(t.text_dim)),
+                    )
+                    .child(memory),
             )
+            .when(fits, |d| {
+                d.child(
+                    item()
+                        .font_family("JetBrains Mono")
+                        .text_color(rgb(t.text_dim))
+                        .child(socket),
+                )
+            })
     }
 
     fn pane(&self, i: usize, cx: &Context<Self>) -> AnyElement {
@@ -230,18 +262,24 @@ impl Workspace {
 
         let kind = icons::agent_kind(&s.info);
         let note = status_note(&s.info);
+        let done = s.info.state == SessionState::Done;
         let head_bg = if waiting { t.waiting_bg } else { pane_bg };
-        let title_color = if active {
-            t.text
-        } else if waiting {
-            t.waiting_text
-        } else {
-            t.text_3
-        };
-        let (down_id, wheel_id) = (id.clone(), id.clone());
-        let head = div()
-            .id(SharedString::from(format!("head:{id}")))
-            .group("pane-head")
+        // `.cell-head .title`: strong on the focused pane, quiet on the others.
+        let title_color = if active { t.text } else { t.text_3 };
+        let shown = self.shown_ids();
+        let multi = shown.len() > 1;
+        let grouped = self
+            .shown_group()
+            .is_some_and(|g| g.layout.sessions().contains(&id));
+        let maximized = self.maximized.as_deref() == Some(id.as_str());
+        let hidden = self.focus_mode || self.maximized.is_some();
+        let head_group = SharedString::from(format!("head:{id}"));
+        let (down_id, wheel_id, zoom_id) = (id.clone(), id.clone(), id.clone());
+        // The head's order, as paneHeader.ts builds it: the title, the agent
+        // icon, the state mark, the program's note, then the buttons.
+        let mut head = div()
+            .id(head_group.clone())
+            .group(head_group.clone())
             .flex_none()
             .h(px(HEAD))
             .flex()
@@ -252,31 +290,26 @@ impl Workspace {
             .text_size(px(12.))
             .text_color(rgb(t.text_2))
             .child(
-                svg()
-                    .path(icons::path(kind))
-                    .size(px(14.))
-                    .flex_none()
-                    .text_color(rgb(icons::agent_color(kind))),
-            )
-            .child(
                 div()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(13.))
-                    .font_weight(if active || waiting {
+                    .font_weight(if active {
                         FontWeight::SEMIBOLD
                     } else {
                         FontWeight::MEDIUM
                     })
-                    .text_color(rgba_of(
-                        title_color,
-                        if s.info.state == SessionState::Done {
-                            0.5
-                        } else {
-                            1.
-                        },
-                    ))
+                    .text_color(rgb(title_color))
                     .child(s.name()),
+            )
+            .child(
+                svg()
+                    .path(icons::path(kind))
+                    .size(px(14.))
+                    .flex_none()
+                    .text_color(rgba_of(
+                        icons::agent_color(kind),
+                        if done { 0.5 } else { 1. },
+                    )),
             )
             .children(self.state_mark(&s.info))
             .when_some(note, |d, n| {
@@ -289,15 +322,72 @@ impl Workspace {
                 )
             })
             .child(div().flex_1())
-            .when(active && !self.live(), |d| {
-                d.child(self.head_button("split-right", SplitDir::Row, cx))
-                    .child(self.head_button("split-down", SplitDir::Col, cx))
-            })
-            .when(
-                self.live() && !s.exited && (active || self.typing.as_deref() == Some(&id)),
-                |d| d.child(self.type_button(&id, cx)),
-            );
+            // A double-click zooms the pane: maximize in a split, focus mode alone.
+            .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                if e.click_count() == 2 {
+                    this.select(&zoom_id);
+                    if this.shown_ids().len() > 1 {
+                        this.toggle_maximize();
+                    } else {
+                        this.toggle_focus_mode();
+                    }
+                    cx.notify();
+                }
+            }));
+        // The buttons show on the focused pane and on a hovered head. They sit flush.
+        if multi {
+            head = head.child(self.head_button(
+                &id,
+                if maximized {
+                    "view-restore"
+                } else {
+                    "view-maximize"
+                },
+                if maximized {
+                    "Restore pane (Ctrl+Shift+Enter)"
+                } else {
+                    "Maximize pane (Ctrl+Shift+Enter)"
+                },
+                active,
+                HeadAct::Maximize,
+                cx,
+            ));
+        }
+        head = head.child(self.head_button(
+            &id,
+            "view-focus",
+            if hidden && !(multi && maximized) || self.focus_mode {
+                "Leave focus mode (Ctrl+Shift+E)"
+            } else {
+                "Focus mode (Ctrl+Shift+E)"
+            },
+            active,
+            HeadAct::Focus,
+            cx,
+        ));
+        if grouped {
+            head = head.child(self.head_button(
+                &id,
+                "x",
+                "Remove from group. The session keeps running. (Ctrl+Shift+W)",
+                active,
+                HeadAct::Close,
+                cx,
+            ));
+        }
 
+        // A group row with the keys hides the pane's focus line.
+        let group_picked = self
+            .current
+            .as_deref()
+            .is_some_and(|c| c.starts_with("group:"));
+        let line = if active && !group_picked {
+            Some(pc)
+        } else if waiting {
+            Some(t.waiting)
+        } else {
+            None
+        };
         div()
             .size_full()
             .relative()
@@ -351,7 +441,7 @@ impl Workspace {
                     .child(surface),
             )
             // The focused pane: a 2px line in the project color. A pane that waits: amber.
-            .when(active || waiting, |d| {
+            .when_some(line, |d, c| {
                 d.child(
                     div()
                         .absolute()
@@ -359,74 +449,207 @@ impl Workspace {
                         .left_0()
                         .w_full()
                         .h(px(2.))
-                        .bg(rgb(if active { pc } else { t.waiting })),
+                        .bg(rgb(c)),
                 )
             })
             .into_any_element()
     }
 
-    fn head_button(&self, icon: &'static str, dir: SplitDir, cx: &Context<Self>) -> AnyElement {
+    /// A quiet icon button of the pane head: 40px wide, a 12px rune, and a
+    /// 28px rounded fill under the pointer. Hidden on an unfocused pane
+    /// until the pointer is on its head.
+    fn head_button(
+        &self,
+        session: &str,
+        icon: &'static str,
+        tip: &'static str,
+        focused: bool,
+        act: HeadAct,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let t = self.tokens;
+        let id = session.to_owned();
+        let head = SharedString::from(format!("head:{session}"));
+        let name = SharedString::from(format!("{icon}:{session}"));
         div()
-            .id(icon)
+            .id(name.clone())
+            .group(name.clone())
             .w(px(40.))
+            // The head's gap stops at the buttons.
+            .ml(px(-10.))
             .h_full()
+            .flex_none()
             .flex()
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .hover(|s| s.bg(t.hover()))
+            .when(!focused, |d| {
+                d.invisible().group_hover(head, |s| s.visible())
+            })
             .child(
-                svg()
-                    .path(icons::path(icon))
-                    .size(px(14.))
-                    .text_color(rgb(t.text_2)),
+                div()
+                    .size(px(28.))
+                    .rounded(px(6.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(rgb(t.text_3))
+                    .group_hover(name, |s| s.bg(t.btn_fill()).text_color(rgb(t.text)))
+                    .child(
+                        svg()
+                            .path(icons::path(icon))
+                            .size(px(12.))
+                            .text_color(rgb(t.text_3)),
+                    ),
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.split(dir);
-                cx.notify();
-            }))
-            .into_any_element()
-    }
-
-    /// Live mode: Type gives this client's keys to the session, and Stop
-    /// typing takes them back. Only one session takes them at a time.
-    fn type_button(&self, id: &str, cx: &Context<Self>) -> AnyElement {
-        let t = self.tokens;
-        let on = self.typing.as_deref() == Some(id);
-        let id = id.to_owned();
-        div()
-            .id("type")
-            .h_full()
-            .px(px(12.))
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .cursor_pointer()
-            .text_size(px(12.))
-            .text_color(rgb(if on { t.text } else { t.text_2 }))
-            .when(on, |d| d.bg(t.hover()).font_weight(FontWeight::SEMIBOLD))
-            .hover(|s| s.bg(t.hover()))
-            .child(
-                svg()
-                    .path(icons::path("keyboard"))
-                    .size(px(14.))
-                    .text_color(rgb(if on { t.working } else { t.text_2 })),
-            )
-            .child(if on { "Stop typing" } else { "Type" })
+            .tooltip(move |_, cx| cx.new(|_| crate::tree::Tip(tip.into())).into())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| {
-                if this.typing.as_deref() == Some(id.as_str()) {
-                    this.typing = None;
-                } else {
-                    this.typing = Some(id.clone());
-                    this.select(&id);
-                    this.current = Some(format!("session:{id}"));
+                cx.stop_propagation();
+                // The pane is focused first: the modes act on the focused pane.
+                this.select(&id);
+                this.current = Some(format!("session:{id}"));
+                match act {
+                    HeadAct::Maximize => this.toggle_maximize(),
+                    HeadAct::Focus => this.toggle_focus_mode(),
+                    HeadAct::Close => this.close_pane(&id),
                 }
                 window.focus(&this.focus);
                 cx.notify();
             }))
             .into_any_element()
+    }
+
+    /// The sessions of the view on screen: the shown group's, else the focused one.
+    pub fn shown_ids(&self) -> Vec<String> {
+        match self.shown_group() {
+            Some(g) => g
+                .layout
+                .sessions()
+                .into_iter()
+                .filter(|id| self.find(id).is_some())
+                .collect(),
+            None => self.active.iter().cloned().collect(),
+        }
+    }
+
+    pub fn modes_on(&self) -> bool {
+        self.focus_mode || self.maximized.is_some()
+    }
+
+    pub fn leave_modes(&mut self) {
+        self.focus_mode = false;
+        self.maximized = None;
+    }
+
+    /// `toggleFocusMode` of modes.ts. With one pane, focus mode is maximize.
+    pub fn toggle_focus_mode(&mut self) {
+        let shown = self.shown_ids();
+        if shown.len() == 1 {
+            return if self.modes_on() {
+                self.leave_modes()
+            } else {
+                self.toggle_maximize()
+            };
+        }
+        // From maximize, focus mode shows the view's panes again with the chrome still hidden.
+        if self.maximized.take().is_some() {
+            self.focus_mode = true;
+        } else if self.modes_on() {
+            self.leave_modes();
+        } else if self.active.as_ref().is_some_and(|a| shown.contains(a)) {
+            self.focus_mode = true;
+            self.seen = shown;
+        }
+    }
+
+    /// `toggleMaximize` of modes.ts: only the focused pane, the chrome hidden.
+    pub fn toggle_maximize(&mut self) {
+        let shown = self.shown_ids();
+        let one = shown.len() == 1;
+        if self.maximized.is_some() {
+            if one {
+                self.leave_modes();
+            } else {
+                self.maximized = None;
+            }
+            return;
+        }
+        let Some(active) = self.active.clone().filter(|a| shown.contains(a)) else {
+            return;
+        };
+        if one && self.focus_mode {
+            return self.leave_modes();
+        }
+        self.maximized = Some(active);
+        self.seen = shown;
+    }
+
+    /// `settleModes`: a move away from the view ends the mode.
+    fn settle_modes(&mut self) {
+        let shown = self.shown_ids();
+        if let Some(m) = &self.maximized
+            && (self.active.as_ref() != Some(m) || !shown.contains(m))
+        {
+            self.maximized = None;
+        }
+        if self.focus_mode && !shown.iter().any(|id| self.seen.contains(id)) {
+            self.focus_mode = false;
+        }
+        self.seen = shown;
+    }
+
+    /// The next or previous pane of the view, wrapping. Maximize moves with it.
+    pub fn step_pane(&mut self, up: bool) {
+        let ids = self.shown_ids();
+        let Some(i) = self
+            .active
+            .as_ref()
+            .and_then(|a| ids.iter().position(|x| x == a))
+        else {
+            return;
+        };
+        if ids.len() < 2 {
+            return;
+        }
+        let next = ids[(i + if up { ids.len() - 1 } else { 1 }) % ids.len()].clone();
+        if self.maximized.is_some() {
+            self.maximized = Some(next.clone());
+        }
+        self.select(&next);
+        self.current = Some(format!("session:{next}"));
+    }
+
+    /// `closePane`: take the session out of the group on screen. It keeps
+    /// running and stays selected, alone.
+    pub fn close_pane(&mut self, id: &str) {
+        if self.live() {
+            return;
+        }
+        let Some(g) = self.shown_group().cloned() else {
+            return;
+        };
+        if !g.layout.sessions().iter().any(|s| s == id) {
+            return;
+        }
+        match g.layout.without(id) {
+            Some(layout) => {
+                let mut g = g;
+                g.focus = layout.sessions().into_iter().next();
+                g.layout = layout;
+                if let Some(old) = self.connection.groups.iter_mut().find(|o| o.id == g.id) {
+                    *old = g.clone();
+                }
+                self.send(Command::SaveGroup(g));
+            }
+            None => {
+                self.connection.groups.retain(|o| o.id != g.id);
+                self.send(Command::DeleteGroup(g.id));
+            }
+        }
+        self.group = None;
+        self.select(id);
+        self.current = Some(format!("session:{id}"));
     }
 
     /// Split the focused pane: a shell in its folder beside it.
@@ -445,7 +668,7 @@ impl Workspace {
             },
             Layout::Split { dir, ratio, a, b } => {
                 let row = *dir == SplitDir::Row;
-                // Panes touch; one strong rule between them.
+                // Panes touch; one 1px rule between them.
                 div()
                     .size_full()
                     .flex()
@@ -455,7 +678,7 @@ impl Workspace {
                             .flex_none()
                             .when(row, |d| d.w(relative(*ratio)).h_full().border_r_1())
                             .when(!row, |d| d.h(relative(*ratio)).w_full().border_b_1())
-                            .border_color(rgb(t.rule_strong))
+                            .border_color(rgb(t.rule))
                             .child(self.layout(a, cx)),
                     )
                     .child(div().flex_1().min_w_0().min_h_0().child(self.layout(b, cx)))
@@ -671,6 +894,14 @@ impl Workspace {
     }
 }
 
+/// What a pane head button runs.
+#[derive(Clone, Copy)]
+enum HeadAct {
+    Maximize,
+    Focus,
+    Close,
+}
+
 /// `statusNote` of programStatus.ts: what the program's own report (OSC
 /// 7501) adds to the state. `None` when it adds nothing.
 fn status_note(s: &skiff_core::session::SessionInfo) -> Option<String> {
@@ -731,12 +962,17 @@ fn num(n: usize, color: u32) -> impl IntoElement {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.settle_modes();
+        self.settle_theme();
         let t = self.tokens;
-        let area = match (self.shown_group(), self.active_index()) {
-            (Some(g), _) => self.layout(&g.layout.clone(), cx),
-            (None, Some(i)) => self.pane(i, cx),
-            (None, None) => div().size_full().bg(rgb(t.bg_deep)).into_any_element(),
+        let chrome = !self.modes_on();
+        let alone = self.maximized.as_deref().and_then(|id| self.find(id));
+        let area = match (alone, self.shown_group(), self.active_index()) {
+            (Some(i), ..) => self.pane(i, cx),
+            (None, Some(g), _) => self.layout(&g.layout.clone(), cx),
+            (None, None, Some(i)) => self.pane(i, cx),
+            (None, None, None) => div().size_full().bg(rgb(t.bg_deep)).into_any_element(),
         };
         let menu = self.menu_view(cx);
         div()
@@ -767,16 +1003,16 @@ impl Render for Workspace {
                 MouseButton::Left,
                 cx.listener(|this, _, _, _| this.dragging = None),
             )
-            .child(self.top_bar())
+            .when(chrome, |d| d.child(self.top_bar()))
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .child(self.render_tree(cx))
+                    .when(chrome, |d| d.child(self.render_tree(cx)))
                     .child(div().flex_1().min_w_0().bg(rgb(t.bg_deep)).child(area)),
             )
-            .child(self.status_bar())
+            .when(chrome, |d| d.child(self.status_bar(window)))
             .when(menu.is_some(), |d| {
                 // A click outside the menu closes it.
                 d.child(

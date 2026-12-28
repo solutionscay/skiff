@@ -117,20 +117,33 @@ const ICONS: &[(&str, &str, &str)] = &[
         LUCIDE,
         r##"<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>"##,
     ),
+    // The pane head's view controls and the status bar's memory mark, as `ui/runes.ts` draws them.
     (
-        "split-right",
+        "view-maximize",
         LUCIDE,
-        r##"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M12 3v18"/>"##,
+        r##"<path d="M8 3H5C3.9 3 3 3.9 3 5V8M16 3H19C20.1 3 21 3.9 21 5V8M21 16V19C21 20.1 20.1 21 19 21H16M8 21H5C3.9 21 3 20.1 3 19V16"/>"##,
     ),
     (
-        "split-down",
+        "view-restore",
         LUCIDE,
-        r##"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 12h18"/>"##,
+        r##"<path d="M3 8H6C7.1 8 8 7.1 8 6V3M16 3V6C16 7.1 16.9 8 18 8H21M21 16H18C16.9 16 16 16.9 16 18V21M8 21V18C8 16.9 7.1 16 6 16H3"/>"##,
     ),
     (
-        "keyboard",
+        "view-focus",
         LUCIDE,
-        r##"<path d="M10 8h.01"/><path d="M12 12h.01"/><path d="M14 8h.01"/><path d="M16 12h.01"/><path d="M18 8h.01"/><path d="M6 8h.01"/><path d="M7 16h10"/><path d="M8 12h.01"/><rect width="20" height="16" x="2" y="4" rx="2"/>"##,
+        r##"<path d="M8 3H5C3.9 3 3 3.9 3 5V8M16 3H19C20.1 3 21 3.9 21 5V8M21 16V19C21 20.1 20.1 21 19 21H16M8 21H5C3.9 21 3 20.1 3 19V16M12 15C13.6569 15 15 13.6569 15 12C15 10.3431 13.6569 9 12 9C10.3431 9 9 10.3431 9 12C9 13.6569 10.3431 15 12 15Z"/>"##,
+    ),
+    // `hostIcon` of hostsPanel.ts: this computer.
+    (
+        "host",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.6">"##,
+        r##"<rect x="3" y="4" width="18" height="12"/><path d="M8 20h8M12 16v4"/>"##,
+    ),
+    ("x", LUCIDE, r##"<path d="M6 6l12 12M18 6L6 18"/>"##),
+    (
+        "memory",
+        LUCIDE,
+        r##"<path d="M4 6H20C21.1 6 22 6.9 22 8V16H2V8C2 6.9 2.9 6 4 6ZM6 16V19M10 16V19M14 16V19M18 16V19M6 10V12M10 10V12M14 10V12M18 10V12"/>"##,
     ),
 ];
 

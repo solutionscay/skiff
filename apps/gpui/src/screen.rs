@@ -171,6 +171,22 @@ impl Screen {
             if bg != colors.bg {
                 window.paint_quad(fill(rect, rgb(bg)))
             }
+            // A pane without the keys: the cursor is a hollow block, as xterm draws it.
+            if !active
+                && item.point == content.cursor.point
+                && content.cursor.shape != CursorShape::Hidden
+            {
+                let c = rgb(colors.cursor);
+                let (o, sz, one) = (rect.origin, rect.size, px(1.));
+                for b in [
+                    Bounds::new(o, size(sz.width, one)),
+                    Bounds::new(o + point(px(0.), sz.height - one), size(sz.width, one)),
+                    Bounds::new(o, size(one, sz.height)),
+                    Bounds::new(o + point(sz.width - one, px(0.)), size(one, sz.height)),
+                ] {
+                    window.paint_quad(fill(b, c));
+                }
+            }
             if cursor && content.cursor.shape == CursorShape::Beam {
                 window.paint_quad(fill(
                     Bounds::new(origin, size(px(2.), height)),

@@ -70,24 +70,22 @@ The client attaches to the default socket, the one the desktop app uses
 inherits. When no daemon answers, it prints the socket and exits with
 status 1. It starts no daemon or watcher and writes no file.
 
-The window title is "Skiff live" and the top bar says "This computer (live
-skiffd)". The tree shows your projects from `projects.toml` (read only),
+The window title is "Skiff live". The tree shows your projects from `projects.toml` (read only),
 the daemon's groups and live sessions, the Admiral above Projects, each
 project Skipper under its project and each fleet Skipper under its fleet
 head. skiffd's `coordinator` and `skipper` marks identify them.
 
-The desktop app and this client share the PTYs, so the client only watches:
+The desktop app and this client share the PTYs:
 
 - It sends no resize. Each terminal keeps the size the daemon reports and
   is clipped to the pane.
-- It sends no input. Terminal query replies are dropped.
+- It drops terminal query replies.
 - It sends no seen mark. It does not create, end or rename sessions, and it
   does not save groups. The + buttons, Projects ›, splits, Ctrl+Shift+T, O,
   D and S are off.
 
-To type into a session, select its pane and push **Type** in the pane head.
-Only that session takes keys and paste, at its current size. **Stop typing**
-or the end of the session takes the keys back.
+The focused pane takes keys and paste, at its current size, as a pane does
+in the desktop app.
 
 ## Test mode
 
@@ -114,6 +112,10 @@ temporary `XDG_RUNTIME_DIR`, start the run from its own scope:
 - Ctrl+Shift+D splits right and Ctrl+Shift+S splits down, with a shell in
   the focused session's folder. The split saves a group. Click a group row to
   show its layout.
+- The pane head has the desktop app's buttons, on the focused pane and on a
+  hovered head: Maximize pane (Ctrl+Shift+Enter) in a split, Focus mode
+  (Ctrl+Shift+E), and × on a group's pane (Ctrl+Shift+W), which takes the
+  session out of the group. A double-click on a head zooms the pane.
 - Click a session row to show it. Ctrl+Shift+Up or Down steps through the
   sessions. Click a pane or use Ctrl+Alt+Shift+Arrow to focus it.
 - Scroll with the wheel. Drag to select, double-click a word or triple-click

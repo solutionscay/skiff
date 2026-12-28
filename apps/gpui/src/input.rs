@@ -10,9 +10,6 @@ use std::ops::Range;
 impl Workspace {
     fn type_bytes(&mut self, bytes: Vec<u8>, paste: bool, cx: &mut Context<Self>) {
         let Some(i) = self.active_index() else { return };
-        if !self.takes_keys(&self.screens[i].info.id) {
-            return;
-        }
         let s = &mut self.screens[i];
         if s.exited || bytes.is_empty() {
             return;
@@ -59,7 +56,11 @@ impl Workspace {
             }
         } else if shortcut && m.shift {
             match (m.alt, key.as_str()) {
-                (false, "t" | "o" | "j" | "d" | "s" | "up" | "down") => self.app_key(&key, cx),
+                (false, "t" | "o" | "j" | "d" | "s" | "e" | "w" | "enter" | "up" | "down") => {
+                    self.app_key(&key, cx)
+                }
+                // Maximize shows one pane: the pane keys do nothing.
+                (true, "left" | "right" | "up" | "down") if self.maximized.is_some() => {}
                 (true, "left" | "right" | "up" | "down") => {
                     if let Some(g) = self.shown_group() {
                         let ids = g.layout.sessions();
@@ -107,10 +108,38 @@ impl Workspace {
     fn app_key(&mut self, key: &str, cx: &mut Context<Self>) {
         let at = gpui::point(gpui::px(300.), gpui::px(56.));
         // Live mode starts nothing and saves no group.
-        if self.live() && matches!(key, "t" | "o" | "d" | "s") {
+        if self.live() && matches!(key, "t" | "o" | "d" | "s" | "w") {
             return;
         }
+        // `modeGate`: while a mode hides the tree, Up and Down step the view's
+        // panes, the split keys do nothing in maximize, and a key whose menu
+        // opens at a tree row brings the chrome back first.
+        if self.modes_on() {
+            match key {
+                "up" | "down" => {
+                    self.step_pane(key == "up");
+                    return cx.notify();
+                }
+                "d" | "s" if self.maximized.is_some() => return,
+                "t" | "o" => self.leave_modes(),
+                _ => {}
+            }
+        } else if matches!(key, "e" | "enter") {
+            // `modeKeyBlocked`: a mode needs a session row. Focus mode takes a group row too.
+            let row = self.current.as_deref().unwrap_or("session:");
+            let ok = row.starts_with("session:") || key == "e" && row.starts_with("group:");
+            if !ok {
+                return;
+            }
+        }
         match key {
+            "e" => self.toggle_focus_mode(),
+            "enter" => self.toggle_maximize(),
+            "w" => {
+                if let Some(id) = self.active.clone() {
+                    self.close_pane(&id);
+                }
+            }
             // New session: the + menu of the current row's worktree, else the focused pane's.
             "t" => {
                 if let Some((cwd, title, project)) = self.target_worktree() {

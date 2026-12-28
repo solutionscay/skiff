@@ -29,6 +29,8 @@ pub struct Tokens {
     pub waiting_bg: u32,
     pub done: u32,
     pub error: u32,
+    /// `--diff-add`: added lines, and the unread flag.
+    pub diff_add: u32,
     pub project_default: u32,
     pub light: bool,
 }
@@ -37,6 +39,12 @@ impl Tokens {
     /// `--hover` and `--press`: one faint step over an item.
     pub fn hover(&self) -> gpui::Hsla {
         overlay(self.light, 0.05)
+    }
+    /// `--btn-fill`: the fill of a quiet button under the pointer.
+    pub fn btn_fill(&self) -> gpui::Hsla {
+        let mut c: gpui::Hsla = gpui::rgb(self.text).into();
+        c.a = 0.08;
+        c
     }
     /// The color of a mark (icon, project letters) readable on the surfaces: 3:1.
     pub fn ink(&self, c: u32) -> u32 {
@@ -239,6 +247,11 @@ pub fn tokens(t: &TerminalTheme) -> Tokens {
         waiting_bg: v["waiting_bg"],
         done: v["done"],
         error: v["error"],
+        diff_add: if light {
+            readable(p[2], &surfaces, 4.5)
+        } else {
+            0x7fd08a
+        },
         project_default: v["project_default"],
         light,
     }

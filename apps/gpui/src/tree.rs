@@ -469,7 +469,15 @@ impl Workspace {
         let gid = g.id.clone();
         let key = format!("group:{gid}");
         let current = self.current.as_deref() == Some(key.as_str());
-        let shown = self.group.as_deref() == Some(gid.as_str());
+        // `groupColor`: one of six, by the group's place in the list.
+        const GROUP_COLORS: [u32; 6] = [0x9ec1ff, 0xf28fd0, 0x7ee0cb, 0xe0c07e, 0xff9e7a, 0xc3e88d];
+        let at = self
+            .connection
+            .groups
+            .iter()
+            .position(|o| o.id == g.id)
+            .unwrap_or(0);
+        let gc = t.ink(GROUP_COLORS[at % GROUP_COLORS.len()]);
         let mut rows = vec![
             div()
                 .id(SharedString::from(key.clone()))
@@ -486,19 +494,14 @@ impl Workspace {
                         .border_color(rgb(t.sel_bar))
                         .pl(px(indent - 2.))
                 })
-                .when(!current && shown, |d| {
-                    d.border_l_2()
-                        .border_color(rgb(t.sel_bar))
-                        .pl(px(indent - 2.))
-                })
                 .when(!current, |d| d.hover(|s| s.bg(t.hover())))
                 .child(
                     svg()
                         .path(icons::path("group"))
                         .w(px(14.))
-                        .h(px(12.))
+                        .h(px(11.))
                         .flex_none()
-                        .text_color(rgba_of(t.text_3, 0.75)),
+                        .text_color(rgb(gc)),
                 )
                 .child(
                     div()
@@ -717,8 +720,8 @@ impl Workspace {
         let (name, color, w) = match s.state {
             _ if failed => ("failed", t.waiting_text, 11.),
             SessionState::Working => ("working", t.working, 10.),
-            SessionState::Waiting => ("bell", t.waiting, 11.),
-            SessionState::Idle if s.unread => ("flag", t.text_3, 12.),
+            SessionState::Waiting => ("bell", t.waiting_text, 11.),
+            SessionState::Idle if s.unread => ("flag", t.diff_add, 12.),
             SessionState::Idle => return None,
             SessionState::Done if s.exit_code.is_some_and(|c| c != 0) => {
                 ("failed", t.waiting_text, 11.)

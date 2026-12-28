@@ -21,6 +21,9 @@ pub enum Command {
     /// Start a session. `split` puts it beside a pane and saves the group.
     Create(Box<SessionSpec>, Option<Split>),
     Seen(String),
+    /// Save a group whose layout this client changed.
+    SaveGroup(Group),
+    DeleteGroup(String),
     /// Add the folder as a project in this daemon's `projects.toml`. A
     /// project from the person's list keeps its name, letters, color, fleet
     /// and theme.
@@ -54,6 +57,8 @@ pub struct Connection {
     pub commands: Sender<Command>,
     pub sessions: Vec<SessionInfo>,
     pub groups: Vec<Group>,
+    /// The daemon's version, for the status bar.
+    pub version: String,
 }
 
 /// The sessions whose output this client follows, so a session it starts
@@ -70,6 +75,7 @@ pub async fn connect(
     let mut sessions = client.list_sessions().await?;
     sessions.retain(|s| s.state != SessionState::Done);
     let groups = client.list_groups().await?;
+    let version = client.hello().await.map(|h| h.0).unwrap_or_default();
     let (tx, updates) = async_channel::bounded(1024);
     let (commands, rx) = async_channel::unbounded();
     let followed: Followed = Default::default();
@@ -94,6 +100,7 @@ pub async fn connect(
             commands,
             sessions,
             groups,
+            version,
         },
         updates,
     ))
@@ -233,6 +240,8 @@ async fn run(
             Command::Resize(id, cols, rows) => client.resize(&id, cols, rows).await,
             Command::Create(spec, split) => open(&client, &tx, &followed, *spec, split).await,
             Command::Seen(id) => client.seen(&id).await,
+            Command::SaveGroup(group) => client.save_group(group).await.map(|_| ()),
+            Command::DeleteGroup(id) => client.delete_group(&id).await,
             Command::AddProject(path, from) => {
                 let dir = path.clone();
                 match tokio::task::spawn_blocking(move || {

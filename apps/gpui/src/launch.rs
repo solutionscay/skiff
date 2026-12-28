@@ -33,9 +33,9 @@ pub enum Mode {
     Private,
     /// A private test socket from `SKIFF_SOCKET`.
     Test,
-    /// The running Skiff daemon, shared with the desktop app. The client only
-    /// watches: it sends no resize, no input, no seen mark and no change to
-    /// sessions, groups or files, until the person picks Type on a pane.
+    /// The running Skiff daemon, shared with the desktop app. The client
+    /// sends no resize, no seen mark and no change to sessions, groups or
+    /// files. The focused pane takes the keys, as in the desktop app.
     Live,
 }
 
