@@ -20,6 +20,13 @@ pub fn line_of(size: f32) -> f32 {
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct GridSize(pub u16, pub u16);
+impl GridSize {
+    /// The size with 2 columns and 1 line at least: the smallest grid the terminal can hold.
+    pub fn usable(self) -> Self {
+        Self(self.0.max(2), self.1.max(1))
+    }
+}
+
 impl Dimensions for GridSize {
     fn columns(&self) -> usize {
         self.0.into()
@@ -51,7 +58,7 @@ pub struct Screen {
 
 impl Screen {
     pub fn new(info: SessionInfo) -> Self {
-        let size = GridSize(info.cols.max(2), info.rows.max(1));
+        let size = GridSize(info.cols, info.rows).usable();
         Self {
             info,
             term: Term::new(Default::default(), &size, VoidListener),
@@ -97,16 +104,13 @@ impl Screen {
     }
 
     pub fn feed(&mut self, data: &[u8], snapshot: Option<GridSize>) {
-        if let Some(size) = snapshot {
-            self.parser = Processor::new();
-            self.term = Term::new(Default::default(), &size, VoidListener);
-        }
-        self.parser.advance(&mut self.term, data);
-        if snapshot.is_some()
-            && let Some(size) = self.requested
-        {
-            self.term.resize(size);
-        }
+        feed(
+            &mut self.term,
+            &mut self.parser,
+            self.requested,
+            data,
+            snapshot,
+        );
     }
 
     /// The height of one line of the pane.
@@ -273,5 +277,64 @@ fn color(c: Color, overrides: &Colors, theme: &TermColors) -> u32 {
         // Dim colors.
         259..267 => crate::theme::mix(ansi[index - 259], theme.bg, 0.35),
         _ => theme.fg,
+    }
+}
+
+/// Bytes from the daemon go into the grid. A snapshot starts a new grid of
+/// its size, then the grid takes the size the pane asked for.
+fn feed(
+    term: &mut Term<VoidListener>,
+    parser: &mut Processor,
+    requested: Option<GridSize>,
+    data: &[u8],
+    snapshot: Option<GridSize>,
+) {
+    if let Some(size) = snapshot {
+        // A session that has no size yet reports 0 by 0. A grid with no line
+        // has no damage line either, and the next byte would index it.
+        let size = size.usable();
+        *parser = Processor::new();
+        *term = Term::new(Default::default(), &size, VoidListener);
+    }
+    parser.advance(term, data);
+    if snapshot.is_some()
+        && let Some(size) = requested
+    {
+        term.resize(size.usable());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A snapshot of a session with no size, then synchronized output, as a
+    /// starting agent sends it: the grid keeps one line, and nothing panics.
+    #[test]
+    fn a_snapshot_with_no_size_takes_output() {
+        let mut term = Term::new(Default::default(), &GridSize(80, 24), VoidListener);
+        let mut parser = Processor::new();
+        feed(&mut term, &mut parser, None, b"", Some(GridSize(0, 0)));
+        assert_eq!((term.columns(), term.screen_lines()), (2, 1));
+        feed(
+            &mut term,
+            &mut parser,
+            None,
+            b"\x1b[?2026h\x1b[H\rhi\r\n\x1b[?2026l",
+            None,
+        );
+        // The pane asked for a size: a new snapshot with no size, held in a
+        // synchronized update, then more output and the end of the update.
+        let asked = Some(GridSize(80, 24));
+        feed(
+            &mut term,
+            &mut parser,
+            asked,
+            b"\x1b[?2026h\x1b[5;5H",
+            Some(GridSize(0, 0)),
+        );
+        assert_eq!((term.columns(), term.screen_lines()), (80, 24));
+        feed(&mut term, &mut parser, asked, b"\rok\x1b[?2026l", None);
+        parser.stop_sync(&mut term);
     }
 }
