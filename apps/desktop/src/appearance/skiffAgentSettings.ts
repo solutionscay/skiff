@@ -18,7 +18,8 @@ import { invoke } from "../platform/invoke";
 import { ctxMenu } from "../ui/contextMenu";
 import { rune } from "../ui/runes";
 import { S, sessions } from "../app/state";
-import { locale, tn } from "../i18n";
+import { locale, sentences, tn } from "../i18n";
+import { actionDialog } from "../ui/dialogParts";
 
 /** A task type row as `set_skiff_agent` takes it. Null model: the agent's default. */
 interface TaskEdit {
@@ -295,7 +296,7 @@ export function skippersPage(set: SkiffAgentSettings, agents: AgentInfo[], a: Sk
 
   /** One Skipper's row: its face and name, agent, model, instructions and actions. `extra` comes before the instructions cell. */
   const skipperRow = (scope: string, f: InstructionFile | undefined, extra: HTMLElement[], files: InstructionActs, mark: [string, string] | null = null): HTMLElement[] => {
-    const name = t(scope.startsWith("fleet:") ? "skipper.avatarFleet" : "skipper.avatarProject", { scope: scopeName(scope), skipper: word });
+    const name = skipperLabel(scope, word);
     const face = skipperFace(scope, 28);
     const label = h("span", "c-who-name", name);
     const title = t("skipper.avatarTitle", { name });
@@ -330,7 +331,7 @@ export function skippersPage(set: SkiffAgentSettings, agents: AgentInfo[], a: Sk
   sharedRow.children[3].before(h("span"));
   table.querySelector(".set-band .set-band-count")!.textContent = String(list.length);
   addSkipperButton(table.querySelector<HTMLElement>(".set-band")!, list, a);
-  cleanupRows(table, list, a, skipperRow, (r) => fileOf(r.scope) ?? fileOfRow(r));
+  cleanupRows(table, list, a, word, skipperRow, (r) => fileOf(r.scope) ?? fileOfRow(r));
   return table;
 }
 
@@ -357,8 +358,13 @@ function fileOfRow(r: SkipperRow): InstructionFile {
   return { scope: { kind: fleet ? "fleet" : "project", name: fleet ? r.scope.slice(6) : r.scope }, file: r.file, status: r.status, modified: null, size: null } as InstructionFile;
 }
 
-/** The Skippers page's own state: the fold, an open confirm, the last Remove's line and its refusals. */
-const cleanup = { open: false, one: null as string | null, bulk: null as string | null, line: null as string | null, errors: [] as string[] };
+/** "The Skipper of NAME" for a project or fleet scope. `word`: the user's name for a Skipper. */
+function skipperLabel(scope: string, word: string): string {
+  return t(scope.startsWith("fleet:") ? "skipper.avatarFleet" : "skipper.avatarProject", { scope: scopeName(scope), skipper: word });
+}
+
+/** The Skippers page's own state: the fold, the last Remove's line and its refusals. */
+const cleanup = { open: false, line: null as string | null, errors: [] as string[] };
 
 /** A Skipper can go: it does not run and has no open work. The Host checks again when it removes. */
 const removable = (r: SkipperRow) => !r.running && !r.open_work;
@@ -368,11 +374,23 @@ function bulkPick(list: SkipperRow[], age: string, now = Date.now()): SkipperRow
   return list.filter((r) => removable(r) && (age === "gone" ? r.project === "gone" : !!r.last_used && now - r.last_used >= Number(age) * 86_400_000));
 }
 
+/** The age of the last bulk Remove: the next one opens on it. */
+let lastAge = "60";
 
-/** Remove: the setups of `scopes` on the Host. The line says how many went, and each refusal has its own line. */
+/** A focus that leaves the scroll where it is. */
+const still: FocusOptions = { preventScroll: true };
+
+/** The keys go to `key`'s button on the page, else to the Not running band. The page does not scroll. */
+function focusKey(key: string) {
+  const at = (k: string) => document.querySelector<HTMLElement>(`.g-skip [data-key="${CSS.escape(k)}"]`);
+  (at(key) ?? at("sk-fold"))?.focus(still);
+}
+
+/**
+ * Remove: the setups of `scopes` on the Host. The line says how many went, and
+ * each refusal has its own line. The page keeps its scroll.
+ */
 async function removeSetups(scopes: string[], a: SkippersPageActs) {
-  cleanup.one = null;
-  cleanup.bulk = null;
   cleanup.errors = [];
   cleanup.line = null;
   try {
@@ -384,29 +402,80 @@ async function removeSetups(scopes: string[], a: SkippersPageActs) {
     cleanup.errors = [String(e)];
   }
   await a.cleanup?.reload();
+  const main = document.querySelector<HTMLElement>(".set-main");
+  const top = main?.scrollTop ?? 0;
   a.redraw();
+  const next = document.querySelector<HTMLElement>(".set-main");
+  if (next) next.scrollTop = top;
 }
 
-/** The confirm row: what goes, Cancel and Remove. `pick`: the bulk age picker. Esc closes it. */
-function confirmRow(name: string, count: string | null, pick: HTMLElement | null, says: string, go: (() => void) | null, close: () => void): HTMLElement {
-  const r = h("div", "set-row set-agent on confirm" + (pick ? " bulk" : ""));
-  const end = h("span", "c-acts");
-  end.append(smallButton(t("dialog.cancel"), close));
-  if (go) {
-    const b = smallButton(t("skipper.removeAction"), go);
-    b.classList.add("act-danger");
-    end.append(b);
-  }
-  r.append(h("span", "c-name", name));
-  if (pick) r.append(h("span", "c-num", count ?? ""), pick);
-  r.append(h("span", "c-says", says), end);
-  r.addEventListener("keydown", (e) => {
-    if (e.key !== "Escape") return;
-    e.preventDefault();
-    e.stopPropagation();
-    close();
+/** Remove… on one row: the dialog names the Skipper and what goes. Cancel or Esc gives the keys back to the button. */
+function askRemoveOne(r: SkipperRow, word: string, a: SkippersPageActs) {
+  const key = `sk-remove:${r.scope}`;
+  const says = [t("skipper.removeSays"), ...(r.status === "edited" ? [t("skipper.removeEdited")] : [])];
+  actionDialog({
+    title: t("skipper.removeTitle", { name: skipperLabel(r.scope, word) }),
+    face: skipperFace(r.scope, 32),
+    body: sentences(says),
+    action: t("skipper.removeAction"),
+    tone: "danger",
+    submit: () => removeSetups([r.scope], a),
+    onClose: () => focusKey(key),
   });
-  return r;
+}
+
+/**
+ * Remove… on the band: the age picker, the count and a line for each Skipper
+ * that goes. The action is off at zero. The dialog counts again on Remove.
+ */
+function askRemoveMany(idle: SkipperRow[], word: string, a: SkippersPageActs) {
+  let age = lastAge;
+  const count = h("span", "sk-remove-count");
+  const pickRow = h("div", "sk-remove-age");
+  const list = h("div", "confirm-skippers sk-remove-list");
+  const warn = h("div", "confirm-body");
+  const draw = () => {
+    const goes = bulkPick(idle, age);
+    const edited = goes.filter((r) => r.status === "edited").length;
+    count.textContent = tn("skipper.count", goes.length, { count: goes.length.toLocaleString(locale()) });
+    list.replaceChildren(...goes.map((r) => {
+      const row = h("div", "confirm-skipper");
+      row.append(skipperFace(r.scope, 20), h("span", "", skipperLabel(r.scope, word)));
+      return row;
+    }));
+    list.hidden = !goes.length;
+    warn.textContent = sentences([t("skipper.removeManySays"), ...(edited ? [tn("skipper.editedLost", edited, { count: edited.toLocaleString(locale()) })] : [])]);
+    warn.hidden = !goes.length;
+    act.disabled = !goes.length;
+  };
+  const pick = () => picker({
+    label: t("skipper.removeAge"),
+    value: age,
+    entries: () => ["30", "60", "90"].map((d) => ({ value: d, label: t("skipper.notUsedFor", { count: d }) })).concat([{ value: "gone", label: t("skipper.projectGone") }]),
+    pick: (v) => {
+      age = lastAge = v;
+      const next = pick();
+      pickRow.firstElementChild!.replaceWith(next);
+      next.focus();
+      draw();
+    },
+  });
+  const first = pick();
+  pickRow.append(first, count);
+  const dialog = actionDialog({
+    title: t("skipper.removeManyTitle"),
+    content: [pickRow, list, warn],
+    action: t("skipper.removeAction"),
+    tone: "danger",
+    focus: first,
+    submit: () => {
+      const goes = bulkPick(idle, age);
+      if (goes.length) return removeSetups(goes.map((r) => r.scope), a);
+    },
+    onClose: () => focusKey("sk-remove-many"),
+  });
+  const act = dialog.act;
+  draw();
 }
 
 /**
@@ -418,6 +487,7 @@ function cleanupRows(
   table: HTMLElement,
   list: SkipperRow[],
   a: SkippersPageActs,
+  word: string,
   skipperRow: (scope: string, f: InstructionFile | undefined, extra: HTMLElement[], files: InstructionActs, mark?: [string, string] | null) => HTMLElement[],
   fileFor: (r: SkipperRow) => InstructionFile,
 ) {
@@ -434,18 +504,12 @@ function cleanupRows(
   fold.append(h("span", "set-band-title", t("skipper.notRunning")), h("span", "set-band-count", String(idle.length)));
   const toggle = () => {
     cleanup.open = !cleanup.open;
-    if (!cleanup.open) cleanup.one = cleanup.bulk = null;
     redraw();
   };
   fold.addEventListener("click", toggle);
   band.append(fold);
   if (open && idle.some(removable)) {
-    const b = smallButton(t("skipper.removeMany"), () => {
-      cleanup.bulk = "60";
-      cleanup.one = null;
-      redraw();
-      document.querySelector<HTMLElement>(".g-skip .confirm.bulk .ctl-pick")?.focus();
-    }, { danger: true });
+    const b = smallButton(t("skipper.removeMany"), () => askRemoveMany(idle, word, a), { danger: true });
     b.dataset.key = "sk-remove-many";
     band.append(b);
   }
@@ -458,27 +522,6 @@ function cleanupRows(
   band.append(chev);
   table.append(band);
   if (!open) return;
-  if (cleanup.bulk) {
-    const age = cleanup.bulk;
-    const goes = bulkPick(idle, age);
-    const edited = goes.filter((r) => r.status === "edited").length;
-    const pick = fieldCell(picker({
-      label: t("skipper.removeAge"),
-      value: age,
-      entries: () => ["30", "60", "90"].map((d) => ({ value: d, label: t("skipper.notUsedFor", { count: d }) })).concat([{ value: "gone", label: t("skipper.projectGone") }]),
-      pick: (v) => {
-        cleanup.bulk = v;
-        redraw();
-      },
-    }));
-    const close = () => {
-      cleanup.bulk = null;
-      redraw();
-      document.querySelector<HTMLElement>('.g-skip [data-key="sk-remove-many"]')?.focus();
-    };
-    const says = edited ? tn("skipper.editedLost", edited, { count: edited.toLocaleString(locale()) }) : "";
-    table.append(confirmRow(t("skipper.removeSetup"), tn("skipper.count", goes.length, { count: goes.length.toLocaleString(locale()) }), pick, says, goes.length ? () => void removeSetups(goes.map((r) => r.scope), a) : null, close));
-  }
   for (const r of idle) {
     const f = fileFor(r);
     const mark: [string, string] | null = r.project === "gone" ? [t("skipper.projectRemoved"), t("skipper.removedShort")] : r.project === "closed" ? [t("skipper.projectClosed"), t("skipper.closedShort")] : null;
@@ -489,25 +532,11 @@ function cleanupRows(
     const [row, ...rest] = skipperRow(r.scope, f, [usedCell(used, !!r.last_used && Date.now() - r.last_used > 60 * 86_400_000)], files, mark);
     const end = row.querySelector<HTMLElement>(".c-acts")!;
     if (removable(r)) {
-      const b = smallButton(t("skipper.remove"), () => {
-        cleanup.one = r.scope;
-        cleanup.bulk = null;
-        redraw();
-        document.querySelector<HTMLElement>(".g-skip .confirm .act-danger")?.focus();
-      }, { icon: rune("tools-trash-2"), label: t("skipper.removeOf", { name: scopeName(r.scope) }) });
+      const b = smallButton(t("skipper.remove"), () => askRemoveOne(r, word, a), { icon: rune("tools-trash-2"), label: t("skipper.removeOf", { name: scopeName(r.scope) }) });
       b.dataset.key = `sk-remove:${r.scope}`;
       end.append(b);
     } else end.append(h("span", "sk-gap"));
     table.append(row, ...rest);
-    if (cleanup.one === r.scope) {
-      const close = () => {
-        cleanup.one = null;
-        redraw();
-        document.querySelector<HTMLElement>(`.g-skip [data-key="sk-remove:${CSS.escape(r.scope)}"]`)?.focus();
-      };
-      const says = t("skipper.removeSays") + (r.status === "edited" ? ` ${t("skipper.removeEdited")}` : "");
-      table.append(confirmRow(t("skipper.removeSetup"), null, null, says, () => void removeSetups([r.scope], a), close));
-    }
   }
   if (cleanup.line || cleanup.errors.length) {
     const line = h("div", "set-hint", cleanup.line ?? "");

@@ -6,6 +6,11 @@
 .confirm-title > .skipper-face { margin-right: calc(12 * var(--u)); flex: none; }
 .confirm-skippers { border-bottom: 1px solid var(--rule); }
 .confirm-skipper { height: var(--row); display: flex; align-items: center; gap: calc(10 * var(--u)); padding: 0 calc(20 * var(--u)); font-size: calc(13px * var(--zoom, 1)); color: var(--text); }
+/* Settings › Skippers › Remove…: the age picker and the count, and the list that goes. */
+.sk-remove-age { height: var(--row); display: flex; align-items: center; gap: calc(16 * var(--u)); padding: 0 calc(20 * var(--u)); border-bottom: 1px solid var(--rule); font-size: calc(13px * var(--zoom, 1)); }
+.sk-remove-age > .ctl-pick { width: calc(240 * var(--u)); flex: none; }
+.sk-remove-count { margin-left: auto; white-space: nowrap; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.sk-remove-list { max-height: calc(6 * var(--row)); overflow-y: auto; }
 .confirm-skipper + .confirm-skipper { border-top: 1px solid var(--rule); }
 .confirm-body { padding: calc(16 * var(--u)) calc(20 * var(--u)); font-size: calc(13px * var(--zoom, 1)); line-height: 1.6; color: var(--text-2); border-bottom: 1px solid var(--rule); white-space: pre-line; }
 .confirm-foot { height: calc(56 * var(--u)); display: flex; align-items: center; gap: calc(8 * var(--u)); padding: 0 calc(20 * var(--u)); }

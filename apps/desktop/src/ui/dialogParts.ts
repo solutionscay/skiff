@@ -92,7 +92,7 @@ export function actionDialog(o: {
     else back?.focus?.();
   };
   const run = async () => {
-    if (busy) return;
+    if (busy || act.disabled) return;
     busy = act.disabled = true;
     act.textContent = "…";
     error.textContent = "";
@@ -125,5 +125,5 @@ export function actionDialog(o: {
     e.preventDefault();
   });
   (o.focus ?? act).focus();
-  return { close, error, run };
+  return { close, error, run, act };
 }
