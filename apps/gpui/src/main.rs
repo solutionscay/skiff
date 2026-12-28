@@ -232,8 +232,8 @@ impl Workspace {
             palette: None,
             renaming: None,
             back: (Keys::Terminal, None),
-            tokens: app.as_ref().map_or(theme::HARBOR, theme::tokens),
-            app_tokens: app.as_ref().map_or(theme::HARBOR, theme::tokens),
+            tokens: theme::tokens(app.as_ref().unwrap_or(&theme::default_theme())),
+            app_tokens: theme::tokens(app.as_ref().unwrap_or(&theme::default_theme())),
             app_term: theme::term_colors(app.as_ref().unwrap_or(&theme::default_theme())),
             app_signature: theme::signature(app.as_ref().unwrap_or(&theme::default_theme())),
             avatars: HashMap::new(),
@@ -319,6 +319,10 @@ impl Workspace {
         self.tokens = id
             .and_then(|id| self.themes.get(&id))
             .map_or(self.app_tokens, |t| t.0);
+        // Settings is app scope: while it shows, the app wears the app theme.
+        if self.settings.is_some() {
+            self.tokens = self.app_tokens;
+        }
     }
 
     /// The Skiff agent's session, as skiffd marks it.
@@ -416,7 +420,11 @@ impl Workspace {
         match update {
             Update::Error(message) => {
                 self.starting.clear();
-                self.error = Some(message)
+                // A failed edit in Settings shows on its page.
+                match &mut self.settings {
+                    Some(s) => s.error = Some(message),
+                    None => self.error = Some(message),
+                }
             }
             Update::Agents(a) => self.agents = Some(a),
             Update::Avatars(a) => {

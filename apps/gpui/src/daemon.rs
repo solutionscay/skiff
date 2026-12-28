@@ -33,6 +33,18 @@ pub enum Command {
     /// and theme.
     AddProject(PathBuf, Option<Box<Project>>),
     Projects,
+    /// Edit the agents, then read the list again. `None`: only read it.
+    Agents(Option<AgentEdit>),
+}
+
+/// An edit of the agents in `projects.toml`, as Settings › Agents makes it.
+pub enum AgentEdit {
+    /// The agents that are on, by id.
+    Enabled(Vec<String>),
+    /// An agent's command line. An unknown id adds the agent.
+    Program(String, String),
+    Remove(String),
+    Restore,
 }
 
 pub struct Split {
@@ -289,7 +301,7 @@ async fn run(
 ) {
     while let Ok(cmd) = rx.recv().await {
         // The workspace sends none of these in live mode. Refuse them here too.
-        if live && !matches!(cmd, Command::Projects) {
+        if live && !matches!(cmd, Command::Projects | Command::Agents(None)) {
             let _ = tx
                 .send(Update::Error("View only: live skiffd".into()))
                 .await;
@@ -353,6 +365,32 @@ async fn run(
             Command::Projects => {
                 projects(&tx, inventory.clone(), live).await;
                 Ok(())
+            }
+            Command::Agents(edit) => {
+                let edited = match edit {
+                    None => Ok(Ok(())),
+                    Some(edit) => {
+                        tokio::task::spawn_blocking(move || {
+                            use skiff_core::config;
+                            match edit {
+                                AgentEdit::Enabled(on) => config::set_enabled_agents(&on),
+                                AgentEdit::Program(id, line) => {
+                                    config::set_agent_command(&id, &line)
+                                }
+                                AgentEdit::Remove(id) => config::remove_agent(&id),
+                                AgentEdit::Restore => config::restore_agents(),
+                            }
+                        })
+                        .await
+                    }
+                };
+                if let Ok(list) = client.list_agents().await {
+                    let _ = tx.send(Update::Agents(list)).await;
+                }
+                match edited {
+                    Ok(result) => result,
+                    Err(e) => Err(e.into()),
+                }
             }
         };
         if let Err(e) = result {

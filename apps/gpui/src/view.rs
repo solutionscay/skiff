@@ -743,13 +743,6 @@ impl Workspace {
         self.keys = Keys::Terminal;
     }
 
-    /// Split the focused pane: a shell in its folder beside it.
-    pub fn split(&mut self, dir: SplitDir) {
-        let Some(i) = self.active_index() else { return };
-        let cwd = self.screens[i].info.cwd.clone();
-        self.start(cwd, None, Some(dir));
-    }
-
     /// A standard button of the welcome page: an icon and a word in mono, on a faint fill.
     fn welcome_button(
         &self,
@@ -1783,8 +1776,11 @@ impl Render for Workspace {
                     .flex()
                     .flex_1()
                     .min_h_0()
+                    .relative()
                     .when(chrome, |d| d.child(self.render_tree(cx)))
-                    .child(div().flex_1().min_w_0().bg(rgb(t.bg_deep)).child(area)),
+                    .child(div().flex_1().min_w_0().bg(rgb(t.bg_deep)).child(area))
+                    // Settings covers the side panel and the terminal.
+                    .children(settings),
             )
             .when(chrome, |d| d.child(self.status_bar(window)))
             .when(menu.is_some(), |d| {
@@ -1805,7 +1801,6 @@ impl Render for Workspace {
                 )
             })
             .children(menu)
-            .children(settings)
             .when(ctx.is_some(), |d| {
                 d.child(
                     div()

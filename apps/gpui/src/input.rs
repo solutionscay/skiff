@@ -47,6 +47,11 @@ impl Workspace {
             self.confirm_key(&key, window, cx);
         } else if self.ctx.is_some() {
             self.ctx_key(&key, shortcut, window, cx);
+        } else if self.settings.is_some() {
+            // Settings holds the keys: Esc and its own key close it.
+            if key == "escape" || (shortcut || m.control) && matches!(key.as_str(), "," | "<") {
+                self.close_settings();
+            }
         } else if self.palette.is_some() {
             if shortcut && key == "p" {
                 self.toggle_palette();
@@ -84,6 +89,9 @@ impl Workspace {
         let key = key.to_owned();
         if key == "f6" && !m.control && !m.alt && !m.platform {
             self.cycle_region();
+        } else if m.control && !m.alt && key == "<" {
+            // Ctrl+Shift+comma, when Shift changes the key's character.
+            self.open_settings();
         } else if let Some(n) = project_digit(&key).filter(|_| {
             // Shift can change the digit's character and leave the Shift flag off.
             !m.alt && (shortcut || m.control && "!@#$%^&*(".contains(key.as_str()))

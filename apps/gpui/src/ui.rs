@@ -42,6 +42,8 @@ pub enum Act {
     Show(String),
     Worktree(String, PathBuf),
     Settings,
+    /// Settings › Agents › Flags: ask for approvals, or skip them.
+    AgentFlags(String, bool),
     Admiral,
     SidebarView,
     Quit,
@@ -747,6 +749,7 @@ impl Workspace {
                 self.keys = Keys::Tree;
             }
             Act::Settings => self.open_settings(),
+            Act::AgentFlags(id, skip) => self.set_agent_flags(&id, skip),
             Act::Admiral => match self.admiral() {
                 Some(i) => {
                     let id = self.screens[i].info.id.clone();

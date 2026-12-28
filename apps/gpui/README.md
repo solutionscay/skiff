@@ -120,8 +120,8 @@ The keys and the mouse follow the desktop app.
 - The + on a project or worktree row opens the start menu. Ctrl+Shift+T
   opens it for the selected row, else for the focused session's worktree.
 - Ctrl+Shift+O adds a project. Ctrl+Shift+J goes to the next waiting session.
-- Ctrl+Shift+D splits right and Ctrl+Shift+S splits down, with a shell in
-  the focused session's folder. The split saves a group. Click a group row to
+- Ctrl+Shift+D adds a pane on the right and Ctrl+Shift+S adds one below:
+  a list asks what to start there. The split saves a group. Click a group row to
   show its layout. Drag a divider to resize a split.
 - An empty pane of a group shows Shell and each enabled agent as tiles. A
   click or a digit starts one there. The arrows move over the tiles, Tab goes
@@ -130,6 +130,16 @@ The keys and the mouse follow the desktop app.
   hovered head: Maximize pane (Ctrl+Shift+Enter) in a split, Focus mode
   (Ctrl+Shift+E), and × on a group's pane (Ctrl+Shift+W), which takes the
   session out of the group. A double-click on a head zooms the pane.
+- A right-click on a session row, a pane or a group opens its menu. A key
+  that an item shows picks that item while the menu is open.
+- F2, Ctrl+Shift+R or a double-click renames a session or a group in its
+  row. Ctrl+Shift+K ends the highlighted session, or every session of a
+  highlighted group. It asks first.
+- Ctrl+Shift+P, or the search cell of the top bar, opens the command
+  palette: commands, sessions and worktrees.
+- Ctrl+Shift+comma, or the gear, opens Settings. Its Agents page turns
+  agents on and off, sets each program and its approval flag, and adds and
+  removes agents.
 - Click a pane or use Ctrl+Alt+Shift+Arrow to focus it.
 - Scroll with the wheel. Drag to select, double-click a word or triple-click
   a line. Ctrl+Shift+C copies and Ctrl+Shift+V pastes. Ctrl+C goes to the PTY.
@@ -154,7 +164,8 @@ reporting, extended keyboard protocols and full cursor and text styles.
 
 Skipper faces are drawn at rest: they do not blink or turn, and only the
 plush finish is drawn. The client reads each face's `avatar.toml` and writes
-none. There is no Mission control, Ledger, remote Host, Settings, palette,
-shortcut sheet, context menu, file tree, changes view, rename, end session,
-pane drag, `[keys]` override, zoom or localization. GPUI is pre-1.0. Keep the lockfile when building.
+none. Settings has the Agents page only. Menus have no theme, file or
+Skipper items. There is no Mission control, Ledger, remote Host, shortcut
+sheet, project menu, file tree, changes view, new worktree, pane drag,
+`[keys]` override, zoom or localization. GPUI is pre-1.0. Keep the lockfile when building.
 The archive dependency still needs an older `libc` for `ENOATTR`.
