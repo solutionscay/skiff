@@ -81,8 +81,8 @@ The desktop app and this client share the PTYs:
   is clipped to the pane.
 - It drops terminal query replies.
 - It sends no seen mark. It does not create, end or rename sessions, and it
-  does not save groups. The + buttons, Projects ›, splits, Ctrl+Shift+T, O,
-  D and S are off.
+  does not save groups or start the Skiff agent. The + buttons, Projects ›,
+  splits, empty pane tiles, Ctrl+Shift+T, O, D, S and W are off.
 
 The focused pane takes keys and paste, at its current size, as a pane does
 in the desktop app.
@@ -105,19 +105,32 @@ temporary `XDG_RUNTIME_DIR`, start the run from its own scope:
 
 ## Controls
 
-- Click a project row to select it. Click it again to fold or open it.
+The keys and the mouse follow the desktop app.
+
+- The side panel has two views: Tree and Skippers. Ctrl+Alt+Shift+S
+  switches them. The Skiff agent has the first row. A click or Enter on it
+  starts the agent with `skiff skipper`, when it does not run.
+- The tree and the terminal each hold the keys in turn. F6 steps between
+  them. A clicked row keeps the keys: a project row opens and folds with
+  Enter, Space, Left and Right. On a session row, a typed key goes to its
+  terminal, and the terminal has the keys from then on.
+- Ctrl+Shift+Up and Down step through every row of the tree. Ctrl+Shift+Left
+  goes to the project row, Ctrl+Shift+Right back to the session, and
+  Ctrl+Shift+Home to the main worktree. Ctrl+Shift+1 to 9 pick a project.
 - The + on a project or worktree row opens the start menu. Ctrl+Shift+T
   opens it for the selected row, else for the focused session's worktree.
 - Ctrl+Shift+O adds a project. Ctrl+Shift+J goes to the next waiting session.
 - Ctrl+Shift+D splits right and Ctrl+Shift+S splits down, with a shell in
   the focused session's folder. The split saves a group. Click a group row to
-  show its layout.
+  show its layout. Drag a divider to resize a split.
+- An empty pane of a group shows Shell and each enabled agent as tiles. A
+  click or a digit starts one there. The arrows move over the tiles, Tab goes
+  to the next empty pane, and Delete drops the pane.
 - The pane head has the desktop app's buttons, on the focused pane and on a
   hovered head: Maximize pane (Ctrl+Shift+Enter) in a split, Focus mode
   (Ctrl+Shift+E), and × on a group's pane (Ctrl+Shift+W), which takes the
   session out of the group. A double-click on a head zooms the pane.
-- Click a session row to show it. Ctrl+Shift+Up or Down steps through the
-  sessions. Click a pane or use Ctrl+Alt+Shift+Arrow to focus it.
+- Click a pane or use Ctrl+Alt+Shift+Arrow to focus it.
 - Scroll with the wheel. Drag to select, double-click a word or triple-click
   a line. Ctrl+Shift+C copies and Ctrl+Shift+V pastes. Ctrl+C goes to the PTY.
 
@@ -139,7 +152,9 @@ support. Check Wayland, macOS, font fallback, IME composition and non-US
 keys separately. The renderer shapes each cell. It lacks terminal mouse
 reporting, extended keyboard protocols and full cursor and text styles.
 
-Admiral and Skippers have tree rows only. There is no Skippers list, Mission control, Ledger,
-remote Host, settings, file tree, changes view, rename, end session, split
-dragging or localization. GPUI is pre-1.0. Keep the lockfile when building.
+Skipper faces are drawn at rest: they do not blink or turn, and only the
+plush finish is drawn. The client reads each face's `avatar.toml` and writes
+none. There is no Mission control, Ledger, remote Host, Settings, palette,
+shortcut sheet, context menu, file tree, changes view, rename, end session,
+pane drag, `[keys]` override, zoom or localization. GPUI is pre-1.0. Keep the lockfile when building.
 The archive dependency still needs an older `libc` for `ENOATTR`.
