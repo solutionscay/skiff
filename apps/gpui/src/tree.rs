@@ -547,6 +547,7 @@ impl Workspace {
     fn group_rows(&self, g: &Group, indent: f32, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let t = self.tokens;
         let gid = g.id.clone();
+        let menu_gid = g.id.clone();
         let key = format!("group:{gid}");
         let current = self.current.as_deref() == Some(key.as_str());
         self.note_row(&key);
@@ -579,16 +580,34 @@ impl Workspace {
                 .when(ringed, |d| d.border_t_1().border_b_1())
                 .when(!current, |d| d.hover(|s| s.bg(t.hover())))
                 .child(layout_glyph(&g.layout, gc))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(13.))
-                        .text_color(rgb(t.text_3))
-                        .child(g.name.clone()),
+                .map(
+                    |d| match self.rename_field(&crate::ui::Renaming::Group(gid.clone())) {
+                        Some(field) => {
+                            d.child(field.font_family("JetBrains Mono").text_size(px(13.)))
+                        }
+                        None => d.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(13.))
+                                .text_color(rgb(if current { t.text } else { t.text_3 }))
+                                .child(g.name.clone()),
+                        ),
+                    },
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                        this.group_menu(&menu_gid, e.position);
+                        cx.notify();
+                    }),
+                )
+                .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                    if e.click_count() >= 2 {
+                        this.start_rename(crate::ui::Renaming::Group(gid.clone()));
+                        return cx.notify();
+                    }
                     // The group is picked: the keys stay on its row.
                     this.show_group(&gid);
                     cx.notify();
@@ -615,6 +634,8 @@ impl Workspace {
         let waiting = s.state == SessionState::Waiting;
         let done = s.state == SessionState::Done;
         let kind = icons::agent_kind(s);
+        let renaming = self.rename_field(&crate::ui::Renaming::Session(id.clone()));
+        let menu_id = id.clone();
         let title_color = if waiting && !current {
             t.waiting_text
         } else {
@@ -665,23 +686,43 @@ impl Workspace {
                     if done { 0.5 } else { 1. },
                 )),
         )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(px(13.))
-                .text_color(rgba_of(title_color, if done { 0.5 } else { 1. }))
-                .when(s.unread || waiting && current, |d| {
-                    d.font_weight(FontWeight::MEDIUM)
-                })
-                .child(screen.name()),
+        .map(|d| match renaming {
+            // The row in rename: its name is a field, with the field's underline.
+            Some(field) => d
+                .border_b_1()
+                .border_color(rgb(t.working))
+                .child(field.text_size(px(13.))),
+            None => d
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(13.))
+                        .text_color(rgba_of(title_color, if done { 0.5 } else { 1. }))
+                        .when(s.unread || waiting && current, |d| {
+                            d.font_weight(FontWeight::MEDIUM)
+                        })
+                        .child(screen.name()),
+                )
+                .children(self.state_mark(s)),
+        })
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                this.row_menu(&menu_id, e.position);
+                cx.notify();
+            }),
         )
-        .children(self.state_mark(s))
-        .on_click(cx.listener(move |this, _, window, cx| {
-            // The keys stay on the row. Typing still reaches the terminal.
-            this.show_session(&id);
-            this.keys = Keys::Tree;
+        .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+            if e.click_count() >= 2 {
+                // A double-click renames the session in place.
+                this.start_rename(crate::ui::Renaming::Session(id.clone()));
+            } else {
+                // The keys stay on the row. Typing still reaches the terminal.
+                this.show_session(&id);
+                this.keys = Keys::Tree;
+            }
             window.focus(&this.focus);
             cx.notify();
         }))

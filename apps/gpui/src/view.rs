@@ -79,7 +79,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn top_bar(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn top_bar(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let t = self.tokens;
         let waiting = self
             .screens
@@ -109,6 +109,7 @@ impl Workspace {
                     .text_color(rgb(t.text))
                     .child("SKIFF"),
             )
+            .child(self.search_cell(window, cx))
             .child(div().flex_1())
             .when(waiting > 0, |d| {
                 d.child(self.count_cell("next-waiting", "bell", "Waiting", waiting, true, cx))
@@ -132,6 +133,14 @@ impl Workspace {
                     } else {
                         format!("This computer ({})", self.host)
                     }),
+            )
+            .child(
+                crate::ui::bar_button("open-settings", "gear", t.text_3, t.btn_fill())
+                    .tooltip(|_, cx| cx.new(|_| crate::tree::Tip("Settings".into())).into())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_settings();
+                        cx.notify();
+                    })),
             )
     }
 
@@ -233,13 +242,6 @@ impl Workspace {
         let surface = canvas(
             |_, _, _| (),
             move |bounds, _, window, cx| {
-                if active {
-                    window.handle_input(
-                        &view.read(cx).focus,
-                        ElementInputHandler::new(bounds, view.clone()),
-                        cx,
-                    );
-                }
                 view.update(cx, |this, cx| {
                     let Some(i) = this.find(&surface_id) else {
                         return;
@@ -321,7 +323,8 @@ impl Workspace {
         let maximized = self.maximized.as_deref() == Some(id.as_str());
         let hidden = self.focus_mode || self.maximized.is_some();
         let head_group = SharedString::from(format!("head:{id}"));
-        let (down_id, wheel_id, zoom_id) = (id.clone(), id.clone(), id.clone());
+        let (down_id, wheel_id, zoom_id, menu_id) =
+            (id.clone(), id.clone(), id.clone(), id.clone());
         // The head's order, as paneHeader.ts builds it: the title, the agent
         // icon, the state mark, the program's note, then the buttons.
         let mut head = div()
@@ -483,6 +486,14 @@ impl Workspace {
                         screen.term.selection = Some(Selection::new(ty, p, side));
                         this.dragging = Some(down_id.clone());
                     }
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                    this.pane_menu(&menu_id, e.position);
+                    window.focus(&this.focus);
                     cx.notify();
                 }),
             )
@@ -1701,9 +1712,36 @@ impl Render for Workspace {
             (None, None, None) => self.welcome(cx),
         };
         let menu = self.menu_view(cx);
+        let ctx = self.ctx_view(cx);
+        let confirm = self.confirm_view(cx);
+        let palette = self.palette_view(window, cx);
+        let settings = self.settings_view(window, cx);
+        // Typed text comes through the platform's input handler, for the
+        // terminal and for a field, also with no pane on screen.
+        let view = cx.entity();
+        let typed = canvas(
+            |_, _, _| (),
+            move |bounds, _, window, cx| {
+                window.handle_input(
+                    &view.read(cx).focus,
+                    ElementInputHandler::new(bounds, view.clone()),
+                    cx,
+                );
+            },
+        )
+        .absolute()
+        .size_0();
         div()
             .size_full()
             .relative()
+            .child(typed)
+            // A press away from the row in rename ends the rename with its name.
+            .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                if this.renaming.is_some() {
+                    this.finish_rename(true);
+                    cx.notify();
+                }
+            }))
             .flex()
             .flex_col()
             .bg(rgb(t.bg_deep))
@@ -1739,7 +1777,7 @@ impl Render for Workspace {
                     }
                 }),
             )
-            .when(chrome, |d| d.child(self.top_bar(cx)))
+            .when(chrome, |d| d.child(self.top_bar(window, cx)))
             .child(
                 div()
                     .flex()
@@ -1767,5 +1805,22 @@ impl Render for Workspace {
                 )
             })
             .children(menu)
+            .children(settings)
+            .when(ctx.is_some(), |d| {
+                d.child(
+                    div()
+                        .id("ctx-scrim")
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .on_any_mouse_down(cx.listener(|this, _, _, cx| {
+                            this.ctx = None;
+                            cx.notify();
+                        })),
+                )
+            })
+            .children(ctx)
+            .children(palette)
+            .children(confirm)
     }
 }

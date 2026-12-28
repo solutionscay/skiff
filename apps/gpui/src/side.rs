@@ -250,6 +250,7 @@ impl Workspace {
             row.hover(|st| st.bg(t.hover()))
         };
         let id = s.map(|s| s.id.clone());
+        let menu_id = id.clone();
         row.when(ringed, |d| d.border_t_1())
             .child(self.face(scope, face))
             .child(
@@ -281,6 +282,15 @@ impl Workspace {
                     .child(title),
             )
             .children(s.and_then(|s| self.state_mark(s)))
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
+                    if let Some(id) = &menu_id {
+                        this.row_menu(id, e.position);
+                        cx.notify();
+                    }
+                }),
+            )
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open_crew(id.as_deref());
                 window.focus(&this.focus);
@@ -461,6 +471,7 @@ impl Workspace {
             row.hover(|st| st.bg(t.hover()))
         };
         let id = s.map(|s| s.id.clone());
+        let menu_id = id.clone();
         row.when(ringed, |d| d.border_t_1().border_b_1())
             .child(self.face(scope, 48.))
             .child(
@@ -531,6 +542,15 @@ impl Workspace {
                             }))
                             .child(word),
                     ),
+            )
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
+                    if let Some(id) = &menu_id {
+                        this.row_menu(id, e.position);
+                        cx.notify();
+                    }
+                }),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open_crew(id.as_deref());

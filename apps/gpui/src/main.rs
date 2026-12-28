@@ -4,9 +4,11 @@ mod icons;
 mod input;
 mod launch;
 mod screen;
+mod settings;
 mod side;
 mod theme;
 mod tree;
+mod ui;
 mod view;
 
 use std::{
@@ -61,6 +63,14 @@ pub struct Workspace {
     agents: Option<Vec<AgentInfo>>,
     folds: HashSet<String>,
     menu: Option<(Menu, Point<Pixels>, usize)>,
+    /// The right-click menu, the last confirm, the palette and the row in rename.
+    settings: Option<settings::Settings>,
+    ctx: Option<ui::CtxMenu>,
+    confirm: Option<ui::Confirm>,
+    palette: Option<ui::Palette>,
+    renaming: Option<(ui::Renaming, ui::Field)>,
+    /// Where the keys were before a palette or a rename took them.
+    back: (Keys, Option<String>),
     /// The colors the app wears now: the current project's theme, else the app theme.
     tokens: Tokens,
     app_tokens: Tokens,
@@ -216,6 +226,12 @@ impl Workspace {
             agents: None,
             folds: HashSet::new(),
             menu: None,
+            settings: None,
+            ctx: None,
+            confirm: None,
+            palette: None,
+            renaming: None,
+            back: (Keys::Terminal, None),
             tokens: app.as_ref().map_or(theme::HARBOR, theme::tokens),
             app_tokens: app.as_ref().map_or(theme::HARBOR, theme::tokens),
             app_term: theme::term_colors(app.as_ref().unwrap_or(&theme::default_theme())),

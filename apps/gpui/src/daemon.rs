@@ -21,6 +21,10 @@ pub enum Command {
     /// Start a session. `split` puts it beside a pane and saves the group.
     Create(Box<SessionSpec>, Option<Placement>),
     Seen(String),
+    /// End sessions: stop each process and drop it from the list.
+    Kill(Vec<String>),
+    /// Give a session a name. An empty name clears it.
+    Rename(String, String),
     /// Save a group whose layout this client changed.
     SaveGroup(Group),
     DeleteGroup(String),
@@ -295,6 +299,16 @@ async fn run(
             Command::Resize(id, cols, rows) => client.resize(&id, cols, rows).await,
             Command::Create(spec, split) => open(&client, &tx, &followed, *spec, split).await,
             Command::Seen(id) => client.seen(&id).await,
+            Command::Kill(ids) => {
+                let mut result = Ok(());
+                for id in ids {
+                    if let Err(e) = client.kill(&id).await {
+                        result = Err(e);
+                    }
+                }
+                result
+            }
+            Command::Rename(id, name) => client.rename_session(&id, &name).await.map(|_| ()),
             Command::SaveGroup(group) => client.save_group(group).await.map(|_| ()),
             Command::DeleteGroup(id) => client.delete_group(&id).await,
             Command::AddProject(path, from) => {

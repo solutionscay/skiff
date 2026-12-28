@@ -42,24 +42,48 @@ impl Workspace {
         ) {
             self.kbd = true;
         }
-        if self.menu.is_some() && self.menu_key(&key, cx) {
-            window.prevent_default();
-            cx.stop_propagation();
-            return;
+        // What is open over the window keeps the keys until it closes.
+        if self.confirm.is_some() {
+            self.confirm_key(&key, window, cx);
+        } else if self.ctx.is_some() {
+            self.ctx_key(&key, shortcut, window, cx);
+        } else if self.palette.is_some() {
+            if shortcut && key == "p" {
+                self.toggle_palette();
+            } else if !self.palette_key(&key, m.control, window, cx) {
+                // A typed character goes to the field as text.
+                return;
+            }
+        } else if let Some((_, field)) = &mut self.renaming {
+            match key.as_str() {
+                "enter" => self.finish_rename(true),
+                "escape" => self.finish_rename(false),
+                _ if field.key(&key, m.control) => {}
+                _ => return,
+            }
+        } else if self.menu.is_some() && self.menu_key(&key, cx) {
+        } else {
+            return self.plain_key(e, &key, shortcut, window, cx);
         }
+        cx.notify();
+        window.prevent_default();
+        cx.stop_propagation();
+    }
+
+    /// A key with nothing open over the window.
+    fn plain_key(
+        &mut self,
+        e: &KeyDownEvent,
+        key: &str,
+        shortcut: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let k = &e.keystroke;
+        let m = k.modifiers;
+        let key = key.to_owned();
         if key == "f6" && !m.control && !m.alt && !m.platform {
             self.cycle_region();
-        } else if shortcut && !m.alt && matches!(key.as_str(), "c" | "v") {
-            if key == "c" {
-                if let Some(text) = self
-                    .active_index()
-                    .and_then(|i| self.screens[i].term.selection_to_string())
-                {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
-                }
-            } else if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                self.type_bytes(text.into_bytes(), true, cx);
-            }
         } else if let Some(n) = project_digit(&key).filter(|_| {
             // Shift can change the digit's character and leave the Shift flag off.
             !m.alt && (shortcut || m.control && "!@#$%^&*(".contains(key.as_str()))
@@ -70,8 +94,8 @@ impl Workspace {
                 (
                     false,
                     "t" | "o" | "j" | "d" | "s" | "e" | "w" | "enter" | "up" | "down" | "left"
-                    | "right" | "home",
-                ) => self.app_key(&key, cx),
+                    | "right" | "home" | "c" | "v" | "p" | "r" | "k" | "," | "<" | "q",
+                ) => self.app_key(&key, window, cx),
                 // Maximize shows one pane: the pane keys do nothing.
                 (true, "left" | "right" | "up" | "down") if self.maximized.is_some() => {}
                 (true, "left" | "right" | "up" | "down") => self.focus_beside(&key),
@@ -168,6 +192,17 @@ impl Workspace {
     fn tree_key(&mut self, key: &str, k: &Keystroke, cx: &mut Context<Self>) -> bool {
         let m = k.modifiers;
         let row = self.current.clone().unwrap_or_default();
+        let plain = !m.control && !m.alt && !m.platform && !m.shift;
+        let listed = row.starts_with("session:") || row.starts_with("group:");
+        if key == "f2" && plain && listed {
+            // F2 renames the row in place, as in a file manager.
+            self.rename_key();
+            return true;
+        }
+        if matches!(key, "delete" | "backspace") && !m.control && !m.alt && !m.platform && listed {
+            self.delete_key(gpui::point(gpui::px(36.), gpui::px(200.)));
+            return true;
+        }
         if row == crate::side::AGENT_KEY {
             // The Skiff agent's row with no session: Enter starts it, as a click does.
             if key == "enter" {
@@ -242,7 +277,7 @@ fn project_digit(key: &str) -> Option<usize> {
 
 impl Workspace {
     /// The app keys of the desktop keymap that this client has.
-    fn app_key(&mut self, key: &str, cx: &mut Context<Self>) {
+    pub fn app_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let at = gpui::point(gpui::px(300.), gpui::px(56.));
         // Live mode starts nothing and saves no group.
         if self.live() && matches!(key, "t" | "o" | "d" | "s" | "w") {
@@ -297,8 +332,35 @@ impl Workspace {
                 self.next_attention(true);
                 self.keys = Keys::Terminal;
             }
-            "d" => self.split(SplitDir::Row),
-            "s" => self.split(SplitDir::Col),
+            // Add pane right… and below…: the list of what to start comes first.
+            "d" | "s" => {
+                let dir = if key == "d" {
+                    SplitDir::Row
+                } else {
+                    SplitDir::Col
+                };
+                if let Some(id) = self.active.clone().filter(|a| self.shown_ids().contains(a)) {
+                    self.run(crate::ui::Act::SplitMenu(id, dir), window, cx);
+                }
+            }
+            "c" => {
+                if let Some(text) = self
+                    .active_index()
+                    .and_then(|i| self.screens[i].term.selection_to_string())
+                {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+            }
+            "v" => {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    self.type_bytes(text.into_bytes(), true, cx);
+                }
+            }
+            "p" => self.toggle_palette(),
+            "r" => self.rename_key(),
+            "k" => self.end_key(window, cx),
+            "," | "<" => self.open_settings(),
+            "q" => cx.quit(),
             "up" | "down" => self.step_list(key == "up"),
             "left" => self.to_project(),
             "right" => self.from_project(),
@@ -526,6 +588,18 @@ impl EntityInputHandler for Workspace {
         cx: &mut Context<Self>,
     ) {
         self.marked.clear();
+        if self.confirm.is_some() || self.ctx.is_some() || self.settings.is_some() {
+            return;
+        }
+        if let Some(p) = &mut self.palette {
+            p.query.insert(text);
+            p.active = 0;
+            return cx.notify();
+        }
+        if let Some((_, field)) = &mut self.renaming {
+            field.insert(text);
+            return cx.notify();
+        }
         // The row keeps the keys until a typed key: the session on screen takes it.
         // Another row, or an empty pane, takes no text.
         match &self.keys {

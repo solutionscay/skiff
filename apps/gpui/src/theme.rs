@@ -28,6 +28,10 @@ pub struct Tokens {
     pub waiting_bg: u32,
     pub done: u32,
     pub error: u32,
+    /// `--error-text`, `--danger` and `--danger-text`: a destructive item and the last confirm's button.
+    pub error_text: u32,
+    pub danger: u32,
+    pub danger_text: u32,
     pub project_default: u32,
     pub light: bool,
 }
@@ -41,6 +45,12 @@ impl Tokens {
     pub fn row_sel(&self) -> gpui::Hsla {
         let mut c: gpui::Hsla = gpui::rgb(self.text).into();
         c.a = 0.07;
+        c
+    }
+    /// `--scrim`: the ground under a modal.
+    pub fn scrim(&self) -> gpui::Hsla {
+        let mut c: gpui::Hsla = gpui::rgb(if self.light { 0 } else { 0x05070a }).into();
+        c.a = if self.light { 0.32 } else { 0.72 };
         c
     }
     /// `--btn-fill`: the fill of a quiet button under the pointer.
@@ -170,6 +180,9 @@ pub const HARBOR: Tokens = Tokens {
     waiting_bg: 0x2a1f0e,
     done: 0x9aa3ae,
     error: 0xff8a80,
+    error_text: 0xffb3b3,
+    danger: 0x7a2a2e,
+    danger_text: 0xffe0e0,
     project_default: 0xb69cff,
     light: false,
 };
@@ -283,6 +296,23 @@ pub fn tokens(t: &TerminalTheme) -> Tokens {
         waiting_bg: v["waiting_bg"],
         done: v["done"],
         error: v["error"],
+        // `alerts` of appTheme.ts.
+        error_text: {
+            let error_bg = mix(v["bg"], v["error"], if light { 0.1 } else { 0.14 });
+            let mut on = vec![error_bg];
+            on.extend(surfaces);
+            readable(mix(v["error"], v["text"], 0.2), &on, 4.5)
+        },
+        danger: if light {
+            mix(v["error"], 0, 0.15)
+        } else {
+            mix(v["bg"], v["error"], 0.45)
+        },
+        danger_text: if light {
+            0xffffff
+        } else {
+            mix(0xffffff, v["error"], 0.12)
+        },
         project_default: v["project_default"],
         light,
     }
