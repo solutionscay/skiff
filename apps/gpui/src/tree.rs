@@ -8,7 +8,7 @@ use skiff_core::{
     session::{SessionInfo, SessionState},
 };
 
-use crate::{Menu, Workspace, icons, worktrees};
+use crate::{Keys, Menu, Workspace, icons, worktrees};
 
 /// Child rows (worktree, group, session) are 26px; project rows 40px.
 const ROW: f32 = 26.;
@@ -46,8 +46,20 @@ pub fn bare_worktree(p: &Project) -> bool {
 }
 
 impl Workspace {
+    /// The row with the keys shows a line above and below it, after keyboard use.
+    fn ringed(&self, key: &str) -> bool {
+        self.kbd && self.keys == Keys::Tree && self.current.as_deref() == Some(key)
+    }
+
+    /// A row joins the list that Ctrl+Shift+Up and Down step through.
+    fn note_row(&self, key: &str) {
+        self.rows.borrow_mut().push(key.to_owned());
+    }
+
     pub fn render_tree(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.tokens;
+        self.rows.borrow_mut().clear();
+        self.foldable.borrow_mut().clear();
         let mut list = div()
             .id("sidebar-scroll")
             .flex()
@@ -219,6 +231,11 @@ impl Workspace {
             || !sessions_in(0).is_empty()
             || placed_groups.iter().any(|(gp, ..)| *gp == pi);
         let mut rows = Vec::new();
+        self.note_row(&key);
+        if has_children {
+            self.foldable.borrow_mut().insert(key.clone());
+        }
+        let ringed = self.ringed(&key);
 
         let badge = div()
             .size(px(20.))
@@ -254,6 +271,7 @@ impl Workspace {
                     .border_color(rgb(t.sel_bar))
                     .pl(px(EDGE - 2.))
             })
+            .when(ringed, |d| d.border_t_1().border_b_1())
             .when(!current && has_children, |d| d.hover(|s| s.bg(t.hover())))
             .child(badge)
             .child(
@@ -346,6 +364,7 @@ impl Workspace {
                     this.folds.remove(&k);
                 }
                 this.current = Some(k);
+                this.keys = Keys::Tree;
                 cx.notify();
             }));
         rows.push(row.into_any_element());
@@ -386,6 +405,8 @@ impl Workspace {
                 "(detached)".into()
             }
         });
+        self.note_row(&key);
+        let ringed = self.ringed(&key);
         let group_name = SharedString::from(format!("wt-{key}"));
         let (cwd, title, project) = (w.path.clone(), crate::start_in(w), p.name.clone());
         let live = self.live();
@@ -405,6 +426,7 @@ impl Workspace {
                     .border_color(rgb(t.sel_bar))
                     .pl(px(IN_PROJECT - 2.))
             })
+            .when(ringed, |d| d.border_t_1().border_b_1())
             .when(!current, |d| d.hover(|s| s.bg(t.hover())))
             .child(
                 svg()
@@ -459,6 +481,7 @@ impl Workspace {
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.current = Some(key.clone());
+                this.keys = Keys::Tree;
                 cx.notify();
             }))
             .into_any_element()
@@ -469,6 +492,8 @@ impl Workspace {
         let gid = g.id.clone();
         let key = format!("group:{gid}");
         let current = self.current.as_deref() == Some(key.as_str());
+        self.note_row(&key);
+        let ringed = self.ringed(&key);
         // `groupColor`: one of six, by the group's place in the list.
         const GROUP_COLORS: [u32; 6] = [0x9ec1ff, 0xf28fd0, 0x7ee0cb, 0xe0c07e, 0xff9e7a, 0xc3e88d];
         let at = self
@@ -494,6 +519,7 @@ impl Workspace {
                         .border_color(rgb(t.sel_bar))
                         .pl(px(indent - 2.))
                 })
+                .when(ringed, |d| d.border_t_1().border_b_1())
                 .when(!current, |d| d.hover(|s| s.bg(t.hover())))
                 .child(layout_glyph(&g.layout, gc))
                 .child(
@@ -506,6 +532,7 @@ impl Workspace {
                         .child(g.name.clone()),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    // The group is picked: the keys stay on its row.
                     this.show_group(&gid);
                     cx.notify();
                 }))
@@ -525,6 +552,8 @@ impl Workspace {
         let s = &screen.info;
         let id = s.id.clone();
         let current = self.current.as_deref() == Some(format!("session:{id}").as_str());
+        self.note_row(&format!("session:{id}"));
+        let ringed = self.ringed(&format!("session:{id}"));
         let on_screen = self.active.as_deref() == Some(id.as_str());
         let waiting = s.state == SessionState::Waiting;
         let done = s.state == SessionState::Done;
@@ -568,6 +597,7 @@ impl Workspace {
         } else {
             row.hover(|st| st.bg(t.hover()))
         };
+        let row = row.when(ringed, |d| d.border_t_1().border_b_1());
         row.child(
             svg()
                 .path(icons::path(kind))
@@ -592,7 +622,9 @@ impl Workspace {
         )
         .children(self.state_mark(s))
         .on_click(cx.listener(move |this, _, window, cx| {
+            // The keys stay on the row. Typing still reaches the terminal.
             this.show_session(&id);
+            this.keys = Keys::Tree;
             window.focus(&this.focus);
             cx.notify();
         }))
@@ -608,6 +640,8 @@ impl Workspace {
         let s = &screen.info;
         let id = s.id.clone();
         let current = self.current.as_deref() == Some(format!("session:{id}").as_str());
+        self.note_row(&format!("session:{id}"));
+        let ringed = self.ringed(&format!("session:{id}"));
         let on_screen = self.active.as_deref() == Some(id.as_str());
         let waiting = s.state == SessionState::Waiting;
         let kind = icons::agent_kind(s);
@@ -655,6 +689,7 @@ impl Workspace {
         } else {
             row.hover(|st| st.bg(t.hover()))
         };
+        let row = row.when(ringed, |d| d.border_t_1().border_b_1());
         let color = icons::agent_color(kind);
         row.child(
             div()
@@ -698,7 +733,9 @@ impl Workspace {
         )
         .children(self.state_mark(s))
         .on_click(cx.listener(move |this, _, window, cx| {
+            // The keys stay on the row. Typing still reaches the terminal.
             this.show_session(&id);
+            this.keys = Keys::Tree;
             window.focus(&this.focus);
             cx.notify();
         }))

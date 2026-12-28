@@ -1,4 +1,4 @@
-use super::{Menu, Workspace};
+use super::{Keys, Menu, Workspace};
 use alacritty_terminal::{grid::Scroll, term::TermMode};
 use gpui::{
     Bounds, ClipboardItem, Context, EntityInputHandler, KeyDownEvent, Keystroke, Pixels, Point,
@@ -35,72 +35,198 @@ impl Workspace {
             m.control && m.shift
         };
         let key = k.key.to_ascii_lowercase();
+        // Focus lines show only while the keyboard is in use.
+        if matches!(
+            key.as_str(),
+            "tab" | "up" | "down" | "left" | "right" | "f6" | "home" | "end"
+        ) {
+            self.kbd = true;
+        }
         if self.menu.is_some() && self.menu_key(&key, cx) {
             window.prevent_default();
             cx.stop_propagation();
             return;
         }
-        let Some(active) = self.active_index() else {
-            if shortcut && m.shift && !m.alt {
-                self.app_key(&key, cx);
-            }
-            return;
-        };
-        if shortcut && !m.alt && matches!(key.as_str(), "c" | "v") {
+        if key == "f6" && !m.control && !m.alt && !m.platform {
+            self.cycle_region();
+        } else if shortcut && !m.alt && matches!(key.as_str(), "c" | "v") {
             if key == "c" {
-                if let Some(text) = self.screens[active].term.selection_to_string() {
+                if let Some(text) = self
+                    .active_index()
+                    .and_then(|i| self.screens[i].term.selection_to_string())
+                {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                 }
             } else if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                 self.type_bytes(text.into_bytes(), true, cx);
             }
+        } else if let Some(n) = project_digit(&key).filter(|_| {
+            // Shift can change the digit's character and leave the Shift flag off.
+            !m.alt && (shortcut || m.control && "!@#$%^&*(".contains(key.as_str()))
+        }) {
+            self.pick_project(n);
         } else if shortcut && m.shift {
             match (m.alt, key.as_str()) {
-                (false, "t" | "o" | "j" | "d" | "s" | "e" | "w" | "enter" | "up" | "down") => {
-                    self.app_key(&key, cx)
-                }
+                (
+                    false,
+                    "t" | "o" | "j" | "d" | "s" | "e" | "w" | "enter" | "up" | "down" | "left"
+                    | "right" | "home",
+                ) => self.app_key(&key, cx),
                 // Maximize shows one pane: the pane keys do nothing.
                 (true, "left" | "right" | "up" | "down") if self.maximized.is_some() => {}
-                (true, "left" | "right" | "up" | "down") => {
-                    if let Some(g) = self.shown_group() {
-                        let ids = g.layout.sessions();
-                        let origin = self.screens[active].bounds.center();
-                        let next = ids
-                            .iter()
-                            .filter_map(|id| self.find(id))
-                            .filter_map(|i| {
-                                let d = self.screens[i].bounds.center() - origin;
-                                let (along, across) = match key.as_str() {
-                                    "left" => (-d.x, d.y),
-                                    "right" => (d.x, d.y),
-                                    "up" => (-d.y, d.x),
-                                    _ => (d.y, d.x),
-                                };
-                                (along > gpui::px(0.)).then_some((along + across.abs(), i))
-                            })
-                            .min_by_key(|&(distance, _)| distance);
-                        if let Some((_, i)) = next {
-                            let id = self.screens[i].info.id.clone();
-                            self.select(&id)
-                        }
-                    }
-                }
+                (true, "left" | "right" | "up" | "down") => self.focus_beside(&key),
                 _ => return,
             }
-            cx.notify();
         } else {
-            let app_cursor = self.screens[active]
-                .term
-                .mode()
-                .contains(TermMode::APP_CURSOR);
-            let Some(bytes) = encode(k, app_cursor) else {
-                return;
-            };
-            self.type_bytes(bytes, false, cx);
+            match self.keys.clone() {
+                Keys::Slot(_) => return,
+                // A key the row does not use stays free for the text it types.
+                Keys::Tree => {
+                    if !self.tree_key(&key, k, cx) {
+                        return;
+                    }
+                }
+                Keys::Terminal => {
+                    let Some(active) = self.active_index() else {
+                        return;
+                    };
+                    let app_cursor = self.screens[active]
+                        .term
+                        .mode()
+                        .contains(TermMode::APP_CURSOR);
+                    let Some(bytes) = encode(k, app_cursor) else {
+                        return;
+                    };
+                    self.type_bytes(bytes, false, cx);
+                }
+            }
         }
+        cx.notify();
         window.prevent_default();
         cx.stop_propagation();
     }
+
+    /// Ctrl+Alt+Shift+Arrow: the pane beside the focused one takes the keys.
+    fn focus_beside(&mut self, key: &str) {
+        let (Some(g), Some(active)) = (self.shown_group(), self.active_index()) else {
+            return;
+        };
+        let origin = self.screens[active].bounds.center();
+        let next = g
+            .layout
+            .sessions()
+            .iter()
+            .filter_map(|id| self.find(id))
+            .filter_map(|i| {
+                let d = self.screens[i].bounds.center() - origin;
+                let (along, across) = match key {
+                    "left" => (-d.x, d.y),
+                    "right" => (d.x, d.y),
+                    "up" => (-d.y, d.x),
+                    _ => (d.y, d.x),
+                };
+                (along > gpui::px(0.)).then_some((along + across.abs(), i))
+            })
+            .min_by_key(|&(distance, _)| distance);
+        if let Some((_, i)) = next {
+            let id = self.screens[i].info.id.clone();
+            self.select(&id);
+            self.current = Some(format!("session:{id}"));
+            self.keys = Keys::Terminal;
+        }
+    }
+
+    /// F6 and Shift+F6: the tree's current row, then the terminal.
+    fn cycle_region(&mut self) {
+        if self.modes_on() {
+            return;
+        }
+        if self.keys == Keys::Tree {
+            if self.active_index().is_some() {
+                self.keys = Keys::Terminal;
+            }
+        } else {
+            if self.current.is_none() {
+                self.current = self.rows.borrow().first().cloned();
+            }
+            if self.current.is_some() {
+                self.keys = Keys::Tree;
+            }
+        }
+    }
+
+    /// A key while the tree's current row has the keys, as the list handler
+    /// of keyboard.ts. A project row opens and folds. A session row keeps
+    /// the keys until a key the list does not use: that key moves them to
+    /// the terminal, which gets the key too.
+    fn tree_key(&mut self, key: &str, k: &Keystroke, cx: &mut Context<Self>) -> bool {
+        let m = k.modifiers;
+        let row = self.current.clone().unwrap_or_default();
+        if row.starts_with("project:") {
+            if !self.foldable.borrow().contains(&row) {
+                return true;
+            }
+            let open = !self.folds.contains(&row);
+            let want = match key {
+                "enter" | "space" => !open,
+                "right" => true,
+                "left" => false,
+                _ => return true,
+            };
+            if want {
+                self.folds.remove(&row);
+            } else {
+                self.folds.insert(row);
+            }
+        } else if let Some(gid) = row.strip_prefix("group:") {
+            if key == "enter" {
+                self.show_group(&gid.to_owned());
+            }
+        } else if let Some(id) = row.strip_prefix("session:") {
+            if self.active.as_deref() != Some(id) {
+                if key == "enter" {
+                    self.show_session(&id.to_owned());
+                }
+                return true;
+            }
+            // Enter opens the row, and this row is open.
+            if key == "enter" {
+                return true;
+            }
+            if m.alt || m.platform {
+                return false;
+            }
+            let arrow = matches!(key, "up" | "down" | "left" | "right") && !m.control && !m.shift;
+            let control = m.control && key.len() == 1 && key.as_bytes()[0].is_ascii_alphabetic();
+            if key == "escape" {
+                self.keys = Keys::Terminal;
+            } else if arrow || control {
+                let Some(active) = self.active_index() else {
+                    return true;
+                };
+                let app_cursor = self.screens[active]
+                    .term
+                    .mode()
+                    .contains(TermMode::APP_CURSOR);
+                if let Some(bytes) = encode(k, app_cursor) {
+                    self.keys = Keys::Terminal;
+                    self.type_bytes(bytes, false, cx);
+                }
+            } else {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// The digit of Ctrl+Shift+1 to 9, also when Shift changes the key's character.
+fn project_digit(key: &str) -> Option<usize> {
+    let c = key.chars().next().filter(|_| key.chars().count() == 1)?;
+    "123456789"
+        .find(c)
+        .or_else(|| "!@#$%^&*(".find(c))
+        .map(|i| i + 1)
 }
 
 impl Workspace {
@@ -112,14 +238,15 @@ impl Workspace {
             return;
         }
         // `modeGate`: while a mode hides the tree, Up and Down step the view's
-        // panes, the split keys do nothing in maximize, and a key whose menu
-        // opens at a tree row brings the chrome back first.
+        // panes, the tree keys and the split keys of maximize do nothing, and a
+        // key whose menu opens at a tree row brings the chrome back first.
         if self.modes_on() {
             match key {
                 "up" | "down" => {
                     self.step_pane(key == "up");
                     return cx.notify();
                 }
+                "left" | "right" | "home" => return,
                 "d" | "s" if self.maximized.is_some() => return,
                 "t" | "o" => self.leave_modes(),
                 _ => {}
@@ -155,49 +282,136 @@ impl Workspace {
                 }
             }
             "o" => self.open_menu(Menu::AddProject, at),
-            "j" => self.next_attention(true),
+            "j" => {
+                self.next_attention(true);
+                self.keys = Keys::Terminal;
+            }
             "d" => self.split(SplitDir::Row),
             "s" => self.split(SplitDir::Col),
-            "up" | "down" => self.step(key == "up"),
+            "up" | "down" => self.step_list(key == "up"),
+            "left" => self.to_project(),
+            "right" => self.from_project(),
+            "home" => self.to_main_worktree(),
             _ => return,
         }
         cx.notify();
     }
 
-    /// Ctrl+Shift+Up and Down: the previous or next session in tree order.
-    fn step(&mut self, up: bool) {
-        let order = self.tree_order();
-        if order.is_empty() {
-            return;
+    /// `landOn`: a row becomes the current one. A session opens and its
+    /// terminal takes the keys. A group opens with its row keeping the keys.
+    /// Any other row takes the keys, and the panes stay.
+    fn land_on(&mut self, key: &str) {
+        self.kbd = true;
+        if let Some(id) = key.strip_prefix("session:") {
+            self.show_session(&id.to_owned());
+            self.keys = Keys::Terminal;
+        } else if let Some(gid) = key.strip_prefix("group:") {
+            self.show_group(&gid.to_owned());
+        } else {
+            self.current = Some(key.to_owned());
+            self.keys = Keys::Tree;
         }
-        let at = self
-            .active
-            .as_ref()
-            .and_then(|a| order.iter().position(|id| id == a));
-        let next = match (at, up) {
-            (None, _) => 0,
-            (Some(i), true) => (i + order.len() - 1) % order.len(),
-            (Some(i), false) => (i + 1) % order.len(),
-        };
-        let id = order[next].clone();
-        self.show_session(&id);
     }
 
-    /// Sessions in the order the tree lists them.
-    fn tree_order(&self) -> Vec<String> {
-        let mut keyed: Vec<(usize, usize, usize, String)> = self
-            .screens
+    /// Ctrl+Shift+Up and Down: the previous or next row of the tree, wrapping.
+    fn step_list(&mut self, up: bool) {
+        let rows = self.rows.borrow().clone();
+        if rows.is_empty() {
+            return;
+        }
+        self.menu = None;
+        let at = self
+            .current
+            .as_ref()
+            .and_then(|c| rows.iter().position(|r| r == c));
+        let next = match (at, up) {
+            (None, true) => rows.len() - 1,
+            (None, false) => 0,
+            (Some(i), true) => (i + rows.len() - 1) % rows.len(),
+            (Some(i), false) => (i + 1) % rows.len(),
+        };
+        self.land_on(&rows[next].clone());
+    }
+
+    /// The project the tree marks: the current row's, else the focused session's.
+    fn marked_project(&self) -> Option<usize> {
+        self.current_project().or_else(|| {
+            let s = &self.screens[self.active_index()?].info;
+            self.session_place(s).map(|pl| pl.project)
+        })
+    }
+
+    /// Ctrl+Shift+Left: the keys go to the current project's row. The panes stay.
+    fn to_project(&mut self) {
+        self.menu = None;
+        // The Skiff agent has no project: its row stays the current one.
+        let Some(pi) = self.marked_project() else {
+            return;
+        };
+        let key = format!("project:{}", self.projects[pi].name);
+        self.land_on(&key);
+    }
+
+    /// Ctrl+Shift+Right: from a project row back to the session on screen.
+    fn from_project(&mut self) {
+        let on_project = self
+            .current
+            .as_deref()
+            .is_some_and(|c| c.starts_with("project:"));
+        if self.keys != Keys::Tree || !on_project {
+            return;
+        }
+        if let Some(id) = self.active.clone() {
+            self.land_on(&format!("session:{id}"));
+        }
+    }
+
+    /// Ctrl+Shift+Home: the current project's main worktree becomes the current row.
+    fn to_main_worktree(&mut self) {
+        let Some(pi) = self.marked_project() else {
+            return;
+        };
+        let p = &self.projects[pi];
+        let Some(w) = p
+            .worktrees
+            .iter()
+            .find(|w| w.is_main)
+            .or(p.worktrees.first())
+        else {
+            return;
+        };
+        let key = w.path.display().to_string();
+        if self.rows.borrow().contains(&key) {
+            self.menu = None;
+            self.land_on(&key);
+        }
+    }
+
+    /// Ctrl+Shift+1 to 9: the project row with that number, counted down the
+    /// tree. The panes show its Skipper, else the first line under it. The
+    /// keys go to the project row.
+    fn pick_project(&mut self, n: usize) {
+        let rows = self.rows.borrow().clone();
+        let Some(at) = rows
             .iter()
             .enumerate()
-            .map(|(i, s)| {
-                let (p, w) = self
-                    .session_place(&s.info)
-                    .map_or((usize::MAX, 0), |pl| (pl.project, pl.worktree));
-                (p, w, i, s.info.id.clone())
-            })
-            .collect();
-        keyed.sort();
-        keyed.into_iter().map(|k| k.3).collect()
+            .filter(|(_, r)| r.starts_with("project:"))
+            .nth(n - 1)
+            .map(|(i, _)| i)
+        else {
+            return;
+        };
+        let key = rows[at].clone();
+        self.folds.remove(&key);
+        let first = rows[at + 1..]
+            .iter()
+            .take_while(|r| !r.starts_with("project:"))
+            .find(|r| r.starts_with("session:") || r.starts_with("group:"))
+            .cloned();
+        if let Some(first) = first {
+            self.land_on(&first);
+        }
+        self.land_on(&key);
     }
 }
 
@@ -306,6 +520,19 @@ impl EntityInputHandler for Workspace {
         cx: &mut Context<Self>,
     ) {
         self.marked.clear();
+        // The row keeps the keys until a typed key: the session on screen takes it.
+        // Another row, or an empty pane, takes no text.
+        match &self.keys {
+            Keys::Terminal => {}
+            Keys::Tree => {
+                let on_row = self.active.as_ref().map(|a| format!("session:{a}"));
+                if on_row.is_none() || self.current != on_row {
+                    return;
+                }
+                self.keys = Keys::Terminal;
+            }
+            Keys::Slot(_) => return,
+        }
         self.type_bytes(text.as_bytes().to_vec(), false, cx);
     }
     fn replace_and_mark_text_in_range(

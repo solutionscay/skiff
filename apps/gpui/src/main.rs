@@ -35,6 +35,15 @@ pub enum Menu {
     AddProject,
 }
 
+/// Where the keys are: on the tree's current row, in the focused pane's
+/// terminal, or on an empty pane's tiles. F6 steps between tree and terminal.
+#[derive(Clone, PartialEq)]
+pub enum Keys {
+    Tree,
+    Terminal,
+    Slot(String),
+}
+
 pub struct Workspace {
     connection: Connection,
     screens: Vec<Screen>,
@@ -65,6 +74,12 @@ pub struct Workspace {
     error: Option<String>,
     socket: String,
     mode: launch::Mode,
+    keys: Keys,
+    /// The keyboard is in use: the row with the keys shows its focus lines.
+    kbd: bool,
+    /// The tree's row keys in the order of the last render, and the rows that fold.
+    rows: std::cell::RefCell<Vec<String>>,
+    foldable: std::cell::RefCell<HashSet<String>>,
     /// Focus mode hides the tree, the top bar and the status bar.
     focus_mode: bool,
     /// Maximize shows only this pane of the view.
@@ -173,6 +188,10 @@ impl Workspace {
             error: None,
             socket: launch.socket.display().to_string(),
             mode: launch.mode,
+            keys: Keys::Terminal,
+            kbd: false,
+            rows: Default::default(),
+            foldable: Default::default(),
             focus_mode: false,
             maximized: None,
             seen: Vec::new(),
@@ -397,6 +416,7 @@ impl Workspace {
                 }
                 self.select(&id);
                 self.current = Some(format!("session:{id}"));
+                self.keys = Keys::Terminal;
             }
             Update::Event(event) => self.event(event, cx),
         }
@@ -515,6 +535,7 @@ impl Workspace {
             self.select(&t);
         }
         self.current = Some(format!("group:{gid}"));
+        self.keys = Keys::Tree;
     }
 
     /// The project and worktree that hold `cwd`: the longest worktree path.

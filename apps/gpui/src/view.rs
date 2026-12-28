@@ -11,7 +11,7 @@ use skiff_core::{
 };
 
 use crate::{
-    Menu, Workspace,
+    Keys, Menu, Workspace,
     daemon::Command,
     icons,
     screen::{self, GridSize},
@@ -266,7 +266,14 @@ impl Workspace {
                     let colors = colors.clone();
                     let face = this.face.clone();
                     let screen = &mut this.screens[i];
-                    screen.paint(active, &face, width, &colors, window, cx);
+                    screen.paint(
+                        active && this.keys == Keys::Terminal,
+                        &face,
+                        width,
+                        &colors,
+                        window,
+                        cx,
+                    );
                     if active && !this.marked.is_empty() {
                         let text = this.marked.clone();
                         let run = TextRun {
@@ -458,8 +465,10 @@ impl Workspace {
                 MouseButton::Left,
                 cx.listener(move |this, e: &MouseDownEvent, window, cx| {
                     this.menu = None;
+                    this.kbd = false;
                     this.select(&down_id);
                     this.current = Some(format!("session:{down_id}"));
+                    this.keys = Keys::Terminal;
                     window.focus(&this.focus);
                     let width = this.width;
                     let Some(i) = this.find(&down_id) else { return };
@@ -568,6 +577,7 @@ impl Workspace {
                 // The pane is focused first: the modes act on the focused pane.
                 this.select(&id);
                 this.current = Some(format!("session:{id}"));
+                this.keys = Keys::Terminal;
                 match act {
                     HeadAct::Maximize => this.toggle_maximize(),
                     HeadAct::Focus => this.toggle_focus_mode(),
@@ -677,6 +687,7 @@ impl Workspace {
         }
         self.select(&next);
         self.current = Some(format!("session:{next}"));
+        self.keys = Keys::Terminal;
     }
 
     /// `closePane`: take the session out of the group on screen. It keeps
@@ -1034,6 +1045,10 @@ impl Render for Workspace {
         self.settle_theme();
         let t = self.tokens;
         let chrome = !self.modes_on();
+        if !chrome && self.keys == Keys::Tree {
+            // The tree goes away, so the keys go to the pane.
+            self.keys = Keys::Terminal;
+        }
         let alone = self.maximized.as_deref().and_then(|id| self.find(id));
         let area = match (alone, self.shown_group(), self.active_index()) {
             (Some(i), ..) => self.pane(i, cx),
