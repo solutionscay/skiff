@@ -82,8 +82,12 @@ export function setSidebarView(v: SidebarView) {
   render("sidebar-view");
 }
 
-/** The Skippers that wait on the person: the count on the toggle. */
-const waitingSkippers = () => liveTrees(() => skipperEntries(true).filter(e => e.s?.state === "waiting").length).reduce((sum,n) => sum + n, 0);
+/** The Skippers that wait on the person: the count on the toggle. Each Host counts the rows it shows: its workspace's Skippers and its pins. */
+const waitingSkippers = () => liveTrees(() => {
+  const rows = new Map(skipperEntries(true).map((e) => [e.scope, e]));
+  for (const e of skipperEntries(true, true)) if (isPinned({ host: boundHost(), scope: e.scope })) rows.set(e.scope, e);
+  return [...rows.values()].filter((e) => e.s?.state === "waiting").length;
+}).reduce((sum,n) => sum + n, 0);
 
 /** The ledger owner of a Skipper: "grand" for the Skiff agent, else its project or fleet scope. */
 const ownerOf = (e: Entry) => (e.kind === "admiral" ? "grand" : e.scope);
@@ -147,7 +151,7 @@ function wordOf(e: Entry, watch: { state: WatchState } | null): Word {
 
 /** The list's state word for a coordinator: "grand" for the Skiff agent, else its scope. `null`: no Skipper runs. */
 export function skipperStateWord(owner: string): Word | null {
-  const e = skipperEntries(true).find((x) => ownerOf(x) === owner);
+  const e = skipperEntries(true, true).find((x) => ownerOf(x) === owner);
   if (!e?.s) return null;
   return wordOf(e, watchOf(e));
 }
@@ -340,7 +344,8 @@ function pinnedRows(): PinnedRow[] {
     if (!route?.host) return { pin, c, e: emptyEntry(pin, false) };
     return withinHost(route, () => {
       let all = entries.get(route.entry);
-      if (!all) entries.set(route.entry, (all = skipperEntries(true)));
+      // A pin stays with its session in any workspace.
+      if (!all) entries.set(route.entry, (all = skipperEntries(true, true)));
       return { pin, c, route, e: all.find((e) => e.scope === pin.scope) ?? emptyEntry(pin, true) };
     });
   });
@@ -443,8 +448,16 @@ let kept = new Map<string | null, SkipperRow>();
 hostFields(() => ({ kept: new Map<string | null, SkipperRow>() }), () => ({ kept }),
   (f) => { ({ kept } = f); });
 
-/** Draws the Skippers list into the side panel. Unchanged rows stay. */
-export function renderSkippers(side: HTMLElement) {
+/**
+ * Draws the Skippers list into the side panel. Unchanged rows stay. Gives the
+ * keys of the rows drawn before, nearest to `current` first: a row that left
+ * the list hands the keys to the nearest one.
+ */
+export function renderSkippers(side: HTMLElement, current?: string): string[] {
+  const before = [...kept.values()].map((k) => k.row.dataset.session ?? k.row.dataset.key ?? "");
+  const at = current ? before.indexOf(current) : -1;
+  const near = at < 0 ? [] : before.map((k, i) => [k, Math.abs(i - at) + (i < at ? 0.5 : 0)] as const)
+    .filter(([k]) => k !== current).sort((a, b) => a[1] - b[1]).map(([k]) => k);
   const next = new Map<string | null, SkipperRow>();
   const rows: HTMLElement[] = [];
   const all = skipperEntries(true);
@@ -463,6 +476,7 @@ export function renderSkippers(side: HTMLElement) {
   // With every Skipper pinned, the list is empty and says nothing.
   if (!all.length) rows.push(h("div", "note-row", t("skippers.none")));
   setChildren(side, rows);
+  return near;
 }
 
 /** The TREE | SKIPPERS toggle at the top of the side panel, with the count of Skippers that wait. */

@@ -30,6 +30,8 @@ function savedFolds() {
  */
 interface TreeView {
   shows(p: Project): boolean;
+  /** The workspace names the fleet, or shows a project of it. */
+  showsFleet(name: string): boolean;
   isFolded(key: string): boolean;
   fold(key: string, folded: boolean): void;
   autoOpen(key: string): void;
@@ -66,6 +68,18 @@ export interface Section {
   /** null: the projects in no fleet. */
   fleet: string | null;
   projects: Project[];
+}
+
+/**
+ * The Skipper of `scope` belongs in the open workspace: a fleet it names or
+ * shows a project of, or a project it shows. A project Skiff does not list
+ * shows only in All projects.
+ */
+export function showsSkipper(scope: string): boolean {
+  if (!view) return true;
+  if (scope.startsWith("fleet:")) return view.showsFleet(scope.slice("fleet:".length));
+  const p = S.projects.find((x) => x.name === scope);
+  return !!p && view.shows(p);
 }
 
 /** Projects in no fleet first, then each fleet where its first project stands. */

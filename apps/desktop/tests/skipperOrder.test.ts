@@ -26,7 +26,7 @@ const O: any = moduleFromSource(
     "../app/renderRequest": { render() {} },
     "../app/state": { S, sessions },
     "../ui/alerts": { showError() {} },
-    "./tree": { treeSections: sections },
+    "./tree": { treeSections: sections, showsSkipper: () => true },
   },
   { console },
   "",
@@ -63,4 +63,61 @@ test("the Skippers view includes a live scope absent from the tree", () => {
   const rows = O.skipperEntries(true);
   assert.equal(rows[0].kind, "admiral");
   assert.equal(rows.find((e: any) => e.scope === "omitted").s.id, "hidden");
+});
+
+test("a fleet out of the workspace takes its Skipper out of the list, and back in", () => {
+  const stub = new Proxy({}, { get: (_, k) => (k === "__esModule" ? false : () => []) });
+  const withStubs = (imports: Record<string, unknown>) => new Proxy(imports, { get: (t, k: string) => t[k] ?? stub });
+  const globals = { localStorage: { getItem: () => null, setItem() {}, removeItem() {} }, console };
+  const S: any = { skiffAgent: { folder: "/skipper", skippers_order: ["fleet:web", "a"] }, closedProjects: [],
+    projects: [{ name: "a", path: "/a", fleet: null }, { name: "b", path: "/b", fleet: "web" }, { name: "c", path: "/c", fleet: "web" }] };
+  const sessions = new Map<string, any>([
+    ["s-a", { id: "s-a", skipper: "a", state: "idle" }],
+    ["s-web", { id: "s-web", skipper: "fleet:web", state: "waiting" }],
+    // A live mark the inventory does not list yet.
+    ["s-ops", { id: "s-ops", skipper: "fleet:ops", state: "idle" }],
+  ]);
+  const of = (scope: string) => [...sessions.values()].find((s) => s.skipper === scope) ?? null;
+  const tree = moduleFromSource("../src/workspace/tree.ts", withStubs({
+    "../app/state": { S, sessions, removing: new Set(), removeErrors: new Map() }, "../app/hosts": { shownHost: () => null },
+    "../app/stored": { storedSet: () => new Set() },
+  }), globals, "");
+  const state = moduleFromSource("../src/workspace/profile/state.ts", withStubs({ "../../app/state": { S }, "../tree": tree }), globals, "");
+  const ws = state.createWorkspaceState();
+  const membership = moduleFromSource("../src/workspace/profile/membership.ts", withStubs({ "../../app/state": { S } }), globals, "")
+    .createMembership(ws, { announce() {}, changed() {}, showView() {} });
+  const order = moduleFromSource("../src/workspace/skipperOrder.ts", withStubs({
+    "../app/skiffAgent": { projectSkipperOf: of, fleetSkipperOf: (f: string) => of(`fleet:${f}`), skiffAgentFolder: () => "/skipper",
+      skiffAgentName: () => "Admiral", skiffAgentSession: () => null },
+    "../app/state": { S, sessions }, "./tree": tree,
+  }), globals, "");
+  const list = (everyProject = false) => plain(order.skipperEntries(true, everyProject).map((e: any) => e.scope));
+
+  // All projects: every Skipper, the live one too, in the stored order.
+  assert.deepEqual(list(), [null, "fleet:web", "a", "fleet:ops"]);
+  const profile = { projects: ["/a"], fleets: ["web", "ops"], folded_projects: [], folded_fleets: [], selected: null };
+  ws.doc = { path: "/w.skiffw", profile, revision: "r", written: JSON.stringify(profile), missing: false, failed: null };
+  tree.useTreeView(ws.treeView);
+  assert.deepEqual(list(), [null, "fleet:web", "a", "fleet:ops"]);
+
+  // Remove the fleet: its Skipper leaves the list. Its session, the order and the other rows stay.
+  membership.fleetWorkspaceEntries("web")[0].run();
+  assert.deepEqual(plain(profile.fleets), ["ops"]);
+  assert.deepEqual(list(), [null, "a", "fleet:ops"]);
+  assert.deepEqual(list(true), [null, "fleet:web", "a", "fleet:ops"], "the pins still find it");
+  assert.equal(sessions.get("s-web").state, "waiting");
+  assert.deepEqual(plain(S.skiffAgent.skippers_order), ["fleet:web", "a"]);
+
+  // A project of the fleet by itself brings the fleet's Skipper with its head.
+  ws.doc.profile.projects.push("/b");
+  assert.deepEqual(list(), [null, "fleet:web", "a", "fleet:ops"]);
+  ws.doc.profile.projects = ["/a"];
+
+  // Add it back: it takes its stored place again.
+  membership.fleetWorkspaceEntries("web")[0].run();
+  assert.deepEqual(list(), [null, "fleet:web", "a", "fleet:ops"]);
+
+  // Back to All projects.
+  tree.useTreeView(null);
+  assert.deepEqual(list(), [null, "fleet:web", "a", "fleet:ops"]);
 });

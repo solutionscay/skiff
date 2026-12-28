@@ -127,6 +127,7 @@ export function createWorkspaceState() {
 
   const treeView = {
     shows,
+    showsFleet: (name: string) => !!doc && (doc.profile.fleets.includes(name) || S.projects.some((p) => p.fleet === name && shows(p))),
     isFolded(key: string) {
       const r = doc && refOf(key);
       return !!r && !autoOpened.has(key) && doc!.profile[r.list].some((x) => x === r.ref);

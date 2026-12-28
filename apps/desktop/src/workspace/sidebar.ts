@@ -147,8 +147,8 @@ function drawTree(side: HTMLElement, foreground: boolean) {
     cache.lastSig = "";
     const active = document.activeElement as HTMLElement | null;
     const key = active?.closest("#sidebar-scroll") ? active.dataset.session ?? active.dataset.key : undefined;
-    renderSkippers(side);
-    if (foreground) restoreFocus(side, key, null, []);
+    const near = renderSkippers(side, key);
+    if (foreground) restoreFocus(side, key, null, near);
     return;
   }
   if (foreground) openToFocused();
