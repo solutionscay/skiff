@@ -79,7 +79,11 @@ impl Workspace {
             }
         } else {
             match self.keys.clone() {
-                Keys::Slot(_) => return,
+                Keys::Slot(slot) => {
+                    if !self.slot_key(&slot, &key, m.shift, window) {
+                        return;
+                    }
+                }
                 // A key the row does not use stays free for the text it types.
                 Keys::Tree => {
                     if !self.tree_key(&key, k, cx) {
@@ -308,6 +312,9 @@ impl Workspace {
         } else if let Some(gid) = key.strip_prefix("group:") {
             self.show_group(&gid.to_owned());
         } else {
+            if let Some(name) = key.strip_prefix("project:") {
+                self.selected_project = Some(name.to_owned());
+            }
             self.current = Some(key.to_owned());
             self.keys = Keys::Tree;
         }
@@ -333,19 +340,11 @@ impl Workspace {
         self.land_on(&rows[next].clone());
     }
 
-    /// The project the tree marks: the current row's, else the focused session's.
-    fn marked_project(&self) -> Option<usize> {
-        self.current_project().or_else(|| {
-            let s = &self.screens[self.active_index()?].info;
-            self.session_place(s).map(|pl| pl.project)
-        })
-    }
-
     /// Ctrl+Shift+Left: the keys go to the current project's row. The panes stay.
     fn to_project(&mut self) {
         self.menu = None;
         // The Skiff agent has no project: its row stays the current one.
-        let Some(pi) = self.marked_project() else {
+        let Some(pi) = self.current_project() else {
             return;
         };
         let key = format!("project:{}", self.projects[pi].name);
@@ -368,7 +367,7 @@ impl Workspace {
 
     /// Ctrl+Shift+Home: the current project's main worktree becomes the current row.
     fn to_main_worktree(&mut self) {
-        let Some(pi) = self.marked_project() else {
+        let Some(pi) = self.current_project() else {
             return;
         };
         let p = &self.projects[pi];

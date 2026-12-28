@@ -19,7 +19,7 @@ use tokio::sync::broadcast::error::RecvError;
 pub enum Command {
     Resize(String, u16, u16),
     /// Start a session. `split` puts it beside a pane and saves the group.
-    Create(Box<SessionSpec>, Option<Split>),
+    Create(Box<SessionSpec>, Option<Placement>),
     Seen(String),
     /// Save a group whose layout this client changed.
     SaveGroup(Group),
@@ -35,6 +35,12 @@ pub struct Split {
     pub session: String,
     pub dir: SplitDir,
     pub group: Option<String>,
+}
+
+/// Where a new session goes in a group: beside a pane, or into an empty pane.
+pub enum Placement {
+    Split(Split),
+    Slot { group: String, slot: String },
 }
 
 pub enum Update {
@@ -311,14 +317,34 @@ fn split_leaf(layout: &mut Layout, split: &Split, id: &str) -> bool {
     }
 }
 
+fn fill_leaf(layout: &mut Layout, slot: &str, id: &str) -> bool {
+    match layout {
+        Layout::Pane { session } if session == slot => {
+            *session = id.to_owned();
+            true
+        }
+        Layout::Pane { .. } => false,
+        Layout::Split { a, b, .. } => fill_leaf(a, slot, id) || fill_leaf(b, slot, id),
+    }
+}
+
 async fn open(
     client: &Arc<Client>,
     tx: &Sender<Update>,
     followed: &Followed,
     spec: SessionSpec,
-    split: Option<Split>,
+    placement: Option<Placement>,
 ) -> Result<()> {
     let mut target = None;
+    let mut into_slot = None;
+    let split = match placement {
+        Some(Placement::Split(split)) => Some(split),
+        Some(Placement::Slot { group, slot }) => {
+            into_slot = Some((group, slot));
+            None
+        }
+        None => None,
+    };
     if let Some(split) = split {
         let groups = client.list_groups().await?;
         let group = if let Some(id) = &split.group {
@@ -349,6 +375,21 @@ async fn open(
     let mut saved = None;
     if let Some((mut group, split)) = target {
         split_leaf(&mut group.layout, &split, &id);
+        group.focus = Some(id.clone());
+        match client.save_group(group).await {
+            Ok(group) => saved = Some(group),
+            Err(e) => tx.send(Update::Error(e.to_string())).await?,
+        }
+    }
+    // An empty pane takes the session: its leaf gets the session's id.
+    if let Some((gid, slot)) = into_slot
+        && let Some(mut group) = client
+            .list_groups()
+            .await?
+            .into_iter()
+            .find(|g| g.id == gid)
+        && fill_leaf(&mut group.layout, &slot, &id)
+    {
         group.focus = Some(id.clone());
         match client.save_group(group).await {
             Ok(group) => saved = Some(group),

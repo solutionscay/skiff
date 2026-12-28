@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use daemon::{Command, Connection, Split, Update};
+use daemon::{Command, Connection, Placement, Split, Update};
 use gpui::{prelude::*, *};
 use screen::{GridSize, Screen};
 use skiff_core::{
@@ -74,7 +74,14 @@ pub struct Workspace {
     error: Option<String>,
     socket: String,
     mode: launch::Mode,
+    /// `S.selectedProject`: the project of the last focused pane or picked
+    /// project row. The app wears its theme.
+    selected_project: Option<String>,
     keys: Keys,
+    /// The lit tile of the empty pane with the keys.
+    slot_lit: usize,
+    /// Empty panes whose session is starting, with what starts.
+    starting: HashMap<String, String>,
     /// The keyboard is in use: the row with the keys shows its focus lines.
     kbd: bool,
     /// The tree's row keys in the order of the last render, and the rows that fold.
@@ -188,7 +195,10 @@ impl Workspace {
             error: None,
             socket: launch.socket.display().to_string(),
             mode: launch.mode,
+            selected_project: None,
             keys: Keys::Terminal,
+            slot_lit: 0,
+            starting: HashMap::new(),
             kbd: false,
             rows: Default::default(),
             foldable: Default::default(),
@@ -218,21 +228,10 @@ impl Workspace {
         }
     }
 
-    /// The project the app's colors follow: the current row's, else the focused session's.
+    /// The project the tree marks and the app's colors follow.
     fn current_project(&self) -> Option<usize> {
-        let key = self.current.as_deref()?;
-        if let Some(name) = key.strip_prefix("project:") {
-            return self.projects.iter().position(|p| p.name == name);
-        }
-        if let Some(id) = key.strip_prefix("session:") {
-            let s = &self.screens[self.find(id)?].info;
-            return self.session_place(s).map(|pl| pl.project);
-        }
-        if let Some(id) = key.strip_prefix("group:") {
-            let g = self.connection.groups.iter().find(|g| g.id == id)?;
-            return self.group_place(g).map(|pl| pl.project);
-        }
-        self.place(Path::new(key)).map(|pl| pl.project)
+        let name = self.selected_project.as_deref()?;
+        self.projects.iter().position(|p| p.name == name)
     }
 
     /// `applyApp` of themes.ts: the app wears the current project's theme.
@@ -250,10 +249,6 @@ impl Workspace {
             Some(s) => s.theme.clone(),
             None => self
                 .current_project()
-                .or_else(|| {
-                    let s = &self.screens[self.active_index()?].info;
-                    self.session_place(s).map(|pl| pl.project)
-                })
                 .and_then(|pi| self.project_themes.get(&self.projects[pi].name).cloned()),
         };
         self.tokens = id
@@ -354,7 +349,10 @@ impl Workspace {
 
     fn apply(&mut self, update: Update, cx: &mut Context<Self>) {
         match update {
-            Update::Error(message) => self.error = Some(message),
+            Update::Error(message) => {
+                self.starting.clear();
+                self.error = Some(message)
+            }
             Update::Agents(a) => self.agents = Some(a),
             Update::Names(main, word) => {
                 self.main_name = main;
@@ -370,6 +368,12 @@ impl Workspace {
                 }
                 self.projects = mine;
                 self.inventory = theirs;
+                if self.current_project().is_none() {
+                    self.selected_project = self
+                        .active_index()
+                        .and_then(|i| self.session_place(&self.screens[i].info))
+                        .map(|pl| self.projects[pl.project].name.clone());
+                }
             }
             Update::Added(path) => {
                 if let Some(p) = self
@@ -416,7 +420,15 @@ impl Workspace {
                 }
                 self.select(&id);
                 self.current = Some(format!("session:{id}"));
-                self.keys = Keys::Terminal;
+                self.starting.clear();
+                // The keys stay on the canvas until every pane has a session.
+                self.keys = match self.shown_group().and_then(|g| first_slot(&g.layout)) {
+                    Some(slot) => {
+                        self.slot_lit = 0;
+                        Keys::Slot(slot)
+                    }
+                    None => Keys::Terminal,
+                };
             }
             Update::Event(event) => self.event(event, cx),
         }
@@ -494,6 +506,9 @@ impl Workspace {
         self.marked.clear();
         self.dragging = None;
         self.active = Some(id.to_owned());
+        if let Some(pl) = self.session_place(&self.screens[i].info) {
+            self.selected_project = Some(self.projects[pl.project].name.clone());
+        }
         if let Some(gid) = self.group.clone()
             && let Some(g) = self.connection.groups.iter_mut().find(|g| g.id == gid)
         {
@@ -536,6 +551,14 @@ impl Workspace {
         }
         self.current = Some(format!("group:{gid}"));
         self.keys = Keys::Tree;
+        // Every pane empty: the keys go to the first pane's tiles.
+        let g = self.connection.groups.iter().find(|g| g.id == gid);
+        if !self.shown_ids_any()
+            && let Some(slot) = g.and_then(|g| first_slot(&g.layout))
+        {
+            self.slot_lit = 0;
+            self.keys = Keys::Slot(slot);
+        }
     }
 
     /// The project and worktree that hold `cwd`: the longest worktree path.
@@ -650,6 +673,16 @@ impl Workspace {
 
     /// Start Shell or an agent in `cwd`, as the desktop app's newSession does.
     fn start(&mut self, cwd: PathBuf, agent: Option<AgentInfo>, split: Option<SplitDir>) {
+        self.start_in(cwd, agent, split, None)
+    }
+
+    fn start_in(
+        &mut self,
+        cwd: PathBuf,
+        agent: Option<AgentInfo>,
+        split: Option<SplitDir>,
+        slot: Option<(String, String)>,
+    ) {
         if self.live() {
             return;
         }
@@ -667,14 +700,109 @@ impl Workspace {
             spec.command = words.first().cloned();
             spec.args = words.into_iter().skip(1).collect();
         }
-        let split = split.and_then(|dir| {
-            Some(Split {
-                session: self.active.clone()?,
-                dir,
-                group: self.group.clone(),
-            })
+        let place = match slot {
+            Some((group, slot)) => Some(Placement::Slot { group, slot }),
+            None => split.and_then(|dir| {
+                Some(Placement::Split(Split {
+                    session: self.active.clone()?,
+                    dir,
+                    group: self.group.clone(),
+                }))
+            }),
+        };
+        self.send(Command::Create(Box::new(spec), place));
+    }
+
+    /// An empty pane's tile: start Shell or the agent there, in the group's folder.
+    pub fn fill_slot(&mut self, slot: &str, index: usize) {
+        if self.live() || self.starting.contains_key(slot) {
+            return;
+        }
+        let Some(g) = self
+            .connection
+            .groups
+            .iter()
+            .find(|g| g.layout.sessions().iter().any(|s| s == slot))
+        else {
+            return;
+        };
+        let Some(choice) = self.launch_choices().get(index).map(|c| c.cloned()) else {
+            return;
+        };
+        // `cwdOf`: the group's own folder, else its first session's.
+        let cwd = g.cwd.as_ref().map(PathBuf::from).or_else(|| {
+            let ids = g.layout.sessions();
+            let i = ids.iter().find_map(|id| self.find(id))?;
+            Some(self.screens[i].info.cwd.clone())
         });
-        self.send(Command::Create(Box::new(spec), split));
+        let Some(cwd) = cwd else { return };
+        let gid = g.id.clone();
+        let name = choice.as_ref().map_or("shell".to_owned(), |a| a.id.clone());
+        self.starting.insert(slot.to_owned(), name);
+        self.start_in(cwd, choice, None, Some((gid, slot.to_owned())));
+    }
+
+    /// `removeSlot`: drop an empty pane. One pane left is not a split: the
+    /// group goes, and its session shows alone.
+    pub fn remove_slot(&mut self, slot: &str) {
+        if self.live() {
+            return;
+        }
+        let Some(g) = self
+            .connection
+            .groups
+            .iter()
+            .find(|g| g.layout.sessions().iter().any(|s| s == slot))
+            .cloned()
+        else {
+            return;
+        };
+        let rest = g.layout.without(slot);
+        let active = self.group.as_deref() == Some(g.id.as_str());
+        match rest {
+            Some(layout) if layout.sessions().len() >= 2 => {
+                let next = first_slot(&layout);
+                let mut g = g;
+                g.layout = layout;
+                if let Some(old) = self.connection.groups.iter_mut().find(|o| o.id == g.id) {
+                    *old = g.clone();
+                }
+                self.send(Command::SaveGroup(g));
+                if active {
+                    self.slot_lit = 0;
+                    self.keys = next.map_or(Keys::Terminal, Keys::Slot);
+                }
+            }
+            rest => {
+                self.connection.groups.retain(|o| o.id != g.id);
+                self.send(Command::DeleteGroup(g.id.clone()));
+                if !active {
+                    return;
+                }
+                self.group = None;
+                let left = rest
+                    .map(|l| l.sessions())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .find(|id| self.find(id).is_some());
+                match left {
+                    Some(id) => {
+                        self.show_session(&id);
+                        self.keys = Keys::Terminal;
+                    }
+                    None => {
+                        self.current = None;
+                        self.keys = Keys::Tree;
+                    }
+                }
+            }
+        }
+    }
+
+    /// The view on screen has a session.
+    fn shown_ids_any(&self) -> bool {
+        self.shown_group()
+            .is_some_and(|g| g.layout.sessions().iter().any(|id| self.find(id).is_some()))
     }
 
     fn choose_folder(&mut self, cx: &mut Context<Self>) {
@@ -750,6 +878,14 @@ impl Workspace {
             self.show_session(&id);
         }
     }
+}
+
+/// The first empty pane of a layout.
+pub fn first_slot(layout: &skiff_core::group::Layout) -> Option<String> {
+    layout
+        .sessions()
+        .into_iter()
+        .find(|id| skiff_core::group::is_slot(id))
 }
 
 /// This computer's name, as the top bar shows it.

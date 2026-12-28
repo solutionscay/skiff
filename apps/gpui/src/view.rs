@@ -355,7 +355,7 @@ impl Workspace {
                     .size(px(14.))
                     .flex_none()
                     .text_color(rgba_of(
-                        icons::agent_color(kind),
+                        t.ink(icons::agent_color(kind)),
                         if done { 0.5 } else { 1. },
                     )),
             )
@@ -702,10 +702,19 @@ impl Workspace {
         if !g.layout.sessions().iter().any(|s| s == id) {
             return;
         }
-        match g.layout.without(id) {
+        // Observed in the desktop app: when the last session leaves, the group goes.
+        // Its empty panes stay while a session is left.
+        let rest = g
+            .layout
+            .without(id)
+            .filter(|l| l.sessions().iter().any(|s| !skiff_core::group::is_slot(s)));
+        match rest {
             Some(layout) => {
                 let mut g = g;
-                g.focus = layout.sessions().into_iter().next();
+                g.focus = layout
+                    .sessions()
+                    .into_iter()
+                    .find(|s| !skiff_core::group::is_slot(s));
                 g.layout = layout;
                 if let Some(old) = self.connection.groups.iter_mut().find(|o| o.id == g.id) {
                     *old = g.clone();
@@ -720,6 +729,7 @@ impl Workspace {
         self.group = None;
         self.select(id);
         self.current = Some(format!("session:{id}"));
+        self.keys = Keys::Terminal;
     }
 
     /// Split the focused pane: a shell in its folder beside it.
@@ -729,15 +739,23 @@ impl Workspace {
         self.start(cwd, None, Some(dir));
     }
 
-    fn layout(&self, layout: &Layout, cx: &Context<Self>) -> AnyElement {
+    /// `w` and `h`: the room the layout has, for the tiles of an empty pane.
+    fn layout(&self, layout: &Layout, w: f32, h: f32, cx: &Context<Self>) -> AnyElement {
         let t = self.tokens;
         match layout {
             Layout::Pane { session } => match self.find(session) {
                 Some(i) => self.pane(i, cx),
+                None if skiff_core::group::is_slot(session) => self.slot_pane(session, w, h, cx),
                 None => div().size_full().bg(rgb(t.bg_deep)).into_any_element(),
             },
             Layout::Split { dir, ratio, a, b } => {
                 let row = *dir == SplitDir::Row;
+                let (aw, ah) = if row {
+                    ((w * *ratio as f32).round(), h)
+                } else {
+                    (w, (h * *ratio as f32).round())
+                };
+                let (bw, bh) = if row { (w - aw, h) } else { (w, h - ah) };
                 // Panes touch; one 1px rule between them.
                 div()
                     .size_full()
@@ -749,11 +767,298 @@ impl Workspace {
                             .when(row, |d| d.w(relative(*ratio)).h_full().border_r_1())
                             .when(!row, |d| d.h(relative(*ratio)).w_full().border_b_1())
                             .border_color(rgb(t.rule))
-                            .child(self.layout(a, cx)),
+                            .child(self.layout(a, aw, ah, cx)),
                     )
-                    .child(div().flex_1().min_w_0().min_h_0().child(self.layout(b, cx)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .child(self.layout(b, bw, bh, cx)),
+                    )
                     .into_any_element()
             }
+        }
+    }
+
+    /// An empty pane of a group, as canvas.ts draws it: a head that says
+    /// what it is, with × to drop it, and Shell and every enabled agent as a
+    /// grid of flush tiles. Digits pick.
+    fn slot_pane(&self, slot: &str, w: f32, h: f32, cx: &Context<Self>) -> AnyElement {
+        let t = self.tokens;
+        let id = slot.to_owned();
+        let pc = self.project_color(None);
+        let head_group = SharedString::from(format!("head:{slot}"));
+        let x_id = id.clone();
+        let head = div()
+            .id(head_group.clone())
+            .group(head_group.clone())
+            .flex_none()
+            .h(px(HEAD))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .pl(px(16.))
+            .text_size(px(13.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(t.text_dim))
+            .child("Start a session")
+            .child(
+                div()
+                    .id(SharedString::from(format!("x:{slot}")))
+                    .group("slot-x")
+                    .w(px(40.))
+                    .h_full()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .invisible()
+                    .group_hover(head_group, |s| s.visible())
+                    .child(
+                        div()
+                            .size(px(28.))
+                            .rounded(px(6.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .group_hover("slot-x", |s| s.bg(t.btn_fill()))
+                            .child(
+                                svg()
+                                    .path(icons::path("x"))
+                                    .size(px(12.))
+                                    .text_color(rgb(t.text_3)),
+                            ),
+                    )
+                    .tooltip(|_, cx| {
+                        cx.new(|_| crate::tree::Tip("Remove this pane".into()))
+                            .into()
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.remove_slot(&x_id);
+                        cx.notify();
+                    })),
+            );
+        let body = if let Some(name) = self.starting.get(slot) {
+            div()
+                .h(px(HEAD))
+                .flex()
+                .items_center()
+                .px(px(16.))
+                .text_size(px(12.))
+                .text_color(rgb(t.text_3))
+                .child(format!("Starting {name}…"))
+                .into_any_element()
+        } else {
+            let choices: Vec<(&'static str, String)> = self
+                .launch_choices()
+                .into_iter()
+                .map(|c| match c {
+                    None => ("shell", "shell".to_owned()),
+                    Some(a) => (icons::agent_id_kind(&a.id, &a.command), a.id.clone()),
+                })
+                .collect();
+            let longest = choices
+                .iter()
+                .map(|c| c.1.chars().count())
+                .max()
+                .unwrap_or(5);
+            let fit = fit_slot(choices.len(), w, (h - HEAD).max(0.), longest as f32);
+            let lit = (self.keys == Keys::Slot(id.clone())).then_some(self.slot_lit);
+            let mut grid = div()
+                .flex()
+                .flex_col()
+                .gap(px(1.))
+                .bg(rgb(t.rule))
+                .border_b_1()
+                .border_color(rgb(t.rule));
+            for r in 0..fit.rows {
+                let mut line = div().flex().gap(px(1.)).h(px(fit.height));
+                for c in 0..fit.cols {
+                    let i = r * fit.cols + c;
+                    let Some((kind, name)) = choices.get(i) else {
+                        // The short last row: empty cells of the ground.
+                        line = line.child(div().flex_1().bg(rgb(t.bg_deep)));
+                        continue;
+                    };
+                    let tile_id = id.clone();
+                    let on = lit == Some(i);
+                    let glow = crate::theme::mix(t.bg_panel, pc, 0.22);
+                    let key = if i < 9 {
+                        (i + 1).to_string()
+                    } else {
+                        String::new()
+                    };
+                    line = line.child(
+                        div()
+                            .id(SharedString::from(format!("tile:{slot}:{i}")))
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .flex()
+                            .when(!fit.short, |d| {
+                                d.flex_col().justify_center().gap(px(8.)).px(px(8.))
+                            })
+                            .when(fit.short, |d| d.gap(px(6.)).pl(px(22.)).pr(px(6.)))
+                            .items_center()
+                            .cursor_pointer()
+                            .bg(rgb(if on { glow } else { t.bg_panel }))
+                            .when(on, |d| d.border_l_2().border_color(rgb(pc)))
+                            .hover(|s| s.bg(rgb(glow)).border_l_2().border_color(rgb(pc)))
+                            .text_color(rgb(t.text))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(px(8.))
+                                    .when(!fit.short, |d| d.top(px(6.)))
+                                    .when(fit.short, |d| d.top(px(fit.height / 2. - 6.)))
+                                    .font_family("JetBrains Mono")
+                                    .text_size(px(11.))
+                                    .line_height(px(11.))
+                                    .text_color(rgb(t.text_dim))
+                                    .child(key),
+                            )
+                            .child(
+                                svg()
+                                    .path(icons::path(kind))
+                                    .size(px(fit.icon))
+                                    .flex_none()
+                                    .text_color(rgb(t.ink(icons::agent_color(kind)))),
+                            )
+                            .child(
+                                div()
+                                    .max_w_full()
+                                    .truncate()
+                                    .font_family("JetBrains Mono")
+                                    .text_size(px(if fit.short { 11. } else { 12. }))
+                                    .child(name.clone()),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.fill_slot(&tile_id, i);
+                                cx.notify();
+                            })),
+                    );
+                }
+                grid = grid.child(line);
+            }
+            grid.into_any_element()
+        };
+        let down = id.clone();
+        div()
+            .id(SharedString::from(format!("slot-cell:{slot}")))
+            .size_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .bg(rgb(t.bg_deep))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    this.kbd = false;
+                    this.slot_lit = 0;
+                    this.keys = Keys::Slot(down.clone());
+                    window.focus(&this.focus);
+                    cx.notify();
+                }),
+            )
+            .child(head)
+            .child(
+                div()
+                    .id(SharedString::from(format!("slot-body:{slot}")))
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(body),
+            )
+            .into_any_element()
+    }
+
+    /// A key while an empty pane has the keys: digits pick, the arrows move
+    /// over the tiles, Tab goes to the next empty pane, Delete drops the pane.
+    pub fn slot_key(&mut self, slot: &str, key: &str, shift: bool, window: &Window) -> bool {
+        let n = self.launch_choices().len();
+        if n == 0 {
+            return false;
+        }
+        let (w, h) = self.slot_room(slot, window);
+        let longest = self
+            .launch_choices()
+            .iter()
+            .map(|c| c.map_or(5, |a| a.id.chars().count()))
+            .max()
+            .unwrap_or(5);
+        let cols = fit_slot(n, w, (h - HEAD).max(0.), longest as f32).cols;
+        let i = self.slot_lit.min(n - 1);
+        match key {
+            k if k.len() == 1 && (b'1'..=b'9').contains(&k.as_bytes()[0]) => {
+                let pick = (k.as_bytes()[0] - b'1') as usize;
+                if pick < n {
+                    self.fill_slot(slot, pick);
+                }
+            }
+            "enter" | "space" => self.fill_slot(slot, i),
+            "right" => self.slot_lit = (i + 1) % n,
+            "left" => self.slot_lit = (i + n - 1) % n,
+            // Up and Down keep the column. Down into the short last row lands on its last tile.
+            "down" if (i / cols + 1) * cols < n => self.slot_lit = (i + cols).min(n - 1),
+            "up" if i >= cols => self.slot_lit = i - cols,
+            "up" | "down" => {}
+            "tab" => {
+                let slots: Vec<String> = self
+                    .shown_group()
+                    .map(|g| g.layout.sessions())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|s| skiff_core::group::is_slot(s))
+                    .collect();
+                if let Some(at) = slots.iter().position(|s| s == slot) {
+                    let next = (at + if shift { slots.len() - 1 } else { 1 }) % slots.len();
+                    self.slot_lit = 0;
+                    self.keys = Keys::Slot(slots[next].clone());
+                }
+            }
+            "delete" => self.remove_slot(slot),
+            _ => return false,
+        }
+        true
+    }
+
+    /// The room of a pane of the group on screen, from the window's size.
+    fn slot_room(&self, slot: &str, window: &Window) -> (f32, f32) {
+        let (w, h) = self.area_size(window);
+        fn find(l: &Layout, id: &str, w: f32, h: f32) -> Option<(f32, f32)> {
+            match l {
+                Layout::Pane { session } => (session == id).then_some((w, h)),
+                Layout::Split { dir, ratio, a, b } => {
+                    let (aw, ah) = if *dir == SplitDir::Row {
+                        ((w * *ratio as f32).round(), h)
+                    } else {
+                        (w, (h * *ratio as f32).round())
+                    };
+                    let (bw, bh) = if *dir == SplitDir::Row {
+                        (w - aw, h)
+                    } else {
+                        (w, h - ah)
+                    };
+                    find(a, id, aw, ah).or_else(|| find(b, id, bw, bh))
+                }
+            }
+        }
+        self.shown_group()
+            .and_then(|g| find(&g.layout, slot, w, h))
+            .unwrap_or((w, h))
+    }
+
+    /// The room the panes have: the window without the chrome a mode hides.
+    fn area_size(&self, window: &Window) -> (f32, f32) {
+        let v = window.viewport_size();
+        let (w, h) = (f32::from(v.width), f32::from(v.height));
+        if self.modes_on() {
+            (w, h)
+        } else {
+            ((w - 284.).max(0.), (h - 80.).max(0.))
         }
     }
 
@@ -781,7 +1086,7 @@ impl Workspace {
                     let icon = svg()
                         .path(icons::path(kind))
                         .size(px(14.))
-                        .text_color(rgb(icons::agent_color(kind)));
+                        .text_color(rgb(t.ink(icons::agent_color(kind))));
                     let key = if i < 9 {
                         (i + 1).to_string()
                     } else {
@@ -964,6 +1269,69 @@ impl Workspace {
     }
 }
 
+/// The tile grid of an empty pane.
+struct SlotFit {
+    cols: usize,
+    rows: usize,
+    height: f32,
+    short: bool,
+    icon: f32,
+}
+
+/// `fitSlot` of canvas.ts: the columns for the pane's size. Every choice
+/// shows without a scroll where it can, and a tile holds its name on one
+/// line. Of the splits that fit, the one with the most nearly square tiles
+/// and the fewest empty cells wins. `longest`: the longest name, in characters.
+fn fit_slot(n: usize, w: f32, h: f32, longest: f32) -> SlotFit {
+    const TILE_MAX: f32 = 150.;
+    const TILE_FULL: f32 = 80.;
+    const TILE_SHORT: f32 = 40.;
+    // JetBrains Mono: 0.6em a character, at 11px in a short tile and 12px in a full one.
+    let short_w = longest * 6.6 + 51.;
+    let full_w = longest * 7.2 + 17.;
+    let mut best: Option<(SlotFit, f32)> = None;
+    for cols in 1..=n.max(1) {
+        let rows = n.div_ceil(cols);
+        let tile_w = (w - (cols as f32 - 1.)) / cols as f32;
+        let tile_h = ((h - rows as f32) / rows as f32).min(TILE_MAX).floor();
+        let short = tile_h < TILE_FULL;
+        if tile_h < TILE_SHORT || tile_w < if short { short_w } else { full_w } {
+            continue;
+        }
+        let cost = (tile_w / tile_h / 1.25).ln().abs()
+            + (rows * cols - n) as f32 / n as f32
+            + if short { 2. } else { 0. };
+        if best.as_ref().is_none_or(|b| cost < b.1) {
+            let icon = if short {
+                16.
+            } else {
+                (tile_h * 0.3).clamp(20., 36.).round()
+            };
+            best = Some((
+                SlotFit {
+                    cols,
+                    rows,
+                    height: tile_h,
+                    short,
+                    icon,
+                },
+                cost,
+            ));
+        }
+    }
+    best.map(|b| b.0).unwrap_or_else(|| {
+        // Nothing fits: short tiles, as many columns as hold a name, and the pane scrolls.
+        let cols = (((w + 1.) / (short_w + 1.)).floor() as usize).clamp(1, n.max(1));
+        SlotFit {
+            cols,
+            rows: n.div_ceil(cols),
+            height: TILE_SHORT,
+            short: true,
+            icon: 16.,
+        }
+    })
+}
+
 /// `progressOf` of programStatus.ts: the program's progress while it works.
 fn progress_of(s: &skiff_core::session::SessionInfo) -> Option<u8> {
     let p = s.program_status.as_ref()?;
@@ -1052,7 +1420,10 @@ impl Render for Workspace {
         let alone = self.maximized.as_deref().and_then(|id| self.find(id));
         let area = match (alone, self.shown_group(), self.active_index()) {
             (Some(i), ..) => self.pane(i, cx),
-            (None, Some(g), _) => self.layout(&g.layout.clone(), cx),
+            (None, Some(g), _) => {
+                let (w, h) = self.area_size(window);
+                self.layout(&g.layout.clone(), w, h, cx)
+            }
             (None, None, Some(i)) => self.pane(i, cx),
             (None, None, None) => div().size_full().bg(rgb(t.bg_deep)).into_any_element(),
         };

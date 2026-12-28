@@ -51,6 +51,24 @@ impl Workspace {
         self.kbd && self.keys == Keys::Tree && self.current.as_deref() == Some(key)
     }
 
+    /// The session's pane is the focused one of the view on screen.
+    fn on_screen(&self, id: &str) -> bool {
+        self.active.as_deref() == Some(id)
+            && self
+                .shown_group()
+                .is_none_or(|g| g.layout.sessions().iter().any(|s| s == id))
+    }
+
+    /// `byStart`: sessions in the order they started.
+    fn by_start(&self, list: &mut [usize]) {
+        list.sort_by(|&a, &b| {
+            let (a, b) = (&self.screens[a].info, &self.screens[b].info);
+            a.started_at
+                .cmp(&b.started_at)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+    }
+
     /// A row joins the list that Ctrl+Shift+Up and Down step through.
     fn note_row(&self, key: &str) {
         self.rows.borrow_mut().push(key.to_owned());
@@ -73,7 +91,11 @@ impl Workspace {
         let mut placed_groups: Vec<(usize, usize, &Group)> = Vec::new();
         let mut other_groups: Vec<&Group> = Vec::new();
         for g in &self.connection.groups {
-            if g.layout.sessions().iter().all(|id| self.find(id).is_none()) {
+            if g.layout
+                .sessions()
+                .iter()
+                .all(|id| self.find(id).is_none() && !skiff_core::group::is_slot(id))
+            {
                 continue;
             }
             match self.group_place(g) {
@@ -120,12 +142,13 @@ impl Workspace {
         }
 
         // Sessions in no project: the Other section.
-        let other: Vec<usize> = (0..self.screens.len())
+        let mut other: Vec<usize> = (0..self.screens.len())
             .filter(|&i| {
                 let s = &self.screens[i].info;
                 self.session_place(s).is_none() && !grouped.contains(&s.id) && !self.has_own_row(s)
             })
             .collect();
+        self.by_start(&mut other);
         if !other.is_empty() || !other_groups.is_empty() {
             list = list.child(self.head("other-head", "Other", false, cx));
             for g in other_groups {
@@ -214,7 +237,7 @@ impl Workspace {
         let bare = bare_worktree(p);
         let wts = worktrees(p);
         let sessions_in = |wi: usize| -> Vec<usize> {
-            (0..self.screens.len())
+            let mut list: Vec<usize> = (0..self.screens.len())
                 .filter(|&i| {
                     let s = &self.screens[i].info;
                     !grouped.contains(&s.id)
@@ -223,7 +246,9 @@ impl Workspace {
                             .session_place(s)
                             .is_some_and(|pl| pl.project == pi && pl.worktree == wi)
                 })
-                .collect()
+                .collect();
+            self.by_start(&mut list);
+            list
         };
         let skipper = self.skipper_of(&p.name);
         let has_children = !bare
@@ -363,6 +388,7 @@ impl Workspace {
                 } else if has_children && this.folds.contains(&k) {
                     this.folds.remove(&k);
                 }
+                this.selected_project = k.strip_prefix("project:").map(str::to_owned);
                 this.current = Some(k);
                 this.keys = Keys::Tree;
                 cx.notify();
@@ -409,6 +435,7 @@ impl Workspace {
         let ringed = self.ringed(&key);
         let group_name = SharedString::from(format!("wt-{key}"));
         let (cwd, title, project) = (w.path.clone(), crate::start_in(w), p.name.clone());
+        let row_project = p.name.clone();
         let live = self.live();
         div()
             .id(SharedString::from(format!("wt:{key}")))
@@ -480,6 +507,7 @@ impl Workspace {
                     })),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
+                this.selected_project = Some(row_project.clone());
                 this.current = Some(key.clone());
                 this.keys = Keys::Tree;
                 cx.notify();
@@ -554,7 +582,7 @@ impl Workspace {
         let current = self.current.as_deref() == Some(format!("session:{id}").as_str());
         self.note_row(&format!("session:{id}"));
         let ringed = self.ringed(&format!("session:{id}"));
-        let on_screen = self.active.as_deref() == Some(id.as_str());
+        let on_screen = self.on_screen(&id);
         let waiting = s.state == SessionState::Waiting;
         let done = s.state == SessionState::Done;
         let kind = icons::agent_kind(s);
@@ -604,7 +632,7 @@ impl Workspace {
                 .size(px(14.))
                 .flex_none()
                 .text_color(rgba_of(
-                    icons::agent_color(kind),
+                    t.ink(icons::agent_color(kind)),
                     if done { 0.5 } else { 1. },
                 )),
         )
@@ -642,7 +670,7 @@ impl Workspace {
         let current = self.current.as_deref() == Some(format!("session:{id}").as_str());
         self.note_row(&format!("session:{id}"));
         let ringed = self.ringed(&format!("session:{id}"));
-        let on_screen = self.active.as_deref() == Some(id.as_str());
+        let on_screen = self.on_screen(&id);
         let waiting = s.state == SessionState::Waiting;
         let kind = icons::agent_kind(s);
         let (height, face) = if admiral {
@@ -690,7 +718,7 @@ impl Workspace {
             row.hover(|st| st.bg(t.hover()))
         };
         let row = row.when(ringed, |d| d.border_t_1().border_b_1());
-        let color = icons::agent_color(kind);
+        let color = t.ink(icons::agent_color(kind));
         row.child(
             div()
                 .size(px(face))
