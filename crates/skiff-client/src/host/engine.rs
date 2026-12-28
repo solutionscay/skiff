@@ -25,6 +25,7 @@ const EVENT_QUEUE: usize = 256;
 pub(super) type Reply = Result<Response, Error>;
 pub(super) struct Shared {
     pub(super) failure: Option<Error>,
+    pub(super) retired: bool,
     pub(super) pending: HashMap<u64, oneshot::Sender<Reply>>,
     pub(super) events: Option<broadcast::Sender<Event>>,
 }
@@ -80,6 +81,7 @@ impl Engine {
         let state = Arc::new(State {
             inner: Mutex::new(Shared {
                 failure: None,
+                retired: false,
                 pending: HashMap::new(),
                 events: Some(events),
             }),
@@ -168,6 +170,32 @@ impl Engine {
     }
 
     pub(super) async fn request(&self, request: Request, max_pending: usize, max_frame: usize) -> Reply {
+        // A full pending table and a busy Host share one retry budget per page.
+        let mut delays = [25, 50, 100, 200, 400].into_iter();
+        let deadline = tokio::time::Instant::now() + self.timeout;
+        tokio::time::timeout_at(deadline, async {
+            loop {
+                let result = self.request_once(&request, max_pending, max_frame).await;
+                if !matches!(request, Request::FileList { .. })
+                    || !matches!(result, Err(Error::HostBusy))
+                    || self.next.load(Ordering::Relaxed) == u64::MAX
+                {
+                    return result;
+                }
+                let Some(ms) = delays.next() else {
+                    return result;
+                };
+                tokio::time::sleep(Duration::from_millis(ms)).await;
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(Error::TimedOut);
+                }
+            }
+        })
+        .await
+        .map_err(|_| Error::TimedOut)?
+    }
+
+    async fn request_once(&self, request: &Request, max_pending: usize, max_frame: usize) -> Reply {
         let id = self
             .next
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
@@ -191,6 +219,9 @@ impl Engine {
             if let Some(error) = &s.failure {
                 return Err(error.clone());
             }
+            if s.retired && matches!(request, Request::FileList { .. }) {
+                return Err(Error::TransportLost);
+            }
             if s.pending.len() >= max_pending {
                 return Err(Error::HostBusy);
             }
@@ -200,15 +231,11 @@ impl Engine {
             state: self.state.clone(),
             id,
         };
-        let result = tokio::time::timeout(self.timeout, async {
-            self.tx
-                .send((id, true, line))
-                .await
-                .map_err(|_| Error::TransportLost)?;
-            rx.await.map_err(|_| Error::TransportLost)?
-        })
-        .await
-        .map_err(|_| Error::TimedOut)??;
+        self.tx
+            .send((id, true, line))
+            .await
+            .map_err(|_| Error::TransportLost)?;
+        let result = rx.await.map_err(|_| Error::TransportLost)??;
         if !request.accepts(&result) {
             let error = Error::MalformedContract {
                 message: "reply does not match request".into(),

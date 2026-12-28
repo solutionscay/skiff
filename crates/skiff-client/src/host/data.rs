@@ -23,7 +23,7 @@ use tokio::{net::UnixStream, sync::broadcast};
 use super::{
     local::HostSelection,
     ssh::{self, SshForward, SshOptions, SshTarget},
-    HostConnection,
+    Backend, HostConnection,
 };
 
 mod requests;
@@ -76,6 +76,15 @@ pub struct DataPlane {
     /// This Mac's service, by the socket's peer credentials. Never set for
     /// a remote Host: the forward's peer is `ssh`.
     pid: Option<u32>,
+}
+
+impl Drop for DataPlane {
+    fn drop(&mut self) {
+        // A listing in backoff can still hold the old connection after a Host switch.
+        if let Backend::Wire(engine) = &self.connection.backend {
+            engine.state.inner.lock().unwrap().retired = true;
+        }
+    }
 }
 
 /// A data-plane invalidation. Events are only hints: a gap always requires

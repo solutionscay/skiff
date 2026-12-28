@@ -193,6 +193,64 @@ async fn snapshot_can_precede_subscribe_reply_and_bytes_and_writes_stay_ordered(
 }
 
 #[tokio::test(start_paused = true)]
+async fn file_list_recovers_from_saturation_and_retries_only_busy_within_deadline() {
+    use skiff_client::host::data::{file_list, file_list_page};
+    use tokio::time::{timeout, Instant};
+
+    let mut h = hello();
+    h.capabilities.push(Capability::files());
+    h.limits.max_in_flight = 1;
+    let (connection, mut peer) = connect(h, None).await;
+    let c = connection.unwrap();
+
+    // Occupy the only slot. The same page must complete after it opens.
+    let (agents, page, ()) = tokio::join!(
+        biased;
+        c.request(Request::AgentList),
+        file_list_page(&c, "tree", "src", true, Some(42)),
+        async {
+            let held = peer.request().await;
+            assert_eq!(held.request, Request::AgentList);
+            assert!(timeout(Duration::from_millis(40), peer.request()).await.is_err());
+            peer.reply(held.id, Ok(Response::Agents { agents: vec![] })).await;
+            let first = peer.request().await;
+            assert!(matches!(first.request, Request::FileList { cursor: Some(42), .. }));
+            peer.reply(first.id, Err(Error::HostBusy)).await;
+            let retry = peer.request().await;
+            assert_eq!(retry.request, first.request);
+            assert_ne!(retry.id, first.id);
+            let listing = HostListing { entries: vec![], truncated: false, next: None };
+            peer.reply(retry.id, Ok(Response::Files { listing })).await;
+        }
+    );
+    agents.unwrap();
+    page.unwrap();
+
+    let start = Instant::now();
+    let mut attempts = 0;
+    let result = tokio::select! {
+        result = file_list(&c, "tree", "", false) => result,
+        _ = async {
+            loop {
+                let ask = peer.request().await;
+                attempts += 1;
+                peer.reply(ask.id, Err(Error::HostBusy)).await;
+            }
+        } => unreachable!(),
+    };
+    assert_eq!(result, Err(Error::HostBusy));
+    assert_eq!(attempts, 6);
+    assert!(start.elapsed() < Duration::from_secs(1));
+
+    let denied = Error::Permission { message: "denied".into() };
+    let (result, ()) = tokio::join!(file_list(&c, "tree", "", false), async {
+        let ask = peer.request().await;
+        peer.reply(ask.id, Err(denied.clone())).await;
+    });
+    assert_eq!(result, Err(denied));
+}
+
+#[tokio::test(start_paused = true)]
 async fn cancellation_stall_and_timeout_remove_pending_slots() {
     let mut h = hello();
     h.limits.max_in_flight = 1;
