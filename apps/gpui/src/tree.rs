@@ -134,6 +134,23 @@ impl Workspace {
                 },
             }
         }
+        if self.projects.is_empty() {
+            // `.note-row`: the one line of an empty tree.
+            list = list.child(
+                div()
+                    .min_h(px(40.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .px(px(16.))
+                    .py(px(10.))
+                    .border_b_1()
+                    .border_color(rgb(t.rule))
+                    .text_size(px(12.))
+                    .text_color(rgb(t.text_3))
+                    .child("No projects"),
+            );
+        }
         for (fleet, projects) in sections {
             if let Some(name) = &fleet {
                 list = list.child(self.head(

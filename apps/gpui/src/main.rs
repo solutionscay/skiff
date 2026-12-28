@@ -1,4 +1,5 @@
 mod daemon;
+mod face;
 mod icons;
 mod input;
 mod launch;
@@ -66,7 +67,12 @@ pub struct Workspace {
     app_term: TermColors,
     /// Each project's theme id, and the themes in use by id.
     project_themes: HashMap<String, String>,
-    themes: HashMap<String, (Tokens, TermColors)>,
+    themes: HashMap<String, (Tokens, TermColors, String)>,
+    /// The app theme's signature color, for the faces.
+    app_signature: String,
+    /// Each Skipper's face choice by scope, and the faces drawn so far.
+    avatars: HashMap<String, (u32, Option<String>)>,
+    faces: std::cell::RefCell<HashMap<String, std::sync::Arc<Image>>>,
     focus: FocusHandle,
     face: Font,
     width: Pixels,
@@ -78,6 +84,8 @@ pub struct Workspace {
     /// `S.selectedProject`: the project of the last focused pane or picked
     /// project row. The app wears its theme.
     selected_project: Option<String>,
+    /// The project added last, until a session starts: the welcome page names it.
+    just_added: Option<String>,
     /// The side panel shows the Skippers list in place of the tree.
     skippers_view: bool,
     /// The agent that Settings names for the Skiff agent.
@@ -205,9 +213,12 @@ impl Workspace {
             agents: None,
             folds: HashSet::new(),
             menu: None,
-            tokens: theme::tokens(&app),
-            app_tokens: theme::tokens(&app),
-            app_term: theme::term_colors(&app),
+            tokens: app.as_ref().map_or(theme::HARBOR, theme::tokens),
+            app_tokens: app.as_ref().map_or(theme::HARBOR, theme::tokens),
+            app_term: theme::term_colors(app.as_ref().unwrap_or(&theme::default_theme())),
+            app_signature: theme::signature(app.as_ref().unwrap_or(&theme::default_theme())),
+            avatars: HashMap::new(),
+            faces: Default::default(),
             project_themes: HashMap::new(),
             themes: HashMap::new(),
             focus,
@@ -219,6 +230,7 @@ impl Workspace {
             socket: launch.socket.display().to_string(),
             mode: launch.mode,
             selected_project: None,
+            just_added: None,
             skippers_view: false,
             agent_pick: None,
             admiral_wanted: false,
@@ -250,8 +262,14 @@ impl Workspace {
         if !self.themes.contains_key(id)
             && let Some(t) = theme::find(id)
         {
-            self.themes
-                .insert(id.to_owned(), (theme::tokens(&t), theme::term_colors(&t)));
+            self.themes.insert(
+                id.to_owned(),
+                (
+                    theme::tokens(&t),
+                    theme::term_colors(&t),
+                    theme::signature(&t),
+                ),
+            );
         }
     }
 
@@ -381,6 +399,10 @@ impl Workspace {
                 self.error = Some(message)
             }
             Update::Agents(a) => self.agents = Some(a),
+            Update::Avatars(a) => {
+                self.avatars = a;
+                self.faces.borrow_mut().clear();
+            }
             Update::Names(main, word, agent) => {
                 self.main_name = main;
                 self.skipper_word = word;
@@ -411,6 +433,12 @@ impl Workspace {
                 {
                     self.folds.remove(&format!("project:{}", p.name));
                     self.current = Some(format!("project:{}", p.name));
+                    // The new project is where we are: its welcome page shows.
+                    self.selected_project = Some(p.name.clone());
+                    self.just_added = Some(p.name.clone());
+                    self.active = None;
+                    self.group = None;
+                    self.keys = Keys::Tree;
                 }
             }
             Update::Groups(groups) => {
@@ -436,6 +464,7 @@ impl Workspace {
             }
             Update::Open(info, group) => {
                 let id = info.id.clone();
+                self.just_added = None;
                 self.upsert(*info);
                 if let Some(g) = group {
                     self.group = Some(g.id.clone());

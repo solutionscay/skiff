@@ -122,8 +122,9 @@ fn readable(c: u32, on: &[u32], ratio: f64) -> u32 {
         .unwrap_or(end)
 }
 
-/// The app theme id: Settings › Appearance in `client.toml`, else the default.
-pub fn app_theme(client_toml: Option<std::path::PathBuf>) -> TerminalTheme {
+/// The app theme: Settings › Appearance in `client.toml`. `None`: no theme
+/// is set, and the app wears Harbor, the colors of `styles/tokens.css`.
+pub fn app_theme(client_toml: Option<std::path::PathBuf>) -> Option<TerminalTheme> {
     let id = client_toml
         .filter(|p| p.exists())
         .and_then(|p| std::fs::read_to_string(p).ok())
@@ -133,12 +134,45 @@ pub fn app_theme(client_toml: Option<std::path::PathBuf>) -> TerminalTheme {
                 .get("theme")?
                 .as_str()
                 .map(str::to_owned)
-        })
-        .unwrap_or_else(|| DEFAULT_THEME.to_owned());
+        })?;
     find(&id)
-        .or_else(|| find(DEFAULT_THEME))
-        .expect("the default theme is bundled")
 }
+
+/// The default theme, for terminals that no theme is set for.
+pub fn default_theme() -> TerminalTheme {
+    find(DEFAULT_THEME).expect("the default theme is bundled")
+}
+
+/// `signatureColor`: a theme's main color, else its foreground.
+pub fn signature(t: &TerminalTheme) -> String {
+    t.main_color.clone().unwrap_or_else(|| t.foreground.clone())
+}
+
+/// Harbor: the stylesheet's own colors, before any theme.
+pub const HARBOR: Tokens = Tokens {
+    bg: 0x0f1216,
+    bg_deep: 0x0b0e12,
+    bg_panel: 0x13171c,
+    bg_raised: 0x1b2129,
+    rule: 0x232a33,
+    rule_strong: 0x2f3742,
+    frame: 0x0b0e12,
+    head: 0x0f1217,
+    item: 0x13171c,
+    sel_bar: 0xe6e8eb,
+    text: 0xe6e8eb,
+    text_2: 0xc3c9d1,
+    text_3: 0x9aa3ae,
+    text_dim: 0x7d8794,
+    working: 0x6b9cff,
+    waiting: 0xffb454,
+    waiting_text: 0xffcf8a,
+    waiting_bg: 0x2a1f0e,
+    done: 0x9aa3ae,
+    error: 0xff8a80,
+    project_default: 0xb69cff,
+    light: false,
+};
 
 pub fn find(id: &str) -> Option<TerminalTheme> {
     skiff_core::theme::list().into_iter().find(|t| t.id == id)

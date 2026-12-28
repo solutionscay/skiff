@@ -3,8 +3,9 @@
 //! `workspace/skipperRows.ts`, `workspace/skippersView.ts`,
 //! `styles/skippers.css` and `styles/tabs.css` draw them.
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px, rgb, svg,
+    AnyElement, Context, FontWeight, Image, ImageFormat, InteractiveElement, IntoElement,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, div, img,
+    prelude::FluentBuilder, px, rgb, svg,
 };
 use skiff_core::{
     project::AgentInfo,
@@ -101,29 +102,67 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// A Skipper's face, `size` px. `scope`: `None` for the Skiff agent, else
-    /// the project name or `fleet:<name>`.
+    /// The signature color of the theme a Skipper's pane wears: its
+    /// session theme, else its project's, else the app's.
+    fn face_theme(&self, scope: Option<&str>) -> &str {
+        let session = match scope {
+            None => self.admiral(),
+            Some(scope) => self.skipper_of(scope),
+        }
+        .map(|i| &self.screens[i].info);
+        let project = match session {
+            Some(s) => self
+                .session_place(s)
+                .map(|pl| self.projects[pl.project].name.as_str()),
+            None => scope,
+        };
+        session
+            .and_then(|s| s.theme.as_ref())
+            .or_else(|| self.project_themes.get(project?))
+            .and_then(|id| self.themes.get(id))
+            .map_or(self.app_signature.as_str(), |t| t.2.as_str())
+    }
+
+    /// A Skipper's face, `size` px: the generated avatar of its own folder,
+    /// else the one its name gives. `scope`: `None` for the Skiff agent, else
+    /// the project name or `fleet:<name>`. The picture has a margin for fur
+    /// and shadows, so it is drawn twice the face's size around it.
     pub fn face(&self, scope: Option<&str>, size: f32) -> AnyElement {
-        let t = self.tokens;
-        let color = self
-            .project_color(scope.and_then(|name| self.projects.iter().find(|p| p.name == name)));
-        let _ = scope;
+        use crate::face;
+        let name = scope.unwrap_or("Admiral");
+        let choice = self.avatars.get(scope.unwrap_or_default());
+        let stored = choice.and_then(|c| c.1.as_deref());
+        let color = face::avatar_color(name, stored, Some(self.face_theme(scope)));
+        let seed = choice.map(|c| c.0);
+        let key = format!("{name}\0{seed:?}\0{color}\0{size}");
+        let image = self
+            .faces
+            .borrow_mut()
+            .entry(key)
+            .or_insert_with(|| {
+                let svg = match scope {
+                    None => face::admiral_svg(seed, &color, face::Finish::DEFAULT),
+                    Some(scope) => face::skipper_svg(scope, seed, &color, face::Finish::DEFAULT),
+                };
+                std::sync::Arc::new(Image::from_bytes(
+                    ImageFormat::Svg,
+                    for_gpui(&svg, size).into_bytes(),
+                ))
+            })
+            .clone();
+        let scale = face::VIEW_SIDE / face::FACE_SIDE;
+        let margin = size * face::VIEW_MARGIN / face::FACE_SIDE;
         div()
             .size(px(size))
             .flex_none()
-            .rounded(px(size / 4.))
-            .bg(rgba_of(color, 0.85))
-            .flex()
-            .items_center()
-            .justify_center()
+            .relative()
             .child(
-                div()
-                    .w(px(size * 0.6))
-                    .h(px(size * 0.22))
-                    .rounded(px(size * 0.1))
-                    .bg(rgb(0x192230)),
+                img(image)
+                    .absolute()
+                    .left(px(-margin))
+                    .top(px(-margin))
+                    .size(px(size * scale)),
             )
-            .border_color(rgb(t.rule))
             .into_any_element()
     }
 
@@ -500,4 +539,50 @@ impl Workspace {
             }))
             .into_any_element()
     }
+}
+
+/// How much finer than its number the fur's noise is drawn. The desktop
+/// app's web view draws the noise for each pixel of its 256px picture, four
+/// to a face unit; resvg draws it for each unit.
+const NOISE: f32 = 4.;
+
+/// A face's SVG as GPUI 0.2 needs it. The picture is drawn at twice the size
+/// it shows at, so its fur stays soft. GPUI reads an SVG picture's red and
+/// blue the other way round, so one filter over the whole face swaps them.
+fn for_gpui(svg: &str, size: f32) -> String {
+    let side = (size * 4.).round();
+    let svg = svg.replacen(
+        "width=\"64\" height=\"64\"",
+        &format!("width=\"{side}\" height=\"{side}\""),
+        1,
+    );
+    // Every `baseFrequency`, one or two numbers, times NOISE.
+    let mut out = String::with_capacity(svg.len() + 256);
+    let mut rest = svg.as_str();
+    const KEY: &str = "baseFrequency=\"";
+    while let Some(at) = rest.find(KEY) {
+        let (head, tail) = rest.split_at(at + KEY.len());
+        out.push_str(head);
+        let end = tail.find('"').unwrap_or(0);
+        let scaled: Vec<String> = tail[..end]
+            .split_whitespace()
+            .map(|n| {
+                n.parse::<f32>()
+                    .map_or(n.to_owned(), |v| (v * NOISE).to_string())
+            })
+            .collect();
+        out.push_str(&scaled.join(" "));
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    let Some(open) = out.find('>').map(|i| i + 1) else {
+        return out;
+    };
+    let Some(close) = out.rfind("</svg>") else {
+        return out;
+    };
+    let swap = "<filter id=\"gpui-swap\" filterUnits=\"userSpaceOnUse\" x=\"-16\" y=\"-16\" width=\"64\" height=\"64\" color-interpolation-filters=\"sRGB\"><feColorMatrix type=\"matrix\" values=\"0 0 1 0 0 0 1 0 0 0 1 0 0 0 0 0 0 0 1 0\"/></filter><g filter=\"url(#gpui-swap)\">";
+    out.insert_str(close, "</g>");
+    out.insert_str(open, swap);
+    out
 }

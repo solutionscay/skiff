@@ -739,6 +739,190 @@ impl Workspace {
         self.start(cwd, None, Some(dir));
     }
 
+    /// A standard button of the welcome page: an icon and a word in mono, on a faint fill.
+    fn welcome_button(
+        &self,
+        id: impl Into<SharedString>,
+        icon: Option<&'static str>,
+        word: String,
+    ) -> Stateful<Div> {
+        let t = self.tokens;
+        let mut pressed = t.btn_fill();
+        pressed.a = 0.14;
+        div()
+            .id(id.into())
+            .h(px(HEAD))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(20.))
+            .rounded(px(6.))
+            .cursor_pointer()
+            .bg(t.btn_fill())
+            .hover(move |s| s.bg(pressed))
+            .font_family("JetBrains Mono")
+            .text_size(px(13.))
+            .text_color(rgb(t.text))
+            .children(icon.map(|kind| {
+                svg()
+                    .path(icons::path(kind))
+                    .size(px(14.))
+                    .flex_none()
+                    .text_color(rgb(t.ink(icons::agent_color(kind))))
+            }))
+            .child(word)
+    }
+
+    /// `renderWelcome`: what the terminal area shows with no pane. First run:
+    /// add a project, or start the Skiff agent. A project with nothing on
+    /// screen: start an agent in its main worktree.
+    fn welcome(&self, cx: &Context<Self>) -> AnyElement {
+        let t = self.tokens;
+        let title = |d: Div| d.text_size(px(22.)).font_weight(FontWeight::BOLD);
+        let text = |d: Div| {
+            d.max_w(px(420.))
+                .text_size(px(14.))
+                .line_height(px(21.))
+                .text_color(rgb(t.text_3))
+        };
+        let no_agent = self
+            .agents
+            .as_ref()
+            .is_some_and(|a| !a.iter().any(|a| a.enabled));
+        let no_agent_line = || {
+            div()
+                .max_w(px(420.))
+                .text_size(px(12.))
+                .line_height(px(18.))
+                .text_color(rgb(t.error))
+                .child("No agent is on PATH.")
+        };
+        let mut bx = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(16.))
+            .bg(rgb(t.bg_deep))
+            .text_center();
+        let project = self.current_project().map(|pi| &self.projects[pi]);
+        let main = project.and_then(|p| {
+            p.worktrees
+                .iter()
+                .find(|w| w.is_main)
+                .or(p.worktrees.first())
+        });
+        if self.projects.is_empty() && !self.live() {
+            let hover = crate::theme::mix(t.text, t.bg, 0.14);
+            let add = div()
+                .id("welcome-add")
+                .h(px(HEAD))
+                .flex()
+                .items_center()
+                .px(px(20.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .bg(rgb(t.text))
+                .hover(move |s| s.bg(rgb(hover)))
+                .text_size(px(14.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(t.bg))
+                .child("Add project")
+                .on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
+                    this.open_menu(Menu::AddProject, e.position());
+                    cx.notify();
+                }));
+            bx = bx
+                .child(title(div()).child("Add your first project"))
+                .child(text(div()).child(
+                    "Pick a folder. Skiff runs agents in it. In a git repository, it also lists the worktrees.",
+                ));
+            if no_agent {
+                bx = bx.child(add).child(no_agent_line());
+            } else {
+                let kind = self
+                    .admiral_choice()
+                    .map_or("other", |a| icons::agent_id_kind(&a.id, &a.command));
+                let agent = self
+                    .welcome_button("welcome-agent", Some(kind), self.main_name.clone())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_crew(None);
+                        cx.notify();
+                    }));
+                bx = bx.child(div().flex().child(add).child(agent)).child(
+                    div()
+                        .max_w(px(420.))
+                        .text_size(px(12.))
+                        .line_height(px(18.))
+                        .text_color(rgb(t.text_dim))
+                        .child(format!(
+                            "{} starts and tracks agents for you.",
+                            self.main_name
+                        )),
+                );
+            }
+        } else if let (Some(p), Some(w)) = (project, main)
+            && !self.live()
+        {
+            let pc = self.project_color(Some(p));
+            let name = div().text_color(rgb(pc)).child(p.name.clone());
+            let ready = self.just_added.as_deref() == Some(p.name.as_str());
+            let branch = w
+                .branch
+                .clone()
+                .unwrap_or_else(|| crate::base_name(&w.path));
+            let folder = p.kind == skiff_core::project::ProjectKind::Folder;
+            bx = bx.child(
+                title(div())
+                    .flex()
+                    .gap(px(6.))
+                    .child(name)
+                    .when(ready, |d| d.child("is ready")),
+            );
+            bx = if no_agent {
+                bx.child(no_agent_line())
+            } else {
+                bx.child(
+                    text(div())
+                        .flex()
+                        .flex_wrap()
+                        .justify_center()
+                        .gap(px(4.))
+                        .child("Start an agent in")
+                        .child(
+                            div()
+                                .font_family("JetBrains Mono")
+                                .child(format!("{branch}{}", if folder { "." } else { "," })),
+                        )
+                        .when(!folder, |d| d.child("or make a worktree for a task first.")),
+                )
+            };
+            let mut actions = div().flex().gap(px(8.));
+            for (i, c) in self.launch_choices().into_iter().enumerate() {
+                let (kind, word) = match c {
+                    None => ("shell", "shell".to_owned()),
+                    Some(a) => (icons::agent_id_kind(&a.id, &a.command), a.id.clone()),
+                };
+                let cwd = w.path.clone();
+                actions = actions.child(
+                    self.welcome_button(format!("welcome-start-{i}"), Some(kind), word)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let choice = this.launch_choices().get(i).map(|c| c.cloned());
+                            if let Some(agent) = choice {
+                                this.start(cwd.clone(), agent, None);
+                            }
+                            cx.notify();
+                        })),
+                );
+            }
+            bx = bx.child(actions);
+        } else {
+            bx = bx.child(text(div()).child("No session. Press + on a worktree to start one."));
+        }
+        bx.into_any_element()
+    }
+
     /// `w` and `h`: the room the layout has, for the tiles of an empty pane.
     fn layout(&self, layout: &Layout, w: f32, h: f32, cx: &Context<Self>) -> AnyElement {
         let t = self.tokens;
@@ -1425,7 +1609,7 @@ impl Render for Workspace {
                 self.layout(&g.layout.clone(), w, h, cx)
             }
             (None, None, Some(i)) => self.pane(i, cx),
-            (None, None, None) => div().size_full().bg(rgb(t.bg_deep)).into_any_element(),
+            (None, None, None) => self.welcome(cx),
         };
         let menu = self.menu_view(cx);
         div()

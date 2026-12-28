@@ -56,6 +56,8 @@ pub enum Update {
     /// The event stream lagged: the whole list again.
     Sessions(Vec<SessionInfo>),
     Added(PathBuf),
+    /// Each Skipper's face from its own folder, by scope: the seed and the picked color.
+    Avatars(std::collections::HashMap<String, (u32, Option<String>)>),
     Error(String),
 }
 
@@ -142,6 +144,9 @@ async fn projects(tx: &Sender<Update>, inventory: PathBuf, live: bool) {
         )
     })
     .await;
+    if let Ok(Ok(faces)) = tokio::task::spawn_blocking(avatars).await {
+        let _ = tx.send(Update::Avatars(faces)).await;
+    }
     if let Ok((main, word, agent)) = names {
         let _ = tx.send(Update::Names(main, word, agent)).await;
     }
@@ -173,6 +178,48 @@ async fn projects(tx: &Sender<Update>, inventory: PathBuf, live: bool) {
         Err(e) => Update::Error(e.to_string()),
     };
     let _ = tx.send(update).await;
+}
+
+/// `skipper_avatars` of the desktop app, read only: `avatar = "gen:N"` and
+/// `color` in the Skiff agent's folder, `fleets/<fleet>/` and
+/// `projects/<project>/`. A folder with no file gives no entry.
+fn avatars() -> Result<std::collections::HashMap<String, (u32, Option<String>)>> {
+    use skiff_client::skipper;
+    let cfg = skiff_core::config::load()?;
+    let mut scopes = vec![String::new()];
+    for p in &cfg.projects {
+        scopes.push(p.name.clone());
+        if let Some(f) = &p.fleet {
+            scopes.push(format!("fleet:{f}"));
+        }
+    }
+    let mut out = std::collections::HashMap::new();
+    for scope in scopes {
+        let dir = match (scope.as_str(), scope.strip_prefix("fleet:")) {
+            ("", _) => skipper::folder(&cfg),
+            (_, Some(fleet)) => skipper::fleet_folder(&cfg, fleet),
+            (project, None) => skipper::project_folder(&cfg, project),
+        };
+        let Some(text) = dir
+            .ok()
+            .and_then(|d| std::fs::read_to_string(d.join(skipper::AVATAR_FILE)).ok())
+        else {
+            continue;
+        };
+        let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
+            continue;
+        };
+        let seed = doc
+            .get("avatar")
+            .and_then(|v| v.as_str())
+            .and_then(|v| v.strip_prefix("gen:"))
+            .and_then(|v| v.parse().ok());
+        let color = doc.get("color").and_then(|v| v.as_str()).map(str::to_owned);
+        if let Some(seed) = seed {
+            out.insert(scope, (seed, color));
+        }
+    }
+    Ok(out)
 }
 
 /// Every event besides output: state, title, exit, program changes, new and
