@@ -1,9 +1,8 @@
-/** Project and fleet membership of the open workspace, and the sidebar and tree menu entries that change it. */
+/** Project and fleet membership of the open workspace and the context menu entries that change it. */
 import { S } from "../../app/state";
 import type { Project } from "../../platform/types";
-import { ctxMenu } from "../../ui/contextMenu";
 import type { MenuEntry } from "../../ui/menu";
-import { t, upper } from "../../i18n";
+import { t } from "../../i18n";
 import type { createWorkspaceState } from "./state";
 
 const trimPath = (p: string) => (p.length > 1 ? p.replace(/\/+$/, "") : p);
@@ -15,7 +14,6 @@ export function createMembership(state: ReturnType<typeof createWorkspaceState>,
 }) {
   // ── Add and remove ─────────────────────────────────────────────────────────
 
-  const fleetNames = () => [...new Set(S.projects.map((p) => p.fleet).filter((f): f is string => !!f))];
   const listed = (p: Project) => !!state.doc && state.doc.profile.projects.some((x) => trimPath(x) === trimPath(p.path));
 
   /** Puts a project or fleet in the open workspace, or takes it out, and saves it. */
@@ -84,22 +82,6 @@ export function createMembership(state: ReturnType<typeof createWorkspaceState>,
     dependencies.changed();
   }
 
-  /** In a workspace, Projects + lists Add project first, then hidden fleets and projects. */
-  function projectsPlus(at: HTMLElement, addProject: () => void) {
-    if (!state.doc) return addProject();
-    const r = at.getBoundingClientRect();
-    const fleets = fleetNames().filter((f) => !state.doc!.profile.fleets.includes(f));
-    const hidden = S.projects.filter((p) => !state.shows(p));
-    const entries: MenuEntry[] = [];
-    const hasChoices = fleets.length > 0 || hidden.length > 0;
-    if (hasChoices) entries.push({ head: upper(t("workspace.headSkiff")) });
-    entries.push({ icon: "indicators-plus", label: t("cmd.addProject"), run: addProject });
-    if (hasChoices) entries.push({ head: upper(t("workspace.headAdd")) });
-    for (const f of fleets) entries.push({ icon: "code-group", label: t("menu.fleet", { name: f }), run: () => setIncluded("fleet", f, true) });
-    for (const p of hidden) entries.push({ label: p.fleet ? t("workspace.projectInFleet", { name: p.name, fleet: p.fleet }) : p.name, run: () => setIncluded("project", p.path, true) });
-    ctxMenu.open(r.left, r.bottom, state.workspaceName(), entries);
-  }
-
   /** The workspace items in a project's menu. None in All projects. */
   function projectWorkspaceEntries(p: Project): MenuEntry[] {
     if (!state.doc) return [];
@@ -115,5 +97,5 @@ export function createMembership(state: ReturnType<typeof createWorkspaceState>,
     return [{ icon: "indicators-plus", label: t("workspace.addFleet"), run: () => setIncluded("fleet", name, true) }];
   }
 
-  return { includeAdded, includeNew, keepInView, renameWorkspaceFleet, projectsPlus, projectWorkspaceEntries, fleetWorkspaceEntries };
+  return { includeAdded, includeNew, keepInView, renameWorkspaceFleet, projectWorkspaceEntries, fleetWorkspaceEntries };
 }

@@ -29,7 +29,7 @@ export const ledgerScope = state.ledgerScope;
 export const ledgerAllWork = state.ledgerAllWork;
 export const setLedgerAllWork = state.setLedgerAllWork;
 export const noteSelected = state.noteSelected;
-export const { includeAdded, includeNew, keepInView, renameWorkspaceFleet, projectsPlus, projectWorkspaceEntries, fleetWorkspaceEntries } = membership;
+export const { includeAdded, includeNew, keepInView, renameWorkspaceFleet, projectWorkspaceEntries, fleetWorkspaceEntries } = membership;
 
 /** Says a change to screen readers without moving the keys. */
 function announce(text: string) {

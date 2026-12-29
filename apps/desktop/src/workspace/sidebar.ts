@@ -19,7 +19,7 @@ import { itemKey, listItems } from "../app/keyboard";
 import { DEFAULT_ACCENT, S, selectedWorktree, sessions } from "../app/state";
 import { accent, currentWorktree, place } from "../app/stateQueries";
 import { bareWorktree, fleetKey, hiddenSplit, isOpen, openToFocused, outsideSessions, rollCounts, projectsHidden, sectionKey, treeDrag, treeSections } from "./tree";
-import { renderWorkspaceStatus, shows, workspaceOpen } from "./profile";
+import { renderWorkspaceStatus, shows } from "./profile";
 import { fleetScope, fleetSkipperOf, skiffAgentFolder, syncSkiffAgent } from "../app/skiffAgent";
 import { step, tally } from "../diagnostics/stalls";
 import { t } from "../i18n";
@@ -206,7 +206,7 @@ function drawTree(side: HTMLElement, foreground: boolean) {
     // A lone fleet head has no rows. A lone Projects head keeps its empty box.
     const open = alone ? !sec.fleet : isOpen(sectionKey(sec.fleet));
     const headSig = JSON.stringify([
-      listGeneration(), sec.fleet, open, workspaceOpen(), sec.projects.map((p) => p.name), split?.hidden ?? null, alone,
+      listGeneration(), sec.fleet, open, sec.projects.map((p) => p.name), split?.hidden ?? null, alone,
       open ? null : sec.projects.map((p) => [sig.parts.get(projectBlockKey(p.name)), sig.looks.get(projectBlockKey(p.name)) ?? null]),
       open || !sec.fleet ? null : [fleetSkipperOf(sec.fleet)?.state ?? null, fleetSkipperOf(sec.fleet)?.unread ?? false],
     ]);

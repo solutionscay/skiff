@@ -106,7 +106,7 @@ function app(stored = new Map<string, string>(), loose = ["web", "api"]) {
     "../ui/icons": { icon: () => new El("svg"), chevron: (open: boolean) => new El(open ? "chev" : "chev closed"), plusIcon: () => new El("svg") },
     "./tree": tree, "../app/state": state, "../app/stateQueries": stateQueries, "../app/skiffAgent": skiffAgent, "./model": model,
     "../app/renderRequest": { render: () => rendered++ },
-    "./profile": { workspaceOpen: () => false, shows: () => true, projectsPlus: () => added++ },
+    "../app/panels": { addProject: { open: () => added++ } },
   }), { ...globals, document: { activeElement: null } }, "\nexports.sectionHead = sectionHead;");
   const projectsSec = () => tree.treeSections()[0];
   const head = () => sidebar.sectionHead(projectsSec(), null, !projectsSec().projects.length) as El;
@@ -134,8 +134,12 @@ test("a click on the Projects head folds and opens it, with the chevron, aria-ex
   // The rollup counts the sessions under Projects, not the fleet's: one waits and one works.
   assert.deepEqual(head.find("tree-roll")!.children.map((c) => c.children.at(-1)!.textContent), ["1", "1"]);
 
-  // The + opens its menu and does not fold.
-  head.find("tree-head-add")!.click();
+  // The + opens Add project without folding the head.
+  const add = head.find("tree-head-add")!;
+  assert.equal(add.title, "Add project");
+  assert.equal(add.attrs["aria-label"], add.title);
+  assert.equal(add.hasAttribute("aria-haspopup"), false);
+  add.click();
   assert.equal(a.added(), 1);
   assert.equal(a.tree.isOpen(pick.dataset.key), false);
 

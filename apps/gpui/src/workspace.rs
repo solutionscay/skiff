@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Point,
+    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Window,
     base::{Button, Checkbox, CheckboxIndicator, CheckboxState},
     div,
@@ -686,60 +686,6 @@ impl Workspace {
                 Act::WorkspaceSet(true, fleet.to_owned(), true),
             )
         })
-    }
-
-    /// In a workspace, Projects + lists Add project first, then hidden fleets and projects.
-    pub fn projects_plus(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(d) = &self.workspace else {
-            return self.add_project_menu(at, cx);
-        };
-        let mut fleets: Vec<String> = self
-            .projects
-            .iter()
-            .filter_map(|p| p.fleet.clone())
-            .filter(|f| !d.profile.fleets.contains(f))
-            .collect();
-        fleets.dedup();
-        let hidden: Vec<&Project> = self.projects.iter().filter(|p| !self.shows(p)).collect();
-        let mut entries = Vec::new();
-        let has_choices = !fleets.is_empty() || !hidden.is_empty();
-        if has_choices {
-            entries.push(Entry::Head("SKIFF".into()));
-        }
-        entries.push(Entry::Item(item(
-            "indicators-plus",
-            "Add project…",
-            None,
-            Act::Key("o"),
-        )));
-        if has_choices {
-            entries.push(Entry::Head("ADD TO WORKSPACE".into()));
-        }
-        let mut seen = Vec::new();
-        for f in fleets {
-            if seen.contains(&f) {
-                continue;
-            }
-            seen.push(f.clone());
-            entries.push(Entry::Item(item(
-                "code-group",
-                &format!("Fleet {f}"),
-                None,
-                Act::WorkspaceSet(true, f, true),
-            )));
-        }
-        for p in hidden {
-            let label = match &p.fleet {
-                Some(f) => format!("{} ({f})", p.name),
-                None => p.name.clone(),
-            };
-            entries.push(Entry::Item(Item {
-                icon: None,
-                ..item("", &label, None, Act::WorkspaceSet(false, folder(p), true))
-            }));
-        }
-        let title = self.workspace_name();
-        self.open_ctx(title, entries, at, self.project_color(None));
     }
 
     /// File › Open recent workspace: the recent files, then Skiff's own.

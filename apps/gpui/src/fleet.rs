@@ -267,18 +267,21 @@ impl Workspace {
                 let fleet_head = fleet.is_some();
                 d.child(
                     button(format!("add:{key}"), "plus")
+                        .when(!fleet_head, |b| {
+                            self.tip(
+                                b.relative()
+                                    .role(gpui::Role::Button)
+                                    .aria_label("Add project"),
+                                "Add project",
+                            )
+                        })
                         .when(fleet_head && !current, |b| {
                             b.invisible().group_hover(group.clone(), |s| s.visible())
                         })
                         .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                             // From a fleet's +: the project goes into the fleet.
-                            // Over Projects in a workspace: what it does not show yet, then Add project.
                             this.add_to_fleet = add_name.clone();
-                            if add_name.is_none() {
-                                this.projects_plus(e.position(), cx);
-                            } else {
-                                this.add_project_menu(e.position(), cx);
-                            }
+                            this.add_project_menu(e.position(), cx);
                             cx.notify();
                         })),
                 )

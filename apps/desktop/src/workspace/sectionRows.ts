@@ -9,7 +9,6 @@ import { addProject } from "../app/panels";
 import { dragTree } from "./treeDrag";
 import { isOpen, rollup, sectionKey, setProjectsHidden, toggleRow, type Section } from "./tree";
 import { render } from "../app/renderRequest";
-import { projectsPlus, workspaceOpen } from "./profile";
 import { hostConnected, hostName, isRemote } from "../app/hosts";
 import { sentences, t, tn } from "../i18n";
 import { placedRows } from "./sessionRows";
@@ -100,11 +99,9 @@ function foldPick(sec: Section, name: string, alone: boolean): HTMLElement {
 function projectsHead(sec: Section, alone: boolean): HTMLElement {
   const head = h("div", "tree-head projects-head" + (alone ? "" : " fleet-head"));
   head.append(alone ? h("span", "tree-head-name", t("sidebar.projects")) : foldPick(sec, t("sidebar.projects"), false));
-  // In a workspace, the + puts projects and fleets in it, or adds a project to Skiff.
-  const add = button("tree-head-add", "", () => projectsPlus(add, () => void addProject.open()));
-  add.title = workspaceOpen() ? t("sidebar.addToWorkspace") : t("sidebar.addProject");
+  const add = button("tree-head-add", "", () => void addProject.open());
+  add.title = t("sidebar.addProject");
   add.setAttribute("aria-label", add.title);
-  if (workspaceOpen()) add.setAttribute("aria-haspopup", "menu");
   add.appendChild(plusIcon());
   head.appendChild(add);
   return head;
