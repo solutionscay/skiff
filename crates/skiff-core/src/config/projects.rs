@@ -3,29 +3,13 @@ use anyhow::Result;
 use super::types::{FolderInfo, ProjectConfig, short_name};
 use super::persistence::{load, config_path, edit_lock, expand_home, write_doc, read_doc, read_doc_or_default, check_label, Refused};
 
-/// Accent colors for new projects. Kept clear of the state colors.
-const PALETTE: [&str; 8] = [
-    "#b69cff", "#f28fd0", "#7ee0cb", "#e0c07e", "#9ec1ff", "#ff9e7a", "#c3e88d", "#d0c2ff",
-];
-
-/// A random item of `all` that `used` rejects, or of all of them when every
-/// one is used. `all` is not empty.
-fn pick_unused<T: AsRef<str>>(all: &[T], used: impl Fn(&str) -> bool) -> String {
-    use std::hash::{BuildHasher, Hasher};
-    let free: Vec<&T> = all.iter().filter(|c| !used(c.as_ref())).collect();
-    let from: Vec<&T> = if free.is_empty() { all.iter().collect() } else { free };
-    let roll = std::collections::hash_map::RandomState::new().build_hasher().finish();
-    from[(roll % from.len() as u64) as usize].as_ref().to_string()
-}
-
 pub fn inspect_folder(dir: &Path) -> FolderInfo {
     let cfg = load().unwrap_or_default();
-    let color = pick_unused(&PALETTE, |c| cfg.projects.iter().any(|p| p.color.as_deref() == Some(c)));
     let mut info = FolderInfo {
         root: None,
         name: String::new(),
         short: String::new(),
-        color,
+        color: None,
         branch: None,
         worktrees: 0,
         error: None,
@@ -126,14 +110,11 @@ pub fn add_project(
     if let Some(s) = &short {
         check_label("initials", s)?;
     }
-    let color = color.filter(|c| !c.is_empty()).unwrap_or(info.color);
-    check_color(&color)?;
-    // A theme of its own, so a new project does not look like the app or the others.
+    let color = color.filter(|c| !c.is_empty());
+    if let Some(c) = &color {
+        check_color(c)?;
+    }
     let fleet = fleet.map(|f| f.trim().to_string()).filter(|f| !f.is_empty());
-    let app_theme = super::client::load().map(|c| c.appearance.theme).unwrap_or_default();
-    let theme = pick_unused(&crate::theme::builtin_ids(), |t| {
-        app_theme.as_deref() == Some(t) || cfg.projects.iter().any(|p| p.theme.as_deref() == Some(t))
-    });
 
     let file = config_path();
     let mut doc = read_doc_or_default(&file)?;
@@ -143,8 +124,9 @@ pub fn add_project(
         table["short"] = toml_edit::value(short.as_str());
     }
     table["path"] = toml_edit::value(crate::tasks::tilde(&path));
-    table["color"] = toml_edit::value(color.as_str());
-    table["theme"] = toml_edit::value(theme.as_str());
+    if let Some(c) = &color {
+        table["color"] = toml_edit::value(c.as_str());
+    }
     // No key: detect. "" : no icon. A path: that file.
     if let Some(i) = &icon {
         table["icon"] = toml_edit::value(i.as_str());
@@ -174,14 +156,14 @@ pub fn add_project(
         name,
         short,
         path,
-        color: Some(color),
+        color,
         icon,
         background: None,
         background_opacity: None,
         agents,
         files: None,
         changes: None,
-        theme: Some(theme),
+        theme: None,
         closed: false,
         fleet,
     })

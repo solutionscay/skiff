@@ -441,7 +441,7 @@ pub struct FolderInfo {
     pub root: Option<PathBuf>,
     pub name: String,
     pub short: String,
-    pub color: String,
+    pub color: Option<String>,
     pub branch: Option<String>,
     pub worktrees: usize,
     /// The icon Skiff found in the repo, as a data URL, and its path

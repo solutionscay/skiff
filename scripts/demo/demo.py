@@ -202,15 +202,6 @@ def make_host(host):
         git(src, "commit", "-qm", "Initial commit")
 
 
-# `projects add` gives each project a theme of its own, some of them light.
-# The demo drops them: every project takes the app theme, so all screens
-# share one look.
-def app_theme_only(path):
-    lines = [l for l in open(path).read().splitlines() if not l.startswith("theme = ")]
-    with open(path, "w") as f:
-        f.write("\n".join(lines) + "\n")
-
-
 def start_host(host, speed):
     env = host_env(host, speed)
     base = f"{RUN}/{host}"
@@ -228,7 +219,6 @@ def start_host(host, speed):
     procs.append((f"skiff-host {host}", p))
     for proj, *_ in scenario.HOSTS[host]["handoffs"]:
         skiff(host, "projects", "add", f"{base}/src/{proj}")
-    app_theme_only(f"{base}/skiff/skiffd.state/config/projects.toml")
     admiral = skiff(host, "skipper", "--no-attach", speed=speed).stdout.strip().split()[-1]
     log(f"{host}: skiffd and skiff-host on {sock(host)}, Admiral {admiral}")
     return admiral

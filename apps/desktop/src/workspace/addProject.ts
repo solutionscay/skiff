@@ -10,10 +10,8 @@ import type { FolderInfo, Project } from "../platform/types";
 import { t } from "../i18n";
 
 /**
- * Pick a folder, check it with the Host, and add it with the defaults: the
- * repo's or folder's name, letters or its own icon, a random free color and
- * theme. The project's right-click menu changes them afterwards. A folder in
- * no git repository becomes a plain project. The Host checks and adds it
+ * New projects inherit the app color and theme. A folder outside a Git
+ * repository becomes a plain project. The Host checks and adds it
  * (`project_config@1`): on This Mac a folder from the system dialog, on a
  * remote Host one from the folder picker, never a path of this Mac.
  */
@@ -27,7 +25,7 @@ export function createAddProject(onAdded: (p: Project, fleet: string | null) => 
       path: folder.root,
       name: folder.name,
       short: folder.short || null,
-      color: folder.color,
+      color: null,
     });
     await onAdded(p, fleet);
   }

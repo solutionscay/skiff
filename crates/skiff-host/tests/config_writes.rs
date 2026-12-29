@@ -210,7 +210,8 @@ async fn skiff_host_is_the_writer_of_the_hosts_projects_and_worktrees() {
     assert_eq!((folder.root.as_deref(), folder.error.as_deref()), (real.to_str(), None));
     let (added, rev5) = data::project_add(&r, &rev4, third.to_str().unwrap(), Some("third".into()), None, None).await.unwrap();
     assert_eq!((added.name.as_str(), added.closed), ("third", false));
-    assert!(added.theme.is_some(), "a new project gets a theme of its own");
+    assert!(folder.color.is_empty());
+    assert_eq!((added.color, added.theme), (None, None));
     // The same folder or name again: a conflict, not a second table.
     assert!(conflict(data::project_add(&r, &rev5, third.to_str().unwrap(), None, None, None).await));
     let rev5 = data::project_rows(&l).await.unwrap().1.unwrap();

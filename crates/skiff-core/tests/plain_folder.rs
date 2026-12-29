@@ -18,10 +18,14 @@ fn a_folder_in_no_repository_is_a_plain_project_until_it_has_a_git() {
     assert_eq!(info.error, None);
     assert_eq!(info.root, Some(docs.canonicalize().unwrap()));
     assert_eq!(info.name, "docs");
+    assert_eq!(info.color, None);
     assert_eq!((info.branch, info.worktrees), (None, 0));
 
     let added = config::add_project(&docs, None, None, None, None, vec![], None).unwrap();
     assert_eq!(added.name, "docs");
+    assert_eq!((added.color, added.theme), (None, None));
+    let saved = std::fs::read_to_string(dir.join("projects.toml")).unwrap();
+    assert!(!saved.contains("color =") && !saved.contains("theme ="), "{saved}");
     assert!(config::add_project(&docs, None, None, None, None, vec![], None).is_err());
 
     // It lists as a folder: one worktree, the folder, and no error.

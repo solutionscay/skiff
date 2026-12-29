@@ -491,7 +491,8 @@ pub fn host_folder(f: config::FolderInfo) -> HostFolder {
         root: f.root.map(|r| r.to_string_lossy().into_owned()),
         name: f.name,
         short: f.short,
-        color: f.color,
+        // project_config@1 requires a string. An empty color means inherit.
+        color: f.color.unwrap_or_default(),
         branch: f.branch,
         worktrees: f.worktrees,
         icon: f.icon,

@@ -18,8 +18,11 @@ fn close_reopen_and_remove_keep_the_rest_of_the_file() {
     .unwrap();
     std::env::set_var("SKIFF_CONFIG", &file);
 
+    assert!(config::add_project(&repo, None, None, Some("red".into()), None, vec![], None).is_err());
     let added = config::add_project(&repo, Some("repo".into()), None, Some("#8fd0f2".into()), None, vec![], None).unwrap();
-    assert!(added.theme.as_deref().is_some_and(|t| t.starts_with("builtin:")));
+    assert_eq!(added.color.as_deref(), Some("#8fd0f2"));
+    assert_eq!(added.theme, None);
+    config::set_project_theme("repo", Some("builtin:foot")).unwrap();
     assert!(!added.closed);
 
     // Close: the table and its settings stay, marked closed.
@@ -37,6 +40,7 @@ fn close_reopen_and_remove_keep_the_rest_of_the_file() {
     assert_eq!(info.error, None);
     let back = config::add_project(&repo, Some("other name".into()), None, Some("#000000".into()), None, vec![], None).unwrap();
     assert_eq!(back.name, "repo");
+    assert_eq!(back.theme.as_deref(), Some("builtin:foot"));
     assert_eq!(back.color.as_deref(), Some("#8fd0f2"));
     assert!(!config::load().unwrap().projects.iter().any(|p| p.closed));
     assert!(config::add_project(&repo, None, None, None, None, vec![], None).is_err());
