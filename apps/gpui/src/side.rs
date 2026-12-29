@@ -22,6 +22,39 @@ use crate::{
     tree::rgba_of,
 };
 
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+
+const WATCH_GRACE: Duration = Duration::from_secs(5);
+const WATCH: u32 = 0x3fd0b4; // --watch
+
+/// Ledger order is oldest first. A nested handoff supplies a title only
+/// when its destination has no open top-level work.
+pub(super) fn work_titles(rows: &[skiff_client::ledger::Row]) -> HashMap<String, String> {
+    let mut titles = HashMap::new();
+    let mut fallback = HashMap::new();
+    for row in rows.iter().filter(|r| r.state != "done") {
+        let handoff = row.kind == "handoff";
+        if row.bucket == Some(skiff_client::ledger::FINISHED) || row.parent.is_some() {
+            if handoff {
+                fallback.insert(row.project.clone(), row);
+            }
+            continue;
+        }
+        titles.insert(row.owner.clone(), row);
+        if handoff {
+            titles.insert(row.project.clone(), row);
+        }
+    }
+    for (scope, row) in fallback {
+        titles.entry(scope).or_insert(row);
+    }
+    titles
+        .into_iter()
+        .map(|(scope, r)| (scope, Workspace::row_title(r)))
+        .collect()
+}
+
 /// The row key of the Skiff agent while it has no session.
 pub const AGENT_KEY: &str = "skiff-agent";
 
@@ -53,7 +86,17 @@ impl Workspace {
     /// `#sidebar-view`: Tree | Skippers, half the panel each, as one tab
     /// list. The tab that is on has strong words on one soft rounded fill.
     /// The full height of a tab takes a press.
-    pub fn view_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub fn view_tabs(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let mut waiting = 0usize;
+        for id in self.endpoints() {
+            if self.hosts.up(id.as_deref())
+                && let Some(route) = self.host_route(&id)
+            {
+                self.with_host(route, |view| {
+                    waiting += view.waiting_skippers();
+                });
+            }
+        }
         let t = self.tokens;
         let tab = |id: &'static str, icon: &'static str, word: &'static str, skippers: bool| {
             let on = self.skippers_view == skippers;
@@ -90,7 +133,16 @@ impl Workspace {
                                 .flex_none()
                                 .text_color(rgb(if on { t.text } else { t.text_3 })),
                         )
-                        .child(word),
+                        .child(word)
+                        .when(skippers && waiting > 0, |d| {
+                            d.child(
+                                div()
+                                    .font_family("JetBrains Mono")
+                                    .text_size(px(11.))
+                                    .text_color(rgb(t.waiting_text))
+                                    .child(waiting.to_string()),
+                            )
+                        }),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.skippers_view = skippers;
@@ -173,7 +225,32 @@ impl Workspace {
             .as_deref()
             .unwrap_or_default()
             .trim_start_matches(|c: char| !c.is_alphanumeric())
+            .trim_end()
             .to_owned()
+    }
+
+    /// Give the watcher time to report after Admiral first appears on this Host.
+    pub(super) fn observe_admiral(&mut self, cx: &mut Context<Self>) {
+        let Some(i) = self.admiral() else {
+            self.admiral_seen = None;
+            return;
+        };
+        let s = &self.screens[i].info;
+        if self
+            .admiral_seen
+            .as_ref()
+            .is_some_and(|(id, _)| id == &s.id)
+        {
+            return;
+        }
+        self.admiral_seen = Some((s.id.clone(), Instant::now()));
+        if s.watch.is_none() {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(WATCH_GRACE).await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        }
     }
 
     /// The Skiff agent's row or a Skipper's row in the tree: the face, the
@@ -215,8 +292,24 @@ impl Workspace {
                 .map_or("other", |a| icons::agent_id_kind(&a.id, &a.command)),
         };
         let title = match s {
-            Some(s) => Self::work_title(s),
+            Some(s) => scope
+                .and_then(|scope| self.ledger_work_title(scope))
+                .unwrap_or_else(|| Self::work_title(s)),
             None => self.start_line(),
+        };
+        let icon_color = match s.and_then(|s| s.watch.as_ref()) {
+            Some(w) if w.failure.is_some() => t.error,
+            Some(_) => WATCH,
+            None if who == Crew::Admiral
+                && s.is_some()
+                && self
+                    .admiral_seen
+                    .as_ref()
+                    .is_some_and(|(_, seen)| seen.elapsed() >= WATCH_GRACE) =>
+            {
+                t.error
+            }
+            None => t.ink(icons::agent_color(kind)),
         };
         let mut row = div()
             .id(SharedString::from(key.clone()))
@@ -233,7 +326,12 @@ impl Workspace {
             row = row.border_b_1().border_color(rgb(t.rule));
         }
         row = if waiting {
-            row.bg(rgb(t.waiting_bg))
+            let fill = if current {
+                crate::theme::mix(t.waiting, t.item, 0.68)
+            } else {
+                t.waiting_bg
+            };
+            row.bg(rgb(fill))
                 .border_l_2()
                 .border_color(rgb(t.waiting))
                 .pl(px(indent - 2.))
@@ -277,7 +375,7 @@ impl Workspace {
                     .path(icons::path(kind))
                     .size(px(14.))
                     .flex_none()
-                    .text_color(rgb(t.ink(icons::agent_color(kind)))),
+                    .text_color(rgb(icon_color)),
             )
             .child(
                 div()
@@ -297,7 +395,13 @@ impl Workspace {
                     .min_w_0()
                     .truncate()
                     .text_size(px(title_size))
-                    .text_color(rgb(t.text_dim))
+                    .text_color(rgb(if current {
+                        t.text
+                    } else if waiting {
+                        t.waiting_text
+                    } else {
+                        t.text_dim
+                    }))
                     .child(title),
             )
             .children(needs)
@@ -400,28 +504,68 @@ impl Workspace {
         });
     }
 
-    /// The Skippers list: the Skiff agent, then each fleet's and each
-    /// project's Skipper that runs.
+    /// One live session per scope, even before the Host sends the inventory.
+    fn visible_skippers(&self) -> impl Iterator<Item = (usize, &str)> {
+        let mut seen = HashSet::new();
+        self.screens
+            .iter()
+            .enumerate()
+            .filter_map(move |(i, screen)| {
+                let scope = Self::skipper_scope(&screen.info)?;
+                if !seen.insert(scope) {
+                    return None;
+                }
+                if self.workspace.is_some()
+                    && !self.projects.iter().any(|p| {
+                        let matches = match scope.strip_prefix("fleet:") {
+                            Some(f) => p.fleet.as_deref() == Some(f),
+                            None => p.name == scope,
+                        };
+                        matches && self.shows(p)
+                    })
+                {
+                    return None;
+                }
+                Some((i, scope))
+            })
+    }
+
+    fn waiting_skippers(&self) -> usize {
+        self.admiral()
+            .into_iter()
+            .chain(self.visible_skippers().map(|(i, _)| i))
+            .filter(|&i| self.screens[i].info.state == SessionState::Waiting)
+            .count()
+    }
+
+    /// Admiral first. Stored scopes precede the remaining scopes in tree order.
     pub fn skipper_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut rows = vec![self.skipper_row(Crew::Admiral, self.admiral(), None, cx)];
-        let mut fleets: Vec<&str> = Vec::new();
-        for p in &self.projects {
-            if let Some(f) = p.fleet.as_deref()
-                && !fleets.contains(&f)
-            {
-                fleets.push(f);
+        let live: Vec<_> = self.visible_skippers().collect();
+        let mut remaining: HashMap<_, _> = live.iter().map(|&(i, scope)| (scope, i)).collect();
+        let mut append = |scope: &str| {
+            if let Some(i) = remaining.remove(scope) {
+                let who = if scope.starts_with("fleet:") {
+                    Crew::Fleet
+                } else {
+                    Crew::Project
+                };
+                rows.push(self.skipper_row(who, Some(i), Some(scope), cx));
+            }
+        };
+        for scope in &self.skippers_order {
+            append(scope);
+        }
+        for (fleet, projects) in self.tree_sections() {
+            if let Some(fleet) = fleet {
+                append(&format!("fleet:{fleet}"));
+            }
+            for i in projects {
+                append(&self.projects[i].name);
             }
         }
-        for f in fleets {
-            let scope = format!("fleet:{f}");
-            if let Some(i) = self.skipper_of(&scope) {
-                rows.push(self.skipper_row(Crew::Fleet, Some(i), Some(&scope), cx));
-            }
-        }
-        for p in &self.projects {
-            if let Some(i) = self.skipper_of(&p.name) {
-                rows.push(self.skipper_row(Crew::Project, Some(i), Some(&p.name), cx));
-            }
+        for (_, scope) in live {
+            append(scope);
         }
         rows
     }
@@ -476,7 +620,7 @@ impl Workspace {
                 .admiral_choice()
                 .map_or("other", |a| icons::agent_id_kind(&a.id, &a.command)),
         };
-        // The latest line of its work: the program's message, the terminal title, else the agent's name.
+        // Admiral owns the grand rows. A program message comes after open work.
         let latest = match s {
             None => self.start_line(),
             Some(s) => {
@@ -488,7 +632,18 @@ impl Workspace {
                     .filter(|m| !m.is_empty())
                     .map(str::to_owned);
                 let title = Some(Self::work_title(s)).filter(|x| !x.is_empty());
-                msg.or(title).unwrap_or_else(|| kind.to_owned())
+                self.ledger_work_title(scope.unwrap_or("grand"))
+                    .filter(|x| !x.is_empty())
+                    .or(msg)
+                    .or(title)
+                    .unwrap_or_else(|| {
+                        s.command
+                            .rsplit('/')
+                            .next()
+                            .filter(|x| !x.is_empty())
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| format!("{:?}", s.role).to_lowercase())
+                    })
             }
         };
         let (word, mark, word_color, strong) = self.state_word(s);
@@ -503,7 +658,12 @@ impl Workspace {
             .pr(px(16.))
             .cursor_pointer();
         row = if waiting {
-            row.bg(rgb(t.waiting_bg))
+            let fill = if current {
+                crate::theme::mix(t.waiting, t.item, 0.68)
+            } else {
+                t.waiting_bg
+            };
+            row.bg(rgb(fill))
                 .border_l_2()
                 .border_color(rgb(t.waiting))
                 .pl(px(8.))

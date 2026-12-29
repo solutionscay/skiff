@@ -80,7 +80,7 @@ pub enum Update {
     Agents(Vec<AgentInfo>),
     /// The Skiff agent's name and the word for a Skipper, from `projects.toml`.
     /// Then the agent that Settings names for the Skiff agent.
-    Names(String, String, Option<String>),
+    Names(String, String, Option<String>, Vec<String>),
     /// The event stream lagged: the whole list again.
     Sessions(Vec<SessionInfo>),
     Added(PathBuf),
@@ -329,6 +329,7 @@ async fn remote_catalog(
                         s.name.unwrap_or_else(|| "Admiral".into()),
                         s.skipper_name.unwrap_or_else(|| "Skipper".into()),
                         s.agent,
+                        s.skippers_order,
                     ))
                     .await;
             }
@@ -360,15 +361,16 @@ async fn projects(tx: &Sender<Update>, scope: &Scope) {
         (
             skiff_client::skipper::name(&cfg),
             cfg.skiff_agent.skipper_word(),
-            cfg.skiff_agent.agent.clone(),
+            cfg.skiff_agent.agent,
+            cfg.skiff_agent.skippers_order,
         )
     })
     .await;
     if let Ok(Ok(faces)) = tokio::task::spawn_blocking(avatars).await {
         let _ = tx.send(Update::Avatars(faces)).await;
     }
-    if let Ok((main, word, agent)) = names {
-        let _ = tx.send(Update::Names(main, word, agent)).await;
+    if let Ok((main, word, agent, order)) = names {
+        let _ = tx.send(Update::Names(main, word, agent, order)).await;
     }
     let read = tokio::task::spawn_blocking(
         move || -> Result<(Vec<Project>, Vec<Project>, Vec<Project>)> {

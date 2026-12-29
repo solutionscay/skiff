@@ -287,6 +287,8 @@ pub struct Workspace {
     /// The Skiff agent's name ("Admiral") and the word for a Skipper.
     main_name: String,
     skipper_word: String,
+    skippers_order: Vec<String>,
+    admiral_seen: Option<(String, std::time::Instant)>,
     /// The Ledger beside a Skipper's pane, and the Skipper split.
     ledger: ledger::Ledger,
     /// Mission control: the crew as a picture over the window.
@@ -577,6 +579,8 @@ impl Workspace {
             memory: None,
             main_name: "Admiral".into(),
             skipper_word: "Skipper".into(),
+            skippers_order: Vec::new(),
+            admiral_seen: None,
             ledger: ledger::Ledger::new(),
             mission: mission::Mission::new(),
             hosts: hosts::State::new(launch),
@@ -829,7 +833,8 @@ impl Workspace {
                 self.avatars = a;
                 self.faces.borrow_mut().clear();
             }
-            Update::Names(main, word, agent) => {
+            Update::Names(main, word, agent, order) => {
+                self.skippers_order = order;
                 self.main_name = main;
                 self.skipper_word = word;
                 self.agent_pick = agent;

@@ -233,8 +233,10 @@ impl Workspace {
                     )
                 })
                 .on_mouse_down(MouseButton::Right, {
+                    let (menu_project, row) = (name.clone(), k.clone());
                     let wt = wt.clone();
                     cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                        this.select_file_row(&menu_project, &row);
                         this.changes_menu(&wt, e.position);
                         cx.notify();
                     })
@@ -373,8 +375,10 @@ impl Workspace {
             )
             .child(counts)
             .on_mouse_down(MouseButton::Right, {
+                let (menu_project, row) = (project.clone(), k.clone());
                 let path = path.clone();
                 cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    this.select_file_row(&menu_project, &row);
                     this.change_menu(&menu_name, &menu_key, &path, gone, e.position);
                     cx.notify();
                 })

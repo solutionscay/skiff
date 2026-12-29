@@ -41,6 +41,13 @@ fn sorted(mut entries: Vec<FileEntry>) -> Vec<FileEntry> {
 }
 
 impl Workspace {
+    /// Select the preview before opening its menu, without toggling the folder.
+    pub(super) fn select_file_row(&mut self, project: &str, key: &str) {
+        self.selected_project = Some(project.to_owned());
+        self.current = Some(key.to_owned());
+        self.keys = Keys::Tree;
+    }
+
     /// Reads `dir` of the worktree `root` off the window's thread. `cursor`:
     /// the next page of a long folder.
     pub fn read_folder(
@@ -240,16 +247,16 @@ impl Workspace {
                 )
                 .child(div().flex_1().min_w_0().truncate().child("Files"))
                 .on_mouse_down(MouseButton::Right, {
+                    let (menu_project, row) = (name.clone(), k.clone());
                     let wt = wt.clone();
                     cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                        this.select_file_row(&menu_project, &row);
                         this.folder_menu("Files", &wt, false, e.position);
                         cx.notify();
                     })
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.selected_project = Some(name.clone());
-                    this.current = Some(k.clone());
-                    this.keys = Keys::Tree;
+                    this.select_file_row(&name, &k);
                     this.files_toggle(&k, None, cx);
                     cx.notify();
                 }))
@@ -399,7 +406,9 @@ impl Workspace {
                     }))
                     .child(div().flex_1().min_w_0().truncate().child(label))
                     .on_mouse_down(MouseButton::Right, {
+                        let (menu_project, row) = (project.clone(), k.clone());
                         cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                            this.select_file_row(&menu_project, &row);
                             if kind == Kind::Dir {
                                 this.folder_menu(&menu_name, &menu_path, true, e.position);
                             } else {
@@ -415,9 +424,7 @@ impl Workspace {
                     })
                     // A click on a folder opens or closes it. A double-click on a file opens it.
                     .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
-                        this.selected_project = Some(project.clone());
-                        this.current = Some(k.clone());
-                        this.keys = Keys::Tree;
+                        this.select_file_row(&project, &k);
                         if foldable {
                             this.files_toggle(&k, None, cx);
                         } else if !is_dir && e.click_count() >= 2 {

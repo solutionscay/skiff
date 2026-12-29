@@ -100,6 +100,8 @@ host_fields! {
     memory: Option<u64> = Default::default(),
     main_name: String = "Admiral".into(),
     skipper_word: String = "Skipper".into(),
+    skippers_order: Vec<String> = Default::default(),
+    admiral_seen: Option<(String, std::time::Instant)> = None,
     ledger: ledger::Ledger = ledger::Ledger::new(),
     mission: mission::Mission = mission::Mission::new(),
     keys: Keys = Keys::Terminal,

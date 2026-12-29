@@ -70,12 +70,41 @@ impl Workspace {
         self.rows.borrow_mut().push(key.to_owned());
     }
 
-    pub fn host_tree(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+    /// Loose projects first, then fleets in order of their first visible project.
+    pub(super) fn tree_sections(&self) -> Vec<(Option<String>, Vec<usize>)> {
+        let mut sections: Vec<(Option<String>, Vec<usize>)> = vec![(None, Vec::new())];
+        for (i, p) in self.projects.iter().enumerate() {
+            // A workspace shows some projects.
+            if !self.shows(p) {
+                continue;
+            }
+            match &p.fleet {
+                None => sections[0].1.push(i),
+                Some(f) => match sections.iter_mut().find(|(n, _)| n.as_ref() == Some(f)) {
+                    Some(s) => s.1.push(i),
+                    None => sections.push((Some(f.clone()), vec![i])),
+                },
+            }
+        }
+        sections
+    }
+
+    pub fn host_tree(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
         let t = self.tokens;
+        self.observe_admiral(cx);
         self.rows.borrow_mut().clear();
         self.previews.borrow_mut().clear();
         self.foldable.borrow_mut().clear();
-        let mut list = div().flex().flex_col().flex_none();
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                if this.kbd {
+                    this.kbd = false;
+                    cx.notify();
+                }
+            }));
         // Where each session and group sits.
         let mut placed_groups: Vec<(usize, usize, &Group)> = Vec::new();
         let mut other_groups: Vec<&Group> = Vec::new();
@@ -121,21 +150,7 @@ impl Workspace {
         } else {
             list.child(row)
         };
-        let mut sections: Vec<(Option<String>, Vec<usize>)> = vec![(None, Vec::new())];
-        for (i, p) in self.projects.iter().enumerate() {
-            // A workspace shows some projects.
-            if !self.shows(p) {
-                continue;
-            }
-            match &p.fleet {
-                None => sections[0].1.push(i),
-                Some(f) => match sections.iter_mut().find(|(n, _)| n.as_ref() == Some(f)) {
-                    Some(s) => s.1.push(i),
-                    None => sections.push((Some(f.clone()), vec![i])),
-                },
-            }
-        }
-        for (fleet, projects) in sections {
+        for (fleet, projects) in self.tree_sections() {
             // A head holds its projects. A fleet that hides its projects keeps
             // its Skipper and the sessions that need a look.
             let scope = fleet.as_ref().map(|name| format!("fleet:{name}"));
@@ -317,7 +332,10 @@ impl Workspace {
             list
         };
         let skipper = self.skipper_of(&p.name);
-        let has_children = !bare
+        let has_children = if p.error.is_some() {
+            skipper.is_some()
+        } else {
+            !bare
             || skipper.is_some()
             || !sessions_in(0).is_empty()
             || placed_groups.iter().any(|(gp, ..)| *gp == pi)
@@ -327,7 +345,8 @@ impl Workspace {
                 && wts.first().is_some_and(|w| {
                     self.changes_of(&w.path, cx)
                         .is_some_and(|c| !c.files.is_empty())
-                });
+                })
+        };
         let mut rows = Vec::new();
         self.note_row(&key);
         if has_children {
@@ -358,10 +377,10 @@ impl Workspace {
                 .child(img(file.clone()).size(px(20.))),
             None => badge,
         };
-        let launch_target = wts
-            .first()
-            .filter(|_| p.error.is_none())
-            .map(|w| (w.path.clone(), crate::start_in(w)));
+        let menu_open = self
+            .ctx
+            .as_ref()
+            .is_some_and(|m| m.title == p.path.to_string_lossy());
         let group_name = SharedString::from(format!("prow-{}-{}", self.hosts.generation, p.name));
         let row = div()
             .id(SharedString::from(key.clone()))
@@ -372,7 +391,7 @@ impl Workspace {
             .items_center()
             .gap(px(8.))
             .pl(px(EDGE))
-            .cursor_pointer()
+            .when(has_children, |d| d.cursor_pointer())
             .when(current, |d| {
                 d.bg(t.row_sel())
                     .border_l_2()
@@ -405,32 +424,23 @@ impl Workspace {
                 )
             })
             .when(!open, |d| d.child(self.rollup(Some(pi))))
-            .when_some(launch_target, |d, (cwd, title)| {
-                let project = p.name.clone();
+            .child(div().w(px(12.)).flex_none().when(has_children, |d| {
                 d.child(
-                    self.icon_btn(
-                        format!("{key}-plus"),
-                        "plus",
-                        "New session",
-                        14.,
-                        (28., 28.),
-                    )
-                    .w(px(40.))
-                    .h_full()
-                    .when(!current, |d| {
-                        d.invisible()
-                            .group_hover(group_name.clone(), |s| s.visible())
-                    })
-                    .on_click(cx.listener(
-                        move |this, e: &ClickEvent, _, cx| {
-                            cx.stop_propagation();
-                            this.current = Some(format!("project:{project}"));
-                            this.tree_launch(&project, cwd.clone(), title.clone(), e.position());
-                            cx.notify();
-                        },
-                    )),
+                    svg()
+                        .path(icons::path("chevron"))
+                        .size(px(14.))
+                        .text_color(rgb(t.text_dim))
+                        .when(!open, |s| {
+                            s.with_transformation(Transformation::rotate(gpui::radians(
+                                -std::f32::consts::FRAC_PI_2,
+                            )))
+                        })
+                        .when(open && !current, |s| {
+                            s.invisible()
+                                .group_hover(group_name.clone(), |s| s.visible())
+                        }),
                 )
-            })
+            }))
             .child({
                 let name = p.name.clone();
                 self.icon_btn(
@@ -440,8 +450,9 @@ impl Workspace {
                     14.,
                     (28., 28.),
                 )
+                .w(px(PROJECT_ROW))
                 .h_full()
-                .when(!current, |d| {
+                .when(!current && !menu_open, |d| {
                     d.invisible()
                         .group_hover(group_name.clone(), |s| s.visible())
                 })
@@ -451,29 +462,6 @@ impl Workspace {
                     cx.notify();
                 }))
             })
-            .child(
-                div()
-                    .w(px(16.))
-                    .mr(px(8.))
-                    .flex_none()
-                    .when(has_children, |d| {
-                        d.child(
-                            svg()
-                                .path(icons::path("chevron"))
-                                .size(px(14.))
-                                .text_color(rgb(t.text_dim))
-                                .when(!open, |s| {
-                                    s.with_transformation(Transformation::rotate(gpui::radians(
-                                        -std::f32::consts::FRAC_PI_2,
-                                    )))
-                                })
-                                .when(open && !current, |s| {
-                                    s.invisible()
-                                        .group_hover(group_name.clone(), |s| s.visible())
-                                }),
-                        )
-                    }),
-            )
             .when(!self.remote() && self.projects.len() > 1, |d| {
                 let (ink, ground, name) = (t.text, t.bg_raised, p.name.clone());
                 let words = self.drop_label.clone();

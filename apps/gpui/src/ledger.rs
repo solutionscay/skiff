@@ -233,6 +233,7 @@ pub struct Projection {
 /// The counts of the rows, for the tree and the commands.
 #[derive(Default)]
 struct Summed {
+    work_titles: HashMap<String, String>,
     need: usize,
     /// By owner: the tasks that need the person.
     owners: HashMap<String, usize>,
@@ -628,7 +629,10 @@ impl Workspace {
     fn ledger_sum(&self, rows: &[Row]) -> Summed {
         self.ledger_input(rows, |input, ix| {
             let us = input.units(ix, None);
-            let mut out = Summed::default();
+            let mut out = Summed {
+                work_titles: crate::side::work_titles(rows),
+                ..Summed::default()
+            };
             for l in model::open_looks(&us) {
                 if l.st.need().is_some() {
                     out.need += 1;
@@ -648,6 +652,13 @@ impl Workspace {
             }
             out
         })
+    }
+
+    pub(super) fn ledger_work_title(&self, owner: &str) -> Option<String> {
+        if !self.ledger.loaded {
+            return None;
+        }
+        self.ledger_with(|_, c| c.summed.work_titles.get(owner).cloned())
     }
 
     /// The amber count on a Skipper's row: every row that needs the person

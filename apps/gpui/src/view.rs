@@ -483,8 +483,31 @@ impl Workspace {
         let head_group = SharedString::from(format!("head:{id}"));
         let (down_id, wheel_id, zoom_id, menu_id) =
             (id.clone(), id.clone(), id.clone(), id.clone());
-        // The head's order, as paneHeader.ts builds it: the title, the agent
-        // icon, the state mark, the program's note, then the buttons.
+        // Agents show their project's live Skipper, then the fleet's. Only a
+        // Skipper's own face moves in the header.
+        let face = if s.info.coordinator || s.info.skipper.is_some() {
+            let scope = if s.info.coordinator {
+                None
+            } else {
+                s.info.skipper.as_deref()
+            };
+            Some(self.face_as(
+                scope,
+                26.,
+                crate::face::motion::Life::of_session(Some(s.info.state)),
+            ))
+        } else if s.info.role == skiff_core::session::Role::Agent {
+            place.and_then(|at| {
+                let project = &self.projects[at.project];
+                let skipper = self
+                    .skipper_of(&project.name)
+                    .or_else(|| self.skipper_of(&format!("fleet:{}", project.fleet.as_ref()?)))?;
+                let scope = self.screens[skipper].info.skipper.as_deref();
+                Some(self.face_as(scope, 26., crate::face::motion::Life::Asleep))
+            })
+        } else {
+            None
+        };
         let mut head = div()
             .id(head_group.clone())
             .group(head_group.clone())
@@ -496,6 +519,7 @@ impl Workspace {
             .pl(px(16.))
             // On the glass, the terminal's ground shows behind the head.
             .when_some(self.head_fill(waiting, pane_bg), |d, fill| d.bg(fill))
+            .children(face)
             .text_size(px(12.))
             .text_color(rgb(t.text_2))
             .child(
@@ -509,7 +533,7 @@ impl Workspace {
                         FontWeight::MEDIUM
                     })
                     .text_color(rgba_of(title_color, if done { 0.5 } else { 1. }))
-                    .child(s.name()),
+                    .child(self.task_title(&s.info)),
             )
             // The child of a Skipper split: its title opens the list of children.
             .children(self.child_picker(&id, cx))
