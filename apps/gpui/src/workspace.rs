@@ -688,8 +688,7 @@ impl Workspace {
         })
     }
 
-    /// The + over Projects: in a workspace, the fleets and projects it does
-    /// not show yet, then Add project.
+    /// In a workspace, Projects + lists Add project first, then hidden fleets and projects.
     pub fn projects_plus(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(d) = &self.workspace else {
             return self.add_project_menu(at, cx);
@@ -703,7 +702,17 @@ impl Workspace {
         fleets.dedup();
         let hidden: Vec<&Project> = self.projects.iter().filter(|p| !self.shows(p)).collect();
         let mut entries = Vec::new();
-        if !fleets.is_empty() || !hidden.is_empty() {
+        let has_choices = !fleets.is_empty() || !hidden.is_empty();
+        if has_choices {
+            entries.push(Entry::Head("SKIFF".into()));
+        }
+        entries.push(Entry::Item(item(
+            "indicators-plus",
+            "Add project…",
+            None,
+            Act::Key("o"),
+        )));
+        if has_choices {
             entries.push(Entry::Head("ADD TO WORKSPACE".into()));
         }
         let mut seen = Vec::new();
@@ -729,15 +738,6 @@ impl Workspace {
                 ..item("", &label, None, Act::WorkspaceSet(false, folder(p), true))
             }));
         }
-        if !entries.is_empty() {
-            entries.push(Entry::Head("SKIFF".into()));
-        }
-        entries.push(Entry::Item(item(
-            "indicators-plus",
-            "Add project…",
-            None,
-            Act::Key("o"),
-        )));
         let title = self.workspace_name();
         self.open_ctx(title, entries, at, self.project_color(None));
     }

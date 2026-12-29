@@ -84,18 +84,19 @@ export function createMembership(state: ReturnType<typeof createWorkspaceState>,
     dependencies.changed();
   }
 
-  /** The + over Projects: in a workspace, the projects and fleets it does not show yet, then Add project. */
+  /** In a workspace, Projects + lists Add project first, then hidden fleets and projects. */
   function projectsPlus(at: HTMLElement, addProject: () => void) {
     if (!state.doc) return addProject();
     const r = at.getBoundingClientRect();
     const fleets = fleetNames().filter((f) => !state.doc!.profile.fleets.includes(f));
     const hidden = S.projects.filter((p) => !state.shows(p));
     const entries: MenuEntry[] = [];
-    if (fleets.length || hidden.length) entries.push({ head: upper(t("workspace.headAdd")) });
+    const hasChoices = fleets.length > 0 || hidden.length > 0;
+    if (hasChoices) entries.push({ head: upper(t("workspace.headSkiff")) });
+    entries.push({ icon: "indicators-plus", label: t("cmd.addProject"), run: addProject });
+    if (hasChoices) entries.push({ head: upper(t("workspace.headAdd")) });
     for (const f of fleets) entries.push({ icon: "code-group", label: t("menu.fleet", { name: f }), run: () => setIncluded("fleet", f, true) });
     for (const p of hidden) entries.push({ label: p.fleet ? t("workspace.projectInFleet", { name: p.name, fleet: p.fleet }) : p.name, run: () => setIncluded("project", p.path, true) });
-    if (entries.length) entries.push({ head: upper(t("workspace.headSkiff")) });
-    entries.push({ icon: "indicators-plus", label: t("cmd.addProject"), run: addProject });
     ctxMenu.open(r.left, r.bottom, state.workspaceName(), entries);
   }
 
