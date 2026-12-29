@@ -129,8 +129,12 @@ async fn attempt(
         selection: selection.clone(),
         identity: selected.connection().hello().host.host_id.clone(),
     };
-    let (connection, updates) =
-        daemon::serve(selected.client(), scope, owner, Some(selected)).await?;
+    let (connection, updates) = tokio::time::timeout(
+        HELLO_TIMEOUT,
+        daemon::serve(selected.client(), scope, owner, Some((selected, info))),
+    )
+    .await
+    .map_err(|_| Silent)??;
     Ok(Reached {
         connection,
         updates,

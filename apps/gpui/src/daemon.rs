@@ -13,7 +13,7 @@ use skiff_core::{
     group::{Group, Layout, SplitDir},
     project::{AgentInfo, Project},
     protocol::Event,
-    session::{SessionInfo, SessionSpec, SessionState},
+    session::{SessionInfo, SessionSpec},
 };
 use tokio::sync::broadcast::error::RecvError;
 
@@ -230,13 +230,16 @@ pub async fn serve(
     client: Arc<Client>,
     scope: Scope,
     owner: String,
-    link: Option<Arc<SelectedHost>>,
+    remote: Option<(Arc<SelectedHost>, skiff_client::DaemonInfo)>,
 ) -> Result<(Connection, Receiver<Update>)> {
     // A local socket can accept a connection without answering even Ping.
     // Keep its client for a requested restart, with no subscriptions or input.
-    let info = if link.is_none() {
+    // The remote Ping is the one activation checked against the Host pin.
+    let (link, info) = if let Some((link, info)) = remote {
+        (Some(link), info)
+    } else {
         match tokio::time::timeout(std::time::Duration::from_secs(2), client.daemon_info()).await {
-            Ok(info) => info?,
+            Ok(info) => (None, info?),
             Err(_) => {
                 let (tx, updates) = async_channel::bounded(1);
                 let (commands, _) = async_channel::unbounded();
@@ -257,12 +260,10 @@ pub async fn serve(
                     protocol: 0,
                     hung: true,
                     tasks,
-                    link,
+                    link: None,
                 }, updates));
             }
         }
-    } else {
-        client.daemon_info().await?
     };
     // The connection names this client: its peek tools stay its own, and no
     // other app ends them as strays.
@@ -271,8 +272,7 @@ pub async fn serve(
         eprintln!("peek owner: {e:#}");
     }
     let events = client.events();
-    let mut sessions = client.list_sessions().await?;
-    sessions.retain(|s| s.state != SessionState::Done);
+    let sessions = client.list_sessions().await?;
     let groups = client.list_groups().await?;
     let version = info.version;
     let identity = info

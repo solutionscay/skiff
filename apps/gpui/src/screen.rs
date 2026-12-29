@@ -291,6 +291,7 @@ impl Screen {
         let replies = Replies::default();
         Self {
             term: Term::new(terminal_config(info.peek), &size, replies.clone()),
+            exited: info.state == skiff_core::session::SessionState::Done,
             info,
             replies,
             parser: Processor::new(),
@@ -307,7 +308,6 @@ impl Screen {
             line_height: 22.,
             scrollbar: Default::default(),
             image_row: None,
-            exited: false,
             last_motion: None,
             pane_wheel: Default::default(),
             extra_back: 0,

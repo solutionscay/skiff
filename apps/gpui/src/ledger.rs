@@ -50,8 +50,6 @@ const LEAST: f32 = 260.;
 const FOLD_KEY: &str = "skiff.ledgerFolded";
 const TAB_KEY: &str = "skiff.ledgerTab";
 const ALL_KEY: &str = "skiff.ledgerAllWork";
-/// The Skipper split on screen, as the desktop app keeps it with its place.
-const SPLIT_KEY: &str = "skiff.skipperSplit";
 
 /// A row goes to its new place, and a row comes or goes: `--motion-move`
 /// and `--motion-fade` of the desktop app.
@@ -295,8 +293,8 @@ pub struct Ledger {
     /// The split of the last run is back, or there was none.
     restored: bool,
     born: Instant,
-    /// What `SPLIT_KEY` holds.
-    saved: String,
+    /// The split in this Host's saved place.
+    pub(crate) saved: String,
     /// The last read of the schedules.
     clock: Instant,
     /// The row that needs the person, when the count is pressed: it flashes.
@@ -338,7 +336,7 @@ impl Ledger {
             splits: HashMap::new(),
             restored: false,
             born: Instant::now(),
-            saved: store::get(SPLIT_KEY).unwrap_or_default(),
+            saved: String::new(),
             clock: Instant::now(),
             flash: None,
             motion: RefCell::new(Motion::default()),
@@ -1147,22 +1145,17 @@ impl Workspace {
 
     /// Keeps the split on screen for the next run. A divider drag saves at its end.
     fn split_save(&mut self) {
-        if !self.ledger.restored || self.divider.is_some() || self.remote() {
+        if !self.ledger.restored || self.divider.is_some() || self.hosts.down {
             return;
         }
-        let now = self.split_text();
-        if now != self.ledger.saved {
-            store::set(SPLIT_KEY, (!now.is_empty()).then_some(now.as_str()));
-            self.ledger.saved = now;
-        }
+        self.ledger.saved = self.split_text();
     }
 
     /// The Skipper split of the last run comes back with its child and its
     /// divider, and the keys go to the pane that had them. It waits a moment
     /// for its Skipper's session.
     fn split_restore(&mut self) {
-        // The saved split is of this computer's sessions.
-        if self.ledger.restored || self.remote() {
+        if self.ledger.restored || self.hosts.down {
             return;
         }
         let late = self.ledger.born.elapsed() > Duration::from_secs(5);
@@ -1176,6 +1169,10 @@ impl Workspace {
             self.ledger.restored = true;
             return;
         };
+        if self.group.is_some() || self.active != word("focus") {
+            self.ledger.restored = true;
+            return;
+        }
         if self.coordinator_of(&sk).is_none() {
             // Its Skipper is not here yet. After a moment, it is gone.
             self.ledger.restored = late;

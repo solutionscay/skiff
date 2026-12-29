@@ -97,6 +97,7 @@ host_fields! {
     starting: HashMap<String, String> = Default::default(),
     rows: std::cell::RefCell<Vec<String>> = Default::default(),
     foldable: std::cell::RefCell<HashSet<String>> = Default::default(),
+    focus_mode: bool = false,
     maximized: Option<String> = Default::default(),
     seen: Vec<String> = Default::default(),
     memory: Option<u64> = Default::default(),

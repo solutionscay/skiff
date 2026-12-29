@@ -1855,6 +1855,7 @@ fn num(n: usize, color: u32) -> impl IntoElement {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.restore_initial_place();
         self.inputs_sync(window, cx);
         self.sliders_sync(window, cx);
         self.tips_begin(cx);
@@ -1871,6 +1872,7 @@ impl Render for Workspace {
         self.sync_preview(cx);
         self.sync_terminals(window, cx);
         self.workspace_sync();
+        self.save_place();
         self.window_settle(window);
         self.bar_settle();
         self.system_menu_sync(cx);

@@ -5,6 +5,7 @@ mod sidebar;
 mod views;
 pub use sidebar::HostAction;
 mod link;
+mod place;
 mod panel;
 mod restart;
 pub(crate) mod recovery;
@@ -124,6 +125,7 @@ pub struct State {
     pub background: bool,
     pub navigation: Vec<(u64, String)>,
     restore_remote_only: bool,
+    places: place::Places,
     tries: u64,
     /// The count of the connection in use. Updates of an older one are dropped.
     pub generation: u64,
@@ -165,6 +167,7 @@ impl State {
             navigation: Vec::new(),
             background: false,
             restore_remote_only: false,
+            places: Default::default(),
             tries: 0,
             generation: 0,
             memo: HashMap::new(),
@@ -317,7 +320,13 @@ impl Workspace {
                     .and_then(|bytes| serde_json::from_slice(&bytes).ok())
                     .unwrap_or_else(|| vec![None, file.selected]);
             // Keep a usable connection until at least one saved Host answers.
-            self.hosts.restore_remote_only = !ids.contains(&None);
+            self.hosts.restore_remote_only = !ids.contains(&None)
+                && ids.iter().flatten().any(|id| self.hosts.find(id).is_some());
+            self.hosts.places.wanted = crate::store::get(place::HOST).filter(|host| {
+                ids.iter().flatten().any(|id| self.hosts.find(id)
+                    .is_some_and(|h| h.host_id.as_ref() == Some(host)))
+            });
+            self.hosts.places.ready = true;
             for id in ids.into_iter().flatten() {
                 if self.hosts.find(&id).is_some() {
                     self.host_pick(Some(id), cx);
@@ -450,6 +459,11 @@ impl Workspace {
         if !self.can_disconnect(&id) {
             return;
         }
+        if let Some(host) = id.as_deref().and_then(|id| self.hosts.find(id))
+            && host.host_id == self.hosts.places.wanted
+        {
+            self.hosts.places.wanted = None;
+        }
         if id == self.hosts.shown {
             let next = self
                 .hosts
@@ -503,6 +517,7 @@ impl Workspace {
         else {
             return false;
         };
+        self.hosts.places.wanted = None;
         self.focus_host(id.clone());
         !self.hosts.down
     }
@@ -681,6 +696,14 @@ impl Workspace {
         };
         let to = a.to.clone();
         let result = result.and_then(|reached| {
+            // A silent local Ping yields a diagnostic connection on startup.
+            // It has no inventory and cannot replace a disconnected view.
+            if reached.connection.hung {
+                return Err(link::Failure {
+                    message: i18n::tr("gpui.hung").into(),
+                    received: None,
+                });
+            }
             if let Some(id) = &to {
                 let pin = known::load(&self.hosts.file)
                     .ok()
@@ -774,16 +797,17 @@ impl Workspace {
         Self::listen_host(generation, updates, connection.commands.clone(), cx);
         let shown = self.hosts.shown.clone();
         let started = to.is_none() && self.hosts.started;
+        let mut prior = None;
         if self.host_route(&to).is_some() {
             self.exchange(to.clone());
-            if self.connection.identity != connection.identity {
+            if connection.identity.is_none() || self.connection.identity != connection.identity {
                 let mut fresh = views::View::new(connection, generation, label, started);
                 fresh.exchange(self);
             } else {
+                prior = Some(self.place_snapshot());
                 self.connection = connection;
                 self.socket = label;
                 self.hosts.generation = generation;
-                self.tree_selection = Default::default();
                 self.hosts.down = false;
                 self.error = None;
                 self.starting.clear();
@@ -805,12 +829,16 @@ impl Workspace {
         self.hosts.background = shown != to;
         self.apply(Update::Sessions(sessions), cx);
         self.apply(Update::Groups(groups), cx);
-        if self.active.is_none() {
-            self.active = self.screens.first().map(|s| s.info.id.clone());
-            self.current = self.active.as_ref().map(|id| format!("session:{id}"));
-        }
+        self.restore_place(prior);
+        let focus = self.connection.identity.as_ref().is_some_and(|id| {
+            self.hosts.places.wanted.as_deref() == Some(id.as_str())
+        });
         self.hosts.background = false;
         self.exchange(shown);
+        if focus {
+            self.hosts.places.wanted = None;
+            self.focus_host(to.clone());
+        }
         if to.is_some() && std::mem::take(&mut self.hosts.restore_remote_only) {
             self.host_disconnect(None, cx);
         } else {
