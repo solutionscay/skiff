@@ -915,6 +915,10 @@ impl Workspace {
             return;
         }
         self.hosts.down = true;
+        #[cfg(target_os = "linux")]
+        for screen in &mut self.screens {
+            screen.wait = None;
+        }
         if self.hosts.restart.idle == Some(self.hosts.generation) {
             self.hosts.restart.idle = None;
         }

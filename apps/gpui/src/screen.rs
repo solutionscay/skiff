@@ -68,6 +68,8 @@ impl EventListener for Replies {
 pub struct Screen {
     replies: Replies,
     pub info: SessionInfo,
+    #[cfg(target_os = "linux")]
+    pub(crate) wait: Option<crate::notify::Wait>,
     pub term: Term<Replies>,
     parser: Processor,
     framing: alacritty_terminal::vte::Parser,
@@ -292,6 +294,8 @@ impl Screen {
         Self {
             term: Term::new(terminal_config(info.peek), &size, replies.clone()),
             exited: info.state == skiff_core::session::SessionState::Done,
+            #[cfg(target_os = "linux")]
+            wait: None,
             info,
             replies,
             parser: Processor::new(),

@@ -25,6 +25,8 @@ mod macos_update;
 mod menubar;
 mod mission;
 mod native_menu;
+#[cfg(target_os = "linux")]
+mod notify;
 mod peek;
 mod perf;
 mod project;
@@ -83,6 +85,8 @@ pub enum Keys {
 pub struct Workspace {
     terminals: terminal::Terminals,
     foreground: bool,
+    #[cfg(target_os = "linux")]
+    notification_clicks: async_channel::Sender<notify::Target>,
     connection: Connection,
     screens: Vec<Screen>,
     /// The focused session.
@@ -457,6 +461,8 @@ impl Workspace {
         Self {
             terminals: Default::default(),
             foreground: window.is_window_active(),
+            #[cfg(target_os = "linux")]
+            notification_clicks: Self::listen_notifications(window, cx),
             connection,
             tree_selection: Default::default(),
             tree_scroll: Default::default(),
@@ -1043,6 +1049,10 @@ impl Workspace {
     }
 
     fn event(&mut self, event: Event, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        if let Event::State { session, state, .. } = &event {
+            self.wait_moved(session, *state, cx);
+        }
         match event {
             Event::SessionCreated { session } if session.peek => return self.upsert(session),
             Event::SessionCreated { session } => {

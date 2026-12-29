@@ -621,6 +621,10 @@ impl Workspace {
                     let size = this.pane_font(&surface_id);
                     let owner = this.owns_grid(&surface_id);
                     let typing = this.focused_terminal(&surface_id);
+                    #[cfg(target_os = "linux")]
+                    if foreground && this.notification_seen(&surface_id) {
+                        this.screens[i].dismiss_notification();
+                    }
                     let screen = &mut this.screens[i];
                     let size = screen.measure(bounds, &face, size, this.font_px, window);
                     // Only a pane actually drawn in the front window clears its mark.
