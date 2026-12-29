@@ -1968,6 +1968,10 @@ impl Render for Workspace {
         .absolute()
         .size_0();
         crate::native_menu::system_handlers(div(), cx)
+            // The window has the focus for the tree and the terminal. With a
+            // node of its own, the current tree row can report that focus.
+            .id("window")
+            .role(gpui::Role::Group)
             .size_full()
             .relative()
             .child(typed)

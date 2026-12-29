@@ -71,6 +71,48 @@ impl Workspace {
         self.rows.borrow_mut().push(key.to_owned());
     }
 
+    /// What a screen reader gets of a tree row: a button with a name, as the
+    /// desktop rows are. `open`: the fold of a row with rows under it. The
+    /// window has the focus for the whole tree, so the current row reports
+    /// the focus while the keys are in the tree. Call it after `note_row`.
+    pub fn row_a11y<E: StatefulInteractiveElement>(
+        &self,
+        row: E,
+        key: &str,
+        name: impl Into<SharedString>,
+        open: Option<bool>,
+    ) -> E {
+        let row = row.role(gpui::Role::Button).aria_label(name);
+        let row = match open {
+            Some(open) => row.aria_expanded(open),
+            None => row,
+        };
+        // One row reports the focus in a frame: the only one with this key.
+        let once = || self.rows.borrow().iter().filter(|k| k.as_str() == key).count() <= 1;
+        if self.keys == Keys::Tree && self.current.as_deref() == Some(key) && once() {
+            row.aria_active_descendant()
+        } else {
+            row
+        }
+    }
+
+    /// `stateLabel`: the state word, with the note when there is one.
+    pub fn state_label(s: &SessionInfo) -> String {
+        let word = i18n::state_word(s.state);
+        match crate::view::status_note(s).filter(|note| !note.is_empty()) {
+            Some(note) => format!("{word}, {note}"),
+            None => word.to_owned(),
+        }
+    }
+
+    /// `sidebar.rowLabel`: what a screen reader reads of a session's row.
+    pub fn row_label(agent: &str, title: &str, state: &str) -> String {
+        i18n::fill(
+            i18n::tr("sidebar.rowLabel"),
+            &[("agent", agent), ("title", title), ("state", state)],
+        )
+    }
+
     /// Loose projects first, then fleets in order of their first visible project.
     pub(super) fn tree_sections(&self) -> Vec<(Option<String>, Vec<usize>)> {
         let mut sections: Vec<(Option<String>, Vec<usize>)> = vec![(None, Vec::new())];
@@ -408,6 +450,7 @@ impl Workspace {
         let group_name = SharedString::from(format!("prow-{}-{}", self.hosts.generation, p.name));
         let row = div()
             .id(SharedString::from(key.clone()))
+            .map(|d| self.row_a11y(d, &key, p.name.clone(), has_children.then_some(open)))
             .group(group_name.clone())
             .when(bare, |d| self.session_target(d, crate::drag::Target::Out(p.worktrees[0].path.clone()), cx))
             .h(px(PROJECT_ROW))
@@ -451,6 +494,9 @@ impl Workspace {
                     self.tip(
                         div()
                             .id(SharedString::from(format!("{key}-alert")))
+                            // `errorMark`: the fault is the mark's name.
+                            .role(gpui::Role::Image)
+                            .aria_label(e.clone())
                             .relative()
                             .text_color(rgb(t.error))
                             .child("!"),
@@ -481,7 +527,7 @@ impl Workspace {
                 self.icon_btn(
                     format!("{key}-more"),
                     "more",
-                    i18n::tr("gpui.projectMenu"),
+                    i18n::arg("sidebar.menu", "name", &p.name),
                     14.,
                     (28., 28.),
                 )
@@ -652,8 +698,10 @@ impl Workspace {
         let (cwd, title, project) = (w.path.clone(), crate::start_in(w), p.name.clone());
         let row_project = p.name.clone();
         let unavailable = self.hosts.down || p.error.is_some();
+        let start_in = i18n::arg("sidebar.startIn", "name", &name);
         div()
             .id(SharedString::from(format!("wt:{key}")))
+            .map(|d| self.row_a11y(d, &key, name.clone(), kids.then_some(open)))
             .map(|d| self.session_target(d, crate::drag::Target::Out(w.path.clone()), cx))
             .group(group_name.clone())
             .h(px(ROW))
@@ -693,7 +741,7 @@ impl Workspace {
                 self.icon_btn(
                     format!("wt-plus:{key}"),
                     "plus",
-                    i18n::tr("menu.newSessionIn"),
+                    start_in,
                     14.,
                     (28., ROW - 2.),
                 )
@@ -789,6 +837,7 @@ impl Workspace {
         let mut rows = vec![
             div()
                 .id(SharedString::from(key.clone()))
+                .map(|d| self.row_a11y(d, &key, g.name.clone(), None))
                 .h(px(ROW))
                 .flex_none()
                 .flex()
@@ -895,8 +944,14 @@ impl Workspace {
         } else {
             t.text
         };
+        let label = Self::row_label(
+            &Self::agent_name(s),
+            &self.task_title(s),
+            &Self::state_label(s),
+        );
         let mut row = div()
             .id(SharedString::from(format!("session:{id}")))
+            .map(|d| self.row_a11y(d, &format!("session:{id}"), label, None))
             .map(|d| self.session_drag(d, s, true))
             .map(|d| self.session_target(d, crate::drag::Target::Session(id.clone()), cx))
             .h(px(ROW))

@@ -356,8 +356,32 @@ impl Workspace {
             }
             None => t.ink(icons::agent_color(kind)),
         };
+        // `sidebar.agentOff`, `sidebar.agentLabel` and `sidebar.skipperLabel`.
+        let label = match s {
+            None => i18n::arg("sidebar.agentOff", "name", &name),
+            Some(s) if who == Crew::Admiral => i18n::fill(
+                i18n::tr("sidebar.agentLabel"),
+                &[
+                    ("name", name.as_str()),
+                    ("title", title.as_str()),
+                    ("state", i18n::state_word(s.state)),
+                ],
+            ),
+            Some(s) => {
+                let work = match title.is_empty() {
+                    true => i18n::state_word(s.state),
+                    false => title.as_str(),
+                };
+                let scope = scope.unwrap_or_default().trim_start_matches("fleet:");
+                i18n::fill(
+                    i18n::tr("sidebar.skipperLabel"),
+                    &[("scope", scope), ("skipper", name.as_str()), ("title", work)],
+                )
+            }
+        };
         let mut row = div()
             .id(SharedString::from(key.clone()))
+            .map(|d| self.row_a11y(d, &key, label, None))
             .h(px(height))
             .flex_none()
             .flex()
@@ -750,6 +774,7 @@ impl Workspace {
         let (word, mark, word_color, strong) = self.state_word(s, scope.unwrap_or("grand"));
         let mut row = div()
             .id(SharedString::from(format!("sk:{key}")))
+            .map(|d| self.row_a11y(d, &key, Self::row_label(&name, &latest, &word), None))
             .h(px(80.))
             .flex_none()
             .flex()

@@ -185,6 +185,7 @@ impl Workspace {
         let mut rows = vec![
             div()
                 .id(SharedString::from(key.clone()))
+                .map(|d| self.row_a11y(d, &key, label.clone(), Some(open)))
                 .h(px(ROW))
                 .flex_none()
                 .flex()
@@ -328,6 +329,7 @@ impl Workspace {
         let (menu_key, open_path) = (key.clone(), path.clone());
         div()
             .id(SharedString::from(key))
+            .map(|d| self.row_a11y(d, &menu_key, name.clone(), None))
             .h(px(ROW))
             .flex_none()
             .flex()

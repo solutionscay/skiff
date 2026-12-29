@@ -209,6 +209,7 @@ impl Workspace {
         let mut rows = vec![
             div()
                 .id(SharedString::from(key))
+                .map(|d| self.row_a11y(d, &k, i18n::tr("menu.files"), Some(open)))
                 .h(px(ROW))
                 .flex_none()
                 .flex()
@@ -372,6 +373,7 @@ impl Workspace {
             rows.push(
                 div()
                     .id(SharedString::from(key))
+                    .map(|d| self.row_a11y(d, &k, label.clone(), foldable.then_some(open)))
                     .relative()
                     .children(self.guides(depth, indent))
                     .h(px(ROW))

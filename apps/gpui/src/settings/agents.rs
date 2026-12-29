@@ -314,6 +314,11 @@ impl Workspace {
                 }),
                 cx,
             )
+            .accessibility_label(crate::i18n::arg(
+                if a.enabled { "settings.agents.isOn" } else { "settings.agents.isOff" },
+                "id",
+                &a.id,
+            ))
             .into_any_element();
         let name = self.set_name_field(&format!("set.agents.name.{id}"), window, cx);
         let program = a

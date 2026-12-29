@@ -176,6 +176,7 @@ impl Workspace {
             .child(
                 div()
                     .id(SharedString::from(format!("fold:{key}")))
+                    .when(!alone, |d| self.row_a11y(d, &key, label.clone(), Some(open)))
                     .flex_1()
                     .min_w_0()
                     .h_full()

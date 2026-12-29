@@ -383,16 +383,20 @@ impl Workspace {
         let id = h.id.clone();
         let auto = {
             let id = id.clone();
+            let auto_name = i18n::arg("hosts.autoOf", "name", &h.name);
             div()
                 .size_full()
                 // A press on the switch is the switch's: the row stays as it is.
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(self.set_switch(
-                    SharedString::from(format!("host-auto:{id}")),
-                    h.auto_update,
-                    Some(Box::new(move |this, _, cx| this.host_flip_auto(&id, cx))),
-                    cx,
-                ))
+                .child(
+                    self.set_switch(
+                        SharedString::from(format!("host-auto:{id}")),
+                        h.auto_update,
+                        Some(Box::new(move |this, _, cx| this.host_flip_auto(&id, cx))),
+                        cx,
+                    )
+                    .accessibility_label(auto_name),
+                )
                 .into_any_element()
         };
         let more = {

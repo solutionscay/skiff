@@ -413,6 +413,7 @@ impl Workspace {
             Button::new(tab.prefix())
                 .accessibility_label(tab.name())
                 .role(gpui::Role::Tab)
+                .aria_selected(on)
                 .when_some(self.tab_handle(tab, cx), |b, h| b.track_focus(&h))
                 .selected(on)
                 .h(px(40.))
@@ -529,6 +530,8 @@ impl Workspace {
         Some(
             div()
                 .id("settings")
+                .role(gpui::Role::Dialog)
+                .aria_label(tr("cmd.settings"))
                 .absolute()
                 .inset_0()
                 .occlude()

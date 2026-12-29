@@ -1388,6 +1388,11 @@ impl Workspace {
                         }),
                         cx,
                     )
+                    .accessibility_label(tr(if on {
+                        "skipper.continueOn"
+                    } else {
+                        "skipper.continueOff"
+                    }))
                     .justify_end()
                     .px(px(12.))
                     .into_any_element(),
