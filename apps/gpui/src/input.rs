@@ -201,7 +201,7 @@ impl Workspace {
             }
         } else if self.info.is_some() {
             // The F1 sheet: Esc or F1 closes it, and its search takes the rest.
-            if !self.info_key(&key) && !self.input_key(&key, m, window, cx) {
+            if !self.info_key(&key, m, window, cx) && !self.input_key(&key, m, window, cx) {
                 return;
             }
         } else if self.images.is_some() {

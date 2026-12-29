@@ -1,20 +1,39 @@
 //! The F1 sheet and About Skiff, as `ui/infoDialogs.ts` makes them, and the
 //! menu layout. The menus themselves are in `native_menu.rs`.
+//!
+//! A sheet is a GPUI Kit Base `Dialog`: the Kit owns the modal layer, the
+//! ground and the focus trap. The search of the F1 sheet has the keys when it
+//! opens, and About has them on its panel. Tab goes between the search and
+//! the Esc button and stays in the sheet. Esc, F1, the Esc button and a press
+//! outside close it. The row or the terminal that had the keys has them again.
 use crate::i18n;
 mod help;
 mod latency;
 pub use latency::Latency;
 
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    ScrollHandle, StatefulInteractiveElement, Styled, Window, base::Button, div, phi, point, px,
-    rgb,
+    AnyElement, App, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+    Modifiers, MouseButton, ParentElement, RenderOnce, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Window,
+    base::{Button, Dialog, DialogBackdrop, DialogPopup, DialogTitle},
+    div, point, px, rgb,
 };
 
-use crate::{Workspace, inputs::Look, keys::label_of, tree::rgba_of};
+use crate::{
+    Workspace,
+    inputs::Look,
+    keys::label_of,
+    prompt::{HOST, stop},
+    theme::Tokens,
+    tree::rgba_of,
+};
 
 /// The field of the F1 sheet's search.
 pub const KEYS_SEARCH: &str = "keys.search";
+/// The stop of a sheet's Esc button.
+const CLOSE: &str = "info-x";
+/// `.info-panel`: the sheet's width.
+const WIDTH: f32 = 560.;
 
 /// A sheet over the window.
 #[derive(Clone, Copy, PartialEq)]
@@ -50,6 +69,93 @@ thread_local! {
 /// One line of the F1 sheet: its section, what the key does, the key.
 type Line = (&'static str, String, String);
 
+/// A sheet over the Kit's `Dialog`: the ground and the panel.
+#[derive(IntoElement)]
+struct Sheet {
+    view: Entity<Workspace>,
+    focus: FocusHandle,
+    t: Tokens,
+    title: String,
+    content: Vec<AnyElement>,
+    /// The search has the keys.
+    field: bool,
+    /// Where the page starts: under the window's own title bar and the menu bar.
+    top: f32,
+}
+
+impl RenderOnce for Sheet {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = self.t;
+        let room = window.viewport_size();
+        // `infoDialog`: with no field, the panel itself has the keys.
+        if !self.field && !self.focus.contains_focused(window, cx) {
+            window.focus(&self.focus, cx);
+        }
+        let close = |view: &Entity<Workspace>| {
+            let view = view.clone();
+            move |cx: &mut App| {
+                view.update(cx, |this, cx| {
+                    this.close_info();
+                    cx.notify();
+                });
+            }
+        };
+        let escape = close(&self.view);
+        let ground = close(&self.view);
+        let top = px(self.top);
+        Dialog::new(cx)
+            // `position: fixed; inset: 0` centers the sheet in the page.
+            .pt(top)
+            // The window's own bars stay clear: a press on them is theirs.
+            .dismiss_below_y(top)
+            .focus_handle(self.focus)
+            .accessibility_label(self.title)
+            // The app closes the sheet.
+            .on_cancel(move |_, _, cx| {
+                escape(cx);
+                false
+            })
+            // Enter on the panel does nothing. The Esc button takes its own.
+            .on_ok(|_, _, _| false)
+            .backdrop(
+                DialogBackdrop::new().absolute().size_full().child(
+                    // The scrim covers the page. What is under it takes no
+                    // pointer. A press here closes.
+                    div()
+                        .id("info-overlay")
+                        .absolute()
+                        .top(top)
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .occlude()
+                        .bg(t.scrim())
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            cx.stop_propagation();
+                            ground(cx);
+                        }),
+                ),
+            )
+            .popup(
+                DialogPopup::new()
+                    .w(px(WIDTH))
+                    .max_w(room.width - px(32.))
+                    .max_h(px((f32::from(room.height) - self.top - 64.).max(200.)))
+                    .flex()
+                    .flex_col()
+                    .rounded(px(8.))
+                    .overflow_hidden()
+                    .bg(rgb(t.bg_panel))
+                    .border_1()
+                    .border_color(rgb(t.rule_strong))
+                    .text_size(px(13.))
+                    .text_color(rgb(t.text))
+                    .font_family("Inter")
+                    .children(self.content),
+            )
+    }
+}
+
 impl Workspace {
     // ---- The F1 sheet and About ----
 
@@ -70,6 +176,12 @@ impl Workspace {
     pub fn close_info(&mut self) {
         self.info = None;
         self.inputs_clear(KEYS_SEARCH);
+    }
+
+    /// The F1 sheet or About is open: a dialog, with its own stops. The
+    /// update badge is no dialog.
+    pub(crate) fn info_sheet(&self) -> bool {
+        matches!(self.info, Some(Info::Keys | Info::About))
     }
 
     /// The keys this client has, in the sheet's order: the keymap's actions, then the fixed keys.
@@ -204,10 +316,24 @@ impl Workspace {
     }
 
     /// A key while a sheet is open. False: the key types a character into the search.
-    pub fn info_key(&mut self, key: &str) -> bool {
+    /// The Kit takes Tab, Enter, Space and Escape from the panel or the Esc
+    /// button before the window has them. They are here from the search.
+    pub fn info_key(
+        &mut self,
+        key: &str,
+        m: Modifiers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let sheet = self.info_sheet();
+        let bare = !m.control && !m.alt && !m.platform;
         match key {
             "escape" | "f1" => self.close_info(),
             "enter" | "space" if self.info == Some(Info::Updates) => self.close_info(),
+            // Tab stays in the sheet.
+            "tab" if sheet && bare => self.dialog_tab(m.shift, window, cx),
+            // Enter in the search does nothing.
+            "enter" if sheet => {}
             _ => return false,
         }
         true
@@ -232,37 +358,54 @@ impl Workspace {
         } else {
             crate::i18n::tr("cmd.about")
         };
+        let group = SharedString::from("info-x:hover");
+        // `.tc-head`: the title, then the Esc button over the head's full height.
         let head = div()
             .h(px(56.))
             .flex_none()
             .flex()
             .items_center()
-            .px(px(20.))
+            .pl(px(20.))
             .border_b_1()
             .border_color(rgb(t.rule))
             .child(
-                div()
+                DialogTitle::new()
                     .flex_1()
+                    .min_w_0()
+                    .truncate()
                     .text_size(px(16.))
                     .font_weight(FontWeight::BOLD)
                     .child(title),
             )
             .child(
-                Button::new("info-x")
-                    .focusable(false)
+                Button::new(CLOSE)
+                    .track_focus(&stop(CLOSE, cx))
                     .accessibility_label(i18n::tr("dialog.close"))
-                    .line_height(phi())
-                    .px(px(6.))
-                    .py(px(2.))
-                    .rounded(px(4.))
-                    .border_1()
-                    .border_color(rgb(t.rule_strong))
-                    .font_family("JetBrains Mono")
-                    .text_size(px(11.))
-                    .text_color(rgb(t.text_2))
                     .cursor_pointer()
-                    .hover(|s| s.border_color(rgb(t.text_3)).text_color(rgb(t.text)))
-                    .child("Esc")
+                    .group(group.clone())
+                    .h_full()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .px(px(19.))
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .focus_visible(move |s| s.border_color(rgb(t.text_3)))
+                    .child(
+                        div()
+                            .px(px(6.))
+                            .py(px(2.))
+                            .rounded(px(4.))
+                            .border_1()
+                            .border_color(rgb(t.rule_strong))
+                            .font_family("JetBrains Mono")
+                            .text_size(px(11.))
+                            .text_color(rgb(t.text_2))
+                            .group_hover(group, |s| {
+                                s.border_color(rgb(t.text_3)).text_color(rgb(t.text))
+                            })
+                            .child("Esc"),
+                    )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.close_info();
                         cx.notify();
@@ -417,53 +560,27 @@ impl Workspace {
                 ));
             }
         }
-        let top = self.title_h() + self.menu_bar_height();
-        let room = (f32::from(window.viewport_size().height) - top - 64.).max(200.);
         Some(
-            div()
-                .id("info-overlay")
-                .absolute()
-                .top(px(top))
-                .bottom_0()
-                .left_0()
-                .right_0()
-                .occlude()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(t.scrim())
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.close_info();
-                        cx.notify();
-                    }),
-                )
-                .child(
+            Sheet {
+                view: cx.entity(),
+                focus: stop(HOST, cx),
+                t,
+                title: title.to_owned(),
+                content: vec![
+                    head.into_any_element(),
                     div()
-                        .id("info-panel")
-                        .w(px(560.))
-                        .max_h(px(room))
+                        .relative()
+                        .min_h_0()
                         .flex()
                         .flex_col()
-                        .rounded(px(8.))
-                        .overflow_hidden()
-                        .bg(rgb(t.bg_panel))
-                        .border_1()
-                        .border_color(rgb(t.rule_strong))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(head)
-                        .child(
-                            div()
-                                .relative()
-                                .min_h_0()
-                                .flex()
-                                .flex_col()
-                                .child(body)
-                                .child(self.overlay_scrollbar(&scroll)),
-                        ),
-                )
-                .into_any_element(),
+                        .child(body)
+                        .child(self.overlay_scrollbar(&scroll))
+                        .into_any_element(),
+                ],
+                field: self.input_focus.is_some(),
+                top: self.title_h() + self.menu_bar_height(),
+            }
+            .into_any_element(),
         )
     }
 

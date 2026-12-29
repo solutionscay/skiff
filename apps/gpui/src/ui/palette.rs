@@ -1,15 +1,117 @@
 //! The command list of the menu bar and the palette, and the palette, as
 //! `app/commands.ts` and `ui/switcher.ts` do them. The list has the desktop
 //! app's commands that this client has, in its order.
+//!
+//! The palette is a GPUI Kit Base `Dialog`: the Kit owns the modal layer and
+//! the ground. The query is its one stop and has the keys while it is open.
 use crate::i18n;
 use gpui::{
-    AnyElement, ClickEvent, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, rgb,
+    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, RenderOnce, StatefulInteractiveElement, Styled, Window,
+    base::{Dialog, DialogBackdrop, DialogPopup},
+    div,
+    prelude::FluentBuilder,
+    px, rgb,
 };
 use skiff_core::session::{SessionInfo, SessionState};
 
 use super::{Act, Cmd, Entry, Found, Palette, fuzzy, key_label};
-use crate::{Workspace, tree::rgba_of};
+use crate::{
+    Workspace,
+    prompt::{HOST, stop},
+    theme::Tokens,
+    tree::rgba_of,
+};
+
+/// The palette over the Kit's `Dialog`: the ground and the panel.
+#[derive(IntoElement)]
+struct Shell {
+    view: Entity<Workspace>,
+    focus: FocusHandle,
+    t: Tokens,
+    /// `.sw-panel`'s `aria-label`.
+    title: &'static str,
+    content: Vec<AnyElement>,
+    /// Where the page starts: under the window's own title bar and the menu bar.
+    top: f32,
+    /// `#switcher`'s left padding, and `.sw-panel`'s width.
+    left: f32,
+    width: f32,
+}
+
+impl RenderOnce for Shell {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = self.t;
+        // The palette's own key, from the Kit or from a press on the ground.
+        let key = |view: &Entity<Workspace>, key: &'static str| {
+            let view = view.clone();
+            move |window: &mut Window, cx: &mut App| {
+                view.update(cx, |this, cx| {
+                    this.palette_key(key, window, cx);
+                    cx.notify();
+                });
+            }
+        };
+        let escape = key(&self.view, "escape");
+        let ground = key(&self.view, "escape");
+        let enter = key(&self.view, "enter");
+        let top = px(self.top);
+        Dialog::new(cx)
+            // `#switcher`: the panel hangs from the top of the page, over
+            // the search cell of the top bar.
+            .items_start()
+            .justify_start()
+            .pt(top)
+            .pl(px(self.left))
+            // The window's own bars stay clear: a press on them is theirs.
+            .dismiss_below_y(top)
+            .focus_handle(self.focus)
+            .accessibility_label(self.title)
+            // The app closes the palette.
+            .on_cancel(move |_, window, cx| {
+                escape(window, cx);
+                false
+            })
+            // Enter runs the lit row.
+            .on_ok(move |_, window, cx| {
+                enter(window, cx);
+                false
+            })
+            .backdrop(
+                DialogBackdrop::new().absolute().size_full().child(
+                    // `#switcher`'s ground covers the page. What is under it
+                    // takes no pointer. A press here closes.
+                    div()
+                        .id("switcher")
+                        .absolute()
+                        .top(top)
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .occlude()
+                        .bg(rgba_of(t.bg_deep, 0.7))
+                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            cx.stop_propagation();
+                            ground(window, cx);
+                        }),
+                ),
+            )
+            .popup(
+                DialogPopup::new()
+                    .w(px(self.width))
+                    .flex()
+                    .flex_col()
+                    .bg(rgb(t.bg_panel))
+                    .border_1()
+                    .border_t_0()
+                    .border_color(rgb(t.rule_strong))
+                    .text_size(px(13.))
+                    .text_color(rgb(t.text))
+                    .font_family("Inter")
+                    .children(self.content),
+            )
+    }
+}
 
 impl Workspace {
     /// `commands`: the commands of the menus and the palette, in the order
@@ -888,88 +990,64 @@ impl Workspace {
                 .children(keys.into_iter().map(kbd))
                 .child(word)
         };
+        let query = div()
+            .h(px(48.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .px(px(16.))
+            .bg(rgb(t.bg_raised))
+            .border_b_1()
+            .border_color(rgb(t.rule))
+            .text_size(px(14.))
+            .child(self.input_el(
+                crate::inputs::PALETTE,
+                crate::inputs::Look {
+                    mono: false,
+                    size: 14.,
+                    medium: false,
+                },
+                t.text,
+                i18n::tr("switcher.search"),
+                window,
+                cx,
+            ))
+            .child(kbd("Esc"));
+        let foot = div()
+            .h(px(32.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(16.))
+            .px(px(16.))
+            .border_t_1()
+            .border_color(rgb(t.rule))
+            .text_size(px(11.))
+            .text_color(rgb(t.text_3))
+            .child(hint(vec!["↑", "↓"], i18n::tr("switcher.move")))
+            .child(hint(vec!["Enter"], i18n::tr("switcher.focus")))
+            .child(hint(vec!["Esc"], i18n::tr("switcher.close")));
         Some(
-            div()
-                .id("switcher")
-                .absolute()
-                .top(px(top))
-                .left_0()
-                .right_0()
-                .bottom_0()
-                .occlude()
-                .bg(rgba_of(t.bg_deep, 0.7))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, window, cx| {
-                        this.close_palette();
-                        Self::palette_settle(window, cx);
-                        cx.notify();
-                    }),
-                )
-                .child(
+            Shell {
+                view: cx.entity(),
+                focus: stop(HOST, cx),
+                t,
+                title: i18n::tr("switcher.title"),
+                content: vec![
+                    query.into_any_element(),
                     div()
-                        .id("sw-panel")
-                        .absolute()
-                        .top_0()
-                        .left(px(left))
-                        .w(px(panel))
-                        .flex()
-                        .flex_col()
-                        .bg(rgb(t.bg_panel))
-                        .border_1()
-                        .border_t_0()
-                        .border_color(rgb(t.rule_strong))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(
-                            div()
-                                .h(px(48.))
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .gap(px(10.))
-                                .px(px(16.))
-                                .bg(rgb(t.bg_raised))
-                                .border_b_1()
-                                .border_color(rgb(t.rule))
-                                .text_size(px(14.))
-                                .child(self.input_el(
-                                    crate::inputs::PALETTE,
-                                    crate::inputs::Look {
-                                        mono: false,
-                                        size: 14.,
-                                        medium: false,
-                                    },
-                                    t.text,
-                                    i18n::tr("switcher.search"),
-                                    window,
-                                    cx,
-                                ))
-                                .child(kbd("Esc")),
-                        )
-                        .child(
-                            div()
-                                .relative()
-                                .child(list)
-                                .child(self.overlay_scrollbar(&p.scroll)),
-                        )
-                        .child(
-                            div()
-                                .h(px(32.))
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .gap(px(16.))
-                                .px(px(16.))
-                                .border_t_1()
-                                .border_color(rgb(t.rule))
-                                .text_size(px(11.))
-                                .text_color(rgb(t.text_3))
-                                .child(hint(vec!["↑", "↓"], i18n::tr("switcher.move")))
-                                .child(hint(vec!["Enter"], i18n::tr("switcher.focus")))
-                                .child(hint(vec!["Esc"], i18n::tr("switcher.close"))),
-                        ),
-                )
-                .into_any_element(),
+                        .relative()
+                        .child(list)
+                        .child(self.overlay_scrollbar(&p.scroll))
+                        .into_any_element(),
+                    foot.into_any_element(),
+                ],
+                top,
+                left,
+                width: panel,
+            }
+            .into_any_element(),
         )
     }
 }

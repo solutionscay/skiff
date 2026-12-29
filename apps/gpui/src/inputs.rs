@@ -324,14 +324,17 @@ impl Workspace {
     }
 
     /// No field has the keys: the window's focus goes where the top layer
-    /// has it. A menu, the palette and the F1 sheet take their keys from the
-    /// window. A dialog and Settings keep the focus on their own controls.
+    /// has it. A menu, the palette and the update badge take their keys from
+    /// the window. A dialog, the F1 sheet, About and Settings keep the focus
+    /// on their own controls.
     fn focus_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let sheet = self.info_sheet();
         let over = self.ctx.is_some()
             || self.bar.is_some()
             || self.palette.is_some()
-            || self.info.is_some();
-        let dialog = self.confirm.is_some()
+            || self.info.is_some() && !sheet;
+        let dialog = sheet
+            || self.confirm.is_some()
             || self.prompt.is_some()
             || self.color.is_some()
             || self.opacity.is_some()
@@ -507,6 +510,10 @@ impl Workspace {
         // The palette's list takes the arrows and Enter.
         if name == PALETTE && matches!(key, "up" | "down") {
             self.palette_key(key, window, cx);
+            return true;
+        }
+        // The query is the palette's one stop: Tab stays in it.
+        if name == PALETTE && key == "tab" {
             return true;
         }
         let multiline = self.inputs.get(&name).is_some_and(|s| s.multiline);

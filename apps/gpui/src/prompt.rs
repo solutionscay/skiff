@@ -956,6 +956,9 @@ impl Workspace {
             || self.editing.is_some()
             || self.theme_pick.is_some()
             || self.avatar.is_some()
+            // The F1 sheet, About and the palette keep their stops too.
+            || self.info_sheet()
+            || self.palette.is_some()
     }
 
     #[allow(clippy::too_many_arguments)]
