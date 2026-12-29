@@ -680,10 +680,11 @@ impl Workspace {
             }
             "v" => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    let text = clean_paste(&text);
                     if self.keys == Keys::Peek {
-                        self.peek_type(text.into_bytes(), true);
+                        self.peek_type(text, true);
                     } else {
-                        self.type_bytes(text.into_bytes(), true, cx);
+                        self.type_bytes(text, true, cx);
                     }
                 }
             }
@@ -952,6 +953,20 @@ impl Workspace {
         }
         self.land_on(&key);
     }
+}
+
+/// Match pasteClean.ts and xterm. Only skiffd adds paste brackets.
+pub(crate) fn clean_paste(text: &str) -> Vec<u8> {
+    // Removing a nested marker can complete an outer marker.
+    let mut clean = String::with_capacity(text.len());
+    for c in text.chars() {
+        clean.push(c);
+        if c == '~' && (clean.ends_with("\x1b[200~") || clean.ends_with("\x1b[201~")) {
+            clean.truncate(clean.len() - 6);
+        }
+    }
+    clean.retain(|c| !c.is_control() || matches!(c, '\t' | '\r' | '\n'));
+    clean.replace("\r\n", "\r").replace('\n', "\r").into_bytes()
 }
 
 // Printable text goes through the platform input handler exactly once.
