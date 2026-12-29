@@ -11,10 +11,11 @@ use super::{Act, Cmd, Entry, Found, Palette, fuzzy, key_label};
 use crate::{Workspace, tree::rgba_of};
 
 impl Workspace {
-    /// `commands`: the commands of the menu bar and the palette, in menu
-    /// order: the section, the words, the key, what it runs, and whether it
-    /// can run now. A command that cannot run shows greyed out in its menu,
-    /// and the palette leaves it out.
+    /// `commands`: the commands of the menus and the palette, in the order
+    /// of `drafts()` in commands.ts. Each has the desktop app's name for it.
+    /// A command that cannot run shows greyed out in its menu, and the
+    /// palette leaves it out. A command with no code in this client is
+    /// [`Act::Absent`], and it is off.
     pub fn commands(&self) -> Vec<Cmd> {
         let s = self.key_session().and_then(|id| self.find(&id));
         let shown = self
@@ -36,20 +37,32 @@ impl Workspace {
             .and_then(|n| self.projects.iter().find(|p| p.name == n));
         let has_project = project.is_some();
         let name = project.map(|p| p.name.clone()).unwrap_or_default();
-        let admiral = if self.admiral().is_some() {
-            "Show"
-        } else {
-            "Start"
-        };
+        let admiral = self.admiral().is_some();
         let cmd = |section: &'static str,
-                   words: &str,
+                   id: &'static str,
+                   label: &str,
                    key: Option<&'static str>,
                    act: Act,
                    on: bool|
-         -> Cmd { (section, words.to_owned(), key, act, on) };
+         -> Cmd {
+            Cmd {
+                section,
+                id,
+                label: label.to_owned(),
+                key,
+                act,
+                on,
+            }
+        };
+        let absent = |section: &'static str,
+                      id: &'static str,
+                      label: &str,
+                      key: Option<&'static str>|
+         -> Cmd { cmd(section, id, label, key, Act::Absent, false) };
         let mut cmds: Vec<Cmd> = vec![
             cmd(
                 "File",
+                "cmd.newSession",
                 "New session…",
                 Some("t"),
                 Act::Key("t"),
@@ -57,6 +70,7 @@ impl Workspace {
             ),
             cmd(
                 "File",
+                "cmd.newWorktree",
                 "New worktree…",
                 Some("n"),
                 Act::Key("n"),
@@ -65,9 +79,17 @@ impl Workspace {
                         p.kind != skiff_core::project::ProjectKind::Folder && p.error.is_none()
                     }),
             ),
-            cmd("File", "Add project…", Some("o"), Act::Key("o"), !live),
             cmd(
                 "File",
+                "cmd.addProject",
+                "Add project…",
+                Some("o"),
+                Act::Key("o"),
+                !live,
+            ),
+            cmd(
+                "File",
+                "cmd.openClosedProject",
                 "Open closed project",
                 None,
                 Act::ClosedMenu,
@@ -75,6 +97,7 @@ impl Workspace {
             ),
             cmd(
                 "File",
+                "cmd.projectMenu",
                 "Project menu…",
                 None,
                 Act::ProjectMenu(name.clone()),
@@ -82,6 +105,7 @@ impl Workspace {
             ),
             cmd(
                 "File",
+                "cmd.closeProject",
                 "Close project",
                 None,
                 Act::AskCloseProject(name.clone()),
@@ -89,15 +113,31 @@ impl Workspace {
             ),
             cmd(
                 "File",
+                "cmd.removeProject",
                 "Remove project…",
                 None,
                 Act::AskRemoveProject(name),
                 has_project && !live,
             ),
-            cmd("File", "New workspace…", None, Act::WorkspaceNew, !live),
-            cmd("File", "Open workspace…", None, Act::WorkspaceChoose, !live),
             cmd(
                 "File",
+                "cmd.newWorkspace",
+                "New workspace…",
+                None,
+                Act::WorkspaceNew,
+                !live,
+            ),
+            cmd(
+                "File",
+                "cmd.openWorkspace",
+                "Open workspace…",
+                None,
+                Act::WorkspaceChoose,
+                !live,
+            ),
+            cmd(
+                "File",
+                "cmd.openRecentWorkspace",
                 "Open recent workspace",
                 None,
                 Act::WorkspaceRecent,
@@ -105,6 +145,7 @@ impl Workspace {
             ),
             cmd(
                 "File",
+                "cmd.editWorkspace",
                 "Edit workspace…",
                 None,
                 Act::WorkspaceEdit,
@@ -112,34 +153,91 @@ impl Workspace {
             ),
             cmd(
                 "File",
+                "cmd.showAllProjects",
                 "Show all projects",
                 None,
                 Act::WorkspaceClose,
                 self.workspace.is_some(),
             ),
-            cmd("File", "Settings", Some(","), Act::Settings, true),
-            cmd("File", "Quit", Some("q"), Act::Quit, true),
-            cmd("Edit", "Copy", Some("c"), Act::Key("c"), s.is_some()),
-            cmd("Edit", "Paste", Some("v"), Act::Key("v"), s.is_some()),
+            absent("File", "cmd.images", "Files…", Some("images")),
+            cmd(
+                "File",
+                "cmd.settings",
+                "Settings",
+                Some(","),
+                Act::Settings,
+                true,
+            ),
+            cmd("File", "cmd.quit", "Quit", Some("q"), Act::Quit, true),
             cmd(
                 "Edit",
+                "cmd.copy",
+                "Copy",
+                Some("c"),
+                Act::Key("c"),
+                s.is_some(),
+            ),
+            cmd(
+                "Edit",
+                "cmd.paste",
+                "Paste",
+                Some("v"),
+                Act::Key("v"),
+                s.is_some(),
+            ),
+            cmd(
+                "Edit",
+                "cmd.imagesGallery",
+                "Settings › Files…",
+                None,
+                Act::SettingsTab(crate::settings::Tab::Files),
+                true,
+            ),
+            absent("Edit", "cmd.find", "Find…", Some("find")),
+            cmd(
+                "Edit",
+                "cmd.rename",
                 "Rename session",
                 Some("r"),
                 Act::Key("r"),
                 named && !live,
             ),
+            absent("Edit", "cmd.sessionTheme", "Session theme…", Some("theme")),
             cmd(
                 "Edit",
+                "cmd.endSession",
                 "End session…",
                 Some("k"),
                 Act::Key("k"),
                 s.is_some() && !live,
             ),
-            cmd("View", "Command palette", Some("p"), Act::Key("p"), true),
-            cmd("View", "Next session", Some("down"), Act::Key("down"), true),
-            cmd("View", "Previous session", Some("up"), Act::Key("up"), true),
             cmd(
                 "View",
+                "cmd.palette",
+                "Command palette",
+                Some("p"),
+                Act::Key("p"),
+                true,
+            ),
+            cmd(
+                "View",
+                "cmd.sessionNext",
+                "Next session",
+                Some("down"),
+                Act::Key("down"),
+                true,
+            ),
+            cmd(
+                "View",
+                "cmd.sessionPrev",
+                "Previous session",
+                Some("up"),
+                Act::Key("up"),
+                true,
+            ),
+            cmd(
+                "View",
+                "cmd.listMain",
                 "Main worktree",
                 Some("home"),
                 Act::Key("home"),
@@ -147,6 +245,7 @@ impl Workspace {
             ),
             cmd(
                 "View",
+                "cmd.splitRight",
                 "Add pane right…",
                 Some("d"),
                 Act::Key("d"),
@@ -154,6 +253,7 @@ impl Workspace {
             ),
             cmd(
                 "View",
+                "cmd.splitDown",
                 "Add pane below…",
                 Some("s"),
                 Act::Key("s"),
@@ -161,6 +261,7 @@ impl Workspace {
             ),
             cmd(
                 "View",
+                "cmd.removeFromGroup",
                 "Remove from group",
                 Some("w"),
                 Act::Key("w"),
@@ -171,28 +272,53 @@ impl Workspace {
         if let Some(g) = self.shown_group() {
             for e in self.group_close_items(g) {
                 if let Entry::Item(i) = e {
-                    cmds.push(("View", i.label, None, i.act, !i.disabled));
+                    let id = if matches!(i.act, Act::Ungroup(_)) {
+                        "group.ungroup"
+                    } else {
+                        "group.killAll"
+                    };
+                    cmds.push(cmd("View", id, &i.label, None, i.act, !i.disabled));
                 }
             }
         }
         cmds.extend([
+            absent(
+                "View",
+                "cmd.missionControl",
+                "Mission control",
+                Some("mission-control"),
+            ),
             cmd(
                 "View",
+                "cmd.usage",
                 "Usage",
                 None,
                 Act::SettingsTab(crate::settings::Tab::Usage),
                 true,
             ),
-            cmd("View", "Next waiting", Some("j"), Act::Key("j"), true),
             cmd(
                 "View",
-                &format!("{admiral} {}", self.main_name),
-                Some("l"),
-                Act::Admiral,
-                self.admiral().is_some() || !live,
+                "cmd.nextWaiting",
+                "Next waiting",
+                Some("j"),
+                Act::Key("j"),
+                true,
             ),
             cmd(
                 "View",
+                "cmd.showSkiffAgent",
+                &format!(
+                    "{} {}",
+                    if admiral { "Show" } else { "Start" },
+                    self.main_name
+                ),
+                Some("l"),
+                Act::Admiral,
+                admiral || !live,
+            ),
+            cmd(
+                "View",
+                "cmd.showTree",
                 if self.skippers_view {
                     "Show tree"
                 } else {
@@ -202,8 +328,17 @@ impl Workspace {
                 Act::SidebarView,
                 true,
             ),
+            absent("View", "cmd.showLedger", "Show Ledger", Some("ledger")),
+            absent("View", "cmd.childNext", "Next child", Some("child-next")),
+            absent(
+                "View",
+                "cmd.childPrev",
+                "Previous child",
+                Some("child-prev"),
+            ),
             cmd(
                 "View",
+                "cmd.back",
                 "Back to last session",
                 Some("b"),
                 Act::Key("b"),
@@ -211,6 +346,7 @@ impl Workspace {
             ),
             cmd(
                 "View",
+                "cmd.focusMode",
                 if self.focus_mode {
                     "Leave focus mode"
                 } else {
@@ -222,6 +358,7 @@ impl Workspace {
             ),
             cmd(
                 "View",
+                "cmd.maximize",
                 if self.maximized.is_some() {
                     "Restore pane"
                 } else {
@@ -231,9 +368,17 @@ impl Workspace {
                 Act::Key("enter"),
                 self.maximized.is_some() || shown,
             ),
-            cmd("View", "Bigger text", Some("="), Act::Key("="), s.is_some()),
             cmd(
                 "View",
+                "cmd.fontBigger",
+                "Bigger text",
+                Some("="),
+                Act::Key("="),
+                s.is_some(),
+            ),
+            cmd(
+                "View",
+                "cmd.fontSmaller",
                 "Smaller text",
                 Some("-"),
                 Act::Key("-"),
@@ -241,6 +386,7 @@ impl Workspace {
             ),
             cmd(
                 "View",
+                "cmd.fontReset",
                 "Reset text size",
                 Some("0"),
                 Act::Key("0"),
@@ -248,6 +394,7 @@ impl Workspace {
             ),
             cmd(
                 "View",
+                "cmd.appFontBigger",
                 "Bigger app text",
                 Some("app-font-bigger"),
                 Act::AppFont(1),
@@ -255,6 +402,7 @@ impl Workspace {
             ),
             cmd(
                 "View",
+                "cmd.appFontSmaller",
                 "Smaller app text",
                 Some("app-font-smaller"),
                 Act::AppFont(-1),
@@ -262,6 +410,7 @@ impl Workspace {
             ),
             cmd(
                 "View",
+                "cmd.appFontReset",
                 "Reset app text size",
                 Some("app-font-reset"),
                 Act::AppFont(0),
@@ -269,13 +418,33 @@ impl Workspace {
             ),
             cmd(
                 "Help",
+                "cmd.shortcuts",
                 "Keyboard shortcuts",
                 Some("f1"),
                 Act::Shortcuts,
                 true,
             ),
-            cmd("Help", "Report an issue", None, Act::ReportIssue, true),
-            cmd("Help", "About Skiff", None, Act::About, true),
+            cmd(
+                "Help",
+                "cmd.openConfig",
+                "Open projects.toml",
+                None,
+                Act::OpenConfig,
+                true,
+            ),
+            absent("Help", "cmd.installCli", "Install skiff command…", None),
+            absent("Help", "cmd.startTrace", "Start latency trace", None),
+            absent("Help", "cmd.copyReport", "Copy latency report", None),
+            cmd(
+                "Help",
+                "cmd.reportIssue",
+                "Report an issue",
+                None,
+                Act::ReportIssue,
+                true,
+            ),
+            absent("Help", "cmd.checkUpdates", "Check for updates…", None),
+            cmd("Help", "cmd.about", "About Skiff", None, Act::About, true),
         ]);
         cmds
     }
@@ -293,19 +462,27 @@ impl Workspace {
             act,
         };
         let mut out: Vec<Found> = Vec::new();
-        for (section, label, key, act, on) in self.commands() {
-            if !on || act == Act::Key("p") {
+        for Cmd {
+            section,
+            id,
+            label,
+            key,
+            act,
+            on,
+        } in self.commands()
+        {
+            if !on || id == "cmd.palette" {
                 continue;
             }
             // A command with a flyout lists each item of the flyout.
-            let leaves: Option<Vec<(String, Act)>> = match act {
-                Act::ClosedMenu => Some(
+            let leaves: Option<Vec<(String, Act)>> = match id {
+                "cmd.openClosedProject" => Some(
                     self.closed
                         .iter()
                         .map(|p| (p.name.clone(), Act::OpenClosed(p.name.clone())))
                         .collect(),
                 ),
-                Act::WorkspaceRecent => Some(
+                "cmd.openRecentWorkspace" => Some(
                     self.workspace_entries()
                         .into_iter()
                         .filter_map(|e| match e {
@@ -707,7 +884,12 @@ impl Workspace {
                                 ))
                                 .child(kbd("Esc")),
                         )
-                        .child(list)
+                        .child(
+                            div()
+                                .relative()
+                                .child(list)
+                                .child(super::menu::scrollbar(&p.scroll, t.text)),
+                        )
                         .child(
                             div()
                                 .h(px(32.))

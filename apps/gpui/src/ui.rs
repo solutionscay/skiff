@@ -143,6 +143,10 @@ pub enum Act {
     AppFont(i32),
     /// Help › Report an issue: the issue page, in the browser.
     ReportIssue,
+    /// Help › Open projects.toml: the file, in the system's app for it.
+    OpenConfig,
+    /// A command of the desktop app with no code in this client. Its item shows, and it is off.
+    Absent,
 }
 
 impl Act {
@@ -243,8 +247,21 @@ pub enum Renaming {
     Group(String),
 }
 
-/// A command: its menu, its words, its key after Ctrl+Shift, what it runs, and whether it can run now.
-pub type Cmd = (&'static str, String, Option<&'static str>, Act, bool);
+/// A command of the menus and the palette.
+#[derive(Clone)]
+pub struct Cmd {
+    /// Its menu: "File", "Edit", "View" or "Help".
+    pub section: &'static str,
+    /// Its name in `app/commands.ts`, such as "cmd.newSession". The menus
+    /// find a command by this, never by its words.
+    pub id: &'static str,
+    pub label: String,
+    /// Its key after Ctrl+Shift, or the name of an action whose key has more modifiers.
+    pub key: Option<&'static str>,
+    pub act: Act,
+    /// It can run now.
+    pub on: bool,
+}
 
 /// One row of the palette.
 pub struct Found {
@@ -918,6 +935,18 @@ impl Workspace {
             Act::Quit => cx.quit(),
             Act::AppFont(step) => self.font_key(step, true, cx),
             Act::ReportIssue => cx.open_url(ISSUES_URL),
+            Act::OpenConfig => self.bg(
+                cx,
+                || {
+                    skiff_core::open::open_default(&skiff_core::config::config_path())
+                        .map_err(|e| e.to_string())
+                },
+                |this, result, _| {
+                    if let Err(e) = result {
+                        this.error = Some(e);
+                    }
+                },
+            ),
             // `project_act` took every other action.
             _ => {}
         }

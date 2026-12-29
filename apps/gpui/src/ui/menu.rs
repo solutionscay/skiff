@@ -9,8 +9,11 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 use gpui::{
     Anchor, AnyElement, Bounds, Context, FontWeight, InteractiveElement, IntoElement,
     MouseMoveEvent, ParentElement, Pixels, Point, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Task, Window, base::Positioner, deferred, div, point,
-    prelude::FluentBuilder, px, rgb, svg,
+    StatefulInteractiveElement, Styled, Task, Window,
+    base::{Positioner, Scrollbar},
+    deferred, div, point,
+    prelude::FluentBuilder,
+    px, rgb, svg,
 };
 
 use super::{Act, CtxMenu, Entry, Item};
@@ -144,6 +147,17 @@ impl CtxMenu {
             _ => None,
         })
     }
+}
+
+/// The scrollbar of a list over the window: a 6px thumb, no track. It shows while the list scrolls.
+pub(super) fn scrollbar(handle: &ScrollHandle, ink: u32) -> Scrollbar {
+    let thumb = rgba_of(ink, 0.28);
+    Scrollbar::vertical(handle).styles(move |s| {
+        s.track(|s| s.bg(gpui::transparent_black()))
+            .thumb(|s| s.bg(thumb).width(px(6.)).radius(px(3.)))
+            .thumb_hover(|s| s.bg(thumb).width(px(6.)).radius(px(3.)))
+            .thumb_active(|s| s.bg(thumb).width(px(6.)).radius(px(3.)))
+    })
 }
 
 impl Workspace {
@@ -333,7 +347,6 @@ impl Workspace {
             "up" if !live.is_empty() => {
                 menu.lit = live[at.map_or(live.len() - 1, |i| (i + live.len() - 1) % live.len())]
             }
-            "space" if menu.filter => {}
             "enter" | "space" => match lit {
                 Some((_, true)) => self.menu_fly(n, true, window, cx),
                 Some((act, false)) => self.run(act, window, cx),
@@ -575,7 +588,15 @@ impl Workspace {
             Positioner::corner(Anchor::TopLeft, at)
                 .margin(px(EDGE))
                 .on_position(move |place| bounds.set(Some(place.bounds)))
-                .child(list.child(body)),
+                .child(
+                    list.child(
+                        // The list scrolls under the Kit's scrollbar.
+                        div()
+                            .relative()
+                            .child(body)
+                            .child(scrollbar(&menu.state.scroll, t.text)),
+                    ),
+                ),
         )
         // A flyout is over its menu.
         .with_priority(2 + level)
