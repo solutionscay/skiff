@@ -43,8 +43,11 @@ impl Workspace {
         self.ctx = None;
         self.palette = None;
         self.info = Some(what);
-        // A sheet opens at its top.
-        BODY.with(|b| b.set_offset(point(px(0.), px(0.))));
+        // A sheet opens at its top, with its scrollbar in sight.
+        BODY.with(|b| {
+            b.set_offset(point(px(0.), px(0.)));
+            crate::controls::overlay_scrollbar_show(b);
+        });
         if what == Info::Keys {
             self.input_open(KEYS_SEARCH, "");
         }

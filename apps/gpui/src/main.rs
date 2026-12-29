@@ -870,7 +870,9 @@ impl Workspace {
                     self.selected_project = self
                         .active_index()
                         .and_then(|i| self.session_place(&self.screens[i].info))
-                        .map(|pl| self.projects[pl.project].name.clone());
+                // `loadProjects`: the focused session's project, else the first one.
+                        .map(|pl| self.projects[pl.project].name.clone())
+                        .or_else(|| self.projects.first().map(|p| p.name.clone()));
                 }
             }
             Update::Peeked(preview, started) => self.peek_started(preview, started),

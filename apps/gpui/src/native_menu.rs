@@ -32,10 +32,10 @@ use crate::{
     ui::{Act, Cmd, Entry, key_label},
 };
 
-/// The height of the menu bar.
-pub const BAR_H: f32 = 24.;
-/// The height of an item, and of the space above and under a list's items.
-const ROW: f32 = 28.;
+/// The height of the menu bar, as GTK draws the desktop app's: 24px and the rule under it.
+pub const BAR_H: f32 = 25.;
+/// The height of an item, as in GTK's menus, and the space above and under a list's items.
+const ROW: f32 = 25.;
 const PAD: f32 = 4.;
 /// A list keeps this far from the window's edge.
 const EDGE: f32 = 4.;
@@ -291,9 +291,10 @@ fn from_entries(entries: Vec<Entry>) -> Vec<Node> {
 }
 
 impl Workspace {
-    /// The drawn bar shares the window with the panes and dialogs.
+    /// The drawn bar shares the window with the panes and dialogs. It stays
+    /// in focus mode and maximize, as the desktop app's menu bar does.
     pub fn menu_bar_height(&self) -> f32 {
-        if !self.modes_on() && self.menu_now == "menu-bar" {
+        if self.menu_now == "menu-bar" {
             BAR_H
         } else {
             0.
@@ -382,8 +383,8 @@ impl Workspace {
             .into_iter()
             .map(|(title, items)| sub(title, true, items))
             .collect();
-        // With the bars hidden, and with the header bar, the menus are one list.
-        let list = self.menu_now != "menu-bar" || self.modes_on();
+        // With the header bar, the menus are one list.
+        let list = self.menu_now != "menu-bar";
         let mut open = Open {
             root,
             list,
@@ -723,7 +724,6 @@ impl Workspace {
             .flex_none()
             .flex()
             .items_center()
-            .px(px(8.))
             .bg(self.panel(t.frame))
             .border_b_1()
             .border_color(rgb(t.rule))
@@ -749,8 +749,8 @@ impl Workspace {
                             .h_full()
                             .flex()
                             .items_center()
-                            .px(px(10.))
-                            .rounded(px(4.))
+                            // GTK's menu bar: 8px at each side of a name, from the window's edge.
+                            .px(px(8.))
                             .hover(|s| s.bg(t.btn_fill()).text_color(rgb(t.text)))
                             .when(lit, |d| d.bg(t.btn_fill()).text_color(rgb(t.text)))
                             .child(name)
@@ -783,10 +783,10 @@ impl Workspace {
                                     cx.notify();
                                 }
                             }));
-                        // The menu hangs under its name, from the name's left edge.
+                        // The menu hangs under the bar's rule, from the name's left edge.
                         Popup::new(("bar-menu-at", n), name)
                             .h_full()
-                            .offset(px(-1.))
+                            .offset(px(1.))
                             .when_some(open.filter(|_| lit), |d, o| {
                                 d.content(self.bar_list(o, 1, cx))
                             })
@@ -869,9 +869,9 @@ impl Workspace {
         )
     }
 
-    /// A menu that lost its bar closes: a mode hid the menu bar under it.
+    /// A menu that lost its bar closes: the layout went to the header bar.
     pub fn bar_settle(&mut self) {
-        if self.bar.as_ref().is_some_and(|o| !o.list) && self.modes_on() {
+        if self.bar.as_ref().is_some_and(|o| !o.list) && self.menu_now != "menu-bar" {
             self.bar = None;
         }
     }

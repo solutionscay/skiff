@@ -1674,11 +1674,12 @@ impl Workspace {
         );
         // The window's own title bar stays in every mode.
         let h = h - self.title_h() - self.error_height(window);
+        // The menu bar stays in every mode too.
+        let h = h - self.menu_bar_height();
         if self.modes_on() {
             (w, h.max(0.))
         } else {
-            let bar = self.menu_bar_height();
-            ((w - 284.).max(0.), (h - 80. - bar).max(0.))
+            ((w - 284.).max(0.), (h - 80.).max(0.))
         }
     }
 }
@@ -1865,7 +1866,7 @@ impl Render for Workspace {
                 let (w, h) = self.area_size(window);
                 // Where the panes stand: right of the side panel, under the top bar.
                 let origin = if self.modes_on() {
-                    point(px(0.), px(self.title_h()))
+                    point(px(0.), px(self.title_h() + self.menu_bar_height()))
                 } else {
                     point(
                         px(284.),
@@ -1886,7 +1887,7 @@ impl Render for Workspace {
                 let (w, h) = self.area_size(window);
                 // Where the panes stand, so a divider drag reads the pointer's place.
                 let origin = if self.modes_on() {
-                    point(px(0.), px(self.title_h()))
+                    point(px(0.), px(self.title_h() + self.menu_bar_height()))
                 } else {
                     point(
                         px(284.),
@@ -1902,7 +1903,8 @@ impl Render for Workspace {
         let area = self.peek_view(cx).unwrap_or(area);
         let ledger = self.ledger_panel(window, cx);
         let covered = self.settings.is_some() && self.glass_level() > 0;
-        let bar = chrome && self.menu_now == "menu-bar";
+        // The menu bar stays in focus mode and maximize, as the desktop app's does.
+        let bar = self.menu_now == "menu-bar";
         let info = self.info_view(window, cx);
         let ctx = self.ctx_view(window, cx);
         let bar_menu = self.bar_view(chrome, cx);

@@ -7,7 +7,7 @@
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 use gpui::{
-    Anchor, AnyElement, Bounds, Context, FontWeight, InteractiveElement, IntoElement,
+    Anchor, AnyElement, Bounds, BoxShadow, Context, FontWeight, InteractiveElement, IntoElement,
     MouseMoveEvent, ParentElement, Pixels, Point, Role, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Task, Window,
     base::{Button, Positioner},
@@ -414,7 +414,14 @@ impl Workspace {
             .bg(rgb(t.bg_panel))
             .border_1()
             .border_color(rgb(t.rule_strong))
-            .shadow_lg()
+            // `box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5)`.
+            .shadow(vec![BoxShadow {
+                color: rgba_of(0, 0.5),
+                offset: point(px(0.), px(12.)),
+                blur_radius: px(32.),
+                spread_radius: px(0.),
+                inset: false,
+            }])
             .occlude()
             .when(fly.is_none(), |d| {
                 d.child(
@@ -582,14 +589,11 @@ impl Workspace {
                 .on_position(move |place| bounds.set(Some(place.bounds)))
                 .child(
                     list.child(
-                        // The list scrolls under the Kit's scrollbar.
+                        // `overflow-y: auto`: the list scrolls under the overlay scrollbar.
                         div()
                             .relative()
                             .child(body)
-                            .child(crate::controls::scrollbar(
-                                &menu.state.scroll,
-                                rgba_of(t.text, 0.28),
-                            )),
+                            .child(self.overlay_scrollbar(&menu.state.scroll)),
                     ),
                 ),
         )

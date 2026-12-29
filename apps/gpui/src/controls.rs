@@ -4,14 +4,15 @@
 //! window's focus where it is, so the terminal keeps the keys.
 use std::{
     cell::{Cell, RefCell},
+    panic::Location,
     rc::Rc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use gpui::{
-    App, AppContext, Bounds, Context, Entity, FontWeight, Global, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    Window,
+    App, AppContext, Bounds, Context, DispatchPhase, Entity, FontWeight, Global,
+    InteractiveElement, IntoElement, MouseMoveEvent, ParentElement, Pixels, Point, Render,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window,
     base::{
         Button, Placement, Scrollbar, ScrollbarMode, Tooltip, TooltipDefaults, TooltipOverlay,
         TooltipRequest,
@@ -27,6 +28,131 @@ const TIP_DELAY: Duration = Duration::from_millis(500);
 const TIP_GRACE: Duration = Duration::from_millis(300);
 /// The space between a control and its tooltip.
 const TIP_GAP: f32 = 6.;
+
+/// WebKitGTK's overlay scrollbar stays this long after its list shows, scrolls
+/// or has the pointer move over it. Then it fades out.
+const BAR_HOLD: Duration = Duration::from_secs(2);
+const BAR_FADE: Duration = Duration::from_millis(250);
+
+/// One overlay scrollbar: the code that draws it and where its list is.
+type BarKey = (&'static Location<'static>, Point<Pixels>);
+
+/// What an overlay scrollbar last showed, and when its list last had activity.
+struct Bar {
+    key: BarKey,
+    offset: Pixels,
+    max: Pixels,
+    at: Instant,
+    /// A timer runs to the end of the hold.
+    wake: bool,
+}
+
+thread_local! {
+    static BARS: RefCell<Vec<Bar>> = const { RefCell::new(Vec::new()) };
+}
+
+/// How much of the thumb shows: all of it for the hold, then less with an
+/// ease-out cubic, as WebKit's fade.
+fn bar_alpha(at: Instant, now: Instant) -> f32 {
+    let idle = now.saturating_duration_since(at);
+    if idle <= BAR_HOLD {
+        return 1.;
+    }
+    let left = 1. - (idle - BAR_HOLD).as_secs_f32() / BAR_FADE.as_secs_f32();
+    left.max(0.).powi(3)
+}
+
+/// Records the list's scroll at a render. A new list and a scroll are
+/// activity. Gives the key of the scrollbar and how much of the thumb shows.
+fn bar_seen(place: &'static Location<'static>, handle: &ScrollHandle) -> (BarKey, f32) {
+    let bounds = handle.bounds();
+    let key = (place, bounds.origin);
+    let (offset, max) = (handle.offset().y, handle.max_offset().y);
+    // A list that has not shown yet has no size.
+    let new = bounds.size.height <= px(0.);
+    let now = Instant::now();
+    let alpha = BARS.with_borrow_mut(|bars| {
+        if let Some(b) = bars.iter_mut().find(|b| b.key == key) {
+            if new || b.offset != offset || b.max != max {
+                (b.offset, b.max, b.at) = (offset, max, now);
+            }
+            return bar_alpha(b.at, now);
+        }
+        // A list that moved leaves its old record. The oldest record goes.
+        if bars.len() >= 64
+            && let Some(old) = (0..bars.len()).min_by_key(|&i| bars[i].at)
+        {
+            bars.swap_remove(old);
+        }
+        bars.push(Bar {
+            key,
+            offset,
+            max,
+            at: now,
+            wake: false,
+        });
+        1.
+    });
+    (key, alpha)
+}
+
+/// After the layout of a frame: a scroll since the render asks for a new
+/// render, a fade asks for its next frame, and a hold starts its one timer.
+fn bar_frame(key: BarKey, handle: &ScrollHandle, alpha: f32, window: &mut Window, cx: &mut App) {
+    let (offset, max) = (handle.offset().y, handle.max_offset().y);
+    let now = Instant::now();
+    let (moved, rest) = BARS.with_borrow_mut(|bars| {
+        let Some(b) = bars.iter_mut().find(|b| b.key == key) else {
+            return (false, None);
+        };
+        let moved = b.offset != offset || b.max != max;
+        let hold = !b.wake && max > px(0.) && bar_alpha(b.at, now) >= 1.;
+        if hold {
+            b.wake = true;
+        }
+        let rest = hold.then(|| (b.at + BAR_HOLD).saturating_duration_since(now));
+        (moved, rest)
+    });
+    if moved || (alpha > 0. && alpha < 1.) {
+        window.request_animation_frame();
+    }
+    if let Some(rest) = rest {
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(rest).await;
+            BARS.with_borrow_mut(|bars| {
+                if let Some(b) = bars.iter_mut().find(|b| b.key == key) {
+                    b.wake = false;
+                }
+            });
+            // The render after the hold starts the fade, or the next hold.
+            cx.refresh();
+        })
+        .detach();
+    }
+}
+
+/// The pointer moved over the list. True when the thumb has to show again.
+fn bar_touch(key: BarKey) -> bool {
+    let now = Instant::now();
+    BARS.with_borrow_mut(|bars| {
+        let Some(b) = bars.iter_mut().find(|b| b.key == key) else {
+            return false;
+        };
+        let hidden = bar_alpha(b.at, now) < 1.;
+        b.at = now;
+        hidden && b.max > px(0.)
+    })
+}
+
+/// A list that kept its scroll shows again: its overlay scrollbar shows too.
+pub fn overlay_scrollbar_show(handle: &ScrollHandle) {
+    let (origin, now) = (handle.bounds().origin, Instant::now());
+    BARS.with_borrow_mut(|bars| {
+        for b in bars.iter_mut().filter(|b| b.key.1 == origin) {
+            b.at = now;
+        }
+    });
+}
 
 /// The colors of a tooltip, from the app's tokens: a menu's surface and edge.
 #[derive(Clone, Copy, PartialEq)]
@@ -277,11 +403,35 @@ impl Workspace {
     }
 
     /// The overlay scrollbar of a list, as WebKitGTK draws it over a page:
-    /// white on a dark theme and black on a light one, at 20%. Put it in the
-    /// list's `relative` parent.
-    pub fn overlay_scrollbar(&self, handle: &ScrollHandle) -> Scrollbar {
+    /// white on a dark theme and black on a light one, at 20%. It shows when
+    /// the list shows, scrolls or has the pointer move over it, and fades out
+    /// after the hold. Put it in the list's `relative` parent.
+    #[track_caller]
+    pub fn overlay_scrollbar(&self, handle: &ScrollHandle) -> impl IntoElement + use<> {
+        let (key, alpha) = bar_seen(Location::caller(), handle);
         let ink = if self.tokens.light { 0 } else { 0xffffff };
-        scrollbar(handle, rgba_of(ink, 0.2))
+        let seen = handle.clone();
+        div()
+            .absolute()
+            .inset_0()
+            .child(scrollbar(handle, rgba_of(ink, 0.2 * alpha)))
+            .child(
+                canvas(
+                    move |_, window, cx| bar_frame(key, &seen, alpha, window, cx),
+                    move |bounds, _, window, _| {
+                        window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, _| {
+                            if phase == DispatchPhase::Bubble
+                                && bounds.contains(&e.position)
+                                && bar_touch(key)
+                            {
+                                window.refresh();
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
     }
 }
 

@@ -577,15 +577,16 @@ impl Workspace {
                 )),
             }
         }
-        // Sessions: the ones that wait first, then the latest output.
+        // `bySessionPriority`: the ones that wait first, then unread, then the latest output.
         let mut order: Vec<usize> = (0..self.screens.len()).collect();
         order.sort_by(|&a, &b| {
             let (a, b) = (&self.screens[a].info, &self.screens[b].info);
             let rank = |s: &SessionInfo| match s.state {
                 SessionState::Waiting => 0,
-                SessionState::Working => 1,
-                SessionState::Idle => 2,
-                SessionState::Done => 3,
+                SessionState::Idle if s.unread => 1,
+                SessionState::Working => 2,
+                SessionState::Idle => 3,
+                SessionState::Done => 4,
             };
             rank(a)
                 .cmp(&rank(b))
@@ -620,7 +621,12 @@ impl Workspace {
                 kind: word,
                 state: Some(s.state),
                 color: self.project_color(place.map(|pl| &self.projects[pl.project])),
-                text: format!("{whereabouts} {primary} {word}"),
+                // The state matches by its shown word and by its id.
+                text: format!(
+                    "{whereabouts} {} {} {word} {word}",
+                    Self::agent_name(s),
+                    self.screens[i].name()
+                ),
                 primary,
                 secondary: whereabouts,
                 meta: if matches!(s.state, SessionState::Waiting | SessionState::Idle) {
@@ -678,7 +684,7 @@ impl Workspace {
                     kind: "worktree",
                     state: None,
                     color: self.project_color(Some(p)),
-                    text: format!("{} / {branch} worktree", p.name),
+                    text: format!("{} / {branch} worktree worktree", p.name),
                     primary: branch,
                     secondary: p.name.clone(),
                     meta: format!("{n} session{}", if n == 1 { "" } else { "s" }),
@@ -818,6 +824,13 @@ impl Workspace {
                 SessionState::Done => t.done,
                 SessionState::Idle => t.text_dim,
             });
+            // `.state`: a session's state word has the color of its state.
+            let word = f.state.map_or(t.text_3, |s| match s {
+                SessionState::Waiting => t.waiting_text,
+                SessionState::Working => t.working,
+                SessionState::Done => t.done,
+                SessionState::Idle => t.text_dim,
+            });
             list = list.child(
                 div()
                     .id(("sw-row", i))
@@ -831,6 +844,8 @@ impl Workspace {
                     .border_color(rgb(t.rule))
                     .cursor_pointer()
                     .relative()
+                    // `.sw-row:hover`: the hover step under the pointer.
+                    .when(!on, |d| d.hover(|s| s.bg(t.hover())))
                     // The lit row: a tint and a 3px bar. The rule under it keeps its color.
                     .when(on, |d| {
                         d.bg(rgba_of(f.color, 0.15)).child(
@@ -852,7 +867,7 @@ impl Workspace {
                             .items_center()
                             .gap(px(6.))
                             .text_size(px(11.))
-                            .text_color(rgb(t.text_3))
+                            .text_color(rgb(word))
                             .children(dot.map(|c| div().size(px(8.)).flex_none().bg(rgb(c))))
                             .child(f.kind),
                     )
