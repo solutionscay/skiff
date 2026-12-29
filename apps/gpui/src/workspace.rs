@@ -6,7 +6,11 @@ use std::path::{Path, PathBuf};
 
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Point,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, rgb, svg,
+    SharedString, StatefulInteractiveElement, Styled, Window,
+    base::{Button, Checkbox, CheckboxIndicator, CheckboxState},
+    div,
+    prelude::FluentBuilder,
+    px, rgb, svg,
 };
 use skiff_core::project::Project;
 
@@ -53,6 +57,13 @@ pub struct Editing {
     pub fleets: Vec<String>,
     pub projects: Vec<String>,
     pub error: Option<String>,
+}
+
+/// A box of the dialog: Select all, a fleet by name or a project by folder.
+enum Check {
+    All,
+    Fleet(String),
+    Project(String),
 }
 
 fn trim(p: &str) -> String {
@@ -787,10 +798,13 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let chosen = paths.await;
             let _ = this.update(cx, |view, cx| {
-                if let Ok(Ok(Some(mut picked))) = chosen
-                    && !picked.is_empty()
-                {
-                    view.open_workspace(&picked.remove(0));
+                match chosen {
+                    Ok(Ok(Some(mut picked))) if !picked.is_empty() => {
+                        view.open_workspace(&picked.remove(0));
+                    }
+                    // No file picker on this system: the fault shows.
+                    Ok(Err(e)) => view.error = Some(format!("Cannot open the file picker. {e}")),
+                    _ => {}
                 }
                 cx.notify();
             });
@@ -836,6 +850,7 @@ impl Workspace {
     /// changes it. Each is saved at once. A fault stays in the dialog.
     pub fn submit_editing(&mut self) {
         let name = self.input_text(NAME).trim().to_owned();
+        let missing = self.workspace_missing();
         let Some(e) = &mut self.editing else { return };
         if name.is_empty() || name.contains(['/', '\\']) {
             e.error = Some("The name is empty.".into());
@@ -867,26 +882,62 @@ impl Workspace {
             return;
         }
         let (fleets, projects) = (e.fleets.clone(), e.projects.clone());
+        // A reference that Remove took out takes its fold and pick with it.
+        let removed: Vec<(bool, String)> = if e.new {
+            Vec::new()
+        } else {
+            missing
+                .into_iter()
+                .filter(|(fleet, r, _)| !(if *fleet { &fleets } else { &projects }).contains(r))
+                .map(|(fleet, r, _)| (fleet, r))
+                .collect()
+        };
+        let gone = removed.clone();
+        let apply = move |profile: &mut Profile| {
+            profile.fleets = fleets.clone();
+            profile.projects = projects.clone();
+            for (fleet, r) in &gone {
+                if *fleet {
+                    profile.folded_fleets.retain(|x| x != r);
+                } else {
+                    profile.folded_projects.retain(|x| x != r);
+                    if profile.selected.as_ref() == Some(r) {
+                        profile.selected = None;
+                    }
+                }
+            }
+        };
         // The same file: the change lands on what the file holds now.
         if old.as_ref() == Some(&target) {
-            self.workspace_edit(|profile| {
-                profile.fleets = fleets.clone();
-                profile.projects = projects.clone();
-            });
+            for (fleet, r) in &removed {
+                if *fleet {
+                    self.folds.remove(&format!("fleet:{r}"));
+                }
+            }
+            self.workspace_edit(apply);
             return self.close_editing();
+        }
+        for (fleet, r) in &removed {
+            if *fleet {
+                self.folds.remove(&format!("fleet:{r}"));
+            }
         }
         // A new file, or a new name: the folds and the pick go with it.
         let mut profile = match (&self.workspace, e.new) {
             (Some(d), false) => d.profile.clone(),
             _ => Profile::default(),
         };
-        profile.fleets = fleets;
-        profile.projects = projects;
+        apply(&mut profile);
         if let Err(err) = write(&target, &profile, None) {
             e.error = Some(err.trim_start_matches("conflict: ").to_owned());
             return;
         }
         if let Some(old) = old {
+            // The old name leaves the recent list with its file.
+            let was = old.display().to_string();
+            let mut recent = crate::store::lines("workspaces_recent").unwrap_or_default();
+            recent.retain(|r| *r != was);
+            crate::store::set("workspaces_recent", Some(&recent.join("\n")));
             let _ = std::fs::remove_file(old);
         }
         self.close_editing();
@@ -895,40 +946,66 @@ impl Workspace {
 
     /// Select all: every project in no fleet and every fleet, or none of them.
     fn select_all_editing(&mut self) {
-        let all = self.editing_all();
+        let all = self.editing_all() == CheckboxState::Checked;
         let loose: Vec<String> = self
             .projects
             .iter()
             .filter(|p| p.fleet.is_none())
             .map(folder)
             .collect();
-        let mut fleets: Vec<String> = self
-            .projects
-            .iter()
-            .filter_map(|p| p.fleet.clone())
-            .collect();
-        fleets.dedup();
+        let fleets = self.editing_fleets();
         let known: Vec<String> = self.projects.iter().map(folder).collect();
         let Some(e) = &mut self.editing else { return };
-        // A reference that is not found keeps its place.
-        e.projects.retain(|x| !known.contains(x));
-        e.fleets.retain(|x| !fleets.contains(x));
-        if !all {
-            e.projects.extend(loose);
-            e.fleets.extend(fleets);
+        if all {
+            // A reference that is not found keeps its place.
+            e.projects.retain(|x| !known.contains(x));
+            e.fleets.retain(|x| !fleets.contains(x));
+        } else {
+            for path in loose {
+                if !e.projects.contains(&path) {
+                    e.projects.push(path);
+                }
+            }
+            for f in fleets {
+                if !e.fleets.contains(&f) {
+                    e.fleets.push(f);
+                }
+            }
         }
     }
 
-    /// Every project shows with what is checked now.
-    fn editing_all(&self) -> bool {
+    /// The fleets of the open projects, in the side panel's order.
+    fn editing_fleets(&self) -> Vec<String> {
+        let mut fleets: Vec<String> = Vec::new();
+        for p in &self.projects {
+            if let Some(f) = &p.fleet
+                && !fleets.contains(f)
+            {
+                fleets.push(f.clone());
+            }
+        }
+        fleets
+    }
+
+    /// The Select all box: checked with every fleet and every project in no
+    /// fleet checked, mixed with some box checked.
+    fn editing_all(&self) -> CheckboxState {
         let Some(e) = &self.editing else {
-            return false;
+            return CheckboxState::Unchecked;
         };
-        !self.projects.is_empty()
-            && self.projects.iter().all(|p| {
-                e.projects.contains(&folder(p))
-                    || p.fleet.as_ref().is_some_and(|f| e.fleets.contains(f))
-            })
+        let fleets = self.editing_fleets();
+        let loose: Vec<&Project> = self.projects.iter().filter(|p| p.fleet.is_none()).collect();
+        let tops = fleets.len() + loose.len();
+        let on = fleets.iter().filter(|f| e.fleets.contains(f)).count()
+            + loose.iter().filter(|p| e.projects.contains(&folder(p))).count();
+        let some = on > 0 || self.projects.iter().any(|p| e.projects.contains(&folder(p)));
+        if tops > 0 && on == tops {
+            CheckboxState::Checked
+        } else if some {
+            CheckboxState::Indeterminate
+        } else {
+            CheckboxState::Unchecked
+        }
     }
 
     fn toggle_editing(&mut self, fleet: bool, reference: &str) {
@@ -946,198 +1023,254 @@ impl Workspace {
         }
     }
 
-    pub fn editing_view(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
+    /// A press on a box of the dialog.
+    fn check_editing(&mut self, target: &Check) {
+        if let Some(e) = &mut self.editing {
+            e.error = None;
+        }
+        match target {
+            Check::All => self.select_all_editing(),
+            Check::Fleet(f) => self.toggle_editing(true, f),
+            Check::Project(path) => self.toggle_editing(false, path),
+        }
+    }
+
+    /// `.ws-check`: one box and its name, on the Kit's checkbox. A box that
+    /// is `off` shows its state and takes no press.
+    fn editing_check(
+        &self,
+        id: String,
+        label: String,
+        state: CheckboxState,
+        off: bool,
+        nested: bool,
+        target: Check,
+        cx: &Context<Self>,
+    ) -> Checkbox {
         let t = self.tokens;
-        let e = self.editing.as_ref()?;
-        let check =
-            |id: String, label: String, on: bool, nested: bool, fleet: bool, reference: String| {
-                div()
-                    .id(gpui::SharedString::from(id))
-                    .h(px(32.))
+        let view = cx.entity();
+        Checkbox::new(SharedString::from(id))
+            .state(state)
+            .disabled(off)
+            .tab_stop(false)
+            .accessibility_label(label.clone())
+            .h(px(28.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .pl(px(if nested { 44. } else { 20. }))
+            .pr(px(20.))
+            .text_size(px(13.))
+            .text_color(rgb(t.text_2))
+            .when(!off, |d| d.cursor_pointer().hover(|s| s.bg(rgb(t.bg_raised))))
+            .on_change(move |_, _, _, cx| {
+                view.update(cx, |this, cx| {
+                    this.check_editing(&target);
+                    cx.notify();
+                })
+            })
+            .child(
+                CheckboxIndicator::new()
+                    .state(state)
+                    .disabled(off)
+                    .size(px(14.))
                     .flex_none()
                     .flex()
                     .items_center()
-                    .gap(px(10.))
-                    .pl(px(if nested { 32. } else { 8. }))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(t.hover()))
-                    .child(
-                        div()
-                            .size(px(16.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(4.))
-                            .border_1()
-                            .border_color(rgb(t.rule_strong))
-                            .when(on, |d| {
-                                d.bg(rgb(t.working)).child(
-                                    svg()
-                                        .path(icons::path("indicators-check"))
-                                        .size(px(12.))
-                                        .text_color(rgb(t.bg)),
-                                )
-                            }),
-                    )
-                    .child(div().min_w_0().truncate().text_size(px(13.)).child(label))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.toggle_editing(fleet, &reference);
-                        cx.notify();
-                    }))
-            };
+                    .justify_center()
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(rgb(t.rule_strong))
+                    .styles(|s| {
+                        s.checked(|s| s.bg(rgb(t.working)).border_color(rgb(t.working)))
+                            .indeterminate(|s| s.bg(rgb(t.working)).border_color(rgb(t.working)))
+                            .disabled(|s| s.opacity(0.5))
+                    })
+                    .when(state == CheckboxState::Checked, |d| {
+                        d.child(
+                            svg()
+                                .path(icons::path("indicators-check"))
+                                .size(px(11.))
+                                .text_color(rgb(t.bg)),
+                        )
+                    })
+                    .when(state == CheckboxState::Indeterminate, |d| {
+                        d.child(div().w(px(8.)).h(px(2.)).bg(rgb(t.bg)))
+                    }),
+            )
+            .child(div().min_w_0().truncate().child(label))
+    }
+
+    /// `.ws-sec`: a section head of the dialog.
+    fn editing_sec(&self) -> gpui::Div {
+        let t = self.tokens;
+        div()
+            .h(px(28.))
+            .flex_none()
+            .flex()
+            .items_end()
+            .px(px(20.))
+            .pb(px(4.))
+            .border_t_1()
+            .border_color(rgb(t.rule))
+            .text_size(px(11.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(t.text_dim))
+    }
+
+    pub fn editing_view(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
+        let t = self.tokens;
+        let e = self.editing.as_ref()?;
+        let on = |checked: bool| {
+            if checked {
+                CheckboxState::Checked
+            } else {
+                CheckboxState::Unchecked
+            }
+        };
         // One tree in the side panel's order: projects in no fleet, then each
         // fleet with its projects under it.
         let mut rows: Vec<AnyElement> = Vec::new();
         let listed = |p: &Project| e.projects.contains(&folder(p));
         for p in self.projects.iter().filter(|p| p.fleet.is_none()) {
             rows.push(
-                check(
+                self.editing_check(
                     format!("ws-p:{}", p.name),
                     p.name.clone(),
-                    listed(p),
+                    on(listed(p)),
                     false,
                     false,
-                    folder(p),
+                    Check::Project(folder(p)),
+                    cx,
                 )
                 .into_any_element(),
             );
         }
-        let mut fleets: Vec<String> = Vec::new();
-        for p in &self.projects {
-            if let Some(f) = &p.fleet
-                && !fleets.contains(f)
-            {
-                fleets.push(f.clone());
-            }
-        }
-        for f in fleets {
+        for f in self.editing_fleets() {
             let whole = e.fleets.contains(&f);
-            rows.push(
-                check(
-                    format!("ws-f:{f}"),
-                    f.clone(),
-                    whole,
-                    false,
-                    true,
-                    f.clone(),
-                )
-                .into_any_element(),
-            );
-            for p in self
+            let kids: Vec<&Project> = self
                 .projects
                 .iter()
                 .filter(|p| p.fleet.as_ref() == Some(&f))
-            {
-                // The fleet covers its projects: the box shows it.
+                .collect();
+            // Some projects alone: the fleet is mixed.
+            let state = if whole {
+                CheckboxState::Checked
+            } else if kids.iter().any(|p| listed(p)) {
+                CheckboxState::Indeterminate
+            } else {
+                CheckboxState::Unchecked
+            };
+            rows.push(
+                self.editing_check(
+                    format!("ws-f:{f}"),
+                    f.clone(),
+                    state,
+                    false,
+                    false,
+                    Check::Fleet(f.clone()),
+                    cx,
+                )
+                .into_any_element(),
+            );
+            for p in kids {
+                // A checked fleet covers its projects: they show checked and cannot change.
                 rows.push(
-                    check(
+                    self.editing_check(
                         format!("ws-p:{}", p.name),
                         p.name.clone(),
-                        whole || listed(p),
+                        on(whole || listed(p)),
+                        whole,
                         true,
-                        false,
-                        folder(p),
+                        Check::Project(folder(p)),
+                        cx,
                     )
                     .into_any_element(),
                 );
             }
         }
-        if rows.is_empty() {
-            rows.push(
-                div()
-                    .h(px(32.))
-                    .flex()
-                    .items_center()
-                    .px(px(8.))
-                    .text_color(rgb(t.text_3))
-                    .child("No open projects.")
-                    .into_any_element(),
-            );
-        }
         let look = Look {
-            mono: false,
+            mono: true,
             size: 13.,
             medium: false,
         };
-        let mut content = vec![
-            div()
-                .flex()
-                .items_center()
-                .gap(px(12.))
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(px(13.))
-                        .text_color(rgb(t.text_2))
-                        .child("Name"),
-                )
-                .child(
-                    div()
-                        .id("ws-name")
-                        .h(px(36.))
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .items_center()
-                        .px(px(12.))
-                        .rounded(px(6.))
-                        .bg(rgb(t.bg_raised))
-                        .border_1()
-                        .border_color(rgb(t.rule_strong))
-                        .child(self.input_el(NAME, look, t.text, "", window, cx)),
-                )
-                .into_any_element(),
-        ];
-        if let Some(err) = &e.error {
-            content.push(
+        // `.ws-field`: the name.
+        let mut body = div()
+            .id("ws-body")
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .border_b_1()
+            .border_color(rgb(t.rule))
+            .child(
                 div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .border_b_1()
+                    .border_color(rgb(t.rule))
+                    .child(
+                        div()
+                            .w(px(72.))
+                            .flex_none()
+                            .pl(px(20.))
+                            .text_size(px(12.))
+                            .text_color(rgb(t.text_3))
+                            .child("Name"),
+                    )
+                    .child(
+                        div()
+                            .id("ws-name")
+                            .h(px(32.))
+                            .flex_1()
+                            .min_w_0()
+                            .my(px(12.))
+                            .mr(px(20.))
+                            .px(px(12.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(6.))
+                            .bg(self.field_fill())
+                            .child(self.input_el(NAME, look, t.text, "", window, cx)),
+                    ),
+            );
+        if let Some(err) = &e.error {
+            body = body.child(self.dialog_error(err));
+        }
+        // The Select all head: its box sits in the rows' box column.
+        if self.projects.is_empty() {
+            body = body.child(self.editing_sec().child("PROJECTS")).child(
+                div()
+                    .flex_none()
+                    .px(px(20.))
+                    .py(px(8.))
                     .text_size(px(12.))
-                    .text_color(rgb(t.error_text))
-                    .child(err.clone())
-                    .into_any_element(),
+                    .text_color(rgb(t.text_3))
+                    .child("No open projects."),
+            );
+        } else {
+            body = body.child(
+                self.editing_check(
+                    "ws-all".into(),
+                    "SELECT ALL".into(),
+                    self.editing_all(),
+                    false,
+                    false,
+                    Check::All,
+                    cx,
+                )
+                .items_end()
+                .pb(px(4.))
+                .border_t_1()
+                .border_color(rgb(t.rule))
+                .text_size(px(11.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(t.text_dim)),
             );
         }
-        content.push(
-            div()
-                .id("ws-tree")
-                .max_h(px(320.))
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .rounded(px(6.))
-                .border_1()
-                .border_color(rgb(t.rule))
-                .child(
-                    div()
-                        .h(px(28.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .px(px(8.))
-                        .bg(rgb(t.head))
-                        .text_size(px(11.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(t.text_3))
-                        .child("Projects"),
-                )
-                .child(
-                    check(
-                        "ws-all".into(),
-                        "Select all".into(),
-                        self.editing_all(),
-                        false,
-                        false,
-                        String::new(),
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.select_all_editing();
-                        cx.notify();
-                    })),
-                )
-                .children(rows)
-                .into_any_element(),
-        );
+        body = body.children(rows);
         // The references that are not found. Remove takes one out; the others stay in the file.
         let lost: Vec<(bool, String, String)> = if e.new {
             Vec::new()
@@ -1154,35 +1287,24 @@ impl Workspace {
                 .collect()
         };
         if !lost.is_empty() {
-            let mut list = div()
-                .flex()
-                .flex_col()
-                .rounded(px(6.))
-                .border_1()
-                .border_color(rgb(t.rule))
-                .child(
-                    div()
-                        .h(px(28.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .px(px(8.))
-                        .bg(rgb(t.head))
-                        .text_size(px(11.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(t.text_3))
-                        .child("Not found"),
-                );
+            body = body.child(self.editing_sec().child("NOT FOUND"));
+            let pressed = crate::tree::rgba_of(t.text, 0.14);
             for (i, (fleet, reference, why)) in lost.into_iter().enumerate() {
                 let gone = reference.clone();
-                list = list.child(
+                let view = cx.entity();
+                // `.ws-missing`
+                body = body.child(
                     div()
-                        .h(px(40.))
+                        .min_h(px(40.))
                         .flex_none()
                         .flex()
                         .items_center()
-                        .gap(px(8.))
-                        .px(px(8.))
+                        .gap(px(12.))
+                        .px(px(20.))
+                        .py(px(4.))
+                        .border_t_1()
+                        .border_color(rgb(t.rule))
+                        .text_size(px(12.))
                         .child(
                             div()
                                 .flex_1()
@@ -1193,54 +1315,52 @@ impl Workspace {
                                     div()
                                         .truncate()
                                         .font_family("JetBrains Mono")
-                                        .text_size(px(12.))
-                                        .child(reference),
+                                        .text_color(rgb(t.text_2))
+                                        .child(reference.clone()),
                                 )
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .text_size(px(11.))
-                                        .text_color(rgb(t.text_3))
-                                        .child(why),
-                                ),
+                                .child(div().truncate().text_color(rgb(t.text_3)).child(why)),
                         )
                         .child(
-                            div()
-                                .id(("ws-remove", i))
+                            Button::new(("ws-remove", i))
+                                .focusable(false)
+                                .accessibility_label(format!("Remove {reference}"))
                                 .flex_none()
-                                .px(px(10.))
                                 .h(px(24.))
+                                .px(px(10.))
                                 .flex()
                                 .items_center()
                                 .rounded(px(4.))
                                 .bg(t.btn_fill())
                                 .cursor_pointer()
-                                .text_size(px(12.))
-                                .hover(|s| s.bg(t.hover()))
+                                .text_color(rgb(t.text))
+                                .hover(move |s| s.bg(pressed))
                                 .child("Remove")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(e) = &mut this.editing {
-                                        let list = if fleet {
-                                            &mut e.fleets
-                                        } else {
-                                            &mut e.projects
-                                        };
-                                        list.retain(|x| *x != gone);
-                                    }
-                                    cx.notify();
-                                })),
+                                .on_click(move |_, _, cx| {
+                                    view.update(cx, |this, cx| {
+                                        if let Some(e) = &mut this.editing {
+                                            let list = if fleet {
+                                                &mut e.fleets
+                                            } else {
+                                                &mut e.projects
+                                            };
+                                            list.retain(|x| *x != gone);
+                                        }
+                                        cx.notify();
+                                    })
+                                }),
                         ),
                 );
             }
-            content.push(list.into_any_element());
         }
-        Some(self.dialog(
+        Some(self.dialog_of(
             if e.new {
                 "New workspace".into()
             } else {
                 "Edit workspace".into()
             },
-            content,
+            560.,
+            vec![body.into_any_element()],
+            Vec::new(),
             "Done".into(),
             false,
             cx,

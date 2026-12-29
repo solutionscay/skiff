@@ -827,6 +827,10 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let chosen = paths.await;
             let _ = this.update(cx, |view, cx| {
+                if let Ok(Err(e)) = &chosen {
+                    // No file picker on this system: the fault shows.
+                    view.error = Some(format!("Cannot open the file picker. {e}"));
+                }
                 if let Ok(Ok(Some(mut picked))) = chosen
                     && !picked.is_empty()
                 {

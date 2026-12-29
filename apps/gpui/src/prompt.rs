@@ -1,19 +1,24 @@
 //! The dialogs that ask for a value: a text prompt with a list of names
 //! (`promptAction` of the desktop app), and the color picker (`pickColor`).
+//! Each dialog is a GPUI Kit Base `Dialog`: the Kit owns the modal layer, the
+//! focus trap, Enter, Escape and the press on the ground. This module gives
+//! it Skiff's look and says what each dialog means.
 use gpui::{
-    AnyElement, Bounds, Context, FontWeight, InteractiveElement, IntoElement, Modifiers,
-    MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Stateful,
-    StatefulInteractiveElement, Styled, Window, canvas, div, linear_color_stop, linear_gradient,
-    prelude::FluentBuilder, px, rgb, rgba, svg,
+    AnyElement, App, AppContext, Bounds, Context, CursorStyle, DispatchPhase, Entity,
+    FocusHandle, FontWeight, InteractiveElement, IntoElement, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, RenderOnce, Stateful,
+    StatefulInteractiveElement, Styled, Subscription, Window,
+    base::slider::{SliderEvent, SliderState},
+    base::{
+        Button, Dialog, DialogBackdrop, DialogPopup, DialogTitle, Slider, SliderIndicator,
+        SliderThumb, SliderTrack,
+    },
+    canvas, div, linear_color_stop, linear_gradient,
+    prelude::FluentBuilder,
+    px, relative, rgb, rgba, svg,
 };
 
-use crate::{
-    Workspace,
-    inputs::Look,
-    icons,
-    tree::rgba_of,
-    ui::{Act, CtxMenu, Entry, Item},
-};
+use crate::{Workspace, icons, inputs::Look, theme::Tokens, tree::rgba_of};
 
 /// The prompt's field and the color picker's hex field.
 pub const FIELD: &str = "prompt";
@@ -59,18 +64,31 @@ pub struct Prompt {
     /// The From branch, and the branches to pick it from.
     pub from: String,
     pub from_list: Vec<String>,
+    /// The From list is open, with this row lit. `from_at`: where the From box stands.
+    pub from_open: bool,
+    pub from_lit: usize,
+    pub from_at: Option<Bounds<Pixels>>,
     pub error: Option<String>,
     pub busy: bool,
 }
 
 impl Prompt {
-    /// The names that hold the typed text.
+    /// The names that hold the typed text: the ones that start with it first.
     fn shown(&self) -> Vec<&String> {
         let q = self.query.to_lowercase();
-        self.options
-            .iter()
-            .filter(|n| n.to_lowercase().contains(&q))
-            .collect()
+        let starts = |n: &&String| n.to_lowercase().starts_with(&q);
+        let mut out: Vec<&String> = self.options.iter().filter(starts).collect();
+        out.extend(
+            self.options
+                .iter()
+                .filter(|n| !starts(n) && n.to_lowercase().contains(&q)),
+        );
+        out
+    }
+
+    /// The list's rows: the shown names, then the clear row.
+    fn rows(&self) -> usize {
+        self.shown().len() + usize::from(self.clear.is_some())
     }
 
     /// A name typed in other letter case is the listed name.
@@ -132,13 +150,273 @@ const DEFAULT_COLOR: u32 = 0xb69cff;
 pub const OPACITY_DEFAULT: u8 = 85;
 pub const OPACITY_MIN: u8 = 40;
 
+/// A dialog's frame over the Kit's `Dialog`: the ground, the panel with its
+/// title, the sections and the two buttons. `over` is drawn over the panel.
+#[derive(IntoElement)]
+struct Frame {
+    view: Entity<Workspace>,
+    focus: FocusHandle,
+    t: Tokens,
+    title: String,
+    width: f32,
+    content: Vec<AnyElement>,
+    over: Vec<AnyElement>,
+    action: String,
+    busy: bool,
+}
+
+impl RenderOnce for Frame {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = self.t;
+        let room = window.viewport_size();
+        let run = |view: &Entity<Workspace>, submit: bool| {
+            let view = view.clone();
+            move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+                view.update(cx, |this, cx| {
+                    if submit {
+                        this.dialog_submit(cx);
+                    } else {
+                        this.dialog_cancel();
+                    }
+                    cx.notify();
+                });
+            }
+        };
+        // `.confirm-cancel` and `.confirm-act`: they split the foot evenly. A
+        // press leaves the keys in the dialog's field.
+        let button = |id: &'static str| {
+            Button::new(id)
+                .focusable(false)
+                .flex_1()
+                .min_w_0()
+                .h(px(32.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.))
+                .cursor_pointer()
+                .text_size(px(13.))
+        };
+        let pressed = rgba_of(t.text, 0.14);
+        let (cancel, ok) = (run(&self.view, false), run(&self.view, true));
+        let ground = self.view.clone();
+        Dialog::new(cx)
+            // The window's focus handle: the dialog has the keys also when no
+            // field of it has them, and they go back when it closes.
+            .focus_handle(self.focus)
+            .accessibility_label(self.title.clone())
+            // The app closes the dialog: a fault keeps it open.
+            .on_cancel(move |e, window, cx| {
+                cancel(e, window, cx);
+                false
+            })
+            .on_ok(move |e, window, cx| {
+                ok(e, window, cx);
+                false
+            })
+            .backdrop(
+                DialogBackdrop::new()
+                    .absolute()
+                    .size_full()
+                    .bg(t.scrim())
+                    .child(
+                        // What is under the dialog takes no pointer. A press here closes.
+                        div()
+                            .id("dialog-ground")
+                            .absolute()
+                            .size_full()
+                            .occlude()
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                cx.stop_propagation();
+                                ground.update(cx, |this, cx| {
+                                    this.dialog_cancel();
+                                    cx.notify();
+                                });
+                            }),
+                    ),
+            )
+            .popup(
+                DialogPopup::new()
+                    .w(px(self.width))
+                    .max_w(room.width - px(32.))
+                    .max_h(room.height - px(64.))
+                    .flex()
+                    .flex_col()
+                    .rounded(px(8.))
+                    .overflow_hidden()
+                    .bg(rgb(t.bg_panel))
+                    .border_1()
+                    .border_color(rgb(t.rule_strong))
+                    .shadow_lg()
+                    .text_size(px(13.))
+                    .text_color(rgb(t.text))
+                    .font_family("Inter")
+                    .child(
+                        DialogTitle::new()
+                            .h(px(56.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .px(px(20.))
+                            .border_b_1()
+                            .border_color(rgb(t.rule))
+                            .text_size(px(16.))
+                            .font_weight(FontWeight::BOLD)
+                            .truncate()
+                            .child(self.title),
+                    )
+                    .children(self.content)
+                    .child(
+                        div()
+                            .h(px(56.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .px(px(20.))
+                            .child(
+                                button("prompt-cancel")
+                                    .bg(t.btn_fill())
+                                    .hover(move |s| s.bg(pressed))
+                                    .text_color(rgb(t.text))
+                                    .child("Cancel")
+                                    .on_click(run(&self.view, false)),
+                            )
+                            .child(
+                                button("prompt-act")
+                                    .disabled(self.busy)
+                                    .bg(rgb(t.text))
+                                    .hover(move |s| {
+                                        s.bg(rgb(crate::theme::mix(t.text, t.bg, 0.14)))
+                                    })
+                                    .text_color(rgb(t.bg))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .styles(|s| s.disabled(|s| s.opacity(0.45)))
+                                    .child(if self.busy {
+                                        "…".to_owned()
+                                    } else {
+                                        self.action
+                                    })
+                                    .on_click(run(&self.view, true)),
+                            ),
+                    ),
+            )
+            .children(self.over)
+    }
+}
+
+/// The lit row of a list: a 22% project-color tint and a 2px bar on the
+/// left. Any other row has the hover fill under the pointer.
+fn lit_row(row: Stateful<gpui::Div>, lit: bool, pc: u32, t: Tokens) -> Stateful<gpui::Div> {
+    if !lit {
+        return row.hover(move |s| s.bg(t.hover()));
+    }
+    row.relative().bg(rgba_of(pc, 0.22)).child(
+        div()
+            .absolute()
+            .left_0()
+            .top_0()
+            .bottom_0()
+            .w(px(2.))
+            .bg(rgb(pc)),
+    )
+}
+
+/// The hue strip's Kit slider. It lives while the color picker is on screen.
+struct HueState {
+    slider: Entity<SliderState>,
+    _events: Subscription,
+}
+
+/// `.cp-hue`: the hue strip, a Kit slider from 0 to 360.
+#[derive(IntoElement)]
+struct Hue {
+    view: Entity<Workspace>,
+    hue: f32,
+    rule: u32,
+}
+
+impl RenderOnce for Hue {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let view = self.view;
+        let state = window.use_keyed_state("cp-hue-state", cx, |_, cx| {
+            let slider = cx.new(|_| SliderState::new().min(0.).max(359.99).step(0.01));
+            let events = cx.subscribe(&slider, move |_, _, event: &SliderEvent, cx| {
+                if let SliderEvent::Change(value) = event {
+                    let hue = value.end();
+                    view.update(cx, |this, cx| {
+                        this.color_hue(hue);
+                        cx.notify();
+                    });
+                }
+            });
+            HueState {
+                slider,
+                _events: events,
+            }
+        });
+        let slider = state.read(cx).slider.clone();
+        // The slider stands on the color's hue, also after a typed hex.
+        if (slider.read(cx).value().end() - self.hue).abs() > 0.02 {
+            let hue = self.hue;
+            slider.update(cx, |s, cx| s.set_value(hue, window, cx));
+        }
+        let part = slider.read(cx).percentage().end;
+        // Six runs between the pure colors.
+        let hues = [
+            0xff0000, 0xffff00, 0x00ff00, 0x00ffff, 0x0000ff, 0xff00ff, 0xff0000,
+        ];
+        Slider::new(&slider).w_full().flex_none().child(
+            SliderTrack::new(&slider)
+                .w_full()
+                .h(px(24.))
+                .border_b_1()
+                .border_color(rgb(self.rule))
+                .cursor(CursorStyle::ResizeLeftRight)
+                .child(
+                    SliderIndicator::new(&slider)
+                        .relative()
+                        .size_full()
+                        .child(div().absolute().size_full().flex().children(
+                            hues.windows(2).map(|w| {
+                                div().flex_1().h_full().bg(linear_gradient(
+                                    90.,
+                                    linear_color_stop(rgb(w[0]), 0.),
+                                    linear_color_stop(rgb(w[1]), 1.),
+                                ))
+                            }),
+                        ))
+                        .child(
+                            // `.cp-bar`: a white bar with a black line around it.
+                            SliderThumb::new(&slider)
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .left(relative(part))
+                                .ml(px(-3.))
+                                .w(px(6.))
+                                .border_1()
+                                .border_color(rgb(0x000000))
+                                .bg(rgb(0xffffff)),
+                        ),
+                ),
+        )
+    }
+}
+
 impl Workspace {
     // ---- The prompt ----
 
-    pub fn open_prompt(&mut self, prompt: Prompt) {
+    pub fn open_prompt(&mut self, mut prompt: Prompt) {
         self.ctx = None;
         self.menu = None;
-        self.input_open(FIELD, &prompt.value);
+        // Opened with a list: the current name is lit and selected, so typing replaces it.
+        if prompt.options.is_empty() && prompt.clear.is_none() {
+            self.input_open(FIELD, &prompt.value);
+        } else {
+            prompt.lit = prompt.options.iter().position(|n| *n == prompt.value);
+            self.input_open_selected(FIELD, &prompt.value);
+        }
         self.prompt = Some(prompt);
     }
 
@@ -164,28 +442,31 @@ impl Workspace {
         let query = self.input_text(FIELD).trim().to_owned();
         if let Some(p) = &mut self.prompt {
             p.query = query;
-            p.lit = None;
+            // A typed name that the list shows is lit.
+            let q = p.query.to_lowercase();
+            p.lit = p.shown().iter().position(|n| n.to_lowercase() == q);
             p.error = None;
+            p.from_open = false;
         }
     }
 
-    /// Up and Down: the lit row's name goes in the field.
+    /// Up and Down: the lit row's name goes in the field, selected. The
+    /// clear row empties the field.
     fn prompt_step(&mut self, back: bool) {
         let Some(p) = &mut self.prompt else { return };
-        let shown = p.shown();
-        if shown.is_empty() {
+        let n = p.rows();
+        if n == 0 {
             return;
         }
-        let n = shown.len();
         let next = match p.lit {
             None if back => n - 1,
             None => 0,
             Some(i) if back => (i + n - 1) % n,
             Some(i) => (i + 1) % n,
         };
-        let name = shown[next].clone();
+        let name = p.shown().get(next).map(|n| (*n).clone()).unwrap_or_default();
         p.lit = Some(next);
-        self.input_put(FIELD, &name);
+        self.input_open_selected(FIELD, &name);
     }
 
     /// The typed name is a branch the list shows: git checks it out, with no From.
@@ -241,7 +522,42 @@ impl Workspace {
         }
     }
 
-    /// A key while a dialog of this file is open. False: the key types a character.
+    /// Escape, Cancel or a press on the ground. An open From list closes
+    /// first. A dialog that waits for its action stays.
+    pub(crate) fn dialog_cancel(&mut self) {
+        if let Some(p) = &mut self.prompt {
+            if p.from_open {
+                p.from_open = false;
+                return;
+            }
+            if p.busy {
+                return;
+            }
+        }
+        self.close_prompt();
+        self.close_color();
+        self.opacity = None;
+        self.close_editing();
+    }
+
+    /// Enter or the action button of the dialog on screen.
+    pub(crate) fn dialog_submit(&mut self, cx: &mut Context<Self>) {
+        if self.editing.is_some() {
+            self.submit_editing();
+        } else if self.opacity.is_some() {
+            self.opacity_submit(cx);
+        } else if self.color.is_some() {
+            self.color_submit(cx);
+        } else if self.prompt.as_ref().is_some_and(|p| p.from_open) {
+            self.from_pick(None);
+        } else {
+            self.prompt_submit(cx);
+        }
+    }
+
+    /// A key while a dialog of this file is open. False: the key types a
+    /// character. The Kit's dialog takes Enter and Escape before the window
+    /// has them; they are here for a key that comes by the window.
     pub fn prompt_key(
         &mut self,
         key: &str,
@@ -249,6 +565,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        match key {
+            "enter" => {
+                self.dialog_submit(cx);
+                return true;
+            }
+            "escape" => {
+                self.dialog_cancel();
+                return true;
+            }
+            _ => {}
+        }
         if self.editing.is_some() {
             if !self.input_focused(crate::workspace::NAME) {
                 self.input_focus = Some(crate::workspace::NAME.to_owned());
@@ -260,8 +587,6 @@ impl Workspace {
         }
         if let Some((_, percent)) = &mut self.opacity {
             match key {
-                "enter" => self.opacity_submit(cx),
-                "escape" => self.opacity = None,
                 "left" | "down" => *percent = percent.saturating_sub(1).max(OPACITY_MIN),
                 "right" | "up" => *percent = (*percent + 1).min(100),
                 _ => {}
@@ -272,9 +597,16 @@ impl Workspace {
             if self.input_focused(HEX) {
                 return self.input_key(key, m, window, cx);
             }
+            return true;
+        }
+        // The open From list has the keys.
+        if let Some(p) = self.prompt.as_mut().filter(|p| p.from_open) {
+            let n = p.from_list.len().max(1);
             match key {
-                "enter" => self.color_submit(cx),
-                "escape" => self.close_color(),
+                "up" => p.from_lit = (p.from_lit + n - 1) % n,
+                "down" => p.from_lit = (p.from_lit + 1) % n,
+                "home" => p.from_lit = 0,
+                "end" => p.from_lit = n - 1,
                 _ => {}
             }
             return true;
@@ -292,43 +624,108 @@ impl Workspace {
         true
     }
 
-    /// The branches the new branch can start from.
-    fn prompt_from_menu(&mut self, at: Point<Pixels>) {
-        let Some(p) = &self.prompt else { return };
-        let entries: Vec<Entry> = p
-            .from_list
-            .iter()
-            .map(|name| {
-                Entry::Item(Item {
-                    icon: (*name == p.from).then_some("indicators-check"),
-                    glyph: false,
-                    flip: false,
-                    label: if name.is_empty() {
-                        "HEAD".into()
-                    } else {
-                        name.clone()
-                    },
-                    hint: String::new(),
-                    key: None,
-                    danger: false,
-                    disabled: false,
-                    act: Act::PromptFrom(name.clone()),
-                })
-            })
-            .collect();
-        let lit = p.from_list.iter().position(|n| *n == p.from).unwrap_or(0);
-        self.ctx = Some(CtxMenu {
-            title: "The branch the new branch starts from".into(),
-            entries,
-            at,
-            lit,
-            pc: self.project_color(None),
-            filter: true,
-            ..Default::default()
-        });
+    /// The From box opens or closes its list, with the From branch lit.
+    fn from_toggle(&mut self) {
+        let Some(p) = &mut self.prompt else { return };
+        p.from_open = !p.from_open && !p.from_list.is_empty() && !p.busy;
+        p.from_lit = p.from_list.iter().position(|n| *n == p.from).unwrap_or(0);
     }
 
-    /// A dialog's frame: the scrim, the panel with its title, the content and the two buttons.
+    /// A branch of the From list is the From branch: the row `at`, else the lit one.
+    fn from_pick(&mut self, at: Option<usize>) {
+        let Some(p) = &mut self.prompt else { return };
+        if let Some(name) = p.from_list.get(at.unwrap_or(p.from_lit)) {
+            p.from = name.clone();
+        }
+        p.from_open = false;
+    }
+
+    /// The branches the new branch can start from, as a list under the From
+    /// box. It is drawn in the dialog's own layer, over the panel.
+    fn from_list_view(&self, cx: &Context<Self>) -> Vec<AnyElement> {
+        let t = self.tokens;
+        let Some(p) = self.prompt.as_ref().filter(|p| p.from_open) else {
+            return Vec::new();
+        };
+        let Some(at) = p.from_at else {
+            return Vec::new();
+        };
+        let pc = self.project_color(None);
+        let mut list = div()
+            .id("prompt-from-list")
+            .occlude()
+            .absolute()
+            .left(at.origin.x)
+            .top(at.origin.y + at.size.height + px(4.))
+            .w(at.size.width)
+            .max_h(px(248.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .py(px(4.))
+            .rounded(px(8.))
+            .bg(rgb(t.bg_raised))
+            .border_1()
+            .border_color(rgb(t.rule_strong))
+            .shadow_lg()
+            .font_family("JetBrains Mono")
+            .text_size(px(13.))
+            .text_color(rgb(t.text));
+        for (i, name) in p.from_list.iter().enumerate() {
+            let lit = p.from_lit == i;
+            list = list.child(
+                div()
+                    .id(("prompt-from-row", i))
+                    .h(px(32.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(12.))
+                    .cursor_pointer()
+                    .map(|d| lit_row(d, lit, pc, t))
+                    .child(
+                        svg()
+                            .path(icons::path("indicators-check"))
+                            .size(px(14.))
+                            .flex_none()
+                            .text_color(rgb(t.text_2))
+                            .when(*name != p.from, |s| s.invisible()),
+                    )
+                    .child(div().min_w_0().truncate().child(if name.is_empty() {
+                        "HEAD".to_owned()
+                    } else {
+                        name.clone()
+                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.from_pick(Some(i));
+                        cx.notify();
+                    })),
+            );
+        }
+        vec![
+            // A press away from the list closes it.
+            div()
+                .id("prompt-from-ground")
+                .absolute()
+                .size_full()
+                .occlude()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        if let Some(p) = &mut this.prompt {
+                            p.from_open = false;
+                        }
+                        cx.notify();
+                    }),
+                )
+                .into_any_element(),
+            list.into_any_element(),
+        ]
+    }
+
+    /// A dialog 480px wide: the sections stand edge to edge between the title and the buttons.
     pub(crate) fn dialog(
         &self,
         title: String,
@@ -337,139 +734,69 @@ impl Workspace {
         busy: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
+        self.dialog_of(title, 480., content, Vec::new(), action, busy, cx)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn dialog_of(
+        &self,
+        title: String,
+        width: f32,
+        content: Vec<AnyElement>,
+        over: Vec<AnyElement>,
+        action: String,
+        busy: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        Frame {
+            view: cx.entity(),
+            focus: self.focus.clone(),
+            t: self.tokens,
+            title,
+            width,
+            content,
+            over,
+            action,
+            busy,
+        }
+        .into_any_element()
+    }
+
+    /// `--field`: the soft fill of a field.
+    pub(crate) fn field_fill(&self) -> gpui::Hsla {
+        rgba_of(self.tokens.text, 0.06)
+    }
+
+    /// `.confirm-body`: the line under a dialog's title.
+    pub(crate) fn dialog_body(&self, words: &str) -> AnyElement {
         let t = self.tokens;
-        let button = |id: &'static str| {
-            div()
-                .id(id)
-                .flex_1()
-                .min_w_0()
-                .h(px(32.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(6.))
-                .cursor_pointer()
-                .text_size(px(13.))
-        };
-        let pressed = rgba_of(t.text, 0.14);
         div()
-            .id("prompt-overlay")
-            .absolute()
-            .inset_0()
-            .occlude()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(t.scrim())
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.close_prompt();
-                    this.close_color();
-                    this.opacity = None;
-                    this.close_editing();
-                    cx.notify();
-                }),
-            )
-            .child(
-                div()
-                    .id("prompt-panel")
-                    .w(px(480.))
-                    .flex()
-                    .flex_col()
-                    .rounded(px(8.))
-                    .overflow_hidden()
-                    .bg(rgb(t.bg_panel))
-                    .border_1()
-                    .border_color(rgb(t.rule_strong))
-                    .shadow_lg()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        div()
-                            .h(px(56.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .px(px(20.))
-                            .border_b_1()
-                            .border_color(rgb(t.rule))
-                            .text_size(px(16.))
-                            .font_weight(FontWeight::BOLD)
-                            .truncate()
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .px(px(20.))
-                            .py(px(16.))
-                            .flex()
-                            .flex_col()
-                            .gap(px(12.))
-                            .border_b_1()
-                            .border_color(rgb(t.rule))
-                            .children(content),
-                    )
-                    .child(
-                        div()
-                            .h(px(56.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .px(px(20.))
-                            .child(
-                                button("prompt-cancel")
-                                    .bg(t.btn_fill())
-                                    .hover(move |s| s.bg(pressed))
-                                    .text_color(rgb(t.text))
-                                    .child("Cancel")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.close_prompt();
-                                        this.close_color();
-                                        this.opacity = None;
-                                        this.close_editing();
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                button("prompt-act")
-                                    .bg(rgb(t.text))
-                                    .hover(|s| s.bg(rgb(crate::theme::mix(t.text, t.bg, 0.14))))
-                                    .text_color(rgb(t.bg))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .when(busy, |d| d.opacity(0.6))
-                                    .child(action)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if this.editing.is_some() {
-                                            this.submit_editing();
-                                        } else if this.opacity.is_some() {
-                                            this.opacity_submit(cx);
-                                        } else if this.color.is_some() {
-                                            this.color_submit(cx);
-                                        } else {
-                                            this.prompt_submit(cx);
-                                        }
-                                        cx.notify();
-                                    })),
-                            ),
-                    ),
-            )
+            .flex_none()
+            .px(px(20.))
+            .py(px(16.))
+            .border_b_1()
+            .border_color(rgb(t.rule))
+            .text_size(px(13.))
+            .line_height(px(21.))
+            .text_color(rgb(t.text_2))
+            .child(words.to_owned())
             .into_any_element()
     }
 
-    fn boxed(&self, id: &'static str) -> Stateful<gpui::Div> {
+    /// `.prompt-error`: the one error line of a dialog.
+    pub(crate) fn dialog_error(&self, words: &str) -> gpui::Div {
         let t = self.tokens;
         div()
-            .id(id)
-            .h(px(36.))
             .flex_none()
-            .flex()
-            .items_center()
-            .px(px(12.))
-            .rounded(px(6.))
-            .bg(rgb(t.bg_raised))
-            .border_1()
-            .border_color(rgb(t.rule_strong))
+            .px(px(20.))
+            .py(px(10.))
+            .bg(rgb(crate::theme::mix(t.bg_panel, t.error, 0.14)))
+            .border_b_1()
+            .border_color(rgb(t.rule))
+            .text_size(px(12.))
+            .line_height(px(18.))
+            .text_color(rgb(t.error_text))
+            .child(words.to_owned())
     }
 
     pub fn prompt_view(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
@@ -484,53 +811,61 @@ impl Workspace {
         }
         let t = self.tokens;
         let p = self.prompt.as_ref()?;
+        let pc = self.project_color(None);
         let look = Look {
-            mono: false,
+            mono: true,
             size: 13.,
             medium: false,
         };
         let mut content: Vec<AnyElement> = Vec::new();
         if !p.body.is_empty() {
-            content.push(
-                div()
-                    .text_size(px(13.))
-                    .line_height(px(21.))
-                    .text_color(rgb(t.text_2))
-                    .child(p.body.clone())
-                    .into_any_element(),
-            );
+            content.push(self.dialog_body(&p.body));
         }
+        // `.prompt-input`
         content.push(
-            self.boxed("prompt-field")
+            div()
+                .id("prompt-field")
+                .h(px(32.))
+                .flex_none()
+                .mx(px(20.))
+                .mt(px(16.))
+                .mb(px(4.))
+                .px(px(12.))
+                .flex()
+                .items_center()
+                .rounded(px(6.))
+                .bg(self.field_fill())
                 .child(self.input_el(FIELD, look, t.text, &p.placeholder, window, cx))
                 .into_any_element(),
         );
+        // What stands under the field, when it is not the buttons, starts at a rule.
+        let mut ruled = false;
         let shown = p.shown();
-        if !p.options.is_empty() || p.clear.is_some() {
+        if p.rows() > 0 {
+            let row = |i: usize| {
+                let lit = p.lit == Some(i);
+                div()
+                    .id(("prompt-row", i))
+                    .h(px(40.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .px(px(20.))
+                    .cursor_pointer()
+                    .map(|d| lit_row(d, lit, pc, t))
+            };
             let mut list = div()
                 .id("prompt-list")
                 .max_h(px(200.))
                 .overflow_y_scroll()
                 .flex()
-                .flex_col();
+                .flex_col()
+                .font_family("JetBrains Mono");
             for (i, name) in shown.iter().enumerate() {
-                let lit = p.lit == Some(i);
                 let pick = (*name).clone();
                 list = list.child(
-                    div()
-                        .id(("prompt-row", i))
-                        .h(px(32.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .px(px(12.))
-                        .cursor_pointer()
-                        .font_family("JetBrains Mono")
-                        .text_size(px(12.))
-                        .text_color(rgb(t.text_2))
-                        .when(lit, |d| d.bg(t.row_sel()).text_color(rgb(t.text)))
-                        .when(!lit, |d| d.hover(|s| s.bg(t.hover())))
-                        .child(div().truncate().child((*name).clone()))
+                    row(i)
+                        .child(div().min_w_0().truncate().child((*name).clone()))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.input_put(FIELD, &pick);
                             this.prompt_submit(cx);
@@ -538,43 +873,34 @@ impl Workspace {
                         })),
                 );
             }
+            let named = !shown.is_empty();
             content.push(
                 div()
+                    .flex_none()
+                    .mt(px(12.))
                     .flex()
                     .flex_col()
-                    .rounded(px(6.))
-                    .overflow_hidden()
-                    .border_1()
+                    .border_t_1()
+                    .border_b_1()
                     .border_color(rgb(t.rule))
-                    .children((!p.options_head.is_empty()).then(|| {
+                    .children((named && !p.options_head.is_empty()).then(|| {
                         div()
-                            .h(px(28.))
+                            .h(px(20.))
                             .flex_none()
                             .flex()
-                            .items_center()
-                            .px(px(12.))
-                            .bg(rgb(t.head))
+                            .items_end()
+                            .px(px(20.))
                             .text_size(px(11.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(t.text_3))
-                            .child(p.options_head.clone())
+                            .text_color(rgb(t.text_dim))
+                            .child(p.options_head.to_uppercase())
                     }))
                     .child(list)
-                    // The clear row stays pinned under the names.
+                    // The clear row stays pinned under the names, behind a rule.
                     .children(p.clear.clone().map(|words| {
-                        div()
-                            .id("prompt-clear")
-                            .h(px(32.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .px(px(12.))
-                            .border_t_1()
-                            .border_color(rgb(t.rule))
-                            .cursor_pointer()
-                            .text_size(px(12.))
+                        row(shown.len())
+                            .when(named, |d| d.border_t_1().border_color(rgb(t.rule)))
                             .text_color(rgb(t.text_2))
-                            .hover(|s| s.bg(t.hover()))
                             .child(words)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.input_put(FIELD, "");
@@ -584,8 +910,9 @@ impl Workspace {
                     }))
                     .into_any_element(),
             );
+            ruled = true;
         }
-        // The From branch shows for a new branch, when git gave the branches.
+        // `.prompt-from`: the From branch shows for a new branch, when git gave the branches.
         if let Ask::Worktree { known: true, .. } = p.ask
             && !self.prompt_free()
         {
@@ -594,60 +921,99 @@ impl Workspace {
             } else {
                 p.from.clone()
             };
+            // Where the box stands, for its list.
+            let view = cx.entity();
+            let mark = canvas(
+                move |bounds: Bounds<Pixels>, _, cx| {
+                    view.update(cx, |this, _| {
+                        if let Some(p) = &mut this.prompt {
+                            p.from_at = Some(bounds);
+                        }
+                    });
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full();
             content.push(
                 div()
+                    .h(px(40.))
+                    .flex_none()
                     .flex()
                     .items_center()
                     .gap(px(12.))
+                    .px(px(20.))
+                    .border_b_1()
+                    .border_color(rgb(t.rule))
                     .child(
                         div()
                             .flex_none()
-                            .text_size(px(13.))
+                            .text_size(px(12.))
                             .text_color(rgb(t.text_2))
                             .child("From:"),
                     )
                     .child(
-                        self.boxed("prompt-from")
+                        Button::new("prompt-from")
+                            .focusable(false)
+                            .accessibility_label("The branch the new branch starts from")
+                            .relative()
                             .flex_1()
                             .min_w_0()
+                            .h(px(28.))
+                            .flex()
+                            .items_center()
                             .gap(px(8.))
+                            .pl(px(12.))
+                            .pr(px(11.))
+                            .rounded(px(6.))
+                            .bg(self.field_fill())
                             .cursor_pointer()
-                            .hover(|s| s.bg(t.hover()))
+                            .hover(|s| s.bg(t.btn_fill()))
+                            .child(mark)
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
                                     .font_family("JetBrains Mono")
-                                    .text_size(px(12.))
+                                    .text_size(px(13.))
                                     .child(from),
                             )
                             .child(
                                 svg()
                                     .path(icons::path("pick"))
-                                    .size(px(14.))
+                                    .w(px(10.))
+                                    .h(px(5.))
                                     .flex_none()
-                                    .text_color(rgb(t.text_dim)),
+                                    .text_color(rgb(t.text_3)),
                             )
-                            .on_click(cx.listener(|this, e: &gpui::ClickEvent, _, cx| {
-                                this.prompt_from_menu(e.position());
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.from_toggle();
                                 cx.notify();
                             })),
                     )
                     .into_any_element(),
             );
+            ruled = true;
         }
         if let Some(e) = &p.error {
             content.push(
-                div()
-                    .text_size(px(12.))
-                    .line_height(px(18.))
-                    .text_color(rgb(t.error_text))
-                    .child(e.clone())
+                self.dialog_error(e)
+                    .when(!ruled, |d| {
+                        d.mt(px(12.)).border_t_1().border_color(rgb(t.rule))
+                    })
                     .into_any_element(),
             );
         }
-        Some(self.dialog(p.title.clone(), content, p.action.clone(), p.busy, cx))
+        Some(self.dialog_of(
+            p.title.clone(),
+            480.,
+            content,
+            self.from_list_view(cx),
+            p.action.clone(),
+            p.busy,
+            cx,
+        ))
     }
 
     // ---- The background opacity ----
@@ -685,35 +1051,41 @@ impl Workspace {
     fn opacity_view(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let t = self.tokens;
         let (project, percent) = self.opacity.as_ref()?;
+        // `.opacity-row`: the slider and its value on one row.
         let row = div()
+            .h(px(40.))
+            .flex_none()
             .flex()
             .items_center()
-            .gap(px(12.))
+            .gap(px(16.))
+            .px(px(20.))
+            .border_b_1()
+            .border_color(rgb(t.rule))
             .child(
                 div()
                     .flex_1()
-                    .h(px(24.))
+                    .min_w_0()
                     .flex()
                     .items_center()
                     .child(self.slider_el(crate::slider::Which::Opacity, true, cx)),
             )
             .child(
                 div()
-                    .w(px(44.))
+                    .w(px(40.))
                     .flex_none()
+                    .flex()
+                    .justify_end()
                     .font_family("JetBrains Mono")
                     .text_size(px(12.))
                     .text_color(rgb(t.text_2))
                     .child(format!("{percent}%")),
             );
-        let body = div()
-            .text_size(px(13.))
-            .line_height(px(21.))
-            .text_color(rgb(t.text_2))
-            .child("How opaque this project's terminals are over its image. Lower shows more of the image.");
+        let body = self.dialog_body(
+            "How opaque this project's terminals are over its image. Lower shows more of the image.",
+        );
         Some(self.dialog(
             format!("Background opacity: {project}"),
-            vec![body.into_any_element(), row.into_any_element()],
+            vec![body, row.into_any_element()],
             "Set opacity".into(),
             false,
             cx,
@@ -758,27 +1130,39 @@ impl Workspace {
         }
     }
 
-    /// The pointer on the area (1) or the hue bar (2).
-    pub fn color_drag_to(&mut self, at: Point<Pixels>) {
-        let which = self.color_drag;
-        let (Some(c), Some(b)) = (
-            &mut self.color,
-            self.color_at[usize::from(which.max(1)) - 1],
-        ) else {
-            return;
-        };
-        let x = (f32::from(at.x - b.origin.x) / f32::from(b.size.width).max(1.)).clamp(0., 1.);
-        let y = (f32::from(at.y - b.origin.y) / f32::from(b.size.height).max(1.)).clamp(0., 1.);
-        match which {
-            1 => c.hsv = [c.hsv[0], x, 1. - y],
-            2 => c.hsv[0] = x * 359.99,
-            _ => return,
-        }
+    /// The picker's color goes to the hex field. The field gives up the keys.
+    fn color_show(&mut self) {
+        let Some(c) = &self.color else { return };
         let hex = format!("#{:06x}", to_rgb(c.hsv));
         if self.input_focused(HEX) {
             self.input_focus = None;
         }
         self.input_put(HEX, &hex);
+    }
+
+    /// The hue strip moved.
+    fn color_hue(&mut self, hue: f32) {
+        let Some(c) = &mut self.color else { return };
+        // The strip also reports the hue the app gave it.
+        if (c.hsv[0] - hue).abs() < 0.05 {
+            return;
+        }
+        c.hsv[0] = hue;
+        self.color_show();
+    }
+
+    /// The pointer on the saturation and value area, while it drags there.
+    pub fn color_drag_to(&mut self, at: gpui::Point<Pixels>) {
+        if self.color_drag != 1 {
+            return;
+        }
+        let (Some(c), Some(b)) = (&mut self.color, self.color_at[0]) else {
+            return;
+        };
+        let x = (f32::from(at.x - b.origin.x) / f32::from(b.size.width).max(1.)).clamp(0., 1.);
+        let y = (f32::from(at.y - b.origin.y) / f32::from(b.size.height).max(1.)).clamp(0., 1.);
+        c.hsv = [c.hsv[0], x, 1. - y];
+        self.color_show();
     }
 
     pub fn color_submit(&mut self, cx: &mut Context<Self>) {
@@ -796,35 +1180,49 @@ impl Workspace {
         let [h, s, v] = c.hsv;
         let now = to_rgb(c.hsv);
         let pure = to_rgb([h, 1., 1.]);
-        // Where a part stands, for the pointer.
-        let mark = |slot: usize| {
-            let view = cx.entity();
-            canvas(
+        // The area knows where it stands, and follows the pointer of a drag
+        // that began on it, also outside its box.
+        let view = cx.entity();
+        let track = canvas(
+            {
+                let view = view.clone();
                 move |bounds: Bounds<Pixels>, _, cx| {
-                    view.update(cx, |this, _| this.color_at[slot] = Some(bounds));
-                },
-                |_, _, _, _| {},
-            )
-            .absolute()
-            .size_full()
-        };
-        let press = |which: u8| {
-            cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                this.color_drag = which;
-                this.color_drag_to(e.position);
-                cx.notify();
-            })
-        };
+                    view.update(cx, |this, _| this.color_at[0] = Some(bounds));
+                }
+            },
+            move |_, _, window, _| {
+                let moved = view.clone();
+                window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Bubble && e.dragging() {
+                        moved.update(cx, |this, cx| {
+                            if this.color_drag == 1 {
+                                this.color_drag_to(e.position);
+                                cx.notify();
+                            }
+                        });
+                    }
+                });
+                let up = view.clone();
+                window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Bubble {
+                        up.update(cx, |this, _| this.color_drag = 0);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full();
+        // `.cp-area`: saturation across, value down.
         let area = div()
             .id("cp-area")
             .relative()
-            .h(px(160.))
+            .h(px(200.))
             .flex_none()
-            .rounded(px(6.))
-            .overflow_hidden()
+            .border_b_1()
+            .border_color(rgb(t.rule))
             .cursor_crosshair()
             .bg(rgb(pure))
-            .child(mark(0))
+            .child(track)
             .child(div().absolute().size_full().bg(linear_gradient(
                 90.,
                 linear_color_stop(rgba(0xffffffff), 0.),
@@ -836,77 +1234,65 @@ impl Workspace {
                 linear_color_stop(rgba(0x000000ff), 1.),
             )))
             .child(
+                // `.cp-dot`: a white ring with a black line around it.
                 div()
                     .absolute()
-                    .left(gpui::relative(s))
-                    .top(gpui::relative(1. - v))
+                    .left(relative(s))
+                    .top(relative(1. - v))
                     .ml(px(-7.))
                     .mt(px(-7.))
                     .size(px(14.))
                     .rounded(px(7.))
-                    .border_2()
-                    .border_color(rgb(0xffffff))
-                    .bg(rgb(now)),
-            )
-            .on_mouse_down(MouseButton::Left, press(1));
-        // The hue bar: six runs between the pure colors.
-        let hues = [
-            0xff0000, 0xffff00, 0x00ff00, 0x00ffff, 0x0000ff, 0xff00ff, 0xff0000,
-        ];
-        let hue = div()
-            .id("cp-hue")
-            .relative()
-            .h(px(14.))
-            .flex_none()
-            .rounded(px(7.))
-            .cursor_pointer()
-            .child(mark(1))
-            .child(
-                div()
-                    .absolute()
-                    .size_full()
-                    .rounded(px(7.))
-                    .overflow_hidden()
-                    .flex()
-                    .children(hues.windows(2).map(|w| {
-                        div().flex_1().h_full().bg(linear_gradient(
-                            90.,
-                            linear_color_stop(rgb(w[0]), 0.),
-                            linear_color_stop(rgb(w[1]), 1.),
-                        ))
-                    })),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left(gpui::relative(h / 360.))
-                    .top(px(-3.))
-                    .ml(px(-3.))
-                    .w(px(6.))
-                    .h(px(20.))
-                    .rounded(px(3.))
                     .border_1()
                     .border_color(rgb(0x000000))
-                    .bg(rgb(0xffffff)),
+                    .child(
+                        div()
+                            .size_full()
+                            .rounded(px(6.))
+                            .border_2()
+                            .border_color(rgb(0xffffff)),
+                    ),
             )
-            .on_mouse_down(MouseButton::Left, press(2));
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                    this.color_drag = 1;
+                    this.color_drag_to(e.position);
+                    cx.notify();
+                }),
+            );
+        let hue = Hue {
+            view: cx.entity(),
+            hue: h,
+            rule: t.rule,
+        };
+        // `.cp-readout`: the color's chip and its hex code.
         let readout = div()
+            .h(px(40.))
+            .flex_none()
             .flex()
             .items_center()
-            .gap(px(12.))
+            .border_b_1()
+            .border_color(rgb(t.rule))
+            .bg(rgb(t.bg_deep))
             .child(
                 div()
-                    .size(px(36.))
+                    .w(px(40.))
+                    .h_full()
                     .flex_none()
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(rgb(t.rule_strong))
+                    .border_r_1()
+                    .border_color(rgb(t.rule))
                     .bg(rgb(now)),
             )
             .child(
-                self.boxed("cp-code")
+                div()
+                    .id("cp-code")
                     .flex_1()
                     .min_w_0()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .px(px(20.))
                     .child(self.input_el(
                         HEX,
                         Look {
