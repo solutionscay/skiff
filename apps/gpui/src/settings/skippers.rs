@@ -42,25 +42,34 @@ const KEY: &str = "set.skippers.";
 /// One day in ms.
 const DAY: u64 = 86_400_000;
 
-/// `.g-skip.with-used .set-row`: Skipper, Agent, Model, Last used, Instructions, actions.
-const COLS: [Col; 6] = [
-    Col::W(300.),
-    Col::W(190.),
-    Col::W(190.),
-    Col::W(120.),
-    Col::Grow,
-    Col::W(170.),
-];
-/// `.g-skip .set-row`: the table without Last used.
-const OLD: [Col; 5] = [
-    Col::W(300.),
-    Col::W(190.),
-    Col::W(190.),
-    Col::Grow,
-    Col::W(170.),
-];
-/// `.set-cont`: the words, the command, the switch.
-const CONT: [Col; 3] = [Col::W(300.), Col::Grow, Col::W(170.)];
+/// Keep Instructions readable between the wide and compact Tauri layouts.
+/// The same widths apply to the column heads and all Skipper rows.
+fn columns(width: f32, used: bool) -> Vec<(Col, &'static str)> {
+    // Reserve space for the state square, its label and the row actions.
+    let last = if width <= 900. { 112. } else { 120. };
+    let actions = if width <= 900. { 172. } else { 170. };
+    let instructions = if width <= 900. { 100. } else { 112. };
+    let room = width - actions - instructions - if used { last } else { 0. };
+    let (agent, model) = if width <= 900. {
+        (96., 80.)
+    } else {
+        // Shrink the first three columns in proportion to their wide widths.
+        let field = (190. * room / (300. + 190. + 190.)).min(190.);
+        (field, field)
+    };
+    let mut cols = vec![
+        (Col::W((room - agent - model).clamp(0., 300.)), "Skipper"),
+        (Col::W(agent), "Agent"),
+        (Col::W(model), "Model"),
+        (Col::W(last), "Last used"),
+        (Col::Grow, "Instructions"),
+        (Col::W(actions), ""),
+    ];
+    if !used {
+        cols.remove(3);
+    }
+    cols
+}
 
 /// The ages of the bulk Remove: days not used, or the project gone.
 const AGES: [&str; 4] = ["30", "60", "90", "gone"];
@@ -141,8 +150,7 @@ struct Draw<'a> {
     shared: Option<&'a AgentInfo>,
     /// The person's word for a Skipper.
     word: String,
-    /// The table has the Last used column.
-    used: bool,
+    cols: &'a [Col],
 }
 
 fn now_ms() -> u64 {
@@ -870,13 +878,11 @@ impl Workspace {
     }
 
     /// One row of the table. Six cells; a table without Last used drops the fourth.
-    fn skp_line(&self, used: bool, mut cells: Vec<AnyElement>) -> Div {
-        if used {
-            self.set_row(&COLS, cells)
-        } else {
+    fn skp_line(&self, cols: &[Col], mut cells: Vec<AnyElement>) -> Div {
+        if cols.len() < cells.len() {
             cells.remove(3);
-            self.set_row(&OLD, cells)
         }
+        self.set_row(cols, cells)
     }
 
     /// `.c-who`: the face or the kind, then the name.
@@ -1145,7 +1151,7 @@ impl Workspace {
         };
         let mut out = vec![
             self.skp_line(
-                d.used,
+                d.cols,
                 vec![
                     who,
                     agent,
@@ -1294,31 +1300,16 @@ impl Workspace {
         let used = list.is_some() || pending;
         let now = now_ms();
 
-        out.push(if used {
-            self.set_cols(&[
-                (COLS[0], "Skipper"),
-                (COLS[1], "Agent"),
-                (COLS[2], "Model"),
-                (COLS[3], "Last used"),
-                (COLS[4], "Instructions"),
-                (COLS[5], ""),
-            ])
-        } else {
-            self.set_cols(&[
-                (OLD[0], "Skipper"),
-                (OLD[1], "Agent"),
-                (OLD[2], "Model"),
-                (OLD[3], "Instructions"),
-                (OLD[4], ""),
-            ])
-        });
+        let heads = columns(f32::from(window.viewport_size().width) - 284., used);
+        out.push(self.set_cols(&heads));
+        let cols: Vec<Col> = heads.iter().map(|&(col, _)| col).collect();
 
         // The Admiral.
         let admin_file = file_of(&state.files, None);
         let admiral_runs = self.admiral().is_some();
         out.push(
             self.skp_line(
-                used,
+                &cols,
                 vec![
                     self.skp_who(
                         self.face(None, 28.),
@@ -1360,7 +1351,7 @@ impl Workspace {
         };
         out.push(
             self.set_row(
-                &CONT,
+                &[cols[0], Col::Grow, cols[cols.len() - 1]],
                 vec![
                     div()
                         .pl(px(50.))
@@ -1439,7 +1430,7 @@ impl Workspace {
         let same = format!("Same as {main}");
         out.push(
             self.skp_line(
-                used,
+                &cols,
                 vec![
                     self.skp_who(
                         div()
@@ -1483,7 +1474,7 @@ impl Workspace {
             choices,
             shared,
             word: word_of(&set.skipper_name).unwrap_or_else(|| "Skipper".to_owned()),
-            used,
+            cols: &cols,
         };
         let mut errors_shown = false;
         match list {
