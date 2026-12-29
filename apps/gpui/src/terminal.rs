@@ -237,7 +237,6 @@ impl Workspace {
             .chain(&mut self.tools)
             .find(|s| s.info.id == *id)
             && !s.exited
-            && s.term.cursor_style().blinking
             && s.term.mode().contains(TermMode::SHOW_CURSOR)
         {
             s.cursor_visible = !s.cursor_visible;

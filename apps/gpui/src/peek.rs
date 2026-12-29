@@ -24,7 +24,7 @@ use crate::{
     Keys, Workspace,
     daemon::Command,
     icons,
-    screen::{GridSize, Screen},
+    screen::Screen,
     theme::{TermColors, mix},
 };
 
@@ -1153,18 +1153,7 @@ impl Workspace {
                         };
                         let face = this.face.clone();
                         let size = this.font_px;
-                        let fonts = window.text_system();
-                        let width = fonts
-                            .ch_advance(fonts.resolve_font(&face), px(size))
-                            .unwrap_or(px(size * 0.6));
-                        let screen = &mut this.tools[i];
-                        screen.bounds = bounds;
-                        screen.px = size;
-                        screen.cell = width;
-                        let grid = GridSize(
-                            ((bounds.size.width / width) as u16).max(2),
-                            ((bounds.size.height / px(screen.line())) as u16).max(1),
-                        );
+                        let grid = this.tools[i].measure(bounds, &face, size, this.font_px, window);
                         this.peek_grid = (grid.0, grid.1);
                         let owner = this.owns_grid(&id);
                         this.tools[i].fit_grid(grid, owner, &this.connection.commands);
@@ -1183,9 +1172,7 @@ impl Workspace {
                         div()
                             .flex_1()
                             .min_h_0()
-                            .pt(px(8.))
-                            .pb(px(8.))
-                            .pl(px(16.))
+                            .py(px(8. * self.font_px / crate::screen::FONT_SIZE))
                             .child(surface)
                             .map(|d| self.terminal_mouse(d, down, true, cx))
                             .id("peek-body")

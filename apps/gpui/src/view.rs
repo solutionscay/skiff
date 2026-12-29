@@ -7,7 +7,7 @@ use skiff_core::{
     session::SessionState,
 };
 
-use crate::{Keys, Workspace, daemon::Command, icons, screen::GridSize, tree::rgba_of};
+use crate::{Keys, Workspace, daemon::Command, icons, tree::rgba_of};
 
 /// The pane head; the terminal keeps 8px above and below, 16px at the sides.
 const HEAD: f32 = 40.;
@@ -592,20 +592,10 @@ impl Workspace {
                     // The pane's own text size, else the app's, and its cell width.
                     let face = this.face.clone();
                     let size = this.pane_font(&surface_id);
-                    let fonts = window.text_system();
-                    let width = fonts
-                        .ch_advance(fonts.resolve_font(&face), px(size))
-                        .unwrap_or(px(size * 0.6));
                     let owner = this.owns_grid(&surface_id);
                     let typing = this.focused_terminal(&surface_id);
                     let screen = &mut this.screens[i];
-                    screen.bounds = bounds;
-                    screen.px = size;
-                    screen.cell = width;
-                    let size = GridSize(
-                        ((bounds.size.width / width) as u16).max(2),
-                        ((bounds.size.height / px(screen.line())) as u16).max(1),
-                    );
+                    let size = screen.measure(bounds, &face, size, this.font_px, window);
                     // Only a pane actually drawn in the front window clears its mark.
                     if foreground
                         && active
@@ -871,9 +861,7 @@ impl Workspace {
                 div()
                     .flex_1()
                     .min_h_0()
-                    .pt(px(8.))
-                    .pb(px(8.))
-                    .px(px(16.))
+                    .py(px(8. * self.font_px / crate::screen::FONT_SIZE))
                     .overflow_hidden()
                     .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| {
                         if this.hosts.generation != route || this.hosts.down {

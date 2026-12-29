@@ -1,3 +1,5 @@
+mod glyphs;
+mod metrics;
 mod protocol;
 mod scroll;
 
@@ -22,10 +24,6 @@ use crate::theme::TermColors;
 
 /// The desktop terminal: 13px JetBrains Mono, line height 1.3.
 pub const FONT_SIZE: f32 = 13.;
-/// The line height of a text size: 1.3 times it, on a whole pixel.
-pub fn line_of(size: f32) -> f32 {
-    (size * 1.3).round()
-}
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct GridSize(pub u16, pub u16);
@@ -81,6 +79,9 @@ pub struct Screen {
     pub yielded: Option<GridSize>,
     pub retry_resize: bool,
     pub cursor_visible: bool,
+    had_focus: bool,
+    line_height: f32,
+    scrollbar: metrics::Scrollbar,
     image_row: Option<(i32, u32, std::time::Instant)>,
     pub exited: bool,
     last_motion: Option<(u8, usize, usize)>,
@@ -222,9 +223,9 @@ fn flow_of(term: &Term<Replies>, size: GridSize, extra_back: usize) -> Flow {
 fn blank(cell: &Cell) -> bool {
     (cell.c == ' ' || cell.c == '\t')
         && cell.bg == Color::Named(NamedColor::Background)
-        && !cell
-            .flags
-            .intersects(Flags::INVERSE | Flags::ALL_UNDERLINES | Flags::STRIKEOUT)
+        && !cell.flags.intersects(
+            Flags::INVERSE | Flags::ALL_UNDERLINES | Flags::STRIKEOUT | Flags::WIDE_CHAR_SPACER,
+        )
         && cell.zerowidth().is_none()
 }
 
@@ -237,8 +238,46 @@ fn follow(first: usize, cursor: usize, room: usize, total: usize) -> usize {
         .min(total.saturating_sub(room))
 }
 
-fn terminal_config() -> alacritty_terminal::term::Config {
+/// A narrower normal screen wraps into unused rows below the prompt first.
+/// Alacritty anchors those rows to the bottom, putting the new wraps into
+/// history. Pull them back in the grid itself so hits and PTY output agree.
+fn resize(term: &mut Term<Replies>, size: GridSize) {
+    if size.columns() >= term.columns() || term.mode().contains(TermMode::ALT_SCREEN) {
+        term.resize(size);
+        return;
+    }
+    let rows = size.screen_lines();
+    if rows != term.screen_lines() {
+        term.resize(GridSize(term.columns() as u16, size.1));
+    }
+    let grid = term.grid();
+    let spare = (grid.cursor.point.line.0 + 1..rows as i32)
+        .rev()
+        .take_while(|&l| grid[Line(l)].is_clear())
+        .count();
+    // History can itself wrap. Count only the new rows of the live page.
+    let pull = if spare == 0 || grid.display_offset() != 0 {
+        0
+    } else if grid.history_size() == 0 {
+        spare
+    } else {
+        flow_of(term, size, 0)
+            .rows
+            .len()
+            .saturating_sub(rows - spare)
+    };
+    term.resize(size);
+    let grid = term.grid_mut();
+    let pull = pull.min(grid.history_size());
+    if pull > 0 {
+        grid.resize(false, rows - pull, size.columns());
+        grid.resize(false, rows, size.columns());
+    }
+}
+
+fn terminal_config(peek: bool) -> alacritty_terminal::term::Config {
     let mut config = alacritty_terminal::term::Config::default();
+    config.scrolling_history = if peek { 10_000 } else { 2_000 };
     config.default_cursor_style.blinking = true;
     config.osc52 = alacritty_terminal::term::Osc52::OnlyCopy;
     config
@@ -249,8 +288,8 @@ impl Screen {
         let size = GridSize(info.cols, info.rows).usable();
         let replies = Replies::default();
         Self {
+            term: Term::new(terminal_config(info.peek), &size, replies.clone()),
             info,
-            term: Term::new(terminal_config(), &size, replies.clone()),
             replies,
             parser: Processor::new(),
             framing: Default::default(),
@@ -262,6 +301,9 @@ impl Screen {
             yielded: None,
             retry_resize: false,
             cursor_visible: true,
+            had_focus: false,
+            line_height: 22.,
+            scrollbar: Default::default(),
             image_row: None,
             exited: false,
             last_motion: None,
@@ -269,7 +311,7 @@ impl Screen {
             extra_back: 0,
             origin: (0, 0),
             px: FONT_SIZE,
-            cell: px(FONT_SIZE * 0.6),
+            cell: px(8.),
             timer: None,
             glass: None,
             found: Vec::new(),
@@ -357,7 +399,7 @@ impl Screen {
         if self.term_size() != (size.0, size.1) {
             self.protocol.resize(size.1);
         }
-        self.term.resize(size);
+        resize(&mut self.term, size);
     }
 
     pub fn feed(&mut self, mut data: &[u8], snapshot: Option<GridSize>) {
@@ -376,6 +418,7 @@ impl Screen {
                 &mut self.term,
                 &mut self.parser,
                 &self.replies,
+                self.info.peek,
                 self.requested,
                 data,
                 snapshot,
@@ -460,7 +503,7 @@ impl Screen {
 
     /// The height of one line of the pane.
     pub fn line(&self) -> f32 {
-        line_of(self.px)
+        self.line_height
     }
 
     pub fn hit(&self, pos: Point<Pixels>) -> (CellPoint, Side) {
@@ -517,7 +560,7 @@ impl Screen {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let visible = self.cursor_visible || !self.term.cursor_style().blinking;
+        self.had_focus |= active;
         let (width, text_px) = (self.cell, self.px);
         // With a fixed grid the pane wraps the lines itself. A full-screen program keeps the grid.
         let flow = self
@@ -575,7 +618,7 @@ impl Screen {
                     crate::theme::mix(colors.bg, color, 0.18),
                 )
             });
-        let height = px(line_of(text_px));
+        let height = px(self.line());
         // `minimumContrastRatio` of themes.ts: 7 on a light terminal, 4.5 on the glass.
         let min = if crate::theme::is_light(colors.bg) {
             7.
@@ -584,6 +627,13 @@ impl Screen {
         } else {
             1.
         };
+        // xterm's canvas uses an alpha mask for text, including CJK.
+        let rendering = cx.text_rendering_mode();
+        cx.set_text_rendering_mode(gpui::TextRenderingMode::Grayscale);
+        let font = glyphs::face(font);
+        let scale = window.scale_factor();
+        let strike = px((text_px * scale / 10.).floor().max(1.) / scale);
+        let strike_top = px(((self.line() - f32::from(strike)) * scale / 2.).floor() / scale);
         for (at, x, y) in cells {
             let item = Shown {
                 point: at,
@@ -640,7 +690,7 @@ impl Screen {
             if at_cursor {
                 self.caret = rect;
             }
-            let cursor = at_cursor && visible;
+            let cursor = at_cursor && self.cursor_visible;
             if cursor {
                 if matches!(
                     content.cursor.shape,
@@ -661,6 +711,7 @@ impl Screen {
             }
             // A pane without the keys: the cursor is a hollow block, as xterm draws it.
             if !active
+                && self.had_focus
                 && item.point == content.cursor.point
                 && content.cursor.shape != CursorShape::Hidden
             {
@@ -677,13 +728,13 @@ impl Screen {
             }
             if cursor && content.cursor.shape == CursorShape::Beam {
                 window.paint_quad(fill(
-                    Bounds::new(origin, size(px(2.), height)),
+                    Bounds::new(origin, size(px(1.), height)),
                     rgb(colors.cursor),
                 ));
             }
             if cursor && content.cursor.shape == CursorShape::Underline {
                 window.paint_quad(fill(
-                    Bounds::new(origin + point(px(0.), height - px(2.)), size(w, px(2.))),
+                    Bounds::new(origin + point(px(0.), height - px(1.)), size(w, px(1.))),
                     rgb(colors.cursor),
                 ));
             } else if flags.intersects(Flags::ALL_UNDERLINES) {
@@ -692,7 +743,18 @@ impl Screen {
                     rgb(fg),
                 ));
             }
+            // Strike through spaces too, across the full cell advance.
+            if flags.contains(Flags::STRIKEOUT) && !flags.contains(Flags::HIDDEN) {
+                window.paint_quad(fill(
+                    Bounds::new(origin + point(px(0.), strike_top), size(w, strike)),
+                    rgb(fg),
+                ));
+            }
             if item.cell.c == ' ' || flags.contains(Flags::HIDDEN) {
+                continue;
+            }
+            if ('─'..='▟').contains(&item.cell.c) && glyphs::draw(item.cell.c, rect, fg, window)
+            {
                 continue;
             }
             let mut text = item.cell.c.to_string();
@@ -703,8 +765,12 @@ impl Screen {
             if flags.contains(Flags::BOLD) {
                 face = face.bold()
             }
+            let mut oblique = false;
             if flags.contains(Flags::ITALIC) {
-                face = face.italic()
+                let fonts = window.text_system();
+                let upright = fonts.resolve_font(&face);
+                face = face.italic();
+                oblique = fonts.resolve_font(&face) == upright;
             }
             let run = TextRun {
                 len: text.len(),
@@ -717,9 +783,22 @@ impl Screen {
             let line = window
                 .text_system()
                 .shape_line(text.into(), px(text_px), &[run], None);
-            let _ = line.paint(origin, height, gpui::TextAlign::Left, None, window, cx);
+            if oblique {
+                glyphs::oblique(&line, rect, window, cx);
+            } else {
+                let _ = line.paint(origin, height, gpui::TextAlign::Left, None, window, cx);
+            }
         }
+        cx.set_text_rendering_mode(rendering);
         self.flow = flow;
+        self.scrollbar.paint(
+            grid.history_size(),
+            grid.display_offset(),
+            self.line_height,
+            colors.fg,
+            window,
+            cx,
+        );
     }
 }
 
@@ -903,6 +982,7 @@ fn feed(
     term: &mut Term<Replies>,
     parser: &mut Processor,
     replies: &Replies,
+    peek: bool,
     requested: Option<GridSize>,
     data: &[u8],
     snapshot: Option<GridSize>,
@@ -913,7 +993,7 @@ fn feed(
         let size = size.usable();
         replies.0.borrow_mut().clear();
         *parser = Processor::new();
-        *term = Term::new(terminal_config(), &size, replies.clone());
+        *term = Term::new(terminal_config(peek), &size, replies.clone());
     }
     parser.advance(term, data);
     if snapshot.is_some() {
@@ -924,7 +1004,7 @@ fn feed(
     if snapshot.is_some()
         && let Some(size) = requested
     {
-        term.resize(size.usable());
+        resize(term, size.usable());
     }
 }
 
@@ -943,6 +1023,7 @@ mod tests {
             &mut term,
             &mut parser,
             &replies,
+            false,
             None,
             b"",
             Some(GridSize(0, 0)),
@@ -952,6 +1033,7 @@ mod tests {
             &mut term,
             &mut parser,
             &replies,
+            false,
             None,
             b"\x1b[6n",
             Some(GridSize(2, 1)),
@@ -960,12 +1042,21 @@ mod tests {
             replies.0.borrow().is_empty(),
             "a replay must not send input"
         );
-        feed(&mut term, &mut parser, &replies, None, b"\x1b[6n", None);
+        feed(
+            &mut term,
+            &mut parser,
+            &replies,
+            false,
+            None,
+            b"\x1b[6n",
+            None,
+        );
         assert_eq!(replies.0.borrow_mut().drain(..).count(), 1);
         feed(
             &mut term,
             &mut parser,
             &replies,
+            false,
             None,
             b"\x1b[?2026h\x1b[H\rhi\r\n\x1b[?2026l",
             None,
@@ -977,6 +1068,7 @@ mod tests {
             &mut term,
             &mut parser,
             &replies,
+            false,
             asked,
             b"\x1b[?2026h\x1b[5;5H",
             Some(GridSize(0, 0)),
@@ -986,6 +1078,7 @@ mod tests {
             &mut term,
             &mut parser,
             &replies,
+            false,
             asked,
             b"\rok\x1b[?2026l",
             None,
