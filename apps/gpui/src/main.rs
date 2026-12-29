@@ -1,3 +1,5 @@
+extern crate gpui_kit as gpui;
+
 mod changes;
 mod daemon;
 mod drag;
@@ -272,7 +274,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
-        window.focus(&focus);
+        window.focus(&focus, cx);
         let fonts = window.text_system();
         let face = font("JetBrains Mono");
         // This client's own look, from its client.toml.
@@ -294,7 +296,7 @@ impl Workspace {
         // The open workspace's file: read again when something else changed it.
         cx.spawn(async move |this, cx| {
             loop {
-                Timer::after(std::time::Duration::from_secs(2)).await;
+                cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
                 let alive = this.update(cx, |view, cx| {
                     if view.workspace.is_some() {
                         view.check_disk();
@@ -323,9 +325,11 @@ impl Workspace {
         .detach();
         // Branches and worktrees change outside: read the projects again now and then.
         let refresh = connection.commands.clone();
-        cx.spawn(async move |_, _| {
+        cx.spawn(async move |_, cx| {
             loop {
-                Timer::after(std::time::Duration::from_secs(20)).await;
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(20))
+                    .await;
                 if refresh.send(Command::Projects).await.is_err() {
                     break;
                 }
@@ -345,7 +349,7 @@ impl Workspace {
                 if ok.is_err() {
                     break;
                 }
-                Timer::after(std::time::Duration::from_secs(5)).await;
+                cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
             }
         })
         .detach();
@@ -903,7 +907,7 @@ impl Workspace {
         {
             screen.timer = Some(deadline);
             cx.spawn(async move |this, cx| {
-                Timer::after(deadline.saturating_duration_since(std::time::Instant::now())).await;
+                cx.background_executor().timer(deadline.saturating_duration_since(std::time::Instant::now())).await;
                 let _ = this.update(cx, |view, cx| {
                     let screen = match view.find(&id) {
                         Some(i) => view.screens.get_mut(i),
@@ -1449,20 +1453,22 @@ fn main() -> anyhow::Result<()> {
         live,
         peek::owner_id(),
     ))?;
-    Application::new()
+    gpui::application()
         .with_assets(icons::Assets)
         .run(move |cx| {
             let _ = cx
                 .text_system()
                 .add_fonts(FONTS.iter().map(|f| Cow::Borrowed(*f)).collect());
             // Closing the window ends this client only. skiffd keeps the sessions.
-            cx.on_window_closed(|cx| {
+            cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit()
                 }
             })
             .detach();
-            cx.open_window(
+            // GPUI Kit's fields, menus and layers need its globals and its root.
+            gpui::init(cx);
+            gpui::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                         None,
@@ -1483,11 +1489,12 @@ fn main() -> anyhow::Result<()> {
                     ),
                     ..Default::default()
                 },
+                cx,
                 move |window, cx| {
                     cx.new(|cx| Workspace::new(connection, updates, &launch, rt, window, cx))
                 },
             )
-            .unwrap();
+            .detach_and_log_err(cx);
             cx.activate(true);
         });
     drop(runtime);

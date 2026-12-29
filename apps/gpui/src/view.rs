@@ -97,7 +97,7 @@ impl Workspace {
             .child(
                 cell()
                     .w(px(356.))
-                    .flex_shrink()
+                    .flex_shrink(1.)
                     .font_family("Skiff Wordmark")
                     .text_size(px(17.))
                     .text_color(rgb(t.text))
@@ -307,8 +307,8 @@ impl Workspace {
                         );
                         let origin = this.screens[i].caret.origin;
                         let height = px(this.screens[i].line());
-                        let _ = line.paint_background(origin, height, window, cx);
-                        let _ = line.paint(origin, height, window, cx);
+                        let _ = line.paint_background(origin, height, gpui::TextAlign::Left, None, window, cx);
+                        let _ = line.paint(origin, height, gpui::TextAlign::Left, None, window, cx);
                     }
                 });
             },
@@ -486,7 +486,7 @@ impl Workspace {
                     this.select(&down_id);
                     this.current = Some(format!("session:{down_id}"));
                     this.keys = Keys::Terminal;
-                    window.focus(&this.focus);
+                    window.focus(&this.focus, cx);
                     let Some(i) = this.find(&down_id) else { return };
                     let screen = &mut this.screens[i];
                     if screen.bounds.contains(&e.position) {
@@ -506,11 +506,11 @@ impl Workspace {
                 MouseButton::Right,
                 cx.listener(move |this, e: &MouseDownEvent, window, cx| {
                     this.pane_menu(&menu_id, e.position);
-                    window.focus(&this.focus);
+                    window.focus(&this.focus, cx);
                     cx.notify();
                 }),
             )
-            .on_scroll_wheel(cx.listener(move |this, e: &ScrollWheelEvent, _, cx| {
+            .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| {
                 let Some(i) = this.find(&wheel_id) else {
                     return;
                 };
@@ -608,7 +608,7 @@ impl Workspace {
                     HeadAct::Focus => this.toggle_focus_mode(),
                     HeadAct::Close => this.close_pane(&id),
                 }
-                window.focus(&this.focus);
+                window.focus(&this.focus, cx);
                 cx.notify();
             }))
             .into_any_element()
@@ -1243,7 +1243,7 @@ impl Workspace {
                     this.kbd = false;
                     this.slot_lit = 0;
                     this.keys = Keys::Slot(down.clone());
-                    window.focus(&this.focus);
+                    window.focus(&this.focus, cx);
                     cx.notify();
                 }),
             )

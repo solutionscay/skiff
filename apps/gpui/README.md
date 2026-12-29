@@ -3,14 +3,16 @@
 A native Rust client for Skiff. `skiffd` owns the PTYs. The client uses
 `skiff-client` for sessions, groups, agents and events, and `skiff-core` for
 projects and themes. Skiff's patched Alacritty and VTE crates decode the
-terminal bytes. GPUI draws the window. The client has its own Cargo
-workspace and lockfile.
+terminal bytes. GPUI 0.3.0 draws the window, and [GPUI Kit](https://gpui-kit.com/)
+1.2.0 supplies it together with the unstyled Base controls. The client has its
+own Cargo workspace and lockfile.
 
 ## Build
 
-Run these commands from the repository root with current stable Rust.
-Linux needs the [GPUI 0.2.2 build dependencies](https://docs.rs/crate/gpui/0.2.2)
-and a Vulkan driver.
+Run these commands from the repository root. The client needs Rust 1.100 or
+later: GPUI 0.3.0 does not compile with an older one. Linux needs the
+[GPUI 0.3.0 build dependencies](https://docs.rs/crate/gpui/0.3.0) and a Vulkan
+driver.
 
 ```sh
 CARGO_BUILD_JOBS=8 cargo build --locked -p skiffd -p skiff-cli --target-dir target

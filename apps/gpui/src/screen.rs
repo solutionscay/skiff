@@ -279,7 +279,7 @@ impl Screen {
             let line = window
                 .text_system()
                 .shape_line(text.into(), px(text_px), &[run], None);
-            let _ = line.paint(origin, height, window, cx);
+            let _ = line.paint(origin, height, gpui::TextAlign::Left, None, window, cx);
         }
     }
 }

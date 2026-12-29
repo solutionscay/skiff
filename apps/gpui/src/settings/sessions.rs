@@ -17,7 +17,7 @@ use std::{
 
 use gpui::{
     AnyElement, ClickEvent, Context, FontWeight, Hsla, InteractiveElement, IntoElement,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, TextRun, Timer, Window, div,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, TextRun, Window, div,
     font, prelude::FluentBuilder, px, rgb,
 };
 use skiff_core::{
@@ -501,7 +501,7 @@ impl Workspace {
         );
         cx.spawn(async move |this, cx| {
             loop {
-                Timer::after(Duration::from_secs(5)).await;
+                cx.background_executor().timer(Duration::from_secs(5)).await;
                 let on = this.update(cx, |view, cx| {
                     let on = view
                         .settings
@@ -938,7 +938,7 @@ impl Workspace {
                         if let Some(s) = this.settings.as_mut() {
                             let m = e.modifiers();
                             s.sessions
-                                .pick(&pick_order, &pick_id, m.secondary(), m.shift);
+                                .pick(&pick_order, &pick_id, m.secondary(cx), m.shift);
                         }
                         cx.notify();
                     }))

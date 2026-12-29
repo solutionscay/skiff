@@ -421,7 +421,7 @@ impl Workspace {
             Info::About => {
                 let value = |text: String| {
                     div()
-                        .flex_shrink()
+                        .flex_shrink(1.)
                         .min_w_0()
                         .truncate()
                         .font_family("JetBrains Mono")

@@ -17,7 +17,7 @@ use alacritty_terminal::{
 };
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, Keystroke, ParentElement,
-    ScrollWheelEvent, StatefulInteractiveElement, Styled, canvas, div, px, rgb, svg,
+    ScrollEvent, StatefulInteractiveElement, Styled, canvas, div, px, rgb, svg,
 };
 use skiff_core::{
     protocol::InputOrigin,
@@ -729,7 +729,7 @@ impl Workspace {
         }
         // Still hidden and still running by then: an app with its own window.
         cx.spawn(async move |this, cx| {
-            gpui::Timer::after(APP_AFTER).await;
+            cx.background_executor().timer(APP_AFTER).await;
             let _ = this.update(cx, |view, cx| {
                 let hidden = view.peek_live(mine)
                     && view
@@ -974,7 +974,7 @@ impl Workspace {
     /// The wheel over the command, as a terminal takes it: a program that
     /// reads the mouse gets the wheel, a full-screen program gets arrow
     /// keys, and printed output scrolls.
-    fn peek_wheel(&mut self, e: &ScrollWheelEvent) {
+    fn peek_wheel(&mut self, e: &ScrollEvent) {
         let Some(i) = self.shown_tool() else { return };
         let s = &mut self.tools[i];
         let line = px(s.line());
@@ -1235,7 +1235,7 @@ impl Workspace {
                                     cx.notify();
                                 }),
                             )
-                            .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, cx| {
+                            .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
                                 this.peek_wheel(e);
                                 cx.notify();
                             })),

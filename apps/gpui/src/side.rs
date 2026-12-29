@@ -295,7 +295,7 @@ impl Workspace {
             )
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open_crew(id.as_deref());
-                window.focus(&this.focus);
+                window.focus(&this.focus, cx);
                 cx.notify();
             }))
             .into_any_element()
@@ -556,7 +556,7 @@ impl Workspace {
             )
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open_crew(id.as_deref());
-                window.focus(&this.focus);
+                window.focus(&this.focus, cx);
                 cx.notify();
             }))
             .into_any_element()

@@ -952,7 +952,7 @@ impl Workspace {
                 this.show_session(&id);
                 this.keys = Keys::Tree;
             }
-            window.focus(&this.focus);
+            window.focus(&this.focus, cx);
             cx.notify();
         }))
         .into_any_element()
