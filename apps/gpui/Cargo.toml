@@ -13,9 +13,10 @@ alacritty_terminal = "0.26"
 anyhow = "1"
 async-channel = "2"
 dirs = "6"
+# GPUI Kit pins its own GPUI (gpui =0.3.0) and re-exports it. The code names it gpui.
+# Base layer only: no styled components, no bundled assets.
 gpui-kit = { version = "=1.2.0", default-features = false, features = ["gpui-pre", "x11"] }
-# zed-async-tar uses xattr 0.2, which still references libc::ENOATTR.
-libc = "=0.2.189"
+libc = "0.2"
 serde_json = "1"
 skiff-client = { path = "../../crates/skiff-client" }
 skiff-core = { path = "../../crates/skiff-core" }
