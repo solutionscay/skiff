@@ -2,12 +2,16 @@
 //! command palette and the inline rename, as `ui/menu.ts`, `ui/confirm.ts`,
 //! `ui/switcher.ts` and `workspace/rename.ts` do them. Each entry carries an
 //! [`Act`]; a key, a menu item and a palette entry run the same one.
+//!
+//! This file has the actions and the menus of a session, a pane and a group.
+//! `menu` draws a menu and its flyouts and reads their keys and the pointer,
+//! `confirm` is the dialog that asks first, and `palette` has the command
+//! list and the palette.
 use std::path::PathBuf;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, Point, Stateful, StatefulInteractiveElement, Styled, Window, anchored,
-    deferred, div, point, prelude::FluentBuilder, px, rgb, svg,
+    Context, Div, InteractiveElement, ParentElement, Pixels, Point, ScrollHandle, Stateful,
+    StatefulInteractiveElement, Styled, Window, div, point, px, rgb, svg,
 };
 use skiff_core::{
     group::{Group, SplitDir},
@@ -15,6 +19,10 @@ use skiff_core::{
 };
 
 use crate::{Keys, Workspace, daemon::Command, icons, tree::rgba_of};
+
+mod confirm;
+mod menu;
+mod palette;
 
 /// One thing the app does, with its target.
 #[derive(Clone, PartialEq)]
@@ -131,6 +139,10 @@ pub enum Act {
     WorkspaceSaveAgain,
     /// The From branch of the New worktree dialog.
     PromptFrom(String),
+    /// Bigger (1), smaller (-1) or reset (0) app text: every terminal.
+    AppFont(i32),
+    /// Help › Report an issue: the issue page, in the browser.
+    ReportIssue,
 }
 
 impl Act {
@@ -143,6 +155,7 @@ impl Act {
     }
 }
 
+#[derive(Clone)]
 pub struct Item {
     /// An icon name, or an agent kind for a start entry.
     pub icon: Option<&'static str>,
@@ -158,6 +171,7 @@ pub struct Item {
     pub act: Act,
 }
 
+#[derive(Clone)]
 pub enum Entry {
     Head(String),
     /// A 1px rule between groups of items.
@@ -179,6 +193,8 @@ pub struct CtxMenu {
     pub query: String,
     /// The menu this one is a flyout of. It shows beside it.
     pub parent: Option<Box<CtxMenu>>,
+    /// What the open menu keeps between frames: its scroll, its place and the pointer.
+    pub(crate) state: menu::State,
 }
 
 impl CtxMenu {
@@ -193,7 +209,7 @@ impl CtxMenu {
     }
 
     /// The items a key can reach: on, and not hidden by the filter.
-    fn live(&self) -> Vec<usize> {
+    pub(crate) fn live(&self) -> Vec<usize> {
         self.entries
             .iter()
             .enumerate()
@@ -247,6 +263,9 @@ pub struct Found {
 #[derive(Default)]
 pub struct Palette {
     pub active: usize,
+    /// The list's scroll, and the row it last brought into sight.
+    scroll: ScrollHandle,
+    seen: std::cell::Cell<Option<usize>>,
 }
 
 /// `fuzzy` of model.ts: each token's letters in order. More for a run of
@@ -280,6 +299,8 @@ fn fuzzy(query: &str, text: &str) -> i32 {
     total
 }
 
+const ISSUES_URL: &str = "https://github.com/solutionscay/skiff/issues/new";
+
 pub(crate) fn item(icon: &'static str, label: &str, key: Option<&'static str>, act: Act) -> Item {
     Item {
         icon: Some(icon),
@@ -294,8 +315,13 @@ pub(crate) fn item(icon: &'static str, label: &str, key: Option<&'static str>, a
     }
 }
 
-/// `keyLabel`: the key of an action as the menus show it.
+/// `keyLabel`: the key of an action as the menus show it. `key` is the key
+/// after Ctrl+Shift, or the name of an action whose key has more modifiers.
 pub fn key_label(key: &'static str) -> String {
+    let named = crate::keys::label_of(key);
+    if !named.is_empty() {
+        return named;
+    }
     // A key the person set in `[keys]` shows in place of the default.
     if let Some(set) = crate::keys::set_label(key) {
         return set;
@@ -739,14 +765,28 @@ impl Workspace {
     /// Runs an action. The key, the menu item and the palette entry all come here.
     pub fn run(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
         let from = self.ctx.take();
-        let at = from.as_ref().map_or(point(px(300.), px(56.)), |m| m.at);
+        // A menu that opens from an item opens where that menu shows.
+        let at = from
+            .as_ref()
+            .map_or(point(px(300.), px(56.)), CtxMenu::place);
+        // Open recent workspace opens beside its menu, as the other flyouts do.
+        let under = (act == Act::WorkspaceRecent)
+            .then(|| from.as_ref().map(CtxMenu::copy))
+            .flatten();
         let act = match self.project_act(act, from, at, window, cx) {
             Some(act) => act,
             None => return,
         };
         let act = match self.fleet_act(act, at, cx) {
             Some(act) => act,
-            None => return,
+            None => {
+                if let (Some(under), Some(m)) = (under, &mut self.ctx)
+                    && m.parent.is_none()
+                {
+                    m.parent = Some(Box::new(under));
+                }
+                return;
+            }
         };
         match act {
             Act::Key(key) => self.app_key(key, window, cx),
@@ -876,6 +916,8 @@ impl Workspace {
             },
             Act::SidebarView => self.skippers_view = !self.skippers_view,
             Act::Quit => cx.quit(),
+            Act::AppFont(step) => self.font_key(step, true, cx),
+            Act::ReportIssue => cx.open_url(ISSUES_URL),
             // `project_act` took every other action.
             _ => {}
         }
@@ -1012,1083 +1054,6 @@ impl Workspace {
                 cx,
             )
         })
-    }
-
-    // ---- The context menu ----
-
-    pub fn ctx_key(
-        &mut self,
-        key: &str,
-        shortcut: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(menu) = &mut self.ctx else { return };
-        let live = menu.live();
-        let at = live.iter().position(|i| *i == menu.lit);
-        if key == "backspace" && menu.filter && !menu.query.is_empty() {
-            menu.query.pop();
-            menu.lit = menu.live().first().copied().unwrap_or(0);
-            return;
-        }
-        // A key that an item shows picks that item. Enter always picks the lit one.
-        let by_hint = (key != "enter" || !shortcut)
-            .then(|| {
-                menu.entries.iter().find_map(|e| match e {
-                    Entry::Item(i) if !i.disabled && i.key == Some(key) => {
-                        let digit = key.len() == 1 && key.as_bytes()[0].is_ascii_digit();
-                        (digit != shortcut).then(|| i.act.clone())
-                    }
-                    _ => None,
-                })
-            })
-            .flatten();
-        match key {
-            "escape" => {
-                self.ctx = None;
-                self.keys = self.back.0.clone();
-            }
-            // A flyout closes to its menu.
-            "left" if menu.parent.is_some() => {
-                self.ctx = menu.parent.take().map(|m| *m);
-            }
-            "right" => {
-                if let Some(Entry::Item(i)) = menu.entries.get(menu.lit)
-                    && !i.disabled
-                    && i.act.flyout()
-                {
-                    let act = i.act.clone();
-                    self.run(act, window, cx);
-                }
-            }
-            "down" if !live.is_empty() => menu.lit = live[at.map_or(0, |i| (i + 1) % live.len())],
-            "up" if !live.is_empty() => {
-                menu.lit = live[at.map_or(0, |i| (i + live.len() - 1) % live.len())]
-            }
-            "space" if menu.filter => {}
-            "enter" | "space" => {
-                if let Some(Entry::Item(i)) = menu.entries.get(menu.lit)
-                    && !i.disabled
-                {
-                    let act = i.act.clone();
-                    self.run(act, window, cx);
-                }
-            }
-            _ => {
-                if let Some(act) = by_hint {
-                    self.run(act, window, cx);
-                }
-            }
-        }
-    }
-
-    pub fn ctx_view(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
-        let menu = self.ctx.as_ref()?;
-        // The direct menu under a flyout takes the pointer. The ones under it only show.
-        let mut under = Vec::new();
-        let mut next = menu.parent.as_deref();
-        while let Some(parent) = next {
-            under.push(self.ctx_panel(parent, under.len() + 1, window, cx));
-            next = parent.parent.as_deref();
-        }
-        under.reverse();
-        Some(
-            div()
-                .children(under)
-                .child(self.ctx_panel(menu, 0, window, cx))
-                .into_any_element(),
-        )
-    }
-
-    /// One menu. `depth` 0: it has the keys. 1: the menu under a flyout: the
-    /// pointer on another of its items closes the flyout. More: it only shows.
-    fn ctx_panel(
-        &self,
-        menu: &CtxMenu,
-        depth: usize,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let t = self.tokens;
-        let pc = menu.pc;
-        let top = depth == 0;
-        let list = div()
-            .id(("ctx-menu", depth))
-            .w(px(320.))
-            .flex()
-            .flex_col()
-            .rounded(px(8.))
-            .overflow_hidden()
-            .bg(rgb(t.bg_panel))
-            .border_1()
-            .border_color(rgb(t.rule_strong))
-            .shadow_lg()
-            .occlude()
-            .child(
-                div()
-                    .h(px(32.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .px(px(16.))
-                    .border_b_1()
-                    .border_color(rgb(t.rule))
-                    .text_size(px(11.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(t.text_3))
-                    .truncate()
-                    .child(if menu.query.is_empty() {
-                        menu.title.clone()
-                    } else {
-                        format!("{}: {}", menu.title, menu.query)
-                    }),
-            );
-        // A long list scrolls inside the window.
-        let room = (f32::from(window.viewport_size().height) - 64.).max(120.);
-        let mut body = div()
-            .id(("ctx-body", depth))
-            .flex()
-            .flex_col()
-            .max_h(px(room))
-            .overflow_y_scroll();
-        let mut after_item = false;
-        for (n, entry) in menu.entries.iter().enumerate() {
-            match entry {
-                Entry::Sep => {
-                    body = body.child(div().h(px(1.)).flex_none().bg(rgb(t.rule)));
-                }
-                Entry::Head(words) => {
-                    body = body.child(
-                        div()
-                            .h(px(28.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .px(px(16.))
-                            .bg(rgb(t.bg))
-                            .border_b_1()
-                            .when(after_item, |d| d.border_t_1())
-                            .border_color(rgb(t.rule))
-                            .text_size(px(10.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(t.text_dim))
-                            .child(words.clone()),
-                    );
-                    after_item = false;
-                }
-                Entry::Item(i) if !menu.shows(i) => {}
-                Entry::Item(i) => {
-                    after_item = true;
-                    let lit = n == menu.lit && !i.disabled;
-                    let ink = if i.danger { t.error_text } else { t.text };
-                    let bar = if i.danger { t.error_text } else { pc };
-                    let icon_ink = if i.glyph {
-                        t.ink(icons::agent_color(i.icon.unwrap_or("other")))
-                    } else if i.danger {
-                        t.error_text
-                    } else if lit {
-                        t.text_2
-                    } else {
-                        t.text_dim
-                    };
-                    let act = i.act.clone();
-                    let flyout = i.act.flyout();
-                    let disabled = i.disabled;
-                    let over = act.clone();
-                    body = body.child(
-                        div()
-                            .id(gpui::SharedString::from(format!("ctx-item-{depth}-{n}")))
-                            .h(px(40.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .gap(px(12.))
-                            .px(px(16.))
-                            .text_color(rgb(ink))
-                            .when(i.disabled, |d| d.opacity(0.4))
-                            .when(!i.disabled, |d| d.cursor_pointer())
-                            .when(lit, |d| {
-                                d.bg(rgba_of(bar, if i.danger { 0.12 } else { 0.22 }))
-                                    .border_l_2()
-                                    .border_color(rgb(bar))
-                                    .pl(px(14.))
-                            })
-                            .child(
-                                div()
-                                    .w(px(14.))
-                                    .flex_none()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .children(i.icon.map(|name| {
-                                        svg()
-                                            .path(icons::path(name))
-                                            .size(px(14.))
-                                            .text_color(rgb(icon_ink))
-                                            .when(i.flip, |s| {
-                                                s.with_transformation(gpui::Transformation::scale(
-                                                    gpui::size(-1., 1.),
-                                                ))
-                                            })
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(13.))
-                                    .child(i.label.clone()),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .max_w(px(180.))
-                                    .truncate()
-                                    .font_family("JetBrains Mono")
-                                    .text_size(px(11.))
-                                    .text_color(rgb(if i.danger {
-                                        t.error_text
-                                    } else {
-                                        t.text_dim
-                                    }))
-                                    .child(i.hint.clone()),
-                            )
-                            .when(flyout, |d| {
-                                d.child(
-                                    svg()
-                                        .path(icons::path("chevron"))
-                                        .size(px(14.))
-                                        .flex_none()
-                                        .text_color(rgb(t.text_dim))
-                                        .with_transformation(gpui::Transformation::rotate(
-                                            gpui::radians(-std::f32::consts::FRAC_PI_2),
-                                        )),
-                                )
-                            })
-                            .on_mouse_move(cx.listener(move |this, _, window, cx| {
-                                let Some(m) = &mut this.ctx else { return };
-                                if depth > 1 {
-                                } else if !top {
-                                    // Back on the menu under the flyout.
-                                    if m.parent.as_ref().is_some_and(|p| p.lit != n)
-                                        && let Some(mut parent) = m.parent.take()
-                                    {
-                                        parent.lit = n;
-                                        this.ctx = Some(*parent);
-                                        cx.notify();
-                                    }
-                                } else if m.lit != n {
-                                    m.lit = n;
-                                    // An item with a flyout opens it under the pointer.
-                                    if flyout && !disabled {
-                                        this.run(over.clone(), window, cx);
-                                    }
-                                    cx.notify();
-                                }
-                            }))
-                            .when(!i.disabled && top, |d| {
-                                d.on_click(cx.listener(move |this, _, window, cx| {
-                                    this.run(act.clone(), window, cx);
-                                    cx.notify();
-                                }))
-                            }),
-                    );
-                }
-            }
-        }
-        deferred(
-            anchored()
-                .position(menu.at)
-                .snap_to_window_with_margin(px(8.))
-                .child(list.child(body)),
-        )
-        .with_priority(if top { 3 } else { 2 })
-        .into_any_element()
-    }
-
-    // ---- The confirm dialog ----
-
-    pub fn confirm_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        match key {
-            "enter" => {
-                if let Some(c) = self.confirm.take() {
-                    self.run(c.act, window, cx);
-                }
-            }
-            "escape" => {
-                // Cancel changes nothing: a drop that waited for this confirm is dropped.
-                self.confirm = None;
-                self.pending_drop = None;
-            }
-            _ => {}
-        }
-    }
-
-    pub fn confirm_view(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let t = self.tokens;
-        let c = self.confirm.as_ref()?;
-        // A takeover's confirm starts something: its button is the main one, not the red one.
-        let go = matches!(c.act, Act::SkipperRun(..) | Act::JoinFleet(..));
-        let button = |id: &'static str| {
-            div()
-                .id(id)
-                .flex_1()
-                .min_w_0()
-                .h(px(32.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(6.))
-                .cursor_pointer()
-                .text_size(px(13.))
-        };
-        let pressed = rgba_of(t.text, 0.14);
-        Some(
-            div()
-                .id("confirm-overlay")
-                .absolute()
-                .inset_0()
-                .occlude()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(t.scrim())
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.confirm = None;
-                        this.pending_drop = None;
-                        cx.notify();
-                    }),
-                )
-                .child(
-                    div()
-                        .id("confirm-panel")
-                        .w(px(480.))
-                        .flex()
-                        .flex_col()
-                        .rounded(px(8.))
-                        .overflow_hidden()
-                        .bg(rgb(t.bg_panel))
-                        .border_1()
-                        .border_color(rgb(t.rule_strong))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(
-                            div()
-                                .h(px(56.))
-                                .flex()
-                                .items_center()
-                                .px(px(20.))
-                                .border_b_1()
-                                .border_color(rgb(t.rule))
-                                .text_size(px(16.))
-                                .font_weight(FontWeight::BOLD)
-                                .truncate()
-                                .child(c.title.clone()),
-                        )
-                        .child(
-                            div()
-                                .px(px(20.))
-                                .py(px(16.))
-                                .border_b_1()
-                                .border_color(rgb(t.rule))
-                                .text_size(px(13.))
-                                .line_height(px(21.))
-                                .text_color(rgb(t.text_2))
-                                .flex()
-                                .flex_col()
-                                .children(
-                                    c.body
-                                        .lines()
-                                        .map(|l| div().min_h(px(21.)).child(l.to_owned())),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .h(px(56.))
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .px(px(20.))
-                                .child(
-                                    button("confirm-cancel")
-                                        .bg(t.btn_fill())
-                                        .hover(move |s| s.bg(pressed))
-                                        .text_color(rgb(t.text))
-                                        .child("Cancel")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.confirm = None;
-                                            this.pending_drop = None;
-                                            this.pending_drop = None;
-                                            cx.notify();
-                                        })),
-                                )
-                                .child(
-                                    button("confirm-act")
-                                        .bg(rgb(if go { t.text } else { t.danger }))
-                                        .hover(move |s| {
-                                            s.bg(rgb(if go {
-                                                crate::theme::mix(t.text, t.bg, 0.14)
-                                            } else {
-                                                crate::theme::mix(t.danger, 0xffffff, 0.1)
-                                            }))
-                                        })
-                                        .text_color(rgb(if go { t.bg } else { t.danger_text }))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(c.action.clone())
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            if let Some(c) = this.confirm.take() {
-                                                this.run(c.act, window, cx);
-                                            }
-                                            cx.notify();
-                                        })),
-                                ),
-                        ),
-                )
-                .into_any_element(),
-        )
-    }
-
-    // ---- The command palette ----
-
-    /// `paletteCommands`: every command that can run now, then the sessions and the worktrees.
-    /// The commands of the menu bar and the palette, in menu order: the
-    /// section, the words, the key after Ctrl+Shift, what it runs, and whether it can run now.
-    pub fn commands(&self) -> Vec<Cmd> {
-        let s = self.key_session().and_then(|id| self.find(&id));
-        let shown = self
-            .active
-            .as_ref()
-            .is_some_and(|a| self.shown_ids().contains(a));
-        let live = self.live();
-        let named = s.is_some_and(|i| {
-            let info = &self.screens[i].info;
-            !info.coordinator && info.skipper.is_none()
-        });
-        let grouped = self
-            .active
-            .as_ref()
-            .is_some_and(|a| self.shown_group().is_some() && self.shown_ids().contains(a));
-        let mut cmds: Vec<Cmd> = vec![
-            (
-                "File",
-                "New session…".into(),
-                Some("t"),
-                Act::Key("t"),
-                !live && self.target_worktree().is_some(),
-            ),
-            (
-                "File",
-                "New worktree…".into(),
-                Some("n"),
-                Act::Key("n"),
-                !live
-                    && self
-                        .key_project()
-                        .and_then(|n| self.projects.iter().find(|p| p.name == n))
-                        .is_some_and(|p| {
-                            p.kind != skiff_core::project::ProjectKind::Folder && p.error.is_none()
-                        }),
-            ),
-            (
-                "File",
-                "New workspace…".into(),
-                None,
-                Act::WorkspaceNew,
-                !live,
-            ),
-            (
-                "File",
-                "Open workspace…".into(),
-                None,
-                Act::WorkspaceChoose,
-                !live,
-            ),
-            (
-                "File",
-                "Open recent workspace".into(),
-                None,
-                Act::WorkspaceRecent,
-                !live,
-            ),
-            (
-                "File",
-                "Edit workspace…".into(),
-                None,
-                Act::WorkspaceEdit,
-                !live && self.workspace.is_some(),
-            ),
-            (
-                "File",
-                "Show all projects".into(),
-                None,
-                Act::WorkspaceClose,
-                self.workspace.is_some(),
-            ),
-            (
-                "File",
-                "Open closed project".into(),
-                None,
-                Act::ClosedMenu,
-                !live && !self.closed.is_empty(),
-            ),
-            (
-                "File",
-                "Add project…".into(),
-                Some("o"),
-                Act::Key("o"),
-                !live,
-            ),
-            ("File", "Settings".into(), Some(","), Act::Settings, true),
-            ("File", "Quit".into(), Some("q"), Act::Quit, true),
-            ("Edit", "Copy".into(), Some("c"), Act::Key("c"), s.is_some()),
-            (
-                "Edit",
-                "Paste".into(),
-                Some("v"),
-                Act::Key("v"),
-                s.is_some(),
-            ),
-            (
-                "Edit",
-                "Rename session".into(),
-                Some("r"),
-                Act::Key("r"),
-                named && !live,
-            ),
-            (
-                "Edit",
-                "End session…".into(),
-                Some("k"),
-                Act::Key("k"),
-                s.is_some() && !live,
-            ),
-            (
-                "View",
-                "Next session".into(),
-                Some("down"),
-                Act::Key("down"),
-                true,
-            ),
-            (
-                "View",
-                "Previous session".into(),
-                Some("up"),
-                Act::Key("up"),
-                true,
-            ),
-            (
-                "View",
-                "Main worktree".into(),
-                Some("home"),
-                Act::Key("home"),
-                true,
-            ),
-            (
-                "View",
-                "Add pane right…".into(),
-                Some("d"),
-                Act::Key("d"),
-                shown && !live,
-            ),
-            (
-                "View",
-                "Add pane below…".into(),
-                Some("s"),
-                Act::Key("s"),
-                shown && !live,
-            ),
-            (
-                "View",
-                "Remove from group".into(),
-                Some("w"),
-                Act::Key("w"),
-                grouped && !live,
-            ),
-        ];
-        if let Some(g) = self.shown_group() {
-            for e in self.group_close_items(g) {
-                if let Entry::Item(i) = e {
-                    cmds.push(("View", i.label, None, i.act, !i.disabled));
-                }
-            }
-        }
-        let admiral = if self.admiral().is_some() {
-            "Show"
-        } else {
-            "Start"
-        };
-        cmds.extend([
-            (
-                "View",
-                "Next waiting".to_owned(),
-                Some("j"),
-                Act::Key("j"),
-                true,
-            ),
-            (
-                "View",
-                format!("{admiral} {}", self.main_name),
-                None,
-                Act::Admiral,
-                self.admiral().is_some() || !live,
-            ),
-            (
-                "View",
-                if self.skippers_view {
-                    "Show tree"
-                } else {
-                    "Show Skippers"
-                }
-                .to_owned(),
-                None,
-                Act::SidebarView,
-                true,
-            ),
-            (
-                "View",
-                if self.focus_mode {
-                    "Leave focus mode"
-                } else {
-                    "Focus mode"
-                }
-                .to_owned(),
-                Some("e"),
-                Act::Key("e"),
-                self.focus_mode || shown,
-            ),
-            (
-                "View",
-                if self.maximized.is_some() {
-                    "Restore pane"
-                } else {
-                    "Maximize pane"
-                }
-                .to_owned(),
-                Some("enter"),
-                Act::Key("enter"),
-                self.maximized.is_some() || shown,
-            ),
-        ]);
-        cmds.extend([
-            (
-                "View",
-                "Command palette".to_owned(),
-                Some("p"),
-                Act::Key("p"),
-                true,
-            ),
-            (
-                "View",
-                "Back to last session".to_owned(),
-                Some("b"),
-                Act::Key("b"),
-                self.previous.is_some(),
-            ),
-            (
-                "View",
-                "Bigger text".to_owned(),
-                Some("="),
-                Act::Key("="),
-                s.is_some(),
-            ),
-            (
-                "View",
-                "Smaller text".to_owned(),
-                Some("-"),
-                Act::Key("-"),
-                s.is_some(),
-            ),
-            (
-                "View",
-                "Reset text size".to_owned(),
-                Some("0"),
-                Act::Key("0"),
-                s.is_some(),
-            ),
-            (
-                "Help",
-                "Keyboard shortcuts".to_owned(),
-                Some("f1"),
-                Act::Shortcuts,
-                true,
-            ),
-            ("Help", "About Skiff".to_owned(), None, Act::About, true),
-        ]);
-        cmds
-    }
-
-    pub fn palette_items(&self) -> Vec<Found> {
-        let t = self.tokens;
-        let cmds = self.commands();
-        let mut out: Vec<Found> = cmds
-            .into_iter()
-            .filter(|c| c.4 && c.3 != Act::Key("p"))
-            .map(|(section, primary, key, act, _)| Found {
-                kind: "command",
-                state: None,
-                color: t.text_3,
-                text: format!("{section} {primary}"),
-                primary,
-                secondary: section.to_owned(),
-                meta: key.map(key_label).unwrap_or_default(),
-                act,
-            })
-            .collect();
-        // Sessions: the ones that wait first, then the latest output.
-        let mut order: Vec<usize> = (0..self.screens.len()).collect();
-        order.sort_by(|&a, &b| {
-            let (a, b) = (&self.screens[a].info, &self.screens[b].info);
-            let rank = |s: &SessionInfo| match s.state {
-                SessionState::Waiting => 0,
-                SessionState::Working => 1,
-                SessionState::Idle => 2,
-                SessionState::Done => 3,
-            };
-            rank(a)
-                .cmp(&rank(b))
-                .then(b.last_output_at.cmp(&a.last_output_at))
-                .then(a.id.cmp(&b.id))
-        });
-        for i in order {
-            let s = &self.screens[i].info;
-            let place = self.session_place(s);
-            let whereabouts = match place {
-                Some(pl) => {
-                    let p = &self.projects[pl.project];
-                    let w = crate::worktrees(p)[pl.worktree];
-                    format!(
-                        "{} / {}",
-                        p.name,
-                        w.branch
-                            .clone()
-                            .unwrap_or_else(|| crate::base_name(&w.path))
-                    )
-                }
-                None => format!("other / {}", s.cwd.display()),
-            };
-            let word = match s.state {
-                SessionState::Waiting => "waiting",
-                SessionState::Working => "working",
-                SessionState::Idle => "idle",
-                SessionState::Done => "done",
-            };
-            let primary = self.session_label(i);
-            out.push(Found {
-                kind: word,
-                state: Some(s.state),
-                color: self.project_color(place.map(|pl| &self.projects[pl.project])),
-                text: format!("{whereabouts} {primary} {word}"),
-                primary,
-                secondary: whereabouts,
-                meta: if matches!(s.state, SessionState::Waiting | SessionState::Idle) {
-                    word.to_owned()
-                } else {
-                    String::new()
-                },
-                act: Act::Show(s.id.clone()),
-            });
-        }
-        for p in &self.projects {
-            if p.kind == skiff_core::project::ProjectKind::Folder {
-                continue;
-            }
-            for (wi, w) in p.worktrees.iter().enumerate() {
-                let mut branch = w
-                    .branch
-                    .clone()
-                    .unwrap_or_else(|| crate::base_name(&w.path));
-                // `namesFor`: a name that two worktrees share shows with its folder.
-                let shared = self
-                    .projects
-                    .iter()
-                    .flat_map(|x| &x.worktrees)
-                    .filter(|x| x.branch.as_deref() == Some(branch.as_str()))
-                    .count()
-                    > 1;
-                if shared {
-                    branch = format!("{branch} · {}", w.path.display());
-                }
-                let n = self
-                    .screens
-                    .iter()
-                    .filter(|s| {
-                        self.session_place(&s.info).is_some_and(|pl| {
-                            self.projects[pl.project].name == p.name && pl.worktree == wi
-                        })
-                    })
-                    .count();
-                out.push(Found {
-                    kind: "worktree",
-                    state: None,
-                    color: self.project_color(Some(p)),
-                    text: format!("{} / {branch} worktree", p.name),
-                    primary: branch,
-                    secondary: p.name.clone(),
-                    meta: format!("{n} session{}", if n == 1 { "" } else { "s" }),
-                    act: Act::Worktree(p.name.clone(), w.path.clone()),
-                });
-            }
-        }
-        out
-    }
-
-    /// The rows for the query: all of them, or the fuzzy matches by score. Fifty at most.
-    fn palette_found(&self) -> Vec<Found> {
-        let all = self.palette_items();
-        if self.palette.is_none() {
-            return all;
-        }
-        let q = self.input_text(crate::inputs::PALETTE).trim();
-        if q.is_empty() {
-            return all.into_iter().take(50).collect();
-        }
-        let mut scored: Vec<(i32, usize, Found)> = all
-            .into_iter()
-            .enumerate()
-            .filter_map(|(i, f)| {
-                let score = fuzzy(q, &f.text);
-                (score >= 0).then_some((score, i, f))
-            })
-            .collect();
-        scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-        scored.into_iter().take(50).map(|x| x.2).collect()
-    }
-
-    pub fn toggle_palette(&mut self) {
-        if self.palette.take().is_some() {
-            self.inputs_clear(crate::inputs::PALETTE);
-            self.keys = self.back.0.clone();
-            return;
-        }
-        self.menu = None;
-        self.ctx = None;
-        self.back = (self.keys.clone(), self.current.clone());
-        self.palette = Some(Palette::default());
-        self.input_open(crate::inputs::PALETTE, "");
-    }
-
-    /// The palette's own keys: the arrows move, Enter runs the lit row, Escape closes.
-    pub fn palette_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let n = self.palette_found().len();
-        let Some(p) = &mut self.palette else { return };
-        match key {
-            "down" if n > 0 => p.active = (p.active + 1) % n,
-            "up" if n > 0 => p.active = (p.active + n - 1) % n,
-            "enter" | "escape" => {
-                let at = p.active;
-                let act = (key == "enter")
-                    .then(|| self.palette_found().into_iter().nth(at).map(|f| f.act))
-                    .flatten();
-                self.palette = None;
-                self.inputs_clear(crate::inputs::PALETTE);
-                self.keys = self.back.0.clone();
-                if let Some(act) = act {
-                    self.run(act, window, cx);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    pub fn palette_view(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
-        let t = self.tokens;
-        let p = self.palette.as_ref()?;
-        let found = self.palette_found();
-        let width = f32::from(window.viewport_size().width);
-        // Over the search cell of the top bar; a narrow window centers it.
-        let (left, panel) = if width <= 900. {
-            (((width - 560.) / 2.).max(0.), width.min(560.))
-        } else {
-            let left = (355f32).max(width / 2. - 280.);
-            (left, (560f32).min(width - 355.))
-        };
-        let kbd = |word: &'static str| {
-            div()
-                .flex_none()
-                .px(px(6.))
-                .py(px(2.))
-                .rounded(px(4.))
-                .border_1()
-                .border_color(rgb(t.rule_strong))
-                .font_family("JetBrains Mono")
-                .text_size(px(11.))
-                .text_color(rgb(t.text_2))
-                .child(word)
-        };
-        let mut list = div()
-            .id("sw-list")
-            .max_h(px(400.))
-            .overflow_y_scroll()
-            .flex()
-            .flex_col();
-        if found.is_empty() {
-            list = list.child(
-                div()
-                    .h(px(40.))
-                    .flex()
-                    .items_center()
-                    .px(px(16.))
-                    .text_color(rgb(t.text_3))
-                    .child("No match"),
-            );
-        }
-        for (i, f) in found.into_iter().enumerate() {
-            let on = i == p.active;
-            let dot = f.state.map(|s| match s {
-                SessionState::Waiting => t.waiting,
-                SessionState::Working => t.working,
-                SessionState::Done => t.done,
-                SessionState::Idle => t.text_dim,
-            });
-            list = list.child(
-                div()
-                    .id(("sw-row", i))
-                    .h(px(40.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .px(px(16.))
-                    .border_b_1()
-                    .border_color(rgb(t.rule))
-                    .cursor_pointer()
-                    .when(on, |d| {
-                        d.bg(rgba_of(f.color, 0.15))
-                            .border_l_3()
-                            .border_color(rgb(f.color))
-                            .pl(px(13.))
-                    })
-                    .child(div().size(px(8.)).flex_none().bg(rgb(f.color)))
-                    .child(
-                        div()
-                            .w(px(72.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .text_size(px(11.))
-                            .text_color(rgb(t.text_3))
-                            .children(dot.map(|c| div().size(px(8.)).flex_none().bg(rgb(c))))
-                            .child(f.kind),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .font_family("JetBrains Mono")
-                            .text_color(rgb(t.text))
-                            .child(f.primary),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(12.))
-                            .text_color(rgb(t.text_3))
-                            .child(f.secondary),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(px(11.))
-                            .text_color(rgb(t.text_dim))
-                            .child(f.meta),
-                    )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        if let Some(p) = &mut this.palette {
-                            p.active = i;
-                        }
-                        this.palette_key("enter", window, cx);
-                        cx.notify();
-                    })),
-            );
-        }
-        let hint = |keys: Vec<&'static str>, word: &'static str| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .children(keys.into_iter().map(kbd))
-                .child(word)
-        };
-        Some(
-            div()
-                .id("switcher")
-                .absolute()
-                .inset_0()
-                .occlude()
-                .bg(rgba_of(t.bg_deep, 0.7))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.palette = None;
-                        this.inputs_clear(crate::inputs::PALETTE);
-                        this.keys = this.back.0.clone();
-                        cx.notify();
-                    }),
-                )
-                .child(
-                    div()
-                        .id("sw-panel")
-                        .absolute()
-                        .top_0()
-                        .left(px(left))
-                        .w(px(panel))
-                        .flex()
-                        .flex_col()
-                        .bg(rgb(t.bg_panel))
-                        .border_1()
-                        .border_color(rgb(t.rule_strong))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(
-                            div()
-                                .h(px(48.))
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .gap(px(10.))
-                                .px(px(16.))
-                                .bg(rgb(t.bg_raised))
-                                .border_b_1()
-                                .border_color(rgb(t.rule))
-                                .text_size(px(14.))
-                                .child(self.input_el(
-                                    crate::inputs::PALETTE,
-                                    crate::inputs::Look {
-                                        mono: false,
-                                        size: 14.,
-                                        medium: false,
-                                    },
-                                    t.text,
-                                    "Jump to project, worktree, or session",
-                                    window,
-                                    cx,
-                                ))
-                                .child(kbd("Esc")),
-                        )
-                        .child(list)
-                        .child(
-                            div()
-                                .h(px(32.))
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .gap(px(16.))
-                                .px(px(16.))
-                                .border_t_1()
-                                .border_color(rgb(t.rule))
-                                .text_size(px(11.))
-                                .text_color(rgb(t.text_3))
-                                .child(hint(vec!["↑", "↓"], "move"))
-                                .child(hint(vec!["Enter"], "focus"))
-                                .child(hint(vec!["Esc"], "close")),
-                        ),
-                )
-                .into_any_element(),
-        )
     }
 
     /// The search cell of the top bar: one soft field, 32px high, that opens the palette.
