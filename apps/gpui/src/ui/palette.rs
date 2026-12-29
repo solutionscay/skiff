@@ -318,11 +318,13 @@ impl Workspace {
             }
         }
         cmds.extend([
-            absent(
+            cmd(
                 "View",
                 "cmd.missionControl",
                 "Mission control",
                 Some("mission-control"),
+                Act::Key("a"),
+                true,
             ),
             cmd(
                 "View",

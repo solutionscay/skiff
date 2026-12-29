@@ -10,6 +10,8 @@
 //! - `avatar_color(name, stored, theme_color)`: the reference `avatarColor`
 //! - `skipper_svg(name, seed, color, finish)`: a project or fleet Skipper
 //! - `admiral_svg(seed, color, finish)`: the Admiral
+//! - `Pose`, `skipper_svg_posed`, `admiral_svg_posed`: a face in a Mission
+//!   control state, as `.mission-face` of `styles/skippers.css` draws it
 //! - `VIEW_SIDE`, `FACE_SIDE`, `VIEW_MARGIN`: the geometry of the document
 //!
 //! Each document has the viewBox `-16 -16 64 64`. The face is the 32-unit box
@@ -25,9 +27,8 @@
 //!   WebKitGTK blends it (`BLEND_LINEAR`).
 //! - The filters, gradients and colors are inline in each document.
 //!
-//! Not ported: the blink and the head turn, the Mission control states (a
-//! waiting face turned to its task, a done face with shut eyes), the 0.6
-//! opacity of a finished ledger row, and the raster cache.
+//! Not ported: the blink and the head turn over time, the 0.6 opacity of a
+//! finished ledger row, and the raster cache.
 
 use std::fmt::Write;
 
@@ -464,11 +465,59 @@ fn body_gradient(fill: [u8; 3], finish: Finish) -> String {
     )
 }
 
+/// How a face holds itself on the Mission control board.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Pose {
+    /// A waiting face holds a turn toward the task it waits on: -1 left, 1
+    /// right. 0: the face looks ahead.
+    pub turn: i8,
+    /// A done face shuts its eyes.
+    pub shut: bool,
+}
+
+impl Pose {
+    /// The visor and the eyes, moved 1.5 units to the side and 8% narrower
+    /// around `cx`.
+    fn front(self, cx: f64) -> String {
+        if self.turn == 0 {
+            return String::new();
+        }
+        format!(
+            r#" transform="translate({} 0) scale(.92 1) translate({} 0)""#,
+            num(1.5 * f64::from(self.turn) + cx),
+            num(-cx)
+        )
+    }
+
+    /// The eyes, a tenth as high around `cy`.
+    fn eyes(self, cy: f64) -> String {
+        if !self.shut {
+            return String::new();
+        }
+        format!(
+            r#" transform="translate(0 {}) scale(1 .1) translate(0 {})""#,
+            num(cy),
+            num(-cy)
+        )
+    }
+}
+
 /// A project or fleet Skipper's face. `name` is the scope the reference
 /// hashes: a project's name or `fleet:<name>`. `seed` picks another face for
 /// the same name; `None` or 0 gives the face of the name. `color` is the body
 /// color, "#rrggbb".
 pub fn skipper_svg(name: &str, seed: Option<u32>, color: &str, finish: Finish) -> String {
+    skipper_svg_posed(name, seed, color, finish, Pose::default())
+}
+
+/// `skipper_svg` in a Mission control state.
+pub fn skipper_svg_posed(
+    name: &str,
+    seed: Option<u32>,
+    color: &str,
+    finish: Finish,
+    pose: Pose,
+) -> String {
     let h = match seed {
         Some(seed) if seed != 0 => hash(&format!("{name}#{seed}")),
         _ => hash(name),
@@ -489,9 +538,11 @@ pub fn skipper_svg(name: &str, seed: Option<u32>, color: &str, finish: Finish) -
         )
     };
     let drawing = format!(
-        r##"<g transform="rotate({tilt} 16 16)">{}{}<g fill="#fff">{}{}</g></g>"##,
+        r##"<g transform="rotate({tilt} 16 16)">{}<g{}>{}<g fill="#fff"{}>{}{}</g></g></g>"##,
         body(shape, &hex(fill), finish),
+        pose.front(16.0 + look),
         visor(16.0 + look, y, gap, EYES[style], finish),
+        pose.eyes(y),
         at(-1),
         at(1)
     );
@@ -509,7 +560,12 @@ pub fn skipper_svg(name: &str, seed: Option<u32>, color: &str, finish: Finish) -
 /// The Admiral: the Skiff mascot's head. A wide white head, the visor with two
 /// tall eyes, and a sailor cap: a white crown, a band in the body color and a
 /// gold button. The reference draws one Admiral, so `seed` changes nothing.
-pub fn admiral_svg(_seed: Option<u32>, color: &str, finish: Finish) -> String {
+pub fn admiral_svg(seed: Option<u32>, color: &str, finish: Finish) -> String {
+    admiral_svg_posed(seed, color, finish, Pose::default())
+}
+
+/// `admiral_svg` in a Mission control state.
+pub fn admiral_svg_posed(_seed: Option<u32>, color: &str, finish: Finish, pose: Pose) -> String {
     const HEAD: &str = r#"<rect x="2.4" y="10.6" width="27.2" height="19.4" rx="8""#;
     const CROWN: &str = r#"<path d="M4.6 9.4C5.4 4.6 10 2 16 2s10.6 2.6 11.4 7.4z""#;
     const BAND_AT: &str = r#"x="4.2" y="8" width="23.6" height="4.4" rx="1.8""#;
@@ -551,11 +607,14 @@ pub fn admiral_svg(_seed: Option<u32>, color: &str, finish: Finish) -> String {
         )
     };
 
+    // The eyes stand 20.9 units down, and the visor's middle is at 16.
     let drawing = format!(
-        "{}{}{band}{button}{}{EYES}",
+        "{}{}{band}{button}<g{}>{}<g{}>{EYES}</g></g>",
         white(HEAD),
         white(CROWN),
-        visor_rects(VISOR_AT, finish)
+        pose.front(16.0),
+        visor_rects(VISOR_AT, finish),
+        pose.eyes(20.9)
     );
     let defs = match finish {
         Finish::Flat => String::new(),

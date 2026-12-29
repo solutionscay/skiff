@@ -5971,6 +5971,7 @@ dependencies = [
  "gpui-kit",
  "image",
  "libc",
+ "rusqlite",
  "serde_json",
  "skiff-client",
  "skiff-core",

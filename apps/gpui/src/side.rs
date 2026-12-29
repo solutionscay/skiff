@@ -107,7 +107,7 @@ impl Workspace {
 
     /// The signature color of the theme a Skipper's pane wears: its
     /// session theme, else its project's, else the app's.
-    fn face_theme(&self, scope: Option<&str>) -> &str {
+    pub(crate) fn face_theme(&self, scope: Option<&str>) -> &str {
         let session = match scope {
             None => self.admiral(),
             Some(scope) => self.skipper_of(scope),
@@ -592,7 +592,7 @@ const NOISE: f32 = 4.;
 /// A face's SVG as GPUI 0.2 needs it. The picture is drawn at twice the size
 /// it shows at, so its fur stays soft. GPUI reads an SVG picture's red and
 /// blue the other way round, so one filter over the whole face swaps them.
-fn for_gpui(svg: &str, size: f32) -> String {
+pub(crate) fn for_gpui(svg: &str, size: f32) -> String {
     let side = (size * 4.).round();
     let svg = svg.replacen(
         "width=\"64\" height=\"64\"",

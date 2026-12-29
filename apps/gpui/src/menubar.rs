@@ -80,6 +80,7 @@ impl Workspace {
             ("View", format!("{name}, the Skiff agent: show its pane. With none running, start it in its folder"), k("l")),
             ("View", format!("Switch the side panel between the tree and the Skippers list. The list shows {name} and every Skipper"), crate::keys::label_of("sidebar-view")),
             ("View", format!("Show or hide the Ledger beside {name}'s pane. Only while its pane is the one pane on screen, or the left pane of its split. Maximize hides the Ledger"), crate::keys::label_of("ledger")),
+            ("View", "Mission control: the crew as a picture. Arrows light the nearest card. Enter goes to its session. The focus mode key switches Crew and Recorder".into(), crate::keys::label_of("mission-control")),
             ("View", "In a Skipper view, show the next child pane at the right of the Skipper's pane. A child is a live session of the Skipper's project or fleet, or a pane of the Skiff agent's own Ledger rows. It wraps. With the split closed, open it on the first child".into(), crate::keys::label_of("child-next")),
             ("View", "In a Skipper view, show the previous child pane. It wraps. With the split closed, open it on the last child".into(), crate::keys::label_of("child-prev")),
             ("View", "Back to the last session".into(), k("b")),
@@ -104,7 +105,7 @@ impl Workspace {
             ("Help", "Previous region".into(), "Shift+F6".into()),
             ("Help", "This sheet".into(), crate::keys::label_of("shortcuts")),
         ];
-        let fixed: [(&'static str, &str, &str); 21] = [
+        let fixed: [(&'static str, &str, &str); 30] = [
             (
                 "Projects",
                 "Project 1 through 9, counted down the list: its Skipper, else its first pane",
@@ -147,6 +148,15 @@ impl Workspace {
             ("Ledger", "Open the row's pane or result", "Enter"),
             ("Ledger", "Next or previous tab or button", "Tab"),
             ("Ledger", "Back to the Skipper's pane", "Esc"),
+            ("Mission control", "The nearest card that way", "↑ / ↓ / ← / →"),
+            ("Mission control", "Go to the lit session", "Enter"),
+            ("Mission control", "Show the whole board, zoom in, zoom out", "Home / = / -"),
+            ("Mission control", "Scroll the board, or zoom at the pointer", "Drag or wheel / Ctrl+wheel"),
+            ("Mission control", "In the Recorder: move the time window back or forward by its length", "Page Up / Page Down"),
+            ("Mission control", "In the Recorder: go back to now and follow it", "End"),
+            ("Mission control", "In the Recorder: move the time window, or zoom it", "Shift+wheel / Ctrl+wheel"),
+            ("Mission control", "Search the board", "Type"),
+            ("Mission control", "Close. In the search, or with text in it, Esc clears the search and goes back to the board", "Esc"),
             ("Empty pane", "Start the choice with that number", "1…9"),
             (
                 "Menus",

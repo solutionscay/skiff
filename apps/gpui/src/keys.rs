@@ -60,8 +60,8 @@ const ACTIONS: [(&str, &str, Option<&str>); 52] = [
     ("ledger", "ctrl+shift+alt+l", None),
     ("child-next", "ctrl+shift+pagedown", None),
     ("child-prev", "ctrl+shift+pageup", None),
+    ("mission-control", "ctrl+shift+a", Some("a")),
     // No code of their own here yet: their menu items show these keys.
-    ("mission-control", "ctrl+shift+a", None),
     ("images", "ctrl+shift+alt+f", None),
     ("images-gallery", "", None),
 ];

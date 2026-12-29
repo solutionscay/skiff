@@ -470,7 +470,7 @@ impl Workspace {
     }
 
     /// The name of a session's pane, as `taskTitle` gives it.
-    fn task_title(&self, s: &SessionInfo) -> String {
+    pub(crate) fn task_title(&self, s: &SessionInfo) -> String {
         if s.coordinator {
             return self.main_name.clone();
         }
@@ -480,6 +480,39 @@ impl Workspace {
         self.find(&s.id)
             .map(|i| self.screens[i].name())
             .unwrap_or_default()
+    }
+
+    // ---- For Mission control ----
+
+    /// The rows, each with its bucket, as the panel files them.
+    pub(crate) fn mission_rows(&self) -> Vec<Row> {
+        self.ledger_with(|_, c| c.rows.clone())
+    }
+
+    /// A row's title, as the panel shows it.
+    pub(crate) fn row_title(r: &Row) -> String {
+        model::title_of(r)
+    }
+
+    /// Where a task stands, in the panel's words, and whether it needs the person.
+    pub(crate) fn mission_state(&self, uid: &str) -> Option<(String, bool)> {
+        self.ledger_with(|this, c| {
+            this.ledger_input(&c.rows, |input, ix| {
+                let us = input.units(ix, None);
+                us.iter()
+                    .flat_map(|u| u.look.iter().chain(u.kids.iter()).flat_map(model::flat))
+                    .find(|l| c.rows[l.row].uid == uid)
+                    .map(|l| match l.st.need() {
+                        Some(word) => (word.to_owned(), true),
+                        None => (format!("{:?}", l.st).to_lowercase(), false),
+                    })
+            })
+        })
+    }
+
+    /// This computer can show the row's result.
+    pub(crate) fn mission_result(&self, uid: &str) -> bool {
+        self.ledger.results.contains(uid)
     }
 
     /// The projects of the open workspace, unless All work is on.

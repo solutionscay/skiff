@@ -17,6 +17,7 @@ mod keys;
 mod launch;
 mod ledger;
 mod menubar;
+mod mission;
 mod native_menu;
 mod peek;
 mod project;
@@ -283,6 +284,8 @@ pub struct Workspace {
     skipper_word: String,
     /// The Ledger beside a Skipper's pane, and the Skipper split.
     ledger: ledger::Ledger,
+    /// Mission control: the crew as a picture over the window.
+    mission: mission::Mission,
     /// The known Hosts, the one this window shows, and the link to it.
     hosts: hosts::State,
 }
@@ -558,6 +561,7 @@ impl Workspace {
 
     /// The daemon is the running Skiff's: this client only watches it.
             ledger: ledger::Ledger::new(),
+            mission: mission::Mission::new(),
     pub fn live(&self) -> bool {
         self.mode == launch::Mode::Live
     }

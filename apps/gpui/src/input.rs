@@ -171,6 +171,11 @@ impl Workspace {
             if !self.images_key(&key, m, window, cx) {
                 return;
             }
+        } else if self.mission.open && !crate::mission::passes(&key, m, shortcut) {
+            // Mission control holds the keys, on the board and in its search.
+            if !self.mission_key(e, &key, shortcut, window, cx) {
+                return;
+            }
         } else if self.find_key(&key, m, shortcut) {
             // The find bar's field has the keys: Enter, Shift+Enter and Esc are its own.
         } else if self.palette.is_some() && shortcut && key == "p" {
@@ -301,7 +306,7 @@ impl Workspace {
                     false,
                     "t" | "o" | "j" | "d" | "s" | "e" | "w" | "enter" | "up" | "down" | "left"
                     | "right" | "home" | "c" | "v" | "p" | "r" | "k" | "," | "<" | "q" | "m" | "b"
-                    | "l" | "n" | "z" | "y" | "i" | "g" | "h" | "x" | "f" | "pageup" | "pagedown",
+                    | "l" | "n" | "z" | "y" | "i" | "g" | "h" | "x" | "f" | "pageup" | "pagedown" | "a",
                 ) => self.app_key(&key, window, cx),
                 // The Ledger's own key: fold the panel, or open it.
                 (true, "l") => self.app_key("ledger", window, cx),
@@ -571,6 +576,10 @@ impl Workspace {
     /// The app keys of the desktop keymap that this client has.
     pub fn app_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         // The Ledger takes its own key, the child keys, and the list keys while it has the keys.
+        // Mission control gives the action keys its own meaning while it is open.
+        if self.mission_app_key(key, window, cx) {
+            return cx.notify();
+        }
         if self.ledger_app_key(key, window, cx) {
             return cx.notify();
         }
@@ -664,6 +673,7 @@ impl Workspace {
                     }
                 }
             }
+            "a" => self.toggle_mission(cx),
             "p" => self.toggle_palette(),
             "f" => self.open_find(),
             "images" => self.toggle_images(window, cx),

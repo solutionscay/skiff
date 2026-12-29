@@ -105,7 +105,9 @@ impl Workspace {
                     .child("SKIFF"),
             )
             // With the window's own title bar, search and the main menu are in it.
-            .when(!self.header_in_title(), |d| {
+            // Mission control's search takes the palette field's place while the board is open.
+            .when(self.mission.open, |d| d.child(self.mission_find(window, cx)))
+            .when(!self.mission.open && !self.header_in_title(), |d| {
                 d.child(self.search_cell(window, cx))
             })
             .child(div().flex_1())
@@ -1656,7 +1658,7 @@ enum HeadAct {
 
 /// `statusNote` of programStatus.ts: what the program's own report (OSC
 /// 7501) adds to the state. `None` when it adds nothing.
-fn status_note(s: &skiff_core::session::SessionInfo) -> Option<String> {
+pub(crate) fn status_note(s: &skiff_core::session::SessionInfo) -> Option<String> {
     let p = s.program_status.as_ref()?;
     let what = match (s.state, p.state.as_str()) {
         (SessionState::Waiting, "blocked") => match p.kind.as_deref() {
@@ -1719,6 +1721,7 @@ impl Render for Workspace {
         self.sliders_sync(window, cx);
         self.tips_begin(cx);
         self.ledger_settle(cx);
+        self.mission_settle(window, cx);
         self.settle_modes();
         self.settle_theme();
         self.glass_settle(window, cx);
@@ -1801,6 +1804,7 @@ impl Render for Workspace {
         let images = self.images_view(window, cx);
         let find = self.find_view(window, cx);
         let settings = self.settings_view(window, cx);
+        let mission = self.mission_view(window, cx);
         // Typed text comes through the platform's input handler, for the
         // terminal and for a field, also with no pane on screen.
         let view = cx.entity();
@@ -1889,7 +1893,10 @@ impl Render for Workspace {
             )
             .children(title_bar)
             .when(bar, |d| d.child(self.menu_bar(cx)))
-            .when(chrome, |d| d.child(self.top_bar(window, cx)))
+            // Focus mode and maximize hide the top bar; Mission control brings it back.
+            .when(chrome || self.mission.open, |d| {
+                d.child(self.top_bar(window, cx))
+            })
             .child(
                 div()
                     .flex()
@@ -1921,7 +1928,9 @@ impl Render for Workspace {
                         .children(ledger)
                     })
                     // Settings covers the side panel and the terminal.
-                    .children(settings),
+                    .children(settings)
+                    // Mission control covers them too, under the top bar.
+                    .children(mission),
             )
             .when(chrome, |d| d.child(self.status_bar(window)))
             .when(menu.is_some(), |d| {

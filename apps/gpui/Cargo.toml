@@ -19,6 +19,8 @@ gpui-kit = { version = "=1.2.0", default-features = false, features = ["gpui-pre
 # GPUI's own picture crate and its decoders: the ground under the glass is a picture.
 image = { version = "0.25", default-features = false }
 libc = "0.2"
+# Reads skiffd's session state log read-only, for the Recorder. The version skiff-client has.
+rusqlite = { version = "0.40.2", default-features = false, features = ["bundled"] }
 serde_json = "1"
 skiff-client = { path = "../../crates/skiff-client" }
 skiff-core = { path = "../../crates/skiff-core" }
