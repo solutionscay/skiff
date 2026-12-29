@@ -180,8 +180,15 @@ impl Workspace {
     }
 
     pub fn close_info(&mut self) {
+        let sheet = self.info_sheet();
         self.info = None;
         self.inputs_clear(KEYS_SEARCH);
+        // A Settings field needs its editor back as well as its focus ring.
+        if sheet && let Some(crate::settings::stops::At::Stop(id)) =
+            self.settings.as_ref().map(|settings| settings.stops.at())
+        {
+            self.stops_go_to(&id);
+        }
     }
 
     /// The F1 sheet or About is open: a dialog, with its own stops. The

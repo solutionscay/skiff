@@ -552,7 +552,13 @@ impl Workspace {
     /// Runs a menu item. The menu closes first, so the action finds the keys
     /// and the current row as they were.
     pub fn bar_run(&mut self, run: Run, window: &mut Window, cx: &mut Context<Self>) {
-        self.bar_close(window, cx);
+        if matches!(run, Run::Act(Act::Shortcuts | Act::About)) {
+            // Settings restores its stop when the sheet closes. Refocusing
+            // its field now would take the keys from the opening sheet.
+            self.bar = None;
+        } else {
+            self.bar_close(window, cx);
+        }
         match run {
             Run::Act(act) => self.run(act, window, cx),
             Run::Hide => cx.hide(),
