@@ -48,7 +48,7 @@ pub enum AgentEdit {
     Enabled(Vec<String>),
     /// An agent's command line. An unknown id adds the agent.
     Program(String, String),
-    Remove(String),
+    Remove(Box<AgentInfo>),
     /// Give an agent a new name. It keeps its command and its switch.
     Rename(String, String),
     Restore,
@@ -688,7 +688,7 @@ async fn run(
                                 AgentEdit::Program(id, line) => {
                                     config::set_agent_command(&id, &line)
                                 }
-                                AgentEdit::Remove(id) => config::remove_agent(&id),
+                                AgentEdit::Remove(row) => config::remove_agent_checked(&row),
                                 AgentEdit::Rename(id, name) => config::rename_agent(&id, &name),
                                 AgentEdit::Restore => config::restore_agents(),
                             }

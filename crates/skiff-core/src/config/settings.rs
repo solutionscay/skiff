@@ -39,6 +39,19 @@ pub fn set_agent_command(id: &str, command: &str) -> Result<()> {
     })
 }
 
+/// Hold the lock through the in-use check and removal. The daemon's PATH
+/// determines whether the switch is available, even if the app's PATH differs.
+pub fn remove_agent_checked(expected: &crate::project::AgentInfo) -> Result<()> {
+    let _lock = super::persistence::edit_lock()?;
+    let cfg = super::load()?.agents;
+    let rows = crate::project::agents_in(&cfg, |_, _| Some(expected.installed));
+    anyhow::ensure!(
+        rows.iter().any(|a| a.id == expected.id && a.command == expected.command && a.enabled == expected.enabled),
+        "Agent {} changed. Reopen Agents.", expected.id
+    );
+    remove_agent(&expected.id)
+}
+
 /// Takes an agent out of the list. A default goes to `[agents] removed`, so
 /// `restore_agents` can bring it back. An agent that something starts
 /// ([`crate::project::used_by`]) is refused.

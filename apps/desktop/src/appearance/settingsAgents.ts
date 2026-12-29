@@ -2,6 +2,7 @@
  * Settings › Agents: the agents table, Add agent…, Restore defaults and the
  * agent names. Page only: settings.ts holds the agents and makes every Host call.
  */
+import { confirmAction } from "../ui/confirm";
 import { h } from "../ui/dom";
 import { picker, smallButton, switchButton } from "../ui/controls";
 import { t, tn } from "../i18n";
@@ -16,6 +17,7 @@ const DEFAULT_AGENTS = ["claude", "codex", "gemini", "grok", "opencode", "hermes
 interface AgentsPageOptions {
   /** Read at call time: an edit replaces the list. */
   agents: () => AgentInfo[];
+  current(): boolean;
   error: string | null;
   /** The Host name when its Skiff is too old to take changes, else null. */
   readOnly: string | null;
@@ -24,7 +26,7 @@ interface AgentsPageOptions {
   toggle(id: string): void;
   restore(): void;
   /** An agent edit. Answers with the error to show. */
-  edit(cmd: string, args: Record<string, string>): Promise<string | null>;
+  edit(cmd: string, args: Record<string, unknown>): Promise<string | null>;
 }
 
 /** The program's path with `~` for home. */
@@ -182,7 +184,22 @@ function agentTable(o: AgentsPageOptions): HTMLElement {
       // "Used by Admiral and 3 more" reads as "Admiral +3" on the − that is off.
       kept: (a) => a.used_by?.replace(/^Used by /, "").replace(/ and (\d+) more$/, " +$1") ?? null,
       edit: (a, _key, v) => o.edit("rename_agent", { agent: a.id, name: v }),
-      remove: (a) => o.edit("remove_agent", { agent: a.id }),
+      remove: async (a) => {
+        const expected = { ...a };
+        const name = expected.id;
+        if (!await confirmAction({
+          title: t("settings.agents.removeTitle", { name }),
+          body: t("settings.agents.removeBody", { name }),
+          action: t("table.remove"),
+          focus: "cancel",
+        })) return;
+        if (!o.current()) return;
+        const now = o.agents().find((row) => row.id === name);
+        if (!now || now.used_by || now.command !== expected.command || now.enabled !== expected.enabled) {
+          return t("settings.agents.changed", { name });
+        }
+        return o.edit("remove_agent", { expected });
+      },
     },
     o.table,
     o.render,

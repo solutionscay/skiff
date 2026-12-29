@@ -281,7 +281,7 @@ impl Workspace {
 
     /// A key of the dialog. The Kit's dialog takes Enter and Escape before
     /// the window has them, and sends them here. Enter presses the button
-    /// with the keys. Task removal requires focus on Remove.
+    /// with the keys. Agent and task type removal require focus on Remove.
     /// Space is the button's own key.
     pub fn confirm_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.confirm.is_none() {
@@ -297,24 +297,24 @@ impl Workspace {
             }
             "enter" if stop_has_keys(CONFIRM_CANCEL, window) => self.confirm_cancel(),
             "enter" if stop_has_keys("daemon-idle", window) => self.restart_when_idle(cx),
-            "enter" if (self.task_removal_open() || matches!(self.confirm.as_ref().map(|c| &c.act), Some(Act::RestartDaemon(_))))
-                && !stop_has_keys(CONFIRM_ACT, window) => {}
+            "enter" if self.confirm_cancel_first() && !stop_has_keys(CONFIRM_ACT, window) => {}
             "enter" => self.confirm_accept(window, cx),
             "escape" => self.confirm_cancel(),
             _ => {}
         }
     }
 
-    fn task_removal_open(&self) -> bool {
-        self.confirm
-            .as_ref()
-            .is_some_and(|c| matches!(c.act, Act::RemoveTaskType(..)))
+    fn confirm_cancel_first(&self) -> bool {
+        matches!(
+            self.confirm.as_ref().map(|c| &c.act),
+            Some(Act::RemoveTaskType(..) | Act::RemoveAgent(_) | Act::RestartDaemon(_))
+        )
     }
 
     pub fn confirm_view(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let c = self.confirm.as_ref()?;
         let restart = matches!(c.act, Act::RestartDaemon(_));
-        let cancel_first = restart || self.task_removal_open();
+        let cancel_first = self.confirm_cancel_first();
         // Fingerprints and session names must stay readable in a short window.
         let host = matches!(&c.act, Act::Pick(k, _) if k.starts_with("set.hosts."));
         let mut body = c.body.clone();

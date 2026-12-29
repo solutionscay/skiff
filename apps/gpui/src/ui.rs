@@ -69,6 +69,7 @@ pub enum Act {
     BarMenu(&'static str),
     /// A pick in a Settings picker: its key and the picked value.
     Pick(String, String),
+    RemoveAgent(Box<AgentInfo>),
     /// The task type and its saved settings when the user asked to remove it.
     RemoveTaskType(String, skiff_core::config::TaskRow),
     /// A page of Settings.
@@ -1018,6 +1019,7 @@ impl Workspace {
             Act::About => self.open_info(crate::menubar::Info::About),
             Act::BarMenu(name) => self.bar_menu(name, window, cx),
             Act::Pick(key, value) => self.settings_pick(&key, &value, cx),
+            Act::RemoveAgent(row) => self.remove_agent_confirmed(row),
             Act::RemoveTaskType(name, row) => self.remove_task_type_confirmed(name, row, cx),
             Act::SettingsTab(tab) => {
                 if tab == crate::settings::Tab::Usage {

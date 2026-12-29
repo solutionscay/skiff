@@ -491,7 +491,7 @@ async fn agents_after(
     // The agents are in projects.toml: the watcher keeps still for this edit.
     let _own = OwnEdit::quiet();
     if app.remote() {
-        return agent_write(app, edit).await;
+        return agent_write(app, edit, None).await;
     }
     blocking(f).await?;
     local_agents(app).await
@@ -519,13 +519,20 @@ pub(crate) async fn agent_config(app: Routed) -> Result<Vec<AgentInfo>, String> 
 /// One `[agents]` change on a remote Host, sent once, as a project change
 /// is. A conflict forgets the revision, so the next change waits for the page
 /// to read the agents again.
-async fn agent_write(app: &HostState, edit: AgentEdit) -> Result<Vec<AgentInfo>, String> {
+async fn agent_write(app: &HostState, edit: AgentEdit, expected: Option<AgentInfo>) -> Result<Vec<AgentInfo>, String> {
     use skiff_host_api::Error as E;
     data_write(app, |c| async move {
         let revision = app.agent_revision.lock().unwrap().clone();
         let Some(revision) = revision else {
             return Err(E::Invalid { message: AGENTS_UNREAD.into() });
         };
+        // Another read can advance the cached revision while the dialog is open.
+        if let Some(expected) = expected {
+            let (rows, current) = data::agent_config(&c).await?;
+            if current != revision || !rows.into_iter().map(skiff_client::host::restore_agent).any(|a| a == expected) {
+                return Err(E::Conflict { message: format!("Agent {} changed. Reopen Agents.", expected.id) });
+            }
+        }
         match data::agent_edit(&c, &revision, edit).await {
             Ok((agents, revision)) => {
                 keep_revision(app, &app.agent_revision, &c, Some(revision)).await;
@@ -562,9 +569,14 @@ pub(crate) async fn rename_agent(app: Routed, agent: String, name: String) -> Re
 }
 
 #[tauri::command]
-pub(crate) async fn remove_agent(app: Routed, agent: String) -> Result<Vec<AgentInfo>, String> {
-    let edit = AgentEdit::Remove { agent: agent.clone() };
-    agents_after(&app, edit, move || config::remove_agent(&agent)).await
+pub(crate) async fn remove_agent(app: Routed, expected: AgentInfo) -> Result<Vec<AgentInfo>, String> {
+    let _own = OwnEdit::quiet();
+    if app.remote() {
+        let edit = AgentEdit::Remove { agent: expected.id.clone() };
+        return agent_write(&app, edit, Some(expected)).await;
+    }
+    blocking(move || config::remove_agent_checked(&expected)).await?;
+    local_agents(&app).await
 }
 
 /// Brings back the default agents the user removed.

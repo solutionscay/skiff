@@ -10,6 +10,7 @@ use gpui::{
 use skiff_core::project::AgentInfo;
 
 use super::{
+    Tab,
     kit::{Btn, Col},
     stops::Kind,
 };
@@ -19,6 +20,7 @@ use crate::{
     daemon::{AgentEdit, Command},
     inputs::Look,
     store,
+    ui::{Act, Confirm},
 };
 
 /// The agents Skiff ships with. Restore defaults brings back any that the person removed.
@@ -158,6 +160,15 @@ impl Workspace {
                 &name_list(list).join("\n"),
                 true,
             );
+        }
+    }
+
+    pub fn remove_agent_confirmed(&mut self, expected: Box<AgentInfo>) {
+        if self.settings.as_ref().is_some_and(|s| s.tab == Tab::Agents)
+            && expected.used_by.is_none()
+            && self.agent(&expected.id) == Some(expected.as_ref())
+        {
+            self.edit_agents(AgentEdit::Remove(expected));
         }
     }
 
@@ -397,7 +408,7 @@ impl Workspace {
         } else {
             self.cell_none()
         };
-        let remove_id = id.clone();
+        let expected = Box::new(a.clone());
         let kept = a.used_by.is_some();
         let status = div()
             .size_full()
@@ -426,11 +437,17 @@ impl Workspace {
                     tr("table.remove"),
                     (!kept).then(|| {
                         Self::press(cx, move |this, _, _, cx| {
-                            this.edit_agents(AgentEdit::Remove(remove_id.clone()));
+                            let args = [("name", expected.id.as_str())];
+                            this.confirm = Some(Confirm {
+                                title: fill(tr("settings.agents.removeTitle"), &args),
+                                body: fill(tr("settings.agents.removeBody"), &args),
+                                action: tr("table.remove").into(),
+                                act: Act::RemoveAgent(expected.clone()),
+                            });
                             cx.notify();
                         })
                     }),
-                    false,
+                    true,
                     cx,
                 ),
             )

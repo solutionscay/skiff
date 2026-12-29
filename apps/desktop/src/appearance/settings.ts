@@ -203,7 +203,7 @@ export function createSettings(onAgents: (a: AgentInfo[]) => void, onClose: () =
   }
 
   /** An agent edit from its table. Answers with the error to show; the table redraws. */
-  async function agentEdit(cmd: string, args: Record<string, string>): Promise<string | null> {
+  async function agentEdit(cmd: string, args: Record<string, unknown>): Promise<string | null> {
     try {
       agents = await agentCall(cmd, args);
       onAgents(agents);
@@ -307,7 +307,9 @@ export function createSettings(onAgents: (a: AgentInfo[]) => void, onClose: () =
       return;
     }
 
+    const route = pageRoute();
     root.replaceChildren(nav, pinClose(agentsPage({
+      current: () => !root.hidden && tab === "agents" && pageRoute() === route,
       agents: () => agents,
       error,
       readOnly: isRemote() && !hostCan("agent_config") ? hostName() : null,
