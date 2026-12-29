@@ -1,38 +1,30 @@
 ---
 name: release
-description: Cut a Skiff release. Use when the user asks to create, cut, or publish a release (for example "create the 0.6.2 release"). Bumps versions, tags, waits for CI, and publishes the draft.
+description: Prepare, tag, check or publish a Skiff Tauri, GPUI or server release.
 ---
 
 # Release Skiff
 
-A `v*` tag triggers `.github/workflows/release.yml`. CI builds the Linux packages
-(AppImage, deb, rpm) and the macOS DMG. It attaches them to a **draft** release.
+Use the [release guide](../../../docs/release.md) for commands, asset names,
+manual builds and feed configuration.
 
-## Steps
-
-1. Raise the patch number unless the operator names a version.
-2. Check that the working tree is clean and you are on `main`. Check that
-   `python3 scripts/host-boundary/check.py` passes (any Python 3.11 or newer) before you change a version.
-   If it fails, stop and report it.
-3. Set the app version in `Cargo.toml` (`[workspace.package]`) and `apps/desktop/package.json`.
-   Add `<release version="X.Y.Z" date="YYYY-MM-DD"/>` at the top of `<releases>` in
-   `apps/desktop/src-tauri/linux/com.solutionscay.skiff.metainfo.xml`.
-4. Bump skiffd only if the daemon changed. Find the last tag: `git describe --tags --abbrev=0`.
-   A change only in `crates/skiffd/tests` or `crates/skiff-core/tests` does not count. If
-   `git diff --quiet <tag> -- crates/skiffd crates/skiff-core ':(exclude)crates/skiffd/tests' ':(exclude)crates/skiff-core/tests'`
-   fails and the skiffd version is still the one at that tag
-   (`git show <tag>:crates/skiffd/Cargo.toml`), raise the patch number of `version` in
-   `crates/skiffd/Cargo.toml` and `crates/skiff-core/Cargo.toml`.
-   Keep the two the same. Tell the operator the new skiffd version. A release with no
-   skiffd bump asks no user to restart the daemon.
-   Do not raise `PROTOCOL` in `crates/skiff-core/src/lib.rs` in a release. The change that
-   breaks the wire raises it, under the rule written next to it. If `PROTOCOL` changed since
-   the tag, tell the operator: users with live sessions must restart skiffd.
-5. Refresh the lockfile: `cargo update --workspace --offline`.
-6. Run `python3 scripts/host-boundary/check.py` on the bumped tree. It must print
-   `Host boundary passed`. There is no baseline to refresh. If it fails, stop and
-   report it: that change was not reviewed before the release.
-7. Commit: `git commit -am "release: prepare vX.Y.Z"`.
+1. Confirm the target from the request. If unclear, ask which component to
+   release. Choose `tauri`, `gpui`, `server`, `both` (desktop apps) or `all`.
+   Raise only the patch unless the operator specifies a version.
+2. Start on clean, current `main` with full tag history. Run
+   `scripts/release.sh TARGET --dry-run`. Record each changelog range.
+   Tauri uses the workspace version. GPUI uses its own package version.
+   Server uses the matching skiffd and skiff-core versions.
+3. Check changes to the shipped server since the last `server-v*` release
+   (initially the last legacy `v*`). Ignore test-only changes. If a new
+   server is needed and the operator selected only desktop apps, report
+   the dependency before changing scope. Never bump another component
+   implicitly. If `PROTOCOL` changed, report that users with live sessions
+   must restart skiffd. Never raise `PROTOCOL` as a release step.
+4. Run `scripts/release.sh TARGET --prepare`. For an exact single version use
+   `scripts/release.sh TARGET X.Y.Z --prepare`. Stop on any failure. Review
+   the version files and lockfiles. Commit only the reviewed release changes.
+5. Check the release commit.
    Run the full suite one time, on this commit, with `CARGO_BUILD_JOBS=8` and
    `unset SKIFF_SOCKET SKIFF_SESSION SKIFF_SHELL XDG_RUNTIME_DIR`, so no test reaches a live
    daemon. Run `cargo test --workspace --no-fail-fast`, all page tests (`cd apps/desktop &&
@@ -48,25 +40,19 @@ A `v*` tag triggers `.github/workflows/release.yml`. CI builds the Linux package
    The page tests need Node 22 (`--experimental-strip-types`). If `node -v` shows an older
    version, put a Node 22 `bin` first in `PATH` for the run
    (here: `~/.local/node-v22.23.4-linux-x64/bin`). If a test fails, stop and report it.
-8. Tag and push: `git tag vX.Y.Z && git push origin main vX.Y.Z`.
-9. Wait for the run: `gh run watch` (about 10 minutes).
-10. Check the assets: `gh release view vX.Y.Z --json isDraft,assets`.
-   Expect `.AppImage`, `.deb`, `.rpm` and `.dmg`, each twice: once with the version in
-   the name, and once as `Skiff_amd64.deb`, `Skiff_x86_64.rpm`, `Skiff_amd64.AppImage`,
-   `Skiff_aarch64.dmg`. The website links to the second set.
-   Also expect the updater's assets: `Skiff.app.tar.gz`, a `.sig` for it and for each
-   versioned `.AppImage`, `.deb` and `.rpm`, and `latest.json`. Check that each URL in
-   `latest.json` names an asset of this release. Without them, installed apps do not see
-   the update. Also check the server bundles, their signatures, `SHA256SUMS` and its signature, and `install.sh`.
-11. Write the release notes in the format of the last release's notes
-   (`gh release view <last tag> --json body -q .body`): `## Changes`, one `###` group per
-   area, one line per change with its PR number, a line on skiffd (new version, restart,
-   protocol), the line `Guides and downloads: https://skiff.solutionscay.com/` and the
-   `**Full Changelog**` link. Set them on the draft:
-   `gh release edit vX.Y.Z --notes-file FILE`.
-12. Publish only when the operator says so: `gh release edit vX.Y.Z --draft=false --latest`.
+6. Run `scripts/release.sh TARGET --tag --dry-run`. Verify the versions.
+   Run `scripts/release.sh TARGET --tag` for local tags. Push only when
+   authorized. Follow the server-first order in the guide. Verify the exact
+   published server installer before a separate Tauri draft.
+7. Watch each workflow. Report any failed job. Check each draft's assets,
+   updater links and release flags. Use the previous published tag of that
+   component for notes and the Full Changelog link. For the first GPUI
+   release, link to the tag history. Group changes by area under `## Changes`.
+   Include PR numbers, skiffd version, protocol and restart requirements.
+   Include `Guides and downloads: https://skiff.solutionscay.com/`.
+8. Stop at drafts unless the operator explicitly approves publication.
+   Only Tauri and legacy releases may become Latest. Publish server and GPUI
+   as prereleases with `--latest=false`. After GPUI publication, check the
+   verified feeds on the rolling `gpui-channel` prerelease.
 
-## Rules
-
-- Deleting old tags or releases needs explicit operator approval.
-- If CI fails, report the failing job. Do not re-tag without asking.
+Never delete, replace or move a version tag or release without explicit approval.

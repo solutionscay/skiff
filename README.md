@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://github.com/solutionscay/skiff/releases/latest"><img src="https://img.shields.io/github/v/release/solutionscay/skiff?include_prereleases&label=release" alt="Latest release"></a>
+  <a href="https://github.com/solutionscay/skiff/releases/latest"><img src="https://img.shields.io/github/v/release/solutionscay/skiff?label=release" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/solutionscay/skiff" alt="MIT license"></a>
   <img src="https://img.shields.io/badge/platform-Linux%20%7C%20macOS-lightgrey" alt="Platforms: Linux and macOS">
 </p>
@@ -146,7 +146,8 @@ second dev app needs another port:
 The native GPUI client in `apps/gpui` runs your agents on its own private daemon. See
 [apps/gpui/README.md](apps/gpui/README.md) for its build and launch steps.
 
-A `v*` tag builds every package and the signed server bundles in CI. It attaches them to a draft release.
+CI builds separate drafts for `tauri-v*`, `gpui-v*` and `server-v*` tags.
+See the [release guide](docs/release.md) for version selection and publication order.
 
 ## License
 

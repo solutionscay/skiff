@@ -1,16 +1,27 @@
 #!/bin/sh
-# Prints the folder of a released Skiff server build: skiff, skiffd and
-# skiff-host of one version, for a test of an older version.
-#
-#   scripts/released-bin.sh [VERSION]        default: 2.3.3
-#
-# The build is downloaded one time from the GitHub release, checked against
-# the release's SHA256SUMS, and kept in $SKIFF_RELEASED_CACHE (default
-# ~/.cache/skiff-released). The script fails if `skiff --version` of the
-# build is not VERSION, so a test never runs another version by mistake.
+# Get a historical server for compatibility tests. Bare versions retain
+# the legacy vX.Y.Z meaning. Never guess a channel or fall back to latest.
+#   scripts/released-bin.sh [--dry-run] [server-vX.Y.Z|vX.Y.Z|X.Y.Z]
 set -eu
 
-version="${1:-2.3.3}"
+dry_run=false
+if [ "${1-}" = --dry-run ]; then
+  dry_run=true
+  shift
+fi
+tag=${1-2.3.3}
+case "$tag" in
+  server-v*) version=${tag#server-v} ;;
+  v*) version=${tag#v} ;;
+  *) version=$tag; tag="v$version" ;;
+esac
+case "$version" in
+  *[!0-9.]*) version='' ;;
+esac
+if [ "$#" -gt 1 ] || ! printf '%s\n' "$version" | grep -Eq '^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}$'; then
+  echo "usage: $0 [--dry-run] [server-vX.Y.Z|vX.Y.Z|X.Y.Z]" >&2
+  exit 2
+fi
 cache="${SKIFF_RELEASED_CACHE:-$HOME/.cache/skiff-released}"
 
 case "$(uname -s)" in
@@ -25,8 +36,16 @@ case "$(uname -m)" in
 esac
 
 name="skiff-server-$version-$os-$arch"
+# The two tag families can have identical version numbers.
+case "$tag" in
+  server-v*) cache="$cache/server" ;;
+esac
 dir="$cache/$name"
-base="https://github.com/solutionscay/skiff/releases/download/v$version"
+base="https://github.com/solutionscay/skiff/releases/download/$tag"
+if [ "$dry_run" = true ]; then
+  echo "$base/$name.tar.gz"
+  exit 0
+fi
 
 if [ ! -x "$dir/skiffd" ]; then
   mkdir -p "$cache"
@@ -49,9 +68,19 @@ if [ ! -x "$dir/skiffd" ]; then
   mv "$tmp/$name" "$dir"
 fi
 
-said="$("$dir/skiff" --version)"
-if [ "$said" != "skiff $version" ]; then
-  echo "released-bin: $dir/skiff says '$said', not 'skiff $version'" >&2
-  exit 1
-fi
+check_version() {
+  said=$("$dir/$1" --version)
+  if [ "$said" != "$1 $version" ]; then
+    echo "released-bin: $dir/$1 says '$said', expected '$1 $version'" >&2
+    exit 1
+  fi
+}
+
+case "$tag" in
+  server-v*)
+    check_version skiffd
+    check_version skiff-host
+    ;;
+  v*) check_version skiff ;;
+esac
 echo "$dir"
