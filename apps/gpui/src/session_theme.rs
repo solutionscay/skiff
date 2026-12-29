@@ -13,7 +13,7 @@ impl Workspace {
     /// The Session theme… item of a session's menus.
     pub(crate) fn theme_item(&self, id: &str) -> Entry {
         Entry::Item(Item {
-            disabled: self.live(),
+            disabled: self.tree_read_only(),
             ..item(
                 "tools-sparkles",
                 "Session theme…",
@@ -26,7 +26,10 @@ impl Workspace {
     /// The Group theme… item of a group's menu.
     pub(crate) fn group_theme_item(&self, gid: &str) -> Entry {
         Entry::Item(Item {
-            disabled: self.live(),
+            disabled: self.tree_read_only()
+                || !self.connection.groups.iter().any(|g| {
+                    g.id == gid && g.layout.sessions().iter().any(|id| self.find(id).is_some())
+                }),
             ..item(
                 "tools-sparkles",
                 "Group theme…",
@@ -40,7 +43,7 @@ impl Workspace {
     /// session row gets its own theme, and a group row every session in it.
     /// On another row, the project theme. With no row, the focused session.
     pub fn theme_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.live() {
+        if self.tree_read_only() {
             return;
         }
         let row = self.current.clone();
@@ -144,7 +147,7 @@ impl Workspace {
         });
     }
 
-    /// The sessions wear the theme at once, then skiffd keeps it. `None`:
+    /// SessionUpdated applies the theme after skiffd accepts it. `None`:
     /// the project's theme again.
     fn set_session_theme(
         &mut self,
@@ -152,7 +155,7 @@ impl Workspace {
         theme: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        if self.live() {
+        if self.tree_read_only() {
             return;
         }
         if let Some(id) = &theme {
@@ -163,12 +166,10 @@ impl Workspace {
             .into_iter()
             .filter(|id| self.find(id).is_some())
             .collect();
-        for id in &ids {
-            if let Some(i) = self.find(id) {
-                self.screens[i].info.theme = theme.clone();
-            }
+        if ids.is_empty() {
+            self.error = Some("No sessions to theme".into());
+            return;
         }
-        self.settle_theme();
         self.bg_client(
             cx,
             move |client| async move {
@@ -180,9 +181,9 @@ impl Workspace {
                 }
                 fault
             },
-            |_, fault: Option<String>, _| {
+            |this, fault: Option<String>, _| {
                 if let Some(e) = fault {
-                    eprintln!("skiff: session theme: {e}");
+                    this.error = Some(format!("Session theme: {e}"));
                 }
             },
         );

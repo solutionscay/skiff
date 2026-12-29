@@ -123,7 +123,23 @@ impl Workspace {
                 .child(list);
         }
         // The Skiff agent: one fixed row above the projects, with or without a session.
-        list = list.child(self.crew_row(Crew::Admiral, self.admiral(), None, cx));
+        let admiral = self.admiral();
+        let row = self.crew_row(Crew::Admiral, admiral, None, cx);
+        list = if admiral.is_none() && !self.remote() {
+            list.child(
+                div()
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                            this.admiral_menu(None, e.position);
+                            cx.notify();
+                        }),
+                    )
+                    .child(row),
+            )
+        } else {
+            list.child(row)
+        };
         let mut sections: Vec<(Option<String>, Vec<usize>)> = vec![(None, Vec::new())];
         for (i, p) in self.projects.iter().enumerate() {
             // A workspace shows some projects.
@@ -374,7 +390,7 @@ impl Workspace {
         };
         let launch_target = wts
             .first()
-            .filter(|_| !self.live())
+            .filter(|_| !self.tree_read_only() && p.error.is_none())
             .map(|w| (w.path.clone(), crate::start_in(w)));
         let group_name = SharedString::from(format!("prow-{}", p.name));
         let row = div()
@@ -439,19 +455,31 @@ impl Workspace {
                         move |this, e: &ClickEvent, _, cx| {
                             cx.stop_propagation();
                             this.current = Some(format!("project:{project}"));
-                            this.open_menu(
-                                Menu::Launch {
-                                    cwd: cwd.clone(),
-                                    title: title.clone(),
-                                    project: Some(project.clone()),
-                                    split: None,
-                                },
-                                e.position(),
-                            );
+                            this.tree_launch(&project, cwd.clone(), title.clone(), e.position());
                             cx.notify();
                         },
                     )),
                 )
+            })
+            .child({
+                let name = p.name.clone();
+                self.icon_btn(
+                    format!("{key}-more"),
+                    "more",
+                    "Project menu",
+                    14.,
+                    (28., 28.),
+                )
+                .h_full()
+                .when(!current, |d| {
+                    d.invisible()
+                        .group_hover(group_name.clone(), |s| s.visible())
+                })
+                .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.project_menu(&name, e.position());
+                    cx.notify();
+                }))
             })
             .child(
                 div()
@@ -626,7 +654,7 @@ impl Workspace {
         let group_name = SharedString::from(format!("wt-{key}"));
         let (cwd, title, project) = (w.path.clone(), crate::start_in(w), p.name.clone());
         let row_project = p.name.clone();
-        let live = self.live();
+        let live = self.tree_read_only() || p.error.is_some();
         div()
             .id(SharedString::from(format!("wt:{key}")))
             .group(group_name.clone())
@@ -680,15 +708,7 @@ impl Workspace {
                 .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                     cx.stop_propagation();
                     this.current = Some(cwd.display().to_string());
-                    this.open_menu(
-                        Menu::Launch {
-                            cwd: cwd.clone(),
-                            title: title.clone(),
-                            project: Some(project.clone()),
-                            split: None,
-                        },
-                        e.position(),
-                    );
+                    this.tree_launch(&project, cwd.clone(), title.clone(), e.position());
                     cx.notify();
                 })),
             )

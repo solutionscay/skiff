@@ -17,6 +17,8 @@ use skiff_core::{
 use tokio::sync::broadcast::error::RecvError;
 
 pub enum Command {
+    /// Explicit menu requests only. Ordinary commands keep the live guard.
+    Tree(Box<Command>),
     Resize(String, u16, u16),
     /// Start a session. `split` puts it beside a pane and saves the group.
     Create(Box<SessionSpec>, Option<Placement>),
@@ -89,7 +91,7 @@ pub enum Update {
 /// Whose daemon a connection serves, and so whose files its commands may read.
 #[derive(Clone)]
 pub enum Scope {
-    /// This computer's skiffd. `live`: the running Skiff's, read only.
+    /// This computer's skiffd. `live`: the running Skiff's, read only by default.
     Local { inventory: PathBuf, live: bool },
     /// A remote Host's skiffd, by its shown name. Its projects, its agent
     /// settings and its files are on that Host: no command reads or writes
@@ -145,7 +147,7 @@ impl Drop for Connection {
 /// and the event that announces it share one stream.
 type Followed = (Arc<Mutex<HashSet<String>>>, Tasks);
 
-/// `live`: the daemon is the running Skiff's. The client only reads it.
+/// `live`: the daemon is the running Skiff's. Tree writes require explicit consent.
 pub async fn connect(
     socket: PathBuf,
     inventory: PathBuf,
@@ -186,13 +188,7 @@ pub async fn serve(
     // Subscribe before anything else can start a session.
     let events = client.events();
     tasks.spawn(listen(client.clone(), events, followed.clone(), tx.clone()));
-    tasks.spawn(run(
-        client.clone(),
-        rx,
-        tx.clone(),
-        followed,
-        scope.clone(),
-    ));
+    tasks.spawn(run(client.clone(), rx, tx.clone(), followed, scope.clone()));
     if matches!(scope, Scope::Remote { .. }) {
         tasks.spawn(watch_link(client.clone(), tx.clone()));
     }
@@ -224,10 +220,10 @@ async fn watch_link(client: Arc<Client>, tx: Sender<Update>) {
 }
 
 /// The agent list and the projects: both read config and run git, so they
-/// load after the window opens. Live mode starts nothing, so it needs no
+/// load after the window opens. Read-only live mode needs no
 /// agent list.
 async fn catalog(client: Arc<Client>, tx: Sender<Update>, scope: Scope) {
-    if scope.live() {
+    if scope.live() && !crate::launch::tree_writes() {
         return projects(&tx, &scope).await;
     }
     match client.list_agents().await {
@@ -275,11 +271,11 @@ async fn projects(tx: &Sender<Update>, scope: &Scope) {
             let mine = skiff_core::project::list()?;
             if live {
                 // Every project is the daemon's own: nothing to add.
-                return Ok((
-                    mine.into_iter().filter(|p| !p.closed).collect(),
-                    Vec::new(),
-                    Vec::new(),
-                ));
+                let (mut closed, open): (Vec<_>, Vec<_>) = mine.into_iter().partition(|p| p.closed);
+                if !crate::launch::tree_writes() {
+                    closed.clear();
+                }
+                return Ok((open, Vec::new(), closed));
             }
             // The person's projects, read only. In test mode this is the temporary HOME's.
             let theirs = skiff_core::config::load_from(&inventory)
@@ -410,13 +406,30 @@ async fn run(
     scope: Scope,
 ) {
     while let Ok(cmd) = rx.recv().await {
-        // The workspace sends none of these in live mode. Refuse them here too.
-        if scope.live() && !matches!(cmd, Command::Projects | Command::Agents(None)) {
-            let _ = tx
-                .send(Update::Error("View only: live skiffd".into()))
-                .await;
-            continue;
-        }
+        let cmd = match cmd {
+            Command::Tree(inner)
+                if scope.live()
+                    && crate::launch::tree_writes()
+                    && matches!(
+                        *inner,
+                        Command::Create(..)
+                            | Command::Rename(..)
+                            | Command::SaveGroup(_)
+                            | Command::DeleteGroup(_)
+                            | Command::Kill(_)
+                    ) =>
+            {
+                *inner
+            }
+            Command::Projects | Command::Agents(None) => cmd,
+            _ if scope.live() => {
+                let _ = tx
+                    .send(Update::Error("Live tree is read-only".into()))
+                    .await;
+                continue;
+            }
+            _ => cmd,
+        };
         // A command that reads or writes this computer's files is not for a
         // remote Host: it is refused, and nothing runs here in its place.
         if let Scope::Remote { name } = &scope
@@ -435,6 +448,7 @@ async fn run(
             continue;
         }
         let result = match cmd {
+            Command::Tree(_) => Err(anyhow::anyhow!("Invalid tree request")),
             Command::Resize(id, cols, rows) => client.resize(&id, cols, rows).await,
             Command::Create(spec, split) => open(&client, &tx, &followed, *spec, split).await,
             Command::Seen(id) => client.seen(&id).await,
@@ -448,18 +462,7 @@ async fn run(
                     .await;
                 Ok(())
             }
-            Command::Kill(ids) => {
-                let mut result = Ok(());
-                for id in ids {
-                    // A session that ended by itself is gone already: no error.
-                    if let Err(e) = client.kill(&id).await
-                        && !e.to_string().contains("no such session")
-                    {
-                        result = Err(e);
-                    }
-                }
-                result
-            }
+            Command::Kill(ids) => end_sessions(&client, ids).await,
             Command::Rename(id, name) => client.rename_session(&id, &name).await.map(|_| ()),
             Command::SaveGroup(group) => client.save_group(group).await.map(|_| ()),
             Command::DeleteGroup(id) => client.delete_group(&id).await,
@@ -538,6 +541,20 @@ async fn run(
             let _ = tx.send(Update::Error(e.to_string())).await;
         }
     }
+}
+
+/// Finish the confirmed list before changing project or fleet membership.
+pub(crate) async fn end_sessions(client: &Client, ids: Vec<String>) -> Result<()> {
+    let mut result = Ok(());
+    for id in ids {
+        // A session that ended by itself is gone already: no error.
+        if let Err(e) = client.kill(&id).await
+            && !e.to_string().contains("no such session")
+        {
+            result = Err(e);
+        }
+    }
+    result
 }
 
 /// What a command needs of this computer's files, if anything: a remote Host
@@ -621,7 +638,18 @@ async fn open(
             group.layout.sessions().contains(&split.session),
             "Pane closed"
         );
+        ensure!(group.layout.sessions().len() < 4, "Group is full");
         target = Some((group, split));
+    }
+    if let Some((gid, slot)) = &into_slot {
+        ensure!(
+            client
+                .list_groups()
+                .await?
+                .iter()
+                .any(|g| g.id == *gid && g.layout.sessions().contains(slot)),
+            "Empty pane closed"
+        );
     }
     // The configured command line runs as it is: no flag is added to it.
     let info = client.create_session(spec).await?;
@@ -636,18 +664,24 @@ async fn open(
         }
     }
     // An empty pane takes the session: its leaf gets the session's id.
-    if let Some((gid, slot)) = into_slot
-        && let Some(mut group) = client
+    if let Some((gid, slot)) = into_slot {
+        if let Some(mut group) = client
             .list_groups()
             .await?
             .into_iter()
             .find(|g| g.id == gid)
-        && fill_leaf(&mut group.layout, &slot, &id)
-    {
-        group.focus = Some(id.clone());
-        match client.save_group(group).await {
-            Ok(group) => saved = Some(group),
-            Err(e) => tx.send(Update::Error(e.to_string())).await?,
+            && fill_leaf(&mut group.layout, &slot, &id)
+        {
+            group.focus = Some(id.clone());
+            match client.save_group(group).await {
+                Ok(group) => saved = Some(group),
+                Err(e) => tx.send(Update::Error(e.to_string())).await?,
+            }
+        } else {
+            tx.send(Update::Error(
+                "Pane closed. The new session opened separately.".into(),
+            ))
+            .await?;
         }
     }
     tx.send(Update::Open(Box::new(info), saved)).await?;

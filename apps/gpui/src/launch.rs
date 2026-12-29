@@ -34,7 +34,7 @@ pub enum Mode {
     /// A private test socket from `SKIFF_SOCKET`.
     Test,
     /// The running Skiff daemon, shared with the desktop app. The client
-    /// sends no resize, no seen mark and no change to sessions, groups or
+    /// sends no resize, no seen mark and by default no change to sessions, groups or
     /// files. The focused pane takes the keys, as in the desktop app.
     Live,
 }
@@ -60,11 +60,22 @@ pub struct Launch {
     pub mode: Mode,
 }
 
+/// Process-local consent, never stored in the client or agent settings.
+pub fn tree_writes() -> bool {
+    static ALLOWED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ALLOWED.get_or_init(|| {
+        std::env::args_os()
+            .skip(1)
+            .any(|a| a == "--allow-tree-writes")
+    })
+}
+
 /// Call first in `main`, before any thread starts: it sets `SKIFF_SOCKET`.
 pub fn prepare() -> Result<Launch> {
     if std::env::args().skip(1).any(|a| a == "--live") {
         return live();
     }
+    ensure!(!tree_writes(), "--allow-tree-writes requires --live");
     let real = state::real_config_path();
     let client_toml = real.with_file_name("client.toml");
     if std::env::var_os("SKIFF_SOCKET").is_some() {

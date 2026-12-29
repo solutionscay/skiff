@@ -90,6 +90,25 @@ The desktop app and this client share the PTYs:
 The focused pane takes keys and paste, at its current size, as a pane does
 in the desktop app.
 
+### Tree actions in live mode
+
+Right-click a tree row or use the project or fleet menu button. You can
+copy paths, show folders, open existing sessions and hide or show a fleet's
+projects. The fleet visibility change lasts until the window closes.
+
+To change the local daemon's sessions, groups, projects or worktrees, start
+a window with tree writes enabled.
+
+```sh
+target/debug/skiff-gpui --live --allow-tree-writes
+```
+
+The title is “Skiff live (tree writes enabled)”. The choice applies to this
+run only. Tree commands now use the shared daemon and project files.
+Starting a Skipper can also start its watcher. End, Kill and Remove keep
+their confirmation dialogs. The flag does not enable PTY resize, seen marks
+or terminal replies.
+
 ## Test mode
 
 With `SKIFF_SOCKET` set, the client attaches to that socket and starts

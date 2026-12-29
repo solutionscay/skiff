@@ -12,7 +12,7 @@ use skiff_core::{
 };
 
 use crate::{
-    Keys, Menu, Workspace,
+    Keys, Workspace,
     daemon::Command,
     prompt::{Ask, Prompt},
     tree::bare_worktree,
@@ -145,10 +145,10 @@ impl Workspace {
         let Some(p) = self.project_named(name).cloned() else {
             return;
         };
-        let live = self.live();
+        let locked = self.tree_read_only() || self.remote();
         let wts = worktrees(&p);
         let bare = bare_worktree(&p);
-        let off = p.error.is_some() || wts.is_empty() || live;
+        let off = p.error.is_some() || wts.is_empty() || locked;
         let name = p.name.clone();
         let mut entries = Vec::new();
         // The project's Skipper leads the menu: open it, or start it.
@@ -201,7 +201,7 @@ impl Workspace {
         // A plain folder has no git: no worktrees.
         if p.kind != ProjectKind::Folder {
             entries.push(Entry::Item(Item {
-                disabled: p.error.is_some() || live,
+                disabled: p.error.is_some() || locked,
                 ..item(
                     "code-git-branch",
                     "New worktree…",
@@ -227,7 +227,7 @@ impl Workspace {
             Act::CopyPath(p.path.clone()),
         )));
         entries.push(Entry::Item(Item {
-            disabled: live,
+            disabled: locked,
             ..item(
                 "tools-sparkles",
                 "Appearance",
@@ -237,7 +237,7 @@ impl Workspace {
         }));
         // What the project's row shows in the side panel. A check marks what shows.
         entries.push(Entry::Item(Item {
-            disabled: live,
+            disabled: locked,
             ..item(
                 "layouts-panel-left",
                 "Sidebar",
@@ -248,7 +248,7 @@ impl Workspace {
         entries.push(Entry::Sep);
         // Where the project sits: its fleet.
         entries.push(Entry::Item(Item {
-            disabled: live,
+            disabled: locked,
             ..item(
                 "code-group",
                 if p.fleet.is_some() {
@@ -260,9 +260,11 @@ impl Workspace {
                 Act::SetFleetAsk(name.clone()),
             )
         }));
-        entries.extend(self.project_workspace_item(&p).map(Entry::Item));
+        if !locked {
+            entries.extend(self.project_workspace_item(&p).map(Entry::Item));
+        }
         entries.push(Entry::Item(Item {
-            disabled: live,
+            disabled: locked,
             ..item(
                 "indicators-minus",
                 "Close project",
@@ -273,7 +275,7 @@ impl Workspace {
         entries.push(Entry::Sep);
         entries.push(Entry::Item(Item {
             danger: true,
-            disabled: live,
+            disabled: locked,
             ..item(
                 "tools-trash-2",
                 "Remove project…",
@@ -374,7 +376,7 @@ impl Workspace {
                     Entry::Item(item(
                         "tools-sparkles",
                         "Project theme…",
-                        None,
+                        Some("x"),
                         Act::ProjectTheme(name.clone()),
                     )),
                     Entry::Item(item(
@@ -441,6 +443,47 @@ impl Workspace {
         }
     }
 
+    pub(crate) fn tree_launch(
+        &mut self,
+        name: &str,
+        path: PathBuf,
+        title: String,
+        at: Point<Pixels>,
+    ) {
+        let lead = self.skipper_start_item(name);
+        let first = usize::from(lead.is_some());
+        let mut entries: Vec<_> = lead
+            .into_iter()
+            .map(|i| {
+                Entry::Item(Item {
+                    hint: "1".into(),
+                    key: Some("1"),
+                    ..i
+                })
+            })
+            .collect();
+        entries.extend(self.launch_items(
+            first,
+            |i| Act::StartAt(path.clone(), i),
+            self.tree_read_only(),
+        ));
+        entries.push(Entry::Item(Item {
+            disabled: self.tree_read_only(),
+            ..item(
+                "code-group",
+                "New group",
+                None,
+                Act::GroupSub(name.to_owned(), path),
+            )
+        }));
+        self.open_ctx(
+            title,
+            entries,
+            at,
+            self.project_color(self.project_named(name)),
+        );
+    }
+
     /// `worktreeMenu`: a right-click on a worktree's branch row.
     pub fn worktree_menu(&mut self, project: &str, path: &Path, at: Point<Pixels>) {
         let Some(p) = self.project_named(project).cloned() else {
@@ -449,9 +492,9 @@ impl Workspace {
         let Some(w) = p.worktrees.iter().find(|w| w.path == path) else {
             return;
         };
-        let live = self.live();
+        let locked = self.tree_read_only() || self.remote();
         let mut entries = vec![Entry::Item(Item {
-            disabled: p.error.is_some() || live,
+            disabled: p.error.is_some() || locked,
             ..item(
                 "indicators-plus",
                 "New session…",
@@ -461,7 +504,7 @@ impl Workspace {
         })];
         // A new group stands on its own, beside New session: its layouts.
         entries.push(Entry::Item(Item {
-            disabled: p.error.is_some() || live,
+            disabled: p.error.is_some() || locked,
             ..item(
                 "code-group",
                 "New group",
@@ -475,12 +518,15 @@ impl Workspace {
                 .get(&w.path)
                 .is_some_and(|c| !c.files.is_empty())
         {
-            entries.push(Entry::Item(item(
-                "code-git-branch",
-                "Review all changes",
-                None,
-                Act::ReviewChanges(w.path.clone()),
-            )));
+            entries.push(Entry::Item(Item {
+                disabled: self.live(),
+                ..item(
+                    "code-git-branch",
+                    "Review all changes",
+                    None,
+                    Act::ReviewChanges(w.path.clone()),
+                )
+            }));
         }
         entries.push(Entry::Item(item(
             "documents-folder-open",
@@ -498,7 +544,7 @@ impl Workspace {
         if !w.is_main {
             entries.push(Entry::Item(Item {
                 danger: true,
-                disabled: live || self.removing.contains(&w.path),
+                disabled: locked || self.removing.contains(&w.path),
                 ..item(
                     "tools-trash-2",
                     "Remove worktree…",
@@ -529,23 +575,17 @@ impl Workspace {
                     .project_named(&name)
                     .and_then(|p| p.worktrees.iter().find(|w| w.path == path));
                 if let Some(title) = w.map(crate::start_in) {
-                    self.current = Some(path.display().to_string());
-                    self.selected_project = Some(name.clone());
-                    self.open_menu(
-                        Menu::Launch {
-                            cwd: path,
-                            title,
-                            project: Some(name),
-                            split: None,
-                        },
-                        at,
-                    );
+                    self.tree_launch(&name, path, title, at);
+                } else {
+                    self.error = Some("Worktree unavailable".into());
                 }
             }
             Act::StartAt(cwd, index) => {
                 let choice = self.launch_choices().get(index).map(|c| c.cloned());
                 if let Some(agent) = choice {
-                    self.start(cwd, agent, None);
+                    self.start_tree_session(cwd, agent, None);
+                } else {
+                    self.error = Some("Launch choice unavailable".into());
                 }
             }
             Act::NewWorktree(name) => self.new_worktree(&name, cx),
@@ -602,9 +642,9 @@ impl Workspace {
             }
             Act::Initials(name) => self.ask_initials(&name),
             Act::AskCloseProject(name) => self.ask_close_project(&name, cx),
-            Act::CloseProject(name) => self.end_project(&name, false, cx),
+            Act::CloseProject(name, ids) => self.end_project(&name, ids, false, cx),
             Act::AskRemoveProject(name) => self.ask_remove_project(&name),
-            Act::RemoveProject(name) => self.end_project(&name, true, cx),
+            Act::RemoveProject(name, ids) => self.end_project(&name, ids, true, cx),
             Act::AskRemoveWorktree(name, path) => self.ask_remove_worktree(&name, &path),
             Act::RemoveWorktree(name, path, force) => self.remove_worktree(name, path, force, cx),
             Act::ClosedMenu => {
@@ -672,7 +712,7 @@ impl Workspace {
                 }
             }
             Act::NewGroup(name, wt, index) => {
-                if self.live() {
+                if self.tree_read_only() || self.remote() {
                     return None;
                 }
                 let Some((label, layout)) = presets().into_iter().nth(index) else {
@@ -682,7 +722,7 @@ impl Workspace {
                 self.pending_group = crate::first_slot(&layout);
                 self.selected_project = Some(name);
                 self.folds.remove(&wt.display().to_string());
-                self.send(Command::SaveGroup(Group {
+                self.send_tree(Command::SaveGroup(Group {
                     id: String::new(),
                     name: label.to_owned(),
                     layout,
@@ -719,7 +759,10 @@ impl Workspace {
         cx: &mut Context<Self>,
         work: impl FnOnce() -> anyhow::Result<()> + Send + 'static,
     ) {
-        if self.live() {
+        if self.tree_read_only() || self.local_only("Projects") {
+            if self.tree_read_only() {
+                self.error = Some("Live tree is read-only".into());
+            }
             return;
         }
         self.bg(
@@ -738,6 +781,9 @@ impl Workspace {
     /// a file, and the file manager shows it selected in its folder. One
     /// without that opens the folder.
     pub fn reveal_path(&mut self, path: PathBuf, select: bool, cx: &mut Context<Self>) {
+        if self.local_only("Folders") {
+            return;
+        }
         let run = |program: &str, args: &[&str]| {
             std::process::Command::new(program)
                 .args(args)
@@ -752,9 +798,12 @@ impl Workspace {
                 let shown = path.display().to_string();
                 if cfg!(target_os = "macos") {
                     let args: &[&str] = if select { &["-R", &shown] } else { &[&shown] };
-                    return run("open", args)
-                        .map(|_| ())
-                        .map_err(|e| format!("open: {e}"));
+                    let status = run("open", args).map_err(|e| format!("open: {e}"))?;
+                    return if status.success() {
+                        Ok(())
+                    } else {
+                        Err(format!("open: {status}"))
+                    };
                 }
                 if select {
                     let uri = format!("['file://{shown}']");
@@ -782,14 +831,18 @@ impl Workspace {
                 } else {
                     path.clone()
                 };
-                std::process::Command::new("xdg-open")
+                let status = std::process::Command::new("xdg-open")
                     .arg(dir)
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null())
-                    .spawn()
-                    .map(|_| ())
-                    .map_err(|e| format!("xdg-open: {e}"))
+                    .status()
+                    .map_err(|e| format!("xdg-open: {e}"))?;
+                if status.success() {
+                    Ok(())
+                } else {
+                    Err(format!("xdg-open: {status}"))
+                }
             },
             |this, result, _| {
                 if let Err(e) = result {
@@ -877,7 +930,11 @@ impl Workspace {
         let Some(p) = self.project_named(name) else {
             return;
         };
-        if self.live() || p.kind == ProjectKind::Folder || p.error.is_some() {
+        if self.tree_read_only()
+            || self.remote()
+            || p.kind == ProjectKind::Folder
+            || p.error.is_some()
+        {
             return;
         }
         let name = name.to_owned();
@@ -946,6 +1003,9 @@ impl Workspace {
         checkout: bool,
         cx: &mut Context<Self>,
     ) {
+        if self.tree_read_only() || self.local_only("Worktrees") {
+            return;
+        }
         let name = project.clone();
         self.bg(
             cx,
@@ -1075,9 +1135,9 @@ impl Workspace {
 
     /// `closeProject`: with running sessions, asks first: they end.
     fn ask_close_project(&mut self, name: &str, cx: &mut Context<Self>) {
-        let (_, running, list) = self.project_sessions(name);
+        let (ids, running, list) = self.project_sessions(name);
         if running == 0 {
-            return self.end_project(name, false, cx);
+            return self.end_project(name, ids, false, cx);
         }
         self.confirm = Some(Confirm {
             title: format!("Close {name}?"),
@@ -1086,7 +1146,7 @@ impl Workspace {
                 plural(running)
             ),
             action: format!("End {running} {} and close", plural(running)),
-            act: Act::CloseProject(name.to_owned()),
+            act: Act::CloseProject(name.to_owned(), ids),
         });
     }
 
@@ -1096,7 +1156,7 @@ impl Workspace {
             return;
         };
         let path = p.path.display().to_string();
-        let (_, running, list) = self.project_sessions(name);
+        let (ids, running, list) = self.project_sessions(name);
         let forgets = format!(
             "Skiff forgets this project and its settings: color, icon, background and theme. The folder {path} and its worktrees stay on disk."
         );
@@ -1115,20 +1175,49 @@ impl Workspace {
             } else {
                 format!("End {running} {} and remove", plural(running))
             },
-            act: Act::RemoveProject(name.to_owned()),
+            act: Act::RemoveProject(name.to_owned(), ids),
         });
     }
 
     /// Ends the project's sessions, then closes the project or removes it.
     /// The folder stays on disk.
-    fn end_project(&mut self, name: &str, remove: bool, cx: &mut Context<Self>) {
-        if self.live() {
+    fn end_project(&mut self, name: &str, ids: Vec<String>, remove: bool, cx: &mut Context<Self>) {
+        if self.tree_read_only() || self.local_only("Projects") {
             return;
         }
-        let (ids, ..) = self.project_sessions(name);
-        if !ids.is_empty() {
-            self.send(Command::Kill(ids));
+        if self
+            .project_sessions(name)
+            .0
+            .iter()
+            .any(|id| !ids.contains(id))
+        {
+            self.error = Some("Project sessions changed. Open the menu again.".into());
+            return;
         }
+        let name = name.to_owned();
+        let project = name.clone();
+        self.bg_client(
+            cx,
+            move |client| async move {
+                crate::daemon::end_sessions(&client, ids).await?;
+                if remove {
+                    skiff_core::config::remove_project(&project)
+                } else {
+                    skiff_core::config::set_project_closed(&project, true)
+                }
+            },
+            move |this, result, _| match result {
+                Err(e) => this.error = Some(e.to_string()),
+                Ok(()) if !this.remote() => {
+                    this.leave_project(&name);
+                    this.send(Command::Projects);
+                }
+                _ => {}
+            },
+        );
+    }
+
+    fn leave_project(&mut self, name: &str) {
         // A neighbor shows: the project after it, else the one before.
         let at = self.projects.iter().position(|p| p.name == name);
         let next = at.and_then(|i| {
@@ -1151,14 +1240,6 @@ impl Workspace {
         if self.just_added.as_deref() == Some(name) {
             self.just_added = None;
         }
-        let name = name.to_owned();
-        self.project_edit(cx, move || {
-            if remove {
-                skiff_core::config::remove_project(&name)
-            } else {
-                skiff_core::config::set_project_closed(&name, true)
-            }
-        });
     }
 
     /// The project a tree row is in: a project's row or one of its worktrees.
@@ -1201,7 +1282,7 @@ impl Workspace {
         force: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.live() || !self.removing.insert(path.clone()) {
+        if self.tree_read_only() || self.remote() || !self.removing.insert(path.clone()) {
             return;
         }
         let branch = self
@@ -1209,11 +1290,12 @@ impl Workspace {
             .and_then(|p| p.worktrees.iter().find(|w| w.path == path))
             .map(branch_name)
             .unwrap_or_default();
-        let sessions: Vec<SessionInfo> = self.screens.iter().map(|s| s.info.clone()).collect();
+
         let (name, dir) = (project.clone(), path.clone());
-        self.bg(
+        self.bg_client(
             cx,
-            move || {
+            move |client| async move {
+                let sessions = client.list_sessions().await.map_err(|e| e.to_string())?;
                 skiff_core::project::remove_worktree(&name, &dir, force, &sessions)
                     .map_err(|e| e.to_string())
             },

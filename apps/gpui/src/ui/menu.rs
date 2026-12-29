@@ -143,7 +143,9 @@ impl CtxMenu {
             return None;
         }
         self.entries.iter().find_map(|e| match e {
-            Entry::Item(i) if !i.disabled && i.key == Some(key) => Some(i.act.clone()),
+            Entry::Item(i) if !i.disabled && self.shows(i) && i.key == Some(key) => {
+                Some(i.act.clone())
+            }
             _ => None,
         })
     }
@@ -248,7 +250,13 @@ impl Workspace {
             }
             return cx.notify();
         }
-        if depth == 0 && (disabled || lit == n && !top.held()) {
+        if depth == 0 && disabled {
+            if let Some(menu) = &mut self.ctx {
+                menu.state.timer = None;
+            }
+            return;
+        }
+        if depth == 0 && lit == n && !top.held() && (!fly || top.state.timer.is_some()) {
             return;
         }
         // Another item of a menu under a flyout: the flyout closes.
@@ -319,6 +327,7 @@ impl Workspace {
             }
         }
         let Some(menu) = &mut self.ctx else { return };
+        menu.state.timer = None;
         let live = menu.live();
         let at = live.iter().position(|i| *i == menu.lit);
         if key == "backspace" && menu.filter && !menu.query.is_empty() {
@@ -522,6 +531,7 @@ impl Workspace {
                                     .flex()
                                     .items_center()
                                     .justify_center()
+                                    .when_some(self.avatar_preview(&i.act), |d, face| d.child(face))
                                     .children(i.icon.map(|name| {
                                         svg()
                                             .path(icons::path(name))

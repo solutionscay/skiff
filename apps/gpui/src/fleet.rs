@@ -7,7 +7,8 @@ use gpui::{
     MouseButton, MouseDownEvent, ParentElement, Pixels, Point, SharedString,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px, rgb, svg,
 };
-use skiff_core::session::SessionState;
+use skiff_client::skipper;
+use skiff_core::session::{SessionInfo, SessionState};
 
 use crate::{
     Keys, Menu, Workspace, icons,
@@ -238,7 +239,7 @@ impl Workspace {
                 )
             })
             // The ⋯ opens the fleet's menu: the same items as a right-click.
-            .when_some(menu_name.filter(|_| !live), |d, name| {
+            .when_some(menu_name, |d, name| {
                 let right = name.clone();
                 d.child(
                     button(format!("more:{key}"), "more")
@@ -413,6 +414,9 @@ impl Workspace {
         } else {
             self.fleets_hidden.remove(fleet);
         }
+        if self.live() {
+            return;
+        }
         let mut list: Vec<&str> = self.fleets_hidden.iter().map(String::as_str).collect();
         list.sort_unstable();
         crate::store::set("fleets_hidden", Some(&list.join("\n")));
@@ -437,9 +441,18 @@ impl Workspace {
             None => ("Start project Skipper", project.to_owned()),
         };
         Some(Item {
-            disabled: self.live() || !runs && p.error.is_some(),
-            ..item("tools-sparkles", label, None, Act::SkipperStart(scope))
+            disabled: self.skipper_of(&scope).is_none()
+                && (self.tree_read_only() || self.remote() || p.error.is_some()),
+            ..item("tools-sparkles", label, None, self.skipper_action(scope))
         })
+    }
+
+    // Opening a Skipper must never start a replacement if it exits while the menu is open.
+    fn skipper_action(&self, scope: String) -> Act {
+        match self.skipper_of(&scope) {
+            Some(i) => Act::Show(self.screens[i].info.id.clone()),
+            None => Act::SkipperStart(scope),
+        }
     }
 
     /// Stop project Skipper…, while one runs.
@@ -452,7 +465,7 @@ impl Workspace {
         };
         Some(Item {
             danger: true,
-            disabled: self.live(),
+            disabled: self.tree_read_only(),
             ..item(
                 "indicators-square-stop",
                 label,
@@ -474,11 +487,14 @@ impl Workspace {
             self.keys = Keys::Tree;
             return;
         }
-        if self.live() || self.skipper_wanted.as_deref() == Some(scope) {
+        if self.tree_read_only()
+            || self.local_only("Skippers")
+            || self.skipper_wanted.as_deref() == Some(scope)
+        {
             return;
         }
         let Some(fleet) = scope.strip_prefix("fleet:").map(str::to_owned) else {
-            return self.run_skipper(scope);
+            return self.run_skipper(scope, cx);
         };
         if skiff_client::skipper::too_old_for_fleet(&self.connection.version) {
             self.error = Some(format!(
@@ -496,9 +512,9 @@ impl Workspace {
                     .map(|taken| skiff_client::fleet::summary(&taken))
                     .map_err(|e| format!("{e:#}"))
             },
-            move |this, preview: Result<String, String>, _| match preview {
+            move |this, preview: Result<String, String>, cx| match preview {
                 Err(e) => this.error = Some(e),
-                Ok(taken) if taken.is_empty() => this.run_skipper(&scope),
+                Ok(taken) if taken.is_empty() => this.run_skipper(&scope, cx),
                 Ok(taken) => {
                     this.confirm = Some(Confirm {
                         title: format!("Start the {name} Skipper?"),
@@ -513,8 +529,13 @@ impl Workspace {
 
     /// Starts the Skipper as `skiff skipper` does, with the `skiff` command
     /// beside this program. For a fleet, the person confirmed the takeover.
-    fn run_skipper(&mut self, scope: &str) {
-        if self.live() || self.skipper_of(scope).is_some() {
+    fn run_skipper(&mut self, scope: &str, cx: &mut Context<Self>) {
+        if self.tree_read_only() {
+            return;
+        }
+        if let Some(i) = self.skipper_of(scope) {
+            let id = self.screens[i].info.id.clone();
+            self.show_session(&id);
             return;
         }
         // The `skiff` command here starts it on this computer's skiffd.
@@ -530,18 +551,33 @@ impl Workspace {
             return;
         };
         self.skipper_wanted = Some(scope.to_owned());
-        let errors = self.errors.clone();
         let scope = scope.to_owned();
-        std::thread::spawn(move || {
-            let socket = skiff_core::state::socket();
-            let started = match scope.strip_prefix("fleet:") {
-                Some(fleet) => skiff_client::skipper::start_fleet(&socket, &cli, fleet),
-                None => skiff_client::skipper::start_project(&socket, &cli, &scope),
-            };
-            if let Err(e) = started {
-                let _ = errors.try_send(format!("{e:#}"));
-            }
-        });
+        let wanted = scope.clone();
+        self.bg(
+            cx,
+            move || {
+                let socket = skiff_core::state::socket();
+                match scope.strip_prefix("fleet:") {
+                    Some(fleet) => skiff_client::skipper::start_fleet(&socket, &cli, fleet),
+                    None => skiff_client::skipper::start_project(&socket, &cli, &scope),
+                }
+            },
+            move |this, started, _| {
+                if this.skipper_wanted.as_deref() == Some(&wanted) {
+                    match started {
+                        Ok(id) if this.find(&id).is_some() => {
+                            this.skipper_wanted = None;
+                            this.show_session(&id);
+                        }
+                        Err(e) => {
+                            this.skipper_wanted = None;
+                            this.error = Some(format!("{e:#}"));
+                        }
+                        _ => {}
+                    }
+                }
+            },
+        );
     }
 
     /// Add to fleet… and Move to fleet…: the project goes to `fleet`. When
@@ -549,6 +585,9 @@ impl Workspace {
     /// takes it over: one confirm names it first. A cancel or a failed
     /// preview changes nothing.
     pub fn join_fleet(&mut self, project: String, fleet: String, cx: &mut Context<Self>) {
+        if self.tree_read_only() || self.local_only("Fleets") {
+            return;
+        }
         self.pending_drop = None;
         let takes = !fleet.is_empty()
             && self.skipper_of(&format!("fleet:{fleet}")).is_some()
@@ -589,7 +628,7 @@ impl Workspace {
     /// The takeover the person confirmed: the fleet Skipper takes the
     /// project's Skipper over, and the project joins the fleet.
     fn take_over(&mut self, project: String, fleet: String, cx: &mut Context<Self>) {
-        if self.live() {
+        if self.tree_read_only() || self.local_only("Fleets") {
             return;
         }
         let scope = format!("fleet:{fleet}");
@@ -626,6 +665,9 @@ impl Workspace {
     /// and name, and its projects take the new name in one move. A refusal
     /// stays in the dialog.
     pub fn rename_fleet(&mut self, old: String, new: String, cx: &mut Context<Self>) {
+        if self.tree_read_only() || self.local_only("Fleets") {
+            return;
+        }
         let (from, to) = (old.clone(), new.trim().to_owned());
         let name = to.clone();
         self.bg_client(
@@ -661,7 +703,172 @@ impl Workspace {
         );
     }
 
-    fn ask_stop_skipper(&mut self, scope: &str) {
+    pub(crate) fn skipper_end_body(&self, s: &SessionInfo) -> String {
+        let scope = s.skipper.as_deref().unwrap_or("grand");
+        let count = self
+            .mission_rows()
+            .iter()
+            .filter(|r| {
+                r.kind != "plan"
+                    && r.owner == scope
+                    && r.state != "done"
+                    && r.closed_at.is_none()
+                    && r.bucket != Some("finished")
+            })
+            .count();
+        format!(
+            "Stops {} and removes its session. Its panes keep running and its Ledger rows stay. Open tasks: {count}.",
+            Self::agent_name(s)
+        )
+    }
+
+    pub(crate) fn watch_items(&self, i: usize) -> Vec<Entry> {
+        let s = &self.screens[i].info;
+        let restart = s.watch.as_ref().is_some_and(|w| w.failure.is_some());
+        if self.remote() || !(restart || s.coordinator && s.watch.is_none()) {
+            return vec![];
+        }
+        let mut entries = vec![Entry::Item(Item {
+            disabled: self.tree_read_only(),
+            ..item(
+                "schedule-refresh-cw",
+                if restart {
+                    "Restart watcher"
+                } else {
+                    "Start watcher"
+                },
+                None,
+                Act::Watch(s.id.clone(), restart),
+            )
+        })];
+        if s.coordinator {
+            entries.push(Entry::Item(item(
+                "documents-folder-open",
+                "Open watcher log",
+                None,
+                Act::WatchLog,
+            )));
+        }
+        entries
+    }
+
+    fn watch_session(&mut self, id: String, restart: bool, cx: &mut Context<Self>) {
+        if self.tree_read_only() || self.local_only("Watchers") {
+            return;
+        }
+        let Some(i) = self.find(&id) else {
+            self.error = Some("Session closed".into());
+            return;
+        };
+        let s = &self.screens[i].info;
+        if restart && !s.watch.as_ref().is_some_and(|w| w.failure.is_some()) {
+            self.error = Some("Watcher no longer reports a failure".into());
+            return;
+        }
+        self.bg(
+            cx,
+            move || -> anyhow::Result<bool> {
+                let cli = std::env::current_exe()?.with_file_name("skiff");
+                anyhow::ensure!(
+                    cli.is_file(),
+                    "The skiff command is not beside this program"
+                );
+                let socket = skiff_core::state::socket();
+                if restart {
+                    skipper::restart_watch(&socket, &cli, &id, false)
+                } else {
+                    skipper::start_watch(&socket, &cli, &id, false)
+                }
+            },
+            |this, result, _| match result {
+                Err(e) => this.error = Some(format!("{e:#}")),
+                Ok(false) => this.error = Some("A watcher already runs".into()),
+                Ok(true) => {}
+            },
+        );
+    }
+
+    fn avatar_menu(&mut self, scope: String, first: u32, at: Point<Pixels>) {
+        let (seed, color) = self.avatars.get(&scope).cloned().unwrap_or_default();
+        let choice = |label: String, seed, color| {
+            Entry::Item(Item {
+                icon: None,
+                ..item("", &label, None, Act::AvatarSet(scope.clone(), seed, color))
+            })
+        };
+        let mut entries = vec![Entry::Item(item(
+            "schedule-refresh-cw",
+            "Shuffle",
+            None,
+            Act::AvatarChoices(scope.clone(), first.wrapping_add(12)),
+        ))];
+        for n in 0..12 {
+            entries.push(choice(
+                format!("Face {}", n + 1),
+                first.wrapping_add(n),
+                color.clone(),
+            ));
+        }
+        entries.push(Entry::Head("COLOR".into()));
+        entries.push(choice("Reset color".into(), seed, None));
+        for c in crate::face::AVATAR_SWATCHES {
+            entries.push(choice(c.into(), seed, Some(c.into())));
+        }
+        self.open_ctx(
+            format!("Avatar: {scope}"),
+            entries,
+            at,
+            self.project_color(None),
+        );
+    }
+
+    pub(crate) fn avatar_preview(&self, act: &Act) -> Option<AnyElement> {
+        use crate::face::motion;
+        let Act::AvatarSet(scope, seed, color) = act else {
+            return None;
+        };
+        let mut spec = self.face_spec(Some(scope), 20., motion::Life::Asleep);
+        spec.seed = Some(*seed);
+        spec.color =
+            crate::face::avatar_color(scope, color.as_deref(), Some(self.face_theme(Some(scope))));
+        Some(
+            div()
+                .relative()
+                .size(px(20.))
+                .flex_none()
+                .child(motion::picture(spec, 20.))
+                .into_any_element(),
+        )
+    }
+
+    fn save_avatar(
+        &mut self,
+        scope: String,
+        seed: u32,
+        color: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tree_read_only() || self.local_only("Skipper avatars") {
+            return;
+        }
+        self.project_edit(cx, move || {
+            let cfg = skiff_core::config::load()?;
+            let dir = match scope.strip_prefix("fleet:") {
+                Some(fleet) => skipper::fleet_folder(&cfg, fleet)?,
+                None => skipper::project_folder(&cfg, &scope)?,
+            };
+            std::fs::create_dir_all(&dir)?;
+            let mut doc = toml_edit::DocumentMut::new();
+            doc["avatar"] = toml_edit::value(format!("gen:{seed}"));
+            if let Some(c) = color {
+                doc["color"] = toml_edit::value(c);
+            }
+            std::fs::write(dir.join(skipper::AVATAR_FILE), doc.to_string())?;
+            Ok(())
+        });
+    }
+
+    pub(crate) fn ask_stop_skipper(&mut self, scope: &str) {
         let Some(i) = self.skipper_of(scope) else {
             return;
         };
@@ -669,10 +876,7 @@ impl Workspace {
         let fleet = scope.strip_prefix("fleet:");
         self.confirm = Some(Confirm {
             title: format!("Stop the {} Skipper?", fleet.unwrap_or(scope)),
-            body: format!(
-                "Stops {} and removes its session. The panes it started keep running, and its ledger rows stay.",
-                Self::agent_name(s)
-            ),
+            body: self.skipper_end_body(s),
             action: if fleet.is_some() {
                 "Stop fleet Skipper".into()
             } else {
@@ -686,9 +890,6 @@ impl Workspace {
 
     /// A right-click on a fleet's head, and its ⋯.
     pub fn fleet_menu(&mut self, fleet: &str, at: Point<Pixels>) {
-        if self.live() {
-            return;
-        }
         let scope = format!("fleet:{fleet}");
         let runs = self.skipper_of(&scope).is_some();
         let mut entries = vec![Entry::Item(item(
@@ -699,7 +900,7 @@ impl Workspace {
                 "Start fleet Skipper"
             },
             None,
-            Act::SkipperStart(scope.clone()),
+            self.skipper_action(scope.clone()),
         ))];
         entries.extend(self.skipper_stop_item(&scope).map(Entry::Item));
         entries.push(Entry::Sep);
@@ -732,7 +933,16 @@ impl Workspace {
             None,
             Act::FleetRemoveAsk(fleet.to_owned()),
         )));
-        entries.extend(self.fleet_workspace_item(fleet).map(Entry::Item));
+        if self.tree_read_only() || self.remote() {
+            for entry in &mut entries {
+                if let Entry::Item(i) = entry {
+                    i.disabled =
+                        !matches!(i.act, Act::FleetHide(..)) && !matches!(i.act, Act::Show(_));
+                }
+            }
+        } else {
+            entries.extend(self.fleet_workspace_item(fleet).map(Entry::Item));
+        }
         self.open_ctx(
             format!("Fleet {fleet}"),
             entries,
@@ -802,15 +1012,39 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<Act> {
         match act {
+            Act::Avatar(scope) => {
+                let seed = self.avatars.get(&scope).map_or(0, |a| a.0);
+                self.avatar_menu(scope, seed, at);
+            }
+            Act::AvatarChoices(scope, first) => self.avatar_menu(scope, first, at),
+            Act::AvatarSet(scope, seed, color) => self.save_avatar(scope, seed, color, cx),
+            Act::Watch(id, restart) => self.watch_session(id, restart, cx),
+            Act::LedgerToggle => self.toggle_ledger(),
+            Act::AdmiralFolder if !self.remote() => {
+                match skiff_core::config::load().and_then(|cfg| skipper::folder(&cfg)) {
+                    Ok(dir) if dir.is_dir() => self.reveal_path(dir, false, cx),
+                    Ok(_) => self.error = Some("Skiff agent folder unavailable".into()),
+                    Err(e) => self.error = Some(e.to_string()),
+                }
+            }
+            Act::WatchLog if !self.remote() => {
+                let path = skiff_core::state::socket().with_extension("watch.log");
+                if !path.is_file() {
+                    self.error = Some("Watcher log unavailable".into());
+                } else if let Err(e) = skiff_core::open::open_default(&path) {
+                    self.error = Some(e.to_string());
+                }
+            }
             Act::FleetMenu(fleet) => self.fleet_menu(&fleet, at),
             Act::SetFleetAsk(project) => self.ask_fleet(&project),
             Act::FleetHide(fleet, hide) => self.set_fleet_hidden(&fleet, hide),
             Act::FleetRenameAsk(fleet) => self.ask_rename_fleet(&fleet),
             Act::FleetRemoveAsk(fleet) => {
                 // The fleet is gone, so its Skipper stops: one confirm.
-                if self.skipper_of(&format!("fleet:{fleet}")).is_none() {
-                    return self.fleet_act(Act::FleetRemove(fleet), at, cx);
-                }
+                let Some(i) = self.skipper_of(&format!("fleet:{fleet}")) else {
+                    return self.fleet_act(Act::FleetRemove(fleet, None), at, cx);
+                };
+                let id = self.screens[i].info.id.clone();
                 self.confirm = Some(Confirm {
                     title: format!("Remove fleet {fleet}?"),
                     body: format!(
@@ -818,18 +1052,34 @@ impl Workspace {
                         self.fleet_members(&fleet).join(", ")
                     ),
                     action: "Remove fleet".into(),
-                    act: Act::FleetRemove(fleet),
+                    act: Act::FleetRemove(fleet, Some(id)),
                 });
             }
-            Act::FleetRemove(fleet) => {
-                if let Some(i) = self.skipper_of(&format!("fleet:{fleet}")) {
-                    let id = self.screens[i].info.id.clone();
-                    self.send(crate::daemon::Command::Kill(vec![id]));
+            Act::FleetRemove(fleet, confirmed) => {
+                if self.tree_read_only() || self.local_only("Fleets") {
+                    return None;
                 }
-                self.dissolve_fleet(&fleet, cx);
+                let current = self
+                    .skipper_of(&format!("fleet:{fleet}"))
+                    .map(|i| self.screens[i].info.id.clone());
+                if current != confirmed {
+                    self.error = Some("Fleet Skipper changed. Open the menu again.".into());
+                } else if let Some(id) = confirmed {
+                    self.bg_client(
+                        cx,
+                        move |client| async move { client.kill(&id).await },
+                        move |this, stopped, cx| match stopped {
+                            Ok(()) if !this.remote() => this.dissolve_fleet(&fleet, cx),
+                            Err(e) => this.error = Some(e.to_string()),
+                            _ => {}
+                        },
+                    );
+                } else {
+                    self.dissolve_fleet(&fleet, cx);
+                }
             }
             Act::SkipperStart(scope) => self.start_skipper(&scope, cx),
-            Act::SkipperRun(scope) => self.run_skipper(&scope),
+            Act::SkipperRun(scope) => self.run_skipper(&scope, cx),
             Act::JoinFleet(project, fleet) => self.take_over(project, fleet, cx),
             Act::SkipperStopAsk(scope) => self.ask_stop_skipper(&scope),
             Act::WorkspaceSet(fleet, reference, on) => self.set_included(fleet, &reference, on),

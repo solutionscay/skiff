@@ -32,13 +32,14 @@ pub enum Act {
     Rename(String),
     RenameGroup(String),
     RemoveFromGroup(String),
+    ClosePane(String),
     /// End session…: asks first.
     AskEnd(String),
     End(String),
     Ungroup(String),
     /// Kill all sessions…: asks first while one runs.
     AskKillGroup(String),
-    KillGroup(String),
+    KillGroup(Vec<String>),
     /// The second step of Add pane: the list of what to start.
     SplitMenu(String, SplitDir),
     /// Show a session as the child of the Skipper split on screen.
@@ -87,10 +88,10 @@ pub enum Act {
     Initials(String),
     /// Close project: asks first while a session runs.
     AskCloseProject(String),
-    CloseProject(String),
+    CloseProject(String, Vec<String>),
     /// Remove project…: always asks.
     AskRemoveProject(String),
-    RemoveProject(String),
+    RemoveProject(String, Vec<String>),
     AskRemoveWorktree(String, PathBuf),
     /// Remove the worktree. True: also with uncommitted changes.
     RemoveWorktree(String, PathBuf, bool),
@@ -122,9 +123,17 @@ pub enum Act {
     FleetRenameAsk(String),
     /// Remove fleet: asks first while its Skipper runs.
     FleetRemoveAsk(String),
-    FleetRemove(String),
+    FleetRemove(String, Option<String>),
     /// Show or start the Skipper of a project name or `fleet:<name>`, and stop it after a confirm.
     SkipperStart(String),
+    Avatar(String),
+    AvatarChoices(String, u32),
+    AvatarSet(String, u32, Option<String>),
+    Watch(String, bool),
+    WatchLog,
+    AdmiralFolder,
+    LedgerToggle,
+    ShowGroup(String),
     /// Start it now: the person saw what it takes over, and confirmed.
     SkipperRun(String),
     /// Put the project in the fleet with the takeover the person confirmed.
@@ -402,13 +411,27 @@ impl Workspace {
             .find(|g| g.layout.sessions().iter().any(|s| s == id))
     }
 
+    pub(crate) fn tree_read_only(&self) -> bool {
+        self.mode == crate::launch::Mode::Live && (self.remote() || !crate::launch::tree_writes())
+    }
+
+    pub(crate) fn send_tree(&mut self, command: Command) {
+        if self.tree_read_only() {
+            self.error = Some("Live tree is read-only".into());
+        } else if self.mode == crate::launch::Mode::Live {
+            self.send(Command::Tree(Box::new(command)));
+        } else {
+            self.send(command);
+        }
+    }
+
     /// End session…, or Remove from list… for a session that exited.
     fn end_item(&self, i: usize) -> Item {
         let s = &self.screens[i].info;
         let done = s.state == SessionState::Done;
         Item {
             danger: true,
-            disabled: self.live(),
+            disabled: self.tree_read_only(),
             ..item(
                 if done {
                     "tools-trash-2"
@@ -492,9 +515,20 @@ impl Workspace {
         if s.coordinator {
             return self.admiral_menu(Some(i), at);
         }
+        if self.tree_read_only() {
+            entries.push(Entry::Item(item(
+                "view-focus",
+                "Open session",
+                None,
+                Act::Show(id.to_owned()),
+            )));
+        }
+        if s.skipper.is_some() {
+            entries.extend(self.watch_items(i));
+        }
         if self.group_of(id).is_some() {
             entries.push(Entry::Item(Item {
-                disabled: self.live(),
+                disabled: self.tree_read_only(),
                 ..item(
                     "code-ungroup",
                     "Remove from group",
@@ -506,7 +540,7 @@ impl Workspace {
         // A project Skipper's name is derived: nothing to type.
         if s.skipper.is_none() {
             entries.push(Entry::Item(Item {
-                disabled: self.live(),
+                disabled: self.tree_read_only(),
                 ..item(
                     "tools-pencil",
                     "Rename",
@@ -516,16 +550,36 @@ impl Workspace {
             }));
         }
         entries.push(self.theme_item(id));
+        if let Some(scope) = &s.skipper {
+            entries.push(Entry::Item(Item {
+                disabled: self.tree_read_only() || self.remote(),
+                ..item(
+                    "playback-image",
+                    "Avatar…",
+                    None,
+                    Act::Avatar(scope.clone()),
+                )
+            }));
+        }
         entries.push(Entry::Item(self.end_item(i)));
         self.open_ctx(self.session_label(i), entries, at, self.project_color(None));
     }
 
     /// `skiffAgentMenu`: no splits, groups or rename.
-    fn admiral_menu(&mut self, i: Option<usize>, at: Point<Pixels>) {
-        let Some(i) = i else { return };
-        let id = self.screens[i].info.id.clone();
-        let entries = vec![
-            Entry::Item(item(
+    pub(crate) fn admiral_menu(&mut self, i: Option<usize>, at: Point<Pixels>) {
+        let mut entries = Vec::new();
+        if !self.remote() {
+            entries.push(Entry::Item(item(
+                "documents-folder-open",
+                "Show in file manager",
+                None,
+                Act::AdmiralFolder,
+            )));
+        }
+        if let Some(i) = i {
+            let id = self.screens[i].info.id.clone();
+            entries.extend(self.watch_items(i));
+            entries.push(Entry::Item(item(
                 "view-focus",
                 if self.focus_mode {
                     "Leave focus mode"
@@ -534,11 +588,30 @@ impl Workspace {
                 },
                 Some("e"),
                 Act::FocusMode(id.clone()),
-            )),
-            self.theme_item(&id),
-            Entry::Item(self.end_item(i)),
-        ];
-        self.open_ctx(self.session_label(i), entries, at, self.project_color(None));
+            )));
+            if self.ledger_shown() && !self.tree_read_only() {
+                entries.push(Entry::Item(item(
+                    "layouts-panel-left",
+                    if self.ledger.folded {
+                        "Show Ledger"
+                    } else {
+                        "Hide Ledger"
+                    },
+                    None,
+                    Act::LedgerToggle,
+                )));
+            }
+            entries.push(self.theme_item(&id));
+            entries.push(Entry::Item(self.end_item(i)));
+        }
+        if !entries.is_empty() {
+            self.open_ctx(
+                self.main_name.clone(),
+                entries,
+                at,
+                self.project_color(None),
+            );
+        }
     }
 
     /// `paneMenu`: the menu of a pane. The pane takes the keys first.
@@ -623,7 +696,7 @@ impl Workspace {
                     "code-ungroup",
                     "Remove from group",
                     Some("w"),
-                    Act::RemoveFromGroup(own.clone()),
+                    Act::ClosePane(own.clone()),
                 )
             }));
         }
@@ -659,7 +732,7 @@ impl Workspace {
     fn group_close_items(&self, g: &Group) -> Vec<Entry> {
         let has = g.layout.sessions().iter().any(|s| self.find(s).is_some());
         let mut out = vec![Entry::Item(Item {
-            disabled: self.live(),
+            disabled: self.tree_read_only(),
             ..item(
                 "code-ungroup",
                 "Ungroup",
@@ -670,7 +743,7 @@ impl Workspace {
         if has {
             out.push(Entry::Item(Item {
                 danger: true,
-                disabled: self.live(),
+                disabled: self.tree_read_only(),
                 ..item(
                     "indicators-square-stop",
                     "Kill all sessions…",
@@ -704,15 +777,24 @@ impl Workspace {
         let filled = ids.iter().filter(|id| self.find(id).is_some()).count();
         let full = crate::first_slot(&g.layout).is_none() && filled >= 4;
         let own = g.id.clone();
-        let mut entries = vec![Entry::Head(format!("NEW IN {}", place.to_uppercase()))];
+        let mut entries = Vec::new();
+        if self.tree_read_only() {
+            entries.push(Entry::Item(item(
+                "code-group",
+                "Open group",
+                None,
+                Act::ShowGroup(own.clone()),
+            )));
+        }
+        entries.push(Entry::Head(format!("NEW IN {}", place.to_uppercase())));
         entries.extend(self.launch_items(
             0,
             |n| Act::GroupStart(own.clone(), n),
-            full || self.live(),
+            full || self.tree_read_only(),
         ));
         entries.push(Entry::Head("GROUP".into()));
         entries.push(Entry::Item(Item {
-            disabled: self.live(),
+            disabled: self.tree_read_only(),
             ..item(
                 "tools-pencil",
                 "Rename",
@@ -749,7 +831,7 @@ impl Workspace {
         }
         let entries = vec![
             Entry::Item(Item {
-                disabled: self.live(),
+                disabled: self.tree_read_only(),
                 ..item(
                     "code-ungroup",
                     "Remove from group",
@@ -765,11 +847,14 @@ impl Workspace {
     /// End session…: a running session asks once more.
     fn ask_end(&mut self, id: &str) {
         let Some(i) = self.find(id) else { return };
-        if self.live() {
+        if self.tree_read_only() {
             return;
         }
         let s = &self.screens[i].info;
-        let name = self.screens[i].name();
+        let name = self.task_title(s);
+        if let Some(scope) = Self::skipper_scope(s).map(str::to_owned) {
+            return self.ask_stop_skipper(&scope);
+        }
         self.confirm = Some(if s.state == SessionState::Done {
             Confirm {
                 title: format!("Remove {name}?"),
@@ -782,10 +867,14 @@ impl Workspace {
         } else {
             Confirm {
                 title: format!("End {name}?"),
-                body: format!(
-                    "Stops {} and removes the session. Its unsaved work in the terminal is lost.",
-                    Self::agent_name(s)
-                ),
+                body: if s.coordinator {
+                    self.skipper_end_body(s)
+                } else {
+                    format!(
+                        "Stops {} and removes the session. Its unsaved work in the terminal is lost.",
+                        Self::agent_name(s)
+                    )
+                },
                 action: "End session".into(),
                 act: Act::End(id.to_owned()),
             }
@@ -835,11 +924,12 @@ impl Workspace {
             Act::Key(key) => self.app_key(key, window, cx),
             Act::Rename(id) => self.start_rename(Renaming::Session(id)),
             Act::RenameGroup(id) => self.start_rename(Renaming::Group(id)),
-            Act::RemoveFromGroup(id) => self.close_pane(&id),
+            Act::ClosePane(id) => self.close_pane(&id),
+            Act::RemoveFromGroup(id) => self.detach_row(&id),
             Act::AskEnd(id) => self.ask_end(&id),
             Act::End(id) => {
-                if !self.live() {
-                    self.send(Command::Kill(vec![id]));
+                if !self.tree_read_only() {
+                    self.send_tree(Command::Kill(vec![id]));
                 }
             }
             Act::Ungroup(gid) => self.ungroup(&gid),
@@ -847,43 +937,44 @@ impl Workspace {
                 let Some(g) = self.connection.groups.iter().find(|g| g.id == gid) else {
                     return;
                 };
-                let running = g
+                let ids: Vec<_> = g
                     .layout
                     .sessions()
+                    .into_iter()
+                    .filter(|id| self.find(id).is_some())
+                    .collect();
+                let running = ids
                     .iter()
                     .filter_map(|id| self.find(id))
                     .filter(|&i| self.screens[i].info.state != SessionState::Done)
                     .count();
                 if running == 0 {
-                    return self.run(Act::KillGroup(gid), window, cx);
+                    return self.run(Act::KillGroup(ids), window, cx);
                 }
-                let body = if running == 1 {
+                let mut body = if running == 1 {
                     "This stops 1 running process and deletes its session. Unsaved work in it is lost.\nThe group goes when its last session ends.".to_owned()
                 } else {
                     format!(
                         "This stops {running} running processes and deletes their sessions. Unsaved work in them is lost.\nThe group goes when its last session ends."
                     )
                 };
+                for i in ids.iter().filter_map(|id| self.find(id)) {
+                    let s = &self.screens[i].info;
+                    body.push_str(&format!("\n{}", self.task_title(s)));
+                    if self.has_own_row(s) {
+                        body.push_str(&format!(" · {}", self.skipper_end_body(s)));
+                    }
+                }
                 self.confirm = Some(Confirm {
                     title: "Kill all sessions in this group?".into(),
                     body,
                     action: "Kill all sessions".into(),
-                    act: Act::KillGroup(gid),
+                    act: Act::KillGroup(ids),
                 });
             }
-            Act::KillGroup(gid) => {
-                let ids: Vec<String> = self
-                    .connection
-                    .groups
-                    .iter()
-                    .find(|g| g.id == gid)
-                    .map(|g| g.layout.sessions())
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|id| self.find(id).is_some())
-                    .collect();
-                if !self.live() && !ids.is_empty() {
-                    self.send(Command::Kill(ids));
+            Act::KillGroup(ids) => {
+                if !self.tree_read_only() && !ids.is_empty() {
+                    self.send_tree(Command::Kill(ids));
                 }
             }
             Act::SplitMenu(id, dir) => self.split_menu(&id, dir, at),
@@ -902,23 +993,47 @@ impl Workspace {
             }
             Act::GroupStart(gid, n) => {
                 let Some(g) = self.connection.groups.iter().find(|g| g.id == gid).cloned() else {
+                    self.error = Some("Group closed".into());
                     return;
                 };
-                if self.group.as_deref() != Some(gid.as_str()) {
-                    self.show_group(&gid);
-                }
-                if let Some(slot) = crate::first_slot(&g.layout) {
-                    return self.fill_slot(&slot, n);
-                }
                 let ids = g.layout.sessions();
                 let target = g
                     .focus
-                    .clone()
-                    .filter(|f| self.find(f).is_some())
-                    .or_else(|| ids.into_iter().find(|id| self.find(id).is_some()));
-                if let Some(target) = target {
-                    self.run(Act::SplitStart(target, SplitDir::Row, n), window, cx);
-                }
+                    .filter(|f| ids.contains(f) && self.find(f).is_some())
+                    .or_else(|| ids.iter().find(|id| self.find(id).is_some()).cloned());
+                let cwd = g
+                    .cwd
+                    .map(PathBuf::from)
+                    .or_else(|| Some(self.screens[self.find(target.as_ref()?)?].info.cwd.clone()))
+                    .or_else(|| (!self.remote()).then(dirs::home_dir).flatten());
+                let Some(cwd) = cwd else {
+                    self.error = Some("Group folder unavailable".into());
+                    return;
+                };
+                let Some(choice) = self.launch_choices().get(n).map(|c| c.cloned()) else {
+                    self.error = Some("Launch choice unavailable".into());
+                    return;
+                };
+                let place = if let Some(slot) = crate::first_slot(&g.layout) {
+                    if self.starting.contains_key(&slot) || self.tree_read_only() {
+                        return;
+                    }
+                    self.starting.insert(
+                        slot.clone(),
+                        choice.as_ref().map_or("shell".into(), |a| a.id.clone()),
+                    );
+                    crate::daemon::Placement::Slot { group: gid, slot }
+                } else if let Some(session) = target {
+                    crate::daemon::Placement::Split(crate::daemon::Split {
+                        session,
+                        dir: SplitDir::Row,
+                        group: Some(gid),
+                    })
+                } else {
+                    self.error = Some("Group has no available pane".into());
+                    return;
+                };
+                self.start_tree_session(cwd, choice, Some(place));
             }
             Act::Maximize(id) => {
                 self.select(&id);
@@ -928,7 +1043,12 @@ impl Workspace {
                 self.select(&id);
                 self.toggle_focus_mode();
             }
+            Act::ShowGroup(id) => self.show_group(&id),
             Act::Show(id) => {
+                if self.find(&id).is_none() {
+                    self.error = Some("Session closed".into());
+                    return;
+                }
                 self.show_session(&id);
                 self.keys = Keys::Terminal;
             }
@@ -974,19 +1094,41 @@ impl Workspace {
                     }
                 },
             ),
-            // `project_act` took every other action.
-            _ => {}
+            _ => self.error = Some("Action unavailable".into()),
         }
+    }
+
+    // A row can belong to a group that is not on screen.
+    fn detach_row(&mut self, id: &str) {
+        let Some(mut group) = self.group_of(id).cloned() else {
+            self.error = Some("Session is no longer grouped".into());
+            return;
+        };
+        let Some(layout) = group
+            .layout
+            .without(id)
+            .filter(|l| l.sessions().iter().any(|s| !skiff_core::group::is_slot(s)))
+        else {
+            return self.ungroup(&group.id);
+        };
+        if group.focus.as_deref() == Some(id) {
+            group.focus = layout
+                .sessions()
+                .into_iter()
+                .find(|s| !skiff_core::group::is_slot(s));
+        }
+        group.layout = layout;
+        self.send_tree(Command::SaveGroup(group));
     }
 
     /// `ungroup`: the group goes. Its sessions keep running, and the focused one shows alone.
     fn ungroup(&mut self, gid: &str) {
-        if self.live() {
+        if self.tree_read_only() {
             return;
         }
         let shown = self.group.as_deref() == Some(gid);
-        self.connection.groups.retain(|g| g.id != gid);
-        self.send(Command::DeleteGroup(gid.to_owned()));
+
+        self.send_tree(Command::DeleteGroup(gid.to_owned()));
         if shown {
             self.group = None;
             if let Some(id) = self.active.clone() {
@@ -1028,7 +1170,7 @@ impl Workspace {
     }
 
     pub fn start_rename(&mut self, what: Renaming) {
-        if self.live() {
+        if self.tree_read_only() {
             return;
         }
         let text = match &what {
@@ -1069,16 +1211,16 @@ impl Workspace {
         if keep {
             match what {
                 // An empty name gives the session its terminal title again.
-                Renaming::Session(id) => self.send(Command::Rename(id, text)),
+                Renaming::Session(id) => self.send_tree(Command::Rename(id, text)),
                 Renaming::Group(gid) => {
                     let name = text.trim().to_owned();
-                    if let Some(g) = self.connection.groups.iter_mut().find(|g| g.id == gid)
+                    if let Some(g) = self.connection.groups.iter().find(|g| g.id == gid)
                         && !name.is_empty()
                         && name != g.name
                     {
+                        let mut g = g.clone();
                         g.name = name;
-                        let g = g.clone();
-                        self.send(Command::SaveGroup(g));
+                        self.send_tree(Command::SaveGroup(g));
                     }
                 }
             }

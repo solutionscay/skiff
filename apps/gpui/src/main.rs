@@ -1242,6 +1242,28 @@ impl Workspace {
         if self.live() {
             return;
         }
+        let place = match slot {
+            Some((group, slot)) => Some(Placement::Slot { group, slot }),
+            None => split.and_then(|dir| {
+                Some(Placement::Split(Split {
+                    session: self.active.clone()?,
+                    dir,
+                    group: self.group.clone(),
+                }))
+            }),
+        };
+        self.start_tree_session(cwd, agent, place);
+    }
+
+    fn start_tree_session(
+        &mut self,
+        cwd: PathBuf,
+        agent: Option<AgentInfo>,
+        place: Option<Placement>,
+    ) {
+        if self.tree_read_only() {
+            return;
+        }
         // A folder of this computer is no folder of a remote Host.
         if !self.folder_of_host(&cwd) && self.local_only("The folders") {
             return;
@@ -1260,17 +1282,7 @@ impl Workspace {
             spec.command = words.first().cloned();
             spec.args = words.into_iter().skip(1).collect();
         }
-        let place = match slot {
-            Some((group, slot)) => Some(Placement::Slot { group, slot }),
-            None => split.and_then(|dir| {
-                Some(Placement::Split(Split {
-                    session: self.active.clone()?,
-                    dir,
-                    group: self.group.clone(),
-                }))
-            }),
-        };
-        self.send(Command::Create(Box::new(spec), place));
+        self.send_tree(Command::Create(Box::new(spec), place));
     }
 
     /// An empty pane's tile: start Shell or the agent there, in the group's folder.
@@ -1408,10 +1420,12 @@ impl Workspace {
                     .and_then(|p| self.skipper_start_item(p));
                 let index = match (lead, index) {
                     (Some(item), 0) => {
-                        if !item.disabled
-                            && let crate::ui::Act::SkipperStart(scope) = item.act
-                        {
-                            self.start_skipper(&scope, cx);
+                        if !item.disabled {
+                            match item.act {
+                                crate::ui::Act::SkipperStart(scope) => self.start_skipper(&scope, cx),
+                                crate::ui::Act::Show(id) if self.find(&id).is_some() => self.show_session(&id),
+                                _ => self.error = Some("Skipper unavailable".into()),
+                            }
                         }
                         return;
                     }
@@ -1603,7 +1617,9 @@ fn main() -> anyhow::Result<()> {
                         cx,
                     ))),
                     titlebar: Some(TitlebarOptions {
-                        title: Some(if live { "Skiff live" } else { "Skiff" }.into()),
+                        title: Some(if live && launch::tree_writes() {
+                            "Skiff live (tree writes enabled)"
+                        } else if live { "Skiff live" } else { "Skiff" }.into()),
                         ..Default::default()
                     }),
                     // The system's own title bar and edges where it has them. Where
