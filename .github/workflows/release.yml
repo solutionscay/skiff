@@ -41,11 +41,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - id: select
         name: Match selected versions and verify draft tags
         env:
+          FORCED: ${{ github.event.forced == true }}
           TARGET: ${{ inputs.target }}
           MODE: ${{ inputs.mode }}
         shell: python
@@ -63,6 +65,8 @@ jobs:
 
           env = os.environ
           push = env["GITHUB_EVENT_NAME"] == "push"
+          if env["GITHUB_EVENT_NAME"] not in ("push", "workflow_dispatch") or env["FORCED"] != "false":
+              raise SystemExit("Unsupported release event or forced tag update")
           ref = env["GITHUB_REF_NAME"]
           if push:
               mode = "draft"
@@ -93,22 +97,22 @@ jobs:
           selected = set(tags.values())
           if push and selected != {ref}:
               raise SystemExit("Tag does not match the component version")
-          if mode == "draft":
-              if env["GITHUB_REPOSITORY"] != "solutionscay/skiff":
-                  raise SystemExit("Drafts require the upstream repository")
-              if env["GITHUB_REF"] != "refs/heads/main" and not (
-                  selected == {ref} and env["GITHUB_REF"] == f"refs/tags/{ref}"
-              ):
-                  raise SystemExit("Run drafts from main or the selected release tag")
+          if mode == "draft" or "gpui" in tags:
+              main = env["GITHUB_REF"] == "refs/heads/main" and not push
+              tagged = selected == {ref} and env["GITHUB_REF"] == f"refs/tags/{ref}"
+              if env["GITHUB_REPOSITORY"] != "solutionscay/skiff" or not (main or tagged):
+                  raise SystemExit("Signing requires upstream main or the selected component tag on main history")
               if subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() != env["GITHUB_SHA"]:
                   raise SystemExit("Checkout does not match the workflow commit")
-              subprocess.run(["git", "merge-base", "--is-ancestor", "HEAD", "refs/remotes/origin/main"], check=True)
-              for tag in sorted(selected):
-                  sha = subprocess.check_output(["git", "rev-parse", f"refs/tags/{tag}^{{commit}}"], text=True).strip()
-                  if sha != env["GITHUB_SHA"]:
-                      raise SystemExit(f"{tag} does not point to the workflow commit")
+              if subprocess.run(["git", "merge-base", "--is-ancestor", "HEAD", "refs/remotes/origin/main"]).returncode:
+                  raise SystemExit("Signing requires a commit on upstream main history")
+              if tagged or mode == "draft":
+                  for tag in sorted(selected):
+                      sha = subprocess.check_output(["git", "rev-parse", f"refs/tags/{tag}^{{commit}}"], text=True).strip()
+                      if sha != env["GITHUB_SHA"]:
+                          raise SystemExit(f"{tag} does not point to the workflow commit")
 
-          # The reusable workflow handles GPUI. Legacy shares one draft.
+          # The GPUI draft has its own job. Legacy shares one draft.
           drafts = sorted({tag for key, tag in tags.items() if key != "gpui"})
           with open(env["GITHUB_OUTPUT"], "a") as output:
               for key, tag in tags.items():
@@ -118,28 +122,67 @@ jobs:
               print(f"installer={installer}", file=output)
               print(f"drafts={json.dumps(drafts)}", file=output)
 
-  # The caller must allow the reusable workflow's draft job. Its test jobs
-  # use contents: read and receive no inherited signing secrets.
+  # Both calls have read-only tokens. Only the draft build receives Sparkle.
   gpui-test:
-    permissions:
-      contents: write
     needs: route
     if: needs.route.outputs.gpui != '' && needs.route.outputs.mode == 'test'
+    permissions:
+      contents: read
     uses: ./.github/workflows/release-gpui.yml
     with:
       mode: test
       tag: ${{ needs.route.outputs.gpui }}
+    secrets:
+      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
 
   gpui:
     needs: route
     if: needs.route.outputs.gpui != '' && needs.route.outputs.mode == 'draft'
     permissions:
-      contents: write
+      contents: read
     uses: ./.github/workflows/release-gpui.yml
     with:
       mode: draft
       tag: ${{ needs.route.outputs.gpui }}
-    secrets: inherit
+    secrets:
+      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+
+  gpui-draft:
+    needs: [route, gpui]
+    if: needs.route.outputs.mode == 'draft' && needs.route.outputs.gpui != ''
+    env:
+      MODE: draft
+      TAG: ${{ needs.route.outputs.gpui }}
+      SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency: gpui-draft-${{ needs.route.outputs.gpui }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: gpui-*
+          merge-multiple: true
+          path: dist
+      - run: /usr/bin/python3 scripts/gpui/release.py draft dist
+        env:
+          GH_TOKEN: ${{ github.token }}
 
   # The secret must be the key whose public half the app carries.
   server-key:

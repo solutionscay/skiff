@@ -9,6 +9,24 @@ on:
       tag:
         type: string
         required: true
+    secrets:
+      APPLE_CERTIFICATE:
+        required: true
+      APPLE_CERTIFICATE_PASSWORD:
+        required: true
+      APPLE_SIGNING_IDENTITY:
+        required: true
+      APPLE_ID:
+        required: true
+      APPLE_PASSWORD:
+        required: true
+      APPLE_TEAM_ID:
+        required: true
+      SPARKLE_PRIVATE_KEY:
+        required: false
+
+permissions:
+  contents: read
 
 env:
   TAG: ${{ inputs.tag }}
@@ -27,24 +45,28 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
       # Do not execute code from the ref until its ancestry is known.
       - id: check
         shell: bash
         run: |
-          [[ "${{ github.event.forced == true || github.event.deleted == true }}" == false ]]
-          [[ "$TAG" =~ ^gpui-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          reject() { echo "::error::GPUI signing requires upstream main or a matching GPUI tag on main history."; exit 1; }
+          [[ "$GITHUB_REPOSITORY" == solutionscay/skiff ]] || reject
+          [[ "${{ github.event.forced == true || github.event.deleted == true }}" == false ]] || reject
+          [[ "$TAG" =~ ^gpui-v[0-9]+\.[0-9]+\.[0-9]+$ ]] || reject
           case "$GITHUB_EVENT_NAME/$MODE/$GITHUB_REF" in
-            workflow_dispatch/test/refs/heads/*|workflow_dispatch/test/refs/tags/"$TAG") ;;
-            workflow_dispatch/draft/refs/heads/main|push/draft/refs/tags/"$TAG"|workflow_dispatch/draft/refs/tags/"$TAG")
-              [[ "$GITHUB_REPOSITORY" == solutionscay/skiff ]]
-              git merge-base --is-ancestor HEAD refs/remotes/origin/main
-              [[ -n "$SPARKLE_PUBLIC_KEY" ]]
-              ;;
-            *) exit 1 ;;
+            workflow_dispatch/test/refs/heads/main|workflow_dispatch/draft/refs/heads/main) ;;
+            workflow_dispatch/test/refs/tags/"$TAG"|workflow_dispatch/draft/refs/tags/"$TAG"|push/draft/refs/tags/"$TAG")
+              [[ "$(git rev-parse "refs/tags/$TAG^{commit}")" == "$GITHUB_SHA" ]] || reject ;;
+            *) reject ;;
           esac
-          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || reject
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main || reject
+          if [[ "$MODE" == draft ]]; then
+            : "${SPARKLE_PUBLIC_KEY:?Missing Sparkle public key}"
+          fi
           python3 scripts/gpui/release.py check
           echo "version=${TAG#gpui-v}" >> "$GITHUB_OUTPUT"
       - name: Check release order before signing
@@ -116,10 +138,7 @@ jobs:
           name: gpui-linux-x86_64
           path: linux
       - run: python3 scripts/gpui/release.py check-linux linux
-      - if: inputs.mode == 'test'
-        run: bash apps/gpui/macos/package.sh "$PWD/target/release" "$PWD/mac" "$VERSION" "$MODE"
-      - name: Sign and notarize
-        if: inputs.mode == 'draft'
+      - name: Sign with Developer ID and notarize the app and disk image
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -127,10 +146,10 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+          SPARKLE_PRIVATE_KEY: ${{ inputs.mode == 'draft' && secrets.SPARKLE_PRIVATE_KEY || '' }}
         run: |
           : "${APPLE_CERTIFICATE:?}" "${APPLE_CERTIFICATE_PASSWORD:?}" "${APPLE_SIGNING_IDENTITY:?}"
-          : "${APPLE_ID:?}" "${APPLE_PASSWORD:?}" "${APPLE_TEAM_ID:?}" "${SPARKLE_PRIVATE_KEY:?}"
+          : "${APPLE_ID:?}" "${APPLE_PASSWORD:?}" "${APPLE_TEAM_ID:?}"
           bash apps/gpui/macos/package.sh "$PWD/target/release" "$PWD/mac" "$VERSION" "$MODE"
       - name: Sign the Linux manifest
         if: inputs.mode == 'draft'
@@ -142,7 +161,11 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: gpui-macos-aarch64
-          path: mac/*
+          path: |
+            mac/skiff-gpui-${{ env.VERSION }}-macos-aarch64.dmg
+            mac/skiff-gpui-${{ env.VERSION }}-macos-aarch64.zip
+            mac/appcast.xml
+            mac/latest-gpui.json.sig
           if-no-files-found: error
 
   validate:
@@ -161,25 +184,3 @@ jobs:
           merge-multiple: true
           path: dist
       - run: /usr/bin/python3 scripts/gpui/release.py validate dist
-
-  draft:
-    if: inputs.mode == 'draft'
-    needs: validate
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    concurrency: gpui-draft-${{ inputs.tag }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: gpui-*
-          merge-multiple: true
-          path: dist
-      - run: /usr/bin/python3 scripts/gpui/release.py draft dist
-        env:
-          GH_TOKEN: ${{ github.token }}

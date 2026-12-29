@@ -1,8 +1,11 @@
 #!/bin/bash
-# Run only in a trusted macOS release job. Only draft uses credentials. Neither mode publishes anything.
+# Run only in a trusted macOS release job. Both modes require Developer ID and notarization.
 set +x
 set -euo pipefail
 umask 077
+# Keep credentials out of child processes, including tools used for staging.
+export -n APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY \
+    APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID SPARKLE_PRIVATE_KEY
 here=$(cd "$(dirname "$0")" && pwd)
 source "$here/sparkle.sh"
 [[ $# == 4 && ( $4 == test || $4 == draft ) ]] ||
@@ -12,14 +15,13 @@ bins=$1 out=$2 version=$3 mode=$4
 [[ $version == "$(sed -n 's/^version = "\(.*\)"$/\1/p' "$here/../Cargo.toml")" ]] ||
     fail "Version differs from the GPUI package"
 [[ $(uname -s) == Darwin && $(uname -m) == arm64 ]] || fail "Run on Apple Silicon"
+for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY \
+            APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+    [[ -n ${!name:-} ]] || fail "Missing $name"
+done
+[[ $APPLE_SIGNING_IDENTITY == "Developer ID Application: "* ]] ||
+    fail "Expected a Developer ID Application identity"
 if [[ $mode == draft ]]; then
-    for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY \
-                APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
-        [[ -n ${!name:-} ]] || fail "Missing $name"
-        export -n "$name"
-    done
-    [[ $APPLE_SIGNING_IDENTITY == "Developer ID Application: "* ]] ||
-        fail "Expected a Developer ID Application identity"
     require_sparkle
 fi
 
@@ -55,15 +57,9 @@ import_identity() {
         -T /usr/bin/codesign || return 1
     security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain"
 }
-if [[ $mode == draft ]]; then
-    import_identity >/dev/null 2>&1 || fail "Developer ID import failed"
-    unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD
-fi
+import_identity >/dev/null 2>&1 || fail "Developer ID import failed"
+unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD
 sign() {
-    if [[ $mode == test ]]; then
-        codesign --force --options runtime --sign - "$@"
-        return
-    fi
     codesign --force --timestamp --options runtime --keychain "$keychain" \
         --sign "$APPLE_SIGNING_IDENTITY" "$@" >/dev/null 2>&1 || fail "Developer ID signing failed"
 }
@@ -100,15 +96,13 @@ done
 sign "$framework"
 sign "$app"
 codesign --verify --deep --strict "$app"
-if [[ $mode == draft ]]; then
-    codesign -dv --verbose=4 "$app" 2>&1 | grep -Fx "TeamIdentifier=$APPLE_TEAM_ID" >/dev/null ||
-        fail "Unexpected signing team"
+codesign -dv --verbose=4 "$app" 2>&1 | grep -Fx "TeamIdentifier=$APPLE_TEAM_ID" >/dev/null ||
+    fail "Unexpected signing team"
 
-    # Submit the app first. Both distribution formats must carry its stapled ticket.
-    ditto -c -k --keepParent "$app" "$work/submit.zip"
-    notarize "$work/submit.zip" "$app"
-    spctl --assess --type execute "$app" >/dev/null 2>&1 || fail "Gatekeeper rejected the app"
-fi
+# Submit the app first. Both distribution formats must carry its stapled ticket.
+ditto -c -k --keepParent "$app" "$work/submit.zip"
+notarize "$work/submit.zip" "$app"
+spctl --assess --type execute "$app" >/dev/null 2>&1 || fail "Gatekeeper rejected the app"
 zip=$work/$stem.zip
 dmg=$work/$stem.dmg
 ditto -c -k --keepParent "$app" "$zip"
@@ -120,10 +114,10 @@ fi
 ln -s /Applications "$work/disk/Applications"
 hdiutil create -quiet -volname 'Skiff GPUI' -srcfolder "$work/disk" -format UDZO "$dmg"
 sign "$dmg"
-if [[ $mode == draft ]]; then
-    notarize "$dmg" "$dmg"
-fi
+notarize "$dmg" "$dmg"
 codesign --verify --strict "$dmg"
+spctl --assess --type open --context context:primary-signature "$dmg" >/dev/null 2>&1 ||
+    fail "Gatekeeper rejected the disk image"
 mv "$zip" "$dmg" "$out/"
 if [[ $mode == draft ]]; then
     mv "$work/appcast.xml" "$out/"

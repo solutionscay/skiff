@@ -5,21 +5,23 @@ Apple Silicon macOS runner with Xcode. Use the version in `apps/gpui/Cargo.toml`
 Supply arm64 executables named `skiff-gpui`, `skiff`, `skiffd` and `skiff-host`.
 They share `Skiff GPUI.app/Contents/MacOS` so helper lookup works from Finder.
 
-Both modes write `skiff-gpui-X.Y.Z-macos-aarch64.dmg` and the matching ZIP.
-The scripts never publish assets.
+Both modes require a Developer ID Application identity and hardened runtime.
+The job signs the app and its helpers. It submits the app to Apple and staples
+the ticket before creating the ZIP and disk image. It then signs, notarizes
+and staples the disk image. Both Gatekeeper checks must pass before upload.
 
-- `test` uses ad hoc signatures, the bundle ID `com.solutionscay.skiff.gpui.test`
-  and no feed. Keep these artifacts in CI.
-- `draft` uses `com.solutionscay.skiff.gpui`. It requires Developer ID signing,
-  hardened runtime, Apple notarization and stapling. The ZIP contains the
-  stapled app. The DMG also has its own ticket. The script writes
-  `appcast.xml` with a Sparkle Ed25519 signature over the final ZIP.
+- `test` uploads the DMG and ZIP as workflow artifacts. The bundle ID is
+  `com.solutionscay.skiff.gpui.test`. The app has no update feed.
+- `draft` uses `com.solutionscay.skiff.gpui`. It also writes `appcast.xml`
+  with a Sparkle Ed25519 signature over the final ZIP.
 
-Use an isolated trusted release runner for drafts. Supply the Tauri settings
+Run either mode on upstream `main` or a matching GPUI tag on its history.
+Only the packaging step receives the Apple secrets
 `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`,
-`APPLE_ID`, `APPLE_PASSWORD` and `APPLE_TEAM_ID` through the signing step.
-Use the repository variable `SPARKLE_PUBLIC_KEY` and step secret
-`SPARKLE_PRIVATE_KEY` for both signing scripts. Keep the key pair stable.
+`APPLE_ID`, `APPLE_PASSWORD` and `APPLE_TEAM_ID`. Missing credentials stop the job.
+
+Drafts also require the repository variable `SPARKLE_PUBLIC_KEY` and the
+step secret `SPARKLE_PRIVATE_KEY` for both signing scripts. Keep the key pair stable.
 The scripts fetch Sparkle 2 from the upstream release and check its SHA-256
 against the GitHub release asset digest. This trusts the upstream release.
 
@@ -37,9 +39,9 @@ explicit publication.
 
 1. Run the test job on Apple Silicon. Check both archives, the icon and helper
    lookup in an isolated account with a private daemon.
-2. In a trusted draft job, verify the upstream SDK layout, nested signatures,
+2. In both modes, verify the upstream SDK layout, nested signatures,
    notarization results and tickets. Check Gatekeeper on each extracted app.
-3. Verify the ZIP and manifest signatures against the configured public key.
+3. In draft mode, verify the ZIP and manifest signatures against the configured public key.
    Check rejection after a byte change on disposable copies.
 4. On an isolated Mac, check a manual update and a scheduled update from a
    previous signed build. Confirm relaunch and that Tauri remains separate.

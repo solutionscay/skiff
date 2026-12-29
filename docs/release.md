@@ -135,9 +135,17 @@ gh workflow run release.yml --ref main -f target=all -f mode=draft
 ```
 
 An `all` draft uses the installer from the same build. Publish the server first.
+GPUI tests require upstream `main` or a matching `gpui-vX.Y.Z` tag on its
+history. Run `both` and `all` on `main`. The first Mac test requires the same
+[Apple signing credentials](../apps/gpui/macos/README.md) as a draft.
+It uploads a notarized DMG and a ZIP of the stapled app. The test app uses
+a separate bundle ID and has no update feed.
+
 The dispatcher calls `release-gpui.yml` with string inputs `mode` and
-`tag=gpui-vX.Y.Z`. Only the draft call inherits secrets. No workflow publishes
-a versioned draft.
+`tag=gpui-vX.Y.Z`. Both calls have read access and pass the Apple secrets by
+name. Only the draft call passes the Sparkle signing secret. The separate
+`gpui-draft` job in `release.yml` needs write access to create a draft
+after validation. No workflow publishes a versioned draft.
 
 ## GPUI feeds
 
