@@ -12,6 +12,7 @@ mod find;
 mod fleet;
 mod glass;
 mod hosts;
+mod i18n;
 mod icons;
 mod input;
 mod inputs;
@@ -151,8 +152,10 @@ pub struct Workspace {
     pane_fonts: HashMap<String, i8>,
     /// The session shown before this one, for Back.
     previous: Option<String>,
-    /// Settings › Appearance: the time zone, the clock, the menu layout as
+    /// Settings › Appearance: the language, time zone, clock, menu layout as
     /// set and as this window took it, and the glass as set.
+    language_set: Option<String>,
+    language_saving: bool,
     time_zone: Option<String>,
     clock: Option<String>,
     menu_set: Option<String>,
@@ -327,6 +330,7 @@ impl Workspace {
         let look = skiff_core::config::client::load()
             .map(|c| c.appearance)
             .unwrap_or_default();
+        i18n::init(look.language.as_deref());
         timeset::apply(look.time_zone.as_deref(), look.clock.as_deref());
         // The person's own keys, from `[keys]` of client.toml.
         keys::init(
@@ -497,6 +501,8 @@ impl Workspace {
                 .and_then(|text| serde_json::from_str(&text).ok())
                 .unwrap_or_default(),
             previous: None,
+            language_set: look.language.clone(),
+            language_saving: false,
             time_zone: look.time_zone.clone(),
             clock: look.clock.clone(),
             menu_set: look.menu_layout.clone(),

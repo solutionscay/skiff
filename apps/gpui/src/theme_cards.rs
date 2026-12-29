@@ -12,6 +12,7 @@ use gpui::{
 };
 use skiff_core::theme::{ColorFamily, TerminalTheme};
 
+use crate::i18n::{tn, tr};
 use crate::{
     Workspace,
     theme::{Tokens, hex, mix},
@@ -123,6 +124,22 @@ fn oklab_lightness(c: u32) -> f64 {
     0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s
 }
 
+pub fn family_name(family: &str) -> &'static str {
+    match family {
+        "Neutral" => tr("family.Neutral"),
+        "Beige" => tr("family.Beige"),
+        "Red" => tr("family.Red"),
+        "Orange" => tr("family.Orange"),
+        "Yellow" => tr("family.Yellow"),
+        "Green" => tr("family.Green"),
+        "Cyan" => tr("family.Cyan"),
+        "Blue" => tr("family.Blue"),
+        "Purple" => tr("family.Purple"),
+        "Pink" => tr("family.Pink"),
+        _ => tr("family.Unclassified"),
+    }
+}
+
 fn family_of(t: &TerminalTheme) -> &'static str {
     match &t.color_family {
         Some(ColorFamily::Neutral) => "Neutral",
@@ -160,7 +177,7 @@ pub fn card_of(t: &TerminalTheme) -> Card {
         name: t.name.clone(),
         family,
         mode,
-        text: format!("{} {family}", t.name).to_lowercase(),
+        text: format!("{} {family} {}", t.name, family_name(family)).to_lowercase(),
         signature: t.main_color.as_deref().and_then(hex).unwrap_or(ground),
         bg,
         side: mix(bg, ground, 0.06),
@@ -176,10 +193,7 @@ pub fn card_of(t: &TerminalTheme) -> Card {
 
 /// `theme.count`: how many cards the filter shows.
 pub fn count_words(shown: usize, total: usize) -> String {
-    format!(
-        "{shown} of {total} theme{}",
-        if total == 1 { "" } else { "s" }
-    )
+    tn("theme.count", total, &[("n", &shown.to_string())])
 }
 
 /// `.tc-preview`: a sidebar and a few terminal lines in the theme's colors.
@@ -327,7 +341,7 @@ pub fn card_face(c: &Card, label: &str, badge: &str, on: bool, place: Place, t: 
                     .text_size(px(11.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(if dialog { t.text } else { t.text_2 }))
-                    .child("✓ Active"),
+                    .child(tr("theme.active")),
             )
         });
     let face = div()
@@ -392,7 +406,7 @@ pub fn word_button(b: Button, id: &str, word: &str, on: bool, pad: f32, height: 
 
 /// `.tc-swatch`: the swatch of one color family. Selected: a ring inside it.
 pub fn swatch_button(b: Button, family: &'static str, color: u32, on: bool, t: Tokens) -> Button {
-    b.accessibility_label(family)
+    b.accessibility_label(family_name(family))
         .selected(on)
         .size(px(20.))
         .flex_none()
@@ -463,7 +477,7 @@ impl Workspace {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some("Import theme files".into()),
+            prompt: Some(tr("theme.importTitle").into()),
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(picked))) = paths.await else {

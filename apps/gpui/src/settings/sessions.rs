@@ -32,6 +32,7 @@ use super::{
     kit::{Btn, Col},
     stops::{At, Kind},
 };
+use crate::i18n::{fill, tn, tr};
 use crate::{
     Workspace, base_name,
     daemon::Command,
@@ -49,7 +50,7 @@ pub const ROWS: &str = "ses-rows";
 const NAMES_SHOWN: usize = 5;
 
 /// A column head that sorts.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum SortKey {
     State,
     Session,
@@ -274,16 +275,25 @@ fn age(at: u64, zero: bool, now: u64) -> String {
     let seconds = now.saturating_sub(at) / 1000;
     if seconds < 60 {
         if zero {
-            "0m".to_owned()
+            fill(tr("activity.minutes"), &[("n", "0")])
         } else {
-            "now".to_owned()
+            tr("activity.now").to_owned()
         }
     } else if seconds < 3600 {
-        format!("{}m", seconds / 60)
+        fill(
+            tr("activity.minutes"),
+            &[("n", &(seconds / 60).to_string())],
+        )
     } else if seconds < 86400 {
-        format!("{}h", seconds / 3600)
+        fill(
+            tr("activity.hours"),
+            &[("n", &(seconds / 3600).to_string())],
+        )
     } else {
-        format!("{}d", seconds / 86400)
+        fill(
+            tr("activity.days"),
+            &[("n", &(seconds / 86400).to_string())],
+        )
     }
 }
 
@@ -298,10 +308,10 @@ fn state_rank(s: &SessionInfo) -> u64 {
 
 fn state_word(state: SessionState) -> &'static str {
     match state {
-        SessionState::Working => "working",
-        SessionState::Waiting => "waiting",
-        SessionState::Idle => "idle",
-        SessionState::Done => "done",
+        SessionState::Working => tr("state.working"),
+        SessionState::Waiting => tr("state.waiting"),
+        SessionState::Idle => tr("state.idle"),
+        SessionState::Done => tr("state.done"),
     }
 }
 
@@ -501,7 +511,7 @@ impl Workspace {
         }
         let is = |i: Option<usize>| i.is_some_and(|i| self.screens[i].info.id == s.id);
         if s.coordinator && is(self.admiral()) {
-            return ("Skiff agent".to_owned(), false, shut);
+            return (tr("activity.skiffAgent").to_owned(), false, shut);
         }
         if let Some(scope) = s.skipper.as_deref() {
             let fleet = scope.strip_prefix("fleet:");
@@ -516,12 +526,16 @@ impl Workspace {
                 return (fleet.unwrap_or(scope).to_owned(), false, shut);
             }
             if !s.coordinator {
-                return ("owner missing".to_owned(), true, shut);
+                return (tr("activity.ownerMissing").to_owned(), true, shut);
             }
         }
         match shut {
-            Some(name) => (format!("closed: {name}"), true, Some(name)),
-            None => ("no project".to_owned(), true, None),
+            Some(name) => (
+                fill(tr("activity.closed"), &[("name", &name)]),
+                true,
+                Some(name),
+            ),
+            None => (tr("activity.noProject").to_owned(), true, None),
         }
     }
 
@@ -661,23 +675,26 @@ impl Workspace {
         let names: Vec<&str> = picked.iter().map(|p| p.1.as_str()).collect();
         let (body, action) = if n == 1 {
             (
-                format!("Kills {}.\nUnsaved work in its terminal is lost.", names[0]),
-                "Sink session".to_owned(),
+                fill(tr("sink.bodyOne"), &[("name", names[0])]),
+                tr("sink.actionOne").to_owned(),
             )
         } else {
             let list = if n <= NAMES_SHOWN {
-                format!("Kills {n} sessions:\n{}", names.join("\n"))
+                fill(
+                    tr("sink.listNames"),
+                    &[("n", &n.to_string()), ("names", &names.join("\n"))],
+                )
             } else {
-                format!("Kills {n} sessions.")
+                fill(tr("sink.listCount"), &[("n", &n.to_string())])
             };
             (
-                format!("{list}\nUnsaved work in their terminals is lost."),
-                format!("Sink {n} sessions"),
+                format!("{list}\n{}", tr("sink.lost")),
+                tn("sink.action", n, &[]),
             )
         };
         let ids: Vec<&str> = picked.iter().map(|p| p.0.as_str()).collect();
         self.confirm = Some(Confirm {
-            title: "Abandon Ship".to_owned(),
+            title: tr("sink.title").to_owned(),
             body,
             action,
             act: Act::Pick(SINK.to_owned(), ids.join("\n")),
@@ -716,7 +733,7 @@ impl Workspace {
     /// The page: its head, the skiffd line, the column heads, then one row for each session.
     pub fn page_sessions(&self, window: &Window, cx: &Context<Self>) -> Vec<AnyElement> {
         let t = self.tokens;
-        let mut page = vec![self.set_head("Sessions", Vec::new(), cx)];
+        let mut page = vec![self.set_head(tr("settings.tab.activity"), Vec::new(), cx)];
         let Some(state) = self.settings.as_ref().map(|s| &s.sessions) else {
             return page;
         };
@@ -766,7 +783,11 @@ impl Workspace {
             .map_or("—".to_owned(), |m| bytes(m.memory_bytes));
         let count = state.list.len();
         let span = |text: String| div().flex_none().ml(px(24.)).child(text);
-        let word = if n > 1 { "Sink Selected…" } else { "Sink…" };
+        let word = if n > 1 {
+            tr("sink.selected")
+        } else {
+            tr("sink.one")
+        };
         // Sink kills the selected sessions. It asks first.
         let sink = self
             .set_btn(
@@ -799,16 +820,12 @@ impl Workspace {
                 } else {
                     format!("skiffd {version}")
                 }))
-                .child(span(format!("Up {up}")))
-                .child(span(if count == 1 {
-                    "1 session".to_owned()
-                } else {
-                    format!("{count} sessions")
-                }))
-                .child(span(format!("Memory {memory}")))
+                .child(span(fill(tr("activity.up"), &[("time", &up)])))
+                .child(span(tn("palette.sessions", count, &[])))
+                .child(span(fill(tr("activity.memory"), &[("size", &memory)])))
                 .child(div().flex_1())
                 .child(div().flex_none().text_color(rgb(t.text_3)).child(if n > 0 {
-                    format!("{n} selected")
+                    fill(tr("sink.picked"), &[("n", &n.to_string())])
                 } else {
                     String::new()
                 }))
@@ -840,9 +857,21 @@ impl Workspace {
             .map(|r| text_w(window, &r.program, 12., plain))
             .fold(0., f32::max);
         let cols = [
-            Col::W(fit(head_w("State", SortKey::State), state_w, 120.)),
-            Col::W(fit(head_w("Session", SortKey::Session), name_w, 300.)),
-            Col::W(fit(head_w("Program", SortKey::Program), program_w, 140.)),
+            Col::W(fit(
+                head_w(tr("activity.colState"), SortKey::State),
+                state_w,
+                120.,
+            )),
+            Col::W(fit(
+                head_w(tr("activity.colSession"), SortKey::Session),
+                name_w,
+                300.,
+            )),
+            Col::W(fit(
+                head_w(tr("activity.colProgram"), SortKey::Program),
+                program_w,
+                140.,
+            )),
             Col::Grow,
             Col::Grow,
             Col::W(80.),
@@ -852,14 +881,14 @@ impl Workspace {
 
         // A head that sorts: a click sorts by it, and again reverses.
         let heads: [(&'static str, Option<SortKey>, bool); 8] = [
-            ("State", Some(SortKey::State), false),
-            ("Session", Some(SortKey::Session), false),
-            ("Program", Some(SortKey::Program), false),
-            ("Workspace", Some(SortKey::Workspace), false),
-            ("Folder", Some(SortKey::Folder), false),
-            ("Out", Some(SortKey::Out), true),
-            ("Age", Some(SortKey::Age), true),
-            ("Actions", None, false),
+            (tr("activity.colState"), Some(SortKey::State), false),
+            (tr("activity.colSession"), Some(SortKey::Session), false),
+            (tr("activity.colProgram"), Some(SortKey::Program), false),
+            (tr("activity.colWorkspace"), Some(SortKey::Workspace), false),
+            (tr("activity.colFolder"), Some(SortKey::Folder), false),
+            (tr("activity.colOut"), Some(SortKey::Out), true),
+            (tr("activity.colAge"), Some(SortKey::Age), true),
+            (tr("activity.colActions"), None, false),
         ];
         let head_cells: Vec<AnyElement> = heads
             .into_iter()
@@ -879,7 +908,7 @@ impl Workspace {
                     }
                     cx.notify();
                 });
-                self.stop_btn(format!("ses-sort:{label}"), Some(run), (0., 0.), cx)
+                self.stop_btn(format!("ses-sort:{key:?}"), Some(run), (0., 0.), cx)
                     .size_full()
                     .justify_start()
                     .gap(px(4.))
@@ -929,8 +958,11 @@ impl Workspace {
         };
         if rows.is_empty() {
             page.push(
-                self.set_row(&[Col::Grow], vec![cell("No sessions".to_owned(), false)])
-                    .into_any_element(),
+                self.set_row(
+                    &[Col::Grow],
+                    vec![cell(tr("activity.none").to_owned(), false)],
+                )
+                .into_any_element(),
             );
         }
         for r in &rows {
@@ -966,7 +998,7 @@ impl Workspace {
             let reveal = self
                 .quiet_btn(
                     format!("ses-reveal:{id}"),
-                    div().child("Reveal").into_any_element(),
+                    div().child(tr("activity.reveal")).into_any_element(),
                     can.then(|| {
                         Self::press(cx, move |this, _, window, cx| {
                             cx.stop_propagation();

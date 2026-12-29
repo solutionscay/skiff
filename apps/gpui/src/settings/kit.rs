@@ -141,7 +141,7 @@ impl Workspace {
         let view = cx.entity();
         Button::new("set-x")
             .when_some(handle, |b, h| b.track_focus(&h))
-            .accessibility_label("Close settings")
+            .accessibility_label(crate::i18n::tr("settings.close"))
             .relative()
             .ml(px(4.))
             .px(px(6.))

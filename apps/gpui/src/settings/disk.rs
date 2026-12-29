@@ -28,6 +28,7 @@ use skiff_core::{
 };
 
 use super::{kit::Btn, stops};
+use crate::i18n::{fill, plural, tr};
 use crate::{
     Workspace, icons,
     tree::rgba_of,
@@ -50,9 +51,6 @@ const PRUNE_DAYS: [u32; 5] = [7, 14, 30, 60, 90];
 
 /// The ledger's files in the agent folder's top level: the tree counts them in the folder's size.
 const LEDGER_FILES: [&str; 3] = ["ledger.db", "ledger.db-wal", "ledger.db-shm"];
-
-/// `disk.noDaemon`: a flush with no session list.
-const NO_DAEMON: &str = "Skiff cannot reach skiffd. A flush needs the session list.";
 
 /// The grid of every table of the page, as `grid-template-columns` gives it:
 /// `1.3fr 96px 120px 1fr 160px`. Each column: its share of the free room, and its fixed width.
@@ -173,26 +171,26 @@ fn num(n: u64) -> String {
 }
 
 /// A plural line: "1 file", "1,204 files".
-fn many(n: u64, one: &str, other: &str) -> String {
-    format!("{} {}", num(n), if n == 1 { one } else { other })
+fn many(n: u64, key: &str) -> String {
+    fill(plural(key, n), &[("count", &num(n))])
 }
 
 fn files(n: u64) -> String {
-    many(n, "file", "files")
+    many(n, "disk.files")
 }
 
 fn days(n: u32) -> String {
-    many(u64::from(n), "day", "days")
+    many(u64::from(n), "disk.days")
 }
 
 fn rows_words(n: u64) -> String {
-    many(n, "row", "rows")
+    many(n, "disk.rows")
 }
 
 /// The words of a Kept picker's value.
 fn kept_words(d: u32) -> String {
     if d == 0 {
-        "Keep all".to_owned()
+        tr("disk.keepAll").to_owned()
     } else {
         days(d)
     }
@@ -207,7 +205,7 @@ fn day_options(value: u32, choices: &[u32], keep_all: bool) -> Vec<(String, Stri
     list.sort_unstable();
     let mut out = Vec::new();
     if keep_all {
-        out.push(("0".to_owned(), "Keep all".to_owned()));
+        out.push(("0".to_owned(), tr("disk.keepAll").to_owned()));
     }
     out.extend(list.into_iter().map(|d| (d.to_string(), days(d))));
     out
@@ -218,20 +216,20 @@ fn ago(t: i64, now: i64) -> String {
     let round = |x: f64| (x + 0.5).floor() as i64;
     let m = round((now - t) as f64 / 60.).max(1);
     if m < 60 {
-        format!("{m} min ago")
+        many(m as u64, "disk.agoMin")
     } else if m < 48 * 60 {
-        format!("{} h ago", round(m as f64 / 60.))
+        many(round(m as f64 / 60.) as u64, "disk.agoHours")
     } else {
-        format!("{} days ago", round(m as f64 / 1440.))
+        many(round(m as f64 / 1440.) as u64, "disk.agoDays")
     }
 }
 
 fn word(k: Kind) -> &'static str {
     match k {
-        Kind::Use => "In use",
-        Kind::Held => "Held",
-        Kind::Prot => "Protected",
-        Kind::Stale => "Stale",
+        Kind::Use => tr("disk.kind.use"),
+        Kind::Held => tr("disk.kind.held"),
+        Kind::Prot => tr("disk.kind.prot"),
+        Kind::Stale => tr("disk.kind.stale"),
     }
 }
 
@@ -247,24 +245,24 @@ fn mark_of(k: Kind) -> Mark {
 /// The reason code of a verdict, in words.
 fn why(code: &str) -> &str {
     match code {
-        "done" => "done",
-        "no-folder" => "no work folder",
-        "image" => "cached file",
-        "clean-checkout" => "clean worktree",
-        "working" => "working",
-        "open" => "open task",
-        "plan-open" => "plan open",
-        "pane-working" => "pane working",
-        "pane" => "pane",
-        "skiff-file" => "Skiff file",
-        "pinned" => "pinned",
-        "unreadable" => "unreadable",
-        "dirty" => "dirty worktree",
-        "ahead" => "worktree ahead",
-        "no-upstream" => "no upstream",
-        "checkout" => "git checkout unknown",
-        "no-daemon" => "skiffd did not answer",
-        "no-ledger" => "ledger unreadable",
+        "done" => tr("disk.why.done"),
+        "no-folder" => tr("disk.why.noFolder"),
+        "image" => tr("disk.why.image"),
+        "clean-checkout" => tr("disk.why.cleanCheckout"),
+        "working" => tr("disk.why.working"),
+        "open" => tr("disk.why.open"),
+        "plan-open" => tr("disk.why.planOpen"),
+        "pane-working" => tr("disk.why.paneWorking"),
+        "pane" => tr("disk.why.pane"),
+        "skiff-file" => tr("disk.why.skiffFile"),
+        "pinned" => tr("disk.why.pinned"),
+        "unreadable" => tr("disk.why.unreadable"),
+        "dirty" => tr("disk.why.dirty"),
+        "ahead" => tr("disk.why.ahead"),
+        "no-upstream" => tr("disk.why.noUpstream"),
+        "checkout" => tr("disk.why.checkout"),
+        "no-daemon" => tr("disk.why.noDaemon"),
+        "no-ledger" => tr("disk.why.noLedger"),
         other => other,
     }
 }
@@ -272,7 +270,7 @@ fn why(code: &str) -> &str {
 /// "Stale · done", "In use · changed 4 min ago".
 fn verdict_text(v: &Verdict, now: i64) -> String {
     let reason = match v.changed {
-        Some(at) if v.why == "changed" => format!("changed {}", ago(at, now)),
+        Some(at) if v.why == "changed" => fill(tr("disk.changedAgo"), &[("ago", &ago(at, now))]),
         _ => why(v.why).to_owned(),
     };
     format!("{} · {reason}", word(v.kind))
@@ -282,9 +280,9 @@ fn verdict_text(v: &Verdict, now: i64) -> String {
 fn group_name(v: &Verdict) -> String {
     if v.why == "changed" {
         return if v.kind == Kind::Use {
-            "In use · changed in the last 15 min".to_owned()
+            tr("disk.group.useChanged").to_owned()
         } else {
-            "Held · changed in the last 24 h".to_owned()
+            tr("disk.group.heldChanged").to_owned()
         };
     }
     format!("{} · {}", word(v.kind), why(v.why))
@@ -529,7 +527,7 @@ fn weigh(n: &mut Node, now: i64, out: &mut HashMap<String, Info>) -> Agg {
     let title = n.work.as_ref().map(|w| w.title.clone()).unwrap_or_default();
     // A row's STATE cell: one verdict, or Mixed with the count of files that stay.
     let (mark, text, label) = match a.kind {
-        None => (Mark::Stale, "Empty".to_owned(), title),
+        None => (Mark::Stale, tr("disk.empty").to_owned(), title),
         Some(k) if a.one_text => {
             let label = if !title.is_empty() {
                 title
@@ -540,7 +538,7 @@ fn weigh(n: &mut Node, now: i64, out: &mut HashMap<String, Info>) -> Agg {
             };
             (mark_of(k), a.text.clone(), label)
         }
-        _ if a.stay == 0 => (Mark::Stale, "Stale".to_owned(), title),
+        _ if a.stay == 0 => (Mark::Stale, tr("disk.kind.stale").to_owned(), title),
         Some(k) if a.stay == a.files => {
             let k = if a.one_kind {
                 k
@@ -553,24 +551,12 @@ fn weigh(n: &mut Node, now: i64, out: &mut HashMap<String, Info>) -> Agg {
             };
             (mark_of(k), word(k).to_owned(), title)
         }
-        _ => (
-            Mark::Mixed,
-            format!(
-                "Mixed · {} {}",
-                num(a.stay),
-                if a.stay == 1 {
-                    "file stays"
-                } else {
-                    "files stay"
-                }
-            ),
-            title,
-        ),
+        _ => (Mark::Mixed, many(a.stay, "disk.mixed"), title),
     };
     let idle = if a.changed > 0 {
-        format!("Changed {}", ago(a.changed, now))
+        fill(tr("disk.changedAgoCap"), &[("ago", &ago(a.changed, now))])
     } else {
-        "Nothing to flush".to_owned()
+        tr("disk.nothingToFlush").to_owned()
     };
     out.insert(
         n.path.clone(),
@@ -682,11 +668,11 @@ fn folder_row() -> Option<FolderRow> {
     let cfg = config::load().ok()?;
     let set = skipper::settings(&cfg).ok()?;
     let why = match set.folder_status.as_str() {
-        "other" => Some("Not usable: it holds other files. Choose another folder.".to_owned()),
+        "other" => Some(tr("skipper.folderOther").to_owned()),
         "refused" | "missing" => Some(
             set.folder_error
                 .clone()
-                .unwrap_or_else(|| "Refused.".to_owned()),
+                .unwrap_or_else(|| tr("skipper.refused").to_owned()),
         ),
         _ => None,
     };
@@ -763,17 +749,16 @@ fn stores_total(u: &Loaded) -> u64 {
 /// What the count does now: "Counting ~/skiff-agent…" or "Checking git worktrees: 12 of 36".
 fn phase(run: &Run) -> String {
     let Some(shown) = run.shown.get() else {
-        return "Counting…".to_owned();
+        return tr("disk.countingStart").to_owned();
     };
     let p = run.progress.now();
     if p.walked && p.repos > p.checked {
-        format!(
-            "Checking git worktrees: {} of {}",
-            num(p.checked),
-            num(p.repos)
+        fill(
+            tr("disk.checking"),
+            &[("done", &num(p.checked)), ("all", &num(p.repos))],
         )
     } else {
-        format!("Counting {shown}…")
+        fill(tr("disk.counting"), &[("folder", shown)])
     }
 }
 
@@ -795,29 +780,20 @@ fn counting_line(run: &Run) -> String {
 
 /// The status line after a flush.
 fn flushed_line(out: &Flushed) -> String {
-    let mut lines = vec![format!(
-        "Removed {}, {}.",
-        files(out.files),
-        size(out.bytes)
+    let mut lines = vec![fill(
+        tr("disk.removed"),
+        &[("files", &files(out.files)), ("size", &size(out.bytes))],
     )];
     if out.kept > 0 {
-        lines.push(format!(
-            "Kept {} that changed since the count.",
-            many(out.kept, "item", "items")
+        lines.push(fill(
+            tr("disk.kept"),
+            &[("items", &many(out.kept, "disk.items"))],
         ));
     }
     if out.rows > 0 {
-        lines.push(format!(
-            "{} {} “Result flushed”.",
-            num(out.rows),
-            if out.rows == 1 {
-                "ledger row now shows"
-            } else {
-                "ledger rows now show"
-            }
-        ));
+        lines.push(many(out.rows, "disk.rowsFlushed"));
     }
-    lines.join(" ")
+    lines.join(tr("sentence.join"))
 }
 
 impl Workspace {
@@ -1006,13 +982,16 @@ impl Workspace {
         } else {
             format!("{}/{}/", u.shown, n.path)
         };
-        let mut lines = vec![format!("In {scope}")];
-        section("Remove", &go, n, &mut lines);
-        section("Keep", &keep, n, &mut lines);
+        let mut lines = vec![fill(tr("disk.in"), &[("folder", &scope)])];
+        section(tr("disk.sectionRemove"), &go, n, &mut lines);
+        section(tr("disk.sectionKeep"), &keep, n, &mut lines);
         let confirm = Confirm {
-            title: format!("Remove {} ({})?", files(all_files), size(all_bytes)),
+            title: fill(
+                tr("disk.removeTitle"),
+                &[("files", &files(all_files)), ("size", &size(all_bytes))],
+            ),
             body: lines.join("\n"),
-            action: "Remove".to_owned(),
+            action: tr("disk.remove").to_owned(),
             act: Act::Pick(K_FLUSH.to_owned(), path.to_owned()),
         };
         self.confirm = Some(confirm);
@@ -1046,10 +1025,9 @@ impl Workspace {
             .collect();
         let all_files: u64 = go.iter().map(|x| x.files).sum();
         let all_bytes: u64 = go.iter().map(|x| x.bytes).sum();
-        s.flushing = Some(format!(
-            "Removing {} ({})…",
-            files(all_files),
-            size(all_bytes)
+        s.flushing = Some(fill(
+            tr("disk.removing"),
+            &[("files", &files(all_files)), ("size", &size(all_bytes))],
         ));
         s.removed = None;
         s.error = None;
@@ -1058,7 +1036,7 @@ impl Workspace {
             move |client| async move {
                 // The rule needs the session list.
                 let Ok(sessions) = client.list_sessions().await else {
-                    return Err(NO_DAEMON.to_owned());
+                    return Err(tr("disk.noDaemon").to_owned());
                 };
                 let run = || -> anyhow::Result<Flushed> {
                     let cfg = config::load()?;
@@ -1130,7 +1108,7 @@ impl Workspace {
         let Some((d, _)) = s.confirm.take() else {
             return;
         };
-        s.flushing = Some("Pruning the ledger…".to_owned());
+        s.flushing = Some(tr("disk.pruning").to_owned());
         s.removed = None;
         s.error = None;
         self.bg(
@@ -1141,15 +1119,7 @@ impl Workspace {
                     s.flushing = None;
                     match out {
                         Ok(rows) => {
-                            s.removed = Some(format!(
-                                "Removed {} {}.",
-                                num(rows),
-                                if rows == 1 {
-                                    "ledger row"
-                                } else {
-                                    "ledger rows"
-                                }
-                            ));
+                            s.removed = Some(many(rows, "disk.pruned"));
                         }
                         Err(e) => s.error = Some(e),
                     }
@@ -1419,10 +1389,10 @@ impl Workspace {
     ) -> AnyElement {
         // The picker's name, and the title of its list.
         let label = match key {
-            K_CACHE => "Auto flush",
-            K_LEDGER => "Ledger: kept",
-            K_LOG => "Session log: kept",
-            _ => "Prune: closed more than",
+            K_CACHE => tr("disk.auto"),
+            K_LEDGER => tr("disk.ledgerKept"),
+            K_LOG => tr("disk.sessionLogKept"),
+            _ => tr("disk.pruneAge"),
         };
         let options = day_options(value, choices, keep_all);
         self.set_picker(
@@ -1495,7 +1465,7 @@ impl Workspace {
         let mut acts = vec![
             self.set_btn(
                 "disk-prune-cancel",
-                "Cancel",
+                tr("dialog.cancel"),
                 Btn::Std,
                 Some(Self::press(cx, |this, _, _, cx| {
                     if let Some(s) = this.disk_state_mut() {
@@ -1528,7 +1498,7 @@ impl Workspace {
                 .hover(|s| s.bg(rgb(crate::theme::mix(t.danger, 0xffffff, 0.1))))
                 .text_color(rgb(t.danger_text))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child("Prune")
+                .child(tr("disk.pruneAction"))
                 .into_any_element(),
             );
         }
@@ -1537,7 +1507,7 @@ impl Workspace {
                 .px(px(12.))
                 .truncate()
                 .font_weight(FontWeight::SEMIBOLD)
-                .child("Prune ledger")
+                .child(tr("disk.pruneLedger"))
                 .into_any_element(),
             self.disk_num(rows.map(rows_words).unwrap_or_default())
                 .into_any_element(),
@@ -1559,7 +1529,7 @@ impl Workspace {
         let flush = (root_flush > 0).then(|| {
             self.disk_quiet_btn(
                 "disk-flush-all".to_owned(),
-                "Flush…",
+                tr("disk.flushButton"),
                 (!busy).then(|| {
                     Self::press(cx, |this, _, _, cx| {
                         this.disk_ask_flush("");
@@ -1571,12 +1541,12 @@ impl Workspace {
             .into_any_element()
         });
         out.push(self.disk_store_row(
-            "Work folders",
+            tr("disk.workFolders"),
             work_bytes(u),
             self.disk_days_picker(K_CACHE, u.cache_days, &DAYS, true, cx),
             vec![
-                many(u.folders, "folder", "folders"),
-                format!("{} can flush", num(u.can)),
+                many(u.folders, "disk.folders"),
+                many(u.can, "disk.canFlush"),
             ],
             flush,
         ));
@@ -1585,7 +1555,7 @@ impl Workspace {
             let prune = (l.closed > 0 && l.error.is_none()).then(|| {
                 self.disk_quiet_btn(
                     "disk-prune".to_owned(),
-                    "Prune…",
+                    tr("disk.pruneButton"),
                     (can_prune).then(|| {
                         Self::press(cx, |this, _, _, cx| {
                             this.disk_prune_open(7, cx);
@@ -1599,13 +1569,10 @@ impl Workspace {
             let counts = if l.error.is_some() {
                 Vec::new()
             } else {
-                vec![
-                    format!("{} open", num(l.open)),
-                    format!("{} closed", num(l.closed)),
-                ]
+                vec![many(l.open, "disk.open"), many(l.closed, "disk.closed")]
             };
             out.push(self.disk_store_row(
-                "Ledger",
+                tr("disk.ledger"),
                 l.bytes,
                 self.disk_days_picker(K_LEDGER, l.days, &DAYS, true, cx),
                 counts,
@@ -1617,7 +1584,7 @@ impl Workspace {
         }
         if let Some(x) = &u.session_log {
             out.push(self.disk_store_row(
-                "Session log",
+                tr("disk.sessionLog"),
                 x.bytes,
                 self.disk_days_picker(K_LOG, x.days, &DAYS, true, cx),
                 x.count.map(rows_words).into_iter().collect(),
@@ -1627,15 +1594,15 @@ impl Workspace {
         if let Some(x) = &u.event_log {
             let mut counts: Vec<String> = x
                 .count
-                .map(|n| many(n, "event", "events"))
+                .map(|n| many(n, "disk.events"))
                 .into_iter()
                 .collect();
             if x.reserve > 0 {
-                counts.push(format!("{} reserve", size(x.reserve)));
+                counts.push(fill(tr("disk.reserve"), &[("size", &size(x.reserve))]));
             }
             out.push(
                 self.disk_store_row(
-                    "Event log",
+                    tr("disk.eventLog"),
                     x.bytes + x.reserve,
                     // Kept as text: its age is not set here.
                     div()
@@ -1671,7 +1638,7 @@ impl Workspace {
                         .px(px(12.))
                         .truncate()
                         .font_weight(FontWeight::MEDIUM)
-                        .child("Folder")
+                        .child(tr("skipper.folder"))
                         .into_any_element(),
                 ),
             )
@@ -1808,9 +1775,9 @@ impl Workspace {
         // A Skipper folder whose project or fleet is gone says so in the label's place.
         let label = if u.gone.contains(&path) {
             if path.starts_with("fleets/") {
-                "Fleet removed".to_owned()
+                tr("disk.fleetGone").to_owned()
             } else {
-                "Project removed".to_owned()
+                tr("disk.projectGone").to_owned()
             }
         } else {
             info.map(|i| i.label.clone()).unwrap_or_default()
@@ -1844,7 +1811,7 @@ impl Workspace {
             acts.push(
                 self.disk_quiet_btn(
                     format!("disk-flush:{path}"),
-                    "Flush…",
+                    tr("disk.flushButton"),
                     (!busy).then(|| {
                         Self::press(cx, move |this, _, _, cx| {
                             cx.stop_propagation();
@@ -1884,7 +1851,7 @@ impl Workspace {
                         (0., 6.),
                         cx,
                     )
-                    .accessibility_label("Show in file manager")
+                    .accessibility_label(tr("menu.showInFileManager"))
                     .size(px(28.))
                     .flex_none()
                     .rounded(px(6.))
@@ -1896,7 +1863,7 @@ impl Workspace {
                             .size(px(14.))
                             .text_color(rgb(t.text)),
                     ),
-                    "Show in file manager",
+                    tr("menu.showInFileManager"),
                 )
                 .into_any_element(),
             );
@@ -1955,7 +1922,7 @@ impl Workspace {
     pub fn page_disk(&self, _window: &Window, cx: &Context<Self>) -> Vec<AnyElement> {
         let t = self.tokens;
         let Some(s) = self.disk_state() else {
-            return vec![self.set_head("Disk use", Vec::new(), cx)];
+            return vec![self.set_head(tr("settings.tab.disk"), Vec::new(), cx)];
         };
         let u = s.loaded.as_ref();
         // While it counts, the head shows the running totals. Then: every store's size.
@@ -1966,7 +1933,7 @@ impl Workspace {
         };
         let mut rows = vec![
             self.set_head(
-                "Disk use",
+                tr("settings.tab.disk"),
                 vec![
                     div()
                         .flex_none()
@@ -1977,21 +1944,37 @@ impl Workspace {
                 ],
                 cx,
             ),
-            self.disk_cols(["Name", "Size", "Kept", "Count"], false),
+            self.disk_cols(
+                [
+                    tr("disk.colName"),
+                    tr("disk.colSize"),
+                    tr("disk.colKept"),
+                    tr("disk.colCount"),
+                ],
+                false,
+            ),
         ];
         if let Some(u) = u
             && s.counting.is_none()
         {
             rows.extend(self.disk_stores(s, u, cx));
         }
-        rows.push(self.set_band("Work folders", "", Vec::new()));
+        rows.push(self.set_band(tr("disk.workFolders"), "", Vec::new()));
         if let Some(f) = &s.folder {
             rows.push(self.disk_folder_row(f));
             if let Some(why) = &f.why {
                 rows.push(self.set_error(why));
             }
         }
-        rows.push(self.disk_cols(["Name", "Size", "Can flush", "State"], true));
+        rows.push(self.disk_cols(
+            [
+                tr("disk.colName"),
+                tr("disk.colSize"),
+                tr("disk.colCanFlush"),
+                tr("disk.colState"),
+            ],
+            true,
+        ));
 
         // The tree scrolls under its column heads: the status line stays at the bottom.
         let mut tree = div().id("set-disk-tree").flex().flex_col();
@@ -2020,19 +2003,19 @@ impl Workspace {
             .flushing
             .clone()
             .or_else(|| s.removed.clone())
-            .or_else(|| nothing.then(|| "Nothing to flush.".to_owned()));
+            .or_else(|| nothing.then(|| tr("disk.nothing").to_owned()));
         let mut errors: Vec<String> = s.error.iter().cloned().collect();
         if let Some(u) = u {
             if let Some(e) = &u.usage.ledger_error {
-                errors.push(format!("Skiff cannot read the ledger: {e}"));
+                errors.push(fill(tr("disk.ledgerError"), &[("error", e)]));
             }
             if !u.usage.daemon {
-                errors.push(NO_DAEMON.to_owned());
+                errors.push(tr("disk.noDaemon").to_owned());
             }
             if u.usage.unreadable > 0 {
-                errors.push(format!(
-                    "Skiff could not read {}.",
-                    files(u.usage.unreadable)
+                errors.push(fill(
+                    tr("disk.unreadable"),
+                    &[("files", &files(u.usage.unreadable))],
                 ));
             }
         }

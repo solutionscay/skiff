@@ -28,6 +28,7 @@ use super::{
     kit::{Btn, Col},
     stops::Kind,
 };
+use crate::i18n::{fill, tn, tr};
 use crate::{
     Workspace, icons,
     inputs::Look,
@@ -59,10 +60,10 @@ fn columns(width: f32, used: bool) -> Vec<(Col, &'static str)> {
     };
     let mut cols = vec![
         (Col::W((room - agent - model).clamp(0., 300.)), "Skipper"),
-        (Col::W(agent), "Agent"),
-        (Col::W(model), "Model"),
-        (Col::W(last), "Last used"),
-        (Col::Grow, "Instructions"),
+        (Col::W(agent), tr("settings.agents.colAgent")),
+        (Col::W(model), tr("tasks.colModel")),
+        (Col::W(last), tr("skipper.colLastUsed")),
+        (Col::Grow, tr("tasks.colInstructions")),
         (Col::W(actions), ""),
     ];
     if !used {
@@ -338,15 +339,15 @@ fn goes<'a>(rows: &'a [Row], age: &str, now: u64) -> Vec<&'a Row> {
 
 fn age_label(age: &str) -> String {
     if age == "gone" {
-        "Project gone".to_owned()
+        tr("skipper.projectGone").to_owned()
     } else {
-        format!("Not used {age}+ days")
+        fill(tr("skipper.notUsedFor"), &[("count", age)])
     }
 }
 
 /// "1 Skipper", "3 Skippers".
 fn count_words(n: usize) -> String {
-    format!("{n} Skipper{}", if n == 1 { "" } else { "s" })
+    tn("skipper.count", n, &[])
 }
 
 /// `lastUsed`: "Yesterday", "15 days ago", "5 weeks ago", "3 months ago".
@@ -354,14 +355,13 @@ fn last_used(ms: Option<u64>, now: u64) -> String {
     let Some(ms) = ms.filter(|m| *m > 0) else {
         return "—".to_owned();
     };
-    let ago = |n: u64, unit: &str| format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" });
     let d = now.saturating_sub(ms) / DAY;
     match d {
-        0 => "Today".to_owned(),
-        1 => "Yesterday".to_owned(),
-        d if d < 30 => ago(d, "day"),
-        d if d < 60 => ago((d as f64 / 7.).round() as u64, "week"),
-        d => ago((d as f64 / 30.).round() as u64, "month"),
+        0 => tr("skipper.usedToday").to_owned(),
+        1 => tr("skipper.usedYesterday").to_owned(),
+        d if d < 30 => tn("skipper.usedDays", d as usize, &[]),
+        d if d < 60 => tn("skipper.usedWeeks", (d as f64 / 7.).round() as usize, &[]),
+        d => tn("skipper.usedMonths", (d as f64 / 30.).round() as usize, &[]),
     }
 }
 
@@ -540,7 +540,7 @@ impl Workspace {
         let is_model = !matches!(what, "name" | "word");
         let edit = if is_model && v.chars().any(char::is_whitespace) {
             if let Some(state) = self.skp_mut() {
-                state.error = Some("A model is one word, as in opus.".to_owned());
+                state.error = Some(tr("tasks.badModel").to_owned());
             }
             None
         } else {
@@ -658,7 +658,7 @@ impl Workspace {
             move |this, out, cx| {
                 let why = match out {
                     Ok(true) => None,
-                    Ok(false) => Some(format!("No app opens {file}.")),
+                    Ok(false) => Some(fill(tr("settings.noApp"), &[("file", &file)])),
                     Err(e) => Some(e),
                 };
                 if let Some(why) = why
@@ -675,17 +675,23 @@ impl Workspace {
     fn skp_ask_reset(&mut self, f: &FileStatus) {
         let base = f.file.rsplit('/').next().unwrap_or(&f.file);
         let who = match &f.scope {
-            Scope::Skipper => "Every Skipper reads".to_owned(),
-            Scope::Fleet(name) | Scope::Project(name) => format!("The {name} Skipper reads"),
+            Scope::Skipper => tr("settings.reset.everySkipper").to_owned(),
+            Scope::Fleet(name) | Scope::Project(name) => {
+                fill(tr("settings.reset.oneSkipper"), &[("name", name)])
+            }
         };
         self.confirm = Some(Confirm {
-            title: format!("Reset {} to the template?", f.file),
-            body: format!(
-                "Edited {} · {}. The file goes to {base}.bak. {who} it at its next start.",
-                f.modified.map(full_date).unwrap_or_default(),
-                file_size(f.size.unwrap_or(0)),
+            title: fill(tr("settings.reset.title"), &[("file", &f.file)]),
+            body: fill(
+                tr("settings.reset.body"),
+                &[
+                    ("date", &f.modified.map(full_date).unwrap_or_default()),
+                    ("size", &file_size(f.size.unwrap_or(0))),
+                    ("base", base),
+                    ("who", &who),
+                ],
             ),
-            action: "Reset".to_owned(),
+            action: tr("settings.reset.action").to_owned(),
             act: Act::Pick(format!("{KEY}reset"), f.scope.arg()),
         });
     }
@@ -717,14 +723,18 @@ impl Workspace {
 
     /// Remove… on one row: the dialog names the Skipper and what goes.
     fn skp_ask_remove(&mut self, scope: &str, edited: bool, word: &str) {
-        let mut body = "Removes its face, agent, model and instructions.".to_owned();
+        let mut body = tr("skipper.removeSays").to_owned();
         if edited {
-            body.push_str(" The instructions have edits: they are lost.");
+            body.push_str(tr("sentence.join"));
+            body.push_str(tr("skipper.removeEdited"));
         }
         self.confirm = Some(Confirm {
-            title: format!("Remove the setup of {}", skipper_label(scope, word)),
+            title: fill(
+                tr("skipper.removeTitle"),
+                &[("name", &skipper_label(scope, word))],
+            ),
             body,
-            action: "Remove".to_owned(),
+            action: tr("skipper.removeAction").to_owned(),
             act: Act::Pick(format!("{KEY}remove"), scope.to_owned()),
         });
     }
@@ -752,7 +762,7 @@ impl Workspace {
             })
             .collect();
         self.ctx = Some(CtxMenu {
-            title: "Remove: Skippers".to_owned(),
+            title: tr("skipper.removeAge").to_owned(),
             entries,
             at,
             lit: counts.iter().position(|n| *n > 0).unwrap_or(0),
@@ -775,12 +785,10 @@ impl Workspace {
             return;
         }
         let edited = list.iter().filter(|r| r.status == "edited").count();
-        let mut says = "Removes the face, agent, model and instructions of each.".to_owned();
+        let mut says = tr("skipper.removeManySays").to_owned();
         if edited > 0 {
-            says.push_str(&format!(
-                " {edited} {} edited instructions: the edits are lost.",
-                if edited == 1 { "has" } else { "have" }
-            ));
+            says.push_str(tr("sentence.join"));
+            says.push_str(&tn("skipper.editedLost", edited, &[]));
         }
         // A long list does not fit the dialog: the menu gave its count.
         let mut lines: Vec<String> = if list.len() <= 12 {
@@ -792,9 +800,9 @@ impl Workspace {
         };
         lines.push(says);
         self.confirm = Some(Confirm {
-            title: "Remove Skipper setups".to_owned(),
+            title: tr("skipper.removeManyTitle").to_owned(),
             body: lines.join("\n"),
-            action: "Remove".to_owned(),
+            action: tr("skipper.removeAction").to_owned(),
             act: Act::Pick(format!("{KEY}many"), age.to_owned()),
         });
     }
@@ -822,8 +830,7 @@ impl Workspace {
                     match out {
                         Ok(list) => {
                             let done = list.iter().filter(|(_, e)| e.is_none()).count();
-                            state.line =
-                                Some(format!("Removed the setup of {}.", count_words(done)));
+                            state.line = Some(tn("skipper.removed", done, &[]));
                             state.errors = list
                                 .iter()
                                 .filter_map(|(scope, e)| Some(refusal(scope, e.as_deref()?)))
@@ -856,7 +863,7 @@ impl Workspace {
             })
             .collect();
         self.ctx = Some(CtxMenu {
-            title: "Add Skipper…".to_owned(),
+            title: tr("skipper.add").to_owned(),
             entries,
             at,
             lit: 0,
@@ -972,9 +979,9 @@ impl Workspace {
             return self.cell_none();
         };
         let (words, square) = match f.status {
-            Status::None => ("none", t.rule_strong),
-            Status::Template => ("template", t.text_dim),
-            Status::Edited | Status::EditedTemplateChanged => ("edited", t.ok),
+            Status::None => (tr("skipper.status.none"), t.rule_strong),
+            Status::Template => (tr("skipper.status.template"), t.text_dim),
+            Status::Edited | Status::EditedTemplateChanged => (tr("skipper.status.edited"), t.ok),
         };
         div()
             .px(px(12.))
@@ -991,7 +998,7 @@ impl Workspace {
                 d.child(
                     div()
                         .text_color(rgb(t.text_dim))
-                        .child("· template changed"),
+                        .child(tr("skipper.status.templateChanged")),
                 )
             })
             .into_any_element()
@@ -1012,7 +1019,7 @@ impl Workspace {
             acts.push(
                 self.set_btn(
                     format!("sk-edit:{}", f.file),
-                    "Edit",
+                    tr("skipper.edit"),
                     Btn::Std,
                     Some(Self::press(cx, move |this, _, _, cx| {
                         this.skp_edit(scope.clone(), cx);
@@ -1027,7 +1034,7 @@ impl Workspace {
                 acts.push(
                     self.set_btn(
                         format!("sk-reset:{}", f.file),
-                        "Reset…",
+                        tr("skipper.reset"),
                         Btn::Std,
                         Some(Self::press(cx, move |this, _, _, cx| {
                             this.skp_ask_reset(&file);
@@ -1076,7 +1083,7 @@ impl Workspace {
         let t = self.tokens;
         // `button.c-who`: a press opens Avatar… for the row's Skipper.
         let name = skipper_label(scope, &d.word);
-        let title = format!("Avatar: {name}");
+        let title = fill(tr("skipper.avatarTitle"), &[("name", &name)]);
         let open = {
             let (scope, name) = (scope.to_owned(), name.clone());
             Self::press(cx, move |this, _, _, cx| {
@@ -1127,7 +1134,7 @@ impl Workspace {
         let options = if d.choices.is_empty() {
             Vec::new()
         } else {
-            entries(&d.choices, Some("Same as all".to_owned()))
+            entries(&d.choices, Some(tr("skipper.sameAsAll").to_owned()))
         };
         let agent = self.set_picker(
             &format!("{KEY}a.{scope}"),
@@ -1206,7 +1213,7 @@ impl Workspace {
                         .text_size(px(11.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(t.text_3))
-                        .child("Not running"),
+                        .child(tr("skipper.notRunning")),
                 )
                 .child(
                     div()
@@ -1219,7 +1226,7 @@ impl Workspace {
             .when(remove, |band| {
                 band.child(div().mx(px(12.)).flex_none().child(self.set_btn(
                     "sk-remove-many",
-                    "Remove…",
+                    tr("skipper.remove"),
                     Btn::Danger,
                     Some(Self::press(cx, |this, e: &ClickEvent, _, cx| {
                         this.skp_remove_menu(e.position());
@@ -1238,7 +1245,7 @@ impl Workspace {
                     (0., 6.),
                     cx,
                 )
-                .accessibility_label("Not running")
+                .accessibility_label(tr("skipper.notRunning"))
                 .h_full()
                 .flex_none()
                 .px(px(12.))
@@ -1280,7 +1287,7 @@ impl Workspace {
     /// The page: its head, the column heads, then one row for each Skipper.
     pub fn page_skippers(&self, window: &Window, cx: &Context<Self>) -> Vec<AnyElement> {
         let t = self.tokens;
-        let mut out = vec![self.set_head("Skippers", Vec::new(), cx)];
+        let mut out = vec![self.set_head(tr("settings.tab.skippers"), Vec::new(), cx)];
         let Some(state) = self.skp() else {
             return out;
         };
@@ -1318,7 +1325,7 @@ impl Workspace {
                     self.set_picker(
                         &format!("{KEY}agent"),
                         &format!("{}'s agent", self.main_name),
-                        &chosen.map_or_else(|| "No agent is on".to_owned(), label),
+                        &chosen.map_or_else(|| tr("skipper.noAgentOnShort").to_owned(), label),
                         false,
                         entries(&choices, None),
                         chosen.map_or("", |a| a.id.as_str()),
@@ -1331,7 +1338,14 @@ impl Workspace {
                         window,
                         cx,
                     ),
-                    self.skp_used(if admiral_runs { "Running" } else { "" }, false),
+                    self.skp_used(
+                        if admiral_runs {
+                            tr("skipper.running")
+                        } else {
+                            ""
+                        },
+                        false,
+                    ),
                     self.skp_file(admin_file),
                     self.skp_acts(admin_file, true, None, cx),
                 ],
@@ -1346,8 +1360,8 @@ impl Workspace {
         let can_switch = line.is_some();
         let words = match (&line, chosen) {
             (Some(line), _) => line.clone(),
-            (None, Some(a)) => format!("{} has no continue command.", a.id),
-            (None, None) => "No agent is on.".to_owned(),
+            (None, Some(a)) => fill(tr("skipper.noContinue"), &[("id", &a.id)]),
+            (None, None) => tr("skipper.noAgentOn").to_owned(),
         };
         out.push(
             self.set_row(
@@ -1358,7 +1372,7 @@ impl Workspace {
                         .truncate()
                         .text_size(px(12.))
                         .text_color(rgb(t.text_2))
-                        .child("Continue on restore")
+                        .child(tr("skipper.continue"))
                         .into_any_element(),
                     div()
                         .px(px(12.))
@@ -1402,7 +1416,7 @@ impl Workspace {
                 acts.push(
                     self.set_btn(
                         "sk-add",
-                        "Add Skipper…",
+                        tr("skipper.add"),
                         Btn::Std,
                         Some(Self::press(cx, move |this, e: &ClickEvent, _, cx| {
                             this.skp_add_menu(&free, e.position());
@@ -1419,7 +1433,7 @@ impl Workspace {
         } else {
             list.map_or(fallback.len(), <[Row]>::len).to_string()
         };
-        out.push(self.set_band("Project and fleet Skippers", &count, acts));
+        out.push(self.set_band(tr("skipper.projectSkippers"), &count, acts));
 
         // The row all project and fleet Skippers take their agent and model from.
         let own = choices
@@ -1427,7 +1441,7 @@ impl Workspace {
             .copied()
             .find(|a| Some(a.id.as_str()) == set.project_agent.as_deref());
         let shared = own.or(chosen);
-        let same = format!("Same as {main}");
+        let same = fill(tr("skipper.sameAs"), &[("name", &main)]);
         out.push(
             self.skp_line(
                 &cols,
@@ -1446,7 +1460,7 @@ impl Workspace {
                     ),
                     self.set_picker(
                         &format!("{KEY}pagent"),
-                        "Project and fleet Skippers' agent",
+                        tr("skipper.projectAgent"),
                         &own.map_or_else(|| same.clone(), label),
                         false,
                         entries(&choices, Some(same.clone())),
@@ -1480,7 +1494,7 @@ impl Workspace {
         match list {
             None => {
                 if pending {
-                    out.push(self.set_note("Loading…"));
+                    out.push(self.set_note(tr("resume.loading")));
                 }
                 for scope in &fallback {
                     out.extend(self.skp_row(
@@ -1506,7 +1520,7 @@ impl Workspace {
                         &d,
                         &r.scope,
                         Some(&f),
-                        ("Running".to_owned(), false),
+                        (tr("skipper.running").to_owned(), false),
                         true,
                         None,
                         None,
@@ -1527,14 +1541,14 @@ impl Workspace {
                             .cloned()
                             .unwrap_or_else(|| row_file(r));
                         let mark = match r.project.as_str() {
-                            "gone" => Some("Project removed"),
-                            "closed" => Some("Project closed"),
+                            "gone" => Some(tr("skipper.projectRemoved")),
+                            "closed" => Some(tr("skipper.projectClosed")),
                             _ => None,
                         };
                         // A Skipper with no file and no session yet never started: Never. One whose dates are not known: —.
                         let last = r.last_used.filter(|u| *u > 0);
                         let words = if last.is_none() && r.status == "none" {
-                            "Never".to_owned()
+                            tr("skipper.usedNever").to_owned()
                         } else {
                             last_used(last, now)
                         };
@@ -1551,7 +1565,7 @@ impl Workspace {
                                 (0., 6.),
                                 cx,
                             )
-                            .accessibility_label("Remove")
+                            .accessibility_label(tr("skipper.removeAction"))
                             .size(px(28.))
                             .flex_none()
                             .rounded(px(6.))

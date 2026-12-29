@@ -30,6 +30,7 @@ pub use agents::name_list;
 pub use files::Dialog as FilesDialog;
 
 use crate::Workspace;
+use crate::i18n::tr;
 
 /// A page of Settings. The first eight are the shown Host's; the last three are the app's.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -71,17 +72,17 @@ fn nav_item(tab: Tab) -> usize {
 impl Tab {
     fn name(self) -> &'static str {
         match self {
-            Tab::Agents => "Agents",
-            Tab::Usage => "Usage",
-            Tab::Skippers => "Skippers",
-            Tab::Tasks => "Task types",
-            Tab::Schedules => "Schedules",
-            Tab::Sessions => "Sessions",
-            Tab::Disk => "Disk use",
-            Tab::Files => "Files",
-            Tab::Appearance => "Appearance",
-            Tab::OpenWith => "Open with",
-            Tab::Hosts => "Hosts",
+            Tab::Agents => tr("settings.tab.agents"),
+            Tab::Usage => tr("settings.tab.usage"),
+            Tab::Skippers => tr("settings.tab.skippers"),
+            Tab::Tasks => tr("settings.tab.taskTypes"),
+            Tab::Schedules => tr("settings.tab.schedules"),
+            Tab::Sessions => tr("settings.tab.activity"),
+            Tab::Disk => tr("settings.tab.disk"),
+            Tab::Files => tr("settings.tab.images"),
+            Tab::Appearance => tr("settings.tab.appearance"),
+            Tab::OpenWith => tr("settings.tab.open"),
+            Tab::Hosts => tr("settings.tab.hosts"),
         }
     }
 
@@ -375,7 +376,8 @@ impl Workspace {
             let ring = self.stop_ringed(&stops::At::Tab(tab));
             // `.set-tab`: a tab of the page list. The current page has the
             // selection mark, as in the tree.
-            Button::new(tab.name())
+            Button::new(tab.prefix())
+                .accessibility_label(tab.name())
                 .role(gpui::Role::Tab)
                 .when_some(self.tab_handle(tab, cx), |b, h| b.track_focus(&h))
                 .selected(on)
@@ -450,11 +452,11 @@ impl Workspace {
                     .border_color(rgb(t.rule))
                     .text_size(px(13.))
                     .font_weight(FontWeight::BOLD)
-                    .child("Settings"),
+                    .child(tr("cmd.settings")),
             )
             .child(band(self.shown_host_name()))
             .children(HOST_TABS.map(tab))
-            .child(band("App".to_owned()))
+            .child(band(tr("settings.group.app").to_owned()))
             .children(APP_TABS.map(tab));
         let nav = div()
             .w(px(284.))

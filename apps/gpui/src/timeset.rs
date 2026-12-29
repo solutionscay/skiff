@@ -33,7 +33,7 @@ fn set_tz(zone: Option<&str>) {
 }
 
 /// Applies `[appearance] time_zone` and `clock`. `None`: the system's zone,
-/// and the clock of the app language, which is the 12-hour clock of English.
+/// and the clock of the current app language.
 pub fn apply(zone: Option<&str>, clock: Option<&str>) {
     let system = SYSTEM_TZ
         .lock()
@@ -41,7 +41,12 @@ pub fn apply(zone: Option<&str>, clock: Option<&str>) {
         .get_or_insert_with(|| std::env::var("TZ").ok())
         .clone();
     set_tz(zone.filter(|z| valid(z)).or(system.as_deref()));
-    HOUR12.store(clock != Some("24"), Ordering::Relaxed);
+    let hour12 = match clock {
+        Some("12") => true,
+        Some("24") => false,
+        _ => crate::i18n::hour12(),
+    };
+    HOUR12.store(hour12, Ordering::Relaxed);
 }
 
 /// The zone has a file in the system's zone data.

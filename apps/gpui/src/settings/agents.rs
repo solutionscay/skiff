@@ -13,6 +13,7 @@ use super::{
     kit::{Btn, Col},
     stops::Kind,
 };
+use crate::i18n::{fill, tn, tr};
 use crate::{
     Workspace,
     daemon::{AgentEdit, Command},
@@ -193,9 +194,9 @@ impl Workspace {
             multiple: false,
             prompt: Some(
                 if agent.is_some() {
-                    "Program"
+                    tr("settings.agents.colProgram")
                 } else {
-                    "Add agent…"
+                    tr("settings.agents.add")
                 }
                 .into(),
             ),
@@ -282,10 +283,15 @@ impl Workspace {
 
     pub fn count_agents(&self) -> String {
         let agents = self.agents.as_deref().unwrap_or_default();
-        format!(
-            "{} of {}",
-            agents.iter().filter(|a| a.enabled).count(),
-            agents.len()
+        fill(
+            tr("settings.ofCount"),
+            &[
+                (
+                    "on",
+                    &agents.iter().filter(|a| a.enabled).count().to_string(),
+                ),
+                ("all", &agents.len().to_string()),
+            ],
         )
     }
 
@@ -340,9 +346,9 @@ impl Workspace {
             .child(self.set_btn(
                 format!("agent-prog:{id}"),
                 if a.installed {
-                    "Change…"
+                    tr("skipper.change")
                 } else {
-                    "Choose…"
+                    tr("settings.agents.choose")
                 },
                 Btn::Std,
                 Some(Self::press(cx, move |this, _, _, cx| {
@@ -357,19 +363,19 @@ impl Workspace {
         let flags = if !a.skip_approvals.is_empty() {
             let options = if can_pick {
                 vec![
-                    ("ask".to_owned(), "Ask for approvals".to_owned()),
-                    ("skip".to_owned(), "Skip approvals".to_owned()),
+                    ("ask".to_owned(), tr("settings.agents.flagAsk").to_owned()),
+                    ("skip".to_owned(), tr("settings.agents.flagSkip").to_owned()),
                 ]
             } else {
                 Vec::new()
             };
             self.set_picker(
                 &format!("set.agents.flags.{id}"),
-                &format!("{id} flags"),
+                &fill(tr("settings.agents.flagsOf"), &[("id", &id)]),
                 if skip {
-                    "Skip approvals"
+                    tr("settings.agents.flagSkip")
                 } else {
-                    "Ask for approvals"
+                    tr("settings.agents.flagAsk")
                 },
                 false,
                 options,
@@ -377,11 +383,7 @@ impl Workspace {
                 cx,
             )
         } else if !rest.is_empty() {
-            self.cell_dim(format!(
-                "{} flag{}",
-                rest.len(),
-                if rest.len() == 1 { "" } else { "s" }
-            ))
+            self.cell_dim(tn("settings.agents.flagCount", rest.len(), &[]))
         } else {
             self.cell_none()
         };
@@ -401,9 +403,9 @@ impl Workspace {
                 t.rule_strong
             })))
             .child(if a.installed {
-                "Installed"
+                tr("settings.agents.installed")
             } else {
-                "Not found"
+                tr("settings.agents.missing")
             })
             .child(div().flex_1())
             .child(
@@ -411,7 +413,7 @@ impl Workspace {
                 self.glyph_btn(
                     format!("agent-rm:{id}"),
                     "−",
-                    "Remove",
+                    tr("table.remove"),
                     (!kept).then(|| {
                         Self::press(cx, move |this, _, _, cx| {
                             this.edit_agents(AgentEdit::Remove(remove_id.clone()));
@@ -485,7 +487,7 @@ impl Workspace {
             acts.push(
                 self.set_btn(
                     "agents-restore",
-                    "Restore defaults",
+                    tr("settings.restoreDefaults"),
                     Btn::Std,
                     Some(Self::press(cx, |this, _, _, cx| {
                         this.edit_agents(AgentEdit::Restore);
@@ -499,7 +501,7 @@ impl Workspace {
         acts.push(
             self.set_btn(
                 "agents-add",
-                "Add agent…",
+                tr("settings.agents.add"),
                 Btn::Go,
                 Some(Self::press(cx, |this, _, _, cx| {
                     this.pick_program(None, cx);
@@ -510,13 +512,13 @@ impl Workspace {
             .into_any_element(),
         );
         let mut rows = vec![
-            self.set_head("Agents", acts, cx),
+            self.set_head(tr("settings.tab.agents"), acts, cx),
             self.set_cols(&[
                 (COLS[0], ""),
-                (COLS[1], "Agent"),
-                (COLS[2], "Program"),
-                (COLS[3], "Flags"),
-                (COLS[4], "Status"),
+                (COLS[1], tr("settings.agents.colAgent")),
+                (COLS[2], tr("settings.agents.colProgram")),
+                (COLS[3], tr("settings.agents.colFlags")),
+                (COLS[4], tr("settings.colStatus")),
             ]),
         ];
         rows.extend(agents.iter().map(|a| self.agent_row(a, window, cx)));
@@ -528,8 +530,8 @@ impl Workspace {
                 .flex_1()
                 .min_h(px(320.))
                 .flex()
-                .child(self.names_col("ranks", "Agent titles", window, cx))
-                .child(self.names_col("nouns", "Agent names", window, cx))
+                .child(self.names_col("ranks", tr("settings.names.titles"), window, cx))
+                .child(self.names_col("nouns", tr("settings.names.names"), window, cx))
                 .into_any_element(),
         );
         rows

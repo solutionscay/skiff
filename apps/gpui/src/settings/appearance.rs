@@ -16,6 +16,7 @@ use super::{
     kit::Col,
     stops::{At, Kind, Run},
 };
+use crate::i18n::tr;
 use crate::{
     Workspace,
     face::{self, Finish},
@@ -23,7 +24,7 @@ use crate::{
     store,
     theme,
     theme_cards::{
-        self, CARD_MIN, Card, FAMILIES, ICON_FOLDER, ICON_IMPORT, MODES, Place, card_of,
+        self, CARD_MIN, Card, FAMILIES, ICON_FOLDER, ICON_IMPORT, MODES, Place, card_of, family_name,
     },
 };
 
@@ -40,8 +41,11 @@ const NAV_WIDTH: f32 = 284.;
 /// The side of a sample face.
 const SAMPLE_PX: f32 = 28.;
 
-const FINISHES: [(&str, &str); 3] = [("plush", "Plush"), ("gummy", "Gummy"), ("flat", "Flat")];
-
+const FINISHES: [(&str, &str); 3] = [
+    ("plush", "skipper.finish.plush"),
+    ("gummy", "skipper.finish.gummy"),
+    ("flat", "skipper.finish.flat"),
+];
 
 /// What the page keeps while Settings is open.
 #[derive(Default)]
@@ -57,7 +61,7 @@ pub struct State {
     seeds: Vec<u32>,
     /// The words in place of the count: the errors of an import.
     status: Option<String>,
-    error: Option<String>,
+    pub(super) error: Option<String>,
 }
 
 /// Random seeds for the sample faces.
@@ -307,20 +311,20 @@ impl Workspace {
             .px(px(12.))
             .truncate()
             .font_weight(FontWeight::MEDIUM)
-            .child("Avatar finish")
+            .child(tr("skipper.finish"))
             .into_any_element();
         let shown = FINISHES
             .iter()
             .find(|f| f.0 == finish.as_str())
-            .map_or("Plush", |f| f.1);
+            .map_or_else(|| tr("skipper.finish.plush"), |f| tr(f.1));
         let picker = self.set_picker(
             FINISH,
-            "Avatar finish",
+            tr("skipper.finish"),
             shown,
             false,
             FINISHES
                 .iter()
-                .map(|(value, label)| ((*value).to_owned(), (*label).to_owned()))
+                .map(|(value, label)| ((*value).to_owned(), tr(label).to_owned()))
                 .collect(),
             finish.as_str(),
             cx,
@@ -419,7 +423,7 @@ impl Workspace {
                 .when(focused, |d| {
                     d.border_1().border_color(rgb(t.text_3)).px(px(7.))
                 })
-                .child(self.input_el(SEARCH, look, t.text, "Find by name or color", window, cx)),
+                .child(self.input_el(SEARCH, look, t.text, tr("theme.search"), window, cx)),
         );
         // A second click on the pressed word clears the filter.
         let mut modes = Vec::new();
@@ -427,7 +431,11 @@ impl Workspace {
             let on = a.mode == Some(mode);
             modes.push(self.look_filter_word(
                 mode,
-                mode,
+                match mode {
+                    "Dark" => tr("theme.dark"),
+                    "Soft" => tr("theme.soft"),
+                    _ => tr("theme.light"),
+                },
                 on,
                 8.,
                 28.,
@@ -450,7 +458,7 @@ impl Workspace {
         let mut swatches = vec![
             self.look_filter_word(
                 "all",
-                "All",
+                tr("theme.all"),
                 a.family.is_none(),
                 4.,
                 20.,
@@ -487,7 +495,7 @@ impl Workspace {
         let mut tools = Vec::new();
         tools.push(self.look_filter_tool(
             "tc-import",
-            "Import themes",
+            tr("theme.import"),
             ICON_IMPORT,
             Self::press(cx, |this, _, _, cx| {
                 this.look_import_themes(cx);
@@ -497,7 +505,7 @@ impl Workspace {
         ));
         tools.push(self.look_filter_tool(
             "tc-folder",
-            "Open the themes folder",
+            tr("theme.openFolder"),
             ICON_FOLDER,
             Self::press(cx, |this, _, _, cx| {
                 this.look_open_folder(cx);
@@ -579,7 +587,7 @@ impl Workspace {
             .text_color(rgb(t.text_2))
             .hover(|s| s.text_color(rgb(t.text)))
             .child(
-                theme_cards::card_face(c, &c.name, c.family, on, Place::Settings, t).when(
+                theme_cards::card_face(c, &c.name, family_name(c.family), on, Place::Settings, t).when(
                     ring,
                     |d| {
                         d.child(
@@ -597,7 +605,7 @@ impl Workspace {
 
     /// The page: its head, the Avatar finish row, then the app theme's filter and cards.
     pub fn page_appearance(&self, window: &Window, cx: &Context<Self>) -> Vec<AnyElement> {
-        let mut rows = vec![self.set_head("Appearance", Vec::new(), cx)];
+        let mut rows = vec![self.set_head(tr("settings.tab.appearance"), Vec::new(), cx)];
         let Some(a) = self.look_state() else {
             return rows;
         };

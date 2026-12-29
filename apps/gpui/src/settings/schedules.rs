@@ -31,6 +31,7 @@ use super::{
     kit::{Btn, Col},
     stops::Kind,
 };
+use crate::i18n::{fill, tr};
 use crate::{
     Workspace, icons,
     inputs::Look,
@@ -53,9 +54,6 @@ const COLS: [Col; 7] = [
 const K_NAME: &str = "set.schedules.name";
 const K_CRON: &str = "set.schedules.cron";
 pub(crate) const K_TEXT: &str = "set.schedules.text";
-
-const BAD_NAME: &str =
-    "A name is up to 60 letters, digits, ., _ and -. It starts with a letter or a digit.";
 
 /// Who gets a schedule's task. An empty project or type: not picked yet.
 #[derive(Clone, PartialEq)]
@@ -408,27 +406,30 @@ fn target_faults(
     };
     let mut out = Vec::new();
     if project.is_empty() {
-        out.push(("Choose a project".to_owned(), true));
+        out.push((tr("schedules.chooseProject").to_owned(), true));
     } else if projects.is_some_and(|p| !p.iter().any(|n| n == project)) {
-        out.push((format!("The project {project} is not on this Host."), false));
+        out.push((
+            fill(tr("schedules.projectGone"), &[("name", project)]),
+            false,
+        ));
     } else if no_folder.iter().any(|n| n == project) {
         out.push((
-            format!("The folder of the project {project} is not on this Host."),
+            fill(tr("schedules.folderGone"), &[("name", project)]),
             false,
         ));
     }
     let found = types.and_then(|t| t.iter().find(|y| y.name == *kind));
     if kind.is_empty() {
-        out.push(("Choose a task type".to_owned(), true));
+        out.push((tr("schedules.chooseType").to_owned(), true));
     } else if types.is_some() && found.is_none() {
-        out.push((format!("The task type {kind} is not on this Host."), false));
+        out.push((fill(tr("schedules.typeGone"), &[("name", kind)]), false));
     } else if let Some(y) = found
         && y.command.is_none()
     {
         // A type with no command starts nothing.
         let why = y.error.as_deref().unwrap_or_default();
         out.push((
-            format!("The task type {kind} cannot start. {why}")
+            fill(tr("schedules.typeBroken"), &[("name", kind), ("why", why)])
                 .trim()
                 .to_owned(),
             false,
@@ -437,9 +438,9 @@ fn target_faults(
         && agents.is_some_and(|a| a.iter().any(|a| a.id == y.agent && !a.installed))
     {
         out.push((
-            format!(
-                "The agent {} of the task type {kind} is not installed on this Host.",
-                y.agent
+            fill(
+                tr("schedules.agentGone"),
+                &[("agent", &y.agent), ("name", kind)],
             ),
             false,
         ));
@@ -522,8 +523,8 @@ fn list_words(words: &[String]) -> String {
 /// `other`: skiff's own words, for a cron line no words here show.
 pub(crate) fn when_words(line: &str, other: &str, c24: bool) -> String {
     match When::from_cron(line) {
-        When::Day { at } => format!("Every day at {}", hhmm(at, c24)),
-        When::Weekday { at } => format!("Weekdays at {}", hhmm(at, c24)),
+        When::Day { at } => fill(tr("schedules.runs.day"), &[("at", &hhmm(at, c24))]),
+        When::Weekday { at } => fill(tr("schedules.runs.weekday"), &[("at", &hhmm(at, c24))]),
         When::Week { days, at } => {
             let on: Vec<&(u8, &str, &str)> =
                 WEEK.iter().filter(|d| days & (1u8 << d.0) != 0).collect();
@@ -532,20 +533,32 @@ pub(crate) fn when_words(line: &str, other: &str, c24: bool) -> String {
                 .iter()
                 .map(|d| (if one { d.2 } else { d.1 }).to_owned())
                 .collect();
-            format!("Every {} at {}", list_words(&names), hhmm(at, c24))
+            fill(
+                tr("schedules.runs.week"),
+                &[("days", &list_words(&names)), ("at", &hhmm(at, c24))],
+            )
         }
-        When::Month { day, at } => format!("Every month on day {day} at {}", hhmm(at, c24)),
+        When::Month { day, at } => fill(
+            tr("schedules.runs.month"),
+            &[("days", &day.to_string()), ("at", &hhmm(at, c24))],
+        ),
         When::Interval {
             minutes,
             window,
             days,
         } => {
             let every = if minutes == 60 {
-                "Every hour".to_owned()
-            } else if minutes < 60 {
-                format!("Every {minutes} min")
+                tr("schedules.runs.hourly").to_owned()
             } else {
-                format!("Every {} h", minutes / 60)
+                let interval = if minutes < 60 {
+                    format!("{minutes}m")
+                } else {
+                    format!("{}h", minutes / 60)
+                };
+                fill(
+                    tr("schedules.runs.every"),
+                    &[("every", &every_label(&interval))],
+                )
             };
             let hours = window
                 .map(|(a, z)| format!("{}–{}", hhmm((a, 0), c24), hhmm((z, 0), c24)))
@@ -553,7 +566,7 @@ pub(crate) fn when_words(line: &str, other: &str, c24: bool) -> String {
             let on = if days == ALL_DAYS {
                 String::new()
             } else if days == MON_FRI {
-                "Mon–Fri".to_owned()
+                tr("schedules.monFri").to_owned()
             } else {
                 WEEK.iter()
                     .filter(|d| days & (1u8 << d.0) != 0)
@@ -584,10 +597,9 @@ pub(crate) fn when_words(line: &str, other: &str, c24: bool) -> String {
                 .map(|d| num(d, 31).filter(|n| *n > 0).map(|n| n.to_string()))
                 .collect();
             match (num(f[1], 23), num(f[0], 59), days) {
-                (Some(h), Some(m), Some(days)) => format!(
-                    "Every month on day {} at {}",
-                    list_words(&days),
-                    hhmm((h, m), c24)
+                (Some(h), Some(m), Some(days)) => fill(
+                    tr("schedules.runs.month"),
+                    &[("days", &list_words(&days)), ("at", &hhmm((h, m), c24))],
                 ),
                 _ => other.to_owned(),
             }
@@ -613,17 +625,22 @@ fn every_label(v: &str) -> String {
     if let Some(n) = v.strip_suffix('m')
         && n.parse::<u32>().is_ok()
     {
-        return format!("{n} min");
+        return fill(tr("schedules.everyMin"), &[("n", n)]);
     }
     if let Some(n) = v.strip_suffix('h')
         && n.parse::<u32>().is_ok()
     {
-        return format!("{n} h");
+        return fill(tr("schedules.everyHour"), &[("n", n)]);
     }
-    if v == "custom" {
-        return "Custom".to_owned();
+    match v {
+        "custom" => tr("schedules.every.custom"),
+        "day" => tr("schedules.every.day"),
+        "weekday" => tr("schedules.every.weekday"),
+        "week" => tr("schedules.every.week"),
+        "month" => tr("schedules.every.month"),
+        other => other,
     }
-    v.to_owned()
+    .to_owned()
 }
 
 /// The time a shape keeps when the first picker changes, else 09:00.
@@ -723,8 +740,8 @@ fn with_window(w: &When, window: Option<(u8, u8)>) -> When {
 /// `Mon, Thu`, `Mon–Fri`, `Mon–Sun`.
 fn week_words(days: u8) -> String {
     match days {
-        ALL_DAYS => "Mon–Sun".to_owned(),
-        MON_FRI => "Mon–Fri".to_owned(),
+        ALL_DAYS => tr("schedules.monSun").to_owned(),
+        MON_FRI => tr("schedules.monFri").to_owned(),
         d => WEEK
             .iter()
             .filter(|x| d & (1u8 << x.0) != 0)
@@ -750,13 +767,13 @@ fn days_choices(days: u8) -> Vec<Choice> {
     out.push(choice(
         "set.schedules.days",
         "monfri",
-        "Mon–Fri",
+        tr("schedules.monFri"),
         days == MON_FRI,
     ));
     out.push(choice(
         "set.schedules.days",
         "all",
-        "Every day",
+        tr("schedules.everyDay"),
         days == ALL_DAYS,
     ));
     out
@@ -1256,9 +1273,9 @@ impl Workspace {
             return;
         };
         self.confirm = Some(Confirm {
-            title: format!("Delete schedule {name}?"),
-            body: "Its runs stay in the ledger.".to_owned(),
-            action: "Delete".to_owned(),
+            title: fill(tr("schedules.deleteTitle"), &[("name", &name)]),
+            body: tr("schedules.deleteBody").to_owned(),
+            action: tr("schedules.delete").to_owned(),
             act: Act::Pick("set.schedules.rm".to_owned(), uid.to_owned()),
         });
     }
@@ -1552,7 +1569,10 @@ impl Workspace {
         let next: Option<When> = match what {
             "every" => Some(with_every(&w, value)),
             "hour" => {
-                again = Some(("Time", minute_choices(n.min(23), at_of(&w), c24)));
+                again = Some((
+                    tr("schedules.time"),
+                    minute_choices(n.min(23), at_of(&w), c24),
+                ));
                 None
             }
             "time" => value
@@ -1570,7 +1590,7 @@ impl Workspace {
                 // A week keeps one day at least.
                 let days = if picked == 0 { now } else { picked };
                 if value.starts_with('t') {
-                    again = Some(("Days", days_choices(days)));
+                    again = Some((tr("schedules.days"), days_choices(days)));
                 }
                 (days != now).then(|| with_days(&w, days))
             }
@@ -1647,7 +1667,7 @@ impl Workspace {
                             flags: vec![format!("--name={v}")],
                         });
                     } else {
-                        f.name_err = Some(BAD_NAME.to_owned());
+                        f.name_err = Some(tr("schedules.badName").to_owned());
                     }
                 }
                 shows = Some(v);
@@ -1716,7 +1736,7 @@ impl Workspace {
             f.cron.clone(),
             f.text.trim().to_owned(),
         );
-        let bad_name = (!name_ok(&name)).then(|| BAD_NAME.to_owned());
+        let bad_name = (!name_ok(&name)).then(|| tr("schedules.badName").to_owned());
         let fault = self.sched_faults(&target).into_iter().next().map(|x| x.0);
         let mut args = vec!["add".to_owned(), name.clone(), "--cron".to_owned(), line];
         args.extend(self.sched_target_flags(&target, false, false));
@@ -1780,8 +1800,8 @@ impl Workspace {
             Some("skipper") => {
                 self.sched_skipper_name(s.schedule.owner.as_deref().unwrap_or("grand"))
             }
-            _ if s.schedule.command.is_some() => "command".to_owned(),
-            _ => "nothing".to_owned(),
+            _ if s.schedule.command.is_some() => tr("schedules.targetCommand").to_owned(),
+            _ => tr("schedules.nothing").to_owned(),
         }
     }
 
@@ -1821,7 +1841,7 @@ impl Workspace {
         vec![
             self.schedule_btn(
                 format!("sched-run:{uid}"),
-                "Run now",
+                tr("schedules.runNow"),
                 Btn::Std,
                 !s.open && !busy,
                 cx,
@@ -1829,7 +1849,11 @@ impl Workspace {
             ),
             self.schedule_btn(
                 format!("sched-pause:{uid}"),
-                if paused { "Resume" } else { "Pause" },
+                if paused {
+                    tr("schedules.resume")
+                } else {
+                    tr("schedules.pause")
+                },
                 Btn::Std,
                 !busy,
                 cx,
@@ -1901,7 +1925,7 @@ impl Workspace {
             .into_any_element();
         // The next run in local time. An older ledger's own text otherwise.
         let next = match &s.next {
-            None => "paused".to_owned(),
+            None => tr("schedules.paused").to_owned(),
             Some(own) => s
                 .schedule
                 .next_at
@@ -1927,7 +1951,14 @@ impl Workspace {
                     .px(px(12.))
                     .text_size(px(12.))
                     .child(dot)
-                    .child(div().min_w_0().truncate().child(word))
+                    .child(div().min_w_0().truncate().child(match word {
+                        "succeeded" => tr("schedules.last.succeeded"),
+                        "failed" => tr("schedules.last.failed"),
+                        "running" => tr("schedules.last.running"),
+                        "pending" => tr("schedules.last.pending"),
+                        "skipped" => tr("schedules.last.skipped"),
+                        other => other,
+                    }))
                     .into_any_element()
             }
         };
@@ -1943,7 +1974,7 @@ impl Workspace {
                 .children(self.schedule_acts(s, st, cx))
                 .child(self.schedule_btn(
                     format!("sched-edit:{uid}"),
-                    "Edit",
+                    tr("schedules.edit"),
                     Btn::Std,
                     true,
                     cx,
@@ -1954,7 +1985,7 @@ impl Workspace {
                     self.glyph_btn(
                         format!("sched-rm:{uid}"),
                         "−",
-                        "Delete",
+                        tr("schedules.delete"),
                         Some(Self::press(cx, move |this, _, _, cx| {
                             this.sched_ask_delete(&remove);
                             cx.notify();
@@ -2072,11 +2103,11 @@ impl Workspace {
                 choice("set.schedules.every", v, label, on)
             })
             .collect();
-        let first = self.schedule_pk("every", "When", every_label(&now), first, cx);
+        let first = self.schedule_pk("every", tr("schedules.when"), every_label(&now), first, cx);
         let time = |at: (u8, u8)| {
             self.schedule_pk(
                 "time",
-                "Time",
+                tr("schedules.time"),
                 hhmm(at, c24),
                 (0..24u8)
                     .map(|n| {
@@ -2091,8 +2122,15 @@ impl Workspace {
                 cx,
             )
         };
-        let days_pk =
-            |days: u8| self.schedule_pk("days", "Days", week_words(days), days_choices(days), cx);
+        let days_pk = |days: u8| {
+            self.schedule_pk(
+                "days",
+                tr("schedules.days"),
+                week_words(days),
+                days_choices(days),
+                cx,
+            )
+        };
         let mut parts = Vec::new();
         match &w {
             When::Custom(_) => {
@@ -2127,22 +2165,27 @@ impl Workspace {
                 );
             }
             When::Day { at } | When::Weekday { at } => {
-                parts.extend([word("Every"), first, word("at"), time(*at)]);
+                parts.extend([
+                    word(tr("schedules.everyWord")),
+                    first,
+                    word(tr("schedules.at")),
+                    time(*at),
+                ]);
             }
             When::Week { days, at } => {
                 parts.extend([
-                    word("Every"),
+                    word(tr("schedules.everyWord")),
                     first,
-                    word("on"),
+                    word(tr("schedules.on")),
                     days_pk(*days),
-                    word("at"),
+                    word(tr("schedules.at")),
                     time(*at),
                 ]);
             }
             When::Month { day, at } => {
                 let day_pk = self.schedule_pk(
                     "day",
-                    "Day of month",
+                    tr("schedules.dayOfMonth"),
                     day.to_string(),
                     (1..=28u8)
                         .map(|n| {
@@ -2152,11 +2195,11 @@ impl Workspace {
                     cx,
                 );
                 parts.extend([
-                    word("Every"),
+                    word(tr("schedules.everyWord")),
                     first,
-                    word("on day"),
+                    word(tr("schedules.onDay")),
                     day_pk,
-                    word("at"),
+                    word(tr("schedules.at")),
                     time(*at),
                 ]);
             }
@@ -2165,8 +2208,13 @@ impl Workspace {
                 days,
                 ..
             } => {
-                parts.extend([word("Every"), first]);
-                let all = choice("set.schedules.window", "all", "all day", hours.is_none());
+                parts.extend([word(tr("schedules.everyWord")), first]);
+                let all = choice(
+                    "set.schedules.window",
+                    "all",
+                    tr("schedules.allDay"),
+                    hours.is_none(),
+                );
                 match hours {
                     None => {
                         let mut list = vec![all];
@@ -2180,15 +2228,20 @@ impl Workspace {
                         }));
                         parts.push(self.schedule_pk(
                             "window",
-                            "Hours",
-                            "all day".to_owned(),
+                            tr("schedules.window"),
+                            tr("schedules.allDay").to_owned(),
                             list,
                             cx,
                         ));
                     }
                     Some((a, z)) => {
                         let (a, z) = (*a, *z);
-                        let mut from = vec![choice("set.schedules.from", "all", "all day", false)];
+                        let mut from = vec![choice(
+                            "set.schedules.from",
+                            "all",
+                            tr("schedules.allDay"),
+                            false,
+                        )];
                         from.extend((0..z).map(|n| {
                             choice(
                                 "set.schedules.from",
@@ -2203,14 +2256,20 @@ impl Workspace {
                             })
                             .collect();
                         parts.extend([
-                            word("from"),
-                            self.schedule_pk("from", "from", hhmm((a, 0), c24), from, cx),
-                            word("to"),
-                            self.schedule_pk("to", "to", hhmm((z, 0), c24), to, cx),
+                            word(tr("schedules.from")),
+                            self.schedule_pk(
+                                "from",
+                                tr("schedules.from"),
+                                hhmm((a, 0), c24),
+                                from,
+                                cx,
+                            ),
+                            word(tr("schedules.to")),
+                            self.schedule_pk("to", tr("schedules.to"), hhmm((z, 0), c24), to, cx),
                         ]);
                     }
                 }
-                parts.extend([word("on"), days_pk(*days)]);
+                parts.extend([word(tr("schedules.on")), days_pk(*days)]);
             }
         }
         self.schedule_sentence(parts)
@@ -2231,16 +2290,28 @@ impl Workspace {
         let is_type = matches!(now, Target::Type { .. });
         let mut kinds = vec![
             choice("set.schedules.kind", "skipper", "Skipper", !is_type),
-            choice("set.schedules.kind", "type", "Fresh pane", is_type),
+            choice(
+                "set.schedules.kind",
+                "type",
+                tr("schedules.freshPane"),
+                is_type,
+            ),
         ];
         kinds[1].off = !fresh && !is_type;
-        let mut parts = vec![self.schedule_pk(
-            "to",
-            "For",
-            if is_type { "Fresh pane" } else { "Skipper" }.to_owned(),
-            kinds,
-            cx,
-        )];
+        let mut parts = vec![
+            self.schedule_pk(
+                "to",
+                tr("schedules.for"),
+                if is_type {
+                    tr("schedules.freshPane")
+                } else {
+                    "Skipper"
+                }
+                .to_owned(),
+                kinds,
+                cx,
+            ),
+        ];
         let pair = |label: &str, value: AnyElement| {
             div()
                 .flex_none()
@@ -2300,13 +2371,13 @@ impl Workspace {
                         .collect();
                     self.schedule_pk(
                         "project",
-                        "Project",
+                        tr("schedules.project"),
                         if project.is_empty() {
-                            "Choose a project".to_owned()
+                            tr("schedules.chooseProject").to_owned()
                         } else {
                             project.clone()
                         },
-                        or_none(list, "set.schedules.project", "No projects"),
+                        or_none(list, "set.schedules.project", tr("schedules.noProjects")),
                         cx,
                     )
                 };
@@ -2327,17 +2398,17 @@ impl Workspace {
                     .collect();
                 let type_el = self.schedule_pk(
                     "type",
-                    "Task type",
+                    tr("schedules.taskType"),
                     if kind.is_empty() {
-                        "Choose a task type".to_owned()
+                        tr("schedules.chooseType").to_owned()
                     } else {
                         kind.clone()
                     },
-                    or_none(types, "set.schedules.type", "No task types"),
+                    or_none(types, "set.schedules.type", tr("schedules.noTypes")),
                     cx,
                 );
-                parts.push(pair("Project", project_el));
-                parts.push(pair("Task type", type_el));
+                parts.push(pair(tr("schedules.project"), project_el));
+                parts.push(pair(tr("schedules.taskType"), type_el));
             }
         }
         self.schedule_sentence(parts)
@@ -2387,19 +2458,24 @@ impl Workspace {
         let busy = st.acting.iter().any(|u| u == uid);
         let mut choices = Vec::new();
         if all {
-            let mut run = choice("set.schedules.run-now", uid, "Run now", false);
+            let mut run = choice("set.schedules.run-now", uid, tr("schedules.runNow"), false);
             run.off = busy || s.open;
             choices.push(run);
             let mut pause = if s.schedule.paused_at.is_some() {
-                choice("set.schedules.resume", uid, "Resume", false)
+                choice("set.schedules.resume", uid, tr("schedules.resume"), false)
             } else {
-                choice("set.schedules.pause", uid, "Pause", false)
+                choice("set.schedules.pause", uid, tr("schedules.pause"), false)
             };
             pause.off = busy;
             choices.push(pause);
         }
         if st.page().is_none() {
-            choices.push(choice("set.schedules.edit", uid, "Edit…", false));
+            choices.push(choice(
+                "set.schedules.edit",
+                uid,
+                tr("schedules.editDots"),
+                false,
+            ));
             self.ledger.lit = Some(format!("sc:{uid}"));
         }
         self.keys = crate::Keys::Ledger;
@@ -2411,7 +2487,7 @@ impl Workspace {
             icon: None,
             glyph: false,
             flip: false,
-            label: "Delete…".to_owned(),
+            label: tr("schedules.deleteDots").to_owned(),
             hint: String::new(),
             key: None,
             danger: true,
@@ -2436,7 +2512,7 @@ impl Workspace {
         if !panel {
             acts.push(self.schedule_btn(
                 "sched-back".to_owned(),
-                "Back to the schedules",
+                tr("schedules.back"),
                 Btn::Std,
                 !f.making,
                 cx,
@@ -2456,7 +2532,7 @@ impl Workspace {
                         .is_some_and(|x| self.sched_faults(x).is_empty());
                 acts.push(self.schedule_btn(
                     "sched-create".to_owned(),
-                    "Create",
+                    tr("schedules.create"),
                     Btn::Go,
                     ready,
                     cx,
@@ -2466,7 +2542,7 @@ impl Workspace {
             None => {}
         }
         if !panel {
-            return self.set_head("Schedules", acts, cx);
+            return self.set_head(tr("settings.tab.schedules"), acts, cx);
         }
         if let Some(s) = s {
             st.stop(Stop::More);
@@ -2474,7 +2550,7 @@ impl Workspace {
         }
         let back = Button::new("lg-back")
             .focusable(false)
-            .accessibility_label("Back to Schedules")
+            .accessibility_label(tr("schedules.back"))
             .disabled(f.making)
             .line_height(phi())
             .h(px(28.))
@@ -2550,7 +2626,14 @@ impl Workspace {
                 })
                 .relative()
                 .child(self.stop(K_NAME, Kind::Field, 0., 6., cx))
-                .child(self.input_el(K_NAME, name_look, t.text, "Name", window, cx))
+                .child(self.input_el(
+                    K_NAME,
+                    name_look,
+                    t.text,
+                    tr("schedules.colName"),
+                    window,
+                    cx,
+                ))
                 .into_any_element(),
         );
         if let Some(e) = &f.name_err {
@@ -2582,7 +2665,7 @@ impl Workspace {
             body = vec![top.into_any_element()];
         }
         // When.
-        body.push(self.schedule_label("When"));
+        body.push(self.schedule_label(tr("schedules.when")));
         body.push(self.sched_when_sentence(f, st.clock24, window, cx));
         // skiff's words for its own cron line.
         if let Some(s) = s
@@ -2606,7 +2689,7 @@ impl Workspace {
             };
             let gate = s.schedule.target.as_ref().map(|_| gate_word.to_owned());
             let limit = format!("{} s", s.schedule.timeout.unwrap_or(schedule::TIMEOUT));
-            body.push(self.schedule_label("Command"));
+            body.push(self.schedule_label(tr("schedules.command")));
             body.push(
                 div()
                     .flex_none()
@@ -2629,7 +2712,7 @@ impl Workspace {
         // For and the task. A schedule with no agent step has neither.
         let agent_step = s.is_none_or(|s| s.schedule.target.is_some());
         if agent_step {
-            body.push(self.schedule_label("For"));
+            body.push(self.schedule_label(tr("schedules.for")));
             match (&f.target, s) {
                 (Some(x), _) => {
                     let command = s.is_some_and(|s| s.schedule.command.is_some());
@@ -2664,7 +2747,7 @@ impl Workspace {
                 (None, None) => {}
             }
 
-            body.push(self.schedule_label("Task"));
+            body.push(self.schedule_label(tr("schedules.task")));
             // Never an empty field in place of a task that was not read: a save would replace it.
             if f.saved_text.is_some() || f.text_typed {
                 if self.settings.is_none() {
@@ -2729,23 +2812,23 @@ impl Workspace {
         let mut acts = Vec::new();
         acts.push(self.schedule_btn(
             "sched-add".to_owned(),
-            "Add…",
+            tr("schedules.add"),
             Btn::Go,
             true,
             cx,
             |this, cx| this.open_schedule(None, cx),
         ));
-        let mut rows = vec![self.set_head("Schedules", acts, cx)];
+        let mut rows = vec![self.set_head(tr("settings.tab.schedules"), acts, cx)];
         if let Some(e) = st.error.as_deref().or(st.read_error.as_deref()) {
             rows.push(self.set_error(e));
         }
         rows.push(self.set_cols(&[
             (COLS[0], ""),
-            (COLS[1], "Name"),
-            (COLS[2], "When"),
-            (COLS[3], "Target"),
-            (COLS[4], "Next run"),
-            (COLS[5], "Last run"),
+            (COLS[1], tr("schedules.colName")),
+            (COLS[2], tr("schedules.colWhen")),
+            (COLS[3], tr("schedules.colTarget")),
+            (COLS[4], tr("schedules.colNextRun")),
+            (COLS[5], tr("schedules.colLastRun")),
             (COLS[6], ""),
         ]));
         rows.extend(st.list.iter().map(|s| self.schedule_row(s, st, cx)));

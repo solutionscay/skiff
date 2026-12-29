@@ -1,9 +1,9 @@
 //! The rows of Settings › Appearance over the theme grid, as
-//! `appearance/settingsLanguage.ts` draws them: Time zone, Clock, Menu and
+//! `appearance/settingsLanguage.ts` draws them: Language, Time zone, Clock, Menu and
 //! Glass. Live Glass changes stay in the window. Normal mode saves picks
-//! in `client.toml`. Menu changes take effect at the next start.
+//! in `client.toml`. Language and Menu changes take effect at the next start.
 use gpui::{
-    AnyElement, Bounds, Context, FontWeight, IntoElement, ParentElement, Pixels, Point,
+    AnyElement, AppContext, Bounds, Context, FontWeight, IntoElement, ParentElement, Pixels, Point,
     SharedString, Styled, div, px, rgb,
 };
 
@@ -11,10 +11,13 @@ use std::{cell::Cell, rc::Rc};
 
 use super::kit::Col;
 use crate::{
-    Workspace, timeset,
+    Workspace,
+    i18n::{self, fill, tn, tr},
+    timeset,
     ui::{Act, CtxMenu, Entry, Item},
 };
 
+const LANGUAGE: &str = "set.appearance.language";
 pub const ZONE: &str = "set.appearance.zone";
 pub const CLOCK: &str = "set.appearance.clock";
 pub const MENU: &str = "set.appearance.menu";
@@ -24,15 +27,6 @@ const SAVE_AFTER: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// A label, a control, and a cell for what the control adds.
 const COLS: [Col; 3] = [Col::W(200.), Col::Grow, Col::W(380.)];
-
-/// The words of a menu layout.
-fn layout_words(layout: &str) -> &'static str {
-    if layout == "header-bar" {
-        "Header bar"
-    } else {
-        "Menu bar"
-    }
-}
 
 impl Workspace {
     fn look_label(&self, words: &'static str) -> AnyElement {
@@ -44,9 +38,73 @@ impl Workspace {
             .into_any_element()
     }
 
+    fn look_language_row(&self, cx: &Context<Self>) -> AnyElement {
+        let chosen = self.language_set.as_deref().map(i18n::catalog_for);
+        let system = i18n::system();
+        let auto = fill(tr("settings.languageAuto"), &[("name", i18n::name(system))]);
+        let shown = chosen.map(i18n::name).unwrap_or(&auto);
+        let mut options = Vec::new();
+        if !self.language_saving {
+            options.push((String::new(), auto.clone()));
+            options
+                .extend(i18n::LANGUAGES.map(|code| (code.to_owned(), i18n::name(code).to_owned())));
+        }
+        let label = tr("settings.language");
+        let control = self.set_picker(
+            LANGUAGE,
+            label,
+            shown,
+            false,
+            options,
+            chosen.unwrap_or_default(),
+            cx,
+        );
+        let pending = if chosen.unwrap_or(system) != i18n::current() {
+            self.cell_dim(tr("settings.onRestart"))
+        } else {
+            self.cell_none()
+        };
+        self.set_row(&COLS, vec![self.look_label(label), control, pending])
+            .into_any_element()
+    }
+
+    // This setting belongs to the app. Switching Hosts cannot discard the result.
+    fn save_language(&mut self, choice: Option<String>, cx: &mut Context<Self>) {
+        if self.language_saving {
+            return;
+        }
+        if let Some(settings) = self.settings.as_mut() {
+            settings.appearance.error = None;
+        }
+        self.language_saving = true;
+        let task = cx.background_spawn(async move {
+            skiff_core::config::set_language(choice.as_deref())
+                .map(|()| choice)
+                .map_err(|e| e.to_string())
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |view, cx| {
+                view.language_saving = false;
+                match result {
+                    Ok(choice) => view.language_set = choice,
+                    Err(error) => match view.settings.as_mut() {
+                        Some(settings) => settings.appearance.error = Some(error),
+                        None => view.error = Some(error),
+                    },
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// The Time zone row: Auto (the system's), then each zone with its offset. Type to filter.
     fn look_zone_row(&self, cx: &Context<Self>) -> AnyElement {
-        let auto = format!("Auto ({})", timeset::system_zone());
+        let auto = fill(
+            tr("settings.timeZoneAuto"),
+            &[("zone", &timeset::system_zone())],
+        );
         let chosen = self.time_zone.clone().filter(|z| timeset::valid(z));
         let shown = chosen.clone().unwrap_or_else(|| auto.clone());
         let place = Rc::new(Cell::new(Bounds::default()));
@@ -58,10 +116,22 @@ impl Workspace {
                 cx.notify();
             })
         });
-        let control = self.pick_trigger("pick-zone", "Time zone", &shown, false, run, place, cx);
+        let control = self.pick_trigger(
+            "pick-zone",
+            tr("settings.timeZone"),
+            &shown,
+            false,
+            run,
+            place,
+            cx,
+        );
         self.set_row(
             &COLS,
-            vec![self.look_label("Time zone"), control, self.cell_none()],
+            vec![
+                self.look_label(tr("settings.timeZone")),
+                control,
+                self.cell_none(),
+            ],
         )
         .into_any_element()
     }
@@ -86,7 +156,10 @@ impl Workspace {
         let mut entries = vec![
             entry(
                 "",
-                format!("Auto ({})", timeset::system_zone()),
+                fill(
+                    tr("settings.timeZoneAuto"),
+                    &[("zone", &timeset::system_zone())],
+                ),
                 String::new(),
             ),
             Entry::Sep,
@@ -99,7 +172,7 @@ impl Workspace {
         );
         let lit = zones.iter().position(|z| *z == now).map_or(0, |i| i + 2);
         self.ctx = Some(CtxMenu {
-            title: "Time zone".into(),
+            title: tr("settings.timeZone").into(),
             entries,
             at,
             lit,
@@ -111,21 +184,39 @@ impl Workspace {
 
     /// The Clock row: Auto (the app language's), 24-hour or 12-hour.
     fn look_clock_row(&self, cx: &Context<Self>) -> AnyElement {
+        let clock = if i18n::hour12() {
+            tr("settings.clock12")
+        } else {
+            tr("settings.clock24")
+        };
+        let auto = fill(tr("settings.clockAuto"), &[("clock", clock)]);
         let options = vec![
-            (String::new(), "Auto (12-hour)".to_owned()),
-            ("24".to_owned(), "24-hour".to_owned()),
-            ("12".to_owned(), "12-hour".to_owned()),
+            (String::new(), auto.clone()),
+            ("24".to_owned(), tr("settings.clock24").to_owned()),
+            ("12".to_owned(), tr("settings.clock12").to_owned()),
         ];
         let now = self.clock.clone().unwrap_or_default();
         let shown = options
             .iter()
             .find(|o| o.0 == now)
-            .map_or("Auto (12-hour)", |o| o.1.as_str())
+            .map_or(auto.as_str(), |o| o.1.as_str())
             .to_owned();
-        let control = self.set_picker(CLOCK, "Clock", &shown, false, options, &now, cx);
+        let control = self.set_picker(
+            CLOCK,
+            tr("settings.clock"),
+            &shown,
+            false,
+            options,
+            &now,
+            cx,
+        );
         self.set_row(
             &COLS,
-            vec![self.look_label("Clock"), control, self.cell_none()],
+            vec![
+                self.look_label(tr("settings.clock")),
+                control,
+                self.cell_none(),
+            ],
         )
         .into_any_element()
     }
@@ -134,17 +225,14 @@ impl Workspace {
     fn look_menu_row(&self, cx: &Context<Self>) -> AnyElement {
         let auto = crate::menubar::auto_layout();
         let auto_words = if auto == "header-bar" {
-            "Auto (header bar)"
+            tr("settings.menuAutoHeader")
         } else {
-            "Auto (menu bar)"
+            tr("settings.menuAutoMenu")
         };
         let options = vec![
             (String::new(), auto_words.to_owned()),
-            (
-                "header-bar".to_owned(),
-                layout_words("header-bar").to_owned(),
-            ),
-            ("menu-bar".to_owned(), layout_words("menu-bar").to_owned()),
+            ("header-bar".to_owned(), tr("settings.headerBar").to_owned()),
+            ("menu-bar".to_owned(), tr("settings.menuBar").to_owned()),
         ];
         let now = self.menu_set.clone().unwrap_or_default();
         let shown = options
@@ -152,15 +240,26 @@ impl Workspace {
             .find(|o| o.0 == now)
             .map_or(auto_words, |o| o.1.as_str())
             .to_owned();
-        let control = self.set_picker(MENU, "Menu layout", &shown, false, options, &now, cx);
+        let control = self.set_picker(
+            MENU,
+            tr("settings.menuLayout"),
+            &shown,
+            false,
+            options,
+            &now,
+            cx,
+        );
         let wanted = self.menu_set.clone().unwrap_or_else(|| auto.to_owned());
         let pending = if wanted != self.menu_now {
-            self.cell_dim("On restart")
+            self.cell_dim(tr("settings.onRestart"))
         } else {
             self.cell_none()
         };
-        self.set_row(&COLS, vec![self.look_label("Menu"), control, pending])
-            .into_any_element()
+        self.set_row(
+            &COLS,
+            vec![self.look_label(tr("settings.menu")), control, pending],
+        )
+        .into_any_element()
     }
 
     /// The Glass row: a slider from 0 to 100 in steps of 5, and its value.
@@ -174,13 +273,17 @@ impl Workspace {
             .child(self.slider_el(crate::slider::Which::Glass, true, cx))
             .into_any_element();
         let words = if level == 0 {
-            "Off".to_owned()
+            tr("settings.glassOff").to_owned()
         } else {
             format!("{level}%")
         };
         self.set_row(
             &COLS,
-            vec![self.look_label("Glass"), slider, self.cell_dim(words)],
+            vec![
+                self.look_label(tr("settings.glass")),
+                slider,
+                self.cell_dim(words),
+            ],
         )
         .into_any_element()
     }
@@ -216,7 +319,7 @@ impl Workspace {
         }
     }
 
-    /// The band over the theme tools: "Apply app theme to workspace" clears
+    /// The reset button above the theme tools clears
     /// every project and session theme, and says how many it cleared.
     pub fn look_theme_band(&self, cx: &Context<Self>) -> AnyElement {
         let t = self.tokens;
@@ -227,17 +330,14 @@ impl Workspace {
                     .flex_none()
                     .text_size(px(12.))
                     .text_color(rgb(t.text_3))
-                    .child(format!(
-                        "{n} override{} cleared",
-                        if n == 1 { "" } else { "s" }
-                    ))
+                    .child(tn("settings.themeCleared", n, &[]))
                     .into_any_element(),
             );
         }
         acts.push(
             self.set_btn(
                 SharedString::from("themes-reset"),
-                "Apply app theme to workspace",
+                tr("settings.resetHostThemes"),
                 super::kit::Btn::Std,
                 Some(Self::press(cx, |this, _, _, cx| {
                     this.look_reset_themes(cx);
@@ -247,7 +347,7 @@ impl Workspace {
             )
             .into_any_element(),
         );
-        self.set_band("App theme", "", acts)
+        self.set_band(tr("settings.appTheme"), "", acts)
     }
 
     /// Every project and session takes the app theme again.
@@ -294,10 +394,11 @@ impl Workspace {
         );
     }
 
-    /// A pick in the Time zone, Clock or Menu picker. True: the key is one of them.
+    /// Handle the Appearance pickers above Avatar finish.
     pub fn look_pick(&mut self, key: &str, value: &str, cx: &mut Context<Self>) -> bool {
         let set = (!value.is_empty()).then(|| value.to_owned());
         match key {
+            LANGUAGE => self.save_language(set, cx),
             ZONE => {
                 self.time_zone = set.clone();
                 timeset::apply(self.time_zone.as_deref(), self.clock.as_deref());
@@ -339,6 +440,7 @@ impl Workspace {
     /// The rows over the Avatar finish row.
     pub fn look_rows(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         vec![
+            self.look_language_row(cx),
             self.look_zone_row(cx),
             self.look_clock_row(cx),
             self.look_menu_row(cx),

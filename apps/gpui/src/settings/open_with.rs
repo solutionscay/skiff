@@ -22,6 +22,7 @@ use skiff_core::{
 };
 
 use super::{kit::Col, stops::Kind};
+use crate::i18n::{fill, tr};
 use crate::{
     Workspace, icons,
     inputs::Look,
@@ -34,11 +35,11 @@ const COLS: [Col; 3] = [Col::W(200.), Col::Grow, Col::W(380.)];
 
 /// The `[open]` keys in the order of the rows, with their labels.
 const ROWS: [(&str, &str); 5] = [
-    ("diff", "Diffs"),
-    ("text", "Text files"),
-    ("markdown", "Markdown"),
-    ("html", "HTML"),
-    ("image", "Images"),
+    ("diff", "settings.open.diff"),
+    ("text", "settings.open.text"),
+    ("markdown", "settings.open.markdown"),
+    ("html", "settings.open.html"),
+    ("image", "settings.open.image"),
 ];
 
 /// The command field of a row, and a pick in its list: the `[open]` key follows.
@@ -100,9 +101,9 @@ fn row_key(key: &str) -> Option<&'static str> {
 /// What an empty field means: the words of the default.
 fn default_label(key: &str) -> &'static str {
     if key == "diff" {
-        "Git diff"
+        tr("settings.open.gitDiff")
     } else {
-        "Default app"
+        tr("settings.open.defaultApp")
     }
 }
 
@@ -225,16 +226,14 @@ fn command_words(line: &str) -> Result<Vec<String>, String> {
         }
     }
     if quote.is_some() {
-        return Err("A quote is not closed. Close the quote.".into());
+        return Err(tr("settings.open.cmdQuote").into());
     }
     words.extend(word);
     if words.first().is_none_or(|w| w.trim().is_empty()) {
-        return Err("The command is empty. Type a program and its arguments.".into());
+        return Err(tr("settings.open.cmdEmpty").into());
     }
     if let Some(sign) = words.iter().find(|w| SHELL_SIGNS.contains(&w.as_str())) {
-        return Err(format!(
-            "Skiff runs the program without a shell. Remove {sign}."
-        ));
+        return Err(fill(tr("settings.open.cmdShell"), &[("sign", sign)]));
     }
     Ok(words)
 }
@@ -333,8 +332,9 @@ fn apply(key: &str, write: &Write) -> Result<Open, String> {
         Write::Run(run) => {
             let program = run.program.trim();
             if !program.is_empty() && !program_found(program) {
-                return Err(format!(
-                    "{program} is not found. Install it or type its full path."
+                return Err(fill(
+                    tr("settings.open.cmdMissing"),
+                    &[("program", program)],
                 ));
             }
             config::set_open_command(key, Some(run)).map_err(fail)?;
@@ -875,7 +875,7 @@ impl Workspace {
         )];
         if let Some(list) = s.open_with.found.get(key) {
             if !list.peek.is_empty() {
-                entries.push(Entry::Head("In the peek".to_uppercase()));
+                entries.push(Entry::Head(tr("settings.open.inPeek").to_uppercase()));
             }
             for (i, c) in list.peek.iter().enumerate() {
                 entries.push(item(
@@ -885,7 +885,7 @@ impl Workspace {
                 ));
             }
             if !list.apps.is_empty() {
-                entries.push(Entry::Head("In its own window".to_uppercase()));
+                entries.push(Entry::Head(tr("settings.open.inWindow").to_uppercase()));
             }
             for (i, c) in list.apps.iter().enumerate() {
                 entries.push(item(
@@ -895,7 +895,11 @@ impl Workspace {
                 ));
             }
         }
-        entries.push(item("Choose app…".to_owned(), "choose".to_owned(), false));
+        entries.push(item(
+            tr("settings.open.chooseApp").to_owned(),
+            "choose".to_owned(),
+            false,
+        ));
         let lit = entries
             .iter()
             .position(|e| matches!(e, Entry::Item(i) if i.icon.is_some()))
@@ -903,7 +907,7 @@ impl Workspace {
         let title = ROWS
             .iter()
             .find(|r| r.0 == key)
-            .map(|r| r.1.to_owned())
+            .map(|r| tr(r.1).to_owned())
             .unwrap_or_default();
         let pc = self.project_color(None);
         self.ctx = Some(CtxMenu {
@@ -1022,9 +1026,9 @@ impl Workspace {
             .into_any_element();
         let command = self.open_combo(state, key, window, cx);
         let mode = self.cell_dim(if in_peek(o, list, key) {
-            "Peek"
+            tr("settings.open.peek")
         } else {
-            "External app"
+            tr("settings.open.app")
         });
         self.set_row(&COLS, vec![name, command, mode])
             .into_any_element()
@@ -1033,11 +1037,11 @@ impl Workspace {
     /// The page: its head, the column heads, then one row for each `[open]` key.
     pub fn page_open_with(&self, window: &Window, cx: &Context<Self>) -> Vec<AnyElement> {
         let mut rows = vec![
-            self.set_head("Open with", Vec::new(), cx),
+            self.set_head(tr("settings.tab.open"), Vec::new(), cx),
             self.set_cols(&[
-                (COLS[0], "Shows"),
-                (COLS[1], "Opens with"),
-                (COLS[2], "Opens in"),
+                (COLS[0], tr("settings.open.colShows")),
+                (COLS[1], tr("settings.open.colWith")),
+                (COLS[2], tr("settings.open.colOpensIn")),
             ]),
         ];
         let state = self.settings.as_ref().map(|s| &s.open_with);
@@ -1045,7 +1049,7 @@ impl Workspace {
             && let Some(o) = &state.open
         {
             for (key, label) in ROWS {
-                rows.push(self.open_row(state, o, key, label, window, cx));
+                rows.push(self.open_row(state, o, key, tr(label), window, cx));
             }
         }
         if let Some(e) = state.and_then(|s| s.error.as_deref()) {
