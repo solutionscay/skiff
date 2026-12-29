@@ -218,7 +218,9 @@ impl Workspace {
             .flex()
             .ml(px(-6.))
             .child(self.ledger_tab_el(Tab::Tasks, view.units, cx))
-            .child(self.ledger_tab_el(Tab::Schedules, self.shown_schedules().len(), cx));
+            .when(!self.remote(), |tabs| {
+                tabs.child(self.ledger_tab_el(Tab::Schedules, self.shown_schedules().len(), cx))
+            });
         let mut head = div()
             .h(px(40.))
             .flex_none()
@@ -389,6 +391,8 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> AnyElement {
         let t = self.tokens;
+        let route = self.hosts.generation;
+        let generation = self.ledger.generation;
         let keys = self.keys == Keys::Ledger && self.ledger.stop.is_none();
         let lit = !ghost && keys && self.ledger.lit.as_deref() == Some(l.uid.as_str());
         // The child pane on screen: the 2px bar, no tint.
@@ -512,6 +516,9 @@ impl Workspace {
                 row = row.child(self.tip(button, tip).on_click(cx.listener(
                     move |this, _, _, cx| {
                         cx.stop_propagation();
+                        if this.hosts.generation != route || this.ledger.generation != generation {
+                            return;
+                        }
                         this.ledger_open(target.clone(), cx);
                         cx.notify();
                     },
@@ -543,6 +550,9 @@ impl Workspace {
         match click {
             Some(target) => row
                 .on_click(cx.listener(move |this, _, window, cx| {
+                    if this.hosts.generation != route || this.ledger.generation != generation {
+                        return;
+                    }
                     this.ledger_open(target.clone(), cx);
                     window.focus(&this.focus, cx);
                     cx.notify();

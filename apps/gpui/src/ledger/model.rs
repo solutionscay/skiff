@@ -174,7 +174,7 @@ impl<'a> Index<'a> {
 }
 
 impl Input<'_> {
-    fn look(&self, i: usize) -> Look {
+    pub(super) fn look(&self, i: usize) -> Look {
         let r = &self.rows[i];
         let s = r
             .pane_id

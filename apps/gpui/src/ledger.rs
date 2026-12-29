@@ -6,7 +6,7 @@
 //! Three sections, each shown when it has work: Working, Open and Finished.
 //! A plan is a head row with its tasks under it. A row that needs the person
 //! turns amber. A click on a row opens its pane or its result. The panel
-//! never writes a task: it reads `ledger.db` read-only, again on each change.
+//! reads local work from the ledger and remote work through the Host API.
 //!
 //! The Skipper split (`workspace/skipperSplit.ts`): the Skipper's pane at
 //! the left and one child pane at the right. It is a view: no group is made.
@@ -34,6 +34,7 @@ use crate::{Keys, Workspace, store};
 
 mod model;
 mod panel;
+mod remote;
 mod series;
 
 /// The panel's width, and the width of its rail when folded.
@@ -263,7 +264,9 @@ struct Read {
 
 pub struct Ledger {
     rows: Vec<Row>,
-    /// The rows whose result this computer can show.
+    source: Option<std::sync::Arc<skiff_client::host::HostConnection>>,
+    preview: Option<remote::ResultPreview>,
+    /// Result availability belongs to the same Host and snapshot as the rows.
     results: HashSet<String>,
     error: Option<String>,
     loaded: bool,
@@ -271,7 +274,7 @@ pub struct Ledger {
     /// What the last read saw: the file's stamp and the tab.
     stamp: String,
     reading: bool,
-    started: bool,
+    polling: Option<u64>,
     pub(crate) editor: crate::settings::schedules::State,
     list_scroll: Option<ScrollHandle>,
     pub folded: bool,
@@ -309,13 +312,15 @@ impl Ledger {
     pub fn new() -> Self {
         Self {
             rows: Vec::new(),
+            source: None,
+            preview: None,
             results: HashSet::new(),
             error: None,
             loaded: false,
             generation: 0,
             stamp: String::new(),
             reading: false,
-            started: false,
+            polling: None,
             editor: Default::default(),
             list_scroll: None,
             folded: store::get(FOLD_KEY).as_deref() == Some("1"),
@@ -419,11 +424,14 @@ impl Workspace {
 
     /// Starts the reads: now, and then when the file changed.
     pub(super) fn ledger_start(&mut self, cx: &mut Context<Self>) {
-        if self.ledger.started {
+        self.sync_ledger_source();
+        let route = self.hosts.generation;
+        if self.ledger.polling == Some(route) {
             return;
         }
-        self.ledger.started = true;
-        let route = self.hosts.generation;
+        self.ledger.polling = Some(route);
+        self.ledger.reading = false;
+        self.ledger.stamp.clear();
         cx.spawn(async move |this, cx| {
             loop {
                 if !matches!(
@@ -443,11 +451,12 @@ impl Workspace {
     }
 
     fn ledger_poll(&mut self, cx: &mut Context<Self>) {
+        self.sync_ledger_source();
         if self.hosts.down || self.ledger.reading {
             return;
         }
         if self.remote() {
-            return self.read_sidebar_ledger(cx);
+            return self.read_remote_ledger(cx);
         }
         let asked = self.ledger.editor.asked;
         if self.ledger.tab == Tab::Schedules && self.ledger.clock.elapsed() >= CLOCK {
@@ -501,7 +510,14 @@ impl Workspace {
 
     /// The rows, each with its bucket, as the panel files them.
     pub(crate) fn mission_rows(&self) -> Vec<Row> {
-        self.ledger_with(|_, c| c.rows.clone())
+        self.ledger_with(|_, c| {
+            let mut rows = c.rows.clone();
+            // A pane on another daemon cannot identify a Crew card here.
+            for row in rows.iter_mut().filter(|row| row.elsewhere) {
+                row.pane_id = None;
+            }
+            rows
+        })
     }
 
     /// A row's title, as the panel shows it.
@@ -513,14 +529,12 @@ impl Workspace {
     pub(crate) fn mission_state(&self, uid: &str) -> Option<(String, bool)> {
         self.ledger_with(|this, c| {
             this.ledger_input(&c.rows, |input, ix| {
-                let us = input.units(ix, None);
-                us.iter()
-                    .flat_map(|u| u.look.iter().chain(u.kids.iter()).flat_map(model::flat))
-                    .find(|l| c.rows[l.row].uid == uid)
-                    .map(|l| match l.st.need() {
-                        Some(word) => (word.to_owned(), true),
-                        None => (format!("{:?}", l.st).to_lowercase(), false),
-                    })
+                // Mission shows the card's task even outside the panel filter.
+                let state = input.look(*ix.by_uid.get(uid)?).st;
+                Some(match state.need() {
+                    Some(word) => (word.to_owned(), true),
+                    None => (format!("{state:?}").to_lowercase(), false),
+                })
             })
         })
     }
@@ -542,7 +556,7 @@ impl Workspace {
         })
     }
 
-    /// This computer can show the row's result.
+    /// The current Host can show the row's result.
     pub(crate) fn mission_result(&self, uid: &str) -> bool {
         self.ledger.results.contains(uid)
     }
@@ -683,49 +697,6 @@ impl Workspace {
 
     pub(super) fn sidebar_ledger(&self) {
         self.ledger.sig.set(self.ledger_sig());
-    }
-
-    /// A parked Host still has visible rows. Accept replies only from the same service.
-    fn read_sidebar_ledger(&mut self, cx: &mut Context<Self>) {
-        use skiff_client::host::data;
-        let Some(source) = self.connection.data.clone().filter(|c| !c.is_closed()) else {
-            self.ledger.stamp.clear();
-            return;
-        };
-        if source
-            .hello()
-            .require(&skiff_host_api::Capability::ledger_read())
-            .is_err()
-        {
-            return;
-        }
-        let c = source.clone();
-        let old = self.ledger.stamp.clone();
-        let rt = self.rt.clone();
-        self.ledger.reading = true;
-        self.bg(
-            cx,
-            move || {
-                rt.block_on(async {
-                    let stamp = data::ledger_stamp(&c).await.unwrap_or_default();
-                    if !stamp.is_empty() && old == stamp {
-                        return None;
-                    }
-                    data::ledger_rows(&c).await.ok().map(|rows| (stamp, rows))
-                })
-            },
-            move |this, got, _| {
-                this.ledger.reading = false;
-                if !this.connection.same_data(&Some(source)) {
-                    return;
-                }
-                let Some((stamp, rows)) = got else { return };
-                this.ledger.stamp = stamp;
-                this.ledger.rows = rows.into_iter().map(crate::side::host_task).collect();
-                this.ledger.generation += 1;
-                this.ledger.loaded = true;
-            },
-        );
     }
 
     pub(super) fn skipper_counts(&self, owner: &str) -> (usize, usize) {
@@ -951,8 +922,7 @@ impl Workspace {
     /// panel; any other preview hides it.
     fn ledger_wanted(&self) -> bool {
         let foreign = self.peek_on() && self.peek.as_ref().map(|p| p.gen_id) != self.ledger.ours;
-        // The ledger is this computer's: it is not a remote Host's work.
-        self.ledger.view.is_some() && !foreign && !self.remote()
+        self.ledger.view.is_some() && !foreign && (!self.remote() || self.ledger.source.is_some())
     }
 
     /// The panel is on screen: maximize hides it.
@@ -964,6 +934,19 @@ impl Workspace {
     /// and the keys.
     pub fn ledger_settle(&mut self, cx: &mut Context<Self>) {
         self.ledger_start(cx);
+        // Mission control also needs Hosts whose sidebar sections are folded.
+        if self.mission.open {
+            for id in self.endpoints() {
+                if id != self.hosts.shown
+                    && let Some(route) = self.host_route(&id)
+                {
+                    self.with_host(route, |view| {
+                        view.ledger_start(cx);
+                        view.sidebar_ledger();
+                    });
+                }
+            }
+        }
         self.split_restore();
         // The one pane on screen: the focused session, or the one session of
         // a group whose other panes are empty.
@@ -1002,7 +985,8 @@ impl Workspace {
         self.ledger
             .splits
             .retain(|sk, _| self.screens.iter().any(|s| s.info.id == *sk));
-        if self.peek.is_none() {
+        if !self.peek_on() || self.peek.as_ref().map(|p| p.gen_id) != self.ledger.ours {
+            self.ledger.preview = None;
             self.ledger.ours = None;
         }
         let open = self.ledger_shown() && !self.ledger_railed();
@@ -1315,7 +1299,7 @@ impl Workspace {
             .rows
             .iter()
             .rev()
-            .find(|r| r.pane_id.as_deref() == Some(id))
+            .find(|r| !r.elsewhere && r.pane_id.as_deref() == Some(id))
             .map(model::title_of)
             .unwrap_or_default()
     }
@@ -1434,7 +1418,7 @@ impl Workspace {
     }
 
     fn set_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
-        if self.ledger.tab == tab {
+        if self.ledger.tab == tab || self.remote() {
             return;
         }
         self.ledger.tab = tab;
@@ -1479,8 +1463,11 @@ impl Workspace {
     }
 
     /// A row's click or icon: a live pane shows in the Skipper split, so the
-    /// Skipper's view stays. A result opens as Settings › Open with says.
+    /// Skipper's view stays. Only a local result uses Settings › Open with.
     fn ledger_open(&mut self, t: Target, cx: &mut Context<Self>) {
+        if self.hosts.down || (self.remote() && !self.connection.same_data(&self.ledger.source)) {
+            return;
+        }
         match &t {
             Target::Pane(id) => {
                 let split = self
@@ -1500,6 +1487,9 @@ impl Workspace {
                 }
             }
             Target::Result(uid) => {
+                if self.remote() {
+                    return self.open_remote_result(uid, cx);
+                }
                 let uid = uid.clone();
                 self.bg(
                     cx,
@@ -1636,7 +1626,10 @@ impl Workspace {
     /// The head's controls that Tab stops at: the two tabs, and "+" on
     /// Schedules. The scope button, the count and the chevron take a click only.
     fn ledger_stops(&self) -> Vec<Stop> {
-        let mut out = vec![Stop::Tasks, Stop::Schedules];
+        let mut out = vec![Stop::Tasks];
+        if !self.remote() {
+            out.push(Stop::Schedules);
+        }
         if self.ledger.tab == Tab::Schedules {
             out.push(Stop::Add);
             if self.ledger.editor.page().is_some() {

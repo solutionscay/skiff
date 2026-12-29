@@ -1184,6 +1184,14 @@ impl Workspace {
                     .into_any_element(),
             );
         }
+        if let Some((title, body)) = self.ledger_result_view(p.gen_id) {
+            return Some(
+                frame()
+                    .child(self.peek_head("file", &title, "", false, cx))
+                    .child(body)
+                    .into_any_element(),
+            );
+        }
         let card = p.card.as_ref()?;
         let pc = self.project_color(self.current_project().and_then(|i| self.projects.get(i)));
         let body = div()
