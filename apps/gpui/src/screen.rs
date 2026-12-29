@@ -94,6 +94,8 @@ pub struct Screen {
     pub px: f32,
     pub cell: Pixels,
     pub timer: Option<std::time::Instant>,
+    pub(crate) drop_count: usize,
+    pub(crate) upload: Option<crate::clipboard::UploadLine>,
     /// On the glass: the color this pane's text is measured on. `None`: the pane is solid.
     pub glass: Option<u32>,
     /// The text the find bar looks for, in lower case. Its matches on screen are lit.
@@ -313,6 +315,8 @@ impl Screen {
             px: FONT_SIZE,
             cell: px(8.),
             timer: None,
+            drop_count: 0,
+            upload: None,
             glass: None,
             found: Vec::new(),
             fit: None,

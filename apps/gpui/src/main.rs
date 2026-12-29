@@ -933,6 +933,7 @@ impl Workspace {
                 }
             }
             Update::SelectionFocus(group, id, cursor) => self.selection_focus(group, id, cursor),
+            Update::DropFocus(group, id, cursor) => self.drop_focus(group, id, cursor),
             Update::Groups(groups) => {
                 self.connection.groups = groups;
                 // The group this window made is where we are: it shows, and

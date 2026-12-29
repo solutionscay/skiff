@@ -19,7 +19,7 @@ const MAX_PANES: usize = 4;
 
 #[derive(Default)]
 pub struct Selection {
-    ids: Vec<String>,
+    pub(crate) ids: Vec<String>,
     anchor: Option<String>,
     /// The current project row anchors its keyboard menus.
     pub project_menu_at: std::rc::Rc<std::cell::Cell<Option<Point<Pixels>>>>,
@@ -359,12 +359,24 @@ fn touched(groups: &[Group], targets: &[Target]) -> Vec<Group> {
 
 impl Workspace {
     fn selection_batch(&self) -> Option<Batch> {
-        if self.tree_selection.ids.is_empty() {
+        self.batch_for(&self.tree_selection.ids)
+    }
+
+    pub(crate) fn queue_drop(&mut self, ids: &[String], group: Option<Group>, focus: Option<String>) {
+        let Some(batch) = self.batch_for(ids) else { return };
+        self.tree_selection = Selection::default();
+        self.send(Command::Selection(Box::new(Change {
+            batch,
+            edit: Edit::Drop(group, focus),
+            cursor: self.current.clone(),
+        })));
+    }
+
+    fn batch_for(&self, ids: &[String]) -> Option<Batch> {
+        if ids.is_empty() {
             return None;
         }
-        let targets = self
-            .tree_selection
-            .ids
+        let targets = ids
             .iter()
             .map(|id| self.find(id).map(|i| Target::of(&self.screens[i].info)))
             .collect::<Option<Vec<_>>>()?;
@@ -523,6 +535,7 @@ impl Workspace {
 enum Edit {
     End,
     Group(Plan),
+    Drop(Option<Group>, Option<String>),
     Ungroup(Option<String>),
 }
 
@@ -589,7 +602,18 @@ impl Change {
             touched(&groups, &self.batch.targets) == self.batch.groups,
             i18n::tr("gpui.groupChanged")
         );
+        let dropped = matches!(self.edit, Edit::Drop(..));
         let (keep, focus) = match self.edit {
+            Edit::Drop(Some(group), focus) => {
+                if !group.id.is_empty() && !self.batch.groups.iter().any(|g| g.id == group.id) {
+                    // An all-slot group has no session in the batch.
+                    let old = groups.iter().find(|g| g.id == group.id);
+                    ensure!(old.is_some_and(|g| g.layout.sessions().iter().all(|s| is_slot(s))),
+                        i18n::tr("gpui.groupChanged"));
+                }
+                (Some(client.save_group(group).await?.id), focus)
+            }
+            Edit::Drop(None, focus) => (None, focus),
             Edit::End => unreachable!(),
             Edit::Ungroup(pop) => (None, pop),
             Edit::Group(plan) => {
@@ -657,9 +681,12 @@ impl Change {
             .send(daemon::Update::Groups(client.list_groups().await?))
             .await;
         if let Some(id) = focus {
-            let _ = tx
-                .send(daemon::Update::SelectionFocus(keep, id, self.cursor))
-                .await;
+            let update = if dropped {
+                daemon::Update::DropFocus(keep, id, self.cursor)
+            } else {
+                daemon::Update::SelectionFocus(keep, id, self.cursor)
+            };
+            let _ = tx.send(update).await;
         }
         Ok(())
     }

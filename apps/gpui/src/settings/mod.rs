@@ -28,6 +28,7 @@ use gpui::{
 
 pub use agents::name_list;
 pub use files::Dialog as FilesDialog;
+pub(crate) use files::size_text;
 
 use crate::Workspace;
 use crate::i18n::tr;

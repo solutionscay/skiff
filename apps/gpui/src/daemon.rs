@@ -77,6 +77,7 @@ pub enum Update {
     Event(Event),
     Groups(Vec<Group>),
     SelectionFocus(Option<String>, String, Option<String>),
+    DropFocus(Option<String>, String, Option<String>),
     /// This daemon's projects, then the person's own not added yet.
     /// The open projects, the person's own to add, and the closed ones.
     Projects(Vec<Project>, Vec<Project>, Vec<Project>),

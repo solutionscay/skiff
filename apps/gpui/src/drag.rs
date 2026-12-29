@@ -1,3 +1,6 @@
+//! External files follow terminal/fileDrop.ts. Session and group drags
+//! follow workspace/drag.ts and workspace/view.ts.
+//!
 //! Drag a project's row or a fleet's head in the tree. Over a project, the
 //! top and bottom quarters drop the drag next to it; the middle half makes a
 //! fleet with a lone project, or joins the project's fleet. A fleet head
@@ -5,7 +8,14 @@
 //! of its fleet. A fleet moves whole, before or after another fleet.
 //! `workspace/treeDrag.ts` and `fleets.ts` of the desktop app.
 use crate::i18n;
-use gpui::{Context, IntoElement, ParentElement, Render, Styled, Window, div, px, rgb};
+use gpui::{
+    AppContext, Bounds, Context, Div, DragMoveEvent, ExternalPaths, InteractiveElement,
+    IntoElement, ParentElement, Pixels, Point, Render, Stateful, StatefulInteractiveElement,
+    Styled, Window, div, point, px, rgb, size,
+};
+
+use skiff_core::group::{Group, Layout, SplitDir, is_slot};
+use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
 use crate::{
     Workspace,
@@ -15,6 +25,8 @@ use crate::{
 /// What is in the air: one project, or a fleet with its projects.
 #[derive(Clone)]
 pub struct TreeDrag {
+    pub route: u64,
+    pub client: std::sync::Weak<skiff_client::Client>,
     pub projects: Vec<String>,
     /// A fleet moves whole and keeps its name.
     pub fleet: Option<String>,
@@ -77,6 +89,14 @@ impl Render for Ghost {
 }
 
 impl Workspace {
+    fn tree_drag_live(&self, drag: &TreeDrag) -> bool {
+        self.hosts.generation == drag.route
+            && !self.remote()
+            && !self.hosts.down
+            && !self.hosts.background
+            && drag.client.ptr_eq(&std::sync::Arc::downgrade(&self.connection.client))
+    }
+
     fn fleet_of(&self, name: &str) -> Vec<&str> {
         self.projects
             .iter()
@@ -116,6 +136,9 @@ impl Workspace {
 
     /// The drop over the project row `target`, `at` 0..1 down the row.
     pub fn drop_on_project(&self, drag: &TreeDrag, target: &str, at: f32) -> Option<TreeDrop> {
+        if !self.tree_drag_live(drag) {
+            return None;
+        }
         let q = self.projects.iter().find(|p| p.name == target)?;
         let key = format!("project:{target}");
         if let Some(fleet) = &drag.fleet {
@@ -190,6 +213,9 @@ impl Workspace {
 
     /// The drop over a section head: a fleet's, or Projects (`None`).
     pub fn drop_on_head(&self, drag: &TreeDrag, head: Option<&str>, at: f32) -> Option<TreeDrop> {
+        if !self.tree_drag_live(drag) {
+            return None;
+        }
         let key = crate::fleet::section_key(head);
         if let Some(fleet) = &drag.fleet {
             let name = head.filter(|n| *n != fleet)?;
@@ -266,7 +292,7 @@ impl Workspace {
         let Some(drop) = self.tree_drop.take() else {
             return;
         };
-        if self.remote() {
+        if !self.tree_drag_live(drag) {
             return;
         }
         self.pending_drop = None;
@@ -398,5 +424,756 @@ impl Workspace {
             self.input_open_selected(crate::fleet::NAME, &name);
             self.naming_fleet = Some((name, None));
         }
+    }
+}
+
+// External files target only live session cells, including the header.
+// Slots, the tree and the peek have no ExternalPaths handler.
+impl Workspace {
+    fn accepts_files(&self, i: usize) -> bool {
+        let s = &self.screens[i];
+        !s.exited
+            && s.info.state != skiff_core::session::SessionState::Done
+            && !self.peek_on()
+            && !self.hosts.panel
+            && self.naming_fleet.is_none()
+            && !self.terminal_covered()
+            && self.can_paste()
+    }
+
+    pub(crate) fn file_drop_target(&self, pane: Div, id: &str, cx: &Context<Self>) -> Div {
+        let route = self.hosts.generation;
+        let target = id.to_owned();
+        let hover = target.clone();
+        let exit = target.clone();
+        pane.on_drag_move::<ExternalPaths>(cx.listener(
+            move |this, e: &DragMoveEvent<ExternalPaths>, _, cx| {
+                if this.hosts.generation != route {
+                    return;
+                }
+                let Some(i) = this.find(&hover) else { return };
+                let count = if e.bounds.contains(&e.event.position) && this.accepts_files(i) {
+                    e.drag(cx).paths().len()
+                } else {
+                    0
+                };
+                if this.screens[i].drop_count != count {
+                    this.screens[i].drop_count = count;
+                    cx.notify();
+                }
+            },
+        ))
+        .on_file_drop_exit(cx.listener(move |this, _: &gpui::FileDropEvent, _, cx| {
+            if route == this.hosts.generation
+                && let Some(i) = this.find(&exit)
+            {
+                this.screens[i].drop_count = 0;
+                cx.notify();
+            }
+        }))
+        .on_drop(cx.listener(move |this, files: &ExternalPaths, window, cx| {
+            if this.hosts.generation != route || files.paths().is_empty() {
+                return;
+            }
+            let Some(i) = this.find(&target) else { return };
+            this.screens[i].drop_count = 0;
+            cx.notify();
+            if !this.accepts_files(i) {
+                return;
+            }
+            if this.active.as_deref() != Some(target.as_str()) {
+                this.select(&target);
+                this.current = Some(format!("session:{target}"));
+                this.keys = crate::Keys::Terminal;
+                window.focus(&this.focus, cx);
+            }
+            this.paste_files(files.paths().to_vec(), cx);
+        }))
+    }
+
+    pub(crate) fn file_drop_preview(&self, i: usize, head: f32, cx: &Context<Self>) -> Option<Div> {
+        let count = self.screens[i].drop_count;
+        if count == 0 || !cx.has_active_drag() || !self.accepts_files(i) {
+            return None;
+        }
+        let t = self.tokens;
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .top(px(head))
+                .bg(crate::tree::rgba_of(t.working, 0.18))
+                .border_2()
+                .border_color(rgb(t.working))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .h(px(28.))
+                        .pl(px(4.))
+                        .pr(px(10.))
+                        .flex()
+                        .items_center()
+                        .border_1()
+                        .border_color(rgb(t.working))
+                        .bg(rgb(t.bg_raised))
+                        .text_color(rgb(t.text))
+                        .text_size(px(12.))
+                        .child(i18n::tn("drop.type", count, &[])),
+                ),
+        )
+    }
+}
+
+// Session and group moves use the focused Host's tree and terminal area.
+// The drag owns its preview so cancellation cannot leave a pending edit.
+#[derive(Clone, PartialEq)]
+pub(crate) enum Target {
+    Session(String),
+    Group(String),
+    Out(PathBuf),
+    Area,
+}
+
+struct Moving {
+    route: u64,
+    client: std::sync::Weak<skiff_client::Client>,
+    ids: Vec<String>,
+    group: Option<String>,
+    hover: Rc<RefCell<Option<Hover>>>,
+}
+
+struct Hover {
+    target: Target,
+    bounds: Bounds<Pixels>,
+    preview: Option<Bounds<Pixels>>,
+    label: Option<String>,
+    refused: bool,
+    edge: Option<(String, usize)>,
+}
+
+struct SessionGhost {
+    name: String,
+    hover: Rc<RefCell<Option<Hover>>>,
+    offset: Point<Pixels>,
+    tokens: crate::theme::Tokens,
+}
+
+impl Render for SessionGhost {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let t = self.tokens;
+        let hover = self.hover.borrow();
+        let h = hover.as_ref();
+        let refused = h.is_some_and(|h| h.refused);
+        let label = h.and_then(|h| h.label.as_ref()).unwrap_or(&self.name);
+        let origin = window.mouse_position() - self.offset;
+        div()
+            .relative()
+            .children(h.and_then(|h| h.preview).map(|r| {
+                div()
+                    .absolute()
+                    .left(r.origin.x - origin.x)
+                    .top(r.origin.y - origin.y)
+                    .w(r.size.width)
+                    .h(r.size.height)
+                    .bg(crate::tree::rgba_of(t.working, 0.18))
+                    .border_2()
+                    .border_color(rgb(t.working))
+            }))
+            .child(
+                div()
+                    .absolute()
+                    .left(self.offset.x + px(12.))
+                    .top(self.offset.y + px(12.))
+                    .flex()
+                    .items_center()
+                    .h(px(28.))
+                    .px(px(10.))
+                    .max_w(px(280.))
+                    .border_1()
+                    .border_color(rgb(if refused { t.error } else { t.working }))
+                    .bg(rgb(t.bg_raised))
+                    .text_color(rgb(if refused { t.error } else { t.text }))
+                    .text_size(px(12.))
+                    .child(label.clone()),
+            )
+    }
+}
+
+enum Move {
+    Order(Vec<String>),
+    Single(String),
+    Out,
+    Layout(Option<Group>, Layout, String, bool),
+}
+
+fn pane(id: &str) -> Layout {
+    Layout::Pane {
+        session: id.to_owned(),
+    }
+}
+
+fn split(dir: SplitDir, a: Layout, b: Layout) -> Layout {
+    Layout::Split {
+        dir,
+        ratio: 0.5,
+        a: Box::new(a),
+        b: Box::new(b),
+    }
+}
+
+fn block(ids: &[String]) -> Layout {
+    match ids {
+        [a] => pane(a),
+        [a, b] => split(SplitDir::Row, pane(a), pane(b)),
+        [a, b, c] => split(SplitDir::Row, pane(a), split(SplitDir::Col, pane(b), pane(c))),
+        [a, b, c, d] => split(
+            SplitDir::Col,
+            split(SplitDir::Row, pane(a), pane(b)),
+            split(SplitDir::Row, pane(c), pane(d)),
+        ),
+        _ => unreachable!("one to four panes"),
+    }
+}
+
+fn replace(layout: &mut Layout, id: &str, next: Layout) {
+    match layout {
+        Layout::Pane { session } if session == id => *layout = next,
+        Layout::Pane { .. } => {}
+        Layout::Split { a, b, .. } => {
+            if a.sessions().iter().any(|s| s == id) {
+                replace(a, id, next);
+            } else {
+                replace(b, id, next);
+            }
+        }
+    }
+}
+
+fn bisect(mut r: Bounds<Pixels>, dir: SplitDir, fraction: f32, second: bool) -> Bounds<Pixels> {
+    let (start, length) = if dir == SplitDir::Row {
+        (&mut r.origin.x, &mut r.size.width)
+    } else {
+        (&mut r.origin.y, &mut r.size.height)
+    };
+    let first = px((f32::from(*length) * fraction).round());
+    if second {
+        *start += first;
+        *length -= first;
+    } else {
+        *length = first;
+    }
+    r
+}
+
+fn cell(layout: &Layout, r: Bounds<Pixels>, p: Point<Pixels>) -> (&str, Bounds<Pixels>) {
+    match layout {
+        Layout::Pane { session } => (session, r),
+        Layout::Split { dir, ratio, a, b } => {
+            let first = bisect(r, *dir, *ratio as f32, false);
+            if first.contains(&p) {
+                cell(a, first, p)
+            } else {
+                cell(b, bisect(r, *dir, *ratio as f32, true), p)
+            }
+        }
+    }
+}
+
+impl Workspace {
+    fn drag_allowed(&self) -> bool {
+        !self.hosts.background
+            && !self.hosts.down
+            && !self.hosts.panel
+            && self.naming_fleet.is_none()
+            && !self.terminal_covered()
+            && self
+                .connection
+                .selection_allowed(self.remote(), skiff_host_api::Capability::session_groups())
+    }
+
+    pub(crate) fn session_drag(
+        &self,
+        row: Stateful<Div>,
+        session: &skiff_core::session::SessionInfo,
+        from_tree: bool,
+    ) -> Stateful<Div> {
+        if !self.drag_allowed() {
+            return row;
+        }
+
+        let id = &session.id;
+        let ids = if from_tree && self.multi_row(id) {
+            self.tree_selection.ids.clone()
+        } else {
+            vec![id.to_owned()]
+        };
+        let label = if ids.len() > 1 {
+            i18n::tn("palette.sessions", ids.len(), &[])
+        } else {
+            self.task_title(session)
+        };
+        self.start_drag(row, ids, None, label)
+    }
+
+    pub(crate) fn group_drag(&self, row: Stateful<Div>, group: &Group) -> Stateful<Div> {
+        if !self.drag_allowed() {
+            return row;
+        }
+        self.start_drag(row, Vec::new(), Some(group.id.clone()), group.name.clone())
+    }
+
+    fn start_drag(
+        &self,
+        row: Stateful<Div>,
+        ids: Vec<String>,
+        group: Option<String>,
+        name: String,
+    ) -> Stateful<Div> {
+        let tokens = self.tokens;
+        let moving = Moving {
+            route: self.hosts.generation,
+            client: std::sync::Arc::downgrade(&self.connection.client),
+            ids,
+            group,
+            hover: Default::default(),
+        };
+        row.on_drag(moving, move |drag, offset, _, cx| {
+            cx.new(|_| SessionGhost {
+                name: name.clone(),
+                hover: drag.hover.clone(),
+                offset,
+                tokens,
+            })
+        })
+    }
+
+    pub(crate) fn session_target<E: InteractiveElement>(
+        &self,
+        el: E,
+        target: Target,
+        cx: &Context<Self>,
+    ) -> E {
+        let route = self.hosts.generation;
+        let over = target.clone();
+        el.on_drag_move::<Moving>(cx.listener(move |v, e: &DragMoveEvent<Moving>, _, cx| {
+            let drag = e.drag(cx);
+            if route != drag.route || route != v.hosts.generation {
+                return;
+            }
+            let mut hover = drag.hover.borrow_mut();
+            if !e.bounds.contains(&e.event.position) {
+                if hover.as_ref().is_some_and(|h| h.target == over) {
+                    *hover = None;
+                }
+                return;
+            }
+            let mut h = Hover {
+                target: over.clone(),
+                bounds: e.bounds,
+                preview: Some(e.bounds),
+                label: None,
+                refused: false,
+                edge: hover
+                    .as_ref()
+                    .filter(|h| h.target == over)
+                    .and_then(|h| h.edge.clone()),
+            };
+            if v.plan_move(drag, &mut h, e.event.position).is_none() {
+                h.preview = None;
+            }
+            *hover = Some(h);
+        }))
+        .on_drop(cx.listener(move |v, drag: &Moving, window, cx| {
+            let Some(mut h) = drag.hover.borrow_mut().take() else {
+                return;
+            };
+            if route != drag.route
+                || route != v.hosts.generation
+                || h.target != target
+                || h.preview.is_none()
+                || !h.bounds.contains(&window.mouse_position())
+            {
+                return;
+            }
+            if let Some(edit) = v.plan_move(drag, &mut h, window.mouse_position()) {
+                v.apply_move(edit, &drag.ids, cx);
+                cx.notify();
+            }
+        }))
+    }
+
+    fn drag_group(&self, id: &str) -> Option<&Group> {
+        self.connection.groups.iter().find(|g| g.id == id)
+    }
+
+    fn group_for_drag(&self, id: &str) -> Option<&Group> {
+        self.connection.groups.iter().find(|g| {
+            g.layout.sessions().iter().any(|s| s == id)
+                && !(matches!(g.layout, Layout::Pane { .. })
+                    && self
+                        .find(id)
+                        .is_some_and(|i| self.has_own_row(&self.screens[i].info)))
+        })
+    }
+
+    fn drag_home(&self, id: &str) -> Option<crate::Place> {
+        self.session_place(&self.screens[self.find(id)?].info)
+    }
+
+    fn plan_move(&self, drag: &Moving, h: &mut Hover, pos: Point<Pixels>) -> Option<Move> {
+        if !self.drag_allowed()
+            || !drag
+                .client
+                .ptr_eq(&std::sync::Arc::downgrade(&self.connection.client))
+        {
+            return None;
+        }
+        let target = h.target.clone();
+        if let Some(source) = &drag.group {
+            let Target::Group(other) = target else { return None };
+            if source == &other
+                || self.group_place(self.drag_group(source)?) != self.group_place(self.drag_group(&other)?)
+            {
+                return None;
+            }
+            let after = pos.y >= h.bounds.origin.y + h.bounds.size.height * 0.5;
+            let mut order: Vec<_> = self.connection.groups.iter().map(|g| g.id.clone()).collect();
+            let old = order.iter().position(|id| id == source)?;
+            order.remove(old);
+            let at = order.iter().position(|id| id == &other)? + usize::from(after);
+            if old == at {
+                return None;
+            }
+            order.insert(at, source.clone());
+            let y = if after { h.bounds.bottom() } else { h.bounds.top() };
+            h.preview = Some(Bounds::new(
+                point(h.bounds.left(), y - px(1.)),
+                size(h.bounds.size.width, px(2.)),
+            ));
+            return Some(Move::Order(order));
+        }
+        let ids = &drag.ids;
+        let first = ids.first()?;
+        if ids.iter().any(|id| self.find(id).is_none()) {
+            return None;
+        }
+        let mut group = None;
+        let mut pair = None;
+        match target {
+            Target::Out(path) => {
+                let mut grouped = ids
+                    .iter()
+                    .filter(|id| self.group_for_drag(id).is_some())
+                    .peekable();
+                grouped.peek()?;
+                for id in grouped {
+                    let at = self.drag_home(id)?;
+                    if self.projects[at.project].worktrees[at.worktree].path != path {
+                        return None;
+                    }
+                }
+                h.label = Some(i18n::tr("view.takeOut").into());
+                return Some(Move::Out);
+            }
+            Target::Group(id) => group = Some(self.drag_group(&id)?),
+            Target::Session(id) => {
+                if let Some(g) = self.group_for_drag(&id) {
+                    if ids.len() == 1 && id != *first && g.layout.sessions().contains(first) {
+                        let mut next = g.layout.clone();
+                        fn swap(l: &mut Layout, a: &str, b: &str) {
+                            match l {
+                                Layout::Pane { session } if session == a => *session = b.to_owned(),
+                                Layout::Pane { session } if session == b => *session = a.to_owned(),
+                                Layout::Pane { .. } => {}
+                                Layout::Split {
+                                    a: left, b: right, ..
+                                } => {
+                                    swap(left, a, b);
+                                    swap(right, a, b);
+                                }
+                            }
+                        }
+                        swap(&mut next, first, &id);
+                        h.label = Some(i18n::tr("view.swap").into());
+                        let focus = if self.group.as_ref() == Some(&g.id) {
+                            self.active.clone().unwrap_or_else(|| first.clone())
+                        } else {
+                            first.clone()
+                        };
+                        return Some(Move::Layout(Some(g.clone()), next, focus, false));
+                    }
+                    group = Some(g);
+                } else if !ids.contains(&id) {
+                    pair = Some(id);
+                } else {
+                    return None;
+                }
+            }
+            Target::Area => {}
+        }
+        let home = if let Some(g) = group {
+            self.group_place(g)
+                .map(Some)
+                .or_else(|| g.layout.sessions().iter().any(|s| !is_slot(s)).then_some(None))
+        } else if let Some(id) = &pair {
+            Some(self.drag_home(id))
+        } else {
+            let shown = self.shown_ids();
+            let cell_id = self.shown_group().map(|g| &g.layout).and_then(|layout| {
+                let (id, _) = cell(layout, h.bounds, pos);
+                (!is_slot(id) && !ids.iter().any(|s| s == id)).then_some(id)
+            });
+            cell_id
+                .or_else(|| shown.iter().find(|s| !ids.contains(s)).map(String::as_str))
+                .map(|s| self.drag_home(s))
+        };
+        if let Some(home) = home
+            && let Some(off) = ids.iter().find(|id| self.drag_home(id) != home)
+        {
+            h.refused = true;
+            h.label = Some(match self.drag_home(off) {
+                Some(p) => i18n::arg(
+                    "view.runsIn",
+                    "name",
+                    crate::project::branch_name(&self.projects[p.project].worktrees[p.worktree]),
+                ),
+                None => i18n::tr("view.runsElsewhere").into(),
+            });
+            return None;
+        }
+        if let Some(g) = group {
+            let mut next = g.layout.clone();
+            let members = next.sessions();
+            let mut new = ids.iter().filter(|id| !members.contains(id)).peekable();
+            let focus = (**new.peek()?).clone();
+            for id in new {
+                let mut panes = next.sessions();
+                if let Some(slot) = panes.iter().find(|s| is_slot(s)) {
+                    replace(&mut next, slot, pane(id));
+                } else if panes.len() == 2 {
+                    replace(
+                        &mut next,
+                        &panes[1],
+                        split(SplitDir::Col, pane(&panes[1]), pane(id)),
+                    );
+                } else if panes.len() < 4 {
+                    panes.push(id.clone());
+                    next = block(&panes);
+                } else {
+                    return h.full();
+                }
+            }
+            h.label = Some(i18n::arg("select.addTo", "name", &g.name));
+            return Some(Move::Layout(Some(g.clone()), next, focus, false));
+        }
+        if let Some(id) = pair {
+            if ids.len() >= 4 {
+                return h.full();
+            }
+            let mut all = vec![id];
+            all.extend_from_slice(ids);
+            h.label = Some(i18n::tr("select.newGroup").into());
+            return Some(Move::Layout(None, block(&all), first.clone(), false));
+        }
+        self.area_move(ids, h, pos)
+    }
+
+    fn area_move(&self, ids: &[String], h: &mut Hover, pos: Point<Pixels>) -> Option<Move> {
+        if self.peek_on() || ids.len() > 4 {
+            return None;
+        }
+        let group = self.shown_group().filter(|g| {
+            !matches!(&g.layout, Layout::Pane { session } if self.find(session).is_some_and(|i| self.has_own_row(&self.screens[i].info)))
+        });
+        let now = self
+            .ledger_split()
+            .or_else(|| self.shown_group().map(|g| g.layout.clone()))
+            .or_else(|| self.active.as_deref().map(pane));
+        let Some(now) = now else {
+            return Some(if ids.len() == 1 {
+                Move::Single(ids[0].clone())
+            } else {
+                Move::Layout(None, block(ids), ids[0].clone(), true)
+            });
+        };
+        let mut base = now.clone();
+        for id in ids {
+            base = base.without(id)?;
+        }
+        if base.sessions().len() + ids.len() > 4 {
+            return h.full();
+        }
+        let r = h.bounds;
+        let distances = |r: Bounds<Pixels>| {
+            [
+                f32::from(pos.x - r.left()),
+                f32::from(r.right() - pos.x) - 1.,
+                f32::from(pos.y - r.top()),
+                f32::from(r.bottom() - pos.y) - 1.,
+            ]
+        };
+        let nearest = |d: &[f32; 4]| (0..4).min_by(|&a, &b| d[a].total_cmp(&d[b])).unwrap();
+        let d = distances(r);
+        let side = nearest(&d);
+        let hold = if h.edge.as_ref().is_some_and(|(id, _)| id.is_empty()) {
+            6.
+        } else {
+            0.
+        };
+        let rim = if side == 2 { 8. } else { 28. };
+        let (target, rect, edge) = if d[side] < rim + hold {
+            ("", r, side)
+        } else {
+            let (id, rect) = match &self.maximized {
+                Some(id) => (id.as_str(), r),
+                None => cell(&now, r, pos),
+            };
+            if ids.iter().any(|s| s == id) {
+                return None;
+            }
+            let x = (pos.x - rect.left()) / rect.size.width;
+            let y = (pos.y - rect.top()) / rect.size.height;
+            let d = [x, 1. - x, y, 1. - y];
+            let mut edge = nearest(&d);
+            if let Some((last, old)) = &h.edge
+                && last == id
+                && d[*old] - d[edge] < 0.08
+            {
+                edge = *old;
+            }
+            (id, rect, edge)
+        };
+        h.edge = Some((target.to_owned(), edge));
+        let dir = if edge < 2 { SplitDir::Row } else { SplitDir::Col };
+        let second = edge % 2 == 1;
+        h.preview = Some(bisect(rect, dir, 0.5, second));
+        let wrap = |old| {
+            if second {
+                split(dir, old, block(ids))
+            } else {
+                split(dir, block(ids), old)
+            }
+        };
+        if target.is_empty() {
+            base = wrap(base);
+        } else {
+            replace(&mut base, target, wrap(pane(target)));
+        }
+        let mut shape = now;
+        fn flatten_ratios(l: &mut Layout) {
+            if let Layout::Split { ratio, a, b, .. } = l {
+                *ratio = 0.5;
+                flatten_ratios(a);
+                flatten_ratios(b);
+            }
+        }
+        flatten_ratios(&mut shape);
+        let mut next = base.clone();
+        flatten_ratios(&mut next);
+        (shape != next).then(|| Move::Layout(group.cloned(), base, ids[0].clone(), true))
+    }
+
+    fn apply_move(&mut self, edit: Move, ids: &[String], cx: &mut Context<Self>) {
+        match edit {
+            Move::Single(id) => {
+                self.tree_selection = Default::default();
+                self.group = None;
+                self.select(&id);
+            }
+            Move::Order(order) => {
+                self.bg_client(
+                    cx,
+                    move |client| async move {
+                        client.order_groups(order).await?;
+                        client.list_groups().await
+                    },
+                    |v, result, _| match result {
+                        Ok(groups) => v.connection.groups = groups,
+                        Err(e) => v.error = Some(e.to_string()),
+                    },
+                );
+            }
+            Move::Out => {
+                let focus = self
+                    .shown_group()
+                    .and_then(|g| ids.iter().find(|id| g.layout.sessions().contains(id)).cloned());
+                self.queue_drop(ids, None, focus);
+            }
+            Move::Layout(group, layout, focus, area) => {
+                let members = layout.sessions();
+                let mut stay = false;
+                if let Some(child) = self.ledger_split_child() {
+                    if area
+                        && let Some(sk) = self.shown_ids().into_iter().find(|id| *id != child)
+                        && members.contains(&sk)
+                    {
+                        if let Some(other) = members.iter().find(|id| **id != sk && **id != child) {
+                            self.show_child(other, *other == focus);
+                        } else {
+                            self.move_split(&sk, layout, &focus);
+                        }
+                        return;
+                    }
+                    if ids.contains(&child) {
+                        self.ledger_close_pane(&child);
+                        stay = !area && self.active.as_ref().is_some_and(|sk| !ids.contains(sk));
+                    }
+                }
+                let mut group = group.unwrap_or_else(|| {
+                    let mut name = members
+                        .iter()
+                        .take(3)
+                        .map(|id| {
+                            self.find(id)
+                                .map(|i| Self::agent_name(&self.screens[i].info))
+                                .unwrap_or_else(|| "session".into())
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" + ");
+                    if members.len() > 3 {
+                        name.push_str(" +1");
+                    }
+                    Group {
+                        id: String::new(),
+                        name,
+                        layout: layout.clone(),
+                        focus: None,
+                        cwd: None,
+                    }
+                });
+                group.layout = layout;
+                group.focus = Some(focus.clone());
+                let targets: Vec<_> = members.into_iter().filter(|s| !is_slot(s)).collect();
+                self.queue_drop(&targets, Some(group), (!stay).then_some(focus));
+            }
+        }
+    }
+}
+
+impl Hover {
+    fn full(&mut self) -> Option<Move> {
+        self.refused = true;
+        self.label = Some(i18n::tr("view.full").into());
+        None
+    }
+}
+
+impl Workspace {
+    /// A row drag changes the layout without taking the keys from the row.
+    pub(crate) fn drop_focus(&mut self, group: Option<String>, id: String, cursor: Option<String>) {
+        if self.current != cursor || self.find(&id).is_none() || !self.tree_selection.ids.is_empty() {
+            return;
+        }
+        if let Some(gid) = &group
+            && !self
+                .drag_group(gid)
+                .is_some_and(|g| g.layout.sessions().contains(&id))
+        {
+            return;
+        }
+        self.group = group;
+        self.select(&id);
     }
 }

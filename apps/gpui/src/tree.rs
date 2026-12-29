@@ -409,6 +409,7 @@ impl Workspace {
         let row = div()
             .id(SharedString::from(key.clone()))
             .group(group_name.clone())
+            .when(bare, |d| self.session_target(d, crate::drag::Target::Out(p.worktrees[0].path.clone()), cx))
             .h(px(PROJECT_ROW))
             .flex_none()
             .flex()
@@ -501,6 +502,8 @@ impl Workspace {
                 let words = self.drop_label.clone();
                 d.on_drag(
                     crate::drag::TreeDrag {
+                        route: self.hosts.generation,
+                        client: std::sync::Arc::downgrade(&self.connection.client),
                         projects: vec![p.name.clone()],
                         fleet: None,
                     },
@@ -516,8 +519,10 @@ impl Workspace {
             })
             .on_drag_move::<crate::drag::TreeDrag>({
                 let (own, target) = (key.clone(), p.name.clone());
+                let route = self.hosts.generation;
                 cx.listener(
                     move |this, e: &DragMoveEvent<crate::drag::TreeDrag>, _, cx| {
+                        if this.hosts.generation != route { return; }
                         let b = e.bounds;
                         if b.contains(&e.event.position) {
                             let at = f32::from(e.event.position.y - b.origin.y)
@@ -649,6 +654,7 @@ impl Workspace {
         let unavailable = self.hosts.down || p.error.is_some();
         div()
             .id(SharedString::from(format!("wt:{key}")))
+            .map(|d| self.session_target(d, crate::drag::Target::Out(w.path.clone()), cx))
             .group(group_name.clone())
             .h(px(ROW))
             .flex_none()
@@ -798,6 +804,8 @@ impl Workspace {
                 })
                 .when(ringed, |d| d.border_t_1().border_b_1())
                 .when(!current, |d| d.hover(|s| s.bg(t.hover())))
+                .map(|d| self.group_drag(d, g))
+                .map(|d| self.session_target(d, crate::drag::Target::Group(g.id.clone()), cx))
                 .child(layout_glyph(&g.layout, gc))
                 .map(|d| {
                     match self.rename_field(
@@ -889,6 +897,8 @@ impl Workspace {
         };
         let mut row = div()
             .id(SharedString::from(format!("session:{id}")))
+            .map(|d| self.session_drag(d, s, true))
+            .map(|d| self.session_target(d, crate::drag::Target::Session(id.clone()), cx))
             .h(px(ROW))
             .flex_none()
             .flex()

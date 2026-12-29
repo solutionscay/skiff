@@ -1866,3 +1866,13 @@ impl Workspace {
             .collect()
     }
 }
+
+impl Workspace {
+    pub(crate) fn move_split(&mut self, skipper: &str, layout: Layout, focus: &str) {
+        if let Some(sp) = self.ledger.splits.get_mut(skipper) {
+            sp.layout = layout;
+            self.select(focus);
+            self.split_save();
+        }
+    }
+}

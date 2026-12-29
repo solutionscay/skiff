@@ -32,6 +32,11 @@ tokio = { version = "1", features = ["net", "rt-multi-thread", "sync", "time"] }
 toml = "1"
 toml_edit = "0.25"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# GPUI X11 omits file lists and chooses an image before text.
+x11rb = "0.13"
+url = "2"
+
 [patch.crates-io]
 alacritty_terminal = { path = "../../vendor/alacritty_terminal" }
 vte = { path = "../../vendor/vte" }

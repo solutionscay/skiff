@@ -130,8 +130,10 @@ impl Workspace {
             })
             .on_drag_move::<crate::drag::TreeDrag>({
                 let (own, head) = (key.clone(), fleet.map(str::to_owned));
+                let route = self.hosts.generation;
                 cx.listener(
                     move |this, e: &gpui::DragMoveEvent<crate::drag::TreeDrag>, _, cx| {
+                        if this.hosts.generation != route { return; }
                         let b = e.bounds;
                         if b.contains(&e.event.position) {
                             let at = f32::from(e.event.position.y - b.origin.y)
@@ -300,6 +302,8 @@ impl Workspace {
             return None;
         }
         Some(crate::drag::TreeDrag {
+            route: self.hosts.generation,
+            client: std::sync::Arc::downgrade(&self.connection.client),
             projects: self.fleet_members(fleet),
             fleet: Some(fleet.to_owned()),
         })

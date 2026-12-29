@@ -168,7 +168,7 @@ fn compact_when(ms: u64) -> String {
 }
 
 /// `size`: "512 B", "1.5 MB".
-fn size_text(n: u64) -> String {
+pub(crate) fn size_text(n: u64) -> String {
     let f = n as f64;
     if n < 1024 {
         format!("{n} B")

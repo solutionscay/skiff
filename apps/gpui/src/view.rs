@@ -704,6 +704,7 @@ impl Workspace {
         };
         let mut head = div()
             .id(head_group.clone())
+            .map(|d| self.session_drag(d, &s.info, false))
             .group(head_group.clone())
             .flex_none()
             .h(px(HEAD))
@@ -857,6 +858,7 @@ impl Workspace {
             .flex_col()
             .overflow_hidden()
             .bg(self.pane_fill(pane_bg))
+            .map(|d| self.file_drop_target(d, &id, cx))
             .map(|d| self.terminal_mouse(d, down_id, false, cx))
             .on_mouse_down(
                 MouseButton::Right,
@@ -896,6 +898,8 @@ impl Workspace {
                     }))
                     .child(surface),
             )
+            .children(self.upload_status(i))
+            .children(self.file_drop_preview(i, HEAD, cx))
             .when(active, |d| d.children(self.trace_hud(&id)))
             .children(self.zoom_badge(Some(&id)))
             // The focused pane: a 2px line in the project color. A pane that waits: amber.
@@ -2079,6 +2083,7 @@ impl Render for Workspace {
                                     div()
                                         .relative()
                                         .size_full()
+                                        .map(|d| self.session_target(d, crate::drag::Target::Area, cx))
                                         .child(area)
                                         .children(self.zoom_badge(None))
                                         .children(find),
