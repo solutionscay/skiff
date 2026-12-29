@@ -1,10 +1,19 @@
-//! Linux desktop notifications. A screen owns its wait, so removing the
+//! Desktop notifications. A screen owns its wait, so removing the
 //! session or replacing its Host also drops the notification.
+use std::time::{Duration, Instant};
+
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos::Shown;
+
+#[cfg(not(target_os = "macos"))]
+type Shown = mpsc::Sender<()>;
+#[cfg(not(target_os = "macos"))]
 use std::{
     io::{BufRead, BufReader},
     process::{Command, Stdio},
     sync::mpsc,
-    time::{Duration, Instant},
 };
 
 use gpui::{Context, Window};
@@ -18,7 +27,7 @@ const SAME_WAIT: Duration = Duration::from_secs(2);
 pub(crate) struct Wait {
     started: Instant,
     left: Option<Instant>,
-    shown: Option<mpsc::Sender<()>>,
+    shown: Option<Shown>,
 }
 
 pub(crate) struct Target {
@@ -33,6 +42,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> async_channel::Sender<Target> {
         let (tx, rx) = async_channel::unbounded::<Target>();
+        #[cfg(target_os = "macos")]
+        macos::install();
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(target) = rx.recv().await {
                 if this
@@ -56,6 +67,8 @@ impl Workspace {
                             view.hosts.folded.remove(&view.hosts.shown);
                             view.show_session(&id);
                             view.keys = Keys::Terminal;
+                            #[cfg(target_os = "macos")]
+                            cx.activate(true);
                             window.activate_window();
                             window.focus(&view.focus, cx);
                             cx.notify();
@@ -143,13 +156,6 @@ impl Workspace {
             return;
         }
         let name = self.task_title(s);
-        let title = match self.session_place(s) {
-            Some(p) => i18n::fill(
-                i18n::tr("notify.title"),
-                &[("name", &name), ("project", &self.projects[p.project].name)],
-            ),
-            None => name,
-        };
         let body = s
             .program_status
             .as_ref()
@@ -160,23 +166,58 @@ impl Workspace {
             .unwrap_or_else(|| i18n::tr("notify.waiting"))
             .to_owned();
         let clicks = self.notification_clicks.clone();
-        let (shown, cancel) = mpsc::channel();
-        if std::thread::Builder::new()
-            .name("skiff-notify".into())
-            .spawn(move || {
-                if show(&title, &body, cancel) {
-                    let _ = clicks.try_send(target);
+        let place = self.session_place(s);
+        let title = match place {
+            Some(p) => i18n::fill(
+                i18n::tr("notify.title"),
+                &[("name", &name), ("project", &self.projects[p.project].name)],
+            ),
+            None => name.clone(),
+        };
+        #[cfg(target_os = "macos")]
+        let shown = {
+            let dir = crate::base_name(&s.cwd);
+            let subtitle = match place {
+                Some(p) => {
+                    let project = &self.projects[p.project];
+                    let tree = &project.worktrees[p.worktree];
+                    if (tree.is_main && tree.path == s.cwd) || dir.is_empty() {
+                        project.name.clone()
+                    } else {
+                        i18n::fill(
+                            i18n::tr("notify.subtitle"),
+                            &[("project", &project.name), ("dir", &dir)],
+                        )
+                    }
                 }
-            })
-            .is_ok()
-        {
-            self.screens[i].wait.as_mut().unwrap().shown = Some(shown);
-        }
+                None => dir,
+            };
+            let request = format!(
+                "session-{}",
+                serde_json::json!([self.hosts.shown, target.id])
+            );
+            macos::show(request, &name, &subtitle, &body, &title, target, clicks)
+        };
+        #[cfg(not(target_os = "macos"))]
+        let shown = {
+            let (shown, cancel) = mpsc::channel();
+            std::thread::Builder::new()
+                .name("skiff-notify".into())
+                .spawn(move || {
+                    if show(&title, &body, cancel) {
+                        let _ = clicks.try_send(target);
+                    }
+                })
+                .ok()
+                .map(|_| shown)
+        };
+        self.screens[i].wait.as_mut().unwrap().shown = shown;
     }
 }
 
 // notify-send prints the server ID first, then the action when the user
 // clicks. Keep the child off the UI thread and reap it even on cancellation.
+#[cfg(not(target_os = "macos"))]
 fn show(title: &str, body: &str, cancel: mpsc::Receiver<()>) -> bool {
     let body = body
         .replace('&', "&amp;")
