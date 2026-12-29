@@ -164,6 +164,10 @@ pub struct Workspace {
     files_reading: std::cell::RefCell<std::collections::HashSet<PathBuf>>,
     files_open: HashSet<String>,
     folders_open: HashSet<String>,
+    /// An empty pane of a group this window just made: the group shows when skiffd lists it.
+    pending_group: Option<String>,
+    /// Each project's icon file, by project name.
+    icons: HashMap<String, PathBuf>,
     /// The closed projects, for File › Open closed project.
     closed: Vec<Project>,
     dragging: Option<String>,
@@ -362,6 +366,8 @@ impl Workspace {
             color_drag: 0,
             removing: Default::default(),
             closed: Vec::new(),
+            pending_group: None,
+            icons: HashMap::new(),
             tools,
             peek: None,
             peek_gen: 0,
@@ -622,6 +628,7 @@ impl Workspace {
             }
             Update::Projects(mine, theirs, closed) => {
                 self.closed = closed;
+                self.read_icons(cx);
                 self.changes_reload();
                 self.project_themes.clear();
                 for p in &mine {
@@ -658,6 +665,22 @@ impl Workspace {
             }
             Update::Groups(groups) => {
                 self.connection.groups = groups;
+                // The group this window made is where we are: it shows, and
+                // its first empty pane takes the keys.
+                let made = self.pending_group.as_ref().and_then(|slot| {
+                    self.connection
+                        .groups
+                        .iter()
+                        .find(|g| g.layout.sessions().contains(slot))
+                        .map(|g| (g.id.clone(), slot.clone()))
+                });
+                if let Some((gid, slot)) = made {
+                    self.pending_group = None;
+                    self.just_added = None;
+                    self.active = None;
+                    self.show_group(&gid);
+                    self.keys = Keys::Slot(slot);
+                }
                 if self.group.is_some() && self.shown_group().is_none() {
                     self.group = None;
                 }

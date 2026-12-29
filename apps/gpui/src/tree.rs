@@ -313,6 +313,16 @@ impl Workspace {
             .font_weight(FontWeight::MEDIUM)
             .text_color(rgb(pc))
             .child(p.short.clone());
+        // A project icon replaces the letters.
+        let badge = match self.icons.get(&p.name) {
+            Some(file) => div()
+                .size(px(20.))
+                .flex_none()
+                .rounded(px(4.))
+                .overflow_hidden()
+                .child(img(file.clone()).size(px(20.))),
+            None => badge,
+        };
         let launch_target = wts
             .first()
             .filter(|_| !self.live())

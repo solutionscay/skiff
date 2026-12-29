@@ -157,6 +157,12 @@ The keys and the mouse follow the desktop app.
   card for a folder, the diff for a changed file, and the Open with tool
   for a file. Enter goes into the preview, Shift+Enter opens the file
   itself, and Esc closes the preview.
+- An editor that the preview runs keeps running when you leave its row,
+  and the row shows it again with what it holds. A drag selects text in
+  the preview and Ctrl+Shift+C copies it.
+- New group in the project and worktree menus makes a group of empty panes
+  in one of six layouts. Appearance › Icon picks the project's icon,
+  detects one, or keeps the letters.
 - Ctrl+Shift+B goes back to the last session and Ctrl+Shift+L shows or
   starts the Skiff agent. Ctrl+Shift+= and - change a pane's text size, and
   Ctrl+Shift+0 resets it. With Alt, they change every terminal.

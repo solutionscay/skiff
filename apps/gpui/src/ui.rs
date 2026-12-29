@@ -94,6 +94,12 @@ pub enum Act {
     /// Show the diff of a row, by its key, and of a worktree's every change.
     ShowDiff(String),
     ReviewChanges(PathBuf),
+    /// New group: the layouts for a worktree, and one of them made there.
+    GroupSub(String, PathBuf),
+    NewGroup(String, PathBuf, usize),
+    /// The project's icon: pick a file, or set it. `None`: detect one. Empty: letters only.
+    IconChoose(String),
+    IconSet(String, Option<String>),
     /// The From branch of the New worktree dialog.
     PromptFrom(String),
 }
@@ -101,7 +107,10 @@ pub enum Act {
 impl Act {
     /// The item opens a flyout beside the menu.
     pub fn flyout(&self) -> bool {
-        matches!(self, Act::ProjectSub(..) | Act::ClosedMenu)
+        matches!(
+            self,
+            Act::ProjectSub(..) | Act::ClosedMenu | Act::GroupSub(..)
+        )
     }
 }
 

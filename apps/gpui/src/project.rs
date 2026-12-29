@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use gpui::{ClipboardItem, Context, Pixels, Point, Window, point, px};
 use skiff_core::{
+    group::{Group, Layout, SplitDir},
     project::{Project, ProjectKind, Worktree},
     session::{SessionInfo, SessionState},
 };
@@ -28,6 +29,66 @@ pub fn branch_name(w: &Worktree) -> String {
             "(detached)".into()
         }
     })
+}
+
+/// The layouts New group offers: a name and its empty panes. Four panes at most.
+fn presets() -> Vec<(&'static str, Layout)> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let n = std::cell::Cell::new(0u32);
+    let slot = || {
+        n.set(n.get() + 1);
+        Layout::Pane {
+            session: format!("slot:{stamp:x}{}", n.get()),
+        }
+    };
+    let sp = |dir: SplitDir, a: Layout, b: Layout, ratio: f32| Layout::Split {
+        dir,
+        ratio,
+        a: Box::new(a),
+        b: Box::new(b),
+    };
+    vec![
+        ("2 side by side", sp(SplitDir::Row, slot(), slot(), 0.5)),
+        ("2 stacked", sp(SplitDir::Col, slot(), slot(), 0.5)),
+        (
+            "1 left, 2 right",
+            sp(
+                SplitDir::Row,
+                slot(),
+                sp(SplitDir::Col, slot(), slot(), 0.5),
+                0.5,
+            ),
+        ),
+        (
+            "1 over 2",
+            sp(
+                SplitDir::Col,
+                slot(),
+                sp(SplitDir::Row, slot(), slot(), 0.5),
+                0.5,
+            ),
+        ),
+        (
+            "3 side by side",
+            sp(
+                SplitDir::Row,
+                slot(),
+                sp(SplitDir::Row, slot(), slot(), 0.5),
+                1. / 3.,
+            ),
+        ),
+        (
+            "2 by 2",
+            sp(
+                SplitDir::Col,
+                sp(SplitDir::Row, slot(), slot(), 0.5),
+                sp(SplitDir::Row, slot(), slot(), 0.5),
+                0.5,
+            ),
+        ),
+    ]
 }
 
 /// Where a flyout of `menu` opens: beside the lit item, its first item in
@@ -99,6 +160,12 @@ impl Workspace {
         if let (true, false, Some(w)) = (bare, off, wts.first()) {
             let cwd = w.path.clone();
             entries.extend(self.launch_items(|i| Act::StartAt(cwd.clone(), i), false));
+            entries.push(Entry::Item(item(
+                "code-group",
+                "New group",
+                None,
+                Act::GroupSub(name.clone(), cwd.clone()),
+            )));
             entries.push(Entry::Sep);
         } else {
             entries.push(Entry::Item(Item {
@@ -108,6 +175,16 @@ impl Workspace {
                     "New session",
                     None,
                     Act::ProjectSub(name.clone(), "session"),
+                )
+            }));
+            // New group stands on its own: the worktree, then its layouts.
+            entries.push(Entry::Item(Item {
+                disabled: off,
+                ..item(
+                    "code-group",
+                    "New group",
+                    None,
+                    Act::ProjectSub(name.clone(), "group"),
                 )
             }));
         }
@@ -229,6 +306,20 @@ impl Workspace {
                     })])
                     .collect(),
             ),
+            "group" => (
+                "New group",
+                worktrees(&p)
+                    .into_iter()
+                    .map(|w| {
+                        Entry::Item(item(
+                            "code-git-branch",
+                            &branch_name(w),
+                            None,
+                            Act::GroupSub(name.clone(), w.path.clone()),
+                        ))
+                    })
+                    .collect(),
+            ),
             "session" => (
                 "New session",
                 worktrees(&p)
@@ -264,6 +355,26 @@ impl Workspace {
                         None,
                         Act::Initials(name.clone()),
                     )),
+                    // One place for the project icon: pick a file, detect one, or use letters.
+                    Entry::Head("ICON".into()),
+                    Entry::Item(item(
+                        "documents-folder-open",
+                        "Choose file…",
+                        None,
+                        Act::IconChoose(name.clone()),
+                    )),
+                    Entry::Item(item(
+                        "schedule-refresh-cw",
+                        "Detect",
+                        None,
+                        Act::IconSet(name.clone(), None),
+                    )),
+                    Entry::Item(item(
+                        "indicators-minus",
+                        "Letters only",
+                        None,
+                        Act::IconSet(name.clone(), Some(String::new())),
+                    )),
                 ],
             ),
         };
@@ -292,6 +403,16 @@ impl Workspace {
                 Act::StartMenu(p.name.clone(), w.path.clone()),
             )
         })];
+        // A new group stands on its own, beside New session: its layouts.
+        entries.push(Entry::Item(Item {
+            disabled: p.error.is_some() || live,
+            ..item(
+                "code-group",
+                "New group",
+                None,
+                Act::GroupSub(p.name.clone(), w.path.clone()),
+            )
+        }));
         if crate::changes::shows_changes(&p)
             && self
                 .changes
@@ -474,6 +595,51 @@ impl Workspace {
                 self.changes_stale.borrow_mut().insert(wt);
             }
             Act::ToggleChanges(name) => self.toggle_changes(&name, cx),
+            Act::GroupSub(name, wt) => {
+                let entries: Vec<Entry> = presets()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (label, _))| {
+                        Entry::Item(item(
+                            "code-group",
+                            label,
+                            None,
+                            Act::NewGroup(name.clone(), wt.clone(), i),
+                        ))
+                    })
+                    .collect();
+                let at = from.as_ref().map_or(at, |m| beside(m, wide));
+                let pc = from.as_ref().map_or(self.project_color(None), |m| m.pc);
+                self.open_ctx("New group".into(), entries, at, pc);
+                if let Some(m) = &mut self.ctx {
+                    m.parent = from.map(Box::new);
+                }
+            }
+            Act::NewGroup(name, wt, index) => {
+                if self.live() {
+                    return None;
+                }
+                let Some((label, layout)) = presets().into_iter().nth(index) else {
+                    return None;
+                };
+                // `startCanvas`: a group of empty panes in the worktree.
+                self.pending_group = crate::first_slot(&layout);
+                self.selected_project = Some(name);
+                self.folds.remove(&wt.display().to_string());
+                self.send(Command::SaveGroup(Group {
+                    id: String::new(),
+                    name: label.to_owned(),
+                    layout,
+                    focus: None,
+                    cwd: Some(wt.display().to_string()),
+                }));
+            }
+            Act::IconSet(name, icon) => {
+                self.project_edit(cx, move || {
+                    skiff_core::config::set_project_icon(&name, icon.as_deref())
+                });
+            }
+            Act::IconChoose(name) => self.choose_icon(&name, cx),
             Act::PromptFrom(branch) => {
                 if let Some(p) = &mut self.prompt {
                     p.from = branch;
@@ -567,6 +733,60 @@ impl Workspace {
                     this.error = Some(e);
                 }
             },
+        );
+    }
+
+    /// Icon › Choose file…: the system's file picker, then the icon is that
+    /// file. A file in the project is kept by its path from the project.
+    fn choose_icon(&mut self, name: &str, cx: &mut Context<Self>) {
+        let Some(root) = self.project_named(name).map(|p| p.path.clone()) else {
+            return;
+        };
+        let name = name.to_owned();
+        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(format!("Icon for {name}").into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let chosen = paths.await;
+            let _ = this.update(cx, |view, cx| {
+                if let Ok(Ok(Some(mut picked))) = chosen
+                    && !picked.is_empty()
+                {
+                    let file = picked.remove(0);
+                    let icon = file
+                        .strip_prefix(&root)
+                        .unwrap_or(&file)
+                        .display()
+                        .to_string();
+                    view.project_edit(cx, move || {
+                        skiff_core::config::set_project_icon(&name, Some(&icon))
+                    });
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Each project's icon file: the one its settings name, else one found in the folder.
+    pub fn read_icons(&self, cx: &mut Context<Self>) {
+        self.bg(
+            cx,
+            || {
+                skiff_core::config::load()
+                    .map(|c| c.projects)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|p| {
+                        let file = skiff_core::project::icon_file(&p.path, p.icon.as_deref())?;
+                        Some((p.name, file))
+                    })
+                    .collect::<std::collections::HashMap<String, PathBuf>>()
+            },
+            |this, icons, _| this.icons = icons,
         );
     }
 
