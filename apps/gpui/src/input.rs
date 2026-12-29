@@ -1168,6 +1168,8 @@ pub(crate) fn encode(k: &Keystroke, app_cursor: bool) -> Option<Vec<u8>> {
             return Some(vec![27 + (key.as_bytes()[0] - b'3')]);
         }
         "8" if m.control && !m.alt && !m.shift => return Some(vec![127]),
+        // Keep Ctrl+B on the Alt prefix path after platform text handling.
+        "b" if m.control && m.alt && !m.shift => "\x02",
         _ if m.control && key.len() == 1 => {
             let c = key.as_bytes()[0].to_ascii_uppercase();
             return (b'@'..=b'_').contains(&c).then_some(vec![c & 31]);

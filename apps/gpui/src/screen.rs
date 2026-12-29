@@ -772,10 +772,11 @@ impl Screen {
                     rgb(colors.cursor),
                 ));
             } else if flags.intersects(Flags::ALL_UNDERLINES) {
-                window.paint_quad(fill(
-                    Bounds::new(origin + point(px(0.), height - px(2.)), size(w, px(1.))),
-                    rgb(fg),
-                ));
+                let ink = item
+                    .cell
+                    .underline_color()
+                    .map_or(fg, |c| color(c, content.colors, colors));
+                paint_underline(window, rect, flags, ink);
             }
             // Strike through spaces too, across the full cell advance.
             if flags.contains(Flags::STRIKEOUT) && !flags.contains(Flags::HIDDEN) {
@@ -979,6 +980,44 @@ impl Screen {
                 .scroll_display(Scroll::Delta(rows / 2 - start.line.0 - offset));
         }
         true
+    }
+}
+
+fn paint_underline(window: &mut Window, rect: Bounds<Pixels>, flags: Flags, ink: u32) {
+    let color = rgb(ink);
+    let width = rect.size.width;
+    let top = rect.bottom() - px(3.);
+    if flags.contains(Flags::UNDERCURL) {
+        window.paint_underline(
+            point(rect.left(), top),
+            width,
+            &gpui::UnderlineStyle {
+                thickness: px(1.),
+                color: Some(color.into()),
+                wavy: true,
+            },
+        );
+        return;
+    }
+
+    let mut line = |x, y, w| {
+        window.paint_quad(fill(Bounds::new(point(x, y), size(w, px(1.))), color));
+    };
+    if flags.contains(Flags::DOUBLE_UNDERLINE) {
+        line(rect.left(), top, width);
+        line(rect.left(), top + px(2.), width);
+    } else if flags.intersects(Flags::DOTTED_UNDERLINE | Flags::DASHED_UNDERLINE) {
+        // Four dots or two dashes per column, including both halves of wide glyphs.
+        let wide = flags.contains(Flags::WIDE_CHAR);
+        let dotted = flags.contains(Flags::DOTTED_UNDERLINE);
+        let columns = if wide { 2 } else { 1 };
+        let count = columns * if dotted { 4 } else { 2 };
+        let step = width / count as f32;
+        for i in 0..count {
+            line(rect.left() + step * i as f32, top + px(1.), step / 2.);
+        }
+    } else {
+        line(rect.left(), top + px(1.), width);
     }
 }
 
