@@ -145,7 +145,7 @@ impl Workspace {
         let Some(p) = self.project_named(name).cloned() else {
             return;
         };
-        let locked = self.tree_read_only() || self.remote();
+        let locked = self.remote();
         let wts = worktrees(&p);
         let bare = bare_worktree(&p);
         let off = p.error.is_some() || wts.is_empty() || locked;
@@ -465,10 +465,10 @@ impl Workspace {
         entries.extend(self.launch_items(
             first,
             |i| Act::StartAt(path.clone(), i),
-            self.tree_read_only(),
+            self.remote(),
         ));
         entries.push(Entry::Item(Item {
-            disabled: self.tree_read_only(),
+            disabled: self.remote(),
             ..item(
                 "code-group",
                 "New group",
@@ -492,7 +492,7 @@ impl Workspace {
         let Some(w) = p.worktrees.iter().find(|w| w.path == path) else {
             return;
         };
-        let locked = self.tree_read_only() || self.remote();
+        let locked = self.remote();
         let mut entries = vec![Entry::Item(Item {
             disabled: p.error.is_some() || locked,
             ..item(
@@ -519,7 +519,7 @@ impl Workspace {
                 .is_some_and(|c| !c.files.is_empty())
         {
             entries.push(Entry::Item(Item {
-                disabled: self.live(),
+                disabled: self.remote(),
                 ..item(
                     "code-git-branch",
                     "Review all changes",
@@ -715,7 +715,7 @@ impl Workspace {
                 }
             }
             Act::NewGroup(name, wt, index) => {
-                if self.tree_read_only() || self.remote() {
+                if self.remote() {
                     return None;
                 }
                 if !self.projects.iter().any(|p| {
@@ -731,7 +731,7 @@ impl Workspace {
                 self.pending_group = crate::first_slot(&layout);
                 self.selected_project = Some(name);
                 self.folds.remove(&wt.display().to_string());
-                self.send_tree(Command::SaveGroup(Group {
+                self.send(Command::SaveGroup(Group {
                     id: String::new(),
                     name: label.to_owned(),
                     layout,
@@ -768,10 +768,7 @@ impl Workspace {
         cx: &mut Context<Self>,
         work: impl FnOnce() -> anyhow::Result<()> + Send + 'static,
     ) {
-        if self.tree_read_only() || self.local_only("Projects") {
-            if self.tree_read_only() {
-                self.error = Some("Live tree is read-only".into());
-            }
+        if self.local_only("Projects") {
             return;
         }
         self.bg(
@@ -939,8 +936,7 @@ impl Workspace {
         let Some(p) = self.project_named(name) else {
             return;
         };
-        if self.tree_read_only()
-            || self.remote()
+        if self.remote()
             || p.kind == ProjectKind::Folder
             || p.error.is_some()
         {
@@ -1012,7 +1008,7 @@ impl Workspace {
         checkout: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.tree_read_only() || self.local_only("Worktrees") {
+        if self.local_only("Worktrees") {
             return;
         }
         let name = project.clone();
@@ -1199,7 +1195,7 @@ impl Workspace {
     /// Ends the project's sessions, then closes the project or removes it.
     /// The folder stays on disk.
     fn end_project(&mut self, name: &str, ids: Vec<String>, remove: bool, cx: &mut Context<Self>) {
-        if self.tree_read_only() || self.local_only("Projects") {
+        if self.local_only("Projects") {
             return;
         }
         if self
@@ -1299,7 +1295,7 @@ impl Workspace {
         force: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.tree_read_only() || self.remote() || !self.removing.insert(path.clone()) {
+        if self.remote() || !self.removing.insert(path.clone()) {
             return;
         }
         let branch = self

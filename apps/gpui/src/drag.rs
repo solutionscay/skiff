@@ -295,10 +295,10 @@ impl Workspace {
             move |client| async move {
                 skiff_client::fleet::preview(&client, &to, Some(&joins))
                     .await
-                    .map(|taken| skiff_client::fleet::summary(&taken))
                     .map_err(|e| format!("{e:#}"))
             },
-            move |this, preview: Result<String, String>, cx| match preview {
+            move |this, preview: Result<Vec<skiff_client::fleet::Taken>, String>, cx| match preview
+            {
                 Err(e) => {
                     this.pending_drop = None;
                     this.error = Some(e);
@@ -311,9 +311,9 @@ impl Workspace {
                 Ok(taken) => {
                     this.confirm = Some(Confirm {
                         title: format!("Add {project} to {fleet}?"),
-                        body: taken,
+                        body: skiff_client::fleet::summary(&taken),
                         action: "Add to fleet".into(),
-                        act: Act::JoinFleet(project, fleet),
+                        act: Act::JoinFleet(project, fleet, taken),
                     });
                 }
             },

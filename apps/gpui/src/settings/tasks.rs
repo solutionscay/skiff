@@ -4,8 +4,8 @@
 use std::path::PathBuf;
 
 use gpui::{
-    AnyElement, Context, IntoElement, ParentElement, Styled, Window, div,
-    prelude::FluentBuilder, px, rgb,
+    AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, prelude::FluentBuilder,
+    px, rgb,
 };
 use skiff_core::{config, open::Plan, project::AgentInfo, tasks::TaskType};
 
@@ -385,17 +385,15 @@ impl Workspace {
             .find(|o| o.0 == task.agent)
             .map(|o| o.1.clone())
             .unwrap_or_default();
-        let agent = {
-            self.set_picker(
-                &format!("{AGENT}{name}"),
-                &format!("{name} agent"),
-                &shown,
-                false,
-                options,
-                &task.agent,
-                cx,
-            )
-        };
+        let agent = self.set_picker(
+            &format!("{AGENT}{name}"),
+            &format!("{name} agent"),
+            &shown,
+            false,
+            options,
+            &task.agent,
+            cx,
+        );
         // A custom agent sets its model itself. A gone agent has none.
         let takes_model =
             known.is_some_and(|a| !a.custom && skiff_core::tasks::model_flag(&a.id).is_some());

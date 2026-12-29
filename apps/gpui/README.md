@@ -66,48 +66,23 @@ The daemon log is `~/.local/state/skiff-gpui/skiffd.log`.
 target/debug/skiff-gpui --live
 ```
 
-The client attaches to the default socket, the one the desktop app uses
-(`$XDG_RUNTIME_DIR/skiff/skiffd.sock`). It drops any `SKIFF_SOCKET`,
-`SKIFF_REAL_STATE`, `SKIFF_CONFIG`, `SKIFF_STATE` and `SKIFF_LEDGER` that it
-inherits. When no daemon answers, it prints the socket and exits with
-status 1. It starts no daemon or watcher. It saves text sizes in GPUI's
-local state.
+The "Skiff live" window connects to the running desktop daemon at
+`$XDG_RUNTIME_DIR/skiff/skiffd.sock` on Linux. If the socket does not
+answer, the client prints the path and exits with status 1. It ignores
+inherited `SKIFF_SOCKET`, `SKIFF_REAL_STATE`, `SKIFF_CONFIG`, `SKIFF_STATE`
+and `SKIFF_LEDGER`. It starts no daemon or watcher and makes no private
+copy of your projects.
 
-The window title is "Skiff live". The tree shows your projects from `projects.toml` (read only),
-the daemon's groups and live sessions, the Admiral above Projects, each
-project Skipper under its project and each fleet Skipper under its fleet
-head. skiffd's `coordinator` and `skipper` marks identify them.
+**Changes in this window affect your running Skiff sessions and settings.**
+Use the tree, menus and keyboard to manage projects, groups, sessions and
+Skippers. Settings uses your Skiff files, including `client.toml` for the
+app theme, Glass and app text size. Files and the Ledger use the same
+local data as the desktop app. Host actions stay on the selected Host.
 
-The desktop app and this client share the PTYs:
-
-- It sends no resize. Output wraps at the pane width. A full-screen
-  program keeps its grid. The pane follows the cursor at the chosen text size.
-- It drops terminal query replies.
-- It sends no seen mark. It does not create, end or rename sessions, and it
-  does not save groups or start the Skiff agent. The + buttons, Projects ›,
-  splits, empty pane tiles, Ctrl+Shift+T, O, D, S and W are off.
-
-The focused pane takes keys and paste, at its current size, as a pane does
-in the desktop app.
-
-### Tree actions in live mode
-
-Right-click a tree row or use the project or fleet menu button. You can
-copy paths, show folders, open existing sessions and hide or show a fleet's
-projects. The fleet visibility change lasts until the window closes.
-
-To change the local daemon's sessions, groups, projects or worktrees, start
-a window with tree writes enabled.
-
-```sh
-target/debug/skiff-gpui --live --allow-tree-writes
-```
-
-The title is “Skiff live (tree writes enabled)”. The choice applies to this
-run only. Tree commands now use the shared daemon and project files.
-Starting a Skipper can also start its watcher. End, Kill and Remove keep
-their confirmation dialogs. The flag does not enable PTY resize, seen marks
-or terminal replies.
+The front window sizes each visible terminal, answers terminal queries and
+marks output seen in the focused pane. A background GPUI window follows
+the shared terminal size. Closing the window leaves sessions running.
+Reopen it to reconnect. End session and Kill all sessions ask first.
 
 ## Test mode
 
@@ -131,7 +106,7 @@ The keys and the mouse follow the desktop app.
 
 - The side panel has two views: Tree and Skippers. Ctrl+Alt+Shift+S
   switches them. The Skiff agent has the first row. A click or Enter on it
-  starts the agent with `skiff skipper`, when it does not run.
+  starts the agent when it does not run.
 - The tree and the terminal each hold the keys in turn. F6 steps between
   them. A clicked row keeps the keys: a project row opens and folds with
   Enter, Space, Left and Right. On a session row, a typed key goes to its
@@ -237,13 +212,10 @@ support. Check Wayland, macOS, font fallback, IME composition and non-US
 keys separately. The renderer shapes each cell. It lacks terminal mouse
 reporting, extended keyboard protocols and full cursor and text styles.
 
-Skipper faces are drawn at rest: they do not blink or turn, and only the
-plush finish is drawn. The client reads each face's `avatar.toml` and writes
-none. In Settings, Usage reads no usage (that needs skiff-host), Hosts
-shows this computer only, and Appearance has no Language row: the client
-has English only. Glass draws its own ground picture under the app. The client
-keeps the agent name lists and the avatar finish in its own state file.
-Menus have no theme, file or Skipper items. There is no Mission control, Ledger, remote Host, shortcut
-sheet, project menu, file tree, changes view, new worktree, pane drag,
-`[keys]` override, zoom or localization. GPUI is pre-1.0. Keep the lockfile when building.
+The interface is in English. Glass draws a background picture under the
+app. GPUI stores pane text offsets, agent name lists and the avatar finish
+in its own state file. Settings pages that require local Host data are
+unavailable while a remote Host is selected.
+
+GPUI is pre-1.0. Keep the lockfile when building.
 The archive dependency still needs an older `libc` for `ENOATTR`.

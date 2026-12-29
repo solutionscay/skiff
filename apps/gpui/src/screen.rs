@@ -1,6 +1,6 @@
 use alacritty_terminal::{
     Term,
-    event::VoidListener,
+    event::{Event, EventListener, WindowSize},
     grid::{Dimensions, Scroll},
     index::{Column, Line, Point as CellPoint, Side},
     selection::{Selection, SelectionType},
@@ -45,9 +45,26 @@ impl Dimensions for GridSize {
     }
 }
 
+/// Keep replies with the grid that received the query. Snapshots are replay,
+/// so only fresh output from the foreground client can answer a program.
+#[derive(Clone, Default)]
+pub struct Replies(std::rc::Rc<std::cell::RefCell<Vec<Event>>>);
+
+impl EventListener for Replies {
+    fn send_event(&self, event: Event) {
+        if matches!(
+            event,
+            Event::PtyWrite(_) | Event::ColorRequest(..) | Event::TextAreaSizeRequest(_)
+        ) {
+            self.0.borrow_mut().push(event);
+        }
+    }
+}
+
 pub struct Screen {
+    replies: Replies,
     pub info: SessionInfo,
-    pub term: Term<VoidListener>,
+    pub term: Term<Replies>,
     parser: Processor,
     pub bounds: Bounds<Pixels>,
     pub caret: Bounds<Pixels>,
@@ -64,7 +81,7 @@ pub struct Screen {
     pub glass: Option<u32>,
     /// The text the find bar looks for, in lower case. Its matches on screen are lit.
     pub found: Vec<char>,
-    /// Live mode: the columns and lines the pane has room for. The grid keeps
+    /// For a fixed grid, the columns and lines the pane has room for. The grid keeps
     /// the daemon's size, and the pane draws its lines at this width.
     /// `None`: the pane draws the grid as it is.
     pub fit: Option<GridSize>,
@@ -88,7 +105,7 @@ struct Flow {
 /// The grid's lines, wrapped again at `size`. A line the program wrapped
 /// is one line here. The window follows the scroll position line by
 /// line, and the empty lines under the text take no room.
-fn flow_of(term: &Term<VoidListener>, size: GridSize) -> Flow {
+fn flow_of(term: &Term<Replies>, size: GridSize) -> Flow {
     let g = term.grid();
     let (cols, room) = (usize::from(size.0.max(2)), usize::from(size.1.max(1)));
     let (wide, screen) = (g.columns(), g.screen_lines() as i32);
@@ -121,7 +138,11 @@ fn flow_of(term: &Term<VoidListener>, size: GridSize) -> Flow {
             if flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
                 continue;
             }
-            let need = if flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
+            let need = if flags.contains(Flags::WIDE_CHAR) {
+                2
+            } else {
+                1
+            };
             if row.len() + need > cols && !row.is_empty() {
                 rows.push(std::mem::take(&mut row));
                 lines.push(first);
@@ -193,9 +214,11 @@ fn follow(first: usize, cursor: usize, room: usize, total: usize) -> usize {
 impl Screen {
     pub fn new(info: SessionInfo) -> Self {
         let size = GridSize(info.cols, info.rows).usable();
+        let replies = Replies::default();
         Self {
             info,
-            term: Term::new(Default::default(), &size, VoidListener),
+            term: Term::new(Default::default(), &size, replies.clone()),
+            replies,
             parser: Processor::new(),
             bounds: Default::default(),
             caret: Default::default(),
@@ -250,6 +273,15 @@ impl Screen {
         })
     }
 
+    /// Follow the daemon while another window owns the PTY.
+    pub fn follow_size(&mut self) {
+        self.requested = None;
+        let size = GridSize(self.info.cols, self.info.rows).usable();
+        if !self.exited && self.term_size() != (size.0, size.1) {
+            self.term.resize(size);
+        }
+    }
+
     pub fn term_size(&self) -> (u16, u16) {
         (self.term.columns() as u16, self.term.screen_lines() as u16)
     }
@@ -282,10 +314,50 @@ impl Screen {
         feed(
             &mut self.term,
             &mut self.parser,
+            &self.replies,
             self.requested,
             data,
             snapshot,
         );
+    }
+
+    pub fn has_replies(&self) -> bool {
+        !self.replies.0.borrow().is_empty()
+    }
+
+    pub fn take_replies(&self, theme: &TermColors, answer: bool) -> Vec<u8> {
+        let mut requests = self.replies.0.borrow_mut();
+        if !answer || self.exited {
+            requests.clear();
+            return Vec::new();
+        }
+        let (cols, rows) = self.term_size();
+        let mut data = String::new();
+        for request in requests.drain(..) {
+            let text = match request {
+                Event::PtyWrite(text) => text,
+                Event::ColorRequest(index, format) => {
+                    let c = match index {
+                        0..=255 => Color::Indexed(index as u8),
+                        256 => Color::Named(NamedColor::Foreground),
+                        257 => Color::Named(NamedColor::Background),
+                        258 => Color::Named(NamedColor::Cursor),
+                        _ => continue,
+                    };
+                    let [_, r, g, b] = color(c, self.term.colors(), theme).to_be_bytes();
+                    format(Rgb { r, g, b })
+                }
+                Event::TextAreaSizeRequest(format) => format(WindowSize {
+                    num_cols: cols,
+                    num_lines: rows,
+                    cell_width: (self.cell / px(1.)).round() as u16,
+                    cell_height: self.line() as u16,
+                }),
+                _ => continue,
+            };
+            data.push_str(&text);
+        }
+        data.into_bytes()
     }
 
     /// The height of one line of the pane.
@@ -338,7 +410,7 @@ impl Screen {
         cx: &mut App,
     ) {
         let (width, text_px) = (self.cell, self.px);
-        // Live mode: the pane wraps the lines itself. A full-screen program keeps the grid.
+        // With a fixed grid the pane wraps the lines itself. A full-screen program keeps the grid.
         let flow = self
             .fit
             .filter(|_| !self.fixed())
@@ -609,7 +681,9 @@ impl Screen {
         self.matches(&self.found, top, bottom)
             .into_iter()
             .map(|(a, b)| {
-                let on = selected.as_ref().is_some_and(|r| r.start == a && r.end == b);
+                let on = selected
+                    .as_ref()
+                    .is_some_and(|r| r.start == a && r.end == b);
                 (a, b, on)
             })
             .collect()
@@ -695,8 +769,9 @@ fn color(c: Color, overrides: &Colors, theme: &TermColors) -> u32 {
 /// Bytes from the daemon go into the grid. A snapshot starts a new grid of
 /// its size, then the grid takes the size the pane asked for.
 fn feed(
-    term: &mut Term<VoidListener>,
+    term: &mut Term<Replies>,
     parser: &mut Processor,
+    replies: &Replies,
     requested: Option<GridSize>,
     data: &[u8],
     snapshot: Option<GridSize>,
@@ -705,10 +780,14 @@ fn feed(
         // A session that has no size yet reports 0 by 0. A grid with no line
         // has no damage line either, and the next byte would index it.
         let size = size.usable();
+        replies.0.borrow_mut().clear();
         *parser = Processor::new();
-        *term = Term::new(Default::default(), &size, VoidListener);
+        *term = Term::new(Default::default(), &size, replies.clone());
     }
     parser.advance(term, data);
+    if snapshot.is_some() {
+        replies.0.borrow_mut().clear();
+    }
     if snapshot.is_some()
         && let Some(size) = requested
     {
@@ -724,13 +803,36 @@ mod tests {
     /// starting agent sends it: the grid keeps one line, and nothing panics.
     #[test]
     fn a_snapshot_with_no_size_takes_output() {
-        let mut term = Term::new(Default::default(), &GridSize(80, 24), VoidListener);
+        let replies = Replies::default();
+        let mut term = Term::new(Default::default(), &GridSize(80, 24), replies.clone());
         let mut parser = Processor::new();
-        feed(&mut term, &mut parser, None, b"", Some(GridSize(0, 0)));
+        feed(
+            &mut term,
+            &mut parser,
+            &replies,
+            None,
+            b"",
+            Some(GridSize(0, 0)),
+        );
         assert_eq!((term.columns(), term.screen_lines()), (2, 1));
         feed(
             &mut term,
             &mut parser,
+            &replies,
+            None,
+            b"\x1b[6n",
+            Some(GridSize(2, 1)),
+        );
+        assert!(
+            replies.0.borrow().is_empty(),
+            "a replay must not send input"
+        );
+        feed(&mut term, &mut parser, &replies, None, b"\x1b[6n", None);
+        assert_eq!(replies.0.borrow_mut().drain(..).count(), 1);
+        feed(
+            &mut term,
+            &mut parser,
+            &replies,
             None,
             b"\x1b[?2026h\x1b[H\rhi\r\n\x1b[?2026l",
             None,
@@ -741,12 +843,20 @@ mod tests {
         feed(
             &mut term,
             &mut parser,
+            &replies,
             asked,
             b"\x1b[?2026h\x1b[5;5H",
             Some(GridSize(0, 0)),
         );
         assert_eq!((term.columns(), term.screen_lines()), (80, 24));
-        feed(&mut term, &mut parser, asked, b"\rok\x1b[?2026l", None);
+        feed(
+            &mut term,
+            &mut parser,
+            &replies,
+            asked,
+            b"\rok\x1b[?2026l",
+            None,
+        );
         parser.stop_sync(&mut term);
     }
 
@@ -762,11 +872,11 @@ mod tests {
         assert_eq!(follow(0, 39, 1, 40), 39);
     }
 
-    /// Live mode: a line longer than the pane wraps in the pane, to its last
+    /// On a fixed grid a line longer than the pane wraps in the pane, to its last
     /// letter, and the grid keeps its size. The cursor's cell stays on screen.
     #[test]
     fn a_narrow_pane_wraps_the_lines_itself() {
-        let mut term = Term::new(Default::default(), &GridSize(40, 10), VoidListener);
+        let mut term = Term::new(Default::default(), &GridSize(40, 10), Replies::default());
         let mut parser: Processor = Processor::new();
         let line = "a".repeat(49) + "Z";
         parser.advance(&mut term, format!("top\r\n{line}\r\n$ ").as_bytes());

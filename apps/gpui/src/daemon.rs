@@ -17,8 +17,6 @@ use skiff_core::{
 use tokio::sync::broadcast::error::RecvError;
 
 pub enum Command {
-    /// Explicit menu requests only. Ordinary commands keep the live guard.
-    Tree(Box<Command>),
     Resize(String, u16, u16),
     /// Start a session. `split` puts it beside a pane and saves the group.
     Create(Box<SessionSpec>, Option<Placement>),
@@ -84,25 +82,19 @@ pub enum Update {
     /// Each Skipper's face from its own folder, by scope: the seed and the picked color.
     Avatars(std::collections::HashMap<String, (u32, Option<String>)>),
     Error(String),
-    /// The link to a remote Host ended. Nothing more comes from this connection.
+    /// The link to a Host ended. Nothing more comes from this connection.
     Lost,
 }
 
 /// Whose daemon a connection serves, and so whose files its commands may read.
 #[derive(Clone)]
 pub enum Scope {
-    /// This computer's skiffd. `live`: the running Skiff's, read only by default.
+    /// This computer's skiffd. `live`: the running Skiff's.
     Local { inventory: PathBuf, live: bool },
     /// A remote Host's skiffd, by its shown name. Its projects, its agent
     /// settings and its files are on that Host: no command reads or writes
     /// this computer's files for it.
     Remote { name: String },
-}
-
-impl Scope {
-    fn live(&self) -> bool {
-        matches!(self, Scope::Local { live: true, .. })
-    }
 }
 
 /// The tasks of one connection. They end with it, so nothing of a Host the
@@ -147,7 +139,7 @@ impl Drop for Connection {
 /// and the event that announces it share one stream.
 type Followed = (Arc<Mutex<HashSet<String>>>, Tasks);
 
-/// `live`: the daemon is the running Skiff's. Tree writes require explicit consent.
+/// `live`: the daemon is the running Skiff's.
 pub async fn connect(
     socket: PathBuf,
     inventory: PathBuf,
@@ -167,13 +159,12 @@ pub async fn serve(
     link: Option<Arc<SelectedHost>>,
 ) -> Result<(Connection, Receiver<Update>)> {
     // The connection names this client: its peek tools stay its own, and no
-    // other app ends them as strays. Live mode starts none.
-    if !scope.live() {
-        let named = skiff_core::protocol::Request::PeekOwner { owner };
-        if let Err(e) = client.request(named).await {
-            eprintln!("peek owner: {e:#}");
-        }
+    // other app ends them as strays.
+    let named = skiff_core::protocol::Request::PeekOwner { owner };
+    if let Err(e) = client.request(named).await {
+        eprintln!("peek owner: {e:#}");
     }
+    let events = client.events();
     let mut sessions = client.list_sessions().await?;
     sessions.retain(|s| s.state != SessionState::Done);
     let groups = client.list_groups().await?;
@@ -185,13 +176,9 @@ pub async fn serve(
     for session in &sessions {
         follow(&client, &followed, session.id.clone(), &tx);
     }
-    // Subscribe before anything else can start a session.
-    let events = client.events();
     tasks.spawn(listen(client.clone(), events, followed.clone(), tx.clone()));
     tasks.spawn(run(client.clone(), rx, tx.clone(), followed, scope.clone()));
-    if matches!(scope, Scope::Remote { .. }) {
-        tasks.spawn(watch_link(client.clone(), tx.clone()));
-    }
+    tasks.spawn(watch_link(client.clone(), tx.clone()));
     tasks.spawn(catalog(client.clone(), tx.clone(), scope));
     Ok((
         Connection {
@@ -207,7 +194,7 @@ pub async fn serve(
     ))
 }
 
-/// Tells the window when a remote Host's link ends: ssh stopped, the network
+/// Tells the window when a Host's link ends: ssh stopped, the network
 /// went, or skiffd there closed the connection.
 async fn watch_link(client: Arc<Client>, tx: Sender<Update>) {
     loop {
@@ -220,12 +207,8 @@ async fn watch_link(client: Arc<Client>, tx: Sender<Update>) {
 }
 
 /// The agent list and the projects: both read config and run git, so they
-/// load after the window opens. Read-only live mode needs no
-/// agent list.
+/// load after the window opens.
 async fn catalog(client: Arc<Client>, tx: Sender<Update>, scope: Scope) {
-    if scope.live() && !crate::launch::tree_writes() {
-        return projects(&tx, &scope).await;
-    }
     match client.list_agents().await {
         Ok(a) => {
             let _ = tx.send(Update::Agents(a)).await;
@@ -270,11 +253,7 @@ async fn projects(tx: &Sender<Update>, scope: &Scope) {
         move || -> Result<(Vec<Project>, Vec<Project>, Vec<Project>)> {
             let mine = skiff_core::project::list()?;
             if live {
-                // Every project is the daemon's own: nothing to add.
-                let (mut closed, open): (Vec<_>, Vec<_>) = mine.into_iter().partition(|p| p.closed);
-                if !crate::launch::tree_writes() {
-                    closed.clear();
-                }
+                let (closed, open) = mine.into_iter().partition(|p| p.closed);
                 return Ok((open, Vec::new(), closed));
             }
             // The person's projects, read only. In test mode this is the temporary HOME's.
@@ -406,30 +385,6 @@ async fn run(
     scope: Scope,
 ) {
     while let Ok(cmd) = rx.recv().await {
-        let cmd = match cmd {
-            Command::Tree(inner)
-                if scope.live()
-                    && crate::launch::tree_writes()
-                    && matches!(
-                        *inner,
-                        Command::Create(..)
-                            | Command::Rename(..)
-                            | Command::SaveGroup(_)
-                            | Command::DeleteGroup(_)
-                            | Command::Kill(_)
-                    ) =>
-            {
-                *inner
-            }
-            Command::Projects | Command::Agents(None) => cmd,
-            _ if scope.live() => {
-                let _ = tx
-                    .send(Update::Error("Live tree is read-only".into()))
-                    .await;
-                continue;
-            }
-            _ => cmd,
-        };
         // A command that reads or writes this computer's files is not for a
         // remote Host: it is refused, and nothing runs here in its place.
         if let Scope::Remote { name } = &scope
@@ -448,7 +403,6 @@ async fn run(
             continue;
         }
         let result = match cmd {
-            Command::Tree(_) => Err(anyhow::anyhow!("Invalid tree request")),
             Command::Resize(id, cols, rows) => client.resize(&id, cols, rows).await,
             Command::Create(spec, split) => open(&client, &tx, &followed, *spec, split).await,
             Command::Seen(id) => client.seen(&id).await,

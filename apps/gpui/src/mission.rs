@@ -1215,7 +1215,7 @@ impl Workspace {
 
     /// Shows Crew or the Recorder. `store`: a change by the person, kept in the config.
     fn set_mission_view(&mut self, which: Which, store: bool, cx: &mut Context<Self>) {
-        if store && which != self.mission.which && !self.live() {
+        if store && which != self.mission.which {
             let name = if which == Which::Recorder { "recorder" } else { "crew" };
             self.bg(
                 cx,

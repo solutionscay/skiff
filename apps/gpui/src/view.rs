@@ -10,13 +10,7 @@ use skiff_core::{
     session::SessionState,
 };
 
-use crate::{
-    Keys, Menu, Workspace,
-    daemon::Command,
-    icons,
-    screen::GridSize,
-    tree::rgba_of,
-};
+use crate::{Keys, Menu, Workspace, daemon::Command, icons, screen::GridSize, tree::rgba_of};
 
 /// The pane head; the terminal keeps 8px above and below, 16px at the sides.
 const HEAD: f32 = 40.;
@@ -112,7 +106,9 @@ impl Workspace {
             )
             // With the window's own title bar, search and the main menu are in it.
             // Mission control's search takes the palette field's place while the board is open.
-            .when(self.mission.open, |d| d.child(self.mission_find(window, cx)))
+            .when(self.mission.open, |d| {
+                d.child(self.mission_find(window, cx))
+            })
             .when(!self.mission.open && !self.header_in_title(), |d| {
                 d.child(self.search_cell(window, cx))
             })
@@ -237,7 +233,10 @@ impl Workspace {
     }
 
     fn zoom_badge(&self, pane: Option<&str>) -> Option<Div> {
-        let badge = self.zoom_badge.as_ref().filter(|b| b.pane.as_deref() == pane)?;
+        let badge = self
+            .zoom_badge
+            .as_ref()
+            .filter(|b| b.pane.as_deref() == pane)?;
         let t = self.tokens;
         Some(
             div()
@@ -280,10 +279,9 @@ impl Workspace {
                     let Some(i) = this.find(&surface_id) else {
                         return;
                     };
-                    // Live mode: the desktop app owns the PTY size. The grid
-                    // keeps the size of the daemon's snapshot, and the pane
-                    // shows it at its own size.
-                    let live = this.live();
+                    // The front window sizes the PTY. A background window follows
+                    // its dimensions without sending a competing resize.
+                    let foreground = window.is_window_active();
                     // The pane's own text size, else the app's, and its cell width.
                     let face = this.face.clone();
                     let size = this.pane_font(&surface_id);
@@ -299,8 +297,24 @@ impl Workspace {
                         ((bounds.size.width / width) as u16).max(2),
                         ((bounds.size.height / px(screen.line())) as u16).max(1),
                     );
-                    screen.fit = (live || screen.exited).then_some(size);
-                    if !live && !screen.exited && screen.requested != Some(size) {
+                    // Only a pane actually drawn in the front window clears its mark.
+                    if foreground
+                        && active
+                        && screen.info.unread
+                        && this.settings.is_none()
+                        && !this.mission.open
+                        && this.peek.is_none()
+                        && this
+                            .connection
+                            .commands
+                            .try_send(Command::Seen(screen.info.id.clone()))
+                            .is_ok()
+                    {
+                        screen.info.unread = false;
+                        cx.notify();
+                    }
+                    screen.fit = (!foreground || screen.exited).then_some(size);
+                    if foreground && !screen.exited && screen.requested != Some(size) {
                         screen.term.resize(size);
                         screen.requested = Some(size);
                         let _ = this.connection.commands.try_send(Command::Resize(
@@ -753,9 +767,6 @@ impl Workspace {
         if self.ledger_close_pane(id) {
             return;
         }
-        if self.live() {
-            return;
-        }
         let Some(g) = self.shown_group().cloned() else {
             return;
         };
@@ -856,7 +867,7 @@ impl Workspace {
                 .find(|w| w.is_main)
                 .or(p.worktrees.first())
         });
-        if self.projects.is_empty() && !self.live() {
+        if self.projects.is_empty() && !self.remote() {
             let add = self
                 .main_btn("welcome-add")
                 .h(px(HEAD))
@@ -896,9 +907,7 @@ impl Workspace {
                         )),
                 );
             }
-        } else if let (Some(p), Some(w)) = (project, main)
-            && !self.live()
-        {
+        } else if let (Some(p), Some(w)) = (project, main) {
             let pc = self.project_color(Some(p));
             let name = div().text_color(rgb(pc)).child(p.name.clone());
             let ready = self.just_added.as_deref() == Some(p.name.as_str());
@@ -1077,7 +1086,7 @@ impl Workspace {
 
     /// The divider drag ended: the group keeps its new shape.
     fn drop_divider(&mut self) {
-        if self.divider.take().is_none() || self.live() {
+        if self.divider.take().is_none() {
             return;
         }
         if let Some(g) = self.shown_group().cloned() {
@@ -1818,7 +1827,11 @@ impl Render for Workspace {
                 let origin = if self.modes_on() {
                     point(px(0.), px(self.title_h()))
                 } else {
-                    let bar = if self.menu_now == "menu-bar" { 76. } else { 48. };
+                    let bar = if self.menu_now == "menu-bar" {
+                        76.
+                    } else {
+                        48.
+                    };
                     point(px(284.), px(self.title_h() + bar))
                 };
                 let room = size(px(w.max(0.)), px(h));

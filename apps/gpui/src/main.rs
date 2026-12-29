@@ -79,6 +79,7 @@ pub enum Keys {
 }
 
 pub struct Workspace {
+    foreground: bool,
     connection: Connection,
     screens: Vec<Screen>,
     /// The focused session.
@@ -137,7 +138,7 @@ pub struct Workspace {
     themes: HashMap<String, (Tokens, TermColors, String)>,
     /// The app theme's signature color, for the faces.
     app_signature: String,
-    /// Each Skipper's face choice by scope, and the faces drawn so far.
+    /// Each Skipper's face choice by scope.
     avatars: HashMap<String, (u32, Option<String>)>,
     faces: std::cell::RefCell<HashMap<String, std::sync::Arc<Image>>>,
     /// The finish of every face: plush, gummy or flat.
@@ -333,9 +334,19 @@ impl Workspace {
         let _ = fonts;
         // A window that is not in front closes its open menu, as a system menu does.
         cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() && this.bar.take().is_some() {
-                cx.notify();
+            this.foreground = window.is_window_active();
+            if this.foreground {
+                // Reclaim the visible grids once, even when their bounds did not change.
+                for screen in &mut this.screens {
+                    screen.requested = None;
+                }
+            } else {
+                this.bar = None;
+                for screen in &mut this.screens {
+                    screen.follow_size();
+                }
             }
+            cx.notify();
         })
         .detach();
         // The open workspace's file: read again when something else changed it.
@@ -453,6 +464,7 @@ impl Workspace {
         orphans.retain(|_, (session, _)| tools.iter().any(|s| s.info.id == *session));
         let active = screens.first().map(|s| s.info.id.clone());
         Self {
+            foreground: window.is_window_active(),
             connection,
             current: active.as_ref().map(|id| format!("session:{id}")),
             active,
@@ -495,10 +507,8 @@ impl Workspace {
             themes: HashMap::new(),
             focus,
             face,
-            font_px: (launch.mode == launch::Mode::Live)
-                .then(|| store::get("live_font_size")?.parse::<u8>().ok())
-                .flatten()
-                .or(look.font_size)
+            font_px: look
+                .font_size
                 .map_or(screen::FONT_SIZE, |size| size.clamp(8, 28) as f32),
             saving_font: false,
             zoom_badge: None,
@@ -599,7 +609,7 @@ impl Workspace {
         }
     }
 
-    /// The daemon is the running Skiff's: this client only watches it.
+    /// The daemon is shared with the desktop app.
     pub fn live(&self) -> bool {
         self.mode == launch::Mode::Live
     }
@@ -726,11 +736,6 @@ impl Workspace {
             }
             return self.tool_changed(&id);
         }
-        // A result that ends in the focused pane is in sight: it is seen.
-        // Live mode leaves the mark to the desktop app.
-        if info.unread && !self.live() && self.active.as_deref() == Some(info.id.as_str()) {
-            self.send(Command::Seen(info.id.clone()));
-        }
         if let Some(id) = info.theme.clone() {
             self.learn_theme(&id);
         }
@@ -741,6 +746,9 @@ impl Workspace {
                 let s = &mut self.screens[i];
                 s.exited = info.state == SessionState::Done;
                 s.info = info;
+                if !self.foreground {
+                    s.follow_size();
+                }
                 if ended {
                     self.changes_reload();
                 }
@@ -1017,6 +1025,7 @@ impl Workspace {
             _ => {}
         }
         let own = id.clone();
+        let replies = fed && screen.has_replies();
         // A program can leave synchronized output open. Flush it at the
         // parser deadline even if no more bytes arrive.
         if let Some(deadline) = screen.sync_deadline()
@@ -1035,6 +1044,7 @@ impl Workspace {
                     if let Some(screen) = screen {
                         if screen.sync_deadline() == Some(deadline) {
                             screen.flush();
+                            view.answer_terminal(&id);
                             if view.painted(&id) {
                                 cx.notify();
                             }
@@ -1044,12 +1054,43 @@ impl Workspace {
             })
             .detach();
         }
+        if replies {
+            self.answer_terminal(&own);
+        }
         // A peek command's output and its end decide what the peek shows.
         if tool {
             if fed {
                 self.tool_fed(&own);
             }
             self.tool_changed(&own);
+        }
+    }
+
+    fn answer_terminal(&mut self, id: &str) {
+        let Some(screen) = self
+            .find(id)
+            .map(|i| &self.screens[i])
+            .or_else(|| self.tool_screen(id).map(|i| &self.tools[i]))
+        else {
+            return;
+        };
+        let answer = self.foreground
+            && if screen.info.peek {
+                self.shown_tool()
+                    .is_some_and(|i| self.tools[i].info.id == id)
+            } else {
+                self.painted(id)
+            };
+        let data = screen.take_replies(self.term_colors(&screen.info), answer);
+        if !data.is_empty()
+            && let Err(e) = self.connection.client.input_now(
+                id,
+                data,
+                false,
+                skiff_core::protocol::InputOrigin::Terminal,
+            )
+        {
+            self.error = Some(e.to_string());
         }
     }
 
@@ -1073,9 +1114,6 @@ impl Workspace {
             } else {
                 self.group = None;
             }
-        }
-        if self.screens[i].info.unread && !self.live() {
-            self.send(Command::Seen(id.to_owned()));
         }
     }
 
@@ -1213,8 +1251,7 @@ impl Workspace {
     }
 
     fn open_menu(&mut self, menu: Menu, at: Point<Pixels>) {
-        // Both menus start sessions or add projects: live mode has neither.
-        if self.live() {
+        if matches!(menu, Menu::AddProject) && self.local_only("Projects") {
             return;
         }
         self.menu = Some((menu, at, 0));
@@ -1239,9 +1276,6 @@ impl Workspace {
         split: Option<SplitDir>,
         slot: Option<(String, String)>,
     ) {
-        if self.live() {
-            return;
-        }
         let place = match slot {
             Some((group, slot)) => Some(Placement::Slot { group, slot }),
             None => split.and_then(|dir| {
@@ -1261,9 +1295,6 @@ impl Workspace {
         agent: Option<AgentInfo>,
         place: Option<Placement>,
     ) {
-        if self.tree_read_only() {
-            return;
-        }
         // A folder of this computer is no folder of a remote Host.
         if !self.folder_of_host(&cwd) && self.local_only("The folders") {
             return;
@@ -1281,13 +1312,17 @@ impl Workspace {
             spec.label = label;
             spec.command = words.first().cloned();
             spec.args = words.into_iter().skip(1).collect();
+            if !self.remote() {
+                let cfg = skiff_core::config::load().unwrap_or_default();
+                skiff_client::cache::add_flags(&cfg, std::slice::from_ref(&a), &mut spec);
+            }
         }
-        self.send_tree(Command::Create(Box::new(spec), place));
+        self.send(Command::Create(Box::new(spec), place));
     }
 
     /// An empty pane's tile: start Shell or the agent there, in the group's folder.
     pub fn fill_slot(&mut self, slot: &str, index: usize) {
-        if self.live() || self.starting.contains_key(slot) {
+        if self.starting.contains_key(slot) {
             return;
         }
         let Some(g) = self
@@ -1317,9 +1352,6 @@ impl Workspace {
     /// `removeSlot`: drop an empty pane. One pane left is not a split: the
     /// group goes, and its session shows alone.
     pub fn remove_slot(&mut self, slot: &str) {
-        if self.live() {
-            return;
-        }
         let Some(g) = self
             .connection
             .groups
@@ -1422,8 +1454,12 @@ impl Workspace {
                     (Some(item), 0) => {
                         if !item.disabled {
                             match item.act {
-                                crate::ui::Act::SkipperStart(scope) => self.start_skipper(&scope, cx),
-                                crate::ui::Act::Show(id) if self.find(&id).is_some() => self.show_session(&id),
+                                crate::ui::Act::SkipperStart(scope) => {
+                                    self.start_skipper(&scope, cx)
+                                }
+                                crate::ui::Act::Show(id) if self.find(&id).is_some() => {
+                                    self.show_session(&id)
+                                }
                                 _ => self.error = Some("Skipper unavailable".into()),
                             }
                         }
@@ -1617,9 +1653,7 @@ fn main() -> anyhow::Result<()> {
                         cx,
                     ))),
                     titlebar: Some(TitlebarOptions {
-                        title: Some(if live && launch::tree_writes() {
-                            "Skiff live (tree writes enabled)"
-                        } else if live { "Skiff live" } else { "Skiff" }.into()),
+                        title: Some(if live { "Skiff live" } else { "Skiff" }.into()),
                         ..Default::default()
                     }),
                     // The system's own title bar and edges where it has them. Where

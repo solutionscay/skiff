@@ -12,24 +12,20 @@ use crate::{
 impl Workspace {
     /// The Session theme… item of a session's menus.
     pub(crate) fn theme_item(&self, id: &str) -> Entry {
-        Entry::Item(Item {
-            disabled: self.tree_read_only(),
-            ..item(
-                "tools-sparkles",
-                "Session theme…",
-                Some("x"),
-                Act::SessionTheme(id.to_owned()),
-            )
-        })
+        Entry::Item(item(
+            "tools-sparkles",
+            "Session theme…",
+            Some("x"),
+            Act::SessionTheme(id.to_owned()),
+        ))
     }
 
     /// The Group theme… item of a group's menu.
     pub(crate) fn group_theme_item(&self, gid: &str) -> Entry {
         Entry::Item(Item {
-            disabled: self.tree_read_only()
-                || !self.connection.groups.iter().any(|g| {
-                    g.id == gid && g.layout.sessions().iter().any(|id| self.find(id).is_some())
-                }),
+            disabled: !self.connection.groups.iter().any(|g| {
+                g.id == gid && g.layout.sessions().iter().any(|id| self.find(id).is_some())
+            }),
             ..item(
                 "tools-sparkles",
                 "Group theme…",
@@ -43,9 +39,6 @@ impl Workspace {
     /// session row gets its own theme, and a group row every session in it.
     /// On another row, the project theme. With no row, the focused session.
     pub fn theme_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tree_read_only() {
-            return;
-        }
         let row = self.current.clone();
         let session = match &row {
             Some(r) => r.strip_prefix("session:").map(str::to_owned),
@@ -155,9 +148,6 @@ impl Workspace {
         theme: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        if self.tree_read_only() {
-            return;
-        }
         if let Some(id) = &theme {
             self.learn_theme(id);
         }

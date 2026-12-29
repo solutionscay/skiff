@@ -2,8 +2,7 @@
 //!
 //! - `--live`: live mode. The client attaches to the default socket, the one
 //!   the desktop app uses, and ignores any `SKIFF_SOCKET` it inherits. It
-//!   starts nothing, copies nothing and writes no file. It shows the
-//!   daemon's sessions, groups and projects. See `Mode::Live`.
+//!   shares its settings and sessions without starting a daemon.
 //! - `SKIFF_SOCKET` set: test mode. The client attaches to that private
 //!   socket and starts nothing.
 //! - No `SKIFF_SOCKET`: user mode. The client uses a private socket in
@@ -13,7 +12,7 @@
 //!   `projects.toml` included, stays beside the socket. The watcher is off.
 //!   The daemon outlives the window, so the sessions do too.
 //!
-//! The person's own Skiff files are only read: their `projects.toml` lists
+//! In private mode the person's own Skiff files are only read: their `projects.toml` lists
 //! projects to add, and its `[agents]` table is mirrored into the private
 //! file so custom agents and enabled agents match.
 use std::{
@@ -33,9 +32,7 @@ pub enum Mode {
     Private,
     /// A private test socket from `SKIFF_SOCKET`.
     Test,
-    /// The running Skiff daemon, shared with the desktop app. The client
-    /// sends no resize, no seen mark and by default no change to sessions, groups or
-    /// files. The focused pane takes the keys, as in the desktop app.
+    /// The running Skiff daemon, shared with the desktop app.
     Live,
 }
 
@@ -51,23 +48,13 @@ const OVERRIDES: &[&str] = &[
 
 pub struct Launch {
     pub socket: PathBuf,
-    /// The person's `projects.toml`: read only, for the Add project list.
+    /// The person's `projects.toml`: for the private Add project list.
     pub inventory: PathBuf,
-    /// The person's `client.toml`: read only, for the app theme.
+    /// The person's `client.toml`: for the app theme.
     pub client_toml: PathBuf,
     /// The daemon this run started, if any.
     pub started: Option<u32>,
     pub mode: Mode,
-}
-
-/// Process-local consent, never stored in the client or agent settings.
-pub fn tree_writes() -> bool {
-    static ALLOWED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ALLOWED.get_or_init(|| {
-        std::env::args_os()
-            .skip(1)
-            .any(|a| a == "--allow-tree-writes")
-    })
 }
 
 /// Call first in `main`, before any thread starts: it sets `SKIFF_SOCKET`.
@@ -75,7 +62,6 @@ pub fn prepare() -> Result<Launch> {
     if std::env::args().skip(1).any(|a| a == "--live") {
         return live();
     }
-    ensure!(!tree_writes(), "--allow-tree-writes requires --live");
     let real = state::real_config_path();
     let client_toml = real.with_file_name("client.toml");
     if std::env::var_os("SKIFF_SOCKET").is_some() {

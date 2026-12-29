@@ -390,7 +390,7 @@ impl Workspace {
         };
         let launch_target = wts
             .first()
-            .filter(|_| !self.tree_read_only() && p.error.is_none())
+            .filter(|_| p.error.is_none())
             .map(|w| (w.path.clone(), crate::start_in(w)));
         let group_name = SharedString::from(format!("prow-{}", p.name));
         let row = div()
@@ -504,7 +504,7 @@ impl Workspace {
                         )
                     }),
             )
-            .when(!self.live() && self.projects.len() > 1, |d| {
+            .when(!self.remote() && self.projects.len() > 1, |d| {
                 let (ink, ground, name) = (t.text, t.bg_raised, p.name.clone());
                 let words = self.drop_label.clone();
                 d.on_drag(
@@ -654,7 +654,7 @@ impl Workspace {
         let group_name = SharedString::from(format!("wt-{key}"));
         let (cwd, title, project) = (w.path.clone(), crate::start_in(w), p.name.clone());
         let row_project = p.name.clone();
-        let live = self.tree_read_only() || p.error.is_some();
+        let unavailable = self.remote() || p.error.is_some();
         div()
             .id(SharedString::from(format!("wt:{key}")))
             .group(group_name.clone())
@@ -701,8 +701,8 @@ impl Workspace {
                 )
                 .w(px(40.))
                 .h_full()
-                .when(live, |d| d.invisible())
-                .when(!current && !live, |d| {
+                .when(unavailable, |d| d.invisible())
+                .when(!current && !unavailable, |d| {
                     d.invisible().group_hover(group_name, |s| s.visible())
                 })
                 .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {

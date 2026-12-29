@@ -22,7 +22,6 @@ impl Workspace {
             .active
             .as_ref()
             .is_some_and(|a| self.shown_ids().contains(a));
-        let live = self.live();
         let named = s.is_some_and(|i| {
             let info = &self.screens[i].info;
             !info.coordinator && info.skipper.is_none()
@@ -69,7 +68,7 @@ impl Workspace {
                 "New session…",
                 Some("t"),
                 Act::Key("t"),
-                !live && self.target_worktree().is_some(),
+                self.target_worktree().is_some(),
             ),
             cmd(
                 "File",
@@ -77,7 +76,7 @@ impl Workspace {
                 "New worktree…",
                 Some("n"),
                 Act::Key("n"),
-                !live
+                !self.remote()
                     && project.is_some_and(|p| {
                         p.kind != skiff_core::project::ProjectKind::Folder && p.error.is_none()
                     }),
@@ -88,7 +87,7 @@ impl Workspace {
                 "Add project…",
                 Some("o"),
                 Act::Key("o"),
-                !live,
+                !self.remote(),
             ),
             cmd(
                 "File",
@@ -96,7 +95,7 @@ impl Workspace {
                 "Open closed project",
                 None,
                 Act::ClosedMenu,
-                !live && !self.closed.is_empty(),
+                !self.remote() && !self.closed.is_empty(),
             ),
             cmd(
                 "File",
@@ -112,7 +111,7 @@ impl Workspace {
                 "Close project",
                 None,
                 Act::AskCloseProject(name.clone()),
-                has_project && !live,
+                has_project,
             ),
             cmd(
                 "File",
@@ -120,7 +119,7 @@ impl Workspace {
                 "Remove project…",
                 None,
                 Act::AskRemoveProject(name),
-                has_project && !live,
+                has_project,
             ),
             cmd(
                 "File",
@@ -128,7 +127,7 @@ impl Workspace {
                 "New workspace…",
                 None,
                 Act::WorkspaceNew,
-                !live,
+                !self.remote(),
             ),
             cmd(
                 "File",
@@ -136,7 +135,7 @@ impl Workspace {
                 "Open workspace…",
                 None,
                 Act::WorkspaceChoose,
-                !live,
+                !self.remote(),
             ),
             cmd(
                 "File",
@@ -144,7 +143,7 @@ impl Workspace {
                 "Open recent workspace",
                 None,
                 Act::WorkspaceRecent,
-                !live,
+                !self.remote(),
             ),
             cmd(
                 "File",
@@ -152,7 +151,7 @@ impl Workspace {
                 "Edit workspace…",
                 None,
                 Act::WorkspaceEdit,
-                !live && self.workspace.is_some(),
+                !self.remote() && self.workspace.is_some(),
             ),
             cmd(
                 "File",
@@ -217,7 +216,7 @@ impl Workspace {
                 "Rename session",
                 Some("r"),
                 Act::Key("r"),
-                named && !live,
+                named,
             ),
             cmd(
                 "Edit",
@@ -225,7 +224,7 @@ impl Workspace {
                 "Session theme…",
                 Some("theme"),
                 Act::SessionTheme(self.key_session().unwrap_or_default()),
-                s.is_some() && !live,
+                s.is_some(),
             ),
             cmd(
                 "Edit",
@@ -233,7 +232,7 @@ impl Workspace {
                 "End session…",
                 Some("k"),
                 Act::Key("k"),
-                s.is_some() && !live,
+                s.is_some(),
             ),
             cmd(
                 "View",
@@ -273,7 +272,7 @@ impl Workspace {
                 "Add pane right…",
                 Some("d"),
                 Act::Key("d"),
-                shown && !live,
+                shown,
             ),
             cmd(
                 "View",
@@ -281,7 +280,7 @@ impl Workspace {
                 "Add pane below…",
                 Some("s"),
                 Act::Key("s"),
-                shown && !live,
+                shown,
             ),
             // With the keys in the child of a Skipper split, the close key closes the split.
             if split_child {
@@ -300,7 +299,7 @@ impl Workspace {
                     "Remove from group",
                     Some("w"),
                     Act::Key("w"),
-                    grouped && !live,
+                    grouped,
                 )
             },
         ];
@@ -352,7 +351,7 @@ impl Workspace {
                 ),
                 Some("l"),
                 Act::Admiral,
-                admiral || !live,
+                admiral || !self.remote(),
             ),
             cmd(
                 "View",

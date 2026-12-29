@@ -581,10 +581,6 @@ impl Workspace {
             return cx.notify();
         }
         let at = gpui::point(gpui::px(300.), gpui::px(56.));
-        // Live mode starts nothing and saves no group.
-        if self.live() && matches!(key, "t" | "o" | "d" | "s" | "w") {
-            return;
-        }
         // `modeGate`: while a mode hides the tree, Up and Down step the view's
         // panes, the tree keys and the split keys of maximize do nothing, and a
         // key whose menu opens at a tree row brings the chrome back first.
@@ -779,10 +775,7 @@ impl Workspace {
             } else {
                 (self.font_px + step as f32).clamp(8., 28.)
             };
-            if self.live() {
-                // Never write the desktop client's configuration.
-                crate::store::set("live_font_size", Some(&self.font_px.to_string()));
-            } else if !self.saving_font {
+            if !self.saving_font {
                 self.save_font(cx);
             }
         }

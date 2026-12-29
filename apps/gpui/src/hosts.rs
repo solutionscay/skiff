@@ -500,6 +500,8 @@ impl Workspace {
         updates: async_channel::Receiver<Update>,
         cx: &mut Context<Self>,
     ) {
+        let reconnect = self.hosts.down && self.hosts.shown == to;
+        let previous = reconnect.then(|| (self.active.clone(), self.group.clone()));
         self.hosts.generation += 1;
         let generation = self.hosts.generation;
         // What is open belongs to the Host the window leaves.
@@ -507,6 +509,8 @@ impl Workspace {
         self.menu = None;
         self.ctx = None;
         self.renaming = None;
+        self.confirm = None;
+        self.skipper_wanted = None;
         self.find = None;
         self.starting.clear();
         self.pending_group = None;
@@ -532,21 +536,34 @@ impl Workspace {
         self.apply(Update::Sessions(sessions), cx);
         self.apply(Update::Groups(groups), cx);
         self.active = self.screens.first().map(|s| s.info.id.clone());
+        if let Some((Some(id), group)) = previous
+            && self.find(&id).is_some()
+        {
+            self.group = group.filter(|gid| {
+                self.connection
+                    .groups
+                    .iter()
+                    .any(|g| g.id == *gid && g.layout.sessions().contains(&id))
+            });
+            self.active = Some(id);
+        }
         self.current = self.active.as_ref().map(|id| format!("session:{id}"));
         self.selected_project = None;
         self.hosts.shown = to.clone();
         self.hosts.down = false;
         self.hosts.attempt = None;
-        // The next app run shows the same Host.
-        let file = self.hosts.file();
-        let stored = store::update(&file, |hosts| {
-            hosts.selected = to;
-            Ok(())
-        });
-        if let Err(e) = stored {
-            self.hosts.error = Some(format!("hosts.toml: {e}"));
+        // Reconnecting the same Host must not change the saved selection.
+        if !reconnect {
+            let file = self.hosts.file();
+            let stored = store::update(&file, |hosts| {
+                hosts.selected = to;
+                Ok(())
+            });
+            if let Err(e) = stored {
+                self.hosts.error = Some(format!("hosts.toml: {e}"));
+            }
+            self.hosts.stamp = std::fs::read_to_string(&file).ok();
         }
-        self.hosts.stamp = std::fs::read_to_string(&file).ok();
         self.settings_reread(cx);
         cx.spawn(async move |this, cx| {
             while let Ok(update) = updates.recv().await {
@@ -591,7 +608,10 @@ impl Workspace {
         if let Some(id) = &shown {
             self.host_note(id, |m| m.ok = Some(false));
         }
-        self.error = Some(format!("The link to {} ended.", self.host_label(shown.as_deref())));
+        self.error = Some(format!(
+            "The link to {} ended.",
+            self.host_label(shown.as_deref())
+        ));
         // A try for another Host stays: the person picked it.
         if self.hosts.attempt.is_none() {
             self.host_pick(shown, cx);

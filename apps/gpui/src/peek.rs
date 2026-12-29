@@ -202,7 +202,7 @@ impl Workspace {
     }
 
     /// The session of the command on screen.
-    fn shown_tool(&self) -> Option<usize> {
+    pub(crate) fn shown_tool(&self) -> Option<usize> {
         let tool = self.peek.as_ref().filter(|p| !p.closed)?.tool.as_ref()?;
         tool.shown
             .then(|| self.tool_screen(tool.session.as_deref()?))
@@ -818,7 +818,7 @@ impl Workspace {
                 && (parked.is_some()
                     || orphan.is_some()
                     || self.released.remove(id)
-                    || self.tools[i].info.peek_owner.is_none())
+                    || (!self.live() && self.tools[i].info.peek_owner.is_none()))
             {
                 if let Some(request) = parked {
                     self.parked.remove(&request);
