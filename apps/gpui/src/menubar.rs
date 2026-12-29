@@ -1,35 +1,14 @@
-//! The menu bar, the header bar's menu button, the F1 sheet and About
-//! Skiff, as `app/commands.ts` and `ui/infoDialogs.ts` make them. The menus
-//! list the same commands as the palette; an item that cannot run now is dim.
+//! The F1 sheet and About Skiff, as `ui/infoDialogs.ts` makes them, and the
+//! menu layout. The menus themselves are in `native_menu.rs`.
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, Point, Stateful, StatefulInteractiveElement, Styled, Window, div, point,
-    px, rgb,
+    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    StatefulInteractiveElement, Styled, Window, div, point, px, rgb,
 };
 
-use crate::{
-    Workspace,
-    inputs::Look,
-    tree::rgba_of,
-    ui::{CtxMenu, Entry, Item, key_label},
-};
+use crate::{Workspace, inputs::Look, tree::rgba_of, ui::key_label};
 
 /// The field of the F1 sheet's search.
 pub const KEYS_SEARCH: &str = "keys.search";
-const MENUS: [&str; 4] = ["File", "Edit", "View", "Help"];
-/// The commands that start a new block in their menu.
-const BREAK_BEFORE: [&str; 10] = [
-    "New workspace…",
-    "Open closed project",
-    "Settings",
-    "Copy",
-    "Rename session",
-    "Command palette",
-    "Add pane right…",
-    "Next waiting",
-    "Focus mode",
-    "Bigger text",
-];
 
 /// A sheet over the window.
 #[derive(Clone, Copy, PartialEq)]
@@ -52,108 +31,6 @@ pub fn auto_layout() -> &'static str {
 type Line = (&'static str, String, String);
 
 impl Workspace {
-    /// The items of one menu of the bar. `None`: every menu, each under its name.
-    fn bar_entries(&self, only: Option<&str>) -> Vec<Entry> {
-        let mut out = Vec::new();
-        let mut section = "";
-        for (menu, label, key, act, on) in self.commands() {
-            if only.is_some_and(|m| m != menu) {
-                continue;
-            }
-            if menu != section {
-                section = menu;
-                if only.is_none() {
-                    out.push(Entry::Head(menu.to_uppercase()));
-                }
-            } else if BREAK_BEFORE.contains(&label.as_str()) || label == "Leave focus mode" {
-                out.push(Entry::Sep);
-            }
-            out.push(Entry::Item(Item {
-                icon: None,
-                glyph: false,
-                flip: false,
-                label,
-                hint: key.map(key_label).unwrap_or_default(),
-                key: None,
-                danger: false,
-                disabled: !on,
-                act,
-            }));
-        }
-        out
-    }
-
-    /// Opens a menu of the bar under its name, or the header bar's whole menu.
-    pub fn bar_menu(&mut self, name: &'static str, at: Point<Pixels>) {
-        let all = name.is_empty();
-        let entries = self.bar_entries((!all).then_some(name));
-        let lit = entries
-            .iter()
-            .position(|e| matches!(e, Entry::Item(i) if !i.disabled))
-            .unwrap_or(0);
-        self.menu = None;
-        self.ctx = Some(CtxMenu {
-            title: if all {
-                "Skiff".to_owned()
-            } else {
-                name.to_owned()
-            },
-            entries,
-            at,
-            lit,
-            pc: self.project_color(None),
-            ..Default::default()
-        });
-    }
-
-    /// The menu bar: File, Edit, View and Help over the top bar.
-    pub fn menu_bar(&self, cx: &Context<Self>) -> AnyElement {
-        let t = self.tokens;
-        div()
-            .id("menu-bar")
-            .h(px(28.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .px(px(8.))
-            .bg(self.panel(t.frame))
-            .border_b_1()
-            .border_color(rgb(t.rule))
-            .text_size(px(13.))
-            .text_color(rgb(t.text_2))
-            .children(MENUS.iter().enumerate().map(|(n, name)| {
-                let name: &'static str = name;
-                div()
-                    .id(("bar-menu", n))
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .px(px(10.))
-                    .rounded(px(4.))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(t.btn_fill()).text_color(rgb(t.text)))
-                    .child(name)
-                    .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
-                        // Under the bar, at the pointer's place along it.
-                        let at = point(e.position().x - px(20.), px(28.));
-                        this.bar_menu(name, at);
-                        cx.notify();
-                    }))
-            }))
-            .into_any_element()
-    }
-
-    /// The header bar's menu button, in the top bar: every menu in one list.
-    pub fn menu_button(&self, cx: &Context<Self>) -> Stateful<Div> {
-        let t = self.tokens;
-        crate::ui::bar_button("open-menu", "menu", t.text_3, t.btn_fill()).on_click(cx.listener(
-            |this, e: &ClickEvent, _, cx| {
-                this.bar_menu("", e.position());
-                cx.notify();
-            },
-        ))
-    }
-
     // ---- The F1 sheet and About ----
 
     pub fn open_info(&mut self, what: Info) {

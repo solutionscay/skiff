@@ -1719,6 +1719,8 @@ impl Render for Workspace {
         self.settle_theme();
         self.sync_preview(cx);
         self.workspace_sync();
+        self.bar_settle();
+        self.system_menu_sync(cx);
         // With nothing in the air, no row shows a drop.
         if !cx.has_active_drag() {
             self.tree_drop = None;
@@ -1766,6 +1768,7 @@ impl Render for Workspace {
         let info = self.info_view(window, cx);
         let menu = self.menu_view(cx);
         let ctx = self.ctx_view(window, cx);
+        let bar_menu = self.bar_view(chrome, cx);
         let confirm = self.confirm_view(cx);
         let prompt = self.prompt_view(window, cx);
         let palette = self.palette_view(window, cx);
@@ -1785,7 +1788,7 @@ impl Render for Workspace {
         )
         .absolute()
         .size_0();
-        div()
+        crate::native_menu::slot_handlers(div(), cx)
             .size_full()
             .relative()
             .child(typed)
@@ -1911,6 +1914,7 @@ impl Render for Workspace {
                 )
             })
             .children(ctx)
+            .children(bar_menu)
             .children(palette)
             .children(info)
             .children(confirm)

@@ -39,6 +39,7 @@ impl Workspace {
             }
             crate::keys::Pressed::Free => {
                 let over = self.confirm.is_some()
+                    || self.bar.is_some()
                     || self.ctx.is_some()
                     || self.info.is_some()
                     || self.palette.is_some()
@@ -81,6 +82,20 @@ impl Workspace {
             "tab" | "up" | "down" | "left" | "right" | "f6" | "home" | "end"
         ) {
             self.kbd = true;
+        }
+        // An open menu of the menu bar takes every key.
+        let bare = !m.control && !m.alt && !m.platform && !m.shift;
+        if self.bar.is_some() || key == "f10" && bare && self.bar_free() {
+            if self.bar.is_some() {
+                self.bar_key(&key, window, cx);
+            } else {
+                // F10 opens the menus, as in the desktop app.
+                self.bar_open(None, true);
+            }
+            cx.notify();
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
         }
         // What is open over the window keeps the keys until it closes.
         if self.confirm.is_some() {
@@ -855,7 +870,8 @@ impl EntityInputHandler for Workspace {
         cx: &mut Context<Self>,
     ) {
         self.marked.clear();
-        if self.confirm.is_some() {
+        // An open menu takes no text, and no text passes it.
+        if self.confirm.is_some() || self.bar.is_some() {
             return;
         }
         // A list that filters takes typed text.

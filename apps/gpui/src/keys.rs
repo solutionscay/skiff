@@ -8,7 +8,7 @@ use gpui::{KeyDownEvent, Modifiers};
 
 /// The actions this client has, each with its default key as `[keys]` spells
 /// it, and its key after Ctrl+Shift as the menus name it.
-const ACTIONS: [(&str, &str, Option<&str>); 44] = [
+const ACTIONS: [(&str, &str, Option<&str>); 52] = [
     ("palette", "ctrl+shift+p", Some("p")),
     ("new-session", "ctrl+shift+t", Some("t")),
     ("new-worktree", "ctrl+shift+n", Some("n")),
@@ -55,6 +55,15 @@ const ACTIONS: [(&str, &str, Option<&str>); 44] = [
     // No key of its own here: the desktop app's Usage page key, kept so an
     // override of it is no unknown name.
     ("usage", "ctrl+shift+.", None),
+    // No code of their own here yet: their menu items show these keys.
+    ("theme", "ctrl+shift+x", None),
+    ("find", "ctrl+shift+f", None),
+    ("mission-control", "ctrl+shift+a", None),
+    ("ledger", "ctrl+shift+alt+l", None),
+    ("child-next", "ctrl+shift+pagedown", None),
+    ("child-prev", "ctrl+shift+pageup", None),
+    ("images", "ctrl+shift+alt+f", None),
+    ("images-gallery", "", None),
 ];
 
 /// A key with its modifiers. Ctrl means the platform's primary modifier.

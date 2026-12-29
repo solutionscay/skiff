@@ -13,6 +13,7 @@ mod inputs;
 mod keys;
 mod launch;
 mod menubar;
+mod native_menu;
 mod peek;
 mod project;
 mod prompt;
@@ -85,6 +86,11 @@ pub struct Workspace {
     /// The right-click menu, the last confirm, the palette and the row in rename.
     settings: Option<settings::Settings>,
     ctx: Option<ui::CtxMenu>,
+    /// The open menu of File, Edit, View and Help.
+    bar: Option<native_menu::Open>,
+    /// What each item of the system menu bar runs, by its slot, and the menus as sent last.
+    menu_runs: Vec<native_menu::Run>,
+    menu_sent: String,
     confirm: Option<ui::Confirm>,
     palette: Option<ui::Palette>,
     renaming: Option<ui::Renaming>,
@@ -292,6 +298,13 @@ impl Workspace {
             .clone()
             .unwrap_or_else(|| menubar::auto_layout().to_owned());
         let _ = fonts;
+        // A window that is not in front closes its open menu, as a system menu does.
+        cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() && this.bar.take().is_some() {
+                cx.notify();
+            }
+        })
+        .detach();
         // The open workspace's file: read again when something else changed it.
         cx.spawn(async move |this, cx| {
             loop {
@@ -397,6 +410,9 @@ impl Workspace {
             rt,
             inputs: HashMap::new(),
             input_focus: None,
+            bar: None,
+            menu_runs: Vec::new(),
+            menu_sent: String::new(),
             input_tabbed: false,
             sliders: slider::Sliders::new(cx),
             input_real: None,
