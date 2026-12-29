@@ -5,7 +5,8 @@
 use gpui::{
     AnyElement, AppContext, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement,
     MouseButton, MouseDownEvent, ParentElement, Pixels, Point, SharedString,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px, rgb, svg,
+    StatefulInteractiveElement, Styled, base::Button, div, phi, prelude::FluentBuilder, px, rgb,
+    svg,
 };
 use skiff_client::skipper;
 use skiff_core::session::{SessionInfo, SessionState};
@@ -222,8 +223,10 @@ impl Workspace {
             // A fleet that hides its projects counts the sessions out of sight. A click shows them.
             .when_some(hidden.zip(show_name), |d, (n, name)| {
                 d.child(
-                    div()
-                        .id(SharedString::from(format!("hidden:{key}")))
+                    Button::new(SharedString::from(format!("hidden:{key}")))
+                        .focusable(false)
+                        .accessibility_label(format!("Show {n} hidden projects"))
+                        .line_height(phi())
                         .px(px(8.))
                         .h_full()
                         .flex()

@@ -1763,13 +1763,11 @@ impl Workspace {
         if folds {
             let fold = path.clone();
             name = name.child(
-                div()
-                    .id(SharedString::from(format!("disk-chev:{path}")))
+                Button::new(SharedString::from(format!("disk-chev:{path}")))
+                    .focusable(false)
+                    .accessibility_label(if is_open { "Fold" } else { "Unfold" })
                     .size(px(16.))
                     .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
                     .child(
                         svg()
                             .path(icons::path("chevron"))

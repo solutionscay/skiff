@@ -17,7 +17,7 @@ use alacritty_terminal::{
 };
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, Keystroke, ParentElement,
-    ScrollEvent, StatefulInteractiveElement, Styled, canvas, div, px, rgb, svg,
+    ScrollEvent, Styled, base::Button, canvas, div, phi, px, rgb, svg,
 };
 use skiff_core::{
     protocol::InputOrigin,
@@ -1112,8 +1112,10 @@ impl Workspace {
                     .child(dir.to_owned()),
             )
             .child(
-                div()
-                    .id("peek-esc")
+                Button::new("peek-esc")
+                    .focusable(false)
+                    .accessibility_label("Close the preview")
+                    .line_height(phi())
                     .mr(px(12.))
                     .px(px(6.))
                     .h(px(20.))
@@ -1262,12 +1264,14 @@ impl Workspace {
                 };
                 let lit = self.keys == Keys::Peek;
                 body.child(
-                    div()
-                        .id("peek-key")
+                    Button::new("peek-key")
+                        .focusable(false)
+                        .accessibility_label("Enter")
+                        .line_height(phi())
                         .relative()
                         .w(px(144.))
                         .h(px(56.))
-                        .flex()
+                        .justify_start()
                         .items_end()
                         .px(px(12.))
                         .pb(px(12.))

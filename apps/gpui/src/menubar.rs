@@ -2,7 +2,8 @@
 //! menu layout. The menus themselves are in `native_menu.rs`.
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    ScrollHandle, StatefulInteractiveElement, Styled, Window, div, point, px, rgb,
+    ScrollHandle, StatefulInteractiveElement, Styled, Window, base::Button, div, phi, point, px,
+    rgb,
 };
 
 use crate::{Workspace, inputs::Look, tree::rgba_of, ui::key_label};
@@ -212,8 +213,10 @@ impl Workspace {
                     .child(title),
             )
             .child(
-                div()
-                    .id("info-x")
+                Button::new("info-x")
+                    .focusable(false)
+                    .accessibility_label("Close")
+                    .line_height(phi())
                     .px(px(6.))
                     .py(px(2.))
                     .rounded(px(4.))

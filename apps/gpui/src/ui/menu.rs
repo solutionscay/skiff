@@ -8,9 +8,12 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 
 use gpui::{
     Anchor, AnyElement, Bounds, Context, FontWeight, InteractiveElement, IntoElement,
-    MouseMoveEvent, ParentElement, Pixels, Point, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Task, Window, base::Positioner, deferred, div, point,
-    prelude::FluentBuilder, px, rgb, svg,
+    MouseMoveEvent, ParentElement, Pixels, Point, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Task, Window,
+    base::{Button, Positioner},
+    deferred, div, phi, point,
+    prelude::FluentBuilder,
+    px, rgb, svg,
 };
 
 use super::{Act, CtxMenu, Entry, Item};
@@ -493,12 +496,15 @@ impl Workspace {
                     };
                     let flyout = i.act.flyout();
                     body = body.child(
-                        div()
-                            .id(SharedString::from(format!("ctx-item-{level}-{n}")))
+                        Button::new(SharedString::from(format!("ctx-item-{level}-{n}")))
+                            .focusable(false)
+                            .accessibility_label(i.label.clone())
+                            .role(Role::MenuItem)
+                            .disabled(i.disabled)
+                            .line_height(phi())
                             .h(px(ROW))
                             .flex_none()
-                            .flex()
-                            .items_center()
+                            .justify_start()
                             .gap(px(12.))
                             .px(px(16.))
                             .text_color(rgb(ink))

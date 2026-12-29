@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use gpui::{
     AnyElement, ClickEvent, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement, Styled, div,
-    prelude::FluentBuilder, px, rgb, svg,
+    ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement, Styled, base::Button,
+    div, phi, prelude::FluentBuilder, px, rgb, svg,
 };
 use skiff_core::{
     files::{Entry as FileEntry, Kind, Listing},
@@ -418,12 +418,12 @@ impl Workspace {
                 Some(next) => {
                     let (root, dir) = (root.to_owned(), dir.to_owned());
                     rows.push(
-                        div()
-                            .id(SharedString::from(format!("more:{}", dir.display())))
+                        Button::new(SharedString::from(format!("more:{}", dir.display())))
+                            .focusable(false)
+                            .line_height(phi())
                             .h(px(NOTE))
                             .flex_none()
-                            .flex()
-                            .items_center()
+                            .justify_start()
                             .pl(px(indent + 6. + 18. + depth as f32 * 12.))
                             .cursor_pointer()
                             .text_size(px(13.))
