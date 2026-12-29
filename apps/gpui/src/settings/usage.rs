@@ -18,8 +18,17 @@ use super::{
 };
 use crate::{Workspace, daemon::Command, icons, local_host::LocalHost};
 
-/// Limit, Used, Resets.
-const COLS: [Col; 3] = [Col::W(280.), Col::Grow, Col::W(380.)];
+/// The width of the Settings page list, left of the page.
+const NAV: f32 = 284.;
+
+/// Limit, Used, Resets for a page `width` px wide. From 940px the columns are
+/// the 280px and 380px of `.u-page .set-row`. Under it Limit and Resets give
+/// room, so the meter keeps its bar and its number.
+fn columns(width: f32) -> [Col; 3] {
+    let limit = (width * 0.3).clamp(120., 280.);
+    let resets = (width - 560.).clamp(190., 380.);
+    [Col::W(limit), Col::Grow, Col::W(resets)]
+}
 
 const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
@@ -67,16 +76,6 @@ fn product_name(id: &str) -> &str {
         "kimi" => "Kimi",
         other => other,
     }
-}
-
-/// The program of an agent's command line, as the band shows it: "claude".
-fn program(a: &AgentInfo) -> &str {
-    a.command
-        .split_whitespace()
-        .next()
-        .and_then(|word| word.rsplit('/').next())
-        .filter(|base| !base.is_empty())
-        .unwrap_or(&a.id)
 }
 
 /// The window's name from its length: "5-hour", "Daily", "Weekly".
@@ -261,7 +260,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// `.u-band`: the agent's icon, product name and program, then its plan and read time.
+    /// `.u-band`: the agent's icon and product name, then its plan and read time.
     fn usage_band(&self, a: &AgentInfo, name: &str, right: String) -> AnyElement {
         let t = self.tokens;
         let kind = icons::agent_id_kind(&a.id, &a.command);
@@ -284,22 +283,14 @@ impl Workspace {
             )
             .child(
                 div()
-                    .flex_none()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
                     .text_size(px(13.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(t.text))
                     .child(name.to_owned()),
             )
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .font_family("JetBrains Mono")
-                    .text_size(px(11.))
-                    .text_color(rgb(t.text_dim))
-                    .child(program(a).to_owned()),
-            )
-            .child(div().flex_1())
             .when(!right.is_empty(), |d| {
                 d.child(
                     div()
@@ -314,7 +305,7 @@ impl Workspace {
     }
 
     /// Limit · Used · Resets. A window whose reset time has passed shows no number.
-    fn usage_window(&self, w: &UsageWindow, now: u64) -> AnyElement {
+    fn usage_window(&self, w: &UsageWindow, cols: &[Col; 3], now: u64) -> AnyElement {
         let t = self.tokens;
         let name = div()
             .min_w_0()
@@ -339,6 +330,7 @@ impl Workspace {
         let bar = div()
             .relative()
             .flex_1()
+            .min_w_0()
             .h(px(6.))
             .bg(rgb(t.bg_raised))
             .border_1()
@@ -402,6 +394,8 @@ impl Workspace {
         let dash = || div().text_color(rgb(t.text_3)).child("–");
         let resets = div()
             .size_full()
+            .min_w_0()
+            .overflow_hidden()
             .flex()
             .items_center()
             .gap(px(8.))
@@ -410,18 +404,22 @@ impl Workspace {
             .text_color(rgb(t.text_2))
             .whitespace_nowrap()
             .map(|d| match w.resets_at {
-                Some(at) if live => d
-                    .child(reset_clock(at))
-                    .child(div().text_color(rgb(t.text_3)).child(countdown(at, now))),
+                Some(at) if live => d.child(div().flex_none().child(reset_clock(at))).child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(rgb(t.text_3))
+                        .child(countdown(at, now)),
+                ),
                 _ => d.child(dash()),
             })
             .into_any_element();
-        self.set_row(&COLS, vec![name, meter, resets])
+        self.set_row(cols, vec![name, meter, resets])
             .into_any_element()
     }
 
     /// The band, then the error, the windows and the credits.
-    fn usage_agent(&self, a: &AgentInfo, now: u64) -> Vec<AnyElement> {
+    fn usage_agent(&self, a: &AgentInfo, cols: &[Col; 3], now: u64) -> Vec<AnyElement> {
         let t = self.tokens;
         let name = if a.custom {
             a.id.as_str()
@@ -464,7 +462,7 @@ impl Workspace {
         } else if u.windows.is_empty() {
             rows.push(self.usage_note("No limits in the last read.".to_owned()));
         }
-        rows.extend(u.windows.iter().map(|w| self.usage_window(w, now)));
+        rows.extend(u.windows.iter().map(|w| self.usage_window(w, cols, now)));
         if let Some(credits) = &u.credits {
             let value = if credits.unlimited {
                 "Unlimited".to_owned()
@@ -473,7 +471,7 @@ impl Workspace {
             };
             rows.push(
                 self.set_row(
-                    &COLS,
+                    cols,
                     vec![
                         self.cell_text("Credits"),
                         div()
@@ -494,7 +492,7 @@ impl Workspace {
     }
 
     /// The page: its head, the column heads, then each installed agent.
-    pub fn page_usage(&self, _window: &Window, cx: &Context<Self>) -> Vec<AnyElement> {
+    pub fn page_usage(&self, window: &Window, cx: &Context<Self>) -> Vec<AnyElement> {
         let read = self.set_btn(
             "usage-read",
             "Read now",
@@ -516,11 +514,12 @@ impl Workspace {
         {
             rows.push(self.set_error(e));
         }
-        rows.push(self.set_cols(&[(COLS[0], "Limit"), (COLS[1], "Used"), (COLS[2], "Resets")]));
+        let cols = columns(f32::from(window.viewport_size().width) - NAV);
+        rows.push(self.set_cols(&[(cols[0], "Limit"), (cols[1], "Used"), (cols[2], "Resets")]));
         let now = now_ms();
         // Not installed: not shown, as Settings › Agents "Not found".
         for a in self.agents.iter().flatten().filter(|a| a.installed) {
-            rows.extend(self.usage_agent(a, now));
+            rows.extend(self.usage_agent(a, &cols, now));
         }
         rows
     }
