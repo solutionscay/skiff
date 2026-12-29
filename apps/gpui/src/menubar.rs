@@ -2,7 +2,7 @@
 //! menu layout. The menus themselves are in `native_menu.rs`.
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, Window, div, point, px, rgb,
+    ScrollHandle, StatefulInteractiveElement, Styled, Window, div, point, px, rgb,
 };
 
 use crate::{Workspace, inputs::Look, tree::rgba_of, ui::key_label};
@@ -27,6 +27,11 @@ pub fn auto_layout() -> &'static str {
     }
 }
 
+thread_local! {
+    /// The scroll of the sheet's body, under the Kit's scrollbar.
+    static BODY: ScrollHandle = ScrollHandle::new();
+}
+
 /// One line of the F1 sheet: its section, what the key does, the key.
 type Line = (&'static str, String, String);
 
@@ -37,6 +42,8 @@ impl Workspace {
         self.ctx = None;
         self.palette = None;
         self.info = Some(what);
+        // A sheet opens at its top.
+        BODY.with(|b| b.set_offset(point(px(0.), px(0.))));
         if what == Info::Keys {
             self.input_open(KEYS_SEARCH, "");
         }
@@ -253,7 +260,14 @@ impl Workspace {
                 .child(key)
                 .into_any_element()
         };
-        let mut body = div().id("info-body").flex().flex_col().overflow_y_scroll();
+        let scroll = BODY.with(ScrollHandle::clone);
+        let mut body = div()
+            .id("info-body")
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .overflow_y_scroll()
+            .track_scroll(&scroll);
         match what {
             Info::Keys => {
                 let query = self.input_text(KEYS_SEARCH).trim().to_lowercase();
@@ -381,7 +395,15 @@ impl Workspace {
                         .border_color(rgb(t.rule_strong))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(head)
-                        .child(body),
+                        .child(
+                            div()
+                                .relative()
+                                .min_h_0()
+                                .flex()
+                                .flex_col()
+                                .child(body)
+                                .child(self.overlay_scrollbar(&scroll)),
+                        ),
                 )
                 .into_any_element(),
         )

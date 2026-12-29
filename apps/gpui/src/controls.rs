@@ -272,12 +272,24 @@ impl Workspace {
     /// `scrollbar-width: thin` in the strong rule color, on no track. It
     /// shows while the list scrolls. Put it in the list's `relative` parent.
     pub fn thin_scrollbar(&self, handle: &ScrollHandle) -> Scrollbar {
-        let thumb = rgb(self.tokens.rule_strong);
-        Scrollbar::vertical(handle).styles(move |s| {
-            s.track(|s| s.bg(gpui::transparent_black()))
-                .thumb(|s| s.bg(thumb).width(px(6.)).radius(px(3.)))
-                .thumb_hover(|s| s.bg(thumb).width(px(6.)).radius(px(3.)))
-                .thumb_active(|s| s.bg(thumb).width(px(6.)).radius(px(3.)))
-        })
+        scrollbar(handle, rgb(self.tokens.rule_strong))
     }
+
+    /// The overlay scrollbar of a list, as WebKitGTK draws it over a page:
+    /// the text color, faint. Put it in the list's `relative` parent.
+    pub fn overlay_scrollbar(&self, handle: &ScrollHandle) -> Scrollbar {
+        scrollbar(handle, rgba_of(self.tokens.text, 0.28))
+    }
+}
+
+/// The window's one scrollbar: the Kit's, a 6px thumb in `thumb` on no
+/// track. It shows while the list scrolls.
+pub fn scrollbar(handle: &ScrollHandle, thumb: impl Into<gpui::Hsla>) -> Scrollbar {
+    let thumb = thumb.into();
+    Scrollbar::vertical(handle).styles(move |s| {
+        s.track(|s| s.bg(gpui::transparent_black()))
+            .thumb(|s| s.bg(thumb).width(px(6.)).radius(px(3.)))
+            .thumb_hover(|s| s.bg(thumb).width(px(6.)).radius(px(3.)))
+            .thumb_active(|s| s.bg(thumb).width(px(6.)).radius(px(3.)))
+    })
 }

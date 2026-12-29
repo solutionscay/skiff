@@ -9,11 +9,8 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 use gpui::{
     Anchor, AnyElement, Bounds, Context, FontWeight, InteractiveElement, IntoElement,
     MouseMoveEvent, ParentElement, Pixels, Point, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Task, Window,
-    base::{Positioner, Scrollbar},
-    deferred, div, point,
-    prelude::FluentBuilder,
-    px, rgb, svg,
+    StatefulInteractiveElement, Styled, Task, Window, base::Positioner, deferred, div, point,
+    prelude::FluentBuilder, px, rgb, svg,
 };
 
 use super::{Act, CtxMenu, Entry, Item};
@@ -149,17 +146,6 @@ impl CtxMenu {
             _ => None,
         })
     }
-}
-
-/// The scrollbar of a list over the window: a 6px thumb, no track. It shows while the list scrolls.
-pub(super) fn scrollbar(handle: &ScrollHandle, ink: u32) -> Scrollbar {
-    let thumb = rgba_of(ink, 0.28);
-    Scrollbar::vertical(handle).styles(move |s| {
-        s.track(|s| s.bg(gpui::transparent_black()))
-            .thumb(|s| s.bg(thumb).width(px(6.)).radius(px(3.)))
-            .thumb_hover(|s| s.bg(thumb).width(px(6.)).radius(px(3.)))
-            .thumb_active(|s| s.bg(thumb).width(px(6.)).radius(px(3.)))
-    })
 }
 
 impl Workspace {
@@ -604,7 +590,10 @@ impl Workspace {
                         div()
                             .relative()
                             .child(body)
-                            .child(scrollbar(&menu.state.scroll, t.text)),
+                            .child(crate::controls::scrollbar(
+                                &menu.state.scroll,
+                                rgba_of(t.text, 0.28),
+                            )),
                     ),
                 ),
         )

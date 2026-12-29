@@ -7,12 +7,17 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, ClipboardItem, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, base::Button, deferred, div, phi,
-    prelude::FluentBuilder, px, rgb, svg,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, base::Button, deferred, div,
+    phi, prelude::FluentBuilder, px, rgb, svg,
 };
 
 use super::{Page, Phase};
 use crate::{Workspace, icons, settings::Tab};
+
+thread_local! {
+    /// The scroll of the Hosts panel's list, under the Kit's scrollbar.
+    static PANEL_SCROLL: ScrollHandle = ScrollHandle::new();
+}
 
 /// What a Host's row offers.
 #[derive(Clone, Copy, PartialEq)]
@@ -161,6 +166,14 @@ impl Workspace {
         let t = self.tokens;
         let ids = std::iter::once(None).chain(self.hosts.known.iter().map(|h| Some(h.id.clone())));
         let rows: Vec<AnyElement> = ids.map(|id| self.hp_host(id, cx)).collect();
+        let scroll = PANEL_SCROLL.with(ScrollHandle::clone);
+        let list = div()
+            .id("hp-list")
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .overflow_y_scroll()
+            .track_scroll(&scroll);
         div()
             .id("hosts-panel")
             .absolute()
@@ -173,7 +186,7 @@ impl Workspace {
             .cursor_default()
             .flex()
             .flex_col()
-            .overflow_y_scroll()
+            .overflow_hidden()
             .rounded(px(8.))
             .bg(rgb(t.bg_raised))
             .border_1()
@@ -186,38 +199,48 @@ impl Workspace {
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
-                    .h(px(40.))
-                    .flex_none()
+                    .relative()
+                    .min_h_0()
                     .flex()
-                    .items_center()
-                    .pl(px(16.))
-                    .border_b_1()
-                    .border_color(rgb(t.rule))
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(t.text_3))
-                    .child("Hosts"),
-            )
-            .children(rows)
-            .child(
-                self.hp_btn("hp-add", "Add SSH Host…")
-                    .w_full()
-                    .justify_start()
-                    .border_b_1()
-                    .border_color(rgb(t.rule))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.hosts_manage(Page::Form(super::Form::new(None)), cx);
-                    })),
-            )
-            .child(
-                self.hp_btn("hp-manage", "Manage Hosts…")
-                    .w_full()
-                    .justify_start()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.hosts_manage(Page::List, cx);
-                    })),
+                    .flex_col()
+                    .child(
+                        list.child(
+                            div()
+                                .h(px(40.))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .pl(px(16.))
+                                .border_b_1()
+                                .border_color(rgb(t.rule))
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(t.text_3))
+                                .child("Hosts"),
+                        )
+                        .children(rows)
+                        .child(
+                            self.hp_btn("hp-add", "Add SSH Host…")
+                                .w_full()
+                                .justify_start()
+                                .border_b_1()
+                                .border_color(rgb(t.rule))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.hosts_manage(Page::Form(super::Form::new(None)), cx);
+                                })),
+                        )
+                        .child(
+                            self.hp_btn("hp-manage", "Manage Hosts…")
+                                .w_full()
+                                .justify_start()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.hosts_manage(Page::List, cx);
+                                })),
+                        ),
+                    )
+                    .child(self.overlay_scrollbar(&scroll)),
             )
             .into_any_element()
     }

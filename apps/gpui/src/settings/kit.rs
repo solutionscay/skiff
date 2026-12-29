@@ -7,9 +7,9 @@ use std::{cell::Cell, rc::Rc};
 
 use gpui::{
     AnyElement, AppContext, Bounds, Context, Div, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled,
     Window,
-    base::{Button, Scrollbar, Switch, SwitchThumb, SwitchTrack},
+    base::{Button, Switch, SwitchThumb, SwitchTrack},
     div, phi,
     prelude::FluentBuilder,
     px, rgb, svg,
@@ -104,18 +104,6 @@ impl Workspace {
             })
     }
 
-    /// The Kit's scrollbar of a list, as `.set-main` shows it: a 6px thumb
-    /// with no track, over the list's right edge.
-    pub fn scroll_bar(&self, handle: &ScrollHandle) -> Scrollbar {
-        let thumb = rgba_of(self.tokens.text, 0.28);
-        Scrollbar::vertical(handle).styles(move |s| {
-            s.track(|s| s.bg(gpui::transparent_black()))
-                .thumb(|s| s.bg(thumb).width(px(6.)).radius(px(3.)))
-                .thumb_hover(|s| s.bg(thumb).width(px(6.)).radius(px(3.)))
-                .thumb_active(|s| s.bg(thumb).width(px(6.)).radius(px(3.)))
-        })
-    }
-
     /// A list that scrolls inside a page. `frame` has the list's place in
     /// the page; `list` fills it and scrolls, under the Kit's scrollbar.
     pub fn set_scroller(&self, name: &str, frame: Div, list: Stateful<Div>) -> Div {
@@ -134,7 +122,7 @@ impl Workspace {
                     .overflow_y_scroll()
                     .track_scroll(&handle),
             )
-            .child(self.scroll_bar(&handle))
+            .child(self.overlay_scrollbar(&handle))
     }
 
     /// The Esc keycap at the right of a page head: closes Settings.

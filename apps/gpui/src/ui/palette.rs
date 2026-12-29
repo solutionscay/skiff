@@ -944,7 +944,7 @@ impl Workspace {
                             div()
                                 .relative()
                                 .child(list)
-                                .child(super::menu::scrollbar(&p.scroll, t.text)),
+                                .child(crate::controls::scrollbar(&p.scroll, rgba_of(t.text, 0.28))),
                         )
                         .child(
                             div()

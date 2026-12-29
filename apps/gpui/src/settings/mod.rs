@@ -428,7 +428,7 @@ impl Workspace {
                 }))
                 .into_any_element()
         };
-        let bar = |handle: &ScrollHandle| self.scroll_bar(handle);
+        let bar = |handle: &ScrollHandle| self.overlay_scrollbar(handle);
         // `.set-nav`: one tab list, top to bottom. Each tab is a stop, as in
         // the desktop app, and `stops` moves the keys between them.
         let nav = div()

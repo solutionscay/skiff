@@ -1466,7 +1466,7 @@ impl Workspace {
                         .overflow_y_scroll()
                         .track_scroll(&st.scroll),
                 )
-                .child(self.scroll_bar(&st.scroll))
+                .child(self.overlay_scrollbar(&st.scroll))
         } else {
             self.set_scroller("files", frame, scroll)
         };

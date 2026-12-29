@@ -994,7 +994,7 @@ impl Workspace {
                                 .pb(px(10.))
                                 .children(rows),
                         )
-                        .child(self.thin_scrollbar(&self.ledger.scroll)),
+                        .child(self.overlay_scrollbar(&self.ledger.scroll)),
                 )
                 .when(self.keys == Keys::Ledger, |d| {
                     d.child(

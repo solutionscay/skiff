@@ -88,13 +88,7 @@ pub(crate) fn scroll(name: &'static str) -> ScrollHandle {
 /// scrolls the list to the stop that takes the keys.
 pub(crate) fn scrolled(name: &'static str, list: Stateful<gpui::Div>, t: Tokens) -> gpui::Div {
     let handle = scroll(name);
-    let thumb = rgba_of(t.text, 0.28);
-    let bar = Scrollbar::vertical(&handle).styles(move |s| {
-        s.track(|s| s.bg(gpui::transparent_black()))
-            .thumb(|s| s.bg(thumb).width(px(6.)).radius(px(3.)))
-            .thumb_hover(|s| s.bg(thumb).width(px(6.)).radius(px(3.)))
-            .thumb_active(|s| s.bg(thumb).width(px(6.)).radius(px(3.)))
-    });
+    let bar = crate::controls::scrollbar(&handle, rgba_of(t.text, 0.28));
     let frame = div().relative().min_h_0().flex().flex_col();
     Scrollbar::bind_scroll_parent(frame, Rc::new(handle.clone()), ScrollbarAxis::Vertical)
         .child(list.track_scroll(&handle))
