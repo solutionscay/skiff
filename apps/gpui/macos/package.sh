@@ -37,7 +37,12 @@ for asset in "$stem.dmg" "$stem.zip" appcast.xml; do
 done
 work=$(mktemp -d)
 keychain=$work/signing.keychain-db
+stage="fetch Sparkle"
 cleanup() {
+    local status=$?
+    if (( status != 0 )); then
+        printf 'Skiff GPUI: %s failed (exit %d)\n' "$stage" "$status" >&2
+    fi
     if [[ -f $keychain ]]; then
         security delete-keychain "$keychain" >/dev/null 2>&1 || true
     fi
@@ -57,11 +62,28 @@ import_identity() {
         -T /usr/bin/codesign || return 1
     security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain"
 }
+stage="import Developer ID"
 import_identity >/dev/null 2>&1 || fail "Developer ID import failed"
 unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD
 sign() {
-    codesign --force --timestamp --options runtime --keychain "$keychain" \
-        --sign "$APPLE_SIGNING_IDENTITY" "$@" >/dev/null 2>&1 || fail "Developer ID signing failed"
+    local diagnostic status reason
+    stage="sign $1"
+    shift
+    # Tool output can contain the identity. Report only fixed categories.
+    diagnostic=$(codesign --force --timestamp --options runtime --keychain "$keychain" \
+        --sign "$APPLE_SIGNING_IDENTITY" "$@" 2>&1) || {
+        status=$?
+        case "$diagnostic" in
+            *"no identity found"*|*"could not be found in the keychain"*) reason="identity lookup" ;;
+            *"unable to build chain"*) reason="certificate chain" ;;
+            *"User interaction is not allowed"*) reason="keychain interaction" ;;
+            *errSecInternalComponent*) reason="errSecInternalComponent" ;;
+            *"timestamp service"*) reason="timestamp service" ;;
+            *) reason="codesign" ;;
+        esac
+        stage="$stage ($reason)"
+        exit "$status"
+    }
 }
 notarize() {
     xcrun notarytool submit "$1" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" \
@@ -75,6 +97,7 @@ notarize() {
 
 # Standard read and execute permissions inside the shipped bundle.
 umask 022
+stage="stage app bundle"
 app="$work/disk/Skiff GPUI.app"
 contents=$app/Contents
 framework=$contents/Frameworks/Sparkle.framework
@@ -86,38 +109,50 @@ for bin in "${programs[@]}"; do
     install -m755 "$bins/$bin" "$contents/MacOS/$bin"
 done
 for bin in skiff skiffd skiff-host; do
-    sign "$contents/MacOS/$bin"
+    sign "$bin" "$contents/MacOS/$bin"
 done
+stage="copy Sparkle"
 ditto "$work/sdk/Sparkle.framework" "$framework"
 current=$framework/Versions/Current
 for nested in XPCServices/Downloader.xpc XPCServices/Installer.xpc Autoupdate Updater.app; do
-    sign --preserve-metadata=entitlements "$current/$nested"
+    sign "$nested" --preserve-metadata=entitlements "$current/$nested"
 done
-sign "$framework"
-sign "$app"
-codesign --verify --deep --strict "$app"
+sign Sparkle.framework "$framework"
+sign app "$app"
+stage="verify app signature"
+codesign --verify --deep --strict "$app" >/dev/null 2>&1
 codesign -dv --verbose=4 "$app" 2>&1 | grep -Fx "TeamIdentifier=$APPLE_TEAM_ID" >/dev/null ||
     fail "Unexpected signing team"
 
 # Submit the app first. Both distribution formats must carry its stapled ticket.
+stage="archive app for notarization"
 ditto -c -k --keepParent "$app" "$work/submit.zip"
+stage="notarize app"
 notarize "$work/submit.zip" "$app"
+stage="assess app"
 spctl --assess --type execute "$app" >/dev/null 2>&1 || fail "Gatekeeper rejected the app"
 zip=$work/$stem.zip
 dmg=$work/$stem.dmg
+stage="create ZIP"
 ditto -c -k --keepParent "$app" "$zip"
 if [[ $mode == draft ]]; then
+    stage="sign ZIP and write appcast"
     signature=$(sign_file "$zip")
     python3 "$here/metadata.py" appcast "$version" "$zip" "$signature" > "$work/appcast.xml"
 fi
 
+stage="create disk image"
 ln -s /Applications "$work/disk/Applications"
 hdiutil create -quiet -volname 'Skiff GPUI' -srcfolder "$work/disk" -format UDZO "$dmg"
-sign "$dmg"
+sign DMG "$dmg"
+stage="notarize disk image"
 notarize "$dmg" "$dmg"
-codesign --verify --strict "$dmg"
+stage="verify disk image signature"
+codesign --verify --strict "$dmg" >/dev/null 2>&1
+stage="assess disk image"
 spctl --assess --type open --context context:primary-signature "$dmg" >/dev/null 2>&1 ||
     fail "Gatekeeper rejected the disk image"
+stage="export artifacts"
 mv "$zip" "$dmg" "$out/"
 if [[ $mode == draft ]]; then
     mv "$work/appcast.xml" "$out/"
