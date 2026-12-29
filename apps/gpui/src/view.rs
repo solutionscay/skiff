@@ -1762,6 +1762,10 @@ impl Render for Workspace {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, window, cx| {
+                if e.dragging() && this.opacity_drag {
+                    this.opacity_drag_to(e.position);
+                    return cx.notify();
+                }
                 if e.dragging() && this.color_drag > 0 {
                     this.color_drag_to(e.position);
                     return cx.notify();
@@ -1807,6 +1811,7 @@ impl Render for Workspace {
                     this.input_drag = None;
                     this.slider_drag = false;
                     this.color_drag = 0;
+                    this.opacity_drag = false;
                     if this.divider.is_some() {
                         this.drop_divider();
                         cx.notify();
@@ -1830,8 +1835,17 @@ impl Render for Workspace {
                             div()
                                 .flex_1()
                                 .min_w_0()
+                                .relative()
+                                .overflow_hidden()
                                 .when(self.glass_level() == 0, |d| d.bg(rgb(t.bg_deep)))
-                                .child(area),
+                                // The project's image: one picture behind every pane.
+                                .children(self.backdrop().map(|(file, _)| {
+                                    img(file)
+                                        .absolute()
+                                        .size_full()
+                                        .object_fit(gpui::ObjectFit::Cover)
+                                }))
+                                .child(div().relative().size_full().child(area)),
                         )
                     })
                     // Settings covers the side panel and the terminal.

@@ -163,6 +163,12 @@ The keys and the mouse follow the desktop app.
 - New group in the project and worktree menus makes a group of empty panes
   in one of six layouts. Appearance › Icon picks the project's icon,
   detects one, or keeps the letters.
+- The project menu starts, opens and stops the project's Skipper, puts the
+  project in a fleet, and sets a background image and how opaque the panes
+  are over it. A fleet's head folds, and its menu starts the fleet's
+  Skipper, hides or shows its projects, renames the fleet or removes it.
+- An editor of the preview that still runs when the client quits shows
+  again on its file's row in the next run.
 - Ctrl+Shift+B goes back to the last session and Ctrl+Shift+L shows or
   starts the Skiff agent. Ctrl+Shift+= and - change a pane's text size, and
   Ctrl+Shift+0 resets it. With Alt, they change every terminal.

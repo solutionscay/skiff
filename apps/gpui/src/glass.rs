@@ -85,8 +85,30 @@ impl Workspace {
         }
     }
 
+    /// The shown project's background image and how opaque its panes are
+    /// over it, in percent. The opacity dialog's value shows while it is open.
+    pub fn backdrop(&self) -> Option<(std::path::PathBuf, u8)> {
+        let p = self.current_project().and_then(|i| self.projects.get(i))?;
+        let file = std::path::PathBuf::from(p.background.as_ref()?);
+        let trial = self
+            .opacity
+            .as_ref()
+            .filter(|(name, _)| *name == p.name)
+            .map(|(_, percent)| *percent);
+        Some((
+            file,
+            trial
+                .or(p.background_opacity)
+                .unwrap_or(crate::prompt::OPACITY_DEFAULT),
+        ))
+    }
+
     /// A terminal's ground on the glass: the clearest surface.
     pub fn pane_fill(&self, color: u32) -> Hsla {
+        // Over the project's image, the panes are as opaque as the project says.
+        if let Some((_, percent)) = self.backdrop() {
+            return rgba_of(color, f32::from(percent) / 100.);
+        }
         match self.glass_level() {
             0 => rgb(color).into(),
             level => rgba_of(color, 1. - PANE_CLEAR * f32::from(level) / 100.),

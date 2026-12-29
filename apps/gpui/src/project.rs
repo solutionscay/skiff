@@ -155,6 +155,13 @@ impl Workspace {
         let off = p.error.is_some() || wts.is_empty() || live;
         let name = p.name.clone();
         let mut entries = Vec::new();
+        // The project's Skipper leads the menu: open it, or start it.
+        let carried = bare && !off;
+        entries.extend(self.skipper_start_item(&name).map(Entry::Item));
+        if !carried {
+            entries.extend(self.skipper_stop_item(&name).map(Entry::Item));
+            entries.push(Entry::Sep);
+        }
         // One worktree: its start choices show here, as on a worktree's +.
         // More: pick the worktree first.
         if let (true, false, Some(w)) = (bare, off, wts.first()) {
@@ -200,6 +207,9 @@ impl Workspace {
                 )
             }));
         }
+        if carried {
+            entries.extend(self.skipper_stop_item(&name).map(Entry::Item));
+        }
         entries.push(Entry::Sep);
         entries.push(Entry::Item(item(
             "documents-folder-open",
@@ -233,6 +243,20 @@ impl Workspace {
             )
         }));
         entries.push(Entry::Sep);
+        // Where the project sits: its fleet.
+        entries.push(Entry::Item(Item {
+            disabled: live,
+            ..item(
+                "code-group",
+                if p.fleet.is_some() {
+                    "Move to fleet…"
+                } else {
+                    "Add to fleet…"
+                },
+                None,
+                Act::SetFleetAsk(name.clone()),
+            )
+        }));
         entries.push(Entry::Item(Item {
             disabled: live,
             ..item(
@@ -375,7 +399,35 @@ impl Workspace {
                         None,
                         Act::IconSet(name.clone(), Some(String::new())),
                     )),
-                ],
+                    // One image behind every pane of the project's terminal area.
+                    Entry::Head("BACKGROUND".into()),
+                    Entry::Item(item(
+                        "documents-folder-open",
+                        "Choose image…",
+                        None,
+                        Act::BackgroundChoose(name.clone()),
+                    )),
+                ]
+                .into_iter()
+                // Only an image shows through the panes, so the opacity waits for one.
+                .chain(p.background.is_some().then(|| {
+                    Entry::Item(item(
+                        "tools-sparkles",
+                        "Opacity…",
+                        None,
+                        Act::BackgroundOpacity(name.clone()),
+                    ))
+                }))
+                .chain([Entry::Item(Item {
+                    disabled: p.background.is_none(),
+                    ..item(
+                        "indicators-minus",
+                        "None",
+                        None,
+                        Act::BackgroundNone(name.clone()),
+                    )
+                })])
+                .collect(),
             ),
         };
         let at = beside(&from, wide);
@@ -639,7 +691,14 @@ impl Workspace {
                     skiff_core::config::set_project_icon(&name, icon.as_deref())
                 });
             }
-            Act::IconChoose(name) => self.choose_icon(&name, cx),
+            Act::IconChoose(name) => self.choose_image(&name, true, cx),
+            Act::BackgroundChoose(name) => self.choose_image(&name, false, cx),
+            Act::BackgroundNone(name) => {
+                self.project_edit(cx, move || {
+                    skiff_core::config::set_project_background(&name, None)
+                });
+            }
+            Act::BackgroundOpacity(name) => self.open_opacity(&name),
             Act::PromptFrom(branch) => {
                 if let Some(p) = &mut self.prompt {
                     p.from = branch;
@@ -736,9 +795,10 @@ impl Workspace {
         );
     }
 
-    /// Icon › Choose file…: the system's file picker, then the icon is that
-    /// file. A file in the project is kept by its path from the project.
-    fn choose_icon(&mut self, name: &str, cx: &mut Context<Self>) {
+    /// Icon › Choose file… and Background › Choose image…: the system's file
+    /// picker, then the icon or the background is that file. An icon in the
+    /// project is kept by its path from the project.
+    fn choose_image(&mut self, name: &str, icon: bool, cx: &mut Context<Self>) {
         let Some(root) = self.project_named(name).map(|p| p.path.clone()) else {
             return;
         };
@@ -747,7 +807,14 @@ impl Workspace {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some(format!("Icon for {name}").into()),
+            prompt: Some(
+                if icon {
+                    format!("Icon for {name}")
+                } else {
+                    format!("Background for {name}")
+                }
+                .into(),
+            ),
         });
         cx.spawn(async move |this, cx| {
             let chosen = paths.await;
@@ -756,13 +823,18 @@ impl Workspace {
                     && !picked.is_empty()
                 {
                     let file = picked.remove(0);
-                    let icon = file
+                    let own = file
                         .strip_prefix(&root)
                         .unwrap_or(&file)
                         .display()
                         .to_string();
+                    let whole = file.display().to_string();
                     view.project_edit(cx, move || {
-                        skiff_core::config::set_project_icon(&name, Some(&icon))
+                        if icon {
+                            skiff_core::config::set_project_icon(&name, Some(&own))
+                        } else {
+                            skiff_core::config::set_project_background(&name, Some(&whole))
+                        }
                     });
                 }
                 cx.notify();

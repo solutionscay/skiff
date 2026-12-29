@@ -3,6 +3,7 @@ mod daemon;
 mod face;
 mod field;
 mod files;
+mod fleet;
 mod glass;
 mod icons;
 mod input;
@@ -173,6 +174,16 @@ pub struct Workspace {
     pending_group: Option<String>,
     /// Each project's icon file, by project name.
     icons: HashMap<String, PathBuf>,
+    /// The fleets that hide their projects, the Skipper this window asked
+    /// for, by scope, and the fleet a project added from a fleet's + goes to.
+    fleets_hidden: HashSet<String>,
+    skipper_wanted: Option<String>,
+    add_to_fleet: Option<String>,
+    /// The opacity dialog: the project and the percent under the slider.
+    /// Then where its track stands, and whether the pointer drags it.
+    opacity: Option<(String, u8)>,
+    opacity_at: Option<Bounds<Pixels>>,
+    opacity_drag: bool,
     /// The closed projects, for File › Open closed project.
     closed: Vec<Project>,
     dragging: Option<String>,
@@ -373,6 +384,15 @@ impl Workspace {
             color_drag: 0,
             removing: Default::default(),
             closed: Vec::new(),
+            fleets_hidden: store::lines("fleets_hidden")
+                .unwrap_or_default()
+                .into_iter()
+                .collect(),
+            skipper_wanted: None,
+            add_to_fleet: None,
+            opacity: None,
+            opacity_at: None,
+            opacity_drag: false,
             pending_group: None,
             icons: HashMap::new(),
             tools,
@@ -652,6 +672,17 @@ impl Workspace {
             }
             Update::Peeked(preview, started) => self.peek_started(preview, started),
             Update::Added(path) => {
+                // Added from a fleet's +: it goes into that fleet.
+                let added = self
+                    .projects
+                    .iter()
+                    .find(|p| skiff_core::project::same_path(&p.path, &path))
+                    .map(|p| p.name.clone());
+                if let (Some(name), Some(fleet)) = (added, self.add_to_fleet.take()) {
+                    self.project_edit(cx, move || {
+                        skiff_core::config::set_project_fleet(&name, &fleet)
+                    });
+                }
                 if let Some(p) = self
                     .projects
                     .iter()
@@ -742,7 +773,12 @@ impl Workspace {
                 // and leaves the focus where it is.
                 let first = self.active.is_none();
                 let id = session.id.clone();
-                let wanted = self.admiral_wanted && session.coordinator;
+                let wanted = self.admiral_wanted && session.coordinator
+                    || self.skipper_wanted.is_some()
+                        && Self::skipper_scope(&session) == self.skipper_wanted.as_deref();
+                if wanted && !session.coordinator {
+                    self.skipper_wanted = None;
+                }
                 self.upsert(session);
                 if wanted {
                     // The Skiff agent this window started: its pane shows, and its row keeps the keys.

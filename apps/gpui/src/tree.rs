@@ -124,7 +124,6 @@ impl Workspace {
         }
         // The Skiff agent: one fixed row above the projects, with or without a session.
         list = list.child(self.crew_row(Crew::Admiral, self.admiral(), None, cx));
-        list = list.child(self.head("projects-head", "Projects", !self.live(), cx));
         let mut sections: Vec<(Option<String>, Vec<usize>)> = vec![(None, Vec::new())];
         for (i, p) in self.projects.iter().enumerate() {
             match &p.fleet {
@@ -135,38 +134,71 @@ impl Workspace {
                 },
             }
         }
-        if self.projects.is_empty() {
-            // `.note-row`: the one line of an empty tree.
-            list = list.child(
-                div()
-                    .min_h(px(40.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .px(px(16.))
-                    .py(px(10.))
-                    .border_b_1()
-                    .border_color(rgb(t.rule))
-                    .text_size(px(12.))
-                    .text_color(rgb(t.text_3))
-                    .child("No projects"),
-            );
-        }
         for (fleet, projects) in sections {
-            if let Some(name) = &fleet {
-                list = list.child(self.head(
-                    SharedString::from(format!("fleet:{name}")),
-                    name,
-                    false,
-                    cx,
-                ));
-                let scope = format!("fleet:{name}");
-                if let Some(i) = self.skipper_of(&scope) {
-                    list = list.child(self.crew_row(Crew::Fleet, Some(i), Some(&scope), cx));
-                }
+            // A head holds its projects. A fleet that hides its projects keeps
+            // its Skipper and the sessions that need a look.
+            let scope = fleet.as_ref().map(|name| format!("fleet:{name}"));
+            let skipper = scope.as_deref().and_then(|s| self.skipper_of(s));
+            let split = fleet
+                .as_deref()
+                .filter(|name| self.fleet_hidden(name))
+                .map(|_| self.hidden_split(&projects));
+            // With none of them, or with no project under Projects, the head is alone.
+            let alone = match (&fleet, &split) {
+                (Some(_), Some((shown, _))) => skipper.is_none() && shown.is_empty(),
+                (Some(_), None) => false,
+                (None, _) => projects.is_empty(),
+            };
+            let open = !self
+                .folds
+                .contains(&crate::fleet::section_key(fleet.as_deref()));
+            list = list.child(self.section_head(
+                fleet.as_deref(),
+                split.as_ref().map(|(_, hidden)| *hidden),
+                alone,
+                cx,
+            ));
+            if fleet.is_none() && self.projects.is_empty() {
+                // `.note-row`: the one line of an empty tree.
+                list = list.child(
+                    div()
+                        .min_h(px(40.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .px(px(16.))
+                        .py(px(10.))
+                        .border_b_1()
+                        .border_color(rgb(t.rule))
+                        .text_size(px(12.))
+                        .text_color(rgb(t.text_3))
+                        .child("No projects"),
+                );
             }
-            for pi in projects {
-                list = list.children(self.project_rows(pi, &placed_groups, &grouped, window, cx));
+            if !open && !alone {
+                continue;
+            }
+            // A fleet's Skipper is the first row under its head.
+            if let (Some(scope), Some(i)) = (&scope, skipper) {
+                list = list.child(self.crew_row(Crew::Fleet, Some(i), Some(scope), cx));
+            }
+            match split {
+                Some((shown, _)) => {
+                    for i in shown {
+                        list = list.child(self.session_row(i, EDGE, window, cx));
+                    }
+                }
+                None => {
+                    for pi in projects {
+                        list = list.children(self.project_rows(
+                            pi,
+                            &placed_groups,
+                            &grouped,
+                            window,
+                            cx,
+                        ));
+                    }
+                }
             }
         }
 

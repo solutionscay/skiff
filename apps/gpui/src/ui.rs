@@ -100,6 +100,21 @@ pub enum Act {
     /// The project's icon: pick a file, or set it. `None`: detect one. Empty: letters only.
     IconChoose(String),
     IconSet(String, Option<String>),
+    /// A fleet's menu, the fleet of a project, and a fleet's projects shown or hidden.
+    FleetMenu(String),
+    SetFleetAsk(String),
+    FleetHide(String, bool),
+    FleetRenameAsk(String),
+    /// Remove fleet: asks first while its Skipper runs.
+    FleetRemoveAsk(String),
+    FleetRemove(String),
+    /// Show or start the Skipper of a project name or `fleet:<name>`, and stop it after a confirm.
+    SkipperStart(String),
+    SkipperStopAsk(String),
+    /// The project's background image: pick a file, set none, and its opacity.
+    BackgroundChoose(String),
+    BackgroundNone(String),
+    BackgroundOpacity(String),
     /// The From branch of the New worktree dialog.
     PromptFrom(String),
 }
@@ -694,6 +709,10 @@ impl Workspace {
         let from = self.ctx.take();
         let at = from.as_ref().map_or(point(px(300.), px(56.)), |m| m.at);
         let act = match self.project_act(act, from, at, window, cx) {
+            Some(act) => act,
+            None => return,
+        };
+        let act = match self.fleet_act(act, at, cx) {
             Some(act) => act,
             None => return,
         };

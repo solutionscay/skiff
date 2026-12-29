@@ -32,6 +32,9 @@ pub enum Ask {
         known: bool,
     },
     Initials(String),
+    /// The fleet of a project, and a new name for a fleet.
+    Fleet(String),
+    RenameFleet(String),
 }
 
 #[derive(Default)]
@@ -48,6 +51,8 @@ pub struct Prompt {
     /// Names to pick from, under a head.
     pub options: Vec<String>,
     pub options_head: String,
+    /// The words of a last row that submits an empty field.
+    pub clear: Option<String>,
     /// The typed text the list shows matches of, and the lit row.
     pub query: String,
     pub lit: Option<usize>,
@@ -122,6 +127,10 @@ fn hex_of(text: &str) -> Option<u32> {
 }
 
 const DEFAULT_COLOR: u32 = 0xb69cff;
+
+/// How opaque the panes are over a background image, in percent, when the project sets none.
+pub const OPACITY_DEFAULT: u8 = 85;
+pub const OPACITY_MIN: u8 = 40;
 
 impl Workspace {
     // ---- The prompt ----
@@ -206,6 +215,20 @@ impl Workspace {
                 p.error = None;
                 self.add_worktree(project, value, base, checkout, cx);
             }
+            Ask::Fleet(project) => {
+                let project = project.clone();
+                self.close_prompt();
+                self.project_edit(cx, move || {
+                    skiff_core::config::set_project_fleet(&project, value.trim())
+                });
+            }
+            Ask::RenameFleet(old) => {
+                let old = old.clone();
+                self.close_prompt();
+                if value != old {
+                    self.move_fleet(&old, value, cx);
+                }
+            }
             Ask::Initials(project) => {
                 let project = project.clone();
                 self.close_prompt();
@@ -224,6 +247,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if let Some((_, percent)) = &mut self.opacity {
+            match key {
+                "enter" => self.opacity_submit(cx),
+                "escape" => self.opacity = None,
+                "left" | "down" => *percent = percent.saturating_sub(1).max(OPACITY_MIN),
+                "right" | "up" => *percent = (*percent + 1).min(100),
+                _ => {}
+            }
+            return true;
+        }
         if self.color.is_some() {
             if self.input_focused(HEX) {
                 return self.input_key(key, m, window, cx);
@@ -322,6 +355,7 @@ impl Workspace {
                 cx.listener(|this, _, _, cx| {
                     this.close_prompt();
                     this.close_color();
+                    this.opacity = None;
                     cx.notify();
                 }),
             )
@@ -380,6 +414,7 @@ impl Workspace {
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.close_prompt();
                                         this.close_color();
+                                        this.opacity = None;
                                         cx.notify();
                                     })),
                             )
@@ -392,7 +427,9 @@ impl Workspace {
                                     .when(busy, |d| d.opacity(0.6))
                                     .child(action)
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        if this.color.is_some() {
+                                        if this.opacity.is_some() {
+                                            this.opacity_submit(cx);
+                                        } else if this.color.is_some() {
                                             this.color_submit(cx);
                                         } else {
                                             this.prompt_submit(cx);
@@ -424,6 +461,9 @@ impl Workspace {
         if self.color.is_some() {
             return self.color_view(window, cx);
         }
+        if self.opacity.is_some() {
+            return self.opacity_view(cx);
+        }
         let t = self.tokens;
         let p = self.prompt.as_ref()?;
         let look = Look {
@@ -448,7 +488,7 @@ impl Workspace {
                 .into_any_element(),
         );
         let shown = p.shown();
-        if !p.options.is_empty() {
+        if !p.options.is_empty() || p.clear.is_some() {
             let mut list = div()
                 .id("prompt-list")
                 .max_h(px(200.))
@@ -488,7 +528,7 @@ impl Workspace {
                     .overflow_hidden()
                     .border_1()
                     .border_color(rgb(t.rule))
-                    .child(
+                    .children((!p.options_head.is_empty()).then(|| {
                         div()
                             .h(px(28.))
                             .flex_none()
@@ -499,9 +539,31 @@ impl Workspace {
                             .text_size(px(11.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(t.text_3))
-                            .child(p.options_head.clone()),
-                    )
+                            .child(p.options_head.clone())
+                    }))
                     .child(list)
+                    // The clear row stays pinned under the names.
+                    .children(p.clear.clone().map(|words| {
+                        div()
+                            .id("prompt-clear")
+                            .h(px(32.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .px(px(12.))
+                            .border_t_1()
+                            .border_color(rgb(t.rule))
+                            .cursor_pointer()
+                            .text_size(px(12.))
+                            .text_color(rgb(t.text_2))
+                            .hover(|s| s.bg(t.hover()))
+                            .child(words)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.inputs.insert(FIELD.to_owned(), Field::new(""));
+                                this.prompt_submit(cx);
+                                cx.notify();
+                            }))
+                    }))
                     .into_any_element(),
             );
         }
@@ -568,6 +630,122 @@ impl Workspace {
             );
         }
         Some(self.dialog(p.title.clone(), content, p.action.clone(), p.busy, cx))
+    }
+
+    // ---- The background opacity ----
+
+    /// `pickBackgroundOpacity`: how opaque the project's terminals are over
+    /// its image. The panes show each value as the slider moves.
+    pub fn open_opacity(&mut self, project: &str) {
+        let Some(p) = self.projects.iter().find(|p| p.name == project) else {
+            return;
+        };
+        if self.live() || p.background.is_none() {
+            return;
+        }
+        self.ctx = None;
+        self.menu = None;
+        self.opacity = Some((
+            project.to_owned(),
+            p.background_opacity.unwrap_or(OPACITY_DEFAULT),
+        ));
+    }
+
+    /// The pointer on the opacity slider.
+    pub fn opacity_drag_to(&mut self, at: Point<Pixels>) {
+        let (Some((_, percent)), Some(track)) = (&mut self.opacity, self.opacity_at) else {
+            return;
+        };
+        let part = f32::from(at.x - track.origin.x) / f32::from(track.size.width).max(1.);
+        let span = f32::from(100 - OPACITY_MIN);
+        *percent = OPACITY_MIN + (part.clamp(0., 1.) * span).round() as u8;
+    }
+
+    fn opacity_submit(&mut self, cx: &mut Context<Self>) {
+        let Some((project, percent)) = self.opacity.take() else {
+            return;
+        };
+        self.opacity_drag = false;
+        // Hold the value until the project list comes back with it.
+        if let Some(p) = self.projects.iter_mut().find(|p| p.name == project) {
+            p.background_opacity = Some(percent);
+        }
+        self.project_edit(cx, move || {
+            skiff_core::config::set_project_background_opacity(&project, Some(percent))
+        });
+    }
+
+    fn opacity_view(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let t = self.tokens;
+        let (project, percent) = self.opacity.as_ref()?;
+        let part = f32::from(percent - OPACITY_MIN) / f32::from(100 - OPACITY_MIN);
+        let view = cx.entity();
+        let row = div()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .child(
+                div()
+                    .id("opacity-slider")
+                    .relative()
+                    .flex_1()
+                    .h(px(24.))
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .child(
+                        canvas(
+                            move |bounds: Bounds<Pixels>, _, cx| {
+                                view.update(cx, |this, _| this.opacity_at = Some(bounds));
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
+                    .child(div().w_full().h(px(3.)).bg(rgb(t.rule_strong)))
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(5.))
+                            .left(gpui::relative(part))
+                            .ml(px(-14. * part))
+                            .size(px(14.))
+                            .rounded(px(7.))
+                            .border_2()
+                            .border_color(rgb(t.bg_panel))
+                            .bg(rgb(t.working)),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                            this.opacity_drag = true;
+                            this.opacity_drag_to(e.position);
+                            cx.notify();
+                        }),
+                    ),
+            )
+            .child(
+                div()
+                    .w(px(44.))
+                    .flex_none()
+                    .font_family("JetBrains Mono")
+                    .text_size(px(12.))
+                    .text_color(rgb(t.text_2))
+                    .child(format!("{percent}%")),
+            );
+        let body = div()
+            .text_size(px(13.))
+            .line_height(px(21.))
+            .text_color(rgb(t.text_2))
+            .child("How opaque this project's terminals are over its image. Lower shows more of the image.");
+        Some(self.dialog(
+            format!("Background opacity: {project}"),
+            vec![body.into_any_element(), row.into_any_element()],
+            "Set opacity".into(),
+            false,
+            cx,
+        ))
     }
 
     // ---- The color picker ----
