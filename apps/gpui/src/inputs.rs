@@ -79,6 +79,12 @@ impl Workspace {
                     self.color_submit(cx);
                 }
             }
+            crate::workspace::NAME => {
+                self.input_focus = Some(key.to_owned());
+                if by_key {
+                    self.submit_editing();
+                }
+            }
             _ => {
                 let text = self.input_text(key).to_owned();
                 self.settings_commit(key, &text, by_key, cx);
@@ -95,6 +101,7 @@ impl Workspace {
             RENAME => self.finish_rename(false),
             crate::prompt::FIELD => self.close_prompt(),
             crate::prompt::HEX => self.close_color(),
+            crate::workspace::NAME => self.close_editing(),
             _ => self.settings_cancel(key, cx),
         }
     }
@@ -110,6 +117,11 @@ impl Workspace {
             RENAME => {}
             crate::prompt::FIELD => self.prompt_typed(),
             crate::prompt::HEX => self.color_typed(),
+            crate::workspace::NAME => {
+                if let Some(e) = &mut self.editing {
+                    e.error = None;
+                }
+            }
             _ => self.settings_typed(key, cx),
         }
     }

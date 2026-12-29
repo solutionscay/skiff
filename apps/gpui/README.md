@@ -169,6 +169,13 @@ The keys and the mouse follow the desktop app.
   Skipper, hides or shows its projects, renames the fleet or removes it.
 - An editor of the preview that still runs when the client quits shows
   again on its file's row in the next run.
+- File › New workspace…, Open workspace… and Open recent workspace show
+  some projects and fleets in the tree, from a `.skiffw` file the desktop
+  app reads too. In a workspace, the project and fleet menus and the + over
+  Projects add to it and remove from it. Show all projects closes it.
+- Drag a project's row to move it, to put it in a fleet, to take it out, or
+  onto a lone project to make a fleet. Drag a fleet's head to move the
+  fleet whole.
 - Ctrl+Shift+B goes back to the last session and Ctrl+Shift+L shows or
   starts the Skiff agent. Ctrl+Shift+= and - change a pane's text size, and
   Ctrl+Shift+0 resets it. With Alt, they change every terminal.

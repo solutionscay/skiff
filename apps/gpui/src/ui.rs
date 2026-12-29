@@ -119,6 +119,15 @@ pub enum Act {
     BackgroundChoose(String),
     BackgroundNone(String),
     BackgroundOpacity(String),
+    /// Put a fleet (true) or a project folder in the open workspace, or take it out.
+    WorkspaceSet(bool, String, bool),
+    WorkspaceOpen(PathBuf),
+    /// File › Open workspace…, Open recent workspace, New and Edit workspace…, Show all projects.
+    WorkspaceChoose,
+    WorkspaceRecent,
+    WorkspaceNew,
+    WorkspaceEdit,
+    WorkspaceClose,
     /// The From branch of the New worktree dialog.
     PromptFrom(String),
 }
@@ -128,7 +137,7 @@ impl Act {
     pub fn flyout(&self) -> bool {
         matches!(
             self,
-            Act::ProjectSub(..) | Act::ClosedMenu | Act::GroupSub(..)
+            Act::ProjectSub(..) | Act::ClosedMenu | Act::GroupSub(..) | Act::WorkspaceRecent
         )
     }
 }
@@ -1302,7 +1311,11 @@ impl Workspace {
                     self.run(c.act, window, cx);
                 }
             }
-            "escape" => self.confirm = None,
+            "escape" => {
+                // Cancel changes nothing: a drop that waited for this confirm is dropped.
+                self.confirm = None;
+                self.pending_drop = None;
+            }
             _ => {}
         }
     }
@@ -1340,6 +1353,7 @@ impl Workspace {
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
                         this.confirm = None;
+                        this.pending_drop = None;
                         cx.notify();
                     }),
                 )
@@ -1400,6 +1414,8 @@ impl Workspace {
                                         .child("Cancel")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.confirm = None;
+                                            this.pending_drop = None;
+                                            this.pending_drop = None;
                                             cx.notify();
                                         })),
                                 )
@@ -1469,6 +1485,41 @@ impl Workspace {
                         .is_some_and(|p| {
                             p.kind != skiff_core::project::ProjectKind::Folder && p.error.is_none()
                         }),
+            ),
+            (
+                "File",
+                "New workspace…".into(),
+                None,
+                Act::WorkspaceNew,
+                !live,
+            ),
+            (
+                "File",
+                "Open workspace…".into(),
+                None,
+                Act::WorkspaceChoose,
+                !live,
+            ),
+            (
+                "File",
+                "Open recent workspace".into(),
+                None,
+                Act::WorkspaceRecent,
+                !live,
+            ),
+            (
+                "File",
+                "Edit workspace…".into(),
+                None,
+                Act::WorkspaceEdit,
+                !live && self.workspace.is_some(),
+            ),
+            (
+                "File",
+                "Show all projects".into(),
+                None,
+                Act::WorkspaceClose,
+                self.workspace.is_some(),
             ),
             (
                 "File",

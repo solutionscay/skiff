@@ -18,7 +18,9 @@ use crate::{
 pub const KEYS_SEARCH: &str = "keys.search";
 const MENUS: [&str; 4] = ["File", "Edit", "View", "Help"];
 /// The commands that start a new block in their menu.
-const BREAK_BEFORE: [&str; 8] = [
+const BREAK_BEFORE: [&str; 10] = [
+    "New workspace…",
+    "Open closed project",
     "Settings",
     "Copy",
     "Rename session",

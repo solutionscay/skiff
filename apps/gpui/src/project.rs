@@ -264,6 +264,7 @@ impl Workspace {
                 Act::SetFleetAsk(name.clone()),
             )
         }));
+        entries.extend(self.project_workspace_item(&p).map(Entry::Item));
         entries.push(Entry::Item(Item {
             disabled: live,
             ..item(

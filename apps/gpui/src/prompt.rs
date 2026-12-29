@@ -247,6 +247,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.editing.is_some() {
+            if !self.input_focused(crate::workspace::NAME) {
+                self.input_focus = Some(crate::workspace::NAME.to_owned());
+            }
+            return match key {
+                "tab" => true,
+                _ => self.input_key(key, m, window, cx),
+            };
+        }
         if let Some((_, percent)) = &mut self.opacity {
             match key {
                 "enter" => self.opacity_submit(cx),
@@ -318,7 +327,7 @@ impl Workspace {
     }
 
     /// A dialog's frame: the scrim, the panel with its title, the content and the two buttons.
-    fn dialog(
+    pub(crate) fn dialog(
         &self,
         title: String,
         content: Vec<AnyElement>,
@@ -356,6 +365,7 @@ impl Workspace {
                     this.close_prompt();
                     this.close_color();
                     this.opacity = None;
+                    this.close_editing();
                     cx.notify();
                 }),
             )
@@ -415,6 +425,7 @@ impl Workspace {
                                         this.close_prompt();
                                         this.close_color();
                                         this.opacity = None;
+                                        this.close_editing();
                                         cx.notify();
                                     })),
                             )
@@ -427,7 +438,9 @@ impl Workspace {
                                     .when(busy, |d| d.opacity(0.6))
                                     .child(action)
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        if this.opacity.is_some() {
+                                        if this.editing.is_some() {
+                                            this.submit_editing();
+                                        } else if this.opacity.is_some() {
                                             this.opacity_submit(cx);
                                         } else if this.color.is_some() {
                                             this.color_submit(cx);
@@ -463,6 +476,9 @@ impl Workspace {
         }
         if self.opacity.is_some() {
             return self.opacity_view(cx);
+        }
+        if self.editing.is_some() {
+            return self.editing_view(window, cx);
         }
         let t = self.tokens;
         let p = self.prompt.as_ref()?;

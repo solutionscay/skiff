@@ -52,7 +52,11 @@ impl Workspace {
                 return;
             }
             self.ctx_key(&key, shortcut, window, cx);
-        } else if self.prompt.is_some() || self.color.is_some() || self.opacity.is_some() {
+        } else if self.prompt.is_some()
+            || self.color.is_some()
+            || self.opacity.is_some()
+            || self.editing.is_some()
+        {
             if !self.prompt_key(&key, m, window, cx) {
                 return;
             }

@@ -126,6 +126,10 @@ impl Workspace {
         list = list.child(self.crew_row(Crew::Admiral, self.admiral(), None, cx));
         let mut sections: Vec<(Option<String>, Vec<usize>)> = vec![(None, Vec::new())];
         for (i, p) in self.projects.iter().enumerate() {
+            // A workspace shows some projects.
+            if !self.shows(p) {
+                continue;
+            }
             match &p.fleet {
                 None => sections[0].1.push(i),
                 Some(f) => match sections.iter_mut().find(|(n, _)| n.as_ref() == Some(f)) {
@@ -158,7 +162,9 @@ impl Workspace {
                 alone,
                 cx,
             ));
-            if fleet.is_none() && self.projects.is_empty() {
+            let none_here =
+                !self.projects.is_empty() && !self.projects.iter().any(|p| self.shows(p));
+            if fleet.is_none() && (self.projects.is_empty() || none_here) {
                 // `.note-row`: the one line of an empty tree.
                 list = list.child(
                     div()
@@ -172,7 +178,11 @@ impl Workspace {
                         .border_color(rgb(t.rule))
                         .text_size(px(12.))
                         .text_color(rgb(t.text_3))
-                        .child("No projects"),
+                        .child(if none_here {
+                            "No projects in this workspace"
+                        } else {
+                            "No projects"
+                        }),
                 );
             }
             if !open && !alone {
@@ -458,6 +468,64 @@ impl Workspace {
                                 }),
                         )
                     }),
+            )
+            .when(!self.live() && self.projects.len() > 1, |d| {
+                let (ink, ground, name) = (t.text, t.bg_raised, p.name.clone());
+                d.on_drag(
+                    crate::drag::TreeDrag {
+                        projects: vec![p.name.clone()],
+                        fleet: None,
+                    },
+                    move |_, _, _, cx| {
+                        cx.new(|_| crate::drag::Ghost {
+                            name: name.clone(),
+                            ink,
+                            ground,
+                        })
+                    },
+                )
+            })
+            .on_drag_move::<crate::drag::TreeDrag>({
+                let (own, target) = (key.clone(), p.name.clone());
+                cx.listener(
+                    move |this, e: &DragMoveEvent<crate::drag::TreeDrag>, _, cx| {
+                        let b = e.bounds;
+                        if b.contains(&e.event.position) {
+                            let at = f32::from(e.event.position.y - b.origin.y)
+                                / f32::from(b.size.height).max(1.);
+                            let drag = e.drag(cx).clone();
+                            this.tree_drop = this.drop_on_project(&drag, &target, at);
+                            cx.notify();
+                        } else if this.tree_drop.as_ref().is_some_and(|d| d.key == own) {
+                            this.tree_drop = None;
+                            cx.notify();
+                        }
+                    },
+                )
+            })
+            .on_drop(cx.listener(|this, drag: &crate::drag::TreeDrag, _, cx| {
+                this.release_drop(drag, cx);
+                cx.notify();
+            }))
+            .when_some(
+                self.tree_drop.clone().filter(|d| d.key == key),
+                |d, drop| {
+                    let d = match drop.mark {
+                        crate::drag::Mark::Before => d.border_t_2().border_color(rgb(t.working)),
+                        crate::drag::Mark::After => d.border_b_2().border_color(rgb(t.working)),
+                        crate::drag::Mark::Into => d.bg(rgba_of(t.working, 0.18)),
+                    };
+                    d.when(!drop.label.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .px(px(6.))
+                                .text_size(px(11.))
+                                .text_color(rgb(t.text))
+                                .child(drop.label.clone()),
+                        )
+                    })
+                },
             )
             .on_mouse_down(MouseButton::Right, {
                 let name = p.name.clone();

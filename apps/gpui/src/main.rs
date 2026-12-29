@@ -1,5 +1,6 @@
 mod changes;
 mod daemon;
+mod drag;
 mod face;
 mod field;
 mod files;
@@ -22,6 +23,7 @@ mod timeset;
 mod tree;
 mod ui;
 mod view;
+mod workspace;
 
 use std::{
     borrow::Cow,
@@ -184,6 +186,15 @@ pub struct Workspace {
     opacity: Option<(String, u8)>,
     opacity_at: Option<Bounds<Pixels>>,
     opacity_drag: bool,
+    /// The open workspace, the New and Edit dialog, and whether the last
+    /// run's workspace was opened again.
+    workspace: Option<workspace::Doc>,
+    editing: Option<workspace::Editing>,
+    workspace_restored: bool,
+    /// The drop under the pointer while a row is in the air, and a drop that
+    /// waits for the takeover its confirm asks about.
+    tree_drop: Option<drag::TreeDrop>,
+    pending_drop: Option<(Vec<String>, drag::TreeDrop)>,
     /// The closed projects, for File › Open closed project.
     closed: Vec<Project>,
     dragging: Option<String>,
@@ -384,6 +395,11 @@ impl Workspace {
             color_drag: 0,
             removing: Default::default(),
             closed: Vec::new(),
+            tree_drop: None,
+            pending_drop: None,
+            workspace: None,
+            editing: None,
+            workspace_restored: false,
             fleets_hidden: store::lines("fleets_hidden")
                 .unwrap_or_default()
                 .into_iter()
@@ -663,6 +679,13 @@ impl Workspace {
                 }
                 self.projects = mine;
                 self.inventory = theirs;
+                // The last run's workspace opens again, once the projects are known.
+                if !self.workspace_restored {
+                    self.workspace_restored = true;
+                    if let Some(path) = store::get("workspace").map(PathBuf::from) {
+                        self.open_workspace(&path);
+                    }
+                }
                 if self.current_project().is_none() {
                     self.selected_project = self
                         .active_index()
@@ -678,6 +701,10 @@ impl Workspace {
                     .iter()
                     .find(|p| skiff_core::project::same_path(&p.path, &path))
                     .map(|p| p.name.clone());
+                // In a workspace, it goes in too, so it shows where the person added it.
+                if let Some(name) = &added {
+                    self.include_added(name);
+                }
                 if let (Some(name), Some(fleet)) = (added, self.add_to_fleet.take()) {
                     self.project_edit(cx, move || {
                         skiff_core::config::set_project_fleet(&name, &fleet)

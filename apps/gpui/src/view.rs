@@ -196,7 +196,11 @@ impl Workspace {
                     .child(div().size(px(7.)).bg(rgb(t.working)))
                     .child(daemon),
             )
-            .child(item().text_color(rgb(t.text_2)).child("All projects"))
+            .child(
+                item()
+                    .text_color(rgb(t.text_2))
+                    .child(self.workspace_name()),
+            )
             .child(item().child(counts))
             .when_some(self.error.clone(), |d, e| {
                 d.child(div().truncate().min_w_0().text_color(rgb(t.error)).child(e))
@@ -1706,6 +1710,10 @@ impl Render for Workspace {
         self.settle_modes();
         self.settle_theme();
         self.sync_preview(cx);
+        // With nothing in the air, no row shows a drop.
+        if !cx.has_active_drag() {
+            self.tree_drop = None;
+        }
         self.peek_save();
         let t = self.tokens;
         let chrome = !self.modes_on();

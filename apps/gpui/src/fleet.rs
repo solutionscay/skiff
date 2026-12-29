@@ -3,9 +3,9 @@
 //! `workspace/sectionRows.ts`, `menus/fleet.ts` and `menus/skipper.ts` of
 //! the desktop app.
 use gpui::{
-    AnyElement, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement, Styled,
-    div, prelude::FluentBuilder, px, rgb, svg,
+    AnyElement, AppContext, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, ParentElement, Pixels, Point, SharedString,
+    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px, rgb, svg,
 };
 use skiff_core::session::SessionState;
 
@@ -119,6 +119,46 @@ impl Workspace {
         div()
             .id(SharedString::from(format!("head:{key}")))
             .group(group.clone())
+            .when_some(self.head_drag(fleet), |d, drag| {
+                let (ink, ground, name) = (t.text, t.bg_raised, label.clone());
+                d.on_drag(drag, move |_, _, _, cx| {
+                    cx.new(|_| crate::drag::Ghost {
+                        name: name.clone(),
+                        ink,
+                        ground,
+                    })
+                })
+            })
+            .on_drag_move::<crate::drag::TreeDrag>({
+                let (own, head) = (key.clone(), fleet.map(str::to_owned));
+                cx.listener(
+                    move |this, e: &gpui::DragMoveEvent<crate::drag::TreeDrag>, _, cx| {
+                        let b = e.bounds;
+                        if b.contains(&e.event.position) {
+                            let at = f32::from(e.event.position.y - b.origin.y)
+                                / f32::from(b.size.height).max(1.);
+                            let drag = e.drag(cx).clone();
+                            this.tree_drop = this.drop_on_head(&drag, head.as_deref(), at);
+                            cx.notify();
+                        } else if this.tree_drop.as_ref().is_some_and(|d| d.key == own) {
+                            this.tree_drop = None;
+                            cx.notify();
+                        }
+                    },
+                )
+            })
+            .on_drop(cx.listener(|this, drag: &crate::drag::TreeDrag, _, cx| {
+                this.release_drop(drag, cx);
+                cx.notify();
+            }))
+            .when_some(
+                self.tree_drop.clone().filter(|d| d.key == key),
+                |d, drop| match drop.mark {
+                    crate::drag::Mark::Before => d.border_t_2().border_color(rgb(t.working)),
+                    crate::drag::Mark::After => d.border_b_2().border_color(rgb(t.working)),
+                    crate::drag::Mark::Into => d.bg(crate::tree::rgba_of(t.working, 0.18)),
+                },
+            )
             .flex()
             .items_center()
             .flex_none()
@@ -172,6 +212,19 @@ impl Workspace {
                         }))
                     }),
             )
+            // What a drop here does, at the right of the head.
+            .children(
+                self.tree_drop
+                    .as_ref()
+                    .filter(|d| d.key == key && !d.label.is_empty())
+                    .map(|d| {
+                        div()
+                            .flex_none()
+                            .px(px(6.))
+                            .text_color(rgb(t.text))
+                            .child(d.label.clone())
+                    }),
+            )
             // A fleet that hides its projects counts the sessions out of sight. A click shows them.
             .when_some(hidden.zip(show_name), |d, (n, name)| {
                 d.child(
@@ -213,13 +266,30 @@ impl Workspace {
                 d.child(button(format!("add:{key}"), "plus").on_click(cx.listener(
                     move |this, e: &ClickEvent, _, cx| {
                         // From a fleet's +: the project goes into the fleet.
+                        // Over Projects in a workspace: what it does not show yet, then Add project.
                         this.add_to_fleet = add_name.clone();
-                        this.open_menu(Menu::AddProject, e.position());
+                        if add_name.is_none() {
+                            this.projects_plus(e.position());
+                        } else {
+                            this.open_menu(Menu::AddProject, e.position());
+                        }
                         cx.notify();
                     },
                 )))
             })
             .into_any_element()
+    }
+
+    /// What a press on a head drags: a fleet with its projects. The Projects head drags nothing.
+    fn head_drag(&self, fleet: Option<&str>) -> Option<crate::drag::TreeDrag> {
+        let fleet = fleet?;
+        if self.live() || self.projects.len() < 2 {
+            return None;
+        }
+        Some(crate::drag::TreeDrag {
+            projects: self.fleet_members(fleet),
+            fleet: Some(fleet.to_owned()),
+        })
     }
 
     pub fn fleet_hidden(&self, fleet: &str) -> bool {
@@ -365,9 +435,12 @@ impl Workspace {
     /// takes it over: one confirm names it first. A cancel or a failed
     /// preview changes nothing.
     pub fn join_fleet(&mut self, project: String, fleet: String, cx: &mut Context<Self>) {
+        self.pending_drop = None;
         let takes = !fleet.is_empty()
             && self.skipper_of(&format!("fleet:{fleet}")).is_some()
             && self.skipper_of(&project).is_some();
+        // A fleet the open workspace does not name, or none, would take the project out of view.
+        self.keep_in_view(&project, (!fleet.is_empty()).then_some(fleet.as_str()));
         if !takes {
             return self.project_edit(cx, move || {
                 skiff_core::config::set_project_fleet(&project, &fleet)
@@ -415,10 +488,15 @@ impl Workspace {
                     .map(|_| ())
                     .map_err(|e| format!("{e:#}"))
             },
-            move |this, done: Result<(), String>, _| {
+            move |this, done: Result<(), String>, cx| {
+                // A drop that waited for this takeover lands after it. A failure drops it.
+                let waiting = this.pending_drop.take();
                 match done {
                     Err(e) => this.error = Some(e),
                     Ok(()) => {
+                        if let Some((moving, drop)) = waiting {
+                            this.place_drop(moving, drop, cx);
+                        }
                         if let Some(i) = this.skipper_of(&scope) {
                             let id = this.screens[i].info.id.clone();
                             this.show_session(&id);
@@ -460,6 +538,7 @@ impl Workspace {
                     if this.folds.remove(&section_key(Some(&old))) {
                         this.folds.insert(section_key(Some(&name)));
                     }
+                    this.rename_workspace_fleet(&old, &name);
                     this.send(crate::daemon::Command::Projects);
                 }
             },
@@ -537,6 +616,7 @@ impl Workspace {
             None,
             Act::FleetRemoveAsk(fleet.to_owned()),
         )));
+        entries.extend(self.fleet_workspace_item(fleet).map(Entry::Item));
         self.open_ctx(
             format!("Fleet {fleet}"),
             entries,
@@ -585,6 +665,9 @@ impl Workspace {
     /// Remove fleet: every project of `fleet` goes back under Projects.
     fn dissolve_fleet(&mut self, fleet: &str, cx: &mut Context<Self>) {
         let members = self.fleet_members(fleet);
+        for project in &members {
+            self.keep_in_view(project, None);
+        }
         self.set_fleet_hidden(fleet, false);
         self.folds.remove(&section_key(Some(fleet)));
         self.project_edit(cx, move || {
@@ -633,6 +716,21 @@ impl Workspace {
             Act::SkipperRun(scope) => self.run_skipper(&scope),
             Act::JoinFleet(project, fleet) => self.take_over(project, fleet, cx),
             Act::SkipperStopAsk(scope) => self.ask_stop_skipper(&scope),
+            Act::WorkspaceSet(fleet, reference, on) => self.set_included(fleet, &reference, on),
+            Act::WorkspaceOpen(path) => self.open_workspace(&path),
+            Act::WorkspaceChoose => self.choose_workspace(cx),
+            Act::WorkspaceRecent => {
+                let entries = self.workspace_entries();
+                self.open_ctx(
+                    "Open recent workspace".into(),
+                    entries,
+                    at,
+                    self.project_color(None),
+                );
+            }
+            Act::WorkspaceNew => self.edit_workspace(true),
+            Act::WorkspaceEdit => self.edit_workspace(false),
+            Act::WorkspaceClose => self.close_workspace(),
             other => return Some(other),
         }
         None
