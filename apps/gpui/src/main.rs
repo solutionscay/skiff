@@ -408,12 +408,9 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             loop {
                 let ok = this.update(cx, |view, cx| {
-                    // A remote Host's skiffd is not a process of this computer.
-                    let now = if view.remote() {
-                        None
-                    } else {
-                        memory_mb(view.connection.client.daemon_pid)
-                    };
+                    // A remote Host's skiffd is not a process of this computer:
+                    // the reading is this app and this computer's skiffd.
+                    let now = memory_mb(view.local_daemon_pid());
                     if now != view.memory {
                         view.memory = now;
                         cx.notify();
@@ -855,9 +852,12 @@ impl Workspace {
             }
             Update::Data(data) => {
                 self.admiral_wanted = false;
+                // A forward that closed keeps the Admiral row: the next one reads it again.
+                if data.is_some() {
+                    self.connection.admiral_folder = false;
+                }
                 self.connection.data = data;
                 self.connection.projects_loaded = false;
-                self.connection.admiral_folder = false;
                 self.changes.clear();
                 self.listings.clear();
                 self.files_reading.borrow_mut().clear();

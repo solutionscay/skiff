@@ -697,7 +697,12 @@ impl Workspace {
             return (i18n::tr("skippers.wordOff").into(), None, t.text_dim, false);
         };
         let exited = s.state == SessionState::Done || s.agent_exit.is_some();
-        let waits = self.skipper_counts(owner).0;
+        // With the link down, the Host's Admiral watcher is unknown.
+        let waits = if owner == "grand" && self.hosts.down {
+            0
+        } else {
+            self.skipper_counts(owner).0
+        };
         match s.state {
             SessionState::Waiting => (i18n::tr("skippers.wordNeeds").into(), Some("bell"), t.waiting_text, true),
             SessionState::Working => (i18n::tr("skippers.wordWorking").into(), Some("working"), t.working, true),

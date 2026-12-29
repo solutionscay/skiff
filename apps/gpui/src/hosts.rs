@@ -500,6 +500,15 @@ impl Workspace {
         self.hosts.parked.insert(old, other);
     }
 
+    /// The process of this computer's skiffd, with any Host on screen.
+    pub fn local_daemon_pid(&self) -> Option<i32> {
+        if self.remote() {
+            self.hosts.parked.get(&None)?.connection.client.daemon_pid
+        } else {
+            self.connection.client.daemon_pid
+        }
+    }
+
     pub fn host_route(&self, id: &Option<String>) -> Option<u64> {
         if *id == self.hosts.shown {
             Some(self.hosts.generation)
@@ -921,7 +930,6 @@ impl Workspace {
         self.ctx = None;
         self.confirm = None;
         self.renaming = None;
-        self.error = Some(i18n::arg("gpui.linkEnded", "name", &self.shown_host_name()));
         self.host_pick(self.hosts.shown.clone(), cx);
     }
 

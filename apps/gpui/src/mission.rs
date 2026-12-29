@@ -854,7 +854,9 @@ impl Workspace {
     /// its ledger tasks are sent or pending. `owner`: `grand`, or its scope.
     fn skipper_word(&self, s: &SessionInfo, owner: &str) -> (&'static str, String) {
         let exited = s.state == SessionState::Done || s.agent_exit.is_some();
-        let watched = s.watch.as_ref().is_some_and(|w| w.failure.is_none());
+        // With the link down, the Host's Admiral watcher is unknown.
+        let watched = s.watch.as_ref().is_some_and(|w| w.failure.is_none())
+            && !(owner == ledger::GRAND && self.hosts.down);
         let waits = if exited || !watched { 0 } else { self.mission_waiting(owner) };
         match s.state {
             SessionState::Waiting => ("needs", i18n::tr("skippers.wordNeeds").into()),

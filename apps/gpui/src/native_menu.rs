@@ -300,14 +300,17 @@ impl Workspace {
     pub fn menu_commands(&self, commands: &mut [Cmd]) {
         use skiff_host_api::Capability;
         let can = |cap| !self.hosts.down && self.connection.selection_allowed(self.remote(), cap);
+        // These open with the link down, as on a connected Host. Nothing is sent while it is down.
+        let opens = |cap| self.hosts.down || self.connection.selection_allowed(self.remote(), cap);
         let lifecycle = can(Capability::session_lifecycle());
         let groups = can(Capability::session_groups());
         for cmd in commands {
             cmd.on &= match cmd.id {
                 "cmd.newSession" | "cmd.rename" | "cmd.sessionTheme" | "cmd.endSession"
-                | "cmd.splitRight" | "cmd.splitDown" | "group.killAll" => lifecycle,
+                | "group.killAll" => lifecycle,
+                "cmd.splitRight" | "cmd.splitDown" => opens(Capability::session_lifecycle()),
                 "cmd.removeFromGroup" | "group.ungroup" => groups,
-                "cmd.missionControl" => can(Capability::session_screen()),
+                "cmd.missionControl" => opens(Capability::session_screen()),
                 _ => true,
             };
             cmd.section = match cmd.section {

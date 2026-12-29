@@ -921,7 +921,10 @@ impl Workspace {
     /// panel; any other preview hides it.
     fn ledger_wanted(&self) -> bool {
         let foreign = self.peek_on() && self.peek.as_ref().map(|p| p.gen_id) != self.ledger.ours;
-        self.ledger.view.is_some() && !foreign && (!self.remote() || self.ledger.source.is_some())
+        // A Host that went away keeps the panel with its last rows.
+        let gone = self.hosts.down || self.connection.data.as_ref().is_none_or(|c| c.is_closed());
+        let read = self.ledger.source.is_some() || (gone && self.ledger.loaded);
+        self.ledger.view.is_some() && !foreign && (!self.remote() || read)
     }
 
     /// The panel is on screen: maximize hides it.

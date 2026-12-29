@@ -544,11 +544,6 @@ fn gpui_message(key: &str) -> Option<&'static str> {
             "skiffd no responde en este equipo: {e}",
             "本机上的 skiffd 无响应：{e}",
         ),
-        "gpui.linkEnded" => local(
-            "The link to {name} ended.",
-            "Se cerró la conexión con {name}.",
-            "与 {name} 的连接已结束。",
-        ),
         "gpui.olderHost" => local(
             "{destination} runs an older Skiff. Update Skiff on {destination}.",
             "{destination} usa una versión anterior de Skiff. Actualiza Skiff en {destination}.",
