@@ -4,7 +4,7 @@ use alacritty_terminal::{
     grid::Scroll,
     selection::{Selection, SelectionType},
 };
-use gpui::{prelude::*, *};
+use gpui::{base::Button, prelude::*, *};
 use skiff_core::{
     group::{Layout, SplitDir},
     session::SessionState,
@@ -33,17 +33,17 @@ impl Workspace {
         } else {
             (t.text_3, t.text_3)
         };
-        div()
-            .id(id)
+        Button::new(id)
+            .focusable(false)
             .group(id)
             .h_full()
             .flex_none()
-            .flex()
-            .items_center()
+            .line_height(phi())
             .px(px(2.))
             .cursor_pointer()
             .child(
                 div()
+                    .id("fill")
                     .h(px(28.))
                     .flex()
                     .items_center()
@@ -56,6 +56,7 @@ impl Workspace {
                     })
                     .when(!waiting, |d| {
                         d.group_hover(id, |s| s.bg(t.btn_fill()).text_color(rgb(t.text)))
+                            .group_active(id, |s| s.bg(rgba_of(t.text, 0.14)))
                     })
                     .child(
                         svg()
@@ -116,31 +117,39 @@ impl Workspace {
             })
             .child(
                 // The Host this window shows: `hosts.thisComputerName`.
+                // `.host-cell`: in a narrow window the name gives way.
                 cell()
+                    .min_w_0()
                     .text_size(px(12.))
                     .text_color(rgb(t.text_3))
                     .child(
                         svg()
                             .path(icons::path("host"))
                             .size(px(14.))
+                            .flex_none()
                             .text_color(rgb(t.text_3)),
                     )
-                    .child(if self.host.is_empty() {
+                    .child(div().min_w_0().truncate().child(if self.host.is_empty() {
                         "This computer".to_owned()
                     } else {
                         format!("This computer ({})", self.host)
-                    }),
-            )
-            .when(self.menu_now != "menu-bar" && !self.header_in_title(), |d| {
-                d.child(self.menu_button(cx))
-            })
-            .child(
-                crate::ui::bar_button("open-settings", "gear", t.text_3, t.btn_fill())
-                    .tooltip(|_, cx| cx.new(|_| crate::tree::Tip("Settings".into())).into())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.open_settings(cx);
-                        cx.notify();
                     })),
+            )
+            .when(
+                self.menu_now != "menu-bar" && !self.header_in_title(),
+                |d| d.child(self.menu_button(cx)),
+            )
+            .child(
+                self.tip(
+                    self.icon_btn("open-settings", "gear", "Settings", 14., (28., 28.))
+                        .w(px(40.))
+                        .h_full(),
+                    "Settings",
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.open_settings(cx);
+                    cx.notify();
+                })),
             )
     }
 
@@ -310,7 +319,14 @@ impl Workspace {
                         );
                         let origin = this.screens[i].caret.origin;
                         let height = px(this.screens[i].line());
-                        let _ = line.paint_background(origin, height, gpui::TextAlign::Left, None, window, cx);
+                        let _ = line.paint_background(
+                            origin,
+                            height,
+                            gpui::TextAlign::Left,
+                            None,
+                            window,
+                            cx,
+                        );
                         let _ = line.paint(origin, height, gpui::TextAlign::Left, None, window, cx);
                     }
                 });
@@ -563,42 +579,22 @@ impl Workspace {
         act: HeadAct,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let t = self.tokens;
         let id = session.to_owned();
         let head = SharedString::from(format!("head:{session}"));
         let name = SharedString::from(format!("{icon}:{session}"));
-        div()
-            .id(name.clone())
-            .group(name.clone())
+        // What it does, without the key: the name a screen reader says.
+        let label = tip.split(" (").next().unwrap_or(tip);
+        let button = self
+            .icon_btn(name, icon, label, 14., (28., 28.))
             .w(px(40.))
             // The head's gap stops at the buttons.
             .ml(px(-10.))
             .h_full()
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
             .when(!focused, |d| {
                 d.invisible().group_hover(head, |s| s.visible())
-            })
-            .child(
-                div()
-                    .size(px(28.))
-                    .rounded(px(6.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(rgb(t.text_3))
-                    .group_hover(name, |s| s.bg(t.btn_fill()).text_color(rgb(t.text)))
-                    .child(
-                        svg()
-                            .path(icons::path(icon))
-                            .size(px(12.))
-                            .text_color(rgb(t.text_3)),
-                    ),
-            )
-            .tooltip(move |_, cx| cx.new(|_| crate::tree::Tip(tip.into())).into())
+            });
+        self.tip(button, tip)
+            // A press on a button does not select text or start a drag in the pane.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
@@ -766,24 +762,14 @@ impl Workspace {
         id: impl Into<SharedString>,
         icon: Option<&'static str>,
         word: String,
-    ) -> Stateful<Div> {
+    ) -> Button {
         let t = self.tokens;
-        let mut pressed = t.btn_fill();
-        pressed.a = 0.14;
-        div()
-            .id(id.into())
+        self.std_btn(id)
             .h(px(HEAD))
-            .flex()
-            .items_center()
             .gap(px(8.))
             .px(px(20.))
-            .rounded(px(6.))
-            .cursor_pointer()
-            .bg(t.btn_fill())
-            .hover(move |s| s.bg(pressed))
             .font_family("JetBrains Mono")
             .text_size(px(13.))
-            .text_color(rgb(t.text))
             .children(icon.map(|kind| {
                 svg()
                     .path(icons::path(kind))
@@ -835,20 +821,11 @@ impl Workspace {
                 .or(p.worktrees.first())
         });
         if self.projects.is_empty() && !self.live() {
-            let hover = crate::theme::mix(t.text, t.bg, 0.14);
-            let add = div()
-                .id("welcome-add")
+            let add = self
+                .main_btn("welcome-add")
                 .h(px(HEAD))
-                .flex()
-                .items_center()
                 .px(px(20.))
-                .rounded(px(6.))
-                .cursor_pointer()
-                .bg(rgb(t.text))
-                .hover(move |s| s.bg(rgb(hover)))
                 .text_size(px(14.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(t.bg))
                 .child("Add project")
                 .on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
                     this.open_menu(Menu::AddProject, e.position());
@@ -1077,6 +1054,8 @@ impl Workspace {
         let pc = self.project_color(None);
         let head_group = SharedString::from(format!("head:{slot}"));
         let x_id = id.clone();
+        // `.cell.focused`: the pane with the keys shows its button.
+        let keys_here = self.keys == Keys::Slot(id.clone());
         let head = div()
             .id(head_group.clone())
             .group(head_group.clone())
@@ -1091,41 +1070,25 @@ impl Workspace {
             .text_color(rgb(t.text_dim))
             .child("Start a session")
             .child(
-                div()
-                    .id(SharedString::from(format!("x:{slot}")))
-                    .group("slot-x")
+                self.tip(
+                    self.icon_btn(
+                        format!("x:{slot}"),
+                        "x",
+                        "Remove this pane",
+                        14.,
+                        (28., 28.),
+                    )
                     .w(px(40.))
                     .h_full()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .invisible()
-                    .group_hover(head_group, |s| s.visible())
-                    .child(
-                        div()
-                            .size(px(28.))
-                            .rounded(px(6.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .group_hover("slot-x", |s| s.bg(t.btn_fill()))
-                            .child(
-                                svg()
-                                    .path(icons::path("x"))
-                                    .size(px(12.))
-                                    .text_color(rgb(t.text_3)),
-                            ),
-                    )
-                    .tooltip(|_, cx| {
-                        cx.new(|_| crate::tree::Tip("Remove this pane".into()))
-                            .into()
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.remove_slot(&x_id);
-                        cx.notify();
-                    })),
+                    .when(!keys_here, |d| {
+                        d.invisible().group_hover(head_group, |s| s.visible())
+                    }),
+                    "Remove this pane",
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.remove_slot(&x_id);
+                    cx.notify();
+                })),
             );
         let body = if let Some(name) = self.starting.get(slot) {
             div()
@@ -1145,6 +1108,11 @@ impl Workspace {
                     None => ("shell", "shell".to_owned()),
                     Some(a) => (icons::agent_id_kind(&a.id, &a.command), a.id.clone()),
                 })
+                .collect();
+            let commands: Vec<String> = self
+                .launch_choices()
+                .into_iter()
+                .map(|c| c.map_or("$SHELL".to_owned(), |a| a.command.clone()))
                 .collect();
             let longest = choices
                 .iter()
@@ -1177,62 +1145,71 @@ impl Workspace {
                     } else {
                         String::new()
                     };
-                    line = line.child(
-                        div()
-                            .id(SharedString::from(format!("tile:{slot}:{i}")))
-                            .relative()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .flex()
-                            .when(!fit.short, |d| {
-                                d.flex_col().justify_center().gap(px(8.)).px(px(8.))
-                            })
-                            .when(fit.short, |d| d.gap(px(6.)).pl(px(22.)).pr(px(6.)))
-                            .items_center()
-                            .cursor_pointer()
-                            .bg(rgb(if on { glow } else { t.bg_panel }))
-                            .when(on, |d| d.border_l_2().border_color(rgb(pc)))
-                            .hover(|s| s.bg(rgb(glow)).border_l_2().border_color(rgb(pc)))
-                            .text_color(rgb(t.text))
-                            .child(
-                                div()
-                                    .absolute()
-                                    .left(px(8.))
-                                    .when(!fit.short, |d| d.top(px(6.)))
-                                    .when(fit.short, |d| d.top(px(fit.height / 2. - 6.)))
-                                    .font_family("JetBrains Mono")
-                                    .text_size(px(11.))
-                                    .line_height(px(11.))
-                                    .text_color(rgb(t.text_dim))
-                                    .child(key),
-                            )
-                            .child(
-                                svg()
-                                    .path(icons::path(kind))
-                                    .size(px(fit.icon))
-                                    .flex_none()
-                                    .text_color(rgb(t.ink(icons::agent_color(kind)))),
-                            )
-                            .child(
-                                div()
-                                    .max_w_full()
-                                    .truncate()
-                                    .font_family("JetBrains Mono")
-                                    .text_size(px(if fit.short { 11. } else { 12. }))
-                                    .child(name.clone()),
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.fill_slot(&tile_id, i);
-                                cx.notify();
-                            })),
-                    );
+                    let command = commands.get(i).cloned().unwrap_or_default();
+                    let tile = Button::new(SharedString::from(format!("tile:{slot}:{i}")))
+                        .focusable(false)
+                        .accessibility_label(name.clone())
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .line_height(phi())
+                        .when(!fit.short, |d| {
+                            d.flex_col().justify_center().gap(px(8.)).px(px(8.))
+                        })
+                        .when(fit.short, |d| {
+                            d.justify_start().gap(px(6.)).pl(px(22.)).pr(px(6.))
+                        })
+                        .cursor_pointer()
+                        .bg(rgb(if on { glow } else { t.bg_panel }))
+                        .when(on, |d| d.border_l_2().border_color(rgb(pc)))
+                        .hover(|s| s.bg(rgb(glow)).border_l_2().border_color(rgb(pc)))
+                        .text_color(rgb(t.text))
+                        .child(
+                            div()
+                                .absolute()
+                                .left(px(8.))
+                                .when(!fit.short, |d| d.top(px(6.)))
+                                .when(fit.short, |d| d.top(px(fit.height / 2. - 6.)))
+                                .font_family("JetBrains Mono")
+                                .text_size(px(11.))
+                                .line_height(px(11.))
+                                .text_color(rgb(t.text_dim))
+                                .child(key),
+                        )
+                        .child(
+                            svg()
+                                .path(icons::path(kind))
+                                .size(px(fit.icon))
+                                .flex_none()
+                                .text_color(rgb(t.ink(icons::agent_color(kind)))),
+                        )
+                        .child(
+                            div()
+                                .max_w_full()
+                                .truncate()
+                                .font_family("JetBrains Mono")
+                                .text_size(px(if fit.short { 11. } else { 12. }))
+                                .child(name.clone()),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.fill_slot(&tile_id, i);
+                            cx.notify();
+                        }));
+                    // `canvas.ts`: the name, then the command line.
+                    line = line.child(self.tip(tile, format!("{name}\n{command}")));
                 }
                 grid = grid.child(line);
             }
             grid.into_any_element()
         };
         let down = id.clone();
+        let scroll = self
+            .slot_scroll
+            .borrow_mut()
+            .entry(id.clone())
+            .or_default()
+            .clone();
         div()
             .id(SharedString::from(format!("slot-cell:{slot}")))
             .size_full()
@@ -1253,11 +1230,19 @@ impl Workspace {
             .child(head)
             .child(
                 div()
-                    .id(SharedString::from(format!("slot-body:{slot}")))
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .child(body),
+                    .relative()
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("slot-body:{slot}")))
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&scroll)
+                            .child(body),
+                    )
+                    // `.slot`: a thin scrollbar in the strong rule color.
+                    .child(self.thin_scrollbar(&scroll)),
             )
             .into_any_element()
     }
@@ -1486,11 +1471,14 @@ impl Workspace {
         for (i, (key, icon, name, hint)) in rows.into_iter().enumerate() {
             let lit = i == *lit;
             list = list.child(
-                div()
-                    .id(("menu-item", i))
+                Button::new(("menu-item", i))
+                    .focusable(false)
+                    .accessibility_label(name.clone())
+                    .role(Role::MenuItem)
+                    .flex_none()
                     .h(px(40.))
-                    .flex()
-                    .items_center()
+                    .line_height(phi())
+                    .justify_start()
                     .gap(px(12.))
                     .px(px(16.))
                     .cursor_pointer()
@@ -1720,6 +1708,7 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.inputs_sync(window, cx);
         self.sliders_sync(window, cx);
+        self.tips_begin(cx);
         self.settle_modes();
         self.settle_theme();
         self.sync_preview(cx);
@@ -1803,8 +1792,11 @@ impl Render for Workspace {
             .child(typed)
             // A press away from the row in rename ends the rename with its name.
             .capture_any_mouse_down(cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                this.tips.hide(cx);
                 this.input_press_away(e.position, window, cx);
             }))
+            // A key takes the tooltip away, as a press does. The key goes on to its owner.
+            .capture_key_down(cx.listener(|this, _, _, cx| this.tips.hide(cx)))
             .flex()
             .flex_col()
             .when(self.glass_level() == 0, |d| d.bg(rgb(t.bg_deep)))
@@ -1929,5 +1921,6 @@ impl Render for Workspace {
             .children(info)
             .children(confirm)
             .children(edges)
+            .child(self.tips_layer())
     }
 }

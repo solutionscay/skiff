@@ -1,11 +1,7 @@
 //! The side panel's tree, as `workspace/tree.ts` and the tree styles draw it:
 //! section heads, project rows, worktree rows, groups and sessions. Sizes
 //! follow `styles/tree*.css` and `styles/loudness.css` at normal zoom.
-use gpui::{
-    base::{Button, Tooltip},
-    prelude::*,
-    *,
-};
+use gpui::{prelude::*, *};
 use skiff_core::{
     group::Group,
     project::{Project, ProjectKind, Worktree},
@@ -292,19 +288,9 @@ impl Workspace {
             .when(add, |d| {
                 d.child(
                     // `.tree-head-add`: no stop. Its action is in the Ctrl+Shift+M menu.
-                    Button::new(SharedString::from(format!("{id}-add")))
-                        .focusable(false)
-                        .accessibility_label("Add project")
+                    self.icon_btn(format!("{id}-add"), "plus", "Add project", 14., (28., 28.))
                         .w(px(40.))
                         .h_full()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(t.hover()))
-                        .child(
-                            svg()
-                                .path(icons::path("plus"))
-                                .size(px(14.))
-                                .text_color(rgb(t.text_3)),
-                        )
                         .on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
                             this.open_menu(Menu::AddProject, e.position());
                             cx.notify();
@@ -422,34 +408,35 @@ impl Workspace {
             )
             .when_some(p.error.clone(), |d, e| {
                 d.child(
-                    div()
-                        .id(SharedString::from(format!("{key}-alert")))
-                        .text_color(rgb(t.error))
-                        .child("!")
-                        .tooltip(move |_, cx| cx.new(|_| Tip(e.clone())).into()),
+                    self.tip(
+                        div()
+                            .id(SharedString::from(format!("{key}-alert")))
+                            .relative()
+                            .text_color(rgb(t.error))
+                            .child("!"),
+                        e,
+                    ),
                 )
             })
             .when(!open, |d| d.child(self.rollup(pi)))
             .when_some(launch_target, |d, (cwd, title)| {
                 let project = p.name.clone();
                 d.child(
-                    Button::new(SharedString::from(format!("{key}-plus")))
-                        .focusable(false)
-                        .accessibility_label("New session")
-                        .w(px(40.))
-                        .h_full()
-                        .when(!current, |d| {
-                            d.invisible()
-                                .group_hover(group_name.clone(), |s| s.visible())
-                        })
-                        .hover(|s| s.bg(t.hover()))
-                        .child(
-                            svg()
-                                .path(icons::path("plus"))
-                                .size(px(14.))
-                                .text_color(rgb(t.text_2)),
-                        )
-                        .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                    self.icon_btn(
+                        format!("{key}-plus"),
+                        "plus",
+                        "New session",
+                        14.,
+                        (28., 28.),
+                    )
+                    .w(px(40.))
+                    .h_full()
+                    .when(!current, |d| {
+                        d.invisible()
+                            .group_hover(group_name.clone(), |s| s.visible())
+                    })
+                    .on_click(cx.listener(
+                        move |this, e: &ClickEvent, _, cx| {
                             cx.stop_propagation();
                             this.current = Some(format!("project:{project}"));
                             this.open_menu(
@@ -462,7 +449,8 @@ impl Workspace {
                                 e.position(),
                             );
                             cx.notify();
-                        })),
+                        },
+                    )),
                 )
             })
             .child(
@@ -675,36 +663,34 @@ impl Workspace {
                     .child(name),
             )
             .child(
-                Button::new(SharedString::from(format!("wt-plus:{key}")))
-                    .focusable(false)
-                    .accessibility_label("New session")
-                    .w(px(40.))
-                    .h_full()
-                    .when(live, |d| d.invisible())
-                    .when(!current && !live, |d| {
-                        d.invisible().group_hover(group_name, |s| s.visible())
-                    })
-                    .hover(|s| s.bg(t.hover()))
-                    .child(
-                        svg()
-                            .path(icons::path("plus"))
-                            .size(px(14.))
-                            .text_color(rgb(t.text_2)),
-                    )
-                    .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        this.current = Some(cwd.display().to_string());
-                        this.open_menu(
-                            Menu::Launch {
-                                cwd: cwd.clone(),
-                                title: title.clone(),
-                                project: Some(project.clone()),
-                                split: None,
-                            },
-                            e.position(),
-                        );
-                        cx.notify();
-                    })),
+                // The fill keeps 1px clear of the row's edges.
+                self.icon_btn(
+                    format!("wt-plus:{key}"),
+                    "plus",
+                    "New session",
+                    14.,
+                    (28., ROW - 2.),
+                )
+                .w(px(40.))
+                .h_full()
+                .when(live, |d| d.invisible())
+                .when(!current && !live, |d| {
+                    d.invisible().group_hover(group_name, |s| s.visible())
+                })
+                .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.current = Some(cwd.display().to_string());
+                    this.open_menu(
+                        Menu::Launch {
+                            cwd: cwd.clone(),
+                            title: title.clone(),
+                            project: Some(project.clone()),
+                            split: None,
+                        },
+                        e.position(),
+                    );
+                    cx.notify();
+                })),
             )
             .on_mouse_down(MouseButton::Right, {
                 let (name, path) = (p.name.clone(), w.path.clone());
@@ -1093,19 +1079,5 @@ fn theme_mix(a: u32, b: u32, t: f32) -> u32 {
     crate::theme::mix(a, b, t as f64)
 }
 
-/// A plain tooltip: the Kit's tooltip popup, with the look of a menu.
-pub struct Tip(pub String);
-impl Render for Tip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        Tooltip::new("tip")
-            .px_2()
-            .py_1()
-            .rounded(px(4.))
-            .border_1()
-            .border_color(rgb(0x39424e))
-            .bg(rgb(0x1b2129))
-            .text_color(rgb(0xe6e8eb))
-            .text_size(px(12.))
-            .child(self.0.clone())
-    }
-}
+/// The tooltip of the window's controls. `settings` names it from here.
+pub use crate::controls::Tip;

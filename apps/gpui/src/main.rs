@@ -1,6 +1,7 @@
 extern crate gpui_kit as gpui;
 
 mod changes;
+mod controls;
 mod daemon;
 mod drag;
 mod face;
@@ -94,6 +95,10 @@ pub struct Workspace {
     csd: Option<Tiling>,
     /// A press on the title bar: a move of the pointer moves the window.
     title_move: bool,
+    /// The window's tooltips.
+    tips: controls::Tips,
+    /// Where the tiles of each empty pane scrolled to.
+    slot_scroll: std::cell::RefCell<HashMap<String, ScrollHandle>>,
     /// What each item of the system menu bar runs, by its slot, and the menus as sent last.
     menu_runs: Vec<native_menu::Run>,
     menu_sent: String,
@@ -419,6 +424,8 @@ impl Workspace {
             bar: None,
             csd: None,
             title_move: false,
+            tips: controls::Tips::new(cx),
+            slot_scroll: Default::default(),
             menu_runs: Vec::new(),
             menu_sent: String::new(),
             input_tabbed: false,

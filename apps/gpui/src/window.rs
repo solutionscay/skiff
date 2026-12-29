@@ -5,9 +5,9 @@
 //! move, double-click to maximize, right-click for the window menu, and
 //! minimize, maximize and close in the system's order.
 use gpui::{
-    AnyElement, ClickEvent, Context, CursorStyle, Decorations, Div, FontWeight, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, ParentElement, ResizeEdge, Stateful,
-    StatefulInteractiveElement, Styled, Window, WindowButton, deferred, div,
+    AnyElement, ClickEvent, Context, CursorStyle, Decorations, FontWeight, InteractiveElement,
+    IntoElement, MouseButton, MouseDownEvent, ParentElement, ResizeEdge,
+    StatefulInteractiveElement, Styled, Window, WindowButton, base::Button, deferred, div,
     prelude::FluentBuilder, px, rgb, svg,
 };
 
@@ -65,7 +65,7 @@ impl Workspace {
         which: WindowButton,
         window: &Window,
         cx: &Context<Self>,
-    ) -> Option<Stateful<Div>> {
+    ) -> Option<Button> {
         let t = self.tokens;
         let can = window.window_controls();
         let ink = rgb(t.text_2);
@@ -118,30 +118,28 @@ impl Workspace {
             WindowButton::Close => "Close",
         };
         let id = which.id();
+        let button = Button::new(id)
+            .focusable(false)
+            .accessibility_label(tip)
+            .group(id)
+            .w(px(34.))
+            .h_full()
+            .flex_none()
+            .child(
+                div()
+                    .id("fill")
+                    .size(px(24.))
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(t.btn_fill())
+                    .group_hover(id, |s| s.bg(rgb(t.rule_strong)))
+                    .group_active(id, |s| s.bg(rgb(t.text_dim)))
+                    .child(glyph),
+            );
         Some(
-            div()
-                .id(id)
-                .group(id)
-                .w(px(34.))
-                .h_full()
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    div()
-                        .size(px(24.))
-                        .rounded_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(t.btn_fill())
-                        .group_hover(id, |s| s.bg(rgb(t.rule_strong)))
-                        .child(glyph),
-                )
-                .tooltip(move |_, cx| {
-                    gpui::AppContext::new(cx, |_| crate::tree::Tip(tip.into())).into()
-                })
+            self.tip(button, tip)
                 // A press on a button does not start a move of the window.
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -225,16 +223,17 @@ impl Workspace {
                 )
                 .when(header, |d| {
                     d.child(
-                        crate::ui::bar_button("title-search", "search", t.text_3, t.btn_fill())
-                            .tooltip(|_, cx| {
-                                gpui::AppContext::new(cx, |_| crate::tree::Tip("Search".into()))
-                                    .into()
-                            })
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_palette();
-                                cx.notify();
-                            })),
+                        self.tip(
+                            self.icon_btn("title-search", "search", "Search", 14., (28., 28.))
+                                .w(px(40.))
+                                .h_full(),
+                            "Search",
+                        )
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.toggle_palette();
+                            cx.notify();
+                        })),
                     )
                     .child(self.menu_button(cx))
                 })
