@@ -130,6 +130,7 @@ pub struct State {
     memo: HashMap<String, Memo>,
     /// The Hosts panel is open.
     pub panel: bool,
+    panel_timer: Option<gpui::Task<()>>,
     pub page: Page,
     /// The aliases of this computer's ssh config, for the Add list.
     pub aliases: Vec<Alias>,
@@ -168,6 +169,7 @@ impl State {
             generation: 0,
             memo: HashMap::new(),
             panel: false,
+            panel_timer: None,
             page: Page::List,
             aliases: Vec::new(),
             error: None,

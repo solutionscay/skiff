@@ -32,26 +32,33 @@ impl Workspace {
     /// Opens or closes the panel. While it is open with a try in it, the
     /// times in it follow the clock.
     pub fn hosts_panel_toggle(&mut self, cx: &mut Context<Self>) {
-        self.hosts.panel = !self.hosts.panel;
         if self.hosts.panel {
+            self.close_hosts_panel();
+        } else {
+            self.hosts.panel = true;
             self.ctx = None;
-            cx.spawn(async move |this, cx| {
+            self.hosts.panel_timer = Some(cx.spawn(async move |this, cx| {
                 loop {
                     cx.background_executor().timer(Duration::from_secs(1)).await;
-                    let open = this.update(cx, |view, cx| {
-                        if !view.hosts.attempts.is_empty() {
+                    let tick = this.update(cx, |view, cx| {
+                        if view.hosts.attempts.values().any(|a| {
+                            a.phase == Phase::Connecting || a.next.is_some()
+                        }) {
                             cx.notify();
                         }
-                        view.hosts.panel
                     });
-                    if !matches!(open, Ok(true)) {
+                    if tick.is_err() {
                         break;
                     }
                 }
-            })
-            .detach();
+            }));
         }
         cx.notify();
+    }
+
+    fn close_hosts_panel(&mut self) {
+        self.hosts.panel = false;
+        self.hosts.panel_timer = None;
     }
 
     /// Escape closes the open panel. True: the key was the panel's.
@@ -59,14 +66,14 @@ impl Workspace {
         if !self.hosts.panel || key != "escape" {
             return false;
         }
-        self.hosts.panel = false;
+        self.close_hosts_panel();
         cx.notify();
         true
     }
 
     /// Settings › Hosts from the panel: the list, the Add form, or a Host's check list.
     pub(super) fn hosts_manage(&mut self, page: Page, cx: &mut Context<Self>) {
-        self.hosts.panel = false;
+        self.close_hosts_panel();
         self.open_settings_at(Tab::Hosts, cx);
         match page {
             Page::List => self.hosts.page = Page::List,
@@ -136,7 +143,7 @@ impl Workspace {
                 .inset_0()
                 .occlude()
                 .on_any_mouse_down(cx.listener(|this, _, _, cx| {
-                    this.hosts.panel = false;
+                    this.close_hosts_panel();
                     cx.notify();
                 }))
                 .into_any_element()
@@ -478,7 +485,7 @@ impl Workspace {
         }
         let token = format!("{}/{id}", a.n);
         let name = self.host_label(Some(id));
-        self.hosts.panel = false;
+        self.close_hosts_panel();
         // The confirm's action is a pick of Settings › Hosts.
         self.open_settings_at(Tab::Hosts, cx);
         self.hosts.page = Page::List;

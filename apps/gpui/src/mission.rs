@@ -354,8 +354,9 @@ pub struct Mission {
     /// The session whose screen the panel shows, its lines, or why it has none.
     screen_for: Option<String>,
     screen: Result<Vec<String>, String>,
-    reading: bool,
-    ticking: bool,
+    /// The completion owns the marker until it runs or the Host drops it.
+    reading: std::rc::Weak<()>,
+    timer: Option<gpui::Task<()>>,
     /// The pane the board maximized: when its maximize ends, the board opens again.
     max_return: Option<String>,
     rec: recorder::Recorder,
@@ -389,8 +390,8 @@ impl Mission {
             line: None,
             screen_for: None,
             screen: Ok(Vec::new()),
-            reading: false,
-            ticking: false,
+            reading: Default::default(),
+            timer: None,
             max_return: None,
             rec: recorder::Recorder::new(),
         }
@@ -1234,6 +1235,8 @@ impl Workspace {
                 this.mission_track();
                 if this.mission.open {
                     this.mission.open = false;
+                    this.mission.timer = None;
+                    this.mission.reading = Default::default();
                     this.mission.pan = None;
                 }
             });
@@ -1541,29 +1544,24 @@ impl Workspace {
         // The search stays until Esc clears it, so a close and an open keep it.
         let text = self.input_text(FIELD).to_owned();
         self.input_set(FIELD, &text, false);
-        if !self.mission.ticking {
-            self.mission.ticking = true;
-            cx.spawn(async move |this, cx| {
-                loop {
-                    cx.background_executor()
-                        .timer(std::time::Duration::from_secs(1))
-                        .await;
-                    let open = this.update(cx, |view, cx| {
-                        if view.mission.open {
-                            view.board_read(cx);
-                            cx.notify();
-                        } else {
-                            view.mission.ticking = false;
-                        }
-                        view.mission.open
-                    });
-                    if !open.unwrap_or(false) {
-                        break;
+        // The timer belongs to this Host's board, even during a Host switch.
+        let host = self.hosts.shown.clone();
+        self.mission.timer = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(1))
+                    .await;
+                let tick = this.update(cx, |view, cx| {
+                    if view.hosts.shown == host && view.mission.open {
+                        view.board_read(cx);
+                        cx.notify();
                     }
+                });
+                if tick.is_err() {
+                    break;
                 }
-            })
-            .detach();
-        }
+            }
+        }));
     }
 
     /// `go`: the session to show. `max`: maximize its pane. Without `go`,
@@ -1573,8 +1571,9 @@ impl Workspace {
             return;
         }
         self.mission.open = false;
+        self.mission.timer = None;
         self.mission.pan = None;
-        self.mission.reading = false;
+        self.mission.reading = Default::default();
         if self.input_focus.as_deref() == Some(FIELD) {
             self.input_focus = None;
         }
@@ -1675,13 +1674,14 @@ impl Workspace {
     /// In a Host's context: reads the screen of this Host's lit card.
     fn mission_read(&mut self, cx: &mut Context<Self>) {
         let m = &mut self.mission;
-        if m.reading || !m.panel_open {
+        if m.reading.upgrade().is_some() || !m.panel_open {
             return;
         }
         let Some(id) = m.screen_for.clone().filter(|id| m.frame.m.sess.contains_key(id) || m.frame.m.sess.is_empty()) else {
             return;
         };
-        m.reading = true;
+        let request = Rc::new(());
+        m.reading = Rc::downgrade(&request);
         let session = id.clone();
         self.bg_client(
             cx,
@@ -1690,8 +1690,9 @@ impl Workspace {
             },
             move |this, lines, _| {
                 let m = &mut this.mission;
-                m.reading = false;
-                if m.screen_for.as_deref() != Some(id.as_str()) {
+                if !m.reading.ptr_eq(&Rc::downgrade(&request))
+                    || m.screen_for.as_deref() != Some(id.as_str())
+                {
                     return;
                 }
                 m.screen = lines.map_err(|e| {

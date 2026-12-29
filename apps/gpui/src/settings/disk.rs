@@ -138,6 +138,7 @@ pub struct State {
     folder: Option<FolderRow>,
     /// The count that runs.
     counting: Option<Arc<Run>>,
+    progress_timer: Option<gpui::Task<()>>,
     /// "Removing N files (X)…" while a flush runs.
     flushing: Option<String>,
     /// "Removed N files, X." after a flush.
@@ -813,13 +814,35 @@ impl Workspace {
     /// does. A count that runs is not started again. `keep_error`: the error
     /// line of the flush before it stays.
     fn disk_count(&mut self, keep_error: bool, cx: &mut Context<Self>) {
-        let Some(s) = self.disk_state_mut() else {
+        let Some(settings) = self.settings.as_mut() else {
             return;
         };
+        let s = &mut settings.disk;
+        // The tab uses the final total. Only the open page shows progress.
+        if settings.tab == super::Tab::Disk {
+            s.progress_timer = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_millis(150)).await;
+                    let visible = this.update(cx, |view, cx| {
+                        let visible = view.settings.as_ref().is_some_and(|s| {
+                            s.tab == super::Tab::Disk && s.disk.counting.is_some()
+                        }) && !view.tab_away(super::Tab::Disk);
+                        if visible {
+                            cx.notify();
+                        }
+                        visible
+                    });
+                    if !matches!(visible, Ok(true)) {
+                        break;
+                    }
+                }
+            }));
+        }
         if s.counting.is_some() {
             return;
         }
         let run = Arc::new(Run::default());
+        let current = run.clone();
         s.counting = Some(run.clone());
         self.bg_client(
             cx,
@@ -846,6 +869,11 @@ impl Workspace {
                 let Some(s) = this.disk_state_mut() else {
                     return;
                 };
+                // Settings may have closed and started a new count.
+                if !s.counting.as_ref().is_some_and(|r| Arc::ptr_eq(r, &current)) {
+                    return;
+                }
+                s.progress_timer = None;
                 s.counting = None;
                 s.folder = folder;
                 match loaded {
@@ -875,27 +903,6 @@ impl Workspace {
                 }
             },
         );
-        // The running totals show again each 150 ms until the count ends.
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(150))
-                    .await;
-                let on = this
-                    .update(cx, |view, cx| {
-                        let on = view.disk_state().is_some_and(|s| s.counting.is_some());
-                        if on {
-                            cx.notify();
-                        }
-                        on
-                    })
-                    .unwrap_or(false);
-                if !on {
-                    break;
-                }
-            }
-        })
-        .detach();
     }
 
     /// The page has no text field.
