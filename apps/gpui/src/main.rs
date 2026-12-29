@@ -19,6 +19,7 @@ mod prompt;
 mod screen;
 mod settings;
 mod side;
+mod slider;
 mod store;
 mod theme;
 mod timeset;
@@ -95,6 +96,7 @@ pub struct Workspace {
     input_focus: Option<String>,
     /// Tab moved the keys: the field that takes them selects its text.
     input_tabbed: bool,
+    sliders: slider::Sliders,
     /// The field the window's focus was on at the last frame.
     input_real: Option<String>,
     /// Where the keys were before a palette or a rename took them.
@@ -127,8 +129,6 @@ pub struct Workspace {
     menu_now: String,
     glass_set: Option<u8>,
     /// The Glass slider's track on screen, and a drag on it.
-    slider_at: Option<Bounds<Pixels>>,
-    slider_drag: bool,
     /// The picture under the glass, for the theme it was drawn for.
     ground: std::cell::RefCell<Option<(String, std::sync::Arc<Image>)>>,
     /// How many theme overrides "Apply app theme to workspace" cleared.
@@ -188,8 +188,6 @@ pub struct Workspace {
     /// The opacity dialog: the project and the percent under the slider.
     /// Then where its track stands, and whether the pointer drags it.
     opacity: Option<(String, u8)>,
-    opacity_at: Option<Bounds<Pixels>>,
-    opacity_drag: bool,
     /// The open workspace, the New and Edit dialog, and whether the last
     /// run's workspace was opened again.
     workspace: Option<workspace::Doc>,
@@ -400,6 +398,7 @@ impl Workspace {
             inputs: HashMap::new(),
             input_focus: None,
             input_tabbed: false,
+            sliders: slider::Sliders::new(cx),
             input_real: None,
             back: (Keys::Terminal, None),
             tokens: app.as_ref().map_or(theme::HARBOR, theme::tokens),
@@ -421,8 +420,6 @@ impl Workspace {
             menu_set: look.menu_layout.clone(),
             menu_now,
             glass_set: look.glass,
-            slider_at: None,
-            slider_drag: false,
             ground: Default::default(),
             themes_cleared: None,
             info: None,
@@ -448,8 +445,6 @@ impl Workspace {
             skipper_wanted: None,
             add_to_fleet: None,
             opacity: None,
-            opacity_at: None,
-            opacity_drag: false,
             pending_group: None,
             icons: HashMap::new(),
             tools,

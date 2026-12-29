@@ -299,13 +299,14 @@ impl Workspace {
         let live = self.live();
         let toggle_id = id.clone();
         let switch = self
-            .set_switch(format!("agent-on:{id}"), a.enabled, a.installed && !live)
-            .when(a.installed && !live, |d| {
-                d.on_click(cx.listener(move |this, _, _, cx| {
-                    this.toggle_agent(&toggle_id);
-                    cx.notify();
-                }))
-            })
+            .set_switch(
+                format!("agent-on:{id}"),
+                a.enabled,
+                (a.installed && !live).then(|| -> Box<dyn Fn(&mut Self, bool, &mut Context<Self>)> {
+                    Box::new(move |this, _, _| this.toggle_agent(&toggle_id))
+                }),
+                cx,
+            )
             .into_any_element();
         let name = if live {
             self.cell_text(a.id.clone())

@@ -669,21 +669,10 @@ impl Workspace {
         ));
     }
 
-    /// The pointer on the opacity slider.
-    pub fn opacity_drag_to(&mut self, at: Point<Pixels>) {
-        let (Some((_, percent)), Some(track)) = (&mut self.opacity, self.opacity_at) else {
-            return;
-        };
-        let part = f32::from(at.x - track.origin.x) / f32::from(track.size.width).max(1.);
-        let span = f32::from(100 - OPACITY_MIN);
-        *percent = OPACITY_MIN + (part.clamp(0., 1.) * span).round() as u8;
-    }
-
     fn opacity_submit(&mut self, cx: &mut Context<Self>) {
         let Some((project, percent)) = self.opacity.take() else {
             return;
         };
-        self.opacity_drag = false;
         // Hold the value until the project list comes back with it.
         if let Some(p) = self.projects.iter_mut().find(|p| p.name == project) {
             p.background_opacity = Some(percent);
@@ -696,52 +685,17 @@ impl Workspace {
     fn opacity_view(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let t = self.tokens;
         let (project, percent) = self.opacity.as_ref()?;
-        let part = f32::from(percent - OPACITY_MIN) / f32::from(100 - OPACITY_MIN);
-        let view = cx.entity();
         let row = div()
             .flex()
             .items_center()
             .gap(px(12.))
             .child(
                 div()
-                    .id("opacity-slider")
-                    .relative()
                     .flex_1()
                     .h(px(24.))
                     .flex()
                     .items_center()
-                    .cursor_pointer()
-                    .child(
-                        canvas(
-                            move |bounds: Bounds<Pixels>, _, cx| {
-                                view.update(cx, |this, _| this.opacity_at = Some(bounds));
-                            },
-                            |_, _, _, _| {},
-                        )
-                        .absolute()
-                        .size_full(),
-                    )
-                    .child(div().w_full().h(px(3.)).bg(rgb(t.rule_strong)))
-                    .child(
-                        div()
-                            .absolute()
-                            .top(px(5.))
-                            .left(gpui::relative(part))
-                            .ml(px(-14. * part))
-                            .size(px(14.))
-                            .rounded(px(7.))
-                            .border_2()
-                            .border_color(rgb(t.bg_panel))
-                            .bg(rgb(t.working)),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, e: &MouseDownEvent, _, cx| {
-                            this.opacity_drag = true;
-                            this.opacity_drag_to(e.position);
-                            cx.notify();
-                        }),
-                    ),
+                    .child(self.slider_el(crate::slider::Which::Opacity, true, cx)),
             )
             .child(
                 div()

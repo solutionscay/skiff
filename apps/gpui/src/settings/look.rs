@@ -3,9 +3,9 @@
 //! Glass. Each pick is saved in `client.toml` and shows at once, but for
 //! Menu, which the window reads when it opens.
 use gpui::{
-    AnyElement, Bounds, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, MouseDownEvent, ParentElement, Pixels, Point, SharedString,
-    StatefulInteractiveElement, Styled, canvas, div, prelude::FluentBuilder, px, rgb, svg,
+    AnyElement, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    Pixels, Point, SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
+    px, rgb, svg,
 };
 
 use super::kit::Col;
@@ -197,60 +197,13 @@ impl Workspace {
 
     /// The Glass row: a slider from 0 to 100 in steps of 5, and its value.
     fn look_glass_row(&self, cx: &Context<Self>) -> AnyElement {
-        let t = self.tokens;
         let level = self.glass_level();
-        let view = cx.entity();
-        let live = self.live();
         let slider = div()
-            .id("glass-slider")
-            .relative()
             .size_full()
             .px(px(12.))
             .flex()
             .items_center()
-            .when(!live, |d| d.cursor_pointer())
-            .child(
-                div()
-                    .relative()
-                    .w_full()
-                    .h(px(14.))
-                    .flex()
-                    .items_center()
-                    .child(
-                        // Where the track stands, for the pointer.
-                        canvas(
-                            move |bounds: Bounds<Pixels>, _, cx| {
-                                view.update(cx, |this, _| this.slider_at = Some(bounds));
-                            },
-                            |_, _, _, _| {},
-                        )
-                        .absolute()
-                        .size_full(),
-                    )
-                    .child(div().w_full().h(px(3.)).bg(rgb(t.rule_strong)))
-                    .child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left(gpui::relative(f32::from(level) / 100.))
-                            .ml(px(-7. * f32::from(level) / 100. * 2.))
-                            .size(px(14.))
-                            .rounded(px(7.))
-                            .border_2()
-                            .border_color(rgb(t.bg_panel))
-                            .bg(rgb(t.working)),
-                    ),
-            )
-            .when(!live, |d| {
-                d.on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, e: &MouseDownEvent, _, cx| {
-                        this.slider_drag = true;
-                        this.look_slide(e.position, cx);
-                        cx.notify();
-                    }),
-                )
-            })
+            .child(self.slider_el(crate::slider::Which::Glass, !self.live(), cx))
             .into_any_element();
         let words = if level == 0 {
             "Off".to_owned()
@@ -264,11 +217,11 @@ impl Workspace {
         .into_any_element()
     }
 
-    /// The pointer on the Glass slider: the level under it, in steps of 5.
-    pub fn look_slide(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(track) = self.slider_at else { return };
-        let part = f32::from(at.x - track.origin.x) / f32::from(track.size.width).max(1.);
-        let level = ((part.clamp(0., 1.) * 20.).round() * 5.) as u8;
+    /// The Glass slider moved: the level, in steps of 5.
+    pub fn look_slide(&mut self, level: u8, cx: &mut Context<Self>) {
+        if self.live() {
+            return;
+        }
         if self.glass_set == Some(level) {
             return;
         }

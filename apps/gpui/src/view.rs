@@ -1714,6 +1714,7 @@ fn num(n: usize, color: u32) -> impl IntoElement {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.inputs_sync(window, cx);
+        self.sliders_sync(window, cx);
         self.settle_modes();
         self.settle_theme();
         self.sync_preview(cx);
@@ -1802,16 +1803,8 @@ impl Render for Workspace {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
-                if e.dragging() && this.opacity_drag {
-                    this.opacity_drag_to(e.position);
-                    return cx.notify();
-                }
                 if e.dragging() && this.color_drag > 0 {
                     this.color_drag_to(e.position);
-                    return cx.notify();
-                }
-                if e.dragging() && this.slider_drag {
-                    this.look_slide(e.position, cx);
                     return cx.notify();
                 }
                 if e.dragging() && this.divider.is_some() {
@@ -1844,9 +1837,7 @@ impl Render for Workspace {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     this.dragging = None;
-                    this.slider_drag = false;
                     this.color_drag = 0;
-                    this.opacity_drag = false;
                     if this.divider.is_some() {
                         this.drop_divider();
                         cx.notify();

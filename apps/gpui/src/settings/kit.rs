@@ -4,8 +4,9 @@
 //! pickers and fields. A page lists its columns once, so heads and rows
 //! stand on one grid.
 use gpui::{
+    base::{Button, Switch, SwitchThumb, SwitchTrack},
     AnyElement, AppContext, ClickEvent, Context, Div, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder, px, rgb, svg,
 };
 
@@ -290,19 +291,18 @@ impl Workspace {
     }
 
     /// `.ctl-btn`: a button 28px high. The caller adds `on_click`.
-    pub fn set_btn(&self, id: impl Into<SharedString>, word: &str, kind: Btn) -> Stateful<Div> {
+    pub fn set_btn(&self, id: impl Into<SharedString>, word: &str, kind: Btn) -> Button {
         let t = self.tokens;
         let hover = match kind {
             Btn::Go => rgb(crate::theme::mix(t.text, t.bg, 0.14)).into(),
             Btn::Danger => rgba_of(t.error, 0.14),
             Btn::Std => rgba_of(t.text, 0.14),
         };
-        div()
-            .id(id.into())
+        // A press leaves the keys where they are, and Tab goes from field to field.
+        Button::new(id.into())
+            .focusable(false)
             .h(px(28.))
             .flex_none()
-            .flex()
-            .items_center()
             .px(px(12.))
             .rounded(px(6.))
             .cursor_pointer()
@@ -320,16 +320,23 @@ impl Workspace {
             .child(word.to_owned())
     }
 
-    /// `.ctl-switch`: a switch that fills its cell. The caller adds `on_click` when it is enabled.
+    /// `.ctl-switch`: a switch that fills its cell. `toggle` takes the new
+    /// value; with none, the switch is off limits.
     pub fn set_switch(
         &self,
         id: impl Into<SharedString>,
         on: bool,
-        enabled: bool,
-    ) -> Stateful<Div> {
+        toggle: Option<Box<dyn Fn(&mut Self, bool, &mut Context<Self>)>>,
+        cx: &Context<Self>,
+    ) -> Switch {
         let t = self.tokens;
-        div()
-            .id(id.into())
+        let id: SharedString = id.into();
+        let enabled = toggle.is_some();
+        let view = cx.entity();
+        Switch::new(id.clone())
+            .checked(on)
+            .disabled(!enabled)
+            .tab_stop(false)
             .size_full()
             .flex()
             .items_center()
@@ -338,28 +345,37 @@ impl Workspace {
             .when(enabled, |d| {
                 d.cursor_pointer().hover(|s| s.bg(t.btn_fill()))
             })
+            .when_some(toggle, |d, toggle| {
+                d.on_change(move |next, _, _, cx| {
+                    view.update(cx, |this, cx| {
+                        toggle(this, next, cx);
+                        cx.notify();
+                    })
+                })
+            })
             .child(
-                div()
+                SwitchTrack::new(SharedString::from(format!("{id}:track")))
+                    .checked(on)
                     .w(px(28.))
                     .h(px(14.))
                     .flex_none()
                     .relative()
                     .rounded(px(6.))
                     .border_1()
-                    .border_color(rgb(if on { t.text } else { t.rule_strong }))
-                    .bg(if on {
-                        rgba_of(t.text, 0.25)
-                    } else {
-                        rgb(t.bg_deep).into()
+                    .border_color(rgb(t.rule_strong))
+                    .bg(rgb(t.bg_deep))
+                    .styles(|s| {
+                        s.checked(|s| s.border_color(rgb(t.text)).bg(rgba_of(t.text, 0.25)))
                     })
                     .child(
-                        div()
+                        SwitchThumb::new(on)
                             .absolute()
                             .top(px(2.))
-                            .left(px(if on { 16. } else { 2. }))
+                            .left(px(2.))
                             .size(px(8.))
                             .rounded(px(4.))
-                            .bg(rgb(if on { t.text } else { t.text_dim })),
+                            .bg(rgb(t.text_dim))
+                            .styles(|s| s.checked(|s| s.left(px(16.)).bg(rgb(t.text)))),
                     ),
             )
     }

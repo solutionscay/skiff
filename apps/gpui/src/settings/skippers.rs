@@ -1424,15 +1424,16 @@ impl Workspace {
                         .text_color(rgb(t.text_3))
                         .child(words)
                         .into_any_element(),
-                    self.set_switch("sk-continue", on, can_switch)
-                        .justify_end()
-                        .px(px(12.))
-                        .when(can_switch, |d| {
-                            d.on_click(cx.listener(move |this, _, _, cx| {
-                                this.skp_save(Edit::Continue(!on), cx);
-                                cx.notify();
-                            }))
-                        })
+                    self.set_switch(
+                        "sk-continue",
+                        on,
+                        can_switch.then(|| -> Box<dyn Fn(&mut Self, bool, &mut Context<Self>)> {
+                            Box::new(|this, next, cx| this.skp_save(Edit::Continue(next), cx))
+                        }),
+                        cx,
+                    )
+                    .justify_end()
+                    .px(px(12.))
                         .into_any_element(),
                 ],
             )
