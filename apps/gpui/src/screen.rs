@@ -17,8 +17,8 @@ use skiff_core::session::{Role, SessionInfo};
 
 use crate::theme::TermColors;
 
-/// The desktop terminal: 14px JetBrains Mono, line height 1.3.
-pub const FONT_SIZE: f32 = 14.;
+/// The desktop terminal: 13px JetBrains Mono, line height 1.3.
+pub const FONT_SIZE: f32 = 13.;
 /// The line height of a text size: 1.3 times it, on a whole pixel.
 pub fn line_of(size: f32) -> f32 {
     (size * 1.3).round()
@@ -54,8 +54,8 @@ pub struct Screen {
     pub requested: Option<GridSize>,
     pub exited: bool,
     pub wheel: f32,
-    /// This pane's own text size. `None`: the app's.
-    pub own_px: Option<f32>,
+    /// First visible column and row of a fixed grid, also used for pointer hits.
+    origin: (usize, usize),
     /// The text size and the cell width the pane is drawn with.
     pub px: f32,
     pub cell: Pixels,
@@ -138,14 +138,22 @@ fn flow_of(term: &Term<VoidListener>, size: GridSize) -> Flow {
     // More rows than the pane holds: the last ones show. At the top of
     // the scrollback, the first ones.
     if rows.len() > room {
-        let cut = rows.len() - room;
-        if offset > 0 && offset == g.history_size() as i32 {
-            rows.truncate(room);
-            lines.truncate(room);
+        let last = rows.len() - room;
+        let cut = if offset == 0 {
+            // A prompt can move up into earlier lines to edit them.
+            rows[..last]
+                .iter()
+                .position(|row| row.contains(&cursor))
+                .unwrap_or(last)
+        } else if offset == g.history_size() as i32 {
+            0
         } else {
-            rows.drain(..cut);
-            lines.drain(..cut);
-        }
+            last
+        };
+        rows.truncate(cut + room);
+        lines.truncate(cut + room);
+        rows.drain(..cut);
+        lines.drain(..cut);
     }
     let top = lines.first().copied().unwrap_or(top);
     let bottom = rows
@@ -173,6 +181,15 @@ fn blank(cell: &Cell) -> bool {
         && cell.zerowidth().is_none()
 }
 
+/// Scroll only when the cursor leaves the pane. On resize, expose as much
+/// of the grid as possible without leaving a blank strip at the far edge.
+fn follow(first: usize, cursor: usize, room: usize, total: usize) -> usize {
+    first
+        .min(cursor)
+        .max((cursor + 1).saturating_sub(room))
+        .min(total.saturating_sub(room))
+}
+
 impl Screen {
     pub fn new(info: SessionInfo) -> Self {
         let size = GridSize(info.cols, info.rows).usable();
@@ -185,9 +202,9 @@ impl Screen {
             requested: None,
             exited: false,
             wheel: 0.,
-            own_px: None,
+            origin: (0, 0),
             px: FONT_SIZE,
-            cell: px(8.4),
+            cell: px(FONT_SIZE * 0.6),
             timer: None,
             glass: None,
             found: Vec::new(),
@@ -295,8 +312,9 @@ impl Screen {
                 },
             };
         }
-        let x = (p.x / width).clamp(0., self.term.columns() as f32 - 0.001);
-        let y = ((p.y / px(self.line())) as usize).min(self.term.screen_lines() - 1);
+        let x = (p.x / width + self.origin.0 as f32).clamp(0., self.term.columns() as f32 - 0.001);
+        let y =
+            ((p.y / px(self.line())) as usize + self.origin.1).min(self.term.screen_lines() - 1);
         let side = if x.fract() < 0.5 {
             Side::Left
         } else {
@@ -325,6 +343,9 @@ impl Screen {
             .fit
             .filter(|_| !self.fixed())
             .map(|size| flow_of(&self.term, size));
+        if flow.is_some() {
+            self.origin = (0, 0);
+        }
         let found = self.found_on_screen(flow.as_ref());
         let mut found_at = 0;
         let content = self.term.renderable_content();
@@ -337,16 +358,31 @@ impl Screen {
                 .enumerate()
                 .flat_map(|(y, row)| row.iter().enumerate().map(move |(x, p)| (*p, x, y as i32)))
                 .collect(),
-            None => content
-                .display_iter
-                .map(|i| {
-                    (
-                        i.point,
-                        i.point.column.0,
-                        i.point.line.0 + content.display_offset as i32,
-                    )
-                })
-                .collect(),
+            None => {
+                let (left, top) = self.origin;
+                let cursor = content.cursor.point;
+                let (cols, rows) = self
+                    .fit
+                    .map_or((grid.columns(), grid.screen_lines()), |size| {
+                        (usize::from(size.0), usize::from(size.1))
+                    });
+                let left = follow(left, cursor.column.0, cols, grid.columns());
+                let top = follow(
+                    top,
+                    cursor.line.0.max(0) as usize,
+                    rows,
+                    grid.screen_lines(),
+                );
+                self.origin = (left, top);
+                content
+                    .display_iter
+                    .filter_map(|i| {
+                        let x = i.point.column.0.checked_sub(left)?;
+                        let y = i.point.line.0 + content.display_offset as i32 - top as i32;
+                        (x < cols && (0..rows as i32).contains(&y)).then_some((i.point, x, y))
+                    })
+                    .collect()
+            }
         };
         let height = px(line_of(text_px));
         // `minimumContrastRatio` of themes.ts: 7 on a light terminal, 4.5 on the glass.
@@ -712,6 +748,18 @@ mod tests {
         assert_eq!((term.columns(), term.screen_lines()), (80, 24));
         feed(&mut term, &mut parser, asked, b"\rok\x1b[?2026l", None);
         parser.stop_sync(&mut term);
+    }
+
+    #[test]
+    fn fixed_grid_follows_the_cursor_without_scaling() {
+        // A narrow split shows 30 of the 120 columns. Stay put until
+        // the cursor leaves it, then follow in either direction.
+        let left = follow(0, 119, 30, 120);
+        assert_eq!(left, 90);
+        assert_eq!(follow(left, 95, 30, 120), left);
+        assert_eq!(follow(left, 4, 30, 120), 4);
+        assert_eq!(follow(left, 119, 160, 120), 0);
+        assert_eq!(follow(0, 39, 1, 40), 39);
     }
 
     /// Live mode: a line longer than the pane wraps in the pane, to its last

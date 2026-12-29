@@ -198,7 +198,9 @@ pub fn label_of(action: &str) -> String {
 /// The key the person set for the action a menu names by its default key
 /// after Ctrl+Shift. `None`: the action has its default key.
 pub fn set_label(token: &str) -> Option<String> {
-    let (action, ..) = ACTIONS.iter().find(|(_, _, t)| *t == Some(token))?;
+    let (action, ..) = ACTIONS
+        .iter()
+        .find(|(name, _, t)| *name == token || *t == Some(token))?;
     keymap().set.contains(action).then(|| label_of(action))
 }
 
@@ -225,6 +227,22 @@ fn combo_of(e: &KeyDownEvent) -> Combo {
         alt: m.alt,
         key: key.to_owned(),
     }
+}
+
+/// The keymap has already translated overrides to their default strokes.
+/// GPUI may report Shift+= as "+" with no Shift flag.
+pub fn font_key(e: &KeyDownEvent) -> Option<(i32, bool)> {
+    let combo = combo_of(e);
+    if !combo.ctrl || !combo.shift {
+        return None;
+    }
+    let step = match combo.key.as_str() {
+        "=" => 1,
+        "-" => -1,
+        "0" => 0,
+        _ => return None,
+    };
+    Some((step, combo.alt))
 }
 
 fn event_of(c: &Combo, from: &KeyDownEvent) -> KeyDownEvent {

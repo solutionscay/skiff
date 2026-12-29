@@ -95,7 +95,7 @@ impl Workspace {
             ("View", "Focus the pane below".into(), crate::keys::label_of("focus-down")),
             ("View", "Focus mode: hide the list and bars. On a session or group row. From maximize it shows the view's panes again".into(), k("e")),
             ("View", "Maximize the focused pane, and hide the rest. On a session row only. Press again to go back".into(), k("enter")),
-            ("View", "Bigger text. On a session, its pane only".into(), k("=")),
+            ("View", "Bigger text. On a session, its pane only: a terminal with the keys, or a session row".into(), k("=")),
             ("View", "Smaller text. On a session, its pane only".into(), k("-")),
             ("View", "Reset text size. On a session, its pane goes back to the app size".into(), k("0")),
             ("View", "Bigger app text: every terminal".into(), crate::keys::label_of("app-font-bigger")),

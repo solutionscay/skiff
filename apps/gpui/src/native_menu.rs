@@ -482,7 +482,13 @@ impl Workspace {
                 } else {
                     app && !m.alt
                 };
-                if held && let Some(run) = open.hint(key) {
+                let hint = match (app && m.alt, key) {
+                    (true, "=") => Some("app-font-bigger"),
+                    (true, "-") => Some("app-font-smaller"),
+                    (true, "0") => Some("app-font-reset"),
+                    _ => held.then_some(key),
+                };
+                if let Some(run) = hint.and_then(|key| open.hint(key)) {
                     self.bar_run(run, window, cx);
                 }
             }

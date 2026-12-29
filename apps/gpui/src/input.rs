@@ -22,6 +22,13 @@ pub fn bind_keys(cx: &mut gpui::App) {
     ]);
 }
 
+pub struct ZoomBadge {
+    pub pane: Option<String>,
+    pub text: String,
+    // Replacing the badge cancels its timeout.
+    _timeout: gpui::Task<()>,
+}
+
 impl Workspace {
     /// Tab or Shift+Tab. With the keys on the window itself, Tab is a key as
     /// any other: the terminal, a menu, the palette or the F1 sheet has it.
@@ -273,23 +280,13 @@ impl Workspace {
         let m = k.modifiers;
         let key = key.to_owned();
         let plain = !m.control && !m.alt && !m.platform;
-        // Shift can change a key's character and leave the Shift flag off.
-        let sized = match key.as_str() {
-            "=" | "+" => Some(1),
-            "-" | "_" => Some(-1),
-            "0" | ")" => Some(0),
-            _ => None,
-        };
         if key == "f1" && plain {
             self.open_info(crate::menubar::Info::Keys);
         } else if key == "menu" && plain || key == "f10" && m.shift && !m.control {
             // The Menu key and Shift+F10: the menu of the highlighted row.
             self.row_menu_key();
-        } else if let Some(step) = sized.filter(|_| {
-            m.control
-                && (m.shift || key.len() == 1 && !key.as_bytes()[0].is_ascii_digit() || shortcut)
-        }) {
-            self.font_key(step, m.alt, cx);
+        } else if let Some((step, app)) = crate::keys::font_key(e) {
+            self.font_key(step, app, cx);
         } else if key == "f6" && !m.control && !m.alt && !m.platform {
             self.cycle_region();
         } else if m.control && !m.alt && key == "<" {
@@ -731,9 +728,6 @@ impl Workspace {
                 }
             }
             "l" => self.run(crate::ui::Act::Admiral, window, cx),
-            "=" => self.font_key(1, false, cx),
-            "-" => self.font_key(-1, false, cx),
-            "0" => self.font_key(0, false, cx),
             "r" => self.rename_key(),
             "k" => self.end_key(window, cx),
             "," | "<" => self.open_settings(cx),
@@ -747,43 +741,90 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Bigger, smaller or reset text. `app`: every terminal, and the size is
-    /// kept. Else the pane of the highlighted or focused session only.
+    fn font_id(&self, id: &str) -> String {
+        format!("{}:{id}", self.hosts.shown.as_deref().unwrap_or_default())
+    }
+
+    pub fn pane_font(&self, id: &str) -> f32 {
+        let offset = self.pane_fonts.get(&self.font_id(id)).copied().unwrap_or(0);
+        (self.font_px + f32::from(offset)).clamp(8., 28.)
+    }
+
+    /// A session row or terminal owns its offset. Every other target changes
+    /// the base size, as does an explicit app command anywhere.
     pub fn font_key(&mut self, step: i32, app: bool, cx: &mut Context<Self>) {
-        const DEFAULT: f32 = crate::screen::FONT_SIZE;
-        if app {
-            self.font_px = match step {
-                0 => DEFAULT,
-                s => (self.font_px + s as f32).clamp(8., 32.),
-            };
-            if !self.live() {
-                let size = (self.font_px != DEFAULT).then_some(self.font_px as u8);
-                self.bg(
-                    cx,
-                    move || skiff_core::config::set_font_size(size).map_err(|e| e.to_string()),
-                    |this, result, _| {
-                        if let Err(e) = result {
-                            this.error = Some(e);
-                        }
-                    },
-                );
+        let target = match self.keys {
+            Keys::Tree => self
+                .current
+                .as_deref()
+                .and_then(|row| row.strip_prefix("session:")),
+            Keys::Terminal => self.active.as_deref(),
+            _ => None,
+        };
+        let pane = target.filter(|_| !app).map(str::to_owned);
+        if let Some(id) = pane.as_deref() {
+            let key = self.font_id(id);
+            let size = (self.pane_font(id) + step as f32).clamp(8., 28.);
+            if step == 0 || size == self.font_px {
+                self.pane_fonts.remove(&key);
+            } else {
+                self.pane_fonts.insert(key, (size - self.font_px) as i8);
             }
-            return;
+            if let Ok(value) = serde_json::to_string(&self.pane_fonts) {
+                crate::store::set("pane_fonts", Some(&value));
+            }
+        } else {
+            self.font_px = if step == 0 {
+                crate::screen::FONT_SIZE
+            } else {
+                (self.font_px + step as f32).clamp(8., 28.)
+            };
+            if self.live() {
+                // Never write the desktop client's configuration.
+                crate::store::set("live_font_size", Some(&self.font_px.to_string()));
+            } else if !self.saving_font {
+                self.save_font(cx);
+            }
         }
-        let id = self
-            .current
+        let size = pane
             .as_deref()
-            .and_then(|c| c.strip_prefix("session:"))
-            .map(str::to_owned)
-            .or_else(|| self.active.clone());
-        let Some(i) = id.and_then(|id| self.find(&id)) else {
-            return;
-        };
-        let now = self.screens[i].own_px.unwrap_or(self.font_px);
-        self.screens[i].own_px = match step {
-            0 => None,
-            s => Some((now + s as f32).clamp(8., 32.)),
-        };
+            .map_or(self.font_px, |id| self.pane_font(id));
+        let percent = (100. * size / crate::screen::FONT_SIZE).round();
+        let scope = if pane.is_some() { "" } else { "App " };
+        self.zoom_badge = Some(ZoomBadge {
+            pane,
+            text: format!("{scope}{percent}%"),
+            _timeout: cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(1200))
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    this.zoom_badge = None;
+                    cx.notify();
+                });
+            }),
+        });
+        cx.notify();
+    }
+
+    /// A held key can change the size again before the config write finishes.
+    fn save_font(&mut self, cx: &mut Context<Self>) {
+        self.saving_font = true;
+        let px = self.font_px;
+        let size = (px != crate::screen::FONT_SIZE).then_some(px as u8);
+        self.bg(
+            cx,
+            move || skiff_core::config::set_font_size(size).map_err(|e| e.to_string()),
+            move |this, result, cx| {
+                this.saving_font = false;
+                if let Err(e) = result {
+                    this.error = Some(e);
+                }
+                if this.font_px != px {
+                    this.save_font(cx);
+                }
+            },
+        );
     }
 
     /// `landOn`: a row becomes the current one. A session opens and its

@@ -14,14 +14,12 @@ use crate::{
     Keys, Menu, Workspace,
     daemon::Command,
     icons,
-    screen::{GridSize, line_of},
+    screen::GridSize,
     tree::rgba_of,
 };
 
 /// The pane head; the terminal keeps 8px above and below, 16px at the sides.
 const HEAD: f32 = 40.;
-/// The least text size of a full-screen program that the pane makes fit.
-const FIT_MIN: f32 = 7.;
 
 impl Workspace {
     /// A count cell of the top bar: Waiting, the one lit cell, or Unread. A
@@ -238,6 +236,30 @@ impl Workspace {
             })
     }
 
+    fn zoom_badge(&self, pane: Option<&str>) -> Option<Div> {
+        let badge = self.zoom_badge.as_ref().filter(|b| b.pane.as_deref() == pane)?;
+        let t = self.tokens;
+        Some(
+            div()
+                .absolute()
+                .top(px(12.))
+                .w_full()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .bg(rgb(t.bg_raised))
+                        .border_1()
+                        .border_color(rgb(t.rule_strong))
+                        .px(px(10.))
+                        .py(px(4.))
+                        .font_family("JetBrains Mono")
+                        .text_size(px(12.))
+                        .child(badge.text.clone()),
+                ),
+        )
+    }
+
     fn pane(&self, i: usize, cx: &Context<Self>) -> AnyElement {
         let t = self.tokens;
         let s = &self.screens[i];
@@ -264,27 +286,12 @@ impl Workspace {
                     let live = this.live();
                     // The pane's own text size, else the app's, and its cell width.
                     let face = this.face.clone();
-                    let mut size = this.screens[i].own_px.unwrap_or(this.font_px);
+                    let size = this.pane_font(&surface_id);
                     let fonts = window.text_system();
-                    let advance = |size: f32| {
-                        fonts
-                            .ch_advance(fonts.resolve_font(&face), px(size))
-                            .unwrap_or(px(size * 0.6))
-                    };
+                    let width = fonts
+                        .ch_advance(fonts.resolve_font(&face), px(size))
+                        .unwrap_or(px(size * 0.6));
                     let screen = &mut this.screens[i];
-                    // A full-screen program in live mode keeps its grid. Its text
-                    // gets smaller until the grid fits the pane.
-                    let fixed = live && screen.fixed();
-                    if fixed {
-                        let (cols, rows) = screen.term_size();
-                        while size > FIT_MIN
-                            && (advance(size) * f32::from(cols) > bounds.size.width
-                                || px(line_of(size)) * f32::from(rows) > bounds.size.height)
-                        {
-                            size -= 0.5;
-                        }
-                    }
-                    let width = advance(size);
                     screen.bounds = bounds;
                     screen.px = size;
                     screen.cell = width;
@@ -292,8 +299,7 @@ impl Workspace {
                         ((bounds.size.width / width) as u16).max(2),
                         ((bounds.size.height / px(screen.line())) as u16).max(1),
                     );
-                    // The other programs: the pane wraps their lines at its own width.
-                    screen.fit = (live && !fixed).then_some(size);
+                    screen.fit = (live || screen.exited).then_some(size);
                     if !live && !screen.exited && screen.requested != Some(size) {
                         screen.term.resize(size);
                         screen.requested = Some(size);
@@ -574,6 +580,7 @@ impl Workspace {
                     .overflow_hidden()
                     .child(surface),
             )
+            .children(self.zoom_badge(Some(&id)))
             // The focused pane: a 2px line in the project color. A pane that waits: amber.
             .when_some(line, |d, c| {
                 d.child(
@@ -1953,7 +1960,14 @@ impl Render for Workspace {
                                         .size_full()
                                         .object_fit(gpui::ObjectFit::Cover)
                                 }))
-                                .child(div().relative().size_full().child(area).children(find)),
+                                .child(
+                                    div()
+                                        .relative()
+                                        .size_full()
+                                        .child(area)
+                                        .children(self.zoom_badge(None))
+                                        .children(find),
+                                ),
                         )
                         // The Ledger, at the right of a Skipper's pane.
                         .children(ledger)

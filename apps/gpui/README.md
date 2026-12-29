@@ -70,7 +70,8 @@ The client attaches to the default socket, the one the desktop app uses
 (`$XDG_RUNTIME_DIR/skiff/skiffd.sock`). It drops any `SKIFF_SOCKET`,
 `SKIFF_REAL_STATE`, `SKIFF_CONFIG`, `SKIFF_STATE` and `SKIFF_LEDGER` that it
 inherits. When no daemon answers, it prints the socket and exits with
-status 1. It starts no daemon or watcher and writes no file.
+status 1. It starts no daemon or watcher. It saves text sizes in GPUI's
+local state.
 
 The window title is "Skiff live". The tree shows your projects from `projects.toml` (read only),
 the daemon's groups and live sessions, the Admiral above Projects, each
@@ -79,8 +80,8 @@ head. skiffd's `coordinator` and `skipper` marks identify them.
 
 The desktop app and this client share the PTYs:
 
-- It sends no resize. Each terminal keeps the size the daemon reports and
-  is clipped to the pane.
+- It sends no resize. Output wraps at the pane width. A full-screen
+  program keeps its grid. The pane follows the cursor at the chosen text size.
 - It drops terminal query replies.
 - It sends no seen mark. It does not create, end or rename sessions, and it
   does not save groups or start the Skiff agent. The + buttons, Projects ›,
@@ -185,8 +186,12 @@ The keys and the mouse follow the desktop app.
   desktop app's action names: `palette = "ctrl+alt+p"`. The menus and the
   F1 sheet show the keys that are set.
 - Ctrl+Shift+B goes back to the last session and Ctrl+Shift+L shows or
-  starts the Skiff agent. Ctrl+Shift+= and - change a pane's text size, and
-  Ctrl+Shift+0 resets it. With Alt, they change every terminal.
+  starts the Skiff agent.
+- View › Bigger text (Ctrl+Shift+= or Ctrl+Shift++), Smaller text
+  (Ctrl+Shift+-) and Reset text size (Ctrl+Shift+0) act on the terminal
+  or session row with the keys. Reset returns that pane to the app size.
+  On other rows, or with Alt, these keys change the app size. Each pane
+  keeps its offset. The default is 13 px. The range is 8 to 28 px.
 - Ctrl+Shift+comma, or the gear, opens Settings with the desktop app's
   eleven pages. Ctrl+Shift+Up and Down step the pages, and Esc closes it.
   A text field has a caret, a selection by keys and mouse, and cut, copy

@@ -146,6 +146,10 @@ pub struct Workspace {
     face: Font,
     /// The app's terminal text size, in px.
     font_px: f32,
+    saving_font: bool,
+    zoom_badge: Option<input::ZoomBadge>,
+    /// Each session's steps from the app size, by Host.
+    pane_fonts: HashMap<String, i8>,
     /// The session shown before this one, for Back.
     previous: Option<String>,
     /// Settings › Appearance: the time zone, the clock, the menu layout as
@@ -491,7 +495,16 @@ impl Workspace {
             themes: HashMap::new(),
             focus,
             face,
-            font_px: look.font_size.map_or(screen::FONT_SIZE, f32::from),
+            font_px: (launch.mode == launch::Mode::Live)
+                .then(|| store::get("live_font_size")?.parse::<u8>().ok())
+                .flatten()
+                .or(look.font_size)
+                .map_or(screen::FONT_SIZE, |size| size.clamp(8, 28) as f32),
+            saving_font: false,
+            zoom_badge: None,
+            pane_fonts: store::get("pane_fonts")
+                .and_then(|text| serde_json::from_str(&text).ok())
+                .unwrap_or_default(),
             previous: None,
             time_zone: look.time_zone.clone(),
             clock: look.clock.clone(),

@@ -146,8 +146,8 @@ pub enum Act {
     WorkspaceSaveAgain,
     /// The From branch of the New worktree dialog.
     PromptFrom(String),
-    /// Bigger (1), smaller (-1) or reset (0) app text: every terminal.
-    AppFont(i32),
+    /// Text size step and whether to always change the app size.
+    Font(i32, bool),
     /// Help › Report an issue: the issue page, in the browser.
     ReportIssue,
     /// Help › Open projects.toml: the file, in the system's app for it.
@@ -960,7 +960,7 @@ impl Workspace {
             },
             Act::SidebarView => self.skippers_view = !self.skippers_view,
             Act::Quit => cx.quit(),
-            Act::AppFont(step) => self.font_key(step, true, cx),
+            Act::Font(step, app) => self.font_key(step, app, cx),
             Act::ReportIssue => cx.open_url(ISSUES_URL),
             Act::OpenConfig => self.bg(
                 cx,
