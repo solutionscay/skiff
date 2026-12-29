@@ -61,6 +61,7 @@ const ICONS: &[(&str, &str, &str)] = &[
         GLYPH,
         r##"<rect x="2" y="3" width="12" height="10" fill="none" stroke="#000" stroke-width="1.6"/><path d="M4.5 6.5l2 1.5-2 1.5" fill="none" stroke="#000" stroke-width="1.4"/>"##,
     ),
+    ("view-pin", LUCIDE, r#"<path d="M8 3H16M9 3V10L6 15H18L15 10V3M12 15V21"/>"#),
     // State marks.
     (
         "waiting-on",

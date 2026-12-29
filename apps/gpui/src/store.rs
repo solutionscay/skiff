@@ -66,7 +66,7 @@ pub fn peek_owner(generate: impl FnOnce() -> String) -> String {
 
 /// Lock a stable sibling because write_atomic replaces the data file.
 /// Read after taking the lock, including for edits within a stored map.
-fn update(key: &str, change: impl FnOnce(Option<&str>) -> Result<Option<String>>) -> Result<()> {
+pub(crate) fn update(key: &str, change: impl FnOnce(Option<&str>) -> Result<Option<String>>) -> Result<()> {
     let path = file()?;
     // Live mode can create this folder before the private socket starts using it.
     fs::DirBuilder::new()

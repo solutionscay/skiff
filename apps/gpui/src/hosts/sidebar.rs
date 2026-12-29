@@ -29,6 +29,12 @@ impl Workspace {
         let ids = self.endpoints();
         let multi = ids.len() > 1;
         self.hosts.navigation.clear();
+        let mods = window.modifiers();
+        self.hosts.skippers.numbers = mods.shift && if cfg!(target_os = "macos") { mods.platform } else { mods.control };
+        let pins = self.pinned_section(cx);
+        if pins.is_some() && !multi {
+            list = list.mt(px(16.));
+        }
         for id in ids {
             let route = self.host_route(&id);
             let folded = multi && self.hosts.folded.contains(&id);
@@ -100,7 +106,7 @@ impl Workspace {
             .border_r_1()
             .border_color(rgb(t.rule))
             .child(self.view_tabs(cx))
-            .child(list)
+            .child(div().flex().flex_col().flex_1().min_h_0().children(pins).child(list))
             .children(self.selection_bar(cx))
     }
 

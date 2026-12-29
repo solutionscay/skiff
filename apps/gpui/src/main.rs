@@ -358,6 +358,7 @@ impl Workspace {
                     screen.requested = None;
                 }
             } else {
+                this.clear_skipper_press();
                 this.bar = None;
                 for screen in this.screens.iter_mut().chain(&mut this.tools) {
                     screen.follow_size();
@@ -373,7 +374,7 @@ impl Workspace {
                     .timer(std::time::Duration::from_millis(600))
                     .await;
                 let tick = this.update(cx, |view, cx| {
-                    if view.latency.tick() {
+                    if view.latency.tick() || view.pins_changed() {
                         cx.notify();
                     }
                     view.blink(cx);
@@ -590,7 +591,7 @@ impl Workspace {
             mode: launch.mode,
             selected_project: None,
             just_added: None,
-            skippers_view: false,
+            skippers_view: store::get("sidebar_view").as_deref() == Some("skippers"),
             agent_pick: None,
             admiral_wanted: false,
             errors,

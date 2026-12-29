@@ -1855,6 +1855,10 @@ fn num(n: usize, color: u32) -> impl IntoElement {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_pins();
+        if !self.skippers_view || self.modes_on() || self.mission.open || self.settings.is_some() {
+            self.clear_skipper_press();
+        }
         self.restore_initial_place();
         self.inputs_sync(window, cx);
         self.sliders_sync(window, cx);
@@ -2000,7 +2004,22 @@ impl Render for Workspace {
                 }),
             )
             .on_key_down(cx.listener(Self::key))
+            .on_modifiers_changed(cx.listener(|this, _, _, cx| {
+                if this.skippers_view { cx.notify(); }
+            }))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                if this.clear_skipper_press() { cx.notify(); }
+            }))
+            .capture_any_mouse_up(cx.listener(|this, e: &MouseUpEvent, _, cx| {
+                if e.button == MouseButton::Left && this.release_skipper(e.position, cx) {
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
+                if this.move_skipper_pointer(e) {
+                    return cx.notify();
+                }
                 if e.dragging() && this.color_drag > 0 {
                     this.color_drag_to(e.position);
                     return cx.notify();
@@ -2131,5 +2150,6 @@ impl Render for Workspace {
             .children(self.daemon_overlay(window, cx))
             .children(edges)
             .child(self.tips_layer())
+            .children(self.skipper_ghost())
     }
 }

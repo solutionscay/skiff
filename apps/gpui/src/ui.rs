@@ -138,6 +138,8 @@ pub enum Act {
     FleetRemove(String, Option<String>),
     /// Show or start the Skipper of a project name or `fleet:<name>`, and stop it after a confirm.
     SkipperStart(String),
+    Pin(crate::side::skippers::Pin, bool),
+    RemotePin(u64, String, Vec<skiff_client::fleet::Taken>),
     /// Avatar…: the faces and colors of the Skipper of a project name or `fleet:<name>`.
     Avatar(String),
     Watch(String, bool),
@@ -885,13 +887,15 @@ impl Workspace {
             Act::Host(id, generation, action) => self.host_action(id, generation, action, cx),
             Act::Selection(action, batch) => self.run_selection(action, *batch),
             Act::Key(key) => self.app_key(key, window, cx),
+            Act::Pin(pin, on) => self.set_pin(pin, on),
+            Act::RemotePin(route, scope, taken) => self.run_remote_pin(route, scope, taken, cx),
             Act::Rename(id) => self.start_rename(Renaming::Session(id)),
             Act::RenameGroup(id) => self.start_rename(Renaming::Group(id)),
             Act::ClosePane(id) => self.close_pane(&id),
             Act::RemoveFromGroup(id) => self.detach_row(&id),
             Act::AskEnd(id) => self.ask_end(&id),
             Act::End(id) => {
-                self.send(Command::Kill(vec![id]));
+                self.close_sessions(vec![id]);
             }
             Act::Ungroup(gid) => self.ungroup(&gid),
             Act::AskKillGroup(gid) => {
@@ -930,7 +934,7 @@ impl Workspace {
             Act::KillGroup(ids) => {
                 self.tree_selection = Default::default();
                 if !ids.is_empty() {
-                    self.send(Command::Kill(ids));
+                    self.close_sessions(ids);
                 }
             }
             Act::SplitMenu(id, dir) => self.split_menu(&id, dir, at),
@@ -1045,7 +1049,7 @@ impl Workspace {
                 }
                 None => self.open_crew(None),
             },
-            Act::SidebarView => self.skippers_view = !self.skippers_view,
+            Act::SidebarView => self.set_skippers_view(!self.skippers_view),
             Act::Quit => cx.quit(),
             Act::Font(step, app) => self.font_key(step, app, cx),
             Act::ToggleTrace => self.latency.toggle(),

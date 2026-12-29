@@ -23,7 +23,7 @@ pub struct Selection {
     anchor: Option<String>,
     /// The current project row anchors its keyboard menus.
     pub project_menu_at: std::rc::Rc<std::cell::Cell<Option<Point<Pixels>>>>,
-    reveal: std::cell::Cell<bool>,
+    pub(crate) reveal: std::cell::Cell<bool>,
 }
 
 impl Selection {
@@ -367,6 +367,7 @@ impl Workspace {
         self.tree_selection = Selection::default();
         self.send(Command::Selection(Box::new(Change {
             batch,
+            pins: Default::default(),
             edit: Edit::Drop(group, focus),
             cursor: self.current.clone(),
         })));
@@ -525,6 +526,7 @@ impl Workspace {
         };
         self.tree_selection = Selection::default();
         self.send(Command::Selection(Box::new(Change {
+            pins: self.close_pins(&batch.ids()),
             batch,
             edit,
             cursor: self.current.clone(),
@@ -540,6 +542,7 @@ enum Edit {
 }
 
 pub struct Change {
+    pins: crate::side::skippers::ClosePins,
     batch: Batch,
     edit: Edit,
     cursor: Option<String>,
@@ -595,7 +598,7 @@ impl Change {
             selected.push(s.ok_or_else(|| anyhow::anyhow!(i18n::tr("gpui.sessionChanged")))?);
         }
         if matches!(self.edit, Edit::End) {
-            return daemon::end_sessions(client, ids).await;
+            return daemon::end_sessions(client, ids, self.pins).await;
         }
         let groups = client.list_groups().await?;
         ensure!(

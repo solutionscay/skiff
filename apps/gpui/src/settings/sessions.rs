@@ -516,15 +516,16 @@ impl Workspace {
     /// Ends the sessions `kill`, then reads the list and the metrics again.
     fn ses_refresh(&mut self, kill: Vec<String>, cx: &mut Context<Self>) {
         let sunk = !kill.is_empty();
+        let pins = self.close_pins(&kill);
         self.bg_client(
             cx,
             move |client| async move {
                 let mut failed: Option<String> = None;
                 for id in &kill {
-                    if let Err(e) = client.kill(id).await
-                        && failed.is_none()
-                    {
-                        failed = Some(e.to_string());
+                    match client.kill(id).await {
+                        Ok(()) => pins.closed(id),
+                        Err(e) if failed.is_none() => failed = Some(e.to_string()),
+                        Err(_) => {}
                     }
                 }
                 let list: Result<Vec<SessionInfo>, String> =

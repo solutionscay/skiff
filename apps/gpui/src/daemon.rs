@@ -27,6 +27,7 @@ pub enum Command {
     Peek(Box<SessionSpec>, u64),
     /// End sessions: stop each process and drop it from the list.
     Kill(Vec<String>),
+    End(crate::side::skippers::ClosePins, Vec<String>),
     Selection(Box<crate::tree_selection::Change>),
     /// Give a session a name. An empty name clears it.
     Rename(String, String),
@@ -630,7 +631,8 @@ async fn run(
                 Ok(())
             }
             Command::Selection(change) => change.apply(&client, &tx).await,
-            Command::Kill(ids) => end_sessions(&client, ids).await,
+            Command::Kill(ids) => end_sessions(&client, ids, Default::default()).await,
+            Command::End(pins, ids) => end_sessions(&client, ids, pins).await,
             Command::Rename(id, name) => client.rename_session(&id, &name).await.map(|_| ()),
             Command::SaveGroup(group) => client.save_group(group).await.map(|_| ()),
             Command::DeleteGroup(id) => client.delete_group(&id).await,
@@ -712,14 +714,14 @@ async fn run(
 }
 
 /// Finish the confirmed list before changing project or fleet membership.
-pub(crate) async fn end_sessions(client: &Client, ids: Vec<String>) -> Result<()> {
+pub(crate) async fn end_sessions(client: &Client, ids: Vec<String>, pins: crate::side::skippers::ClosePins) -> Result<()> {
     let mut result = Ok(());
     for id in ids {
         // A session that ended by itself is gone already: no error.
-        if let Err(e) = client.kill(&id).await
-            && !e.to_string().contains("no such session")
-        {
-            result = Err(e);
+        match client.kill(&id).await {
+            Ok(()) => pins.closed(&id),
+            Err(e) if e.to_string().contains("no such session") => {}
+            Err(e) => result = Err(e),
         }
     }
     result

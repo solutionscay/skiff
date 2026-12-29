@@ -1201,10 +1201,11 @@ impl Workspace {
         }
         let name = name.to_owned();
         let project = name.clone();
+        let pins = self.close_pins(&ids);
         self.bg_client(
             cx,
             move |client| async move {
-                crate::daemon::end_sessions(&client, ids).await?;
+                crate::daemon::end_sessions(&client, ids, pins).await?;
                 if remove {
                     skiff_core::config::remove_project(&project)
                 } else {

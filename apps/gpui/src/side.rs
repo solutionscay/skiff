@@ -27,6 +27,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 pub(crate) mod folders;
+pub(crate) mod skippers;
 
 const WATCH_GRACE: Duration = Duration::from_secs(5);
 const WATCH: u32 = 0x3fd0b4; // --watch
@@ -190,7 +191,7 @@ impl Workspace {
                         }),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.skippers_view = skippers;
+                    this.set_skippers_view(skippers);
                     cx.notify();
                 }))
         };
@@ -613,6 +614,7 @@ impl Workspace {
                     return None;
                 }
                 if let Some(doc) = &self.workspace
+                    && !self.hosts.skippers.pinned(&self.hosts.shown, Some(scope))
                     && !scope
                         .strip_prefix("fleet:")
                         .is_some_and(|f| doc.profile.fleets.iter().any(|n| n == f))
@@ -643,6 +645,10 @@ impl Workspace {
         // A roved tree key may have no row in this view. Fall back to the focused session.
         let listed = |key: &str| {
             key == AGENT_KEY && self.admiral().is_none()
+                || key.starts_with("pin:") && self.hosts.skippers.pins.iter().any(|pin| {
+                    pin.0 == self.hosts.shown && skippers::row_key(pin, None) == key
+                        && pin.1.as_deref().is_some_and(|s| self.skipper_of(s).is_none())
+                })
                 || key.strip_prefix("session:").is_some_and(|id| {
                     self.admiral()
                         .is_some_and(|i| self.screens[i].info.id == id)
@@ -662,34 +668,20 @@ impl Workspace {
             self.current = Some(key);
         }
         let mut rows = Vec::new();
-        if !self.remote() || self.connection.admiral_folder || self.admiral().is_some() {
-            rows.push(self.skipper_row(Crew::Admiral, self.admiral(), None, cx));
+        let host = &self.hosts.shown;
+        let pins = &self.hosts.skippers;
+        if !pins.pinned(host, None)
+            && (!self.remote() || self.connection.admiral_folder || self.admiral().is_some())
+        {
+            rows.push(self.skipper_row((host.clone(), None), self.admiral(), false, 0, cx));
         }
-        let live: Vec<_> = self.visible_skippers().collect();
-        let mut remaining: HashMap<_, _> = live.iter().map(|&(i, scope)| (scope, i)).collect();
-        let mut append = |scope: &str| {
-            if let Some(i) = remaining.remove(scope) {
-                let who = if scope.starts_with("fleet:") {
-                    Crew::Fleet
-                } else {
-                    Crew::Project
-                };
-                rows.push(self.skipper_row(who, Some(i), Some(scope), cx));
+        let mut number = pins.pins.iter().filter(|p| p.1.is_some()).count();
+        for scope in self.skipper_scopes(false) {
+            if !pins.pinned(host, Some(&scope)) {
+                number += 1;
+                let i = self.skipper_of(&scope);
+                rows.push(self.skipper_row((host.clone(), Some(scope)), i, false, number, cx));
             }
-        };
-        for scope in &self.skippers_order {
-            append(scope);
-        }
-        for (fleet, projects) in self.tree_sections() {
-            if let Some(fleet) = fleet {
-                append(&format!("fleet:{fleet}"));
-            }
-            for i in projects {
-                append(&self.projects[i].name);
-            }
-        }
-        for (_, scope) in live {
-            append(scope);
         }
         rows
     }
@@ -702,7 +694,7 @@ impl Workspace {
     ) -> (String, Option<&'static str>, u32, bool) {
         let t = self.tokens;
         let Some(s) = s else {
-            return (i18n::tr("skipper.notRunning").into(), None, t.text_dim, false);
+            return (i18n::tr("skippers.wordOff").into(), None, t.text_dim, false);
         };
         let exited = s.state == SessionState::Done || s.agent_exit.is_some();
         let waits = self.skipper_counts(owner).0;
@@ -725,23 +717,33 @@ impl Workspace {
     /// with the agent icon, the work, and the state word.
     fn skipper_row(
         &self,
-        who: Crew,
+        pin: skippers::Pin,
         i: Option<usize>,
-        scope: Option<&str>,
+        pinned: bool,
+        number: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.tokens;
-        let s = i.map(|i| &self.screens[i].info);
-        let key = match s {
-            Some(s) => format!("session:{}", s.id),
-            None => AGENT_KEY.to_owned(),
+        let scope = pin.1.as_deref();
+        let away = self.host_route(&pin.0).is_none();
+        let offline = pinned && self.pin_status(&pin).is_some();
+        let who = match scope {
+            None => Crew::Admiral,
+            Some(s) if s.starts_with("fleet:") => Crew::Fleet,
+            _ => Crew::Project,
         };
-        self.note_row(&key);
-        let current = self.current.as_deref() == Some(key.as_str());
-        let ringed = self.ringed(&key);
-        let on_screen = s.is_some_and(|s| self.on_screen(&s.id));
-        let waiting = s.is_some_and(|s| s.state == SessionState::Waiting);
+        let s = i.map(|i| &self.screens[i].info);
+        let key = skippers::row_key(&pin, s.map(|s| s.id.as_str()));
+        if !pinned {
+            self.note_row(&key);
+        }
+        let focused = !self.hosts.background && !away;
+        let current = focused && self.current.as_deref() == Some(key.as_str());
+        let ringed = focused && self.ringed(&key);
+        let on_screen = focused && s.is_some_and(|s| self.on_screen(&s.id));
+        let waiting = !offline && s.is_some_and(|s| s.state == SessionState::Waiting);
         let name = match (who, scope) {
+            (Crew::Admiral, _) if away => "Admiral".into(),
             (Crew::Admiral, _) => self.main_name.clone(),
             (Crew::Fleet, Some(scope)) => scope.trim_start_matches("fleet:").to_owned(),
             (_, scope) => scope.unwrap_or_default().to_owned(),
@@ -754,6 +756,7 @@ impl Workspace {
         };
         // Admiral owns the grand rows. A program message comes after open work.
         let latest = match s {
+            None if pinned => String::new(),
             None => self.start_line(),
             Some(s) => {
                 let msg = s
@@ -771,10 +774,13 @@ impl Workspace {
                     .unwrap_or_else(|| Self::agent_name(s))
             }
         };
-        let (word, mark, word_color, strong) = self.state_word(s, scope.unwrap_or("grand"));
+        let (word, mark, word_color, strong) = match self.pin_status(&pin) {
+            Some(status) => (status.to_owned(), None, t.text_dim, false),
+            None => self.state_word(s, scope.unwrap_or("grand")),
+        };
         let mut row = div()
-            .id(SharedString::from(format!("sk:{key}")))
-            .map(|d| self.row_a11y(d, &key, Self::row_label(&name, &latest, &word), None))
+            .id(SharedString::from(format!("sk:{pin:?}")))
+            .when(focused, |d| self.row_a11y(d, &key, Self::row_label(&name, &latest, &word), None))
             .h(px(80.))
             .flex_none()
             .flex()
@@ -811,11 +817,25 @@ impl Workspace {
         } else {
             row.hover(|st| st.bg(t.hover()))
         };
-        let id = s.map(|s| s.id.clone());
-        let menu_id = id.clone();
+        let life = if offline { Life::Asleep } else { Life::of_session(s.map(|s| s.state)) };
+        let mut spec = self.face_spec(scope, 48., life);
+        if away {
+            let choice = self.avatar_on(pin.0.as_deref(), scope.unwrap_or_default());
+            spec.seed = choice.as_ref().map(|c| c.0);
+            spec.color = crate::face::avatar_color(scope.unwrap_or("Admiral"), choice.as_ref().and_then(|c| c.1.as_deref()), None);
+        }
+        let host = (pinned && !self.hosts.known.is_empty()).then(|| self.host_label(pin.0.as_deref()));
+        let row = row.when(offline, |d| d.opacity(0.45));
+        let row = self.skipper_gesture(row, &pin, pinned, &name, cx);
         self.selection_cursor(row, current)
             .when(ringed, |d| d.border_t_1().border_b_1())
-            .child(self.face_as(scope, 48., Life::of_session(s.map(|s| s.state))))
+            .child(div().size(px(48.)).flex_none().relative().child(motion::picture(spec, 48.)))
+            .when(self.hosts.skippers.numbers && scope.is_some() && number <= 9, |d| {
+                d.child(div().absolute().left(px(44.)).bottom(px(14.)).min_w(px(16.)).px(px(3.))
+                    .border_1().border_color(rgb(t.rule_strong)).bg(rgb(t.bg_raised))
+                    .font_family("JetBrains Mono").text_size(px(11.)).line_height(px(14.)).text_color(rgb(t.text))
+                    .child(number.to_string()))
+            })
             .child(
                 div()
                     .flex_1()
@@ -839,13 +859,13 @@ impl Workspace {
                                     .text_color(rgb(t.text))
                                     .child(name),
                             )
-                            .child(
+                            .when(s.is_some() || !pinned, |d| d.child(
                                 svg()
                                     .path(icons::path(kind))
                                     .size(px(14.))
                                     .flex_none()
                                     .text_color(rgb(t.ink(icons::agent_color(kind)))),
-                            )
+                            ))
                             .when(who == Crew::Fleet, |d| {
                                 d.child(
                                     div()
@@ -854,7 +874,13 @@ impl Workspace {
                                         .text_color(rgb(t.text_dim))
                                         .child(i18n::tr("mission.fleet")),
                                 )
-                            }),
+                            })
+                            .children(host.map(|label| {
+                                div().flex().flex_1().min_w(px(12.)).items_center().justify_end().gap(px(4.))
+                                    .text_size(px(11.)).text_color(rgb(t.text_dim))
+                                    .child(svg().path(icons::path(if pin.0.is_some() { "host-remote" } else { "host" })).size(px(12.)).flex_none())
+                                    .child(div().min_w_0().truncate().child(label))
+                            })),
                     )
                     .when(!latest.is_empty(), |d| {
                         d.child(
@@ -885,18 +911,8 @@ impl Workspace {
                             .child(word),
                     ),
             )
-            .on_mouse_down(
-                gpui::MouseButton::Right,
-                cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
-                    if let Some(id) = &menu_id {
-                        this.row_menu(id, e.position);
-                        cx.notify();
-                    }
-                }),
-            )
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.tree_selection = Default::default();
-                this.open_crew(id.as_deref());
+                this.open_skipper_row(&pin, cx);
                 window.focus(&this.focus, cx);
                 cx.notify();
             }))

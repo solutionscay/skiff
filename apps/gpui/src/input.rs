@@ -136,6 +136,11 @@ impl Workspace {
             m.control && m.shift
         };
         let key = k.key.to_ascii_lowercase();
+        if key == "escape" && self.cancel_skipper_drag() {
+            window.prevent_default();
+            cx.stop_propagation();
+            return cx.notify();
+        }
         // Esc cancels a row in the air: nothing moves.
         if key == "escape" && cx.has_active_drag() {
             cx.stop_active_drag(window);
@@ -369,9 +374,17 @@ impl Workspace {
             self.open_settings(cx);
         } else if let Some(n) = project_digit(&key).filter(|_| {
             // Shift can change the digit's character and leave the Shift flag off.
-            !m.alt && (shortcut || m.control && "!@#$%^&*(".contains(key.as_str()))
+            if cfg!(target_os = "macos") && self.skippers_view {
+                m.platform && m.alt && !m.shift
+            } else {
+                !m.alt && (shortcut || m.control && "!@#$%^&*(".contains(key.as_str()))
+            }
         }) {
-            self.pick_project(n);
+            if self.skippers_view {
+                self.pick_skipper(n, cx);
+            } else {
+                self.pick_project(n);
+            }
         } else if cfg!(target_os = "macos") && shortcut && !m.shift && !m.alt
             && matches!(key.as_str(), "c" | "v" | "q")
         {
@@ -393,7 +406,7 @@ impl Workspace {
                 (true, "left" | "right" | "up" | "down") if self.maximized.is_some() => {}
                 (true, "left" | "right" | "up" | "down") => self.focus_beside(&key),
                 // The side panel's two views: the tree and the Skippers list.
-                (true, "s") => self.skippers_view = !self.skippers_view,
+                (true, "s") => self.set_skippers_view(!self.skippers_view),
                 _ if self.keys == Keys::Terminal => {
                     self.terminal_key(k, cx);
                     redraw = false;
@@ -600,6 +613,14 @@ impl Workspace {
                 "left" if plain => self.fold_current(Some(false), cx),
                 "escape" if plain => self.close_preview(),
                 _ => {}
+            }
+            return true;
+        }
+        if self.skippers_view && row.starts_with("pin:") {
+            if key == "enter" && let Some(pin) = self.hosts.skippers.pins.iter()
+                .find(|p| crate::side::skippers::row_key(p, None) == row).cloned()
+            {
+                self.open_skipper_row(&pin, cx);
             }
             return true;
         }
@@ -980,6 +1001,13 @@ impl Workspace {
         let (route, key) = &rows[next];
         if self.focus_route(*route) {
             self.land_on(key);
+            if self.skippers_view {
+                if let Some(&i) = self.hosts.skippers.navigation.get(next) {
+                    self.hosts.skippers.scroll.scroll_to_item(i);
+                } else {
+                    self.tree_selection.reveal.set(true);
+                }
+            }
         }
     }
 
@@ -1033,21 +1061,6 @@ impl Workspace {
     /// keys go to the project row.
     fn pick_project(&mut self, n: usize) {
         let rows = self.rows.borrow().clone();
-        if self.skippers_view {
-            // Number the visible project and fleet Skippers in list order.
-            if let Some(id) = rows
-                .iter()
-                .filter_map(|key| key.strip_prefix("session:"))
-                .filter(|id| {
-                    self.find(id)
-                        .is_some_and(|i| Self::skipper_scope(&self.screens[i].info).is_some())
-                })
-                .nth(n - 1)
-            {
-                self.open_crew(Some(id));
-            }
-            return;
-        }
         let Some(at) = rows
             .iter()
             .enumerate()

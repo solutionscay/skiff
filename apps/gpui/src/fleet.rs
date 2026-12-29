@@ -724,6 +724,7 @@ impl Workspace {
                     if this.folds.remove(&section_key(Some(&old))) {
                         this.folds.insert(section_key(Some(&name)));
                     }
+                    this.rename_pin(&old, &name);
                     this.rename_workspace_fleet(&old, &name);
                     this.send(crate::daemon::Command::Projects);
                 }
@@ -1035,9 +1036,10 @@ impl Workspace {
                 if current != confirmed {
                     self.error = Some(i18n::tr("gpui.fleetSkipperChanged").into());
                 } else if let Some(id) = confirmed {
+                    let pins = self.close_pins(std::slice::from_ref(&id));
                     self.bg_client(
                         cx,
-                        move |client| async move { client.kill(&id).await },
+                        move |client| async move { client.kill(&id).await.map(|_| pins.closed(&id)) },
                         move |this, stopped, cx| match stopped {
                             Ok(()) if !this.remote() => this.dissolve_fleet(&fleet, cx),
                             Err(e) => this.error = Some(e.to_string()),

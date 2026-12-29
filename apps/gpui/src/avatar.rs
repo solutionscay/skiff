@@ -275,7 +275,7 @@ impl RenderOnce for Panel {
 impl Workspace {
     /// The face of `scope` on `host`: its choice, else on a remote Host a
     /// seed from the Host and the scope. `None`: this computer.
-    fn avatar_on(&self, host: Option<&str>, scope: &str) -> Option<Choice> {
+    pub(crate) fn avatar_on(&self, host: Option<&str>, scope: &str) -> Option<Choice> {
         let Some(host) = host else {
             return self.avatars.get(scope).cloned();
         };

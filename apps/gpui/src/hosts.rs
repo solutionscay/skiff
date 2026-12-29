@@ -109,6 +109,7 @@ pub enum Page {
 }
 
 pub struct State {
+    pub skippers: crate::side::skippers::List,
     pub(crate) restart: restart::State,
     /// The Hosts of `hosts.toml`, as last read.
     pub known: Vec<KnownHost>,
@@ -156,6 +157,7 @@ impl State {
         }
         Self {
             restart: Default::default(),
+            skippers: crate::side::skippers::List::load(),
             known: Vec::new(),
             stamp: None,
             shown: None,
@@ -313,6 +315,7 @@ impl Workspace {
             }
         };
         self.hosts.known = file.hosts;
+        self.prune_pins();
         if first {
             let ids: Vec<Option<String>> =
                 std::fs::read(self.hosts.file.with_file_name("connected-hosts.json"))

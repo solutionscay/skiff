@@ -115,10 +115,14 @@ impl Workspace {
 
     /// Loose projects first, then fleets in order of their first visible project.
     pub(super) fn tree_sections(&self) -> Vec<(Option<String>, Vec<usize>)> {
+        self.project_sections(false)
+    }
+
+    pub(crate) fn project_sections(&self, all: bool) -> Vec<(Option<String>, Vec<usize>)> {
         let mut sections: Vec<(Option<String>, Vec<usize>)> = vec![(None, Vec::new())];
         for (i, p) in self.projects.iter().enumerate() {
             // A workspace shows some projects.
-            if !self.shows(p) {
+            if !all && !self.shows(p) {
                 continue;
             }
             match &p.fleet {

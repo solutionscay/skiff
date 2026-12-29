@@ -624,6 +624,9 @@ impl Workspace {
             return;
         };
         let at = point(px(36.), px(200.));
+        if self.skippers_view && self.skipper_menu_key(&row, at) {
+            return;
+        }
         if let Some(name) = row.strip_prefix("project:") {
             self.project_menu(name, self.tree_selection.project_menu_at.get().unwrap_or(at));
         } else if let Some((project, path)) = self.projects.iter().find_map(|p| {
