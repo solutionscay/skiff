@@ -77,7 +77,7 @@ Closing and reopening the window alone reconnects to the running sessions.
 target/debug/skiff-gpui --live
 ```
 
-The "Skiff live" window connects to the running desktop daemon at
+In live mode, the client connects to the running desktop daemon at
 `$XDG_RUNTIME_DIR/skiff/skiffd.sock` on Linux. If the socket does not
 answer, the client prints the path and exits with status 1. It ignores
 inherited `SKIFF_SOCKET`, `SKIFF_REAL_STATE`, `SKIFF_CONFIG`, `SKIFF_STATE`

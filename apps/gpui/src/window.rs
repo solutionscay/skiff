@@ -6,10 +6,9 @@
 //! minimize, maximize and close in the system's order.
 use crate::i18n;
 use gpui::{
-    AnyElement, ClickEvent, Context, CursorStyle, Decorations, FontWeight, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, ParentElement, ResizeEdge,
-    StatefulInteractiveElement, Styled, Window, WindowButton, base::Button, deferred, div,
-    prelude::FluentBuilder, px, rgb, svg,
+    AnyElement, ClickEvent, Context, CursorStyle, Decorations, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, ParentElement, ResizeEdge, StatefulInteractiveElement, Styled,
+    Window, WindowButton, base::Button, deferred, div, prelude::FluentBuilder, px, rgb, svg,
 };
 
 use crate::{Workspace, icons};
@@ -211,17 +210,7 @@ impl Workspace {
                     window.show_window_menu(e.position);
                 })
                 .child(side(left))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .px(px(12.))
-                        .truncate()
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(t.text_2))
-                        .child(if self.live() { "Skiff live" } else { "Skiff" }),
-                )
+                .child(div().flex_1().min_w_0().h_full())
                 .when(header, |d| {
                     d.child(
                         self.tip(

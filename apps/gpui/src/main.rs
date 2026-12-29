@@ -1708,7 +1708,7 @@ fn main() -> anyhow::Result<()> {
                         cx,
                     ))),
                     titlebar: Some(TitlebarOptions {
-                        title: Some(if live { "Skiff live" } else { "Skiff" }.into()),
+                        title: Some("Skiff".into()),
                         ..Default::default()
                     }),
                     // The system's own title bar and edges where it has them. Where
