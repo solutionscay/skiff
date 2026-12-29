@@ -9,8 +9,15 @@ use gpui::{
 };
 use skiff_core::{config, open::Plan, project::AgentInfo, tasks::TaskType};
 
-use super::kit::{Btn, Col};
-use crate::{Workspace, daemon::Command};
+use super::{
+    Tab,
+    kit::{Btn, Col},
+};
+use crate::{
+    Workspace,
+    daemon::Command,
+    ui::{Act, Confirm},
+};
 
 /// `.g-tasks`: type, agent, model, instructions, the row's buttons.
 const COLS: [Col; 5] = [
@@ -31,14 +38,16 @@ const NEW: &str = "set.tasks.new";
 const BAD_NAME: &str = "Use lowercase letters, digits and -, as in code-review.";
 const BAD_MODEL: &str = "A model is one word, as in opus.";
 
-/// The task types with their file sizes, and the Skipper's agent.
-type Read = Result<(Vec<TaskType>, Option<String>), String>;
+/// Keep the saved row with its preview. A preview can omit an invalid model.
+type Row = (TaskType, config::TaskRow);
+
+type Read = Result<(Vec<Row>, Option<String>), String>;
 
 /// What the page keeps while Settings is open.
 #[derive(Default)]
 pub struct State {
     /// `[skiff_agent.tasks]` in file order. None until the first read ends.
-    tasks: Option<Vec<TaskType>>,
+    tasks: Option<Vec<Row>>,
     /// `[skiff_agent] agent`: a new task type starts with it.
     agent: Option<String>,
     /// The error of the last edit, under the table.
@@ -57,7 +66,7 @@ enum Edit {
     Set(String, String, Option<String>),
     /// A type and its new name.
     Rename(String, String),
-    Remove(String),
+    Remove(String, config::TaskRow),
 }
 
 fn fail(e: anyhow::Error) -> String {
@@ -70,7 +79,11 @@ fn read() -> Read {
     let dir = skiff_client::skipper::configured(&cfg).map_err(fail)?;
     let rows =
         skiff_core::tasks::resolve(&cfg.skiff_agent.tasks, &skiff_core::project::agents(), &dir);
-    Ok((rows, cfg.skiff_agent.agent.clone()))
+    let rows = rows
+        .into_iter()
+        .zip(cfg.skiff_agent.tasks.0.into_iter().map(|(_, row)| row))
+        .collect();
+    Ok((rows, cfg.skiff_agent.agent))
 }
 
 /// Writes one change, as `skiff_client::skipper::apply` does.
@@ -86,7 +99,20 @@ fn apply(edit: &Edit) -> anyhow::Result<()> {
                 let _ = skiff_core::tasks::rename_file(&dir, to, from);
             })
         }
-        Edit::Remove(name) => config::remove_task_type(name),
+        Edit::Remove(name, expected) => {
+            // edit_projects holds the file lock across the check and the nested edit.
+            // Its revision covers projects only, so check the task row under the lock.
+            let revision = config::projects_revision(&config::load()?.projects);
+            config::edit_projects(&revision, || {
+                let cfg = config::load()?;
+                anyhow::ensure!(
+                    cfg.skiff_agent.tasks.get(name) == Some(expected),
+                    "Task type {name} changed. Reopen Task types."
+                );
+                config::remove_task_type(name)
+            })?;
+            Ok(())
+        }
     }
 }
 
@@ -135,7 +161,8 @@ impl Workspace {
             .tasks
             .as_ref()?
             .iter()
-            .find(|t| t.name == name)
+            .find(|(t, _)| t.name == name)
+            .map(|(t, _)| t)
     }
 
     /// The page reads its task types, and makes its fields when it is on screen.
@@ -177,7 +204,7 @@ impl Workspace {
         };
         let rows: Vec<(String, String)> = rows
             .iter()
-            .map(|t| (t.name.clone(), t.model.clone().unwrap_or_default()))
+            .map(|(t, _)| (t.name.clone(), t.model.clone().unwrap_or_default()))
             .collect();
         for (name, model) in rows {
             self.input_set(&format!("{TYPE}{name}"), &name, false);
@@ -343,6 +370,25 @@ impl Workspace {
         self.edit_tasks(edit, cx);
     }
 
+    /// Only the destructive dialog submits this action. A refresh can replace the row.
+    pub fn remove_task_type_confirmed(
+        &mut self,
+        name: String,
+        expected: config::TaskRow,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(s) = self.settings.as_ref().filter(|s| s.tab == Tab::Tasks) else {
+            return;
+        };
+        let current = s.tasks.tasks.as_ref().is_some_and(|rows| {
+            rows.iter()
+                .any(|(task, row)| task.name == name && row == &expected)
+        });
+        if current {
+            self.edit_tasks(Edit::Remove(name, expected), cx);
+        }
+    }
+
     /// The count on the page's tab: the task types.
     pub fn count_tasks(&self) -> String {
         self.settings
@@ -353,8 +399,9 @@ impl Workspace {
     }
 
     /// One task type: its name, agent, model, instruction file, then Edit and −.
-    fn task_row(&self, task: &TaskType, window: &Window, cx: &Context<Self>) -> AnyElement {
+    fn task_row(&self, row: &Row, window: &Window, cx: &Context<Self>) -> AnyElement {
         let t = self.tokens;
+        let (task, saved) = row;
         let name = task.name.clone();
         let agents: &[AgentInfo] = self.agents.as_deref().unwrap_or_default();
         let known = agents.iter().find(|a| a.id == task.agent);
@@ -435,7 +482,8 @@ impl Workspace {
                     .map_or_else(|| "none".to_owned(), file_size),
             )
             .into_any_element();
-        let (edit_name, remove_name) = (name.clone(), name.clone());
+        let edit_name = name.clone();
+        let expected = saved.clone();
         let end = div()
             .size_full()
             .flex()
@@ -454,20 +502,22 @@ impl Workspace {
                 })),
                 cx,
             ))
-            .child(
-                // − takes the type away at once.
-                self.glyph_btn(
-                    format!("task-rm:{name}"),
-                    "−",
-                    "Remove",
-                    Some(Self::press(cx, move |this, _, _, cx| {
-                        this.edit_tasks(Edit::Remove(remove_name.clone()), cx);
-                        cx.notify();
-                    })),
-                    true,
-                    cx,
-                ),
-            )
+            .child(self.glyph_btn(
+                format!("task-rm:{name}"),
+                "−",
+                "Remove…",
+                Some(Self::press(cx, move |this, _, _, cx| {
+                    this.confirm = Some(Confirm {
+                        title: format!("Remove task type {name}?"),
+                        body: format!("Skiff keeps types/{name}.md."),
+                        action: "Remove".into(),
+                        act: Act::RemoveTaskType(name.clone(), expected.clone()),
+                    });
+                    cx.notify();
+                })),
+                true,
+                cx,
+            ))
             .into_any_element();
         self.set_row(&COLS, vec![kind, agent, model, state, end])
             .into_any_element()
@@ -525,8 +575,9 @@ impl Workspace {
             ]),
         ];
         let type_errors = state.map(|s| s.type_errors.as_slice()).unwrap_or_default();
-        for task in tasks {
-            rows.push(self.task_row(task, window, cx));
+        for row in tasks {
+            let (task, _) = row;
+            rows.push(self.task_row(row, window, cx));
             // One error row under the row it is about.
             for (_, why) in type_errors.iter().filter(|e| e.0 == task.name) {
                 rows.push(self.set_error(why));
