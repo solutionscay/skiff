@@ -559,8 +559,14 @@ impl Workspace {
     /// the keys until a key the list does not use: that key moves them to
     /// the terminal, which gets the key too.
     fn tree_key(&mut self, key: &str, k: &Keystroke, cx: &mut Context<Self>) -> bool {
-        // Offline rows can hold focus. Enter must not start Admiral or open a row.
+        // Report the same missing agent as the desktop without starting Admiral.
         if self.hosts.down {
+            if key == "enter"
+                && self.current.as_deref() == Some(crate::side::AGENT_KEY)
+                && self.admiral_choice().is_none()
+            {
+                self.error = Some(crate::i18n::tr("skiffAgent.noAgent").into());
+            }
             return true;
         }
         let m = k.modifiers;
