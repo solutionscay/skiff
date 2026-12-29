@@ -18,8 +18,8 @@ use std::{
 
 use gpui::{
     Action, Anchor, AnyElement, Bounds, Context, Div, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point,
-    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, Task, Window,
+    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, ScrollHandle,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Task, Window,
     base::{Align, Placement, Popup, Positioner, Scrollbar},
     canvas, deferred, div,
     prelude::FluentBuilder,
@@ -27,7 +27,9 @@ use gpui::{
 };
 
 use crate::{
-    Workspace, icons,
+    Workspace,
+    i18n::tr,
+    icons,
     tree::rgba_of,
     ui::{Act, Cmd, Entry, key_label},
 };
@@ -244,9 +246,7 @@ impl Open {
         let open = (self.base()..=self.path.len()).rev();
         let shown = |depth: usize| {
             self.list_at(depth).iter().find_map(|n| match n {
-                Node::Item(i) if i.on && i.sub.is_none() && i.key == key => {
-                    Some(i.run.clone())
-                }
+                Node::Item(i) if i.on && i.sub.is_none() && i.key == key => Some(i.run.clone()),
                 _ => None,
             })
         };
@@ -291,10 +291,55 @@ fn from_entries(entries: Vec<Entry>) -> Vec<Node> {
 }
 
 impl Workspace {
+    /// Keep command availability and translated words identical for both
+    /// menu presentations and the command palette.
+    pub fn menu_commands(&self, commands: &mut [Cmd]) {
+        use skiff_host_api::Capability;
+        let can = |cap| !self.hosts.down && self.connection.selection_allowed(self.remote(), cap);
+        let lifecycle = can(Capability::session_lifecycle());
+        let groups = can(Capability::session_groups());
+        for cmd in commands {
+            cmd.on &= match cmd.id {
+                "cmd.newSession" | "cmd.rename" | "cmd.sessionTheme" | "cmd.endSession"
+                | "cmd.splitRight" | "cmd.splitDown" | "group.killAll" => lifecycle,
+                "cmd.removeFromGroup" | "group.ungroup" => groups,
+                "cmd.missionControl" => can(Capability::session_screen()),
+                _ => true,
+            };
+            cmd.section = match cmd.section {
+                "File" => tr("section.file"),
+                "Edit" => tr("section.edit"),
+                "View" => tr("section.view"),
+                "Help" => tr("section.help"),
+                _ => continue,
+            };
+            let key = match cmd.id {
+                "cmd.startTrace" => continue,
+                "cmd.showSkiffAgent" => {
+                    let key = if self.admiral().is_some() {
+                        "cmd.showSkiffAgent"
+                    } else {
+                        "cmd.startSkiffAgent"
+                    };
+                    cmd.label = crate::i18n::fill(tr(key), &[("name", &self.main_name)]);
+                    continue;
+                }
+                "cmd.showTree" if !self.skippers_view => "cmd.showSkippers",
+                "cmd.showLedger" if !self.ledger.folded => "cmd.hideLedger",
+                "cmd.focusMode" if self.focus_mode => "cmd.leaveFocusMode",
+                "cmd.maximize" if self.maximized.is_some() => "cmd.restore",
+                "group.ungroup" => "menu.ungroup",
+                "group.killAll" => "menu.killGroup",
+                id => id,
+            };
+            cmd.label = tr(key).to_owned();
+        }
+    }
+
     /// The drawn bar shares the window with the panes and dialogs. It stays
     /// in focus mode and maximize, as the desktop app's menu bar does.
     pub fn menu_bar_height(&self) -> f32 {
-        if self.menu_now == "menu-bar" {
+        if !cfg!(target_os = "macos") && self.menu_now == "menu-bar" {
             BAR_H
         } else {
             0.
@@ -317,11 +362,9 @@ impl Workspace {
         {
             // The items of a command that opens a submenu.
             let items = match id {
-                "cmd.openClosedProject" if self.closed.is_empty() => Some(vec![leaf(
-                    "No closed projects",
-                    Run::Act(Act::Absent),
-                    false,
-                )]),
+                "cmd.openClosedProject" if self.closed.is_empty() => {
+                    Some(vec![leaf(tr("closed.none"), Run::Act(Act::Absent), false)])
+                }
                 "cmd.openClosedProject" => Some(
                     self.closed
                         .iter()
@@ -332,8 +375,8 @@ impl Workspace {
                                 &p.name,
                                 true,
                                 vec![
-                                    leaf("Open", Run::Act(open), true),
-                                    leaf("Remove…", Run::Act(remove), true),
+                                    leaf(tr("menu.open"), Run::Act(open), true),
+                                    leaf(tr("menu.removeAsk"), Run::Act(remove), true),
                                 ],
                             )
                         })
@@ -378,6 +421,9 @@ impl Workspace {
     /// `first`: its first item is lit, as a key opens it. The keys and the
     /// current row stay as they are: the menu gives the keys back when it closes.
     pub fn bar_open(&mut self, menu: Option<usize>, first: bool) {
+        if cfg!(target_os = "macos") {
+            return;
+        }
         let root: Vec<Node> = self
             .native_menus()
             .into_iter()
@@ -418,13 +464,7 @@ impl Workspace {
     }
 
     /// A key while a menu is open. The menu takes every key.
-    pub fn bar_key(
-        &mut self,
-        key: &str,
-        hint: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn bar_key(&mut self, key: &str, hint: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &mut self.bar else { return };
         // The keys have the menu now: a pointer that rests changes nothing.
         open.rest = None;
@@ -739,58 +779,64 @@ impl Workspace {
                 }),
             )
             .children(
-                ["File", "Edit", "View", "Help"]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(n, name)| {
-                        let lit = at == Some(n);
-                        let name = div()
-                            .id(("bar-menu", n))
-                            .h_full()
-                            .flex()
-                            .items_center()
-                            // GTK's menu bar: 8px at each side of a name, from the window's edge.
-                            .px(px(8.))
-                            .hover(|s| s.bg(t.btn_fill()).text_color(rgb(t.text)))
-                            .when(lit, |d| d.bg(t.btn_fill()).text_color(rgb(t.text)))
-                            .child(name)
-                            // A press opens the menu. A press on the open menu's name closes it.
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _: &MouseDownEvent, _, cx| {
-                                    cx.stop_propagation();
-                                    let same = this
-                                        .bar
-                                        .as_ref()
-                                        .is_some_and(|o| !o.list && o.path.first() == Some(&n));
-                                    if same {
-                                        this.bar = None;
-                                    } else if this.bar.is_some() || this.bar_free() {
-                                        this.bar_open(Some(n), false);
-                                    }
-                                    cx.notify();
-                                }),
-                            )
-                            // With a menu open, the pointer on another name opens that menu.
-                            .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                                if let Some(o) = &mut this.bar
-                                    && !o.list
-                                    && o.path.first() != Some(&n)
-                                {
-                                    o.path = vec![n];
-                                    o.lit = None;
-                                    o.rest = None;
-                                    cx.notify();
+                [
+                    "section.file",
+                    "section.edit",
+                    "section.view",
+                    "section.help",
+                ]
+                .map(tr)
+                .into_iter()
+                .enumerate()
+                .map(|(n, name)| {
+                    let lit = at == Some(n);
+                    let name = div()
+                        .id(("bar-menu", n))
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        // GTK's menu bar: 8px at each side of a name, from the window's edge.
+                        .px(px(8.))
+                        .hover(|s| s.bg(t.btn_fill()).text_color(rgb(t.text)))
+                        .when(lit, |d| d.bg(t.btn_fill()).text_color(rgb(t.text)))
+                        .child(name)
+                        // A press opens the menu. A press on the open menu's name closes it.
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                let same = this
+                                    .bar
+                                    .as_ref()
+                                    .is_some_and(|o| !o.list && o.path.first() == Some(&n));
+                                if same {
+                                    this.bar = None;
+                                } else if this.bar.is_some() || this.bar_free() {
+                                    this.bar_open(Some(n), false);
                                 }
-                            }));
-                        // The menu hangs under the bar's rule, from the name's left edge.
-                        Popup::new(("bar-menu-at", n), name)
-                            .h_full()
-                            .offset(px(1.))
-                            .when_some(open.filter(|_| lit), |d, o| {
-                                d.content(self.bar_list(o, 1, cx))
-                            })
-                    }),
+                                cx.notify();
+                            }),
+                        )
+                        // With a menu open, the pointer on another name opens that menu.
+                        .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                            if let Some(o) = &mut this.bar
+                                && !o.list
+                                && o.path.first() != Some(&n)
+                            {
+                                o.path = vec![n];
+                                o.lit = None;
+                                o.rest = None;
+                                cx.notify();
+                            }
+                        }));
+                    // The menu hangs under the bar's rule, from the name's left edge.
+                    Popup::new(("bar-menu-at", n), name)
+                        .h_full()
+                        .offset(px(1.))
+                        .when_some(open.filter(|_| lit), |d, o| {
+                            d.content(self.bar_list(o, 1, cx))
+                        })
+                }),
             )
             .into_any_element()
     }
@@ -885,13 +931,16 @@ impl Workspace {
             return;
         }
         let mut menus = self.native_menus();
+        if self.menu_sent.is_empty() {
+            bind_accelerators(&menus, cx);
+        }
         // macOS puts About, Settings and Quit under the app's name.
         let mut app = Vec::new();
         // `APP_MENU` of commands.ts: the commands, with their Mac names.
         for (id, mac) in [
-            ("cmd.about", "About Skiff"),
-            ("cmd.settings", "Settings…"),
-            ("cmd.quit", "Quit Skiff"),
+            ("cmd.about", tr("cmd.about")),
+            ("cmd.settings", tr("cmd.settingsMac")),
+            ("cmd.quit", tr("cmd.quitMac")),
         ] {
             for (_, items) in &mut menus {
                 if let Some(at) = items
@@ -921,23 +970,16 @@ impl Workspace {
             items.extend(quit);
             menus.insert(0, ("Skiff", items));
         }
-        let mut runs = Vec::new();
+        let mut runs = HashMap::new();
         let mut sent = String::new();
         let menus: Vec<gpui::Menu> = menus
             .iter()
-            .map(|(title, items)| system_menu(title, false, items, &mut runs, &mut sent))
+            .map(|(title, items)| system_menu(title, "", false, items, &mut runs, &mut sent))
             .collect();
         self.menu_runs = runs;
         if sent != self.menu_sent {
             self.menu_sent = sent;
             cx.defer(move |cx| cx.set_menus(menus));
-        }
-    }
-
-    /// An item of the system menu bar, by its slot.
-    pub fn menu_slot(&mut self, slot: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(run) = self.menu_runs.get(slot).cloned() {
-            self.bar_run(run, window, cx);
         }
     }
 }
@@ -953,18 +995,60 @@ fn tidy(items: &mut Vec<Node>) {
     }
 }
 
-/// One menu of the system menu bar, or a submenu in one. Each item that
-/// runs takes the next slot. `sent` gets the words and states, to see a change.
+/// AppKit looks up the key equivalent by action. A stable name keeps the
+/// binding when recent workspaces or closed projects change the menu order.
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(no_json)]
+struct MenuCommand(String);
+
+fn command_id(i: &MenuItem) -> &str {
+    match i.id {
+        "cmd.closeSplit" => "cmd.removeFromGroup",
+        "" => &i.label,
+        id => id,
+    }
+}
+
+fn bind_accelerators(menus: &[(&str, Vec<Node>)], cx: &mut Context<Workspace>) {
+    // GPUI's macOS menu reads these bindings even outside the context.
+    // Leave window key dispatch to the existing keymap and modal handlers.
+    let context = Rc::new(gpui::KeyBindingContextPredicate::Identifier(
+        "SystemMenu".into(),
+    ));
+    let mut bindings = Vec::new();
+    for (_, items) in menus {
+        for node in items {
+            let Node::Item(i) = node else { continue };
+            if i.key.is_empty() || i.id == "cmd.sessionTheme" {
+                continue;
+            }
+            let key = i.key.to_lowercase().replace('⌘', "cmd").replace('+', "-");
+            if let Ok(binding) = gpui::KeyBinding::load(
+                &key,
+                Box::new(MenuCommand(command_id(i).into())),
+                Some(context.clone()),
+                false,
+                None,
+                cx,
+            ) {
+                bindings.push(binding);
+            }
+        }
+    }
+    cx.bind_keys(bindings);
+}
+
 fn system_menu(
     title: &str,
+    parent: &str,
     off: bool,
     items: &[Node],
-    runs: &mut Vec<Run>,
+    runs: &mut HashMap<String, Run>,
     sent: &mut String,
 ) -> gpui::Menu {
-    sent.push_str(&format!("[{title}:{off}"));
+    sent.push_str(&format!("[{title:?}:{off}"));
     let mut out = Vec::new();
-    for node in items {
+    for (index, node) in items.iter().enumerate() {
         let i = match node {
             Node::Sep => {
                 sent.push('|');
@@ -973,20 +1057,25 @@ fn system_menu(
             }
             Node::Item(i) => i,
         };
+        let id = if parent.is_empty() {
+            command_id(i).to_owned()
+        } else {
+            format!("{parent}/{index}/{:?}", i.label)
+        };
+        let disabled = off || !i.on;
         if let Some(children) = &i.sub {
             out.push(gpui::MenuItem::Submenu(system_menu(
-                &i.label, !i.on, children, runs, sent,
+                &i.label, &id, disabled, children, runs, sent,
             )));
             continue;
         }
-        sent.push_str(&format!("{}:{};", i.label, i.on));
-        // An item past the last slot shows, and it is off.
-        let action = slot_action(runs.len());
-        let disabled = !i.on || action.is_none();
-        runs.push(i.run.clone());
+        sent.push_str(&format!("{id:?}:{:?}:{disabled};", i.label));
+        if !disabled {
+            runs.insert(id.clone(), i.run.clone());
+        }
         out.push(gpui::MenuItem::Action {
             name: i.label.clone().into(),
-            action: action.unwrap_or_else(|| Box::new(Slot0)),
+            action: Box::new(MenuCommand(id)),
             os_action: None,
             checked: false,
             disabled,
@@ -1000,46 +1089,13 @@ fn system_menu(
     }
 }
 
-/// The system menu bar names an item by a GPUI action. An action carries no
-/// value here, so each item takes one of these, in menu order.
-macro_rules! slots {
-    ($($n:literal $name:ident),* $(,)?) => {
-        gpui::actions!(skiff_menu, [$($name),*]);
-
-        fn slot_action(n: usize) -> Option<Box<dyn Action>> {
-            match n {
-                $($n => Some(Box::new($name)),)*
-                _ => None,
-            }
+pub fn system_handlers<E: InteractiveElement>(el: E, cx: &Context<Workspace>) -> E {
+    if !cfg!(target_os = "macos") {
+        return el;
+    }
+    el.on_action(cx.listener(|this, command: &MenuCommand, window, cx| {
+        if let Some(run) = this.menu_runs.get(&command.0).cloned() {
+            this.bar_run(run, window, cx);
         }
-
-        /// The window runs the items of the system menu bar.
-        pub fn slot_handlers<E: InteractiveElement>(el: E, cx: &Context<Workspace>) -> E {
-            if !cfg!(target_os = "macos") {
-                return el;
-            }
-            el$(.on_action(cx.listener(|this, _: &$name, window, cx| {
-                this.menu_slot($n, window, cx)
-            })))*
-        }
-    };
+    }))
 }
-
-slots!(
-0 Slot0, 1 Slot1, 2 Slot2, 3 Slot3, 4 Slot4, 5 Slot5,
-    6 Slot6, 7 Slot7, 8 Slot8, 9 Slot9, 10 Slot10, 11 Slot11,
-    12 Slot12, 13 Slot13, 14 Slot14, 15 Slot15, 16 Slot16, 17 Slot17,
-    18 Slot18, 19 Slot19, 20 Slot20, 21 Slot21, 22 Slot22, 23 Slot23,
-    24 Slot24, 25 Slot25, 26 Slot26, 27 Slot27, 28 Slot28, 29 Slot29,
-    30 Slot30, 31 Slot31, 32 Slot32, 33 Slot33, 34 Slot34, 35 Slot35,
-    36 Slot36, 37 Slot37, 38 Slot38, 39 Slot39, 40 Slot40, 41 Slot41,
-    42 Slot42, 43 Slot43, 44 Slot44, 45 Slot45, 46 Slot46, 47 Slot47,
-    48 Slot48, 49 Slot49, 50 Slot50, 51 Slot51, 52 Slot52, 53 Slot53,
-    54 Slot54, 55 Slot55, 56 Slot56, 57 Slot57, 58 Slot58, 59 Slot59,
-    60 Slot60, 61 Slot61, 62 Slot62, 63 Slot63, 64 Slot64, 65 Slot65,
-    66 Slot66, 67 Slot67, 68 Slot68, 69 Slot69, 70 Slot70, 71 Slot71,
-    72 Slot72, 73 Slot73, 74 Slot74, 75 Slot75, 76 Slot76, 77 Slot77,
-    78 Slot78, 79 Slot79, 80 Slot80, 81 Slot81, 82 Slot82, 83 Slot83,
-    84 Slot84, 85 Slot85, 86 Slot86, 87 Slot87, 88 Slot88, 89 Slot89,
-    90 Slot90, 91 Slot91, 92 Slot92, 93 Slot93, 94 Slot94, 95 Slot95,
-);

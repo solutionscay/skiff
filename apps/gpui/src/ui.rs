@@ -166,6 +166,11 @@ pub enum Act {
     Font(i32, bool),
     /// Help › Report an issue: the issue page, in the browser.
     ReportIssue,
+    AskInstallCli,
+    InstallCli,
+    ToggleTrace,
+    CopyReport,
+    CheckUpdates,
     /// Help › Open projects.toml: the file, in the system's app for it.
     OpenConfig,
     /// Add project: a project the daemon knows that this list does not show, or a folder to pick.
@@ -1030,19 +1035,30 @@ impl Workspace {
             Act::SidebarView => self.skippers_view = !self.skippers_view,
             Act::Quit => cx.quit(),
             Act::Font(step, app) => self.font_key(step, app, cx),
-            Act::ReportIssue => cx.open_url(ISSUES_URL),
-            Act::OpenConfig => self.bg(
-                cx,
-                || {
-                    skiff_core::open::open_default(&skiff_core::config::config_path())
+            Act::ToggleTrace => self.latency.toggle(),
+            Act::CopyReport => self.latency.copy(cx),
+            Act::CheckUpdates => self.open_info(crate::menubar::Info::Updates),
+            Act::AskInstallCli => self.ask_install_cli(),
+            Act::InstallCli => self.install_cli(),
+            Act::ReportIssue | Act::OpenConfig if !cfg!(debug_assertions) => {
+                let issue = act == Act::ReportIssue;
+                self.bg(
+                    cx,
+                    move || {
+                        if issue {
+                            skiff_core::open::open_url(ISSUES_URL)
+                        } else {
+                            skiff_core::open::open_default(&skiff_core::config::config_path())
+                        }
                         .map_err(|e| e.to_string())
-                },
-                |this, result, _| {
-                    if let Err(e) = result {
-                        this.error = Some(e);
-                    }
-                },
-            ),
+                    },
+                    |this, result, _| {
+                        if let Err(e) = result {
+                            this.error = Some(e);
+                        }
+                    },
+                );
+            }
             _ => self.error = Some("Action unavailable".into()),
         }
     }

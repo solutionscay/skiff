@@ -237,9 +237,10 @@ impl Workspace {
             // The Host this window shows. A press opens the Hosts panel.
             .child(self.host_cell(cx))
             .when(
-                self.menu_now != "menu-bar" && !self.header_in_title(),
+                self.menu_now == "header-bar" && !self.header_in_title(),
                 |d| d.child(self.menu_button(cx)),
             )
+            .children(self.update_badge(cx))
             .child(
                 self.tip(
                     self.icon_btn("open-settings", "gear", "Settings", 14., (28., 28.))
@@ -256,7 +257,7 @@ impl Workspace {
 
     /// The same height offsets both the pane area and its divider hit targets.
     fn error_height(&self, window: &Window) -> f32 {
-        let Some(message) = &self.error else {
+        let Some(message) = self.error.as_ref().or(self.cli_notice.as_ref()) else {
             return 0.;
         };
         let buttons = if self.recent_fault() || self.picker_fault() {
@@ -285,11 +286,17 @@ impl Workspace {
 
     /// ui/alerts.ts keeps the latest fault above the body until dismissed.
     fn error_band(&self, cx: &Context<Self>) -> Option<Div> {
-        let message = self.error.as_ref()?;
+        let message = self.error.as_ref().or(self.cli_notice.as_ref())?;
+        let notice = self.error.is_none();
         let t = self.tokens;
         let bg = crate::theme::mix(t.bg, t.error, if t.light { 0.1 } else { 0.14 });
         let hover = crate::theme::mix(t.bg, t.error, if t.light { 0.16 } else { 0.2 });
         let rule = crate::theme::mix(t.bg, t.error, 0.4);
+        let (bg, hover, rule) = if notice {
+            (t.bg_panel, t.bg_raised, t.rule)
+        } else {
+            (bg, hover, rule)
+        };
         let button = |id: &'static str, label: &'static str, forget: bool| {
             Button::new(id)
                 .accessibility_label(label)
@@ -307,6 +314,7 @@ impl Workspace {
                 .hover(move |s| s.bg(rgb(hover)))
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    this.cli_notice = None;
                     if forget && this.picker_fault() {
                         this.check_picker_host(cx);
                     } else {
@@ -326,7 +334,7 @@ impl Workspace {
                 .bg(rgb(bg))
                 .border_b_1()
                 .border_color(rgb(rule))
-                .text_color(rgb(t.error_text))
+                .text_color(rgb(if notice { t.text } else { t.error_text }))
                 .child(
                     div()
                         .flex_1()
@@ -453,6 +461,8 @@ impl Workspace {
         // The spacer always has a gap before it. Each optional item adds one gap.
         let room = f32::from(window.viewport_size().width) - left - workspace_width - 20. - 16.;
         let room = room - 20. - 13. - 6. - width(&memory, "JetBrains Mono");
+        let trace = self.latency.indicator();
+        let room = room - trace.as_ref().map_or(0., |label| width(label, "Inter") + 33.);
         let show_memory = room >= 0.;
         let room = room - 20. - width(&counts, "Inter");
         let show_counts = room >= 0.;
@@ -520,6 +530,7 @@ impl Workspace {
             )
             .child(self.tip(switcher, tip))
             .when(show_counts, |d| d.child(item().child(counts)))
+            .children(trace.map(|label| self.trace_indicator(label, cx)))
             .child(div().flex_1())
             .when(show_memory, |d| {
                 d.child(
@@ -628,6 +639,7 @@ impl Workspace {
                     let screen = &mut this.screens[i];
                     screen.glass = glass;
                     screen.paint(typing, &face, &colors, window, cx);
+                    this.latency.drawn(route, &surface_id);
                     if active && !this.marked.is_empty() {
                         let text = this.marked.clone();
                         let run = TextRun {
@@ -899,6 +911,7 @@ impl Workspace {
                     }))
                     .child(surface),
             )
+            .when(active, |d| d.children(self.trace_hud(&id)))
             .children(self.zoom_badge(Some(&id)))
             // The focused pane: a 2px line in the project color. A pane that waits: amber.
             .when(selected, |d| {
@@ -1926,7 +1939,7 @@ impl Render for Workspace {
         let ledger = self.ledger_panel(window, cx);
         let covered = self.settings.is_some() && self.glass_level() > 0;
         // The menu bar stays in focus mode and maximize, as the desktop app's does.
-        let bar = self.menu_now == "menu-bar";
+        let bar = self.menu_bar_height() > 0.;
         let info = self.info_view(window, cx);
         let ctx = self.ctx_view(window, cx);
         let bar_menu = self.bar_view(chrome, cx);
@@ -1956,7 +1969,7 @@ impl Render for Workspace {
         )
         .absolute()
         .size_0();
-        crate::native_menu::slot_handlers(div(), cx)
+        crate::native_menu::system_handlers(div(), cx)
             .size_full()
             .relative()
             .child(typed)

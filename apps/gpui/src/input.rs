@@ -61,12 +61,15 @@ impl Workspace {
         }
         s.term.selection = None;
         s.term.scroll_display(Scroll::Bottom);
+        let sent = self.latency.running().then(std::time::Instant::now);
         if let Err(e) =
             self.connection
                 .client
                 .input_now(&s.info.id, bytes, paste, InputOrigin::Terminal)
         {
             self.error = Some(e.to_string());
+        } else if let Some(at) = sent {
+            self.latency.sent(self.hosts.generation, &s.info.id, at);
         }
         cx.notify();
     }
@@ -145,7 +148,9 @@ impl Workspace {
         }
         // An open menu of the menu bar takes every key.
         let bare = !m.control && !m.alt && !m.platform && !m.shift;
-        if self.bar.is_some() || key == "f10" && bare && self.bar_free() {
+        if self.bar.is_some()
+            || key == "f10" && bare && self.bar_free() && !cfg!(target_os = "macos")
+        {
             if self.bar.is_some() {
                 self.bar_key(&key, &crate::keys::event_label(e), window, cx);
             } else {

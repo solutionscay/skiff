@@ -1,5 +1,9 @@
 //! The F1 sheet and About Skiff, as `ui/infoDialogs.ts` makes them, and the
 //! menu layout. The menus themselves are in `native_menu.rs`.
+mod help;
+mod latency;
+pub use latency::Latency;
+
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     ScrollHandle, StatefulInteractiveElement, Styled, Window, base::Button, div, phi, point, px,
@@ -16,15 +20,24 @@ pub const KEYS_SEARCH: &str = "keys.search";
 pub enum Info {
     Keys,
     About,
+    Updates,
 }
 
 /// The menu layout with no setting: the header bar on GNOME, else the menu bar.
 pub fn auto_layout() -> &'static str {
     let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
-    if desktop.to_uppercase().contains("GNOME") {
+    if cfg!(target_os = "linux") && desktop.split(':').any(|s| s.eq_ignore_ascii_case("gnome")) {
         "header-bar"
     } else {
         "menu-bar"
+    }
+}
+
+pub fn layout(chosen: Option<&str>) -> &'static str {
+    match chosen {
+        Some("header-bar") if cfg!(target_os = "linux") => "header-bar",
+        Some("menu-bar") => "menu-bar",
+        _ => auto_layout(),
     }
 }
 
@@ -193,6 +206,7 @@ impl Workspace {
     pub fn info_key(&mut self, key: &str) -> bool {
         match key {
             "escape" | "f1" => self.close_info(),
+            "enter" | "space" if self.info == Some(Info::Updates) => self.close_info(),
             _ => return false,
         }
         true
@@ -201,10 +215,21 @@ impl Workspace {
     pub fn info_view(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
         let t = self.tokens;
         let what = self.info?;
+        // In focus mode there is no top bar to hold the update badge.
+        if what == Info::Updates {
+            return (self.modes_on() && !self.mission.open).then(|| {
+                div()
+                    .absolute()
+                    .top(px(self.title_h() + self.menu_bar_height() + 4.))
+                    .right(px(4.))
+                    .child(self.update_panel(cx))
+                    .into_any_element()
+            });
+        }
         let title = if what == Info::Keys {
-            "Keyboard shortcuts"
+            crate::i18n::tr("cmd.shortcuts")
         } else {
-            "About Skiff"
+            crate::i18n::tr("cmd.about")
         };
         let head = div()
             .h(px(56.))
@@ -362,6 +387,7 @@ impl Workspace {
                     );
                 }
             }
+            Info::Updates => unreachable!(),
             Info::About => {
                 let value = |text: String| {
                     div()

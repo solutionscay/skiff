@@ -107,8 +107,9 @@ pub struct Workspace {
     tips: controls::Tips,
     /// Where the tiles of each empty pane scrolled to.
     slot_scroll: std::cell::RefCell<HashMap<String, ScrollHandle>>,
-    /// What each item of the system menu bar runs, by its slot, and the menus as sent last.
-    menu_runs: Vec<native_menu::Run>,
+    menu_runs: std::collections::HashMap<String, native_menu::Run>,
+    latency: menubar::Latency,
+    cli_notice: Option<String>,
     menu_sent: String,
     confirm: Option<ui::Confirm>,
     palette: Option<ui::Palette>,
@@ -338,11 +339,7 @@ impl Workspace {
                 .map(|c| c.keys)
                 .unwrap_or_default(),
         );
-        let menu_now = look
-            .menu_layout
-            .clone()
-            .unwrap_or_else(|| menubar::auto_layout().to_owned());
-        let _ = fonts;
+        let menu_now = menubar::layout(look.menu_layout.as_deref()).to_owned();
         // A window that is not in front closes its open menu, as a system menu does.
         cx.observe_window_activation(window, |this, window, cx| {
             this.foreground = window.is_window_active();
@@ -368,7 +365,13 @@ impl Workspace {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(600))
                     .await;
-                if this.update(cx, |view, cx| view.blink(cx)).is_err() {
+                let tick = this.update(cx, |view, cx| {
+                    if view.latency.tick() {
+                        cx.notify();
+                    }
+                    view.blink(cx);
+                });
+                if tick.is_err() {
                     break;
                 }
             }
@@ -474,7 +477,9 @@ impl Workspace {
             title_move: false,
             tips: controls::Tips::new(cx),
             slot_scroll: Default::default(),
-            menu_runs: Vec::new(),
+            menu_runs: Default::default(),
+            latency: Default::default(),
+            cli_notice: None,
             menu_sent: String::new(),
             input_tabbed: false,
             sliders: slider::Sliders::new(cx),
@@ -1071,7 +1076,13 @@ impl Workspace {
             Event::Snapshot {
                 cols, rows, data, ..
             } => screen.feed(&data, Some(GridSize(cols, rows))),
-            Event::Output { data, .. } => screen.feed(&data, None),
+            Event::Output { data, echo, .. } => {
+                let received = self.latency.running().then(std::time::Instant::now);
+                screen.feed(&data, None);
+                if let Some(at) = received.filter(|_| !tool && !data.is_empty()) {
+                    self.latency.output(self.hosts.generation, &id, at, echo);
+                }
+            }
             Event::Title { title, .. } => screen.info.title = title,
             Event::State { state, .. } => {
                 screen.info.state = state;

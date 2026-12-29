@@ -481,36 +481,9 @@ impl Workspace {
                 Act::Font(0, true),
                 true,
             ),
-            cmd(
-                "Help",
-                "cmd.shortcuts",
-                "Keyboard shortcuts",
-                Some("f1"),
-                Act::Shortcuts,
-                true,
-            ),
-            cmd(
-                "Help",
-                "cmd.openConfig",
-                "Open projects.toml",
-                None,
-                Act::OpenConfig,
-                true,
-            ),
-            absent("Help", "cmd.installCli", "Install skiff command…", None),
-            absent("Help", "cmd.startTrace", "Start latency trace", None),
-            absent("Help", "cmd.copyReport", "Copy latency report", None),
-            cmd(
-                "Help",
-                "cmd.reportIssue",
-                "Report an issue",
-                None,
-                Act::ReportIssue,
-                true,
-            ),
-            absent("Help", "cmd.checkUpdates", "Check for updates…", None),
-            cmd("Help", "cmd.about", "About Skiff", None, Act::About, true),
         ]);
+        cmds.extend(self.help_commands());
+        self.menu_commands(&mut cmds);
         cmds
     }
 

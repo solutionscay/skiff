@@ -241,7 +241,7 @@ impl Workspace {
                 },
                 action: c.action.clone(),
                 // A takeover's confirm starts something.
-                go: matches!(c.act, Act::SkipperRun(..) | Act::JoinFleet(..)),
+                go: matches!(c.act, Act::InstallCli | Act::SkipperRun(..) | Act::JoinFleet(..)),
                 field: self.input_focus.is_some(),
             }
             .into_any_element(),
