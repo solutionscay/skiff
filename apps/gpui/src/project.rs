@@ -580,12 +580,15 @@ impl Workspace {
                     self.error = Some("Worktree unavailable".into());
                 }
             }
-            Act::StartAt(cwd, index) => {
-                let choice = self.launch_choices().get(index).map(|c| c.cloned());
-                if let Some(agent) = choice {
-                    self.start_tree_session(cwd, agent, None);
+            Act::StartAt(cwd, agent) => {
+                if self
+                    .projects
+                    .iter()
+                    .any(|p| p.error.is_none() && p.worktrees.iter().any(|w| w.path == cwd))
+                {
+                    self.start_tree_session(cwd, agent.map(|a| *a), None);
                 } else {
-                    self.error = Some("Launch choice unavailable".into());
+                    self.error = Some("Worktree unavailable".into());
                 }
             }
             Act::NewWorktree(name) => self.new_worktree(&name, cx),
@@ -713,6 +716,12 @@ impl Workspace {
             }
             Act::NewGroup(name, wt, index) => {
                 if self.tree_read_only() || self.remote() {
+                    return None;
+                }
+                if !self.projects.iter().any(|p| {
+                    p.name == name && p.error.is_none() && p.worktrees.iter().any(|w| w.path == wt)
+                }) {
+                    self.error = Some("Worktree unavailable".into());
                     return None;
                 }
                 let Some((label, layout)) = presets().into_iter().nth(index) else {
@@ -1123,6 +1132,14 @@ impl Workspace {
                     SessionState::Waiting => " (waiting)",
                     _ => "",
                 };
+                if self.has_own_row(s) {
+                    lines.push(format!(
+                        "  {} · {}",
+                        self.task_title(s),
+                        self.skipper_end_body(s)
+                    ));
+                    continue;
+                }
                 lines.push(format!(
                     "  {} · {}{state}",
                     Self::agent_name(s),

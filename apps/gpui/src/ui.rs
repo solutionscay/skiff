@@ -15,6 +15,7 @@ use gpui::{
 };
 use skiff_core::{
     group::{Group, SplitDir},
+    project::AgentInfo,
     session::{Role, SessionInfo, SessionState},
 };
 
@@ -44,10 +45,10 @@ pub enum Act {
     SplitMenu(String, SplitDir),
     /// Show a session as the child of the Skipper split on screen.
     Child(String),
-    /// Start the launch choice `usize` beside the session.
-    SplitStart(String, SplitDir, usize),
+    /// Start the chosen program beside the session.
+    SplitStart(String, SplitDir, Option<Box<AgentInfo>>),
     /// Start the launch choice in the group: its first empty pane, else a new pane on the right.
-    GroupStart(String, usize),
+    GroupStart(String, Option<Box<AgentInfo>>),
     Maximize(String),
     FocusMode(String),
     Show(String),
@@ -72,7 +73,7 @@ pub enum Act {
     ProjectSub(String, &'static str),
     /// The start choices at a worktree, and one of them started there.
     StartMenu(String, PathBuf),
-    StartAt(PathBuf, usize),
+    StartAt(PathBuf, Option<Box<AgentInfo>>),
     NewWorktree(String),
     Reveal(PathBuf),
     CopyPath(PathBuf),
@@ -128,6 +129,7 @@ pub enum Act {
     SkipperStart(String),
     Avatar(String),
     AvatarChoices(String, u32),
+    AvatarCustom(String, u32),
     AvatarSet(String, u32, Option<String>),
     Watch(String, bool),
     WatchLog,
@@ -238,13 +240,42 @@ impl CtxMenu {
             .collect()
     }
 
+    /// The custom swatch stays disabled until the color has six hex digits.
+    pub(super) fn update_query(&mut self) {
+        if let [Entry::Item(i)] = self.entries.as_mut_slice()
+            && let Act::AvatarSet(_, _, color) = &mut i.act
+        {
+            let digits = self.query.strip_prefix('#').unwrap_or(&self.query);
+            i.disabled = digits.len() != 6 || !digits.bytes().all(|c| c.is_ascii_hexdigit());
+            *color = (!i.disabled).then(|| format!("#{digits}"));
+            i.label = format!("Set color #{}", digits);
+        }
+        self.lit = self.live().first().copied().unwrap_or(0);
+    }
+
     /// Typed text for the filter: the first item that is left is lit.
     pub fn typed(&mut self, text: &str) {
         if !self.filter {
             return;
         }
-        self.query.push_str(text);
-        self.lit = self.live().first().copied().unwrap_or(0);
+        if matches!(
+            self.entries.as_slice(),
+            [Entry::Item(Item {
+                act: Act::AvatarSet(..),
+                ..
+            })]
+        ) {
+            for c in text.chars() {
+                if c == '#' && self.query.is_empty()
+                    || c.is_ascii_hexdigit() && self.query.trim_start_matches('#').len() < 6
+                {
+                    self.query.push(c);
+                }
+            }
+        } else {
+            self.query.push_str(text);
+        }
+        self.update_query();
     }
 }
 
@@ -454,7 +485,7 @@ impl Workspace {
     pub(crate) fn launch_items(
         &self,
         first: usize,
-        act: impl Fn(usize) -> Act,
+        act: impl Fn(Option<Box<AgentInfo>>) -> Act,
         disabled: bool,
     ) -> Vec<Entry> {
         const DIGITS: [&str; 9] = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
@@ -479,7 +510,7 @@ impl Workspace {
                     key: DIGITS.get(i + first).copied(),
                     danger: false,
                     disabled,
-                    act: act(i),
+                    act: act(c.cloned().map(Box::new)),
                 })
             })
             .collect()
@@ -978,7 +1009,7 @@ impl Workspace {
                 }
             }
             Act::SplitMenu(id, dir) => self.split_menu(&id, dir, at),
-            Act::SplitStart(id, dir, n) => {
+            Act::SplitStart(id, dir, choice) => {
                 let Some(i) = self.find(&id) else { return };
                 self.select(&id);
                 let cwd = match self.session_place(&self.screens[i].info) {
@@ -987,11 +1018,9 @@ impl Workspace {
                         .clone(),
                     None => self.screens[i].info.cwd.clone(),
                 };
-                if let Some(choice) = self.launch_choices().get(n).map(|c| c.cloned()) {
-                    self.start(cwd, choice, Some(dir));
-                }
+                self.start(cwd, choice.map(|a| *a), Some(dir));
             }
-            Act::GroupStart(gid, n) => {
+            Act::GroupStart(gid, choice) => {
                 let Some(g) = self.connection.groups.iter().find(|g| g.id == gid).cloned() else {
                     self.error = Some("Group closed".into());
                     return;
@@ -1010,10 +1039,7 @@ impl Workspace {
                     self.error = Some("Group folder unavailable".into());
                     return;
                 };
-                let Some(choice) = self.launch_choices().get(n).map(|c| c.cloned()) else {
-                    self.error = Some("Launch choice unavailable".into());
-                    return;
-                };
+                let choice = choice.map(|a| *a);
                 let place = if let Some(slot) = crate::first_slot(&g.layout) {
                     if self.starting.contains_key(&slot) || self.tree_read_only() {
                         return;

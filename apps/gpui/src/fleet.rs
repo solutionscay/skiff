@@ -810,6 +810,12 @@ impl Workspace {
             ));
         }
         entries.push(Entry::Head("COLOR".into()));
+        entries.push(Entry::Item(item(
+            "tools-sparkles",
+            "Custom color…",
+            None,
+            Act::AvatarCustom(scope.clone(), seed),
+        )));
         entries.push(choice("Reset color".into(), seed, None));
         for c in crate::face::AVATAR_SWATCHES {
             entries.push(choice(c.into(), seed, Some(c.into())));
@@ -1015,6 +1021,22 @@ impl Workspace {
             Act::Avatar(scope) => {
                 let seed = self.avatars.get(&scope).map_or(0, |a| a.0);
                 self.avatar_menu(scope, seed, at);
+            }
+            Act::AvatarCustom(scope, seed) => {
+                let apply = Entry::Item(Item {
+                    icon: None,
+                    disabled: true,
+                    ..item("", "Set color #", None, Act::AvatarSet(scope, seed, None))
+                });
+                self.open_ctx(
+                    "Custom color #rrggbb".into(),
+                    vec![apply],
+                    at,
+                    self.project_color(None),
+                );
+                if let Some(menu) = &mut self.ctx {
+                    menu.filter = true;
+                }
             }
             Act::AvatarChoices(scope, first) => self.avatar_menu(scope, first, at),
             Act::AvatarSet(scope, seed, color) => self.save_avatar(scope, seed, color, cx),

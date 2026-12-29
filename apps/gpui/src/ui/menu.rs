@@ -332,7 +332,7 @@ impl Workspace {
         let at = live.iter().position(|i| *i == menu.lit);
         if key == "backspace" && menu.filter && !menu.query.is_empty() {
             menu.query.pop();
-            menu.lit = menu.first();
+            menu.update_query();
             return;
         }
         // A key that an item shows picks that item. Enter always picks the lit one.
