@@ -373,7 +373,7 @@ impl Workspace {
                         .border_color(rgb(t.rule_strong))
                         .child(self.input_el(
                             NAME,
-                            crate::field::Look {
+                            crate::inputs::Look {
                                 mono: false,
                                 size: 13.,
                                 medium: false,

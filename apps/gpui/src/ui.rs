@@ -958,7 +958,7 @@ impl Workspace {
         self.skippers_view = false;
         self.back = (self.keys.clone(), self.current.clone());
         self.renaming = Some(what);
-        self.input_open(crate::inputs::RENAME, crate::field::Field::selected(text));
+        self.input_open_selected(crate::inputs::RENAME, &text);
     }
 
     /// Enter, or a press away, ends the rename with the typed name. `keep` false: Esc.
@@ -997,7 +997,7 @@ impl Workspace {
         window: &Window,
         cx: &Context<Self>,
     ) -> Option<Stateful<Div>> {
-        let look = crate::field::Look {
+        let look = crate::inputs::Look {
             mono,
             size: 13.,
             medium: false,
@@ -1866,7 +1866,7 @@ impl Workspace {
         self.ctx = None;
         self.back = (self.keys.clone(), self.current.clone());
         self.palette = Some(Palette::default());
-        self.input_open(crate::inputs::PALETTE, crate::field::Field::new(""));
+        self.input_open(crate::inputs::PALETTE, "");
     }
 
     /// The palette's own keys: the arrows move, Enter runs the lit row, Escape closes.
@@ -2057,7 +2057,7 @@ impl Workspace {
                                 .text_size(px(14.))
                                 .child(self.input_el(
                                     crate::inputs::PALETTE,
-                                    crate::field::Look {
+                                    crate::inputs::Look {
                                         mono: false,
                                         size: 14.,
                                         medium: false,

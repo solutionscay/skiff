@@ -27,7 +27,7 @@ use skiff_core::{
 use super::kit::{Btn, Col};
 use crate::{
     Workspace,
-    field::Look,
+    inputs::Look,
     icons,
     theme::mix,
     tree::rgba_of,

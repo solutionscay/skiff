@@ -4,7 +4,6 @@ mod changes;
 mod daemon;
 mod drag;
 mod face;
-mod field;
 mod files;
 mod fleet;
 mod glass;
@@ -92,10 +91,12 @@ pub struct Workspace {
     /// last, and the one a press drags a selection in.
     /// The runtime that owns the socket, for a page's own daemon calls.
     rt: tokio::runtime::Handle,
-    inputs: HashMap<String, field::Field>,
+    inputs: HashMap<String, inputs::Slot>,
     input_focus: Option<String>,
-    input_at: std::cell::RefCell<HashMap<String, (Bounds<Pixels>, field::Look)>>,
-    input_drag: Option<String>,
+    /// Tab moved the keys: the field that takes them selects its text.
+    input_tabbed: bool,
+    /// The field the window's focus was on at the last frame.
+    input_real: Option<String>,
     /// Where the keys were before a palette or a rename took them.
     back: (Keys, Option<String>),
     /// The colors the app wears now: the current project's theme, else the app theme.
@@ -398,8 +399,8 @@ impl Workspace {
             rt,
             inputs: HashMap::new(),
             input_focus: None,
-            input_at: Default::default(),
-            input_drag: None,
+            input_tabbed: false,
+            input_real: None,
             back: (Keys::Terminal, None),
             tokens: app.as_ref().map_or(theme::HARBOR, theme::tokens),
             app_tokens: app.as_ref().map_or(theme::HARBOR, theme::tokens),

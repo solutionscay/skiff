@@ -863,8 +863,9 @@ impl EntityInputHandler for Workspace {
             menu.typed(text);
             return cx.notify();
         }
-        if self.input_typed(text, cx) {
-            return cx.notify();
+        // A field has the keys: its text goes to it, not to a terminal.
+        if self.input_focus.is_some() {
+            return;
         }
         // The row keeps the keys until a typed key: the session on screen takes it.
         // Another row, or an empty pane, takes no text.

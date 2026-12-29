@@ -24,7 +24,7 @@ use skiff_core::{
 use super::kit::Col;
 use crate::{
     Workspace,
-    field::Look,
+    inputs::Look,
     icons,
     tree::rgba_of,
     ui::{Act, CtxMenu, Entry, Item},

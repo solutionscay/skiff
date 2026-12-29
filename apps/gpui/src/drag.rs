@@ -394,9 +394,7 @@ impl Workspace {
         // A new fleet has its "Fleet N" name already: a field under its head
         // can give it another.
         if let Some(name) = made {
-            let mut field = crate::field::Field::new(&name);
-            field.anchor = 0;
-            self.input_open(crate::fleet::NAME, field);
+            self.input_open_selected(crate::fleet::NAME, &name);
             self.naming_fleet = Some((name, None));
         }
     }

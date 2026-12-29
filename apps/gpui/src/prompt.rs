@@ -9,7 +9,7 @@ use gpui::{
 
 use crate::{
     Workspace,
-    field::{Field, Look},
+    inputs::Look,
     icons,
     tree::rgba_of,
     ui::{Act, CtxMenu, Entry, Item},
@@ -138,7 +138,7 @@ impl Workspace {
     pub fn open_prompt(&mut self, prompt: Prompt) {
         self.ctx = None;
         self.menu = None;
-        self.input_open(FIELD, Field::new(&prompt.value));
+        self.input_open(FIELD, &prompt.value);
         self.prompt = Some(prompt);
     }
 
@@ -153,18 +153,20 @@ impl Workspace {
     /// The field's text changed.
     pub fn prompt_typed(&mut self) {
         let Some(p) = &mut self.prompt else { return };
-        if let (Some(max), Some(f)) = (p.max, self.inputs.get_mut(FIELD))
-            && f.text.chars().count() > max
+        let max = p.max;
+        let text = self.input_text(FIELD).to_owned();
+        if let Some(max) = max
+            && text.chars().count() > max
         {
-            *f = Field::new(&f.text.chars().take(max).collect::<String>());
+            let cut: String = text.chars().take(max).collect();
+            self.input_put(FIELD, &cut);
         }
-        p.query = self
-            .inputs
-            .get(FIELD)
-            .map_or("", |f| f.text.trim())
-            .to_owned();
-        p.lit = None;
-        p.error = None;
+        let query = self.input_text(FIELD).trim().to_owned();
+        if let Some(p) = &mut self.prompt {
+            p.query = query;
+            p.lit = None;
+            p.error = None;
+        }
     }
 
     /// Up and Down: the lit row's name goes in the field.
@@ -183,7 +185,7 @@ impl Workspace {
         };
         let name = shown[next].clone();
         p.lit = Some(next);
-        self.inputs.insert(FIELD.to_owned(), Field::new(&name));
+        self.input_put(FIELD, &name);
     }
 
     /// The typed name is a branch the list shows: git checks it out, with no From.
@@ -530,7 +532,7 @@ impl Workspace {
                         .when(!lit, |d| d.hover(|s| s.bg(t.hover())))
                         .child(div().truncate().child((*name).clone()))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.inputs.insert(FIELD.to_owned(), Field::new(&pick));
+                            this.input_put(FIELD, &pick);
                             this.prompt_submit(cx);
                             cx.notify();
                         })),
@@ -575,7 +577,7 @@ impl Workspace {
                             .hover(|s| s.bg(t.hover()))
                             .child(words)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.inputs.insert(FIELD.to_owned(), Field::new(""));
+                                this.input_put(FIELD, "");
                                 this.prompt_submit(cx);
                                 cx.notify();
                             }))
@@ -777,8 +779,7 @@ impl Workspace {
         let start = p.color.as_deref().and_then(hex_of).unwrap_or(DEFAULT_COLOR);
         self.ctx = None;
         self.menu = None;
-        self.inputs
-            .insert(HEX.to_owned(), Field::new(&format!("#{start:06x}")));
+        self.input_put(HEX, &format!("#{start:06x}"));
         self.color = Some(ColorPick {
             project: project.to_owned(),
             hsv: to_hsv(start),
@@ -823,7 +824,7 @@ impl Workspace {
         if self.input_focused(HEX) {
             self.input_focus = None;
         }
-        self.inputs.insert(HEX.to_owned(), Field::new(&hex));
+        self.input_put(HEX, &hex);
     }
 
     pub fn color_submit(&mut self, cx: &mut Context<Self>) {

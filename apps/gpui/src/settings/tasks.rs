@@ -10,7 +10,7 @@ use gpui::{
 use skiff_core::{config, open::Plan, project::AgentInfo, tasks::TaskType};
 
 use super::kit::{Btn, Col};
-use crate::{Workspace, daemon::Command, field::Field, tree::rgba_of};
+use crate::{Workspace, daemon::Command, tree::rgba_of};
 
 /// `.g-tasks`: type, agent, model, instructions, the row's buttons.
 const COLS: [Col; 5] = [
@@ -148,7 +148,7 @@ impl Workspace {
                 if let Some(s) = &mut self.settings {
                     s.tasks.adding = false;
                 }
-                self.inputs.remove(NEW);
+                self.input_drop(NEW);
             }
             self.tasks_fields();
         }
@@ -209,7 +209,7 @@ impl Workspace {
                             s.tasks.adding = false;
                         }
                         if !this.input_focused(NEW) {
-                            this.inputs.remove(NEW);
+                            this.input_drop(NEW);
                         }
                     }
                     if let Some(s) = &mut this.settings {
@@ -253,7 +253,7 @@ impl Workspace {
         }
         s.tasks.adding = true;
         let text = self.input_text(NEW).to_owned();
-        self.input_open(NEW, Field::new(text));
+        self.input_open(NEW, &text);
     }
 
     /// The new row gave up the keys: a name adds the type, no name takes the row away.
@@ -262,7 +262,7 @@ impl Workspace {
             if let Some(s) = &mut self.settings {
                 s.tasks.adding = false;
             }
-            self.inputs.remove(NEW);
+            self.input_drop(NEW);
             return;
         }
         if !name_ok(name) {

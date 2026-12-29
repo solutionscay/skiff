@@ -28,7 +28,7 @@ use skiff_core::{
 use super::kit::{Btn, Col};
 use crate::{
     Workspace,
-    field::Look,
+    inputs::Look,
     icons,
     tree::rgba_of,
     ui::{Act, Confirm, CtxMenu, Entry, Item},
@@ -843,7 +843,7 @@ impl Workspace {
         let unread = form.saved_text.is_none();
         st.form = Some(form);
         for key in [K_NAME, K_CRON, K_TEXT] {
-            self.inputs.remove(key);
+            self.input_drop(key);
         }
         self.schedule_fields();
         match uid {
@@ -1277,7 +1277,7 @@ impl Workspace {
                 .iter()
                 .any(|s| &s.schedule.uid == u && s.schedule.cron != line)
         });
-        self.inputs.remove(K_CRON);
+        self.input_drop(K_CRON);
         self.input_set(K_CRON, &line, false);
         if let Some(uid) = job {
             self.sched_queue(
@@ -1467,7 +1467,7 @@ impl Workspace {
             _ => {}
         }
         if let Some(v) = shows {
-            self.inputs.remove(key);
+            self.input_drop(key);
             self.input_set(key, &v, false);
         }
         if let Some(job) = job {

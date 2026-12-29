@@ -9,7 +9,7 @@ use gpui::{
 
 use crate::{
     Workspace,
-    field::{Field, Look},
+    inputs::Look,
     tree::rgba_of,
     ui::{CtxMenu, Entry, Item, key_label},
 };
@@ -162,7 +162,7 @@ impl Workspace {
         self.palette = None;
         self.info = Some(what);
         if what == Info::Keys {
-            self.input_open(KEYS_SEARCH, Field::new(""));
+            self.input_open(KEYS_SEARCH, "");
         }
     }
 

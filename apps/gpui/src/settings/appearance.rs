@@ -17,7 +17,7 @@ use super::kit::Col;
 use crate::{
     Workspace,
     face::{self, Finish},
-    field::Look,
+    inputs::Look,
     store,
     theme::{self, hex, mix},
 };

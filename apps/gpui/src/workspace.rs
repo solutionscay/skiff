@@ -12,7 +12,7 @@ use skiff_core::project::Project;
 
 use crate::{
     Menu, Workspace,
-    field::{Field, Look},
+    inputs::Look,
     icons,
     ui::{Act, Entry, Item, item},
 };
@@ -814,7 +814,7 @@ impl Workspace {
         } else {
             self.workspace_name()
         };
-        self.input_open(NAME, Field::new(&name));
+        self.input_open(NAME, &name);
         self.editing = Some(Editing {
             new,
             fleets: base.fleets,

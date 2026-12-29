@@ -13,7 +13,7 @@ use super::kit::{Btn, Col};
 use crate::{
     Workspace,
     daemon::{AgentEdit, Command},
-    field::Look,
+    inputs::Look,
     store,
 };
 
@@ -259,7 +259,7 @@ impl Workspace {
         if let Some(id) = key.strip_prefix("set.agents.name.") {
             let name = text.trim();
             if name.is_empty() || name == id {
-                self.inputs.remove(key);
+                self.input_drop(key);
                 self.input_set(key, id, false);
             } else {
                 self.edit_agents(AgentEdit::Rename(id.to_owned(), name.to_owned()));
@@ -277,7 +277,7 @@ impl Workspace {
                     &format!("agentNames.{list}"),
                     (!words.is_empty()).then(|| words.join("\n")).as_deref(),
                 );
-                self.inputs.remove(key);
+                self.input_drop(key);
                 self.input_set(key, &name_list(list).join("\n"), true);
             }
         }
