@@ -4,13 +4,15 @@
 //!   the desktop app uses, and ignores any `SKIFF_SOCKET` it inherits. It
 //!   shares its settings and sessions without starting a daemon.
 //! - `SKIFF_SOCKET` set: test mode. The client attaches to that private
-//!   socket and starts nothing.
+//!   socket without starting skiffd.
 //! - No `SKIFF_SOCKET`: user mode. The client uses a private socket in
 //!   `<state dir>/skiff-gpui/` and starts `skiffd` from its own folder when
 //!   that socket does not answer. The daemon runs with the person's HOME and
 //!   login PATH, so agents find their own programs and sign-in. Its state,
 //!   `projects.toml` included, stays beside the socket. The watcher is off.
 //!   The daemon outlives the window, so the sessions do too.
+//!
+//! After skiffd answers, all modes share or start skiff-host beside it.
 //!
 //! In private mode the person's own Skiff files are only read: their `projects.toml` lists
 //! projects to add, and its `[agents]` table is mirrored into the private

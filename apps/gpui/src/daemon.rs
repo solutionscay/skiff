@@ -129,6 +129,7 @@ impl Tasks {
 }
 
 pub struct Connection {
+    pub local_host: Option<Arc<crate::local_host::LocalHost>>,
     pub identity: Option<skiff_host_api::HostId>,
     pub data: Option<Arc<skiff_client::host::HostConnection>>,
     pub client: Arc<Client>,
@@ -168,6 +169,7 @@ impl Connection {
 
     pub fn retire(&mut self) {
         self.tasks.end();
+        self.local_host = None;
         self.link = None;
         self.data = None;
     }
@@ -191,7 +193,18 @@ pub async fn connect(
     owner: String,
 ) -> Result<(Connection, Receiver<Update>)> {
     let client = Arc::new(Client::connect(&socket).await?);
-    serve(client, Scope::Local { inventory, live }, owner, None).await
+    let (mut connection, updates) =
+        serve(client, Scope::Local { inventory, live }, owner, None).await?;
+    if let Some(id) = connection.identity.clone() {
+        let local = Arc::new(crate::local_host::LocalHost::new(
+            socket,
+            id,
+            connection.client.clone(),
+        ));
+        connection.local_host = Some(local.clone());
+        connection.tasks.spawn(async move { local.watch().await });
+    }
+    Ok((connection, updates))
 }
 
 /// The connection on a client that reached its skiffd. `link`: what holds a
@@ -230,6 +243,7 @@ pub async fn serve(
     tasks.spawn(catalog(client.clone(), tx.clone(), scope));
     Ok((
         Connection {
+            local_host: None,
             identity,
             data: None,
             client,

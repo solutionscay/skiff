@@ -7,16 +7,16 @@ use gpui::{
     AnyElement, Context, FontWeight, IntoElement, ParentElement, Styled, Window, div,
     prelude::FluentBuilder, px, relative, rgb, svg,
 };
-use skiff_client::host::{data, local::HostSelection};
+use skiff_client::host::data;
 use skiff_core::project::AgentInfo;
-use skiff_host_api::{AgentUsage, Capability, HostId, UsageRefresh, UsageWindow};
+use skiff_host_api::{AgentUsage, Capability, UsageRefresh, UsageWindow};
 
 use super::{
     Tab,
     files::{clock_time, local, now_ms},
     kit::{Btn, Col},
 };
-use crate::{Workspace, daemon::Command, icons};
+use crate::{Workspace, daemon::Command, icons, local_host::LocalHost};
 
 /// Limit, Used, Resets.
 const COLS: [Col; 3] = [Col::W(280.), Col::Grow, Col::W(380.)];
@@ -36,35 +36,22 @@ pub struct State {
     poll: Option<gpui::Task<()>>,
 }
 
-/// Keep the identity-checked connection for the next snapshot. A missing
-/// service or capability gives the same refusal as the desktop Usage page.
 async fn snapshot(
-    selection: &HostSelection,
-    host: &HostId,
-    plane: &mut Option<data::DataPlane>,
+    local: &LocalHost,
     refresh: UsageRefresh,
 ) -> Result<Option<Vec<AgentUsage>>, String> {
-    if plane.as_ref().is_none_or(|p| p.connection().is_closed()) {
-        *plane = match selection.connect_data(host).await {
-            Ok(link) => Some(link),
-            Err(e) if e.is::<data::DataError>() => return Ok(None),
-            Err(e) => {
-                return Err(match e.downcast::<skiff_host_api::Error>() {
-                    Ok(e) => data::message(e),
-                    Err(e) => e.to_string(),
-                });
-            }
-        };
-    }
-    let Some(link) = plane else { return Ok(None) };
-    let c = link.connection();
+    let c = local.connection().await?;
     if c.hello().require(&Capability::agent_usage()).is_err() {
         return Ok(None);
     }
-    data::usage_read(&c, refresh)
-        .await
-        .map(Some)
-        .map_err(data::message)
+    let answer = data::usage_read(&c, refresh).await;
+    if !local.current(&c).await {
+        return Err(
+            "The connection to the projects service changed during the read. Skiff reads again."
+                .into(),
+        );
+    }
+    answer.map(Some).map_err(data::message)
 }
 
 /// The product names. A custom agent keeps its Settings › Agents name.
@@ -173,7 +160,7 @@ impl Workspace {
             return;
         }
         let Some(s) = &mut self.settings else { return };
-        let Some(host) = self.connection.identity.clone() else {
+        let Some(local) = self.connection.local_host.clone() else {
             s.usage = State {
                 unavailable: true,
                 ..Default::default()
@@ -182,21 +169,13 @@ impl Workspace {
         };
         let route = self.hosts.generation;
         let rt = self.rt.clone();
-        let selection = HostSelection::new(
-            skiff_core::state::socket(),
-            skiff_core::config::config_path().with_file_name("local-host-id"),
-        );
         s.usage.poll = Some(cx.spawn(async move |this, cx| {
-            let mut plane = None;
             loop {
-                let next = selection.clone();
-                let id = host.clone();
-                let ask = rt.spawn(async move {
-                    let result = snapshot(&next, &id, &mut plane, refresh).await;
-                    (plane, result)
-                });
-                let answer;
-                (plane, answer) = ask.await.unwrap_or_else(|e| (None, Err(e.to_string())));
+                let local = local.clone();
+                let answer = rt
+                    .spawn(async move { snapshot(&local, refresh).await })
+                    .await
+                    .unwrap_or_else(|e| Err(e.to_string()));
                 let Ok(Some(delay)) = this.update(cx, |view, cx| {
                     if view.hosts.generation != route || view.hosts.down || view.remote() {
                         return None;

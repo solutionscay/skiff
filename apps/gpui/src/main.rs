@@ -18,6 +18,7 @@ mod inputs;
 mod keys;
 mod launch;
 mod ledger;
+mod local_host;
 mod menubar;
 mod mission;
 mod native_menu;
