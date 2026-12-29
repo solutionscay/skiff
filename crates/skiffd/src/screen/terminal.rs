@@ -6,7 +6,9 @@ use alacritty_terminal::grid::Grid;
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::cell::Cell;
 use alacritty_terminal::term::test::TermSize;
-use alacritty_terminal::term::{Config, Term, TermMode, TermSave, TermSaveOwned};
+use alacritty_terminal::term::{
+    Config, Term, TermMode, TermSave, TermSaveOwned, MIN_COLUMNS, MIN_SCREEN_LINES,
+};
 use alacritty_terminal::vte::ansi::{Processor, ProcessorSave};
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
@@ -83,8 +85,14 @@ impl Screen {
         // The daemon that saved answered the probes an open update holds.
         // Before it did so, the DA1 reply after such a probe had long gone.
         let (early, held_from) = held_probes(parser.sync_bytes());
+        let mut term = Term::restore(save.term, config(), signals.clone())
+            .map_err(|e| anyhow!("terminal state: {e}"))?;
+        // Older daemons could save a one-column grid before a client attached.
+        if term.columns() < MIN_COLUMNS {
+            term.resize(TermSize::new(MIN_COLUMNS, term.screen_lines()));
+        }
         Ok(Self {
-            term: Term::restore(save.term, config(), signals.clone()).map_err(|e| anyhow!("terminal state: {e}"))?,
+            term,
             parser,
             signals,
             text: save.text,
@@ -181,12 +189,35 @@ impl Screen {
 
 
 fn size(cols: u16, rows: u16) -> TermSize {
-    TermSize::new(cols.max(1) as usize, rows.max(1) as usize)
+    // A wide character and its spacer must fit even before the first client resize.
+    TermSize::new(
+        usize::from(cols).max(MIN_COLUMNS),
+        usize::from(rows).max(MIN_SCREEN_LINES),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wide_text_before_client_size() {
+        let mut screen = Screen::new(1, 1);
+        screen.feed("a界".as_bytes());
+        assert_eq!(screen.term.grid()[Line(0)][Column(0)].c, '界');
+
+        let mut screen = Screen::new(80, 24);
+        screen.resize(0, 0);
+        screen.feed("b語".as_bytes());
+        assert_eq!(screen.term.grid()[Line(0)][Column(0)].c, '語');
+
+        // Simulate a reload from a daemon that allowed one column.
+        let mut legacy = Screen::new(2, 1);
+        legacy.term.resize(TermSize::new(1, 1));
+        let mut restored = Screen::restore(&legacy.save().unwrap()).unwrap();
+        restored.feed("界".as_bytes());
+        assert_eq!(restored.term.columns(), MIN_COLUMNS);
+    }
 
     #[test]
     fn color_only_redraw_is_not_a_text_change() {
