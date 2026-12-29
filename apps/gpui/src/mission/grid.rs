@@ -434,9 +434,8 @@ fn can_fold(c: &Column, m: &Sizes) -> bool {
     c.cards.iter().any(|id| m.folds.contains(id))
 }
 
-/// The height with everything open, and the least one. Hosts that share a
-/// board's height take theirs from it; this client shows one Host.
-#[cfg(test)]
+/// The height with everything open, and the least one. The Hosts that share
+/// the board's height take theirs from these.
 pub fn heights(p: &Plan, m: &Sizes) -> (f32, f32) {
     let all = p.columns().filter(|c| can_fold(c, m)).map(|c| c.key.clone()).collect();
     (make(p, m, NORMAL, HashSet::new()).total, make(p, m, SMALL, all).total)

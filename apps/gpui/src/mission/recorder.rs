@@ -8,6 +8,11 @@
 //! length. With no log, the lanes show the live sessions from the time the
 //! view opened.
 //!
+//! Each connected Host has one block of lanes, one under the other, with a
+//! head when more than one Host shows or the one Host is not up. Each Host
+//! keeps its lanes, tasks and log in its own `Recorder`. The shown Host's
+//! `Recorder` holds the window and the lit lane for all of them.
+//!
 //! The name column stays in place; the timeline shows the window. A window
 //! that ends at now follows at a fixed scale. The window's length is kept
 //! for the next open.
@@ -29,7 +34,9 @@ use gpui::{
 };
 use skiff_core::session::{SessionInfo, SessionState};
 
-use super::{layout::BoardCommand, layout::Dir, now_ms};
+use super::{
+    Block, card_key, crew::text_w, key_parts, layout::BoardCommand, layout::Dir, now_ms,
+};
 use crate::{Workspace, face::motion::Life, icons, theme::mix};
 
 const SEC: f64 = 1000.;
@@ -263,6 +270,8 @@ pub struct Lane {
     name: String,
     /// The program a worker ran.
     agent: Option<String>,
+    /// A worker's mark: the live session's agent, else the program's.
+    icon: &'static str,
     runs: Vec<Run>,
     /// The session that runs on the lane now.
     live: Option<String>,
@@ -417,11 +426,20 @@ pub struct Recorder {
     last_size: (Pixels, Pixels),
     marks: Vec<Mark>,
     stops: Vec<(String, String)>,
-    sums: HashMap<String, String>,
+    sums: HashMap<String, Vec<(char, String)>>,
     columns: Vec<(f64, [usize; 3])>,
     slice: f64,
-    /// A lane key or the key of a task on that lane.
+    /// This Host's lit lane or task on a lane. The board sets it from its own.
     lit: Option<String>,
+    /// The board over all Hosts: the lit lane or task by Host and key, each
+    /// stop with its line, the activity and the quiet lanes of all Hosts,
+    /// the lanes that wait, and for each block its head and its hidden lanes.
+    board_lit: Option<String>,
+    board_stops: Vec<(String, usize)>,
+    board_columns: Vec<(f64, [usize; 3])>,
+    board_quiet: usize,
+    board_waits: Vec<String>,
+    heads: Vec<(bool, usize)>,
     /// The session the board opened on, for the first light.
     focus: Option<String>,
     first_draw: bool,
@@ -458,6 +476,12 @@ impl Recorder {
             stops: Vec::new(),
             sums: HashMap::new(),
             columns: Vec::new(),
+            board_lit: None,
+            board_stops: Vec::new(),
+            board_columns: Vec::new(),
+            board_quiet: 0,
+            board_waits: Vec::new(),
+            heads: Vec::new(),
             slice: MIN,
             win: Win {
                 len: HOUR,
@@ -480,7 +504,7 @@ impl Recorder {
         }
     }
 
-    /// The view shows, following. `focus`: the session to light.
+    /// The view shows, following. `focus`: the session to light, by its card key.
     pub fn opened(&mut self, focus: Option<String>) {
         let now = now_ms() as f64;
         let kept = crate::store::get(LEN_KEY)
@@ -497,9 +521,59 @@ impl Recorder {
         self.stops.clear();
         self.suppress_click = false;
         self.lit = None;
+        self.board_lit = None;
+        self.board_stops.clear();
+        self.board_waits.clear();
+        self.heads.clear();
         self.seen.clear();
         self.log = None;
         self.read_at = 0.;
+    }
+
+    /// What every Host's lanes follow: the window, the strip and the sizes.
+    fn shared(&self) -> Shared {
+        Shared {
+            win: self.win,
+            strip: self.strip,
+            drag: self.drag,
+            show_quiet: self.show_quiet,
+            opened: self.opened,
+            bounds: self.bounds.clone(),
+            time: self.time.clone(),
+        }
+    }
+
+    /// In a parked Host's `Recorder`: takes the board's window. A view that
+    /// opened again starts this Host's lanes again, and a new window or a
+    /// change of the quiet lanes works its set of lanes out again.
+    fn adopt(&mut self, s: &Shared) {
+        if self.opened != s.opened {
+            self.opened = s.opened;
+            self.lanes.clear();
+            self.stops.clear();
+            self.marks.clear();
+            self.seen.clear();
+            self.log = None;
+            self.none = false;
+            self.error = None;
+            self.read_at = 0.;
+            self.lit = None;
+            self.sweep = 0.;
+        }
+        let w = self.win;
+        if w.len != s.win.len
+            || w.at != s.win.at
+            || w.follow != s.win.follow
+            || self.show_quiet != s.show_quiet
+        {
+            self.sweep = 0.;
+        }
+        self.win = s.win;
+        self.strip = s.strip;
+        self.drag = s.drag;
+        self.show_quiet = s.show_quiet;
+        self.bounds = s.bounds.clone();
+        self.time = s.time.clone();
     }
 
     /// The reach: the start of the session log's retention.
@@ -522,6 +596,74 @@ impl Recorder {
         self.sweep = 0.;
         self.win = w;
         crate::store::set(LEN_KEY, Some(&format!("{}", w.len.round())));
+    }
+}
+
+/// The board's window, for a parked Host's `Recorder`.
+struct Shared {
+    win: Win,
+    strip: Strip,
+    drag: Option<Drag>,
+    show_quiet: bool,
+    opened: f64,
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+    time: Rc<Cell<Bounds<Pixels>>>,
+}
+
+/// What a Host's lanes give the board.
+struct HostLanes {
+    lanes: usize,
+    /// The quiet lanes that hide, and all its quiet lanes.
+    hidden: usize,
+    quiet: usize,
+    /// Each stop with the place of its lane among this Host's lanes.
+    stops: Vec<(String, usize)>,
+    lit: Option<String>,
+    /// The lane of the session the board opened on.
+    focus: Option<String>,
+    /// The lanes that wait now, each with the time its wait began.
+    waits: Vec<(f64, String)>,
+    columns: Vec<(f64, [usize; 3])>,
+}
+
+impl HostLanes {
+    fn quiet_all(&self) -> usize {
+        self.quiet
+    }
+}
+
+/// A remote Host's reply as a read of the log. Its ledger work is not read here.
+fn host_log(log: skiff_host_api::HostSessionLog, from: f64, to: f64) -> Log {
+    Log {
+        from,
+        to,
+        sessions: log
+            .sessions
+            .into_iter()
+            .map(|s| LogSession {
+                id: s.id,
+                started: s.started_at as f64,
+                ended: s.ended_at.map(|v| v as f64),
+                actor: s.actor,
+                agent: s.agent,
+                name: s.name,
+                cwd: s.cwd,
+            })
+            .collect(),
+        rows: log
+            .transitions
+            .into_iter()
+            .map(|t| LogRow {
+                session: t.session,
+                at: t.at as f64,
+                state: t.state,
+                cause: t.kind.or(t.cause),
+                msg: t.msg,
+            })
+            .collect(),
+        days: log.log_days.map_or(LOG_DAYS, f64::from),
+        tasks: Vec::new(),
+        results: HashSet::new(),
     }
 }
 
@@ -657,37 +799,21 @@ fn bar_of(
 }
 
 impl Workspace {
-    /// The heads in the tree's order: Admiral, each fleet with its projects, the other projects.
+    /// The heads in the tree's order: Admiral, the projects in no fleet, then each fleet with its projects.
     fn recorder_groups(&self) -> Vec<(String, LaneKind, String)> {
         let mut out = vec![(
             "grand".to_owned(),
             LaneKind::Admiral,
             self.main_name.clone(),
         )];
-        let mut fleets: Vec<&str> = Vec::new();
-        for p in self.projects.iter().filter(|p| self.shows(p)) {
-            if let Some(f) = p.fleet.as_deref()
-                && !fleets.contains(&f)
-            {
-                fleets.push(f);
+        for (fleet, projects) in self.tree_sections() {
+            if let Some(f) = fleet {
+                out.push((format!("fleet:{f}"), LaneKind::Fleet, f));
             }
-        }
-        for f in fleets {
-            out.push((format!("fleet:{f}"), LaneKind::Fleet, f.to_owned()));
-            for p in self
-                .projects
-                .iter()
-                .filter(|p| self.shows(p) && p.fleet.as_deref() == Some(f))
-            {
-                out.push((p.name.clone(), LaneKind::Project, p.name.clone()));
+            for p in projects {
+                let name = &self.projects[p].name;
+                out.push((name.clone(), LaneKind::Project, name.clone()));
             }
-        }
-        for p in self
-            .projects
-            .iter()
-            .filter(|p| self.shows(p) && p.fleet.is_none())
-        {
-            out.push((p.name.clone(), LaneKind::Project, p.name.clone()));
         }
         out
     }
@@ -853,6 +979,7 @@ impl Workspace {
                         scope: Some(scope.to_owned()),
                         name: name.to_owned(),
                         agent: None,
+                        icon: "shell",
                         runs: Vec::new(),
                         live: None,
                         tasked: false,
@@ -942,6 +1069,7 @@ impl Workspace {
                             scope: None,
                             name: "Other".into(),
                             agent: None,
+                            icon: "shell",
                             runs: Vec::new(),
                             live: None,
                             tasked: false,
@@ -962,6 +1090,11 @@ impl Workspace {
                 order,
                 scope: None,
                 name,
+                icon: match (live, info.agent.as_deref()) {
+                    (Some(s), _) => icons::agent_kind(s),
+                    (None, Some(a)) => icons::agent_id_kind(a, a),
+                    (None, None) => "shell",
+                },
                 agent: live.map(|s| icons::agent_kind(s).to_owned()).or(info.agent),
                 live: live
                     .filter(|s| s.state != SessionState::Done)
@@ -984,9 +1117,129 @@ impl Workspace {
         lanes
     }
 
-    /// Each frame while the Recorder shows: what the view saw, the read of the log, and the lanes.
+    /// Each frame while the Recorder shows: each Host that is up settles its
+    /// own lanes for the board's window. Then the board has the lines, the
+    /// stops and the counts of all of them.
     pub(super) fn recorder_settle(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        let local = !self.remote();
+        let now = now_ms() as f64;
+        let blocks = self.mission_hosts();
+        let numbered = self.board_numbers(&blocks);
+        let framed = blocks.len() > 1 || blocks.first().is_some_and(|b| !b.up);
+        self.mission.rec.sync_strip(now);
+        let shared = self.mission.rec.shared();
+        let shown = self.hosts.generation;
+        let lit = self.mission.rec.board_lit.clone();
+        let focus = self.mission.rec.focus.clone();
+        let local = |key: &Option<String>, b: &Block| {
+            key.as_deref()
+                .and_then(key_parts)
+                .filter(|(host, _)| *host == b.host)
+                .map(|(_, id)| id.to_owned())
+        };
+        let mut gots: Vec<Option<HostLanes>> = Vec::new();
+        for b in &blocks {
+            let Some(route) = b.route.filter(|_| b.up) else {
+                gots.push(None);
+                continue;
+            };
+            let (own, wanted) = (local(&lit, b), local(&focus, b));
+            gots.push(self.with_host(route, |this| {
+                if route != shown {
+                    this.mission.rec.adopt(&shared);
+                }
+                this.mission.rec.lit = own;
+                this.recorder_host_settle(wanted, cx)
+            }));
+        }
+        // The lines: a Host's head, then its lanes.
+        let rec = &mut self.mission.rec;
+        let mut line = 0;
+        let mut stops: Vec<(String, usize)> = Vec::new();
+        let mut waits: Vec<(f64, String)> = Vec::new();
+        let mut columns: Vec<(f64, [usize; 3])> = Vec::new();
+        let mut focused: Option<String> = None;
+        rec.heads.clear();
+        rec.board_quiet = 0;
+        for (b, got) in blocks.iter().zip(&gots) {
+            let (lanes, hidden) = got.as_ref().map_or((0, 0), |g| (g.lanes, g.hidden));
+            // A Host shows its head when one of its lanes shows or hides as quiet, or while it is not up.
+            let head = framed && (lanes > 0 || hidden > 0 || !b.up);
+            rec.heads.push((head, hidden));
+            if head {
+                line += 1;
+            }
+            let Some(g) = got else { continue };
+            rec.board_quiet += if rec.show_quiet { g.quiet_all() } else { g.hidden };
+            stops.extend(g.stops.iter().map(|(k, i)| (card_key(&b.host, k), line + i)));
+            waits.extend(g.waits.iter().map(|(at, k)| (*at, card_key(&b.host, k))));
+            if focused.is_none() {
+                focused = g.focus.as_ref().map(|k| card_key(&b.host, k));
+            }
+            // The Host whose lane has the light passes it on, or drops it.
+            if lit.as_deref().and_then(key_parts).is_some_and(|(host, _)| host == b.host) {
+                rec.board_lit = g.lit.as_ref().map(|k| card_key(&b.host, k));
+            }
+            if columns.len() != g.columns.len() {
+                if columns.is_empty() {
+                    columns = g.columns.clone();
+                }
+            } else {
+                for (sum, (_, values)) in columns.iter_mut().zip(&g.columns) {
+                    for (n, v) in sum.1.iter_mut().zip(values) {
+                        *n += v;
+                    }
+                }
+            }
+            line += lanes;
+        }
+        // The lit lane's Host went: no lane has the light.
+        if rec.board_lit.as_ref().is_some_and(|l| !stops.iter().any(|(k, _)| k == l)) {
+            rec.board_lit = None;
+        }
+        // The first lanes: the light goes to the session the board opened on, else to the first lane.
+        if rec.first_draw && !stops.is_empty() {
+            rec.first_draw = false;
+            rec.focus = None;
+            if rec.board_lit.is_none() {
+                rec.board_lit = focused.or_else(|| stops.first().map(|(k, _)| k.clone()));
+                if let Some((_, i)) = stops.iter().find(|(k, _)| Some(k) == rec.board_lit.as_ref()) {
+                    rec.scroll.scroll_to_item(*i);
+                }
+            }
+        }
+        waits.sort_by(|a, b| a.0.total_cmp(&b.0));
+        rec.board_waits = waits.into_iter().map(|(_, k)| k).collect();
+        rec.board_stops = stops;
+        rec.board_columns = columns;
+        let board = &mut self.mission.board;
+        board.blocks = blocks;
+        board.framed = framed;
+        board.numbered = numbered;
+        // Mission control's shared one-second tick advances a following window.
+    }
+
+    /// The Host's session log arrived, for the view that asked for it.
+    fn recorder_got(&mut self, opened: f64, got: Result<Option<Log>, String>) {
+        let rec = &mut self.mission.rec;
+        rec.reading = false;
+        if rec.opened != opened {
+            return;
+        }
+        match got {
+            Ok(Some(log)) => {
+                rec.log = Some(log);
+                rec.built = 0.;
+                rec.error = None;
+            }
+            Ok(None) => rec.none = true,
+            Err(e) => rec.error = Some(e),
+        }
+    }
+
+    /// In a Host's context, each frame while the Recorder shows: what the
+    /// view saw, the read of this Host's log, and its lanes. `focus`: the
+    /// session the board opened on, when it is this Host's.
+    fn recorder_host_settle(&mut self, focus: Option<String>, cx: &mut Context<Self>) -> HostLanes {
         let now = now_ms() as f64;
         // The states the open view sees, for the time the log does not hold yet.
         for sc in &self.screens {
@@ -1012,8 +1265,7 @@ impl Workspace {
             .as_ref()
             .is_some_and(|l| l.from <= start + SEC && l.to >= end.min(now));
         let stale = rec.strip.e >= now && now - rec.read_at > 5. * SEC;
-        if local
-            && !rec.reading
+        if !rec.reading
             && !rec.none
             && rec.drag.is_none()
             && (rec.error.is_none() || now - rec.read_at >= 30. * SEC)
@@ -1022,51 +1274,89 @@ impl Workspace {
             rec.reading = true;
             rec.read_at = now;
             let opened = rec.opened;
-            let file = skiff_core::state::session_log_path();
             let span = ((end - start) / 4.).min(HOUR);
             let (from, to) = ((start - span).max(reach), end + span);
-            self.bg(
-                cx,
-                move || read_log(file, from, to),
-                move |this, got, _| {
-                    let rec = &mut this.mission.rec;
-                    rec.reading = false;
-                    if rec.opened != opened {
-                        return;
-                    }
-                    match got {
-                        Ok(Some(log)) => {
-                            rec.log = Some(log);
-                            rec.built = 0.;
-                            rec.error = None;
-                        }
-                        Ok(None) => rec.none = true,
-                        Err(e) => rec.error = Some(e),
-                    }
-                },
-            );
+            // A working span shorter than 1 px of the window does not show.
+            let (a, b) = rec.win.range(now);
+            let least = ((b - a) / f64::from(f32::from(rec.time.get().size.width)).max(1.)).max(0.);
+            match (self.remote(), self.connection.data.clone()) {
+                (false, _) => {
+                    let file = skiff_core::state::session_log_path();
+                    self.bg(
+                        cx,
+                        move || read_log(file, from, to),
+                        move |this, got, _| this.recorder_got(opened, got),
+                    );
+                }
+                // A remote Host: its own skiffd reads its log.
+                (true, Some(c)) => {
+                    let rt = self.rt.clone();
+                    self.bg(
+                        cx,
+                        move || {
+                            rt.block_on(skiff_client::host::data::session_log(
+                                &c,
+                                from.max(0.) as u64,
+                                to.max(0.) as u64,
+                                least as u64,
+                                false,
+                            ))
+                            .map(|log| Some(host_log(log, from, to)))
+                            .map_err(|e| e.to_string())
+                        },
+                        move |this, got, _| this.recorder_got(opened, got),
+                    );
+                }
+                (true, None) => self.mission.rec.reading = false,
+            }
         }
         // A drag changes the scale and position only. Keep the same lanes
         // and task stops until release, even as a log read finishes.
         let rec = &mut self.mission.rec;
         let size = (rec.bounds.get().size.width, rec.time.get().size.width);
-        if rec.drag.is_some()
-            || (rec.sweep != 0. && now - rec.built < 500. && size == rec.last_size)
-        {
-            return;
+        let hold = rec.drag.is_some()
+            || (rec.sweep != 0. && now - rec.built < 500. && size == rec.last_size);
+        if !hold {
+            rec.last_size = size;
+            rec.built = now;
+            let rows = self.recorder_rows();
+            let all = self.build_lanes(&rows);
+            let rec = &self.mission.rec;
+            let slack = 6. * (rec.win.len + pad(rec.win.len))
+                / f64::from(f32::from(rec.time.get().size.width)).max(1.);
+            let marks = self.recorder_marks(&all, rows, slack);
+            let rec = &mut self.mission.rec;
+            rec.marks = marks;
+            rec.update_lanes(all, now);
         }
-        rec.last_size = size;
-        rec.built = now;
-        let rows = self.recorder_rows();
-        let all = self.build_lanes(&rows);
         let rec = &self.mission.rec;
-        let slack = 6. * (rec.win.len + pad(rec.win.len))
-            / f64::from(f32::from(rec.time.get().size.width)).max(1.);
-        let marks = self.recorder_marks(&all, rows, slack);
-        let rec = &mut self.mission.rec;
-        rec.marks = marks;
-        rec.update_lanes(all, now);
-        // Mission control's shared one-second tick advances a following window.
+        let place = |lane: &str| rec.lanes.iter().position(|l| l.key == lane).unwrap_or(0);
+        let waits = rec
+            .lanes
+            .iter()
+            .filter(|l| {
+                l.live
+                    .as_deref()
+                    .and_then(|id| self.find(id))
+                    .is_some_and(|i| self.screens[i].info.state == SessionState::Waiting)
+            })
+            .map(|l| {
+                let since = l.runs.last().and_then(|r| r.points.last()).map_or(0., |p| p.at);
+                (since, l.key.clone())
+            })
+            .collect();
+        HostLanes {
+            lanes: rec.lanes.len(),
+            hidden: if rec.show_quiet { 0 } else { rec.quiet },
+            quiet: rec.quiet,
+            stops: rec.stops.iter().map(|(k, lane)| (k.clone(), place(lane))).collect(),
+            lit: rec.lit.clone(),
+            focus: focus.and_then(|id| {
+                rec.lanes.iter().find(|l| l.live.as_deref() == Some(id.as_str())).map(|l| l.key.clone())
+            }),
+            waits,
+            columns: rec.columns.clone(),
+        }
     }
 
     /// The search matches the name, program and session ids.
@@ -1088,15 +1378,14 @@ impl Workspace {
         )
     }
 
+    /// Lights a stop of any Host, by its key, and brings its line into view.
     fn recorder_light(&mut self, key: Option<String>) {
         let rec = &mut self.mission.rec;
-        let Some((_, lane)) = rec.stops.iter().find(|(k, _)| Some(k) == key.as_ref()) else {
+        let Some((_, line)) = rec.board_stops.iter().find(|(k, _)| Some(k) == key.as_ref()) else {
             return;
         };
-        if let Some(i) = rec.lanes.iter().position(|l| l.key == *lane) {
-            rec.scroll.scroll_to_item(i)
-        }
-        rec.lit = key;
+        rec.scroll.scroll_to_item(*line);
+        rec.board_lit = key;
     }
 
     /// The Recorder's own commands. `false`: the board runs it.
@@ -1108,18 +1397,18 @@ impl Workspace {
         let len = w.len;
         let step = |this: &mut Self, dir: i32| {
             let rec = &this.mission.rec;
-            let n = rec.stops.len() as i32;
+            let n = rec.board_stops.len() as i32;
             if n == 0 {
                 return;
             }
             let at = rec
-                .lit
+                .board_lit
                 .as_ref()
-                .and_then(|k| rec.stops.iter().position(|(id, _)| id == k));
+                .and_then(|k| rec.board_stops.iter().position(|(id, _)| id == k));
             let next = at.map_or(if dir > 0 { 0 } else { n - 1 }, |i| {
                 (i as i32 + dir).clamp(0, n - 1)
             }) as usize;
-            let key = rec.stops[next].0.clone();
+            let key = rec.board_stops[next].0.clone();
             this.recorder_light(Some(key));
         };
         match cmd {
@@ -1145,31 +1434,12 @@ impl Workspace {
             C::Go | C::GoAlt | C::GoMax => {
                 self.recorder_act(matches!(cmd, C::GoMax), matches!(cmd, C::GoAlt), false, cx)
             }
+            // The lanes that wait in any Host, the longest wait first, around.
             C::NextWaiting => {
                 let rec = &self.mission.rec;
-                let mut waits: Vec<&Lane> = rec
-                    .lanes
-                    .iter()
-                    .filter(|l| {
-                        l.live
-                            .as_deref()
-                            .and_then(|id| self.find(id))
-                            .is_some_and(|i| self.screens[i].info.state == SessionState::Waiting)
-                    })
-                    .collect();
-                waits.sort_by(|a, b| {
-                    let since = |l: &Lane| {
-                        l.runs
-                            .last()
-                            .and_then(|r| r.points.last())
-                            .map_or(0., |p| p.at)
-                    };
-                    since(a).total_cmp(&since(b))
-                });
-                let at = waits.iter().position(|l| Some(&l.key) == rec.lit.as_ref());
-                let next = waits
-                    .get(at.map_or(0, |i| (i + 1) % waits.len().max(1)))
-                    .map(|l| l.key.clone());
+                let waits = &rec.board_waits;
+                let at = waits.iter().position(|k| Some(k) == rec.board_lit.as_ref());
+                let next = waits.get(at.map_or(0, |i| (i + 1) % waits.len().max(1))).cloned();
                 self.recorder_light(next);
             }
             // The panel and the board menu belong to Crew.
@@ -1179,10 +1449,60 @@ impl Workspace {
         true
     }
 
-    /// The Recorder: the axis head, then the name column and the timeline.
-    pub(super) fn recorder_view(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
+    /// A Host block's head, framed as Crew frames a Host: its icon and
+    /// name, then how many of its sessions wait or its connection's state,
+    /// and how many of its lanes hide as quiet.
+    fn recorder_host_head(&self, b: &Block, hidden: usize) -> AnyElement {
+        let t = self.tokens;
+        let status = if b.up {
+            (b.waits > 0).then(|| (format!("{} wait", b.waits), t.waiting_text))
+        } else {
+            Some((b.status.clone(), t.text_3))
+        };
+        let note = |text: String, ink: u32| {
+            div()
+                .flex_none()
+                .text_size(px(14.))
+                .font_weight(FontWeight::NORMAL)
+                .text_color(rgb(ink))
+                .child(text)
+        };
+        div()
+            .h(px(40.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .px(px(16.))
+            .bg(rgb(t.head))
+            .border_t_1()
+            .border_b_1()
+            .border_color(rgb(t.rule))
+            .text_color(rgb(t.text))
+            .text_size(px(15.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .whitespace_nowrap()
+            .when(!b.up, |d| d.opacity(0.45))
+            .child(
+                svg()
+                    .path(icons::path(if b.host.is_some() { "host-remote" } else { "host" }))
+                    .size(px(20.))
+                    .flex_none()
+                    .text_color(rgb(t.text)),
+            )
+            .child(div().min_w_0().truncate().child(b.name.clone()))
+            .child(div().flex_1())
+            .children(status.map(|(text, ink)| note(text, ink)))
+            .when(hidden > 0, |d| d.child(note(format!("{hidden} quiet"), t.text_3)))
+            .into_any_element()
+    }
+
+    /// In a Host's context: its lanes for the board's window, one element
+    /// for each lane, in order.
+    fn recorder_lanes(&self, window: &Window, cx: &Context<Self>) -> Vec<AnyElement> {
         let t = self.tokens;
         let rec = &self.mission.rec;
+        let host = self.hosts.shown.clone().unwrap_or_default();
         let now = now_ms() as f64;
         let (start, end) = rec.win.range(now);
         let narrow = f32::from(window.viewport_size().width) < 600.;
@@ -1197,90 +1517,13 @@ impl Workspace {
         let x = |ms: f64| ((ms - start) * k) as f32;
         let least = min_bar(end - start);
         let sel = mix(t.bg, t.text, 0.09);
-
-        // The axis: round steps, on the local hour.
-        let step = tick_step(end - start);
-        let (offset, _) = local(start);
-        let mut axis = div().relative().flex_1().h_full().overflow_hidden();
-        let mut at = ((start + offset) / step).ceil() * step - offset;
-        let mut first = true;
-        while at <= end {
-            axis = axis.child(
-                div()
-                    .absolute()
-                    .left(px(x(at)))
-                    .top_0()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .pl(px(6.))
-                    .border_l_1()
-                    .border_color(rgb(t.rule))
-                    .font_family("JetBrains Mono")
-                    .text_size(px(13.))
-                    .text_color(rgb(t.text_3))
-                    .whitespace_nowrap()
-                    .child(axis_label(at, step, first)),
-            );
-            first = false;
-            at += step;
-        }
-        let cell = rec.time.clone();
-        let head = div()
-            .h(px(HEAD_H))
-            .flex_none()
-            .flex()
-            .bg(rgb(t.head))
-            .border_b_1()
-            .border_color(rgb(t.rule))
-            .child(
-                div()
-                    .w(px(name_w))
-                    .flex_none()
-                    .h_full()
-                    .border_r_1()
-                    .border_color(rgb(t.rule))
-                    .flex()
-                    .items_center()
-                    .px(px(16.))
-                    .text_size(px(12.))
-                    .text_color(rgb(t.text_3))
-                    .children(rec.error.clone())
-                    .when(rec.error.is_none() && rec.none, |d| {
-                        d.child("No session log: the lanes start when this view opened.")
-                    }),
-            )
-            .child(
-                axis.child(
-                    canvas(
-                        |_, _, _| (),
-                        move |bounds, _, window, _| {
-                            if cell.get() != bounds {
-                                cell.set(bounds);
-                                window.refresh();
-                            }
-                        },
-                    )
-                    .absolute()
-                    .size_full(),
-                ),
-            );
-
         let indices: HashMap<&str, usize> = rec
             .lanes
             .iter()
             .enumerate()
             .map(|(i, l)| (l.key.as_str(), i))
             .collect();
-        let wheel = cx.entity();
-        let mut body = div()
-            .id("recorder-lanes")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&rec.scroll)
-            .flex()
-            .flex_col();
+        let mut out: Vec<AnyElement> = Vec::new();
         for (index, l) in rec.lanes.iter().enumerate() {
             let worker = l.kind == LaneKind::Worker;
             let lit = rec.lit.as_deref() == Some(l.key.as_str());
@@ -1318,15 +1561,10 @@ impl Workspace {
                 .children(match l.kind {
                     LaneKind::Worker => Some(
                         svg()
-                            .path(icons::path(match l.agent.as_deref() {
-                                Some(a) => icons::agent_id_kind(a, a),
-                                None => "shell",
-                            }))
-                            .size(px(14.))
+                            .path(icons::path(l.icon))
+                            .size(px(13.))
                             .flex_none()
-                            .text_color(rgb(icons::agent_color(
-                                l.agent.as_deref().unwrap_or_default(),
-                            )))
+                            .text_color(rgb(icons::agent_color(l.icon)))
                             .into_any_element(),
                     ),
                     // A face with no running Skipper, or a done one, does not move.
@@ -1365,13 +1603,37 @@ impl Workspace {
                                     .child(l.name.clone()),
                             )
                             .when(!worker, |d| {
-                                d.child(
-                                    div()
-                                        .text_size(px(13.))
-                                        .text_color(rgb(t.text_3))
-                                        .truncate()
-                                        .child(rec.sums.get(&l.key).cloned().unwrap_or_default()),
-                                )
+                                // The sum: what needs the person, what failed and what works, in their colors.
+                                let mut sum = div()
+                                    .flex()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_size(px(13.))
+                                    .line_height(px(17.))
+                                    .text_color(rgb(t.text_3));
+                                for (i, (mark, text)) in
+                                    rec.sums.get(&l.key).into_iter().flatten().enumerate()
+                                {
+                                    if i > 0 {
+                                        sum = sum.child(div().flex_none().child(" · "));
+                                    }
+                                    let ink = match mark {
+                                        'w' => t.waiting_text,
+                                        'f' => t.error_text,
+                                        'r' => t.working,
+                                        _ => t.text_3,
+                                    };
+                                    sum = sum.child(
+                                        div()
+                                            .flex_none()
+                                            .text_color(rgb(ink))
+                                            .when(*mark != ' ', |d| {
+                                                d.font_weight(FontWeight::SEMIBOLD)
+                                            })
+                                            .child(text.clone()),
+                                    );
+                                }
+                                d.child(sum)
                             }),
                     )
                 });
@@ -1479,26 +1741,29 @@ impl Workspace {
                     .min(tw);
                 let left = left.max(0.);
                 let width = (right - left).max(1.);
-                let color = match m.tone {
+                // A task is one filled block: its ground says how it stands.
+                // A hand-off is quieter. Not sent: no ground, a dashed edge.
+                let ink = match m.tone {
                     Tone::Ask => t.waiting,
                     Tone::Failed => t.error,
                     Tone::Work => t.working,
                     _ => t.text_3,
                 };
+                let handoff = m.task.is_handoff();
                 let selected = rec.lit.as_ref() == Some(&m.key);
-                let text = if m.tone == Tone::Ask {
-                    t.waiting_text
+                let (bg, text) = if selected {
+                    (mix(mix(t.item, t.text, 0.22), ink, 0.4), t.text)
                 } else {
-                    t.text
+                    match m.tone {
+                        Tone::Unsent => (t.item, t.text_3),
+                        Tone::Done | Tone::Work if handoff => (mix(t.item, t.text_3, 0.08), t.text_3),
+                        Tone::Ask => (t.waiting_bg, t.waiting_text),
+                        Tone::Failed => (mix(t.item, t.error, 0.24), t.error_text),
+                        Tone::Work => (mix(t.item, t.working, 0.26), t.text),
+                        Tone::Done => (mix(t.item, t.text_3, 0.20), t.text_2),
+                    }
                 };
-                let bg = if selected {
-                    mix(mix(t.item, t.text, 0.22), color, 0.4)
-                } else if m.tone == Tone::Ask {
-                    t.waiting_bg
-                } else {
-                    mix(t.item, color, if m.task.is_handoff() { 0.08 } else { 0.24 })
-                };
-                let key = m.key.clone();
+                let key = card_key(&self.hosts.shown, &m.key);
                 let times = format!(
                     "{} to {} · {}",
                     super::clock_time(m.start as u64),
@@ -1510,8 +1775,16 @@ impl Workspace {
                     Tone::Unsent => format!("not sent · {}", m.title),
                     _ => m.title.clone(),
                 };
+                // The words show whole, or cut with 60px or more of the
+                // name. In less room the result icon stands alone.
+                let has_result = m.result && m.tone != Tone::Ask;
+                let room = width - 16.;
+                let title_w = text_w(window, &m.title, 13., FontWeight::MEDIUM, false);
+                let beside = if has_result { 22. } else { 0. };
+                let words = title_w <= room || room >= 60.;
+                let whole = text_w(window, &label, 13., FontWeight::MEDIUM, false) + beside <= room;
                 let block = div()
-                    .id(SharedString::from(key.clone()))
+                    .id(SharedString::from(m.key.clone()))
                     .absolute()
                     .left(px(left))
                     .top(px(m.row as f32 * row_h + if worker { 1. } else { 5. }))
@@ -1523,41 +1796,43 @@ impl Workspace {
                     .items_center()
                     .text_color(rgb(text))
                     .text_size(px(13.))
+                    .font_weight(FontWeight::MEDIUM)
                     .whitespace_nowrap()
                     .when(!selected, |d| {
-                        d.hover(move |s| s.bg(rgb(mix(t.item, color, 0.34))))
-                    })
-                    .when(m.tone != Tone::Unsent, |d| {
-                        d.border_b_2().border_color(rgb(mix(t.item, color, 0.7)))
+                        d.hover(move |s| s.bg(rgb(mix(t.item, ink, 0.34))))
                     })
                     .when(m.tone == Tone::Unsent, |d| {
-                        d.border_1().border_color(rgb(t.text_3))
+                        d.border_1().border_dashed().border_color(rgb(t.text_3))
                     })
-                    .when(
-                        width >= 14. && width <= 28. && m.result && m.tone != Tone::Ask,
-                        |d| {
-                            d.justify_center().child(
-                                svg()
-                                    .path(icons::path("documents-file"))
-                                    .size(px(14.))
-                                    .text_color(rgb(text)),
-                            )
-                        },
-                    )
-                    .when(width > 28., |d| {
-                        d.px(px(6.))
-                            .gap(px(6.))
+                    .when(handoff && m.tone == Tone::Work, |d| {
+                        d.border_b_1().border_color(rgb(mix(t.item, t.working, 0.6)))
+                    })
+                    .when(!words && has_result && width >= 18., |d| {
+                        d.justify_center().child(
+                            svg()
+                                .path(icons::path("documents-file"))
+                                .size(px(14.))
+                                .text_color(rgb(text)),
+                        )
+                    })
+                    .when(words, |d| {
+                        d.px(px(8.))
+                            .gap(px(8.))
                             .child(
                                 div()
                                     .min_w_0()
                                     .flex()
                                     .flex_col()
-                                    .child(div().truncate().child(label.clone()))
+                                    .child(div().truncate().child(if whole {
+                                        label.clone()
+                                    } else {
+                                        m.title.clone()
+                                    }))
                                     .when(row_h >= 40., |d| {
                                         d.child(div().truncate().opacity(0.75).child(times.clone()))
                                     }),
                             )
-                            .when(m.result && m.tone != Tone::Ask, |d| {
+                            .when(has_result && room - beside >= title_w.min(60.), |d| {
                                 d.child(
                                     self.tip(
                                         div().id("rec-result").size(px(14.)).flex_none().child(
@@ -1576,7 +1851,7 @@ impl Workspace {
                         if this.mission.rec.suppress_click {
                             return;
                         }
-                        this.mission.rec.lit = Some(key.clone());
+                        this.mission.rec.board_lit = Some(key.clone());
                         this.recorder_act(false, false, true, cx);
                         cx.notify();
                     }));
@@ -1595,17 +1870,18 @@ impl Workspace {
                         .bg(rgb(t.text)),
                 );
             }
-            let key = l.key.clone();
-            body = body.child(
+            let key = card_key(&self.hosts.shown, &l.key);
+            out.push(
                 div()
-                    .id(SharedString::from(format!("rec:{}", l.key)))
+                    .id(SharedString::from(format!("rec:{host}:{}", l.key)))
                     .h(px(h))
                     .flex_none()
                     .flex()
                     .bg(rgb(ground))
                     .cursor_pointer()
                     .when(!lit, |d| d.hover(|s| s.bg(rgb(mix(t.item, t.text, 0.05)))))
-                    .when(!worker, |d| d.border_t_1().border_color(rgb(t.rule)))
+                    // A rule parts the groups. The first lane under a Host's head has none.
+                    .when(!worker && index > 0, |d| d.border_t_1().border_color(rgb(t.rule)))
                     .when(lit && self.kbd && !self.input_focused(super::FIELD), |d| {
                         d.border_1().border_color(rgb(t.text_3))
                     })
@@ -1624,12 +1900,128 @@ impl Workspace {
                         if this.mission.rec.suppress_click {
                             return;
                         }
-                        this.mission.rec.lit = Some(key.clone());
+                        this.mission.rec.board_lit = Some(key.clone());
                         this.recorder_act(false, false, true, cx);
                         cx.notify();
-                    })),
+                    }))
+                    .into_any_element(),
             );
         }
+        out
+    }
+
+    /// The Recorder: the axis head, then the name column and the timeline.
+    pub(super) fn recorder_view(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        // The lines: each Host's head, then its lanes, which that Host draws.
+        let blocks = std::mem::take(&mut self.mission.board.blocks);
+        let heads = self.mission.rec.heads.clone();
+        let mut lines: Vec<AnyElement> = Vec::new();
+        for (i, b) in blocks.iter().enumerate() {
+            let (head, hidden) = heads.get(i).copied().unwrap_or((false, 0));
+            if head {
+                lines.push(self.recorder_host_head(b, hidden));
+            }
+            if let Some(route) = b.route.filter(|_| b.up) {
+                let shown: &Context<Self> = cx;
+                let lanes = self.with_host(route, |this| this.recorder_lanes(window, shown));
+                lines.extend(lanes.unwrap_or_default());
+            }
+        }
+        self.mission.board.blocks = blocks;
+        let cx: &Context<Self> = cx;
+        let t = self.tokens;
+        let rec = &self.mission.rec;
+        let now = now_ms() as f64;
+        let (start, end) = rec.win.range(now);
+        let narrow = f32::from(window.viewport_size().width) < 600.;
+        let name_w = if narrow { 72. } else { NAME_W };
+        let b = rec.time.get();
+        let tw = if b.size.width > px(0.) {
+            f32::from(b.size.width)
+        } else {
+            800.
+        };
+        let k = f64::from(tw) / (end - start).max(1.);
+        let x = |ms: f64| ((ms - start) * k) as f32;
+
+        // The axis: round steps, on the local hour.
+        let step = tick_step(end - start);
+        let (offset, _) = local(start);
+        let mut axis = div().relative().flex_1().h_full().overflow_hidden();
+        let mut at = ((start + offset) / step).ceil() * step - offset;
+        let mut first = true;
+        while at <= end {
+            axis = axis.child(
+                div()
+                    .absolute()
+                    .left(px(x(at)))
+                    .top_0()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .pl(px(6.))
+                    .border_l_1()
+                    .border_color(rgb(t.rule))
+                    .font_family("JetBrains Mono")
+                    .text_size(px(13.))
+                    .text_color(rgb(t.text_3))
+                    .whitespace_nowrap()
+                    .child(axis_label(at, step, first)),
+            );
+            first = false;
+            at += step;
+        }
+        let cell = rec.time.clone();
+        let head = div()
+            .h(px(HEAD_H))
+            .flex_none()
+            .flex()
+            .bg(rgb(t.head))
+            .border_b_1()
+            .border_color(rgb(t.rule))
+            .child(
+                div()
+                    .w(px(name_w))
+                    .flex_none()
+                    .h_full()
+                    .border_r_1()
+                    .border_color(rgb(t.rule))
+                    .flex()
+                    .items_center()
+                    .px(px(16.))
+                    .text_size(px(12.))
+                    .text_color(rgb(t.text_3))
+                    .children(rec.error.clone())
+                    .when(rec.error.is_none() && rec.none, |d| {
+                        d.child("No session log: the lanes start when this view opened.")
+                    }),
+            )
+            .child(
+                axis.child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, _| {
+                            if cell.get() != bounds {
+                                cell.set(bounds);
+                                window.refresh();
+                            }
+                        },
+                    )
+                    .absolute()
+                    .size_full(),
+                ),
+            );
+
+        let wheel = cx.entity();
+        let body = div()
+            .id("recorder-lanes")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&rec.scroll)
+            .flex()
+            .flex_col()
+            .children(lines);
         div()
             .flex_1()
             .min_h_0()

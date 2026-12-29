@@ -1,6 +1,6 @@
 //! Join the ledger to the run it addressed, even when a session id was reused.
 use super::{Lane, MIN, Recorder, SEC, St, navigator::duration};
-use crate::Workspace;
+use crate::{Workspace, mission::key_parts};
 use gpui::Context;
 use skiff_client::{
     ledger::{self, Row},
@@ -36,6 +36,14 @@ impl Mark {
         self.start <= b && self.end.unwrap_or(now) >= a
     }
 }
+/// What a lit lane or task opens.
+pub(super) enum Target {
+    /// A session of the lane's Host.
+    Pane(String),
+    /// The result of the task with this uid.
+    Result(String),
+}
+
 fn stamp(s: &str) -> Option<f64> {
     Some(parse_utc(s)? as f64 * SEC)
 }
@@ -158,7 +166,7 @@ impl Workspace {
         marks
     }
 
-    /// The Ledger's click, icon and maximize targets. Resolve against the current sessions.
+    /// The lit lane or task goes to its pane or its result, on its Host.
     pub(super) fn recorder_act(
         &mut self,
         max: bool,
@@ -166,21 +174,63 @@ impl Workspace {
         click: bool,
         cx: &mut Context<Self>,
     ) {
+        let Some(lit) = self.mission.rec.board_lit.clone() else {
+            return;
+        };
+        let Some((host, key)) = key_parts(&lit) else {
+            return;
+        };
+        let block = self.mission.board.blocks.iter().find(|b| b.host == host && b.up);
+        let Some(route) = block.and_then(|b| b.route) else {
+            return;
+        };
+        let target = self
+            .with_host(route, |this| this.recorder_target(key, max, alt, click))
+            .flatten();
+        match target {
+            Some(Target::Pane(id)) => self.mission_to(route, id, max),
+            Some(Target::Result(uid)) => {
+                self.close_mission(None, false);
+                self.with_host(route, |this| this.recorder_result(uid, cx));
+            }
+            None => {}
+        }
+    }
+
+    /// In a Host's context: opens a result that is on this computer.
+    fn recorder_result(&mut self, uid: String, cx: &mut Context<Self>) {
+        if self.remote() {
+            return;
+        }
+        self.bg(
+            cx,
+            move || {
+                let file = ledger::path().map_err(|e| format!("{e:#}"))?;
+                ledger::result_here(&file, &uid, dirs::home_dir().as_deref())
+                    .map_err(|e| format!("{e:#}"))
+            },
+            |this, path, cx| match path {
+                Ok(path) => this.open_path(path, cx),
+                Err(e) => this.error = Some(e),
+            },
+        );
+    }
+
+    /// In a Host's context: the Ledger's click, icon and maximize targets
+    /// of the lane or task `key`. Resolve against the current sessions.
+    fn recorder_target(&self, key: &str, max: bool, alt: bool, click: bool) -> Option<Target> {
         let rec = &self.mission.rec;
-        let Some(key) = rec.lit.as_ref() else { return };
-        let Some(m) = rec.marks.iter().find(|m| m.key == *key) else {
-            if let Some(id) = rec
+        let Some(m) = rec.marks.iter().find(|m| m.key == key) else {
+            return rec
                 .lanes
                 .iter()
-                .find(|l| l.key == *key)
+                .find(|l| l.key == key)
                 .and_then(|l| l.live.clone())
-                && self
-                    .find(&id)
-                    .is_some_and(|i| self.screens[i].info.state != SessionState::Done)
-            {
-                self.close_mission(Some(id), max);
-            }
-            return;
+                .filter(|id| {
+                    self.find(id)
+                        .is_some_and(|i| self.screens[i].info.state != SessionState::Done)
+                })
+                .map(Target::Pane);
         };
         let r = &m.task;
         let pane = r
@@ -190,16 +240,16 @@ impl Workspace {
             .cloned();
         let gone = r.gone_at.is_some()
             || (!r.elsewhere && pane.is_none() && !matches!(r.state.as_str(), "done" | "pending"));
-        enum Target {
+        enum Open {
             Pane(String),
             Result,
         }
-        let result = m.result.then_some(Target::Result);
+        let result = m.result.then_some(Open::Result);
         let interrupted = pane
             .as_deref()
             .and_then(|id| self.find(id))
             .is_some_and(|i| r.interrupted_in(Some(&self.screens[i].info)));
-        let pane = pane.filter(|_| !gone).map(Target::Pane);
+        let pane = pane.filter(|_| !gone).map(Open::Pane);
         let (primary, icon) = if r.bucket == Some(ledger::FINISHED) {
             if pane.is_some() {
                 (pane, result)
@@ -210,7 +260,7 @@ impl Workspace {
             (
                 result.or_else(|| {
                     self.owner_of(&r.owner)
-                        .map(|i| Target::Pane(self.screens[i].info.id.clone()))
+                        .map(|i| Open::Pane(self.screens[i].info.id.clone()))
                 }),
                 None,
             )
@@ -225,34 +275,18 @@ impl Workspace {
             [primary, icon]
                 .into_iter()
                 .flatten()
-                .find(|x| matches!(x, Target::Pane(_)))
+                .find(|x| matches!(x, Open::Pane(_)))
         } else if click && m.result && m.tone != Tone::Ask {
-            Some(Target::Result)
+            Some(Open::Result)
         } else if alt {
             icon
         } else {
             primary
         };
-        match target {
-            Some(Target::Pane(id)) => self.close_mission(Some(id), max),
-            Some(Target::Result) => {
-                let uid = r.uid.clone();
-                self.close_mission(None, false);
-                self.bg(
-                    cx,
-                    move || {
-                        let file = ledger::path().map_err(|e| format!("{e:#}"))?;
-                        ledger::result_here(&file, &uid, dirs::home_dir().as_deref())
-                            .map_err(|e| format!("{e:#}"))
-                    },
-                    |this, path, cx| match path {
-                        Ok(path) => this.open_path(path, cx),
-                        Err(e) => this.error = Some(e),
-                    },
-                );
-            }
-            None => {}
-        }
+        target.map(|t| match t {
+            Open::Pane(id) => Target::Pane(id),
+            Open::Result => Target::Result(r.uid.clone()),
+        })
     }
 }
 
@@ -265,22 +299,24 @@ struct Sum {
     waited: f64,
 }
 impl Sum {
-    fn words(self) -> String {
+    /// The sum's parts, each with its mark: `w` needs the person, `f`
+    /// failed, `r` works, and a space for the quiet ones.
+    fn words(self) -> Vec<(char, String)> {
         let mut words = vec![];
-        for (n, text) in [
-            (self.needs, "need you"),
-            (self.failed, "failed"),
-            (self.working, "working"),
-            (self.done, "done"),
+        for (n, text, mark) in [
+            (self.needs, "need you", 'w'),
+            (self.failed, "failed", 'f'),
+            (self.working, "working", 'r'),
+            (self.done, "done", ' '),
         ] {
             if n > 0 {
-                words.push(format!("{n} {text}"))
+                words.push((mark, format!("{n} {text}")))
             }
         }
         if self.waited >= MIN {
-            words.push(format!("waited {}", duration(self.waited)))
+            words.push((' ', format!("waited {}", duration(self.waited))))
         }
-        words.join(" · ")
+        words
     }
 }
 
@@ -320,6 +356,9 @@ impl Recorder {
             .map(|i| (first + i as f64 * self.slice, [0; 3]))
             .collect();
         let mut level = vec![0; n];
+        // The Host's log drops a working span shorter than 1 px of the
+        // window. A direct read of the log leaves them out the same way.
+        let least = (b - a) / f64::from(f32::from(self.time.get().size.width)).max(1.);
         for l in &all {
             let sum = sums.entry(l.group.clone()).or_default();
             let mut busy = sends.contains(l.key.as_str());
@@ -339,7 +378,7 @@ impl Recorder {
                     let wait = p.state == Some(St::Waiting);
                     let end = r.points.get(i + 1).map_or(stop, |p| p.at.min(stop));
                     if p.at <= b && end >= a {
-                        busy = true;
+                        busy |= wait || end - p.at >= least;
                         if wait {
                             sum.waited += (end.min(b) - p.at.max(a)).max(0.)
                         }
@@ -423,38 +462,20 @@ impl Recorder {
                     .map(|m| (m.key.clone(), l.key.clone())),
             );
         }
+        // The lit lane left: the lane above it in its group that still shows takes the light.
         if !self.stops.iter().any(|(k, _)| Some(k) == self.lit.as_ref()) {
-            if let Some(lane) = old_lane
-                && let Some(i) = before.iter().position(|l| l.key == lane)
-            {
-                self.lit = before[..=i]
-                    .iter()
-                    .rev()
-                    .find(|l| {
-                        l.group == before[i].group && self.lanes.iter().any(|n| n.key == l.key)
-                    })
-                    .map(|l| l.key.clone());
-                return;
-            }
-            if !self.first_draw {
-                self.lit = None;
-                return;
-            }
-            self.first_draw = false;
-            let focus = self.focus.take();
-            self.lit = self
-                .lanes
-                .iter()
-                .find(|l| focus.is_some() && l.live == focus)
-                .or(self.lanes.first())
-                .map(|l| l.key.clone());
-            if let Some(i) = self
-                .lanes
-                .iter()
-                .position(|l| Some(&l.key) == self.lit.as_ref())
-            {
-                self.scroll.scroll_to_item(i);
-            }
+            self.lit = old_lane
+                .and_then(|lane| before.iter().position(|l| l.key == lane))
+                .and_then(|i| {
+                    before[..=i]
+                        .iter()
+                        .rev()
+                        .find(|l| {
+                            l.group == before[i].group
+                                && self.lanes.iter().any(|n| n.key == l.key)
+                        })
+                        .map(|l| l.key.clone())
+                });
         }
     }
 

@@ -580,7 +580,7 @@ impl Workspace {
                             .bg(rgb(t.text_3)),
                     )
             }));
-        let quiet = format!("{} quiet", rec.quiet);
+        let quiet = format!("{} quiet", rec.board_quiet);
         let quiet_text = format!(
             "{quiet} {}",
             if rec.show_quiet { "shown" } else { "hidden" }
@@ -621,7 +621,7 @@ impl Workspace {
         .child(button(
             Action::Quiet,
             if narrow { quiet } else { quiet_text },
-            rec.quiet > 0,
+            rec.board_quiet > 0,
             rec.show_quiet,
         ))
         .into_any_element()
@@ -653,7 +653,7 @@ impl Workspace {
             );
             day += DAY;
         }
-        for (at, values) in &rec.columns {
+        for (at, values) in &rec.board_columns {
             let mut y = 0.;
             let left = x(*at).max(ROOM);
             let right = x(*at + rec.slice).min(x(rec.strip.e));

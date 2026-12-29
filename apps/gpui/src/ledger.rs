@@ -525,6 +525,23 @@ impl Workspace {
         })
     }
 
+    /// The tasks a coordinator waits on, for "Waiting on N": open work that
+    /// is sent or pending. `owner`: `grand`, or a project or fleet scope.
+    pub(crate) fn mission_waiting(&self, owner: &str) -> usize {
+        if !self.ledger.loaded {
+            return 0;
+        }
+        self.ledger_with(|this, c| {
+            this.ledger_input(&c.rows, |input, ix| {
+                let us = input.units(ix, None);
+                model::open_looks(&us)
+                    .filter(|l| matches!(l.st, St::Sent | St::Pending))
+                    .filter(|l| c.rows[l.row].owner == owner)
+                    .count()
+            })
+        })
+    }
+
     /// This computer can show the row's result.
     pub(crate) fn mission_result(&self, uid: &str) -> bool {
         self.ledger.results.contains(uid)

@@ -14,7 +14,8 @@ use gpui::{
 use skiff_core::session::{SessionInfo, SessionState};
 
 use super::{
-    FIELD, Face, Frame, Head, Kind, LinkState, Model, OTHER, QuietItem, StateLine, Tile, Which,
+    Block, FIELD, Face, Frame, HOST_HEAD, Head, Kind, LinkState, Model, OTHER, QuietItem,
+    StateLine, Tile, Which,
     grid::{self, Plan, Sizes},
     lanes,
     layout::{self, Placed, Rect},
@@ -32,7 +33,7 @@ use crate::{
 pub const PANEL_BODY: f32 = 12. * 14. + 16.;
 
 /// The width of `text` on one line.
-fn text_w(window: &Window, text: &str, size: f32, weight: FontWeight, mono: bool) -> f32 {
+pub(super) fn text_w(window: &Window, text: &str, size: f32, weight: FontWeight, mono: bool) -> f32 {
     if text.is_empty() {
         return 0.;
     }
@@ -109,7 +110,11 @@ impl Workspace {
         window: &Window,
     ) -> Sizes {
         let mut sizes = Sizes::default();
-        let num = |id: &str| frame.numbered.iter().position(|n| n == id).map_or(0, |i| i + 1);
+        // The numbers count on from the Hosts before this one.
+        let offset = frame.offset;
+        let num = |id: &str| {
+            frame.numbered.iter().position(|n| n == id).map_or(0, |i| offset + i + 1)
+        };
         if let Some(a) = &plan.admiral
             && let Some(&i) = m.sess.get(a)
         {
@@ -291,7 +296,7 @@ impl Workspace {
         match key {
             "needs" => t.waiting_text,
             "working" => t.working,
-            "done" => t.text_2,
+            "done" | "waiting-on" => t.text_2,
             "failed" => t.error_text,
             "exited" => t.text_3,
             _ => t.text_dim,
@@ -301,6 +306,18 @@ impl Workspace {
     /// A state's mark, as the tree draws it: the skiff under way, the bell, the flag, the check.
     fn word_mark(&self, line: &StateLine, z: f32) -> Option<AnyElement> {
         let t = self.tokens;
+        // Waiting on N: the clock of the Skippers list.
+        if line.key == "waiting-on" {
+            let source = format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#{:06x}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 7v5l3 2"/></svg>"##,
+                t.text_2
+            );
+            let icon = std::sync::Arc::new(gpui::Image::from_bytes(
+                gpui::ImageFormat::Svg,
+                source.into_bytes(),
+            ));
+            return Some(img(icon).size(px(12. * z)).flex_none().into_any_element());
+        }
         let (name, color) = match (line.key, line.word.as_str()) {
             ("needs", _) => ("bell", t.waiting),
             ("working", _) => ("working", t.working),
@@ -633,12 +650,13 @@ impl Workspace {
 
     // ---- The canvas ----
 
-    fn crew_canvas(&self, cx: &Context<Self>) -> AnyElement {
+    /// In a Host's context: its graph at zoom `z`, `dx` and `dy` px from its
+    /// block's corner. The graph is in the Host's own coordinates.
+    fn host_graph(&self, dx: f32, dy: f32, z: f32) -> gpui::Div {
         let t = self.tokens;
         let mi = &self.mission;
         let f = &mi.frame;
         let p = &f.placed;
-        let (v, z) = (mi.v, mi.v.z);
         let lit = mi.lit.as_deref();
         let at = |r: Rect| {
             div()
@@ -651,8 +669,8 @@ impl Workspace {
         let plain = Self::blend(t.text, 4., t.bg);
         let mut world = div()
             .absolute()
-            .left(px(v.x))
-            .top(px(v.y))
+            .left(px(dx * z))
+            .top(px(dy * z))
             .w(px(p.w * z))
             .h(px(p.h * z));
         // A ground: one surface behind a fleet's columns, in its Skipper's color, or behind the projects in no fleet.
@@ -876,6 +894,108 @@ impl Workspace {
                     )),
             );
         }
+        world
+    }
+
+    /// A Host's block on the canvas, with its graph. With more than one
+    /// Host, or while the one Host is not up, the block has a frame and a
+    /// head: the Host's icon and name, then how many of its sessions wait,
+    /// or its connection's state. A Host that is not up is dim.
+    fn block_el(&self, b: &Block, framed: bool, z: f32, graph: Option<gpui::Div>) -> AnyElement {
+        let t = self.tokens;
+        let r = b.rect;
+        let id = SharedString::from(format!(
+            "mission-host:{}",
+            b.host.as_deref().unwrap_or_default()
+        ));
+        if !framed {
+            return div()
+                .id(id)
+                .absolute()
+                .left(px(r.x * z))
+                .top(px(r.y * z))
+                .w(px(r.w * z))
+                .h(px(r.h * z))
+                .children(graph)
+                .into_any_element();
+        }
+        let status = if b.up {
+            (b.waits > 0).then(|| (format!("{} wait", b.waits), t.waiting_text))
+        } else {
+            Some((b.status.clone(), t.text_3))
+        };
+        let head = div()
+            .absolute()
+            .left_0()
+            .top_0()
+            .w_full()
+            .h(px(HOST_HEAD * z))
+            .flex()
+            .items_center()
+            .gap(px(10. * z))
+            .px(px(12. * z))
+            .border_b_1()
+            .border_color(rgb(t.rule_strong))
+            .bg(rgb(t.bg_raised))
+            .text_color(rgb(t.text))
+            .text_size(px(13. * z))
+            .font_weight(FontWeight::SEMIBOLD)
+            .whitespace_nowrap()
+            .child(
+                svg()
+                    .path(icons::path(if b.host.is_some() { "host-remote" } else { "host" }))
+                    .size(px(16. * z))
+                    .flex_none()
+                    .text_color(rgb(t.text)),
+            )
+            .child(div().min_w_0().truncate().child(b.name.clone()))
+            .children(status.map(|(text, ink)| {
+                div()
+                    .flex_none()
+                    .text_size(px(12. * z))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(rgb(ink))
+                    .child(text)
+            }));
+        // The frame is 1px outside the block, so the graph keeps its place.
+        div()
+            .id(id)
+            .absolute()
+            .left(px(r.x * z - 1.))
+            .top(px(r.y * z - 1.))
+            .w(px(r.w * z + 2.))
+            .h(px(r.h * z + 2.))
+            .border_1()
+            .border_color(rgb(t.rule_strong))
+            .bg(rgb(t.bg))
+            .overflow_hidden()
+            .when(!b.up, |d| d.opacity(0.45))
+            .children(graph)
+            .child(head)
+            .into_any_element()
+    }
+
+    /// The canvas: each Host's block, one under the other, then the ticks
+    /// and the zoom bar. Each Host draws its own graph.
+    fn crew_canvas(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let blocks = std::mem::take(&mut self.mission.board.blocks);
+        let (v, z) = (self.mission.v, self.mission.v.z);
+        let framed = self.mission.board.framed;
+        let mut world = div()
+            .absolute()
+            .left(px(v.x))
+            .top(px(v.y))
+            .w(px(self.mission.board.w * z))
+            .h(px(self.mission.board.h * z));
+        for b in &blocks {
+            let graph = b.route.and_then(|route| {
+                self.with_host(route, |this| this.host_graph(b.dx, b.dy, z))
+            });
+            world = world.child(self.block_el(b, framed, z, graph));
+        }
+        self.mission.board.blocks = blocks;
+        let cx: &Context<Self> = cx;
+        let mi = &self.mission;
 
         let cell = mi.canvas.clone();
         let view = cx.entity();
@@ -960,12 +1080,12 @@ impl Workspace {
     fn mission_ticks(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         let t = self.tokens;
         let mi = &self.mission;
-        let (vw, vh) = mi.frame.size;
+        let (vw, vh) = mi.board.size;
         let (w, h, pad) = (180., 28., 8.);
         let mut placed: Vec<layout::Pt> = Vec::new();
         let mut out = Vec::new();
-        for id in &mi.frame.waiting {
-            let Some(r) = mi.frame.placed.card(id) else { continue };
+        for (id, name) in &mi.board.waiting {
+            let Some(r) = mi.board.card(id) else { continue };
             let Some(mut at) = layout::edge_tick(mi.v, r, vw, vh, w, h) else {
                 continue;
             };
@@ -978,13 +1098,6 @@ impl Workspace {
                 }
             }
             placed.push(at);
-            let name = mi
-                .frame
-                .m
-                .sess
-                .get(id)
-                .map(|&i| self.card_name(&self.screens[i].info))
-                .unwrap_or_default();
             let target = id.clone();
             let tick = Button::new(SharedString::from(format!("mission-tick:{id}")))
                 .focusable(false)
@@ -1365,7 +1478,7 @@ impl Workspace {
     // ---- The board, and its search in the top bar ----
 
     /// The board over the tree and the panes. `None` while it is closed.
-    pub fn mission_view(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
+    pub fn mission_view(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.mission.open {
             return None;
         }
@@ -1375,6 +1488,20 @@ impl Workspace {
             self.crew_canvas(cx)
         } else {
             self.recorder_view(window, cx)
+        };
+        // The panel of the lit card's Host, drawn by that Host.
+        let panel = if crew {
+            let board = &self.mission.board;
+            let route = board.panel.and_then(|i| board.blocks.get(i)).and_then(|b| b.route);
+            let shown: &Context<Self> = cx;
+            let drawn =
+                route.and_then(|route| self.with_host(route, |this| this.mission_panel(shown)));
+            Some(match drawn {
+                Some(panel) => panel,
+                None => self.mission_panel(shown),
+            })
+        } else {
+            None
         };
         Some(
             div()
@@ -1386,7 +1513,7 @@ impl Workspace {
                 .flex_col()
                 .bg(rgb(t.bg))
                 .child(body)
-                .when(crew, |d| d.child(self.mission_panel(cx)))
+                .children(panel)
                 .into_any_element(),
         )
     }

@@ -20,7 +20,12 @@
 //!
 //! The keys: an arrow lights the nearest card that way, Enter goes to the
 //! lit session. A click goes too. The Mission control key or Esc closes.
-//! This client shows one Host, so the board has no Host frames.
+//!
+//! Each connected Host has one block, one under the other, and they share
+//! the height. With more than one Host, or while the one Host is not up, a
+//! block has a frame and a head. Each Host keeps its own graph in its own
+//! `Mission`; the shown Host's `Mission` holds the board: the blocks and
+//! every card by Host and session, so two Hosts can have the same session id.
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
@@ -33,7 +38,7 @@ use skiff_client::ledger::{self, Row};
 use skiff_core::session::{Role, SessionInfo, SessionState};
 
 use self::{
-    layout::{BoardCommand, Dir, GFleet, GPlan, GProject, Graph, Mods, Placed, Pt, View},
+    layout::{BoardCommand, Dir, GFleet, GPlan, GProject, Graph, Mods, Placed, Pt, Rect, View},
 };
 use crate::{Keys, Workspace};
 
@@ -49,6 +54,37 @@ pub const FIELD: &str = "mission.search";
 const OTHER: &str = "project:\0other";
 /// The screen lines the panel reads.
 const ROWS: u16 = 12;
+/// A Host block's head, the space around its graph, and between two blocks.
+pub const HOST_HEAD: f32 = 40.;
+pub const HOST_PAD: f32 = 12.;
+pub const HOST_GAP: f32 = 20.;
+
+/// A card's key on the board: its Host and its session.
+pub fn card_key(host: &Option<String>, id: &str) -> String {
+    format!("{}\u{1}{id}", host.as_deref().unwrap_or_default())
+}
+
+/// The Host and the session of a card's key. `None` for the Host: this computer.
+pub fn key_parts(key: &str) -> Option<(Option<String>, &str)> {
+    let (host, id) = key.split_once('\u{1}')?;
+    Some(((!host.is_empty()).then(|| host.to_owned()), id))
+}
+
+/// Shares the height among the Hosts' boards: each gets its least, then the
+/// first ones open up. The rest goes to the last.
+fn share_height(wants: &[(f32, f32)], room: f32) -> Vec<f32> {
+    let mut extra = (room - wants.iter().map(|w| w.1).sum::<f32>()).max(0.);
+    let last = wants.len().saturating_sub(1);
+    wants
+        .iter()
+        .enumerate()
+        .map(|(i, (open, least))| {
+            let more = if i == last { extra } else { extra.min((open - least).max(0.)) };
+            extra -= more;
+            least + more
+        })
+        .collect()
+}
 
 /// The view on the board.
 #[derive(Clone, Copy, PartialEq)]
@@ -191,10 +227,89 @@ pub struct Frame {
     pub links: Vec<Link>,
     /// The Skippers the number keys pick, in order.
     pub numbered: Vec<String>,
-    /// The cards that wait, in board order.
-    pub waiting: Vec<String>,
-    /// The canvas, as the frame was laid out for it.
+    /// The numbers the Hosts before this one took.
+    pub offset: usize,
+}
+
+/// One Host's block on the board.
+pub struct Block {
+    /// The Host, by id. `None`: this computer.
+    pub host: Option<String>,
+    /// Its connection. `None`: no connection was accepted yet.
+    pub route: Option<u64>,
+    pub up: bool,
+    pub name: String,
+    /// Its connection's state, while it is not up.
+    pub status: String,
+    /// The sessions that wait there.
+    pub waits: usize,
+    /// The block on the canvas, and from its corner to its graph.
+    pub rect: Rect,
+    pub dx: f32,
+    pub dy: f32,
+}
+
+/// The board over all Hosts, in canvas coordinates. A Host's graph stays in
+/// the Host's own coordinates: only the moves, the pointer and Fit use these.
+#[derive(Default)]
+pub struct Board {
+    pub blocks: Vec<Block>,
+    /// The blocks have frames and heads.
+    pub framed: bool,
+    /// Every card of each Host that is up, by its key, in board order.
+    pub cards: Vec<(String, Rect)>,
+    /// The cards that are Admiral's or a Skipper's lines.
+    pub faces: HashSet<String>,
+    /// Each column's own name and its column.
+    pub heads: Vec<(Rect, Rect)>,
+    /// The cards that wait, with their names, in board order.
+    pub waiting: Vec<(String, String)>,
+    /// The Skippers the number keys pick, in order.
+    pub numbered: Vec<String>,
+    pub w: f32,
+    pub h: f32,
+    /// The canvas, as the board was laid out for it.
     pub size: (f32, f32),
+    /// The lit card, by its key.
+    pub lit: Option<String>,
+    /// The block whose panel shows.
+    pub panel: Option<usize>,
+}
+
+impl Board {
+    pub fn card(&self, key: &str) -> Option<Rect> {
+        self.cards.iter().find(|(k, _)| k == key).map(|(_, r)| *r)
+    }
+
+    /// The connection of a card's Host, while that Host is up.
+    fn route_of(&self, key: &str) -> Option<(u64, String)> {
+        let (host, id) = key_parts(key)?;
+        let block = self.blocks.iter().find(|b| b.host == host && b.up)?;
+        Some((block.route?, id.to_owned()))
+    }
+}
+
+/// A Host's graph, filled and measured, before the board gives it a height.
+struct Prep {
+    m: Model,
+    plan: grid::Plan,
+    sizes: grid::Sizes,
+    frame: Frame,
+    /// The height it wants, open and folded.
+    wants: (f32, f32),
+    waits: usize,
+}
+
+/// What a placed graph gives the board, in the Host's coordinates.
+#[derive(Default)]
+struct Stand {
+    w: f32,
+    h: f32,
+    cards: Vec<(String, Rect)>,
+    faces: Vec<String>,
+    heads: Vec<(Rect, Rect)>,
+    waiting: Vec<(String, String)>,
+    numbered: Vec<String>,
 }
 
 /// A press on the canvas: where it began, what was under it, and the view then.
@@ -203,8 +318,8 @@ pub struct Pan {
     at: Point<Pixels>,
     /// The card or face under the pointer, for the click.
     id: Option<String>,
-    /// The cluster whose head is under the pointer.
-    head: Option<String>,
+    /// The column whose head is under the pointer.
+    head: Option<Rect>,
     moved: bool,
     vx: f32,
     vy: f32,
@@ -213,7 +328,12 @@ pub struct Pan {
 pub struct Mission {
     pub open: bool,
     which: Which,
+    /// This Host's lit card. The board sets it from its own lit card.
     lit: Option<String>,
+    /// The board over all Hosts. Only the shown Host's is in use.
+    pub board: Board,
+    /// The panel's fold was read for this Host.
+    kept: bool,
     v: View,
     /// The board just opened: the view starts at full size, from the top.
     fresh: bool,
@@ -252,6 +372,8 @@ impl Mission {
                 Which::Crew
             },
             lit: None,
+            board: Board::default(),
+            kept: false,
             v: View { x: 0., y: 0., z: 1. },
             fresh: false,
             panel_open: crate::store::get("skiff.mission.panel").as_deref() != Some("0"),
@@ -499,7 +621,9 @@ impl Workspace {
         )
     }
 
-    fn model(&self) -> Model {
+    /// `multi`: more than one Host shows. A workspace's choice of projects
+    /// is not in use then, and the search also matches the Host's name.
+    fn model(&self, multi: bool) -> Model {
         let admiral = self.admiral();
         let mut m = Model {
             ledger: self
@@ -517,6 +641,12 @@ impl Workspace {
             }
         }
         let q = self.input_text(FIELD).trim().to_owned();
+        let prefix = match (multi, self.hosts.shown.as_deref()) {
+            (false, _) => String::new(),
+            (true, Some(id)) => format!("{}:", self.host_label(Some(id))),
+            (true, None) if self.host.is_empty() => format!("{}:", self.local_host_name()),
+            (true, None) => format!("{}:", self.host),
+        };
         let mut found = (!q.is_empty()).then(HashSet::new);
         if let Some(a) = admiral {
             m.sess.insert(self.screens[a].info.id.clone(), a);
@@ -544,7 +674,7 @@ impl Workspace {
                 m.sess.insert(s.id.clone(), i);
                 if let Some(found) = &mut found {
                     let row = m.rows.get(&s.id).map(|&r| &m.ledger[r]);
-                    if matches(&q, &self.match_text(s, project, row)) {
+                    if matches(&q, &format!("{prefix}{}", self.match_text(s, project, row))) {
                         found.insert(s.id.clone());
                     }
                 }
@@ -591,7 +721,7 @@ impl Workspace {
         let mut fleets: Vec<(String, Vec<usize>)> = Vec::new();
         let mut loose: Vec<usize> = Vec::new();
         for (i, p) in self.projects.iter().enumerate() {
-            if !self.shows(p) {
+            if !multi && !self.shows(p) {
                 continue;
             }
             match &p.fleet {
@@ -638,7 +768,7 @@ impl Workspace {
             for (id, &i) in &m.sess {
                 let s = &self.screens[i].info;
                 if (s.coordinator || s.skipper.is_some())
-                    && matches(&q, &format!("{} {:?}", self.card_name(s), s.state))
+                    && matches(&q, &format!("{prefix}{} {:?}", self.card_name(s), s.state))
                 {
                     found.insert(id.clone());
                 }
@@ -705,15 +835,20 @@ impl Workspace {
         }
     }
 
-    /// A Skipper's state word, as the Skippers list has it.
-    fn skipper_word(&self, s: &SessionInfo) -> (&'static str, &'static str) {
+    /// A Skipper's state word, as the Skippers list has it. The most urgent
+    /// wins. Waiting on N: its watcher runs, it is idle, and N of its ledger
+    /// tasks are sent or pending. `owner`: `grand`, or its scope.
+    fn skipper_word(&self, s: &SessionInfo, owner: &str) -> (&'static str, String) {
         let exited = s.state == SessionState::Done || s.agent_exit.is_some();
+        let watched = s.watch.as_ref().is_some_and(|w| w.failure.is_none());
+        let waits = if exited || !watched { 0 } else { self.mission_waiting(owner) };
         match s.state {
-            SessionState::Waiting => ("needs", "Needs you"),
-            SessionState::Working => ("working", "Working"),
-            _ if s.unread => ("done", "Done"),
-            _ if !exited => ("idle", "Idle"),
-            _ => ("exited", "Agent exited"),
+            SessionState::Waiting => ("needs", "Needs you".into()),
+            SessionState::Working => ("working", "Working".into()),
+            _ if waits > 0 => ("waiting-on", format!("Waiting on {waits}")),
+            _ if s.unread => ("done", "Done".into()),
+            _ if !exited => ("idle", "Idle".into()),
+            _ => ("exited", "Agent exited".into()),
         }
     }
 
@@ -819,7 +954,7 @@ impl Workspace {
             if tasks.is_empty() { String::new() } else { count(tasks.len(), "task", "tasks") },
             if waits > 0 { format!("{waits} waiting") } else { String::new() },
         ];
-        let (key, word) = self.skipper_word(s);
+        let (key, word) = self.skipper_word(s, owner);
         let unfound = m.found.as_ref().is_some_and(|f| !f.contains(&s.id));
         Face {
             coordinator: s.coordinator,
@@ -833,7 +968,7 @@ impl Workspace {
             num,
             state: StateLine {
                 key,
-                word: word.to_owned(),
+                word,
                 notes: join(&[
                     if asks { "" } else { cause(s) },
                     &self.detail(s, now),
@@ -854,21 +989,34 @@ impl Workspace {
         }
     }
 
-    /// The Skippers the number keys pick: Admiral, the fleets' Skippers, the projects'.
-    fn numbered_skippers(&self) -> Vec<String> {
-        let mut out: Vec<usize> = self.admiral().into_iter().collect();
-        let mut fleets: Vec<&str> = Vec::new();
-        for p in &self.projects {
-            if let Some(f) = p.fleet.as_deref()
-                && !fleets.contains(&f)
-            {
-                fleets.push(f);
+    /// The fleet and project Skippers with a number key, in the Skippers
+    /// list's order: the stored scopes, then the rest in tree order. Admiral
+    /// has no number. `most`: the numbers the Hosts before this one left.
+    fn numbered_skippers(&self, most: usize) -> Vec<String> {
+        let mut rows: Vec<(String, usize)> = Vec::new();
+        for (fleet, projects) in self.tree_sections() {
+            if let Some(f) = fleet {
+                let scope = format!("fleet:{f}");
+                if let Some(i) = self.skipper_of(&scope) {
+                    rows.push((scope, i));
+                }
+            }
+            for p in projects {
+                let name = &self.projects[p].name;
+                if let Some(i) = self.skipper_of(name) {
+                    rows.push((name.clone(), i));
+                }
             }
         }
-        out.extend(fleets.iter().filter_map(|f| self.skipper_of(&format!("fleet:{f}"))));
-        out.extend(self.projects.iter().filter_map(|p| self.skipper_of(&p.name)));
+        let mut out: Vec<usize> = Vec::new();
+        for scope in &self.skippers_order {
+            if let Some(k) = rows.iter().position(|(s, _)| s == scope) {
+                out.push(rows.remove(k).1);
+            }
+        }
+        out.extend(rows.into_iter().map(|r| r.1));
         out.into_iter()
-            .take(9)
+            .take(most.min(9))
             .map(|i| self.screens[i].info.id.clone())
             .collect()
     }
@@ -1030,43 +1178,94 @@ impl Workspace {
         }
     }
 
-    /// Each frame. The board follows the sessions, the ledger and its size.
-    pub fn mission_settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.mission_track();
-        // A pane the board maximized shows its panes again: the board comes back.
-        if let Some(id) = self.mission.max_return.clone() {
-            if self.active.as_deref() != Some(id.as_str()) || self.settings.is_some() {
-                self.mission.max_return = None;
-            } else if self.maximized.is_none() && !self.mission.open {
-                self.mission.max_return = None;
-                self.open_mission(cx);
+    /// The Hosts of the board, in Host order, with their heads. No graph yet.
+    fn mission_hosts(&self) -> Vec<Block> {
+        self.endpoints()
+            .into_iter()
+            .map(|host| {
+                let name = self.host_label(host.as_deref());
+                let up = self.hosts.up(host.as_deref());
+                let status = match self.hosts.attempt_to(host.as_deref()).map(|a| a.phase) {
+                    Some(crate::hosts::Phase::Failed) => "Needs attention".to_owned(),
+                    Some(crate::hosts::Phase::Connecting) => format!("Connecting to {name}"),
+                    None if !up => "Needs attention".to_owned(),
+                    None => String::new(),
+                };
+                Block {
+                    route: self.host_route(&host),
+                    up: up && status.is_empty(),
+                    host,
+                    name,
+                    status,
+                    waits: 0,
+                    rect: Rect::default(),
+                    dx: 0.,
+                    dy: 0.,
+                }
+            })
+            .collect()
+    }
+
+    /// Each frame, for each Host whose view is parked: its times in state. A
+    /// board that was open on it when another Host took the window closes.
+    fn mission_parked(&mut self) {
+        for host in self.endpoints() {
+            if host == self.hosts.shown {
+                continue;
             }
+            let Some(route) = self.host_route(&host) else {
+                continue;
+            };
+            self.with_host(route, |this| {
+                this.mission_track();
+                if this.mission.open {
+                    this.mission.open = false;
+                    this.mission.pan = None;
+                }
+            });
         }
-        if !self.mission.open {
-            return;
+    }
+
+    /// The Skippers the number keys pick over all Hosts that are up, by card key.
+    pub(super) fn board_numbers(&mut self, blocks: &[Block]) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for b in blocks.iter().filter(|b| b.up) {
+            let Some(route) = b.route else { continue };
+            let most = 9usize.saturating_sub(out.len());
+            let ids = self
+                .with_host(route, |this| this.numbered_skippers(most))
+                .unwrap_or_default();
+            out.extend(ids.iter().map(|id| card_key(&b.host, id)));
         }
-        // Something took the place of the board: it goes.
-        if self.settings.is_some() {
-            return self.close_mission(None, false);
-        }
-        if self.mission.which == Which::Recorder {
-            return self.recorder_settle(window, cx);
-        }
-        let (cw, ch) = self.canvas_size(window);
-        let now = now_ms();
-        let width = cw.floor().max(320.);
-        let m = self.model();
+        out
+    }
+
+    /// In a Host's context: its graph, filled and measured at `width` px.
+    /// `offset`: the numbers the Hosts before it took.
+    fn crew_prepare(&self, width: f32, offset: usize, multi: bool, now: u64, window: &Window) -> Prep {
+        let m = self.model(multi);
         let ties: Vec<(String, String)> =
             m.strs.iter().map(|(a, b, _)| (a.clone(), b.clone())).collect();
         let plan = grid::plan_graph(&m.g, width, &ties);
-        let numbered = self.numbered_skippers();
         let mut frame = Frame {
-            numbered,
-            size: (cw, ch),
+            numbered: self.numbered_skippers(9usize.saturating_sub(offset)),
+            offset,
             ..Frame::default()
         };
         let sizes = self.measure(&m, &plan, &mut frame, now, window);
-        let placed = grid::layout_graph(&plan, &sizes, ch.floor());
+        let wants = grid::heights(&plan, &sizes);
+        let waits = self
+            .screens
+            .iter()
+            .filter(|s| s.info.state == SessionState::Waiting)
+            .count();
+        Prep { m, plan, sizes, frame, wants, waits }
+    }
+
+    /// In a Host's context: puts the prepared graph in `room` px of height.
+    fn crew_place(&mut self, prep: Prep, room: f32) -> Stand {
+        let Prep { m, plan, sizes, mut frame, .. } = prep;
+        let placed = grid::layout_graph(&plan, &sizes, room.floor());
         self.place_heads(&m, &sizes, &placed, &mut frame);
         // The side a waiting face turns to: the task it waits on.
         let ids: Vec<String> = frame.faces.keys().cloned().collect();
@@ -1091,34 +1290,202 @@ impl Workspace {
             frame.tiles.get(id).map(|t| t.dim).or(frame.faces.get(id).map(|f| f.dim)).unwrap_or(false)
         };
         frame.links = self.links(&m, &placed, &dim);
-        frame.waiting = placed
+        let waiting: Vec<(String, String)> = placed
             .cards
             .iter()
-            .filter(|(id, _)| {
-                m.sess.get(id).is_some_and(|&i| self.screens[i].info.state == SessionState::Waiting)
+            .filter_map(|(id, _)| {
+                let s = &self.screens[*m.sess.get(id)?].info;
+                (s.state == SessionState::Waiting).then(|| (id.clone(), self.card_name(s)))
             })
-            .map(|(id, _)| id.clone())
             .collect();
-        // The light stays on a card of the board.
-        let mi = &mut self.mission;
-        if !mi.lit.as_deref().is_some_and(|l| placed.card(l).is_some()) {
-            let old = mi.lit.as_deref().and_then(|l| mi.frame.placed.card(l));
-            mi.lit = layout::nav_nearest(&placed.cards, old.map_or((0., 0.), |r| r.mid()), None);
-            mi.screen_for = None;
+        frame.m = m;
+        frame.placed = placed;
+        let heads = frame
+            .heads
+            .keys()
+            .filter_map(|key| Some((crew::head_box(&frame, key)?, frame.placed.cluster(key)?.r)))
+            .collect();
+        let stand = Stand {
+            w: frame.placed.w,
+            h: frame.placed.h,
+            cards: frame.placed.cards.clone(),
+            faces: frame.placed.faces.keys().cloned().collect(),
+            heads,
+            waiting,
+            numbered: frame.numbered.clone(),
+        };
+        self.mission.frame = frame;
+        stand
+    }
+
+    /// In a Host's context: the board's lit card when it is this Host's, and
+    /// its screen. `fresh`: the board just opened.
+    fn crew_lit(&mut self, lit: Option<String>, fresh: bool, cx: &mut Context<Self>) {
+        let m = &mut self.mission;
+        // The panel's fold persists on this computer, per Host.
+        if !m.kept {
+            m.kept = true;
+            if let Some(id) = &self.hosts.shown {
+                m.panel_open =
+                    crate::store::get(&format!("skiff.mission.panel.{id}")).as_deref() != Some("0");
+            }
         }
+        if fresh {
+            m.screen_for = None;
+        }
+        m.lit = lit;
+        if m.screen_for != m.lit {
+            m.screen_for = m.lit.clone();
+            m.screen = Ok(Vec::new());
+            self.mission_read(cx);
+        }
+    }
+
+    /// Each frame. The board follows the Hosts, their sessions, their ledgers and its size.
+    pub fn mission_settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.mission_track();
+        self.mission_parked();
+        // A pane the board maximized shows its panes again: the board comes back.
+        if let Some(id) = self.mission.max_return.clone() {
+            if self.active.as_deref() != Some(id.as_str()) || self.settings.is_some() {
+                self.mission.max_return = None;
+            } else if self.maximized.is_none() && !self.mission.open {
+                self.mission.max_return = None;
+                self.open_mission(cx);
+            }
+        }
+        if !self.mission.open {
+            return;
+        }
+        // Something took the place of the board: it goes.
+        if self.settings.is_some() {
+            return self.close_mission(None, false);
+        }
+        if self.mission.which == Which::Recorder {
+            return self.recorder_settle(window, cx);
+        }
+        let window: &Window = window;
+        let (cw, ch) = self.canvas_size(window);
+        let now = now_ms();
+        let mut blocks = self.mission_hosts();
+        let multi = blocks.len() > 1;
+        let framed = multi || blocks.first().is_some_and(|b| !b.up);
+        let chrome = if framed { 2. * HOST_PAD } else { 0. };
+        let width = (cw.floor() - 2. * chrome).max(320.);
+
+        // Each Host fills and measures its graph. The numbers count on over the Hosts that are up.
+        let mut preps: Vec<Option<Prep>> = Vec::new();
+        let mut offset = 0;
+        for b in &mut blocks {
+            let prep = b.route.and_then(|route| {
+                self.with_host(route, |this| this.crew_prepare(width, offset, multi, now, window))
+            });
+            if let Some(p) = &prep {
+                b.waits = p.waits;
+                if b.up {
+                    offset += p.frame.numbered.len();
+                }
+            }
+            preps.push(prep);
+        }
+
+        // The Hosts share the height, less their frames and heads.
+        let n = blocks.len() as f32;
+        let frames = if framed {
+            2. * HOST_PAD + n * (HOST_HEAD + HOST_PAD) + (n - 1.) * HOST_GAP
+        } else {
+            0.
+        };
+        let wants: Vec<(f32, f32)> = preps
+            .iter()
+            .map(|p| p.as_ref().map_or((0., 0.), |p| p.wants))
+            .collect();
+        let rooms = share_height(&wants, ch.floor() - frames);
+        let mut stands: Vec<Stand> = Vec::new();
+        for ((b, prep), room) in blocks.iter().zip(preps).zip(&rooms) {
+            let stand = match (b.route, prep) {
+                (Some(route), Some(prep)) => self.with_host(route, |this| this.crew_place(prep, *room)),
+                _ => None,
+            };
+            stands.push(stand.unwrap_or(Stand {
+                w: width,
+                h: room.max(0.),
+                ..Stand::default()
+            }));
+        }
+
+        // The blocks, one under the other, and every card on the canvas.
+        let was = &self.mission.board;
+        let old = was.lit.as_deref().and_then(|l| was.card(l)).map(|r| r.mid());
+        let mut board = Board {
+            framed,
+            size: (cw, ch),
+            lit: was.lit.clone(),
+            ..Board::default()
+        };
+        let mut y = HOST_PAD;
+        let mut with_cards: Vec<usize> = Vec::new();
+        for (i, (b, s)) in blocks.iter_mut().zip(&stands).enumerate() {
+            if framed {
+                b.rect = Rect {
+                    x: HOST_PAD,
+                    y,
+                    w: s.w + 2. * HOST_PAD,
+                    h: HOST_HEAD + s.h.max(HOST_HEAD) + HOST_PAD,
+                };
+                (b.dx, b.dy) = (HOST_PAD, HOST_HEAD);
+                y += b.rect.h + HOST_GAP;
+            } else {
+                b.rect = Rect { x: 0., y: 0., w: s.w, h: s.h };
+            }
+            let pad = if framed { HOST_PAD } else { 0. };
+            board.w = b.rect.x + b.rect.w + pad;
+            board.h = b.rect.y + b.rect.h + pad;
+            if !b.up {
+                continue;
+            }
+            let (ox, oy) = (b.rect.x + b.dx, b.rect.y + b.dy);
+            let moved = |r: &Rect| Rect { x: r.x + ox, y: r.y + oy, ..*r };
+            if !s.cards.is_empty() {
+                with_cards.push(i);
+            }
+            board.cards.extend(s.cards.iter().map(|(id, r)| (card_key(&b.host, id), moved(r))));
+            board.faces.extend(s.faces.iter().map(|id| card_key(&b.host, id)));
+            board.heads.extend(s.heads.iter().map(|(h, c)| (moved(h), moved(c))));
+            board.waiting.extend(s.waiting.iter().map(|(id, name)| (card_key(&b.host, id), name.clone())));
+            board.numbered.extend(s.numbered.iter().map(|id| card_key(&b.host, id)));
+        }
+        // The light stays on a card of the board.
+        if !board.lit.as_deref().is_some_and(|l| board.card(l).is_some()) {
+            board.lit = layout::nav_nearest(&board.cards, old.unwrap_or((0., 0.)), None);
+        }
+        // The panel is the lit card's Host's, else the first Host with cards.
+        let lit_host = board.lit.as_deref().and_then(key_parts).map(|(host, _)| host);
+        board.panel = with_cards
+            .iter()
+            .copied()
+            .find(|&i| Some(&blocks[i].host) == lit_host.as_ref())
+            .or(with_cards.first().copied())
+            .or((!blocks.is_empty()).then_some(0));
+        let fresh = self.mission.fresh;
+        for b in &blocks {
+            let Some(route) = b.route else { continue };
+            let lit = board
+                .lit
+                .as_deref()
+                .and_then(key_parts)
+                .filter(|(host, _)| b.up && *host == b.host)
+                .map(|(_, id)| id.to_owned());
+            self.with_host(route, |this| this.crew_lit(lit, fresh, cx));
+        }
+        board.blocks = blocks;
+        let mi = &mut self.mission;
         if mi.fresh {
             mi.fresh = false;
             mi.v = View { x: 0., y: 0., z: 1. };
         }
-        mi.v = layout::clamp_view(mi.v, placed.w, placed.h, cw, ch);
-        frame.m = m;
-        frame.placed = placed;
-        mi.frame = frame;
-        if mi.screen_for != mi.lit {
-            mi.screen_for = mi.lit.clone();
-            mi.screen = Ok(Vec::new());
-            self.mission_read(cx);
-        }
+        mi.v = layout::clamp_view(mi.v, board.w, board.h, cw, ch);
+        mi.board = board;
     }
 
     // ---- Open and close ----
@@ -1142,15 +1509,20 @@ impl Workspace {
             self.toggle_palette();
         }
         self.close_find();
+        let focus = self.active.as_ref().map(|id| card_key(&self.hosts.shown, id));
         let m = &mut self.mission;
         m.open = true;
         m.fresh = true;
         m.back = (self.keys.clone(), self.current.clone());
-        m.lit = self.active.clone();
+        m.board = Board {
+            lit: focus.clone(),
+            ..Board::default()
+        };
+        m.lit = None;
         m.screen_for = None;
         m.pan = None;
         m.line = None;
-        m.rec.opened(self.active.clone());
+        m.rec.opened(focus);
         // The search stays until Esc clears it, so a close and an open keep it.
         let text = self.input_text(FIELD).to_owned();
         self.input_set(FIELD, &text, false);
@@ -1163,7 +1535,7 @@ impl Workspace {
                         .await;
                     let open = this.update(cx, |view, cx| {
                         if view.mission.open {
-                            view.mission_read(cx);
+                            view.board_read(cx);
                             cx.notify();
                         } else {
                             view.mission.ticking = false;
@@ -1192,16 +1564,7 @@ impl Workspace {
             self.input_focus = None;
         }
         match go {
-            Some(id) if self.find(&id).is_some() => {
-                self.show_session(&id);
-                self.keys = Keys::Terminal;
-                if max && self.maximized.is_none() {
-                    self.toggle_maximize();
-                    if self.maximized.is_some() {
-                        self.mission.max_return = Some(id);
-                    }
-                }
-            }
+            Some(id) if self.find(&id).is_some() => self.mission_show(id, max),
             _ => {
                 let (keys, current) = self.mission.back.clone();
                 self.keys = keys;
@@ -1209,6 +1572,51 @@ impl Workspace {
                     self.current = current;
                 }
             }
+        }
+    }
+
+    /// Shows a session of the shown Host, as the closing board goes to it.
+    fn mission_show(&mut self, id: String, max: bool) {
+        if self.find(&id).is_none() {
+            return;
+        }
+        self.show_session(&id);
+        self.keys = Keys::Terminal;
+        if max && self.maximized.is_none() {
+            self.toggle_maximize();
+            if self.maximized.is_some() {
+                self.mission.max_return = Some(id);
+            }
+        }
+    }
+
+    /// To a session of the Host with connection `route`. Another Host than
+    /// the shown one takes the window first, with its section open.
+    pub(super) fn mission_to(&mut self, route: u64, id: String, max: bool) {
+        if route == self.hosts.generation {
+            if self.find(&id).is_some() {
+                self.close_mission(Some(id), max);
+            }
+            return;
+        }
+        // The connection is live, and the session is on that Host now.
+        let there = self.with_host(route, |this| !this.hosts.down && this.find(&id).is_some());
+        if there != Some(true) {
+            return;
+        }
+        let host = self
+            .mission
+            .board
+            .blocks
+            .iter()
+            .find(|b| b.route == Some(route))
+            .map(|b| b.host.clone());
+        self.close_mission(None, false);
+        if let Some(host) = host {
+            self.hosts.folded.remove(&host);
+        }
+        if self.focus_route(route) {
+            self.mission_show(id, max);
         }
     }
 
@@ -1230,17 +1638,29 @@ impl Workspace {
             self.mission.which = which;
             self.mission.fresh = true;
             self.mission.canvas.set(Bounds::default());
-            let lit = self.mission.lit.clone();
+            let lit = self.mission.board.lit.clone();
             self.mission.rec.opened(lit);
         }
     }
 
     // ---- The panel's screen ----
 
-    /// Reads the lit card's screen. One read a second, for that card only.
+    /// Reads the lit card's screen on its Host. One read a second, for that card only.
+    fn board_read(&mut self, cx: &mut Context<Self>) {
+        if !self.mission.open || self.mission.which != Which::Crew {
+            return;
+        }
+        let board = &self.mission.board;
+        let Some((route, _)) = board.lit.as_deref().and_then(|l| board.route_of(l)) else {
+            return;
+        };
+        self.with_host(route, |this| this.mission_read(cx));
+    }
+
+    /// In a Host's context: reads the screen of this Host's lit card.
     fn mission_read(&mut self, cx: &mut Context<Self>) {
         let m = &mut self.mission;
-        if !m.open || m.which != Which::Crew || m.reading || !m.panel_open {
+        if m.reading || !m.panel_open {
             return;
         }
         let Some(id) = m.screen_for.clone().filter(|id| m.frame.m.sess.contains_key(id) || m.frame.m.sess.is_empty()) else {
@@ -1256,7 +1676,7 @@ impl Workspace {
             move |this, lines, _| {
                 let m = &mut this.mission;
                 m.reading = false;
-                if !m.open || m.screen_for.as_deref() != Some(id.as_str()) {
+                if m.screen_for.as_deref() != Some(id.as_str()) {
                     return;
                 }
                 m.screen = lines.map_err(|e| {
@@ -1271,10 +1691,28 @@ impl Workspace {
         );
     }
 
-    fn toggle_mission_panel(&mut self, cx: &mut Context<Self>) {
+    /// Folds or opens the panel of the Host whose panel shows.
+    pub(super) fn toggle_mission_panel(&mut self, cx: &mut Context<Self>) {
+        let board = &self.mission.board;
+        let route = board.panel.and_then(|i| board.blocks.get(i)).and_then(|b| b.route);
+        match route {
+            Some(route) => {
+                self.with_host(route, |this| this.toggle_host_panel(cx));
+            }
+            None => self.toggle_host_panel(cx),
+        }
+    }
+
+    /// In a Host's context: its panel's fold, kept on this computer for that Host.
+    fn toggle_host_panel(&mut self, cx: &mut Context<Self>) {
+        let key = match &self.hosts.shown {
+            Some(id) => format!("skiff.mission.panel.{id}"),
+            None => "skiff.mission.panel".to_owned(),
+        };
         let m = &mut self.mission;
         m.panel_open = !m.panel_open;
-        crate::store::set("skiff.mission.panel", Some(if m.panel_open { "1" } else { "0" }));
+        m.kept = true;
+        crate::store::set(&key, Some(if m.panel_open { "1" } else { "0" }));
         self.mission_read(cx);
     }
 
@@ -1282,70 +1720,72 @@ impl Workspace {
 
     fn mission_clamp(&mut self) {
         let m = &mut self.mission;
-        let (cw, ch) = m.frame.size;
-        m.v = layout::clamp_view(m.v, m.frame.placed.w, m.frame.placed.h, cw, ch);
+        let (cw, ch) = m.board.size;
+        m.v = layout::clamp_view(m.v, m.board.w, m.board.h, cw, ch);
     }
 
-    /// The whole board: from the top, smaller when it is taller than the view.
-    fn mission_fit(&mut self) {
+    /// The whole board, with every Host: from the top, smaller when it is
+    /// wider or taller than the view.
+    pub(super) fn mission_fit(&mut self) {
         let m = &mut self.mission;
-        let (cw, ch) = m.frame.size;
-        let (w, h) = (m.frame.placed.w.max(1.), m.frame.placed.h.max(1.));
+        let (cw, ch) = m.board.size;
+        let (w, h) = (m.board.w.max(1.), m.board.h.max(1.));
         let z = (cw / w).min(ch / h).min(1.);
         m.v = View { x: 0., y: 0., z: z.max(layout::ZOOM_MIN) };
         self.mission_clamp();
     }
 
     /// The zoom changed by `f`, with the board's point under `at` held there.
-    fn mission_zoom(&mut self, f: f32, at: Option<(f32, f32)>) {
+    pub(super) fn mission_zoom(&mut self, f: f32, at: Option<(f32, f32)>) {
         let m = &mut self.mission;
-        let (cw, ch) = m.frame.size;
+        let (cw, ch) = m.board.size;
         let (px, py) = at.unwrap_or((cw / 2., ch / 2.));
         m.v = layout::zoom_view(m.v, f, px, py);
         self.mission_clamp();
     }
 
-    /// `pan`: bring the card into view, for keys. The pointer is already on it.
-    fn mission_light(&mut self, id: Option<String>, pan: bool, cx: &mut Context<Self>) {
-        let Some(id) = id else { return };
+    /// Lights a card by its key. `pan`: bring the card into view, for keys.
+    /// The pointer is already on it. The card's Host reads its screen on the
+    /// next frame.
+    pub(super) fn mission_light(&mut self, key: Option<String>, pan: bool, cx: &mut Context<Self>) {
+        let Some(key) = key else { return };
         let m = &mut self.mission;
-        let Some(r) = m.frame.placed.card(&id) else {
+        let Some(r) = m.board.card(&key) else {
             return;
         };
         if pan {
-            let (cw, ch) = m.frame.size;
+            let (cw, ch) = m.board.size;
             m.v = layout::reveal(m.v, r, cw, ch, 16.);
         }
-        if m.lit.as_deref() != Some(id.as_str()) {
-            m.lit = Some(id.clone());
-            m.screen_for = Some(id);
-            m.screen = Ok(Vec::new());
-            self.mission_clamp();
-            self.mission_read(cx);
-        } else {
-            self.mission_clamp();
+        if m.board.lit.as_deref() != Some(key.as_str()) {
+            m.board.lit = Some(key);
+            cx.notify();
         }
+        self.mission_clamp();
     }
 
     /// The next waiting card after the lit one, around the board.
     fn next_waiting_card(&self) -> Option<String> {
-        let ids = &self.mission.frame.waiting;
-        let i = ids.iter().position(|id| Some(id) == self.mission.lit.as_ref());
-        ids.get(i.map_or(0, |i| (i + 1) % ids.len())).cloned()
+        let board = &self.mission.board;
+        let ids = &board.waiting;
+        let i = ids.iter().position(|(key, _)| Some(key) == board.lit.as_ref());
+        ids.get(i.map_or(0, |i| (i + 1) % ids.len())).map(|(key, _)| key.clone())
     }
 
-    /// To the lit card's session, maximized or not.
+    /// To the lit card's session on its Host, maximized or not.
     fn mission_go(&mut self, max: bool) {
-        if let Some(id) = self.mission.lit.clone().filter(|id| self.find(id).is_some()) {
-            self.close_mission(Some(id), max);
-        }
+        let board = &self.mission.board;
+        let Some((route, id)) = board.lit.as_deref().and_then(|l| board.route_of(l)) else {
+            return;
+        };
+        self.mission_to(route, id, max);
     }
 
-    /// An arrow: the nearest card that way on the board. At the edge, the light stays.
+    /// An arrow: the nearest card that way on the board, in any Host. At the edge, the light stays.
     fn mission_move(&mut self, dir: Dir, cx: &mut Context<Self>) {
         let m = &self.mission;
-        let cards = &m.frame.placed.cards;
-        let Some((lit, r)) = m.lit.clone().and_then(|l| Some((l.clone(), m.frame.placed.card(&l)?))) else {
+        let cards = &m.board.cards;
+        let Some((lit, r)) = m.board.lit.clone().and_then(|l| Some((l.clone(), m.board.card(&l)?))) else {
             let first = layout::nav_nearest(cards, (0., 0.), None);
             return self.mission_light(first, true, cx);
         };
@@ -1356,7 +1796,7 @@ impl Workspace {
         let Some(id) = layout::nav_move(cards, &lit, dir, at) else {
             return;
         };
-        let Some(n) = m.frame.placed.card(&id) else {
+        let Some(n) = m.board.card(&id) else {
             return;
         };
         let v = matches!(dir, Dir::Up | Dir::Down);
@@ -1370,14 +1810,19 @@ impl Workspace {
 
     /// The number keys here: the Skipper card with that number, as a click on it.
     fn pick_skipper(&mut self, n: usize, cx: &mut Context<Self>) {
-        let Some(id) = self.numbered_skippers().get(n - 1).cloned() else {
+        let board = &self.mission.board;
+        let Some(key) = n.checked_sub(1).and_then(|i| board.numbered.get(i)).cloned() else {
             return;
         };
-        if self.mission.which == Which::Crew && self.mission.frame.placed.card(&id).is_none() {
-            return;
+        if self.mission.which == Which::Crew {
+            if board.card(&key).is_none() {
+                return;
+            }
+            self.mission_light(Some(key.clone()), false, cx);
         }
-        self.mission_light(Some(id.clone()), false, cx);
-        self.close_mission(Some(id), false);
+        if let Some((route, id)) = self.mission.board.route_of(&key) {
+            self.mission_to(route, id, false);
+        }
     }
 
     /// The search key: into the search, or back out to the board. The search stays.
@@ -1394,7 +1839,7 @@ impl Workspace {
     fn mission_menu(&mut self) {
         let m = &self.mission;
         let o = m.canvas.get().origin;
-        let at = match m.lit.as_deref().and_then(|l| m.frame.placed.card(l)) {
+        let at = match m.board.lit.as_deref().and_then(|l| m.board.card(l)) {
             Some(r) => gpui::point(
                 o.x + gpui::px(r.x * m.v.z + m.v.x),
                 o.y + gpui::px((r.y + r.h) * m.v.z + m.v.y),
@@ -1577,33 +2022,30 @@ impl Workspace {
         (f32::from(at.x - o.x), f32::from(at.y - o.y))
     }
 
-    /// The card under a point of the canvas. A face is its card.
+    /// The card under a point of the canvas, by its key. A face is its card.
     fn card_at(&self, x: f32, y: f32) -> Option<String> {
         let m = &self.mission;
         let (wx, wy) = ((x - m.v.x) / m.v.z, (y - m.v.y) / m.v.z);
-        let hit = |r: &layout::Rect| wx >= r.x && wx < r.x + r.w && wy >= r.y && wy < r.y + r.h;
-        let p = &m.frame.placed;
+        let hit = |r: &Rect| wx >= r.x && wx < r.x + r.w && wy >= r.y && wy < r.y + r.h;
+        let b = &m.board;
         // An agent's terminal stands over a Skipper's lines.
-        p.cards
+        b.cards
             .iter()
             .rev()
-            .find(|(id, r)| !p.faces.contains_key(id) && hit(r))
-            .or_else(|| p.cards.iter().find(|(id, r)| p.faces.contains_key(id) && hit(r)))
-            .map(|(id, _)| id.clone())
+            .find(|(key, r)| !b.faces.contains(key) && hit(r))
+            .or_else(|| b.cards.iter().find(|(key, r)| b.faces.contains(key) && hit(r)))
+            .map(|(key, _)| key.clone())
     }
 
-    /// The cluster whose own name is under a point of the canvas.
-    fn head_at(&self, x: f32, y: f32) -> Option<String> {
+    /// The column whose own name is under a point of the canvas.
+    fn head_at(&self, x: f32, y: f32) -> Option<Rect> {
         let m = &self.mission;
         let (wx, wy) = ((x - m.v.x) / m.v.z, (y - m.v.y) / m.v.z);
-        m.frame
+        m.board
             .heads
-            .keys()
-            .find(|key| {
-                crew::head_box(&m.frame, key)
-                    .is_some_and(|r| wx >= r.x && wx < r.x + r.w && wy >= r.y && wy < r.y + r.h)
-            })
-            .cloned()
+            .iter()
+            .find(|(r, _)| wx >= r.x && wx < r.x + r.w && wy >= r.y && wy < r.y + r.h)
+            .map(|(_, column)| *column)
     }
 
     pub fn mission_press(&mut self, at: Point<Pixels>) {
@@ -1628,7 +2070,7 @@ impl Workspace {
             // The pointer lights the card under it.
             let (x, y) = self.canvas_point(at);
             if let Some(id) = self.card_at(x, y)
-                && Some(&id) != self.mission.lit.as_ref()
+                && Some(&id) != self.mission.board.lit.as_ref()
             {
                 self.mission_light(Some(id), false, cx);
                 cx.notify();
@@ -1656,11 +2098,9 @@ impl Workspace {
         }
         self.input_focus = None;
         // A cluster is no stop: its head lights its first card.
-        if let Some(head) = pan.head {
-            let m = &self.mission;
-            let first = m.frame.placed.cluster(&head).and_then(|c| {
-                layout::nav_nearest(&m.frame.placed.cards, (c.r.x, c.r.y), Some(c.r))
-            });
+        if let Some(column) = pan.head {
+            let first =
+                layout::nav_nearest(&self.mission.board.cards, (column.x, column.y), Some(column));
             return self.mission_light(first, false, cx);
         }
         if let Some(id) = pan.id {
