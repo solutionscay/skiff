@@ -591,12 +591,7 @@ impl Workspace {
                 SessionState::Idle => "idle",
                 SessionState::Done => "done",
             };
-            let localized = i18n::tr(match s.state {
-                SessionState::Waiting => "state.waiting",
-                SessionState::Working => "state.working",
-                SessionState::Idle => "state.idle",
-                SessionState::Done => "state.done",
-            });
+            let localized = i18n::state_word(s.state);
             let primary = self.session_label(i);
             out.push(Found {
                 kind: localized,

@@ -616,7 +616,7 @@ impl Workspace {
                         socket: None,
                     })
                     .map_err(|e| link::Failure {
-                        message: format!("skiffd on this computer does not answer: {e}"),
+                        message: i18n::arg("gpui.localSilent", "e", &e),
                         received: None,
                     }),
                 (Some(_), Some(host)) => {
@@ -888,7 +888,7 @@ impl Workspace {
         self.ctx = None;
         self.confirm = None;
         self.renaming = None;
-        self.error = Some(format!("The link to {} ended.", self.shown_host_name()));
+        self.error = Some(i18n::arg("gpui.linkEnded", "name", &self.shown_host_name()));
         self.host_pick(self.hosts.shown.clone(), cx);
     }
 

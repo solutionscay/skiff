@@ -1451,7 +1451,7 @@ impl Workspace {
                             .justify_center()
                             .text_size(px(11.))
                             .text_color(rgb(t.text_3))
-                            .child("all")
+                            .child(tr("skipper.all"))
                             .into_any_element(),
                         self.skp_name(&format!("{KEY}word"), "Skipper", window, cx),
                     ),

@@ -486,6 +486,9 @@ fn wall(h: u8, m: u8, clock24: bool) -> String {
         return format!("{h:02}:{m:02}");
     }
     let n = if h % 12 == 0 { 12 } else { h % 12 };
+    if i18n::current() == "zh" {
+        return format!("{}{n}:{m:02}", if h < 12 { "上午" } else { "下午" });
+    }
     format!("{n}:{m:02} {}", if h < 12 { "AM" } else { "PM" })
 }
 
@@ -1795,11 +1798,8 @@ impl Workspace {
     /// `targetText`: `type fix`, `pane brief`, the Skipper's name, `command`.
     fn sched_target_text(&self, s: &Summary) -> String {
         match s.schedule.target.as_deref() {
-            Some("type") => format!(
-                "type {}",
-                s.schedule.task_type.as_deref().unwrap_or_default()
-            ),
-            Some("pane") => format!("pane {}", s.schedule.pane.as_deref().unwrap_or_default()),
+            Some("type") => format!("{} {}", tr("tasks.type"), s.schedule.task_type.as_deref().unwrap_or_default()),
+            Some("pane") => format!("{} {}", tr("disk.why.pane"), s.schedule.pane.as_deref().unwrap_or_default()),
             Some("skipper") => {
                 self.sched_skipper_name(s.schedule.owner.as_deref().unwrap_or("grand"))
             }
@@ -2562,9 +2562,9 @@ impl Workspace {
             .text_size(px(12.))
             .text_color(rgb(self.tokens.text_3))
             .child(if self.ledger_width() < 310. {
-                "‹ Back"
+                i18n::local("‹ Back", "‹ Atrás", "‹ 返回").to_owned()
             } else {
-                "‹   Schedules"
+                format!("‹   {}", tr("ledger.tabSchedules"))
             })
             .when(self.stop_on(Stop::Back), |d| {
                 d.border_1().border_color(rgb(self.tokens.text_3))
@@ -2691,7 +2691,7 @@ impl Workspace {
                 _ => tr("schedules.gate.always"),
             };
             let gate = s.schedule.target.as_ref().map(|_| gate_word.to_owned());
-            let limit = format!("{} s", s.schedule.timeout.unwrap_or(schedule::TIMEOUT));
+            let limit = i18n::arg("schedules.seconds", "n", s.schedule.timeout.unwrap_or(schedule::TIMEOUT));
             body.push(self.schedule_label(tr("schedules.command")));
             body.push(
                 div()

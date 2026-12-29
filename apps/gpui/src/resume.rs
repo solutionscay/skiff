@@ -261,8 +261,7 @@ fn when(ms: u64) -> String {
         0 => time,
         1 => fill(tr("time.yesterday"), &[("time", &time)]),
         _ => {
-            let month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-            format!("{} {}, {time}", month[at.tm_mon as usize], at.tm_mday)
+            format!("{}, {time}", crate::i18n::month_day(at.tm_mon as usize, at.tm_mday))
         }
     }
 }

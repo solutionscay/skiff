@@ -505,10 +505,7 @@ impl Workspace {
             return self.run_skipper(scope, Vec::new(), cx);
         };
         if skiff_client::skipper::too_old_for_fleet(&self.connection.version) {
-            self.error = Some(format!(
-                "skiffd {} cannot start a fleet Skipper. Update Skiff first",
-                self.connection.version
-            ));
+            self.error = Some(i18n::arg("gpui.fleetVersion", "version", &self.connection.version));
             return;
         }
         let (scope, name) = (scope.to_owned(), fleet.clone());

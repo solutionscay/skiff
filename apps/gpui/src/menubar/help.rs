@@ -73,7 +73,7 @@ impl Workspace {
             self.error = None;
             self.cli_notice = Some(fill(tr("installCli.done"), &[("path", path)]));
         } else {
-            self.error = Some("this build has no skiff CLI".into());
+            self.error = Some(i18n::local("this build has no skiff CLI", "esta versión no incluye la CLI de skiff", "此版本未包含 skiff 命令行工具").into());
         }
     }
 

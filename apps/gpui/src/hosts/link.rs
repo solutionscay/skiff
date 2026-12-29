@@ -3,6 +3,7 @@
 //! against its pin, then the connection the window uses. It never starts,
 //! reloads, stops or installs anything on the Host. Every failure has its
 //! cause in plain words that never repeat ssh's own output.
+use crate::i18n;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use async_channel::Receiver;
@@ -104,8 +105,8 @@ async fn attempt(
         Err(_) => anyhow::bail!(Silent),
     };
     ssh::connect_note(format!(
-        "skiffd {}, protocol {}",
-        info.version, info.protocol
+        "skiffd {}, {} {}",
+        info.version, i18n::local("protocol", "protocolo", "协议"), info.protocol
     ));
     // This client sends skiffd's own frames for every action. With another
     // protocol there, it sends none.
@@ -170,32 +171,19 @@ fn failure(e: &anyhow::Error, destination: &str) -> Failure {
     }
     if let Some(Protocol(theirs)) = e.downcast_ref::<Protocol>() {
         return plain(if *theirs < skiff_core::PROTOCOL {
-            format!("{destination} runs an older Skiff. Update Skiff on {destination}.")
+            i18n::arg("gpui.olderHost", "destination", &destination)
         } else {
-            format!(
-                "{destination} runs a newer Skiff. This computer runs {}. Update Skiff on this computer.",
-                skiff_client::skipper::CLI_VERSION
-            )
+            i18n::fill(i18n::tr("gpui.newerHost"), &[("destination", &destination.to_string()), ("version", &skiff_client::skipper::CLI_VERSION.to_string())])
         });
     }
     match e.downcast_ref::<skiff_host_api::Error>() {
         Some(skiff_host_api::Error::IdentityChanged { received, .. }) => Failure {
-            message: format!(
-                "{destination} answers as another Skiff Host than before. Skiff stopped and sends nothing to it. \
-                 If you expect this, as after Skiff was reinstalled there, accept the new identity."
-            ),
+            message: i18n::arg("gpui.identityMismatch", "destination", &destination),
             received: Some(received.clone()),
         },
-        Some(skiff_host_api::Error::MalformedContract { .. }) => plain(format!(
-            "Skiff cannot read the replies from the sessions service on {destination}. Settings › Hosts checks {destination}."
-        )),
-        _ if e.downcast_ref::<Silent>().is_some() => plain(format!(
-            "skiffd on {destination} did not answer within {} s. Settings › Hosts checks {destination}.",
-            HELLO_TIMEOUT.as_secs()
-        )),
-        _ => plain(format!(
-            "Cannot reach skiffd on {destination} over ssh. Settings › Hosts checks {destination} and finds the cause."
-        )),
+        Some(skiff_host_api::Error::MalformedContract { .. }) => plain(i18n::arg("gpui.badReply", "destination", &destination)),
+        _ if e.downcast_ref::<Silent>().is_some() => plain(i18n::fill(i18n::tr("gpui.silentHost"), &[("destination", &destination.to_string()), ("seconds", &HELLO_TIMEOUT.as_secs().to_string())])),
+        _ => plain(i18n::arg("gpui.sshFailed", "destination", &destination)),
     }
 }
 

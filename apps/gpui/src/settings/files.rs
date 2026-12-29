@@ -166,6 +166,9 @@ pub(super) fn clock_time(ms: u64) -> String {
         0 => 12,
         h => h,
     };
+    if i18n::current() == "zh" {
+        return format!("{}{hour}:{:02}", if l.hour < 12 { "上午" } else { "下午" }, l.min);
+    }
     format!(
         "{hour}:{:02} {}",
         l.min,

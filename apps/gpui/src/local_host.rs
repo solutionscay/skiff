@@ -1,5 +1,6 @@
 //! This computer's skiff-host, paired with an accepted skiffd session.
 //! The status check and Usage share one connection and one start deadline.
+use crate::i18n;
 use std::{
     io::ErrorKind,
     path::{Path, PathBuf},
@@ -126,7 +127,7 @@ impl LocalHost {
         }
         state.started = Some(Instant::now());
         start(&control, self.selection.socket()).map_err(|e| {
-            format!("Skiff cannot start the projects service on this computer ({e:#}). It tries again on its own.")
+            i18n::arg("gpui.serviceStart", "error", &format!("{e:#}"))
         })?;
         // A simultaneous launch can win the bind. Accept only the session's
         // Host id, regardless of which app started the listener.
@@ -149,12 +150,12 @@ fn missing(e: &anyhow::Error) -> bool {
 // Local messages from the desktop connection/data_plane.rs.
 fn failure(e: &anyhow::Error) -> String {
     if missing(e) {
-        return "The projects service did not start on this computer, so Skiff cannot show the projects. It starts the service again on its own.".into();
+        return i18n::tr("gpui.serviceStopped").into();
     }
     match e.downcast_ref::<Error>() {
-        Some(Error::IdentityChanged { .. }) => "The projects service answers as another Skiff Host than the sessions service. Skiff sends it nothing and checks again on its own.",
-        Some(Error::IncompatibleVersion { .. } | Error::MalformedContract { .. }) => "The projects service on this computer is from another Skiff build, and Skiff could not replace it. It checks again on its own.",
-        _ => "Skiff cannot reach the projects service on this computer. It checks again on its own.",
+        Some(Error::IdentityChanged { .. }) => i18n::tr("gpui.serviceMismatch"),
+        Some(Error::IncompatibleVersion { .. } | Error::MalformedContract { .. }) => i18n::tr("gpui.serviceBuild"),
+        _ => i18n::tr("gpui.serviceDown"),
     }.into()
 }
 

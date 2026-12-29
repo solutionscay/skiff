@@ -32,7 +32,7 @@ use super::{
     kit::{Btn, Col},
     stops::{At, Kind},
 };
-use crate::i18n::{fill, tn, tr};
+use crate::i18n::{fill, state_word, tn, tr};
 use crate::{
     Workspace, base_name,
     daemon::Command,
@@ -306,15 +306,6 @@ fn state_rank(s: &SessionInfo) -> u64 {
     }
 }
 
-fn state_word(state: SessionState) -> &'static str {
-    match state {
-        SessionState::Working => tr("state.working"),
-        SessionState::Waiting => tr("state.waiting"),
-        SessionState::Idle => tr("state.idle"),
-        SessionState::Done => tr("state.done"),
-    }
-}
-
 /// The program in front, else the command line.
 fn program(s: &SessionInfo) -> String {
     match s.foreground_program.as_deref().filter(|p| !p.is_empty()) {
@@ -327,23 +318,6 @@ fn program(s: &SessionInfo) -> String {
     }
 }
 
-/// `agentName`: the program of the session's command, else its role.
-fn agent_name(s: &SessionInfo) -> String {
-    if s.command.is_empty() {
-        return match s.role {
-            Role::Agent => "agent",
-            Role::Task => "task",
-            Role::Server => "server",
-            Role::Shell => "shell",
-        }
-        .to_owned();
-    }
-    s.command
-        .rsplit('/')
-        .next()
-        .unwrap_or(&s.command)
-        .to_owned()
-}
 
 /// `branchName`: the branch, else "(detached)", else the folder's name.
 fn branch_name(w: &Worktree) -> String {
@@ -497,7 +471,7 @@ impl Workspace {
                     pick(&s.title).or(label.clone())
                 }
             })
-            .unwrap_or_else(|| agent_name(s))
+            .unwrap_or_else(|| Self::agent_name(s))
     }
 
     /// The Workspace cell of a session, if it is out of the workspace, and

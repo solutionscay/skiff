@@ -502,7 +502,7 @@ impl Workspace {
             rows.push(self.set_note(i18n::local(
                 "This Host does not offer agent usage. Its Skiff is older than this app, or its skiff-host does not run: use Update Skiff… on that Host in Settings › Hosts.",
                 "Este Host no ofrece datos de uso de agentes. Su versión de Skiff es anterior o skiff-host no está en ejecución. Usa Actualizar Skiff… en Ajustes › Hosts para ese Host.",
-                "此 Host 不提供代理用量。其 Skiff 版本较旧，或 skiff-host 未运行。请在设置 › Hosts 中为该 Host 选择“更新 Skiff…”。",
+                "此 Host 不提供代理用量。其 Skiff 版本较旧，或 skiff-host 未运行。请在设置 › Host 中为该 Host 选择“更新 Skiff…”。",
             )));
             return rows;
         }

@@ -308,7 +308,7 @@ impl Workspace {
             .text_size(px(11.))
             .text_color(rgb(t.text_dim));
         let counts = match (c.added, c.removed) {
-            (None, _) => counts.child("bin"),
+            (None, _) => counts.child(i18n::local("bin", "bin", "二进制")),
             (Some(add), del) => counts
                 .when(add > 0, |d| {
                     d.child(div().text_color(quiet(t.ok)).child(format!("+{add}")))

@@ -2235,7 +2235,8 @@ impl Workspace {
                             if sg.stalled() {
                                 jobs.push(mark(Ink::Hatch, turn, ink));
                                 let title = format!(
-                                    "stalled · {} · {}",
+                                    "{} · {} · {}",
+                                    i18n::tr("recorder.stalled"),
                                     super::clock_time(sg.from as u64),
                                     duration(sg.to - sg.from)
                                 );

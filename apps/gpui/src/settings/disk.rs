@@ -433,7 +433,7 @@ fn section(title: &str, nodes: &[&Node], scope: &Node, out: &mut Vec<String>) {
             .collect::<Vec<_>>()
             .join(" · ");
         if g.names.len() > 3 {
-            names.push_str(&format!(" · {} more", g.names.len() - 3));
+            names.push_str(&format!(" · {}", i18n::arg("disk.more", "count", g.names.len() - 3)));
         }
         out.push(format!(
             "{} · {} · {} · {names}",
@@ -690,15 +690,13 @@ fn agent_path(rel: &str) -> anyhow::Result<PathBuf> {
     let rel = Path::new(rel);
     ensure!(
         !rel.is_absolute(),
-        "{} is not in the agent folder",
-        rel.display()
+        i18n::arg("gpui.outsideAgent", "path", &rel.display())
     );
     let root = std::fs::canonicalize(folder)?;
     let path = std::fs::canonicalize(root.join(rel))?;
     ensure!(
         path.starts_with(&root),
-        "{} is not in the agent folder",
-        rel.display()
+        i18n::arg("gpui.outsideAgent", "path", &rel.display())
     );
     Ok(path)
 }
@@ -1160,7 +1158,7 @@ impl Workspace {
             move || {
                 let run = || -> anyhow::Result<()> {
                     let file = agent_path(&rel)?;
-                    ensure!(file.is_file(), "{} is not a file", file.display());
+                    ensure!(file.is_file(), i18n::arg("gpui.notFile", "path", &file.display()));
                     let open = config::client::load().map(|c| c.open).unwrap_or_default();
                     let plan = plan_file(&file, &open);
                     let name = file
@@ -1169,7 +1167,7 @@ impl Workspace {
                         .unwrap_or_default();
                     ensure!(
                         !matches!(plan, Plan::Default) || passive(&file),
-                        "Skiff does not open {name} from Disk use. Set a command for it in Settings › Open with."
+                        i18n::arg("gpui.diskOpen", "name", &name)
                     );
                     match plan {
                         Plan::Default => open_default(&file),
@@ -1195,7 +1193,7 @@ impl Workspace {
             move || {
                 let run = || -> anyhow::Result<PathBuf> {
                     let dir = agent_path(&rel)?;
-                    ensure!(dir.is_dir(), "{} is not a folder", dir.display());
+                    ensure!(dir.is_dir(), i18n::arg("gpui.notFolder", "path", &dir.display()));
                     Ok(dir)
                 };
                 run().map_err(|e| format!("{e:#}"))

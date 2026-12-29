@@ -473,7 +473,12 @@ impl Workspace {
                 rec.strip.s > rec.reach(now) + 1.,
                 false,
             ));
-        for (i, name) in ["6h", "1d", "7d", i18n::tr("recorder.rangeAll")].iter().enumerate() {
+        for (i, name) in [
+            i18n::tn("recorder.dur.h", 6, &[]),
+            i18n::tn("recorder.dur.d", 1, &[]),
+            i18n::tn("recorder.dur.d", 7, &[]),
+            i18n::tr("recorder.rangeAll").to_owned(),
+        ].iter().enumerate() {
             bar = bar.child(button(
                 Action::Span(i),
                 name.to_string(),

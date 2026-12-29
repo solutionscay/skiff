@@ -139,7 +139,7 @@ impl Workspace {
             }))
             .when_some(handle, |d, h| {
                 let h = h.tab_stop(true);
-                let slider = slider.accessibility_label("Glass").track_focus(&h);
+                let slider = slider.accessibility_label(crate::i18n::tr("settings.glass")).track_focus(&h);
                 d.capture_any_mouse_down(move |e, window, cx| {
                     if e.button == gpui::MouseButton::Left {
                         window.focus(&h, cx);

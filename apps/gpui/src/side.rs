@@ -827,7 +827,7 @@ impl Workspace {
                                         .flex_none()
                                         .text_size(px(11.))
                                         .text_color(rgb(t.text_dim))
-                                        .child("fleet"),
+                                        .child(i18n::tr("mission.fleet")),
                                 )
                             }),
                     )

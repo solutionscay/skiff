@@ -379,10 +379,10 @@ impl Workspace {
     pub(crate) fn agent_name(s: &SessionInfo) -> String {
         if s.command.is_empty() {
             return match s.role {
-                Role::Agent => "agent",
-                Role::Task => "task",
-                Role::Server => "server",
-                Role::Shell => "shell",
+                Role::Agent => i18n::tr("tasks.agent"),
+                Role::Task => i18n::tr("mission.taskHead"),
+                Role::Server => i18n::tr("hosts.server"),
+                Role::Shell => i18n::tr("welcome.shell"),
             }
             .to_owned();
         }

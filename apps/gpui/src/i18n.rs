@@ -1,5 +1,6 @@
 //! Use the desktop catalogs directly. The running app keeps the language it
 //! opened with. Settings can save a different choice for the next start.
+use skiff_core::session::SessionState;
 use std::{
     collections::HashMap,
     sync::{LazyLock, OnceLock},
@@ -154,6 +155,15 @@ pub fn local(en: &'static str, es: &'static str, zh: &'static str) -> &'static s
         "es" => es,
         "zh" => zh,
         _ => en,
+    }
+}
+
+pub fn state_word(state: SessionState) -> &'static str {
+    match state {
+        SessionState::Working => tr("state.working"),
+        SessionState::Waiting => tr("state.waiting"),
+        SessionState::Done => tr("state.done"),
+        SessionState::Idle => tr("state.idle"),
     }
 }
 
@@ -422,24 +432,249 @@ fn gpui_message(key: &str) -> Option<&'static str> {
         ),
         "gpui.watcherLog" => local(
             "Watcher log unavailable",
-            "El registro del monitor no está disponible",
+            "El registro del vigilante no está disponible",
             "监视器日志不可用",
         ),
         "gpui.watcherRecovered" => local(
             "Watcher no longer reports a failure",
-            "El monitor ya no indica un fallo",
+            "El vigilante ya no indica un fallo",
             "监视器不再报告故障",
         ),
         "gpui.watcherRunning" => local(
             "A watcher already runs",
-            "Ya hay un monitor en ejecución",
+            "Ya hay un vigilante en ejecución",
             "已有监视器在运行",
         ),
-        "gpui.watchers" => local("Watchers", "Monitores", "监视器"),
+        "gpui.watchers" => local("Watchers", "Vigilantes", "监视器"),
         "gpui.worktreeUnavailable" => local(
             "Worktree unavailable",
             "Worktree no disponible",
             "worktree 不可用",
+        ),
+        "gpui.staleHost" => local(
+            "Skiff cannot read the state of {name}. Check again.",
+            "Skiff no puede leer el estado de {name}. Vuelve a comprobarlo.",
+            "Skiff 无法读取 {name} 的状态。请重新检查。",
+        ),
+        "gpui.passwordFailed" => local(
+            "The password did not work. Nothing changed on {name}.",
+            "La contraseña no funcionó. No se cambió nada en {name}.",
+            "密码无效。{name} 上没有任何更改。",
+        ),
+        "gpui.daemonStops" => local(
+            "skiffd on {name} stops right after it starts.",
+            "skiffd se detiene en {name} justo después de iniciarse.",
+            "{name} 上的 skiffd 启动后立即停止。",
+        ),
+        "gpui.hostStops" => local(
+            "skiff-host on {name} stops right after it starts. Sessions work.",
+            "skiff-host se detiene en {name} justo después de iniciarse. Las sesiones funcionan.",
+            "{name} 上的 skiff-host 启动后立即停止。会话仍可用。",
+        ),
+        "gpui.getBundle" => local(
+            "Get Skiff {VERSION} for {os} {arch}",
+            "Descargar Skiff {VERSION} para {os} {arch}",
+            "获取适用于 {os} {arch} 的 Skiff {VERSION}",
+        ),
+        "gpui.localSilent" => local(
+            "skiffd on this computer does not answer: {e}",
+            "skiffd no responde en este equipo: {e}",
+            "本机上的 skiffd 无响应：{e}",
+        ),
+        "gpui.linkEnded" => local(
+            "The link to {name} ended.",
+            "Se cerró la conexión con {name}.",
+            "与 {name} 的连接已结束。",
+        ),
+        "gpui.olderHost" => local(
+            "{destination} runs an older Skiff. Update Skiff on {destination}.",
+            "{destination} usa una versión anterior de Skiff. Actualiza Skiff en {destination}.",
+            "{destination} 使用旧版 Skiff。请在 {destination} 上更新 Skiff。",
+        ),
+        "gpui.newerHost" => local(
+            "{destination} runs a newer Skiff. This computer runs {version}. Update Skiff on this computer.",
+            "{destination} usa una versión más reciente de Skiff. Este equipo usa {version}. Actualiza Skiff en este equipo.",
+            "{destination} 使用较新的 Skiff。本机版本为 {version}。请在本机更新 Skiff。",
+        ),
+        "gpui.identityMismatch" => local(
+            "{destination} answers as another Skiff Host than before. Skiff stopped and sends nothing to it. If you expect this, as after Skiff was reinstalled there, accept the new identity.",
+            "{destination} responde como un Host de Skiff distinto al anterior. Skiff se detuvo y no le envía nada. Si esperabas este cambio, por ejemplo tras reinstalar Skiff, acepta la nueva identidad.",
+            "{destination} 返回的 Skiff Host 身份与之前不同。Skiff 已停止，不再向其发送数据。如果此更改符合预期，例如刚在该主机上重新安装了 Skiff，请接受新身份。",
+        ),
+        "gpui.badReply" => local(
+            "Skiff cannot read the replies from the sessions service on {destination}. Settings › Hosts checks {destination}.",
+            "Skiff no puede leer las respuestas del servicio de sesiones de {destination}. Ajustes › Hosts comprueba {destination}.",
+            "Skiff 无法读取 {destination} 上会话服务的响应。可在设置 › Host 中检查 {destination}。",
+        ),
+        "gpui.silentHost" => local(
+            "skiffd on {destination} did not answer within {seconds} s. Settings › Hosts checks {destination}.",
+            "skiffd no respondió en {destination} en {seconds} s. Ajustes › Hosts comprueba {destination}.",
+            "{destination} 上的 skiffd 在 {seconds} 秒内未响应。可在设置 › Host 中检查 {destination}。",
+        ),
+        "gpui.sshFailed" => local(
+            "Cannot reach skiffd on {destination} over ssh. Settings › Hosts checks {destination} and finds the cause.",
+            "No se puede conectar con skiffd en {destination} por SSH. Ajustes › Hosts comprueba {destination} y busca la causa.",
+            "无法通过 SSH 连接到 {destination} 上的 skiffd。可在设置 › Host 中检查 {destination} 并查找原因。",
+        ),
+        "gpui.outsideAgent" => local(
+            "{path} is not in the agent folder",
+            "{path} no está en la carpeta del agente",
+            "{path} 不在代理文件夹内",
+        ),
+        "gpui.notFile" => local(
+            "{path} is not a file",
+            "{path} no es un archivo",
+            "{path} 不是文件",
+        ),
+        "gpui.notFolder" => local(
+            "{path} is not a folder",
+            "{path} no es una carpeta",
+            "{path} 不是文件夹",
+        ),
+        "gpui.diskOpen" => local(
+            "Skiff does not open {name} from Disk use. Set a command for it in Settings › Open with.",
+            "Skiff no abre {name} desde Uso del disco. Configura un comando en Ajustes › Abrir con.",
+            "Skiff 无法从磁盘占用中打开 {name}。请在设置 › 打开方式中为其设置命令。",
+        ),
+        "gpui.worktreeGone" => local(
+            "The worktree folder is gone: {path}",
+            "La carpeta del worktree ya no existe: {path}",
+            "worktree 文件夹已不存在：{path}",
+        ),
+        "gpui.cliGone" => local(
+            "Skiff's CLI is missing: {path}",
+            "No se encuentra la interfaz de línea de comandos de Skiff: {path}",
+            "找不到 Skiff 命令行工具：{path}",
+        ),
+        "gpui.fleetVersion" => local(
+            "skiffd {version} cannot start a fleet Skipper. Update Skiff first",
+            "skiffd {version} no puede iniciar un Skipper de flota. Actualiza Skiff primero",
+            "skiffd {version} 无法启动舰队 Skipper。请先更新 Skiff",
+        ),
+        "gpui.daemonClosed" => local(
+            "skiffd closed the connection",
+            "skiffd cerró la conexión",
+            "skiffd 已关闭连接",
+        ),
+        "gpui.serviceStart" => local(
+            "Skiff cannot start the projects service on this computer ({error}). It tries again on its own.",
+            "Skiff no puede iniciar el servicio de proyectos en este equipo ({error}). Vuelve a intentarlo automáticamente.",
+            "Skiff 无法在本机启动项目服务（{error}）。Skiff 会自动重试。",
+        ),
+        "gpui.serviceStopped" => local(
+            "The projects service did not start on this computer, so Skiff cannot show the projects. It starts the service again on its own.",
+            "El servicio de proyectos no se inició en este equipo. Skiff no puede mostrar los proyectos. Vuelve a iniciar el servicio automáticamente.",
+            "本机项目服务未启动，Skiff 无法显示项目。Skiff 会自动重新启动该服务。",
+        ),
+        "gpui.serviceMismatch" => local(
+            "The projects service answers as another Skiff Host than the sessions service. Skiff sends it nothing and checks again on its own.",
+            "Los servicios de proyectos y de sesiones responden como Hosts distintos. Skiff no envía nada al servicio de proyectos y vuelve a comprobarlo automáticamente.",
+            "项目服务与会话服务返回的 Skiff Host 身份不同。Skiff 不向项目服务发送数据，并会自动重新检查。",
+        ),
+        "gpui.serviceBuild" => local(
+            "The projects service on this computer is from another Skiff build, and Skiff could not replace it. It checks again on its own.",
+            "El servicio de proyectos de este equipo pertenece a otra versión de Skiff. Skiff no pudo sustituirlo. Vuelve a comprobarlo automáticamente.",
+            "本机项目服务来自其他版本的 Skiff。Skiff 无法替换它，会自动重新检查。",
+        ),
+        "gpui.serviceDown" => local(
+            "Skiff cannot reach the projects service on this computer. It checks again on its own.",
+            "Skiff no puede conectar con el servicio de proyectos en este equipo. Vuelve a comprobarlo automáticamente.",
+            "Skiff 无法连接本机项目服务，会自动重新检查。",
+        ),
+        "gpui.noConfig" => local(
+            "Skiff has no config folder",
+            "Skiff no tiene carpeta de configuración",
+            "Skiff 没有配置文件夹",
+        ),
+        "gpui.createFolder" => local(
+            "cannot create {path}: {e}",
+            "no se puede crear {path}: {e}",
+            "无法创建 {path}：{e}",
+        ),
+        "gpui.workspaceList" => local(
+            "not a valid workspace file: {what} is not a list",
+            "archivo de espacio de trabajo no válido: {what} no es una lista",
+            "工作区文件无效：{what} 不是列表",
+        ),
+        "gpui.workspaceText" => local(
+            "not a valid workspace file: {what} holds a value that is no text",
+            "archivo de espacio de trabajo no válido: {what} contiene un valor que no es texto",
+            "工作区文件无效：{what} 包含非文本值",
+        ),
+        "gpui.absolutePath" => local(
+            "project \"{p}\" is not an absolute path",
+            "la ruta del proyecto «{p}» no es absoluta",
+            "项目“{p}”的路径不是绝对路径",
+        ),
+        "gpui.invalidWorkspace" => local(
+            "not a valid workspace file: {e}",
+            "archivo de espacio de trabajo no válido: {e}",
+            "工作区文件无效：{e}",
+        ),
+        "gpui.noVersion" => local(
+            "not a workspace file: it has no version",
+            "no es un archivo de espacio de trabajo: falta la versión",
+            "不是工作区文件：缺少版本号",
+        ),
+        "gpui.unsupportedVersion" => local(
+            "workspace file version {v} is not supported. This Skiff reads version 1.",
+            "versión de archivo de espacio de trabajo no compatible: {v}. Este Skiff lee la versión 1.",
+            "不支持版本为 {v} 的工作区文件。此版本的 Skiff 可读取版本 1。",
+        ),
+        "gpui.badVersion" => local(
+            "not a workspace file: version is not a number",
+            "no es un archivo de espacio de trabajo: la versión no es un número",
+            "不是工作区文件：版本号不是数字",
+        ),
+        "gpui.unknownKey" => local(
+            "not a valid workspace file: unknown key {key}",
+            "archivo de espacio de trabajo no válido: clave desconocida {key}",
+            "工作区文件无效：未知键 {key}",
+        ),
+        "gpui.unknownViewKey" => local(
+            "not a valid workspace file: unknown key view.{key}",
+            "archivo de espacio de trabajo no válido: clave desconocida view.{key}",
+            "工作区文件无效：未知键 view.{key}",
+        ),
+        "gpui.readPath" => local(
+            "cannot read {path}: {e}",
+            "no se puede leer {path}: {e}",
+            "无法读取 {path}：{e}",
+        ),
+        "gpui.workspaceExtension" => local(
+            "a workspace file ends in .{EXT}",
+            "un archivo de espacio de trabajo termina en .{EXT}",
+            "工作区文件以 .{EXT} 结尾",
+        ),
+        "gpui.savePath" => local(
+            "cannot save {path}: {e}",
+            "no se puede guardar {path}: {e}",
+            "无法保存 {path}：{e}",
+        ),
+        "gpui.remoteNewer" => local(
+            "{name} runs Skiff {version}. This computer runs {VERSION}. Update Skiff on this computer.",
+            "{name} usa Skiff {version}. Este equipo usa {VERSION}. Actualiza Skiff en este equipo.",
+            "{name} 使用 Skiff {version}。本机版本为 {VERSION}。请在本机更新 Skiff。",
+        ),
+        "gpui.remoteUpdate" => local(
+            "Update available: Skiff {version} to {VERSION}.",
+            "Actualización disponible: de Skiff {version} a {VERSION}.",
+            "有可用更新：Skiff {version} 至 {VERSION}。",
+        ),
+        "gpui.hung" => local(
+            "skiffd accepts connections but did not answer within 2s. This app cannot reach its sessions. Restarting stops it and starts a new one.",
+            "skiffd acepta conexiones, pero no respondió en 2 s. Esta aplicación no puede acceder a sus sesiones. El reinicio detiene skiffd e inicia una instancia nueva.",
+            "skiffd 接受连接，但未在 2 秒内响应。此应用无法访问其会话。重启会停止当前 skiffd 并启动新实例。",
+        ),
+        "gpui.protocol" => local(
+            "skiffd {v} speaks another protocol than this app ({VERSION}). Parts of the app fail while it runs. {running}. They keep running. A restart stops them, and panes come back as shells in their folders.",
+            "skiffd {v} usa un protocolo distinto al de esta aplicación ({VERSION}). Algunas funciones fallan mientras se ejecuta. {running}. Las sesiones siguen activas. El reinicio las detiene y abre un shell en la carpeta de cada panel.",
+            "skiffd {v} 与此应用（{VERSION}）使用不同的协议。运行期间部分功能不可用。{running}。会话会继续运行。重启将停止这些会话，并在每个窗格的原文件夹中打开 shell。",
+        ),
+        "gpui.newerDaemon" => local(
+            "skiffd {v} is newer than this app ({VERSION}). They speak the same protocol, so the app keeps using it.",
+            "skiffd {v} es más reciente que esta aplicación ({VERSION}). Ambos usan el mismo protocolo, por lo que la aplicación sigue usando este skiffd.",
+            "skiffd {v} 的版本高于此应用（{VERSION}）。两者使用相同的协议，因此应用会继续使用该版本的 skiffd。",
         ),
         _ => return None,
     })

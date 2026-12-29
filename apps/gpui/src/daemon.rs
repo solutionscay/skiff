@@ -330,7 +330,7 @@ async fn catalog(client: Arc<Client>, tx: Sender<Update>, scope: Scope) {
             let _ = tx.send(Update::Agents(a)).await;
         }
         Err(e) => {
-            let _ = tx.send(Update::Error(format!("Agents: {e}"))).await;
+            let _ = tx.send(Update::Error(format!("{}: {e}", i18n::tr("settings.tab.agents")))).await;
         }
     }
     match scope {
@@ -385,7 +385,7 @@ async fn remote_catalog(
                         }
                     }
                     Err(e) => {
-                        let _ = tx.send(Update::Error(format!("Projects: {e}"))).await;
+                        let _ = tx.send(Update::Error(format!("{}: {e}", i18n::tr("section.projects")))).await;
                     }
                 }
             }
@@ -466,7 +466,7 @@ async fn projects(tx: &Sender<Update>, scope: &Scope) {
     .await;
     let update = match read {
         Ok(Ok((mine, theirs, closed))) => Update::Projects(mine, theirs, closed),
-        Ok(Err(e)) => Update::Error(format!("Projects: {e}")),
+        Ok(Err(e)) => Update::Error(format!("{}: {e}", i18n::tr("section.projects"))),
         Err(e) => Update::Error(e.to_string()),
     };
     let _ = tx.send(update).await;
@@ -541,7 +541,7 @@ async fn listen(
             }
             Err(RecvError::Closed) => {
                 let _ = tx
-                    .send(Update::Error("skiffd closed the connection".into()))
+                    .send(Update::Error(i18n::tr("gpui.daemonClosed").into()))
                     .await;
                 return;
             }

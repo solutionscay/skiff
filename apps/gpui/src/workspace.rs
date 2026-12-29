@@ -117,8 +117,8 @@ pub fn own_dir() -> Result<PathBuf, String> {
     let dir = skiff_core::config::config_path()
         .parent()
         .map(|d| d.join("workspaces"))
-        .ok_or("Skiff has no config folder")?;
-    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        .ok_or(i18n::tr("gpui.noConfig"))?;
+    std::fs::create_dir_all(&dir).map_err(|e| i18n::fill(i18n::tr("gpui.createFolder"), &[("path", &dir.display().to_string()), ("e", &e.to_string())]))?;
     Ok(dir)
 }
 
@@ -143,11 +143,11 @@ fn strings(item: Option<&toml_edit::Item>, what: &str) -> Result<Vec<String>, St
     };
     let list = item
         .as_array()
-        .ok_or_else(|| format!("not a valid workspace file: {what} is not a list"))?;
+        .ok_or_else(|| i18n::arg("gpui.workspaceList", "what", &what))?;
     list.iter()
         .map(|v| {
             v.as_str().map(str::to_owned).ok_or_else(|| {
-                format!("not a valid workspace file: {what} holds a value that is no text")
+                i18n::arg("gpui.workspaceText", "what", &what)
             })
         })
         .collect()
@@ -159,7 +159,7 @@ fn paths(list: Vec<String>) -> Result<Vec<String>, String> {
             if Path::new(p.trim()).is_absolute() {
                 Ok(trim(&p))
             } else {
-                Err(format!("project \"{p}\" is not an absolute path"))
+                Err(i18n::arg("gpui.absolutePath", "p", &p))
             }
         })
         .collect()
@@ -170,29 +170,25 @@ fn paths(list: Vec<String>) -> Result<Vec<String>, String> {
 pub fn parse(text: &str) -> Result<Profile, String> {
     let doc = text
         .parse::<toml_edit::DocumentMut>()
-        .map_err(|e| format!("not a valid workspace file: {e}"))?;
+        .map_err(|e| i18n::arg("gpui.invalidWorkspace", "e", &e))?;
     match doc.get("version").map(|v| v.as_integer()) {
-        None => return Err("not a workspace file: it has no version".into()),
+        None => return Err(i18n::tr("gpui.noVersion").into()),
         Some(Some(1)) => {}
         Some(Some(v)) => {
-            return Err(format!(
-                "workspace file version {v} is not supported. This Skiff reads version 1."
-            ));
+            return Err(i18n::arg("gpui.unsupportedVersion", "v", &v));
         }
-        Some(None) => return Err("not a workspace file: version is not a number".into()),
+        Some(None) => return Err(i18n::tr("gpui.badVersion").into()),
     }
     for (key, _) in doc.iter() {
         if !["version", "name", "projects", "fleets", "view"].contains(&key) {
-            return Err(format!("not a valid workspace file: unknown key {key}"));
+            return Err(i18n::arg("gpui.unknownKey", "key", &key));
         }
     }
     let view = doc.get("view").and_then(|v| v.as_table_like());
     if let Some(view) = view {
         for (key, _) in view.iter() {
             if !["folded_projects", "folded_fleets", "selected"].contains(&key) {
-                return Err(format!(
-                    "not a valid workspace file: unknown key view.{key}"
-                ));
+                return Err(i18n::arg("gpui.unknownViewKey", "key", &key));
             }
         }
     }
@@ -250,25 +246,33 @@ fn current_revision(path: &Path) -> Result<Option<String>, String> {
     match std::fs::read(path) {
         Ok(b) => Ok(Some(revision(&b))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("cannot read {}: {e}", path.display())),
+        Err(e) => Err(i18n::fill(i18n::tr("gpui.readPath"), &[("path", &path.display().to_string()), ("e", &e.to_string())])),
     }
 }
 
 fn read(path: &Path) -> Result<(Profile, String), String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let bytes = std::fs::read(path).map_err(|e| i18n::fill(i18n::tr("gpui.readPath"), &[("path", &path.display().to_string()), ("e", &e.to_string())]))?;
     let profile = parse(&String::from_utf8_lossy(&bytes))?;
     Ok((profile, revision(&bytes)))
+}
+
+fn changed_on_disk(path: &Path) -> String {
+    i18n::fill(i18n::local(
+        "{path} changed on disk",
+        "{path} cambió en el disco",
+        "磁盘上的 {path} 已更改",
+    ), &[("path", &path.display().to_string())])
 }
 
 /// Writes the file when it is still what `expect` saw. Another revision is a
 /// conflict: nothing is written, so an edit made elsewhere is never replaced.
 fn write(path: &Path, profile: &Profile, expect: Option<&str>) -> Result<String, String> {
     if path.extension().and_then(|e| e.to_str()) != Some(EXT) {
-        return Err(format!("a workspace file ends in .{EXT}"));
+        return Err(i18n::arg("gpui.workspaceExtension", "EXT", &EXT));
     }
     let text = serialize(profile, &name_of(path));
     if current_revision(path)?.as_deref() != expect {
-        return Err(format!("conflict: {} changed on disk", path.display()));
+        return Err(format!("conflict: {}", changed_on_disk(path)));
     }
     let tmp = path.with_extension(format!("skiffw.{}.tmp", std::process::id()));
     let done = std::fs::write(&tmp, &text).and_then(|_| {
@@ -281,9 +285,9 @@ fn write(path: &Path, profile: &Profile, expect: Option<&str>) -> Result<String,
     if let Err(e) = done {
         let _ = std::fs::remove_file(&tmp);
         if e.to_string() == "changed on disk" {
-            return Err(format!("conflict: {} changed on disk", path.display()));
+            return Err(format!("conflict: {}", changed_on_disk(path)));
         }
-        return Err(format!("cannot save {}: {e}", path.display()));
+        return Err(i18n::fill(i18n::tr("gpui.savePath"), &[("path", &path.display().to_string()), ("e", &e.to_string())]));
     }
     Ok(revision(text.as_bytes()))
 }

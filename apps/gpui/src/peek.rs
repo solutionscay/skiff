@@ -307,7 +307,7 @@ impl Workspace {
                     move || -> Result<Launch, String> {
                         use skiff_core::open::DiffPlan;
                         if !dir.is_dir() {
-                            return Err(format!("The worktree folder is gone: {}", dir.display()));
+                            return Err(i18n::arg("gpui.worktreeGone", "path", &dir.display()));
                         }
                         let open = skiff_core::config::client::load()
                             .map_err(|e| e.to_string())?
@@ -322,10 +322,7 @@ impl Workspace {
                                     .map_err(|e| e.to_string())?
                                     .with_file_name("skiff");
                                 if !cli.is_file() {
-                                    return Err(format!(
-                                        "Skiff's CLI is missing: {}",
-                                        cli.display()
-                                    ));
+                                    return Err(i18n::arg("gpui.cliGone", "path", &cli.display()));
                                 }
                                 let label = render
                                     .renderer

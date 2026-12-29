@@ -142,7 +142,7 @@ impl Workspace {
             match c.skipper.as_ref().and_then(|s| Some((s, *m.sess.get(s)?))) {
                 Some((sid, i)) => {
                     let mut f = self.face_of(m, &self.screens[i].info, num(sid), now);
-                    let title = if f.fleet { format!("{} fleet", f.title) } else { f.title.clone() };
+                    let title = if f.fleet { format!("{} {}", f.title, i18n::tr("mission.fleet")) } else { f.title.clone() };
                     let tl = wrap_lines(window, &title, 16., FontWeight::SEMIBOLD, text_width).max(1);
                     let wl = match (f.work.is_empty(), f.ask) {
                         (true, _) => 0,
@@ -589,7 +589,7 @@ impl Workspace {
                         .text_size(px(11. * z))
                         .font_weight(FontWeight::NORMAL)
                         .text_color(rgb(t.text_3))
-                        .child("fleet"),
+                        .child(i18n::tr("mission.fleet")),
                 )
             });
         let work = (!f.work.is_empty()).then(|| {
@@ -718,7 +718,7 @@ impl Workspace {
                                 .text_size(px(11. * z))
                                 .font_weight(FontWeight::NORMAL)
                                 .text_color(rgb(t.text_3))
-                                .child("fleet"),
+                                .child(i18n::tr("mission.fleet")),
                         )
                         .children(roll),
                 )
@@ -1249,12 +1249,7 @@ impl Workspace {
                 Some(p) if !s.coordinator && s.skipper.is_none() => format!("{p} · {name}"),
                 _ => name,
             };
-            let word = match s.state {
-                SessionState::Working => "working",
-                SessionState::Waiting => "waiting",
-                SessionState::Done => "done",
-                SessionState::Idle => "idle",
-            };
+            let word = i18n::state_word(s.state);
             let note = crate::view::status_note(s).unwrap_or_default();
             let state = super::join(&[
                 word,

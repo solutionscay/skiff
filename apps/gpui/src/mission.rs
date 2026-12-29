@@ -605,13 +605,14 @@ impl Workspace {
     fn match_text(&self, s: &SessionInfo, project: Option<usize>, row: Option<&Row>) -> String {
         let place = match project {
             Some(p) => self.projects[p].name.clone(),
-            None => format!("other {}", s.cwd.display()),
+            None => format!("{} other {}", i18n::tr("sidebar.otherWhere"), s.cwd.display()),
         };
         format!(
-            "{place} {} {} {} {:?}",
+            "{place} {} {} {} {} {:?}",
             crate::icons::agent_kind(s),
             self.card_name(s),
             row.map(Self::row_title).unwrap_or_default(),
+            i18n::state_word(s.state),
             s.state,
         )
     }
@@ -763,7 +764,7 @@ impl Workspace {
             for (id, &i) in &m.sess {
                 let s = &self.screens[i].info;
                 if (s.coordinator || s.skipper.is_some())
-                    && matches(&q, &format!("{prefix}{} {:?}", self.card_name(s), s.state))
+                    && matches(&q, &format!("{prefix}{} {} {:?}", self.card_name(s), i18n::state_word(s.state), s.state))
                 {
                     found.insert(id.clone());
                 }

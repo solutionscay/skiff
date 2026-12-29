@@ -1,5 +1,6 @@
 //! The warning belongs to the shown connection. Only a user request can
 //! arm a restart. Never carry it over to a replacement connection.
+use crate::i18n;
 use std::time::Duration;
 
 use gpui::{Anchor, AnyElement, Context, FontWeight, InteractiveElement, IntoElement,
@@ -80,28 +81,43 @@ impl Workspace {
             let version = memo.skiff.as_ref().unwrap_or(v);
             if skiff_client::host::check::newer(version, VERSION) {
                 let name = self.shown_host_name();
-                return Some((Kind::Remote, format!("{name} runs Skiff {version}. This computer runs {VERSION}. Update Skiff on this computer.")));
+                return Some((Kind::Remote, i18n::fill(i18n::tr("gpui.remoteNewer"), &[("name", &name.to_string()), ("version", &version.to_string()), ("VERSION", &VERSION.to_string())])));
             }
-            return memo.update.then(|| (Kind::Update, format!("Update available: Skiff {version} to {VERSION}.")));
+            return memo.update.then(|| (Kind::Update, i18n::fill(i18n::tr("gpui.remoteUpdate"), &[("version", &version.to_string()), ("VERSION", &VERSION.to_string())])));
         }
         if let Some((generation, kind, message)) = &state.failure && *generation == route {
             return Some((*kind, message.clone()));
         }
         if self.hosts.down { return None; }
         if self.connection.hung {
-            return Some((Kind::Hung, "skiffd accepts connections but did not answer within 2s. This app cannot reach its sessions. Restarting stops it and starts a new one.".into()));
+            return Some((Kind::Hung, i18n::tr("gpui.hung").into()));
         }
         let order = skiff_core::compare_versions(v, VERSION);
         if self.connection.protocol != PROTOCOL {
             let n = self.live_sessions().count();
-            let running = if n == 1 { "1 session is running".into() } else { format!("{n} sessions are running") };
-            return Some((Kind::Protocol, format!("skiffd {v} speaks another protocol than this app ({VERSION}). Parts of the app fail while it runs. {running}. They keep running. A restart stops them, and panes come back as shells in their folders.")));
+            let running = i18n::fill(i18n::local(
+                if n == 1 { "{count} session is running" } else { "{count} sessions are running" },
+                if n == 1 { "Hay {count} sesión activa" } else { "Hay {count} sesiones activas" },
+                "有 {count} 个会话正在运行",
+            ), &[("count", &n.to_string())]);
+            return Some((Kind::Protocol, i18n::fill(i18n::tr("gpui.protocol"), &[("v", &v.to_string()), ("VERSION", &VERSION.to_string()), ("running", &running.to_string())])));
         }
         if order.is_gt() {
-            return Some((Kind::Newer, format!("skiffd {v} is newer than this app ({VERSION}). They speak the same protocol, so the app keeps using it.")));
+            return Some((Kind::Newer, i18n::fill(i18n::tr("gpui.newerDaemon"), &[("v", &v.to_string()), ("VERSION", &VERSION.to_string())])));
         }
-        order.is_lt().then(|| (Kind::Outdated, skiff_client::update::unfinished(
-            v, VERSION, "it did not hand over its sessions", Some(self.live_sessions().count()), "Restart skiffd")))
+        order.is_lt().then(|| {
+            let n = self.live_sessions().count();
+            let text = match current() {
+                "es" => {
+                    let sessions = if n == 1 { "1 sesión sigue activa".to_owned() } else { format!("{n} sesiones siguen activas") };
+                    format!("skiffd {v} sigue en ejecución. La actualización a {VERSION} requiere un reinicio porque no se transfirieron las sesiones. {sessions} en {v} hasta el reinicio. El reinicio detiene las sesiones, inicia {VERSION} y abre un shell en la carpeta de cada panel.")
+                }
+                "zh" => format!("skiffd {v} 仍在运行。由于未能移交会话，需要重启才能完成到 {VERSION} 的更新。重启前，{n} 个会话继续在 {v} 上运行。重启会停止这些会话，启动 {VERSION}，并在每个窗格的原文件夹中打开 shell。"),
+                _ => skiff_client::update::unfinished(
+                    v, VERSION, "it did not hand over its sessions", Some(n), "Restart skiffd"),
+            };
+            (Kind::Outdated, text)
+        })
     }
 
     // Identity belongs to the specific failed connection attempt. A retry

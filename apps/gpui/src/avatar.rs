@@ -169,7 +169,7 @@ fn write_choice(scope: &str, save: Save) -> anyhow::Result<Choice> {
             let color = match color {
                 None => None,
                 Some(c) => {
-                    Some(hex_color(&c).with_context(|| format!("not a #rrggbb color: {c}"))?)
+                    Some(hex_color(&c).with_context(|| format!("{}: {c}", i18n::local("not a #rrggbb color", "no es un color #rrggbb", "不是 #rrggbb 颜色")))?)
                 }
             };
             (old.map_or_else(|| random_seed(scope), |o| o.0), color)
@@ -181,7 +181,7 @@ fn write_choice(scope: &str, save: Save) -> anyhow::Result<Choice> {
         .unwrap_or_default();
     let file = dir.join(skipper::AVATAR_FILE);
     std::fs::write(&file, format!("avatar = \"gen:{seed}\"\n{line}"))
-        .with_context(|| format!("write {}", file.display()))?;
+        .with_context(|| format!("{} {}", i18n::local("write", "escribir", "写入"), file.display()))?;
     Ok((seed, color))
 }
 

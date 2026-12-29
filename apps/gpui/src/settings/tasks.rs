@@ -421,7 +421,7 @@ impl Workspace {
             .unwrap_or_default();
         let agent = self.set_picker(
             &format!("{AGENT}{name}"),
-            &format!("{name} agent"),
+            &i18n::fill(i18n::local("{name} agent", "Agente de {name}", "{name} 的代理"), &[("name", &name)]),
             &shown,
             false,
             options,

@@ -439,8 +439,9 @@ impl Workspace {
                 tip.push_str(&format!("\n{error}"));
             }
             for (fleet, reference, why) in missing {
-                let prefix = if fleet { "fleet " } else { "" };
-                tip.push_str(&format!("\n{prefix}{reference}: {why}"));
+                let key = if fleet { "workspace.missingFleet" } else { "workspace.missingProject" };
+                tip.push('\n');
+                tip.push_str(&i18n::fill(i18n::tr(key), &[("ref", &reference), ("why", &why)]));
             }
         }
         let width = |text: &str, family: &'static str| {
@@ -1238,7 +1239,9 @@ impl Workspace {
             );
             let key = if folder { "welcome.startIn" } else { "welcome.startInRepo" };
             let (before, after) = i18n::tr(key).split_once("{branch}").unwrap_or_default();
-            let (punctuation, rest) = after.split_once(' ').unwrap_or((after, ""));
+            let end = after.chars().next().map_or(0, char::len_utf8);
+            let (punctuation, rest) = after.split_at(end);
+            let rest = rest.trim_start();
             bx = if no_agent {
                 bx.child(no_agent_line())
             } else {

@@ -162,10 +162,7 @@ pub fn offered(h: &KnownHost, r: &Report, fix: Fix, reinstall: bool) -> bool {
 
 pub fn unchanged(path: &Path, h: &KnownHost) -> Result<(), String> {
     if known::load(path).map_err(|e| e.to_string())?.find(&h.id) != Some(h) {
-        return Err(format!(
-            "Skiff cannot read the state of {}. Check again.",
-            h.name
-        ));
+        return Err(i18n::arg("gpui.staleHost", "name", &h.name));
     }
     Ok(())
 }
@@ -200,7 +197,7 @@ impl Request {
         unchanged(&file, &h)?;
         let target = h.target_with(None);
         let name = &h.name;
-        let stale = || format!("Skiff cannot read the state of {name}. Check again.");
+        let stale = || i18n::arg("gpui.staleHost", "name", &name);
         if !offered(&h, &checked, fix, reinstall) {
             return Err(stale());
         }
@@ -267,7 +264,7 @@ impl Request {
             }
             let cause = |e| match e {
                 StepError::Refused => {
-                    format!("The password did not work. Nothing changed on {name}.")
+                    i18n::arg("gpui.passwordFailed", "name", &name)
                 }
                 StepError::Other(e) => e,
             };
@@ -325,18 +322,16 @@ impl Request {
         if fix == Fix::StartSkiff {
             let out = install::start(&target, &options).await?;
             if !out.running {
-                return Err(format!("skiffd on {name} stops right after it starts."));
+                return Err(i18n::arg("gpui.daemonStops", "name", &name));
             }
             if !out.host_running {
-                return Err(format!(
-                    "skiff-host on {name} stops right after it starts. Sessions work."
-                ));
+                return Err(i18n::arg("gpui.hostStops", "name", &name));
             }
             return Ok(Done::Linger(out.linger == "refused"));
         }
         step(Progress::Step {
             n: 2,
-            text: format!("Get Skiff {VERSION} for {os} {arch}"),
+            text: i18n::fill(i18n::tr("gpui.getBundle"), &[("VERSION", &VERSION.to_string()), ("os", &os.to_string()), ("arch", &arch.to_string())]),
         });
         let bundle = if cfg!(debug_assertions)
             && os == std::env::consts::OS
