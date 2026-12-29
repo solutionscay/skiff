@@ -1,0 +1,220 @@
+"""Build and verify GPUI feeds. Only the rolling prerelease permits replacement."""
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tomllib
+import xml.etree.ElementTree as ET
+
+REPO = "solutionscay/skiff"
+BASE = f"https://github.com/{REPO}/releases/download/"
+CHANNEL = "gpui-channel"
+MANIFEST = "latest-gpui.json"
+SIGNATURE = MANIFEST + ".sig"
+APPCAST = "appcast.xml"
+FEEDS = (SIGNATURE, MANIFEST, APPCAST)
+SPARKLE = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
+FORMATS = ("tar.gz", "deb", "rpm", "AppImage")
+TAG = os.environ["TAG"]
+VERSION = TAG.removeprefix("gpui-v")
+LINUX = f"skiff-gpui-{VERSION}-linux-x86_64."
+MAC = f"skiff-gpui-{VERSION}-macos-aarch64."
+
+
+def require(condition, reason):
+    if not condition:
+        raise SystemExit(reason)
+
+
+def number(version):
+    require(re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", version),
+            "Invalid GPUI version")
+    return tuple(map(int, version.split(".")))
+
+
+def output(*args):
+    return subprocess.check_output(args, text=True).strip()
+
+
+def check_ref(promoting=False):
+    require(TAG == "gpui-v" + VERSION, "Invalid GPUI tag")
+    number(VERSION)
+    sha = os.environ["GITHUB_SHA"]
+    if promoting or os.environ["MODE"] == "draft":
+        subprocess.run(["git", "merge-base", "--is-ancestor", sha,
+                        "refs/remotes/origin/main"], check=True)
+        ref = "refs/tags/" + TAG
+        require(output("git", "rev-parse", ref + "^{commit}") == sha,
+                "GPUI tag points at another commit")
+    cargo = output("git", "show", sha + ":apps/gpui/Cargo.toml")
+    require(tomllib.loads(cargo)["package"]["version"] == VERSION, "Wrong GPUI package version")
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def assets(signed):
+    names = {LINUX + ext for ext in FORMATS} | {MANIFEST, MAC + "dmg", MAC + "zip"}
+    if signed:
+        names.update(FEEDS)
+    return names
+
+
+def check_files(folder, names):
+    require({p.name for p in folder.iterdir()} == names, "Unexpected or missing GPUI assets")
+    for path in folder.iterdir():
+        require(not path.is_symlink() and path.is_file() and path.stat().st_size,
+                "Invalid GPUI asset")
+
+
+def linux_manifest(folder):
+    entries = {}
+    for ext in FORMATS:
+        name = LINUX + ext
+        entries[ext] = {"url": BASE + TAG + "/" + name, "sha256": digest(folder / name)}
+    return {"version": VERSION, "linux": {"x86_64": entries}}
+
+
+def unique(pairs):
+    require(len(dict(pairs)) == len(pairs), "Duplicate JSON key")
+    return dict(pairs)
+
+
+def verify(path, signature):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+    key = base64.b64decode(os.environ["SPARKLE_PUBLIC_KEY"], validate=True)
+    Ed25519PublicKey.from_public_bytes(key).verify(
+        base64.b64decode(signature, validate=True), path.read_bytes())
+
+
+def validate(folder, signed):
+    check_files(folder, assets(signed))
+    manifest = folder / MANIFEST
+    require(json.loads(manifest.read_bytes(), object_pairs_hook=unique) == linux_manifest(folder),
+            "Linux feed does not match packages")
+    if not signed:
+        return
+    verify(manifest, (folder / SIGNATURE).read_text().strip())
+    root = ET.parse(folder / APPCAST).getroot()
+    require(root.tag == "rss" and len(root.findall("channel")) == 1, "Invalid RSS")
+    item, = root.findall(".//item")
+    enclosure, = root.findall(".//enclosure")
+    archive = folder / (MAC + "zip")
+    require(root.find("channel/item") is item and item.find("enclosure") is enclosure and
+            enclosure.get("url") == BASE + TAG + "/" + archive.name and
+            enclosure.get("length") == str(archive.stat().st_size), "Wrong Sparkle archive")
+    for field in ("version", "shortVersionString"):
+        key = SPARKLE + field
+        require([node.text for node in item.findall(key)] == [VERSION] and
+                key not in enclosure.attrib, "Wrong Sparkle version")
+    verify(archive, enclosure.attrib[SPARKLE + "edSignature"])
+
+
+def gh(*args):
+    return output("gh", *args, "--repo", REPO)
+
+
+def releases(promoting):
+    pages = json.loads(output("gh", "api", "--paginate", "--slurp",
+                              f"repos/{REPO}/releases?per_page=100"))
+    source = channel = None
+    for page in pages:
+        for release in page:
+            tag = release["tag_name"] or ""
+            if tag == CHANNEL:
+                require(channel is None and release["prerelease"] and not release["draft"]
+                        and not release.get("immutable"), "Invalid GPUI channel")
+                channel = release
+            elif tag == TAG:
+                require(promoting and source is None and release["prerelease"]
+                        and not release["draft"] and str(release["id"]) == os.environ["RELEASE_ID"],
+                        "GPUI release already exists or publication does not match")
+                source = release
+            elif tag.startswith("gpui-v") and not release["draft"]:
+                require(number(tag[6:]) < number(VERSION), "Newer GPUI release already published")
+    if channel:
+        require(channel["name"].startswith("GPUI ") and
+                number(channel["name"][5:]) <= number(VERSION), "Invalid channel version")
+    if promoting:
+        require(source is not None, "Missing published GPUI release")
+    return source, channel
+
+
+def promote(folder):
+    source, channel = releases(True)
+    listed = source["assets"]
+    require(len(listed) == len(assets(True)) and {a["name"] for a in listed} == assets(True),
+            "Invalid published assets")
+    gh("release", "download", TAG, "--dir", folder)
+    for asset in listed:
+        require(asset["state"] == "uploaded" and
+                asset["digest"] == "sha256:" + digest(folder / asset["name"]),
+                "Published asset digest mismatch")
+    validate(folder, True)
+    files = [folder / name for name in FEEDS]
+    title = "GPUI " + VERSION
+    if channel is None:
+        gh("release", "create", CHANNEL, "--target", os.environ["GITHUB_SHA"],
+           "--title", title, "--notes", "", "--prerelease", "--latest=false", *files)
+        return
+
+    current = {a["name"]: a["digest"] for a in channel["assets"]}
+    require(current.keys() <= set(FEEDS), "Unexpected GPUI channel asset")
+    # Check actual feed versions too, even if someone edited the release title.
+    prior = folder / "prior"
+    if current:
+        gh("release", "download", CHANNEL, "--dir", prior)
+    if MANIFEST in current:
+        old = json.loads((prior / MANIFEST).read_bytes(), object_pairs_hook=unique)
+        require(number(old["version"]) <= number(VERSION), "Linux feed is newer")
+    if APPCAST in current:
+        old, = ET.parse(prior / APPCAST).findall(".//item/" + SPARKLE + "version")
+        require(number(old.text) <= number(VERSION), "Sparkle feed is newer")
+    # Record the high-water mark first. A retry can finish a partial upload.
+    gh("release", "edit", CHANNEL, "--title", title, "--prerelease", "--latest=false")
+    for path in files:
+        if current.get(path.name) != "sha256:" + digest(path):
+            gh("release", "upload", CHANNEL, path, "--clobber")
+
+
+def main(command, directory="dist"):
+    folder = Path(directory)
+    if command == "check":
+        check_ref()
+    elif command == "preflight":
+        releases(False)
+    elif command in ("manifest", "check-linux"):
+        names = {LINUX + ext for ext in FORMATS}
+        if command == "manifest":
+            check_files(folder, names)
+            (folder / MANIFEST).write_text(json.dumps(linux_manifest(folder), indent=2) + "\n")
+        else:
+            check_files(folder, names | {MANIFEST})
+            require(json.loads((folder / MANIFEST).read_bytes(), object_pairs_hook=unique)
+                    == linux_manifest(folder), "Linux manifest mismatch")
+    elif command == "validate":
+        validate(folder, os.environ["MODE"] == "draft")
+    elif command == "draft":
+        require(os.environ["MODE"] == "draft", "Invalid mode")
+        check_ref()
+        validate(folder, True)
+        releases(False)
+        gh("release", "create", TAG, "--draft", "--prerelease", "--latest=false",
+           "--verify-tag", "--title", "GPUI " + VERSION,
+           "--generate-notes", *sorted(folder.iterdir()))
+    elif command == "promote":
+        check_ref(promoting=True)
+        promote(folder)
+    else:
+        raise SystemExit("Unknown GPUI command")
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])

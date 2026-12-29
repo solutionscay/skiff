@@ -1,0 +1,32 @@
+name: Promote published GPUI feeds
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  promote:
+    if: >-
+      github.repository == 'solutionscay/skiff' &&
+      startsWith(github.event.release.tag_name, 'gpui-v') &&
+      github.event.release.prerelease && !github.event.release.draft
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency: gpui-release-writes
+    steps:
+      # Use the verifier from main. Never run code from the published tag.
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - run: /usr/bin/python3 scripts/gpui/release.py promote dist
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          RELEASE_ID: ${{ github.event.release.id }}
+          SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
+          GH_TOKEN: ${{ github.token }}

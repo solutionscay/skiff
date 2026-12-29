@@ -1,0 +1,185 @@
+name: GPUI release
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        type: string
+        required: true
+      tag:
+        type: string
+        required: true
+
+env:
+  TAG: ${{ inputs.tag }}
+  MODE: ${{ inputs.mode }}
+  RUSTUP_TOOLCHAIN: 1.101.0
+  CARGO_BUILD_JOBS: 8
+  SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
+
+jobs:
+  check:
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # Do not execute code from the ref until its ancestry is known.
+      - id: check
+        shell: bash
+        run: |
+          [[ "${{ github.event.forced == true || github.event.deleted == true }}" == false ]]
+          [[ "$TAG" =~ ^gpui-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          case "$GITHUB_EVENT_NAME/$MODE/$GITHUB_REF" in
+            workflow_dispatch/test/refs/heads/*|workflow_dispatch/test/refs/tags/"$TAG") ;;
+            workflow_dispatch/draft/refs/heads/main|push/draft/refs/tags/"$TAG"|workflow_dispatch/draft/refs/tags/"$TAG")
+              [[ "$GITHUB_REPOSITORY" == solutionscay/skiff ]]
+              git merge-base --is-ancestor HEAD refs/remotes/origin/main
+              [[ -n "$SPARKLE_PUBLIC_KEY" ]]
+              ;;
+            *) exit 1 ;;
+          esac
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          python3 scripts/gpui/release.py check
+          echo "version=${TAG#gpui-v}" >> "$GITHUB_OUTPUT"
+      - name: Check release order before signing
+        if: inputs.mode == 'draft'
+        run: python3 scripts/gpui/release.py preflight
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  linux:
+    permissions:
+      contents: read
+    needs: check
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Build and package dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake libfontconfig-dev libfreetype-dev libxkbcommon-x11-dev \
+            libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libx11-xcb-dev \
+            libvulkan-dev libssl-dev libasound2-dev libwayland-dev desktop-file-utils \
+            dpkg-dev file rpm squashfs-tools
+      - run: rustup toolchain install 1.101.0 --profile minimal
+      - run: bash scripts/gpui/build.sh x86_64-unknown-linux-gnu
+      - run: bash scripts/gpui/appimage.sh
+      - name: Package and hash Linux assets
+        shell: bash
+        run: |
+          bash apps/gpui/linux/package-all.sh "$PWD/target/release" "$PWD/linux" "$VERSION"
+          stem="skiff-gpui-$VERSION-linux-x86_64"
+          [[ "$(dpkg-deb -f "linux/$stem.deb" Version)" == "$VERSION" ]]
+          [[ "$(dpkg-deb -f "linux/$stem.deb" Architecture)" == amd64 ]]
+          [[ "$(rpm -qp --qf '%{VERSION}-%{ARCH}' "linux/$stem.rpm")" == "$VERSION-x86_64" ]]
+          [[ "$(od -An -tx1 -j8 -N3 "linux/$stem.AppImage" | tr -d ' ')" == 414902 ]]
+          for bin in skiff-gpui skiffd skiff-host skiff; do
+            tar -xOzf "linux/$stem.tar.gz" "$stem/lib/skiff-gpui/$bin" | cmp - "target/release/$bin"
+          done
+          python3 scripts/gpui/release.py manifest linux
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gpui-linux-x86_64
+          path: linux/*
+          if-no-files-found: error
+
+  macos:
+    permissions:
+      contents: read
+    needs: [check, linux]
+    runs-on: macos-15
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: rustup toolchain install 1.101.0 --profile minimal
+      - run: bash scripts/gpui/build.sh aarch64-apple-darwin
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: gpui-linux-x86_64
+          path: linux
+      - run: python3 scripts/gpui/release.py check-linux linux
+      - if: inputs.mode == 'test'
+        run: bash apps/gpui/macos/package.sh "$PWD/target/release" "$PWD/mac" "$VERSION" "$MODE"
+      - name: Sign and notarize
+        if: inputs.mode == 'draft'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          : "${APPLE_CERTIFICATE:?}" "${APPLE_CERTIFICATE_PASSWORD:?}" "${APPLE_SIGNING_IDENTITY:?}"
+          : "${APPLE_ID:?}" "${APPLE_PASSWORD:?}" "${APPLE_TEAM_ID:?}" "${SPARKLE_PRIVATE_KEY:?}"
+          bash apps/gpui/macos/package.sh "$PWD/target/release" "$PWD/mac" "$VERSION" "$MODE"
+      - name: Sign the Linux manifest
+        if: inputs.mode == 'draft'
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          bash apps/gpui/macos/sign-manifest.sh "$PWD/linux/latest-gpui.json"
+          mv linux/latest-gpui.json.sig mac/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gpui-macos-aarch64
+          path: mac/*
+          if-no-files-found: error
+
+  validate:
+    permissions:
+      contents: read
+    needs: macos
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: gpui-*
+          merge-multiple: true
+          path: dist
+      - run: /usr/bin/python3 scripts/gpui/release.py validate dist
+
+  draft:
+    if: inputs.mode == 'draft'
+    needs: validate
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency: gpui-draft-${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: gpui-*
+          merge-multiple: true
+          path: dist
+      - run: /usr/bin/python3 scripts/gpui/release.py draft dist
+        env:
+          GH_TOKEN: ${{ github.token }}
