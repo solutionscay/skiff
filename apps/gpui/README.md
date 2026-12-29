@@ -173,9 +173,12 @@ The keys and the mouse follow the desktop app.
   some projects and fleets in the tree, from a `.skiffw` file the desktop
   app reads too. In a workspace, the project and fleet menus and the + over
   Projects add to it and remove from it. Show all projects closes it.
+  A change to the file from elsewhere shows within 2 seconds, and a change
+  here never replaces it. Folds and the picked project are saved in it.
 - Drag a project's row to move it, to put it in a fleet, to take it out, or
   onto a lone project to make a fleet. Drag a fleet's head to move the
-  fleet whole.
+  fleet whole. Esc cancels a drag. A new fleet gets a name field under
+  its head.
 - Ctrl+Shift+B goes back to the last session and Ctrl+Shift+L shows or
   starts the Skiff agent. Ctrl+Shift+= and - change a pane's text size, and
   Ctrl+Shift+0 resets it. With Alt, they change every terminal.

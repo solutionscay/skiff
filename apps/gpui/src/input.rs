@@ -35,6 +35,15 @@ impl Workspace {
             m.control && m.shift
         };
         let key = k.key.to_ascii_lowercase();
+        // Esc cancels a row in the air: nothing moves.
+        if key == "escape" && cx.has_active_drag() {
+            cx.stop_active_drag(window);
+            self.tree_drop = None;
+            cx.notify();
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
         // Focus lines show only while the keyboard is in use.
         if matches!(
             key.as_str(),

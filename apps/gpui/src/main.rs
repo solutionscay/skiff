@@ -191,10 +191,14 @@ pub struct Workspace {
     workspace: Option<workspace::Doc>,
     editing: Option<workspace::Editing>,
     workspace_restored: bool,
+    /// A workspace just opened: its saved pick is the project to show.
+    workspace_fresh: bool,
     /// The drop under the pointer while a row is in the air, and a drop that
     /// waits for the takeover its confirm asks about.
     tree_drop: Option<drag::TreeDrop>,
     pending_drop: Option<(Vec<String>, drag::TreeDrop)>,
+    /// The fleet a drop just made, whose head shows a name field, and the field's fault.
+    naming_fleet: Option<(String, Option<String>)>,
     /// The closed projects, for File › Open closed project.
     closed: Vec<Project>,
     dragging: Option<String>,
@@ -275,6 +279,22 @@ impl Workspace {
             .clone()
             .unwrap_or_else(|| menubar::auto_layout().to_owned());
         let _ = fonts;
+        // The open workspace's file: read again when something else changed it.
+        cx.spawn(async move |this, cx| {
+            loop {
+                Timer::after(std::time::Duration::from_secs(2)).await;
+                let alive = this.update(cx, |view, cx| {
+                    if view.workspace.is_some() {
+                        view.check_disk();
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         cx.spawn(async move |this, cx| {
             while let Ok(update) = updates.recv().await {
                 if this
@@ -397,9 +417,11 @@ impl Workspace {
             closed: Vec::new(),
             tree_drop: None,
             pending_drop: None,
+            naming_fleet: None,
             workspace: None,
             editing: None,
             workspace_restored: false,
+            workspace_fresh: false,
             fleets_hidden: store::lines("fleets_hidden")
                 .unwrap_or_default()
                 .into_iter()

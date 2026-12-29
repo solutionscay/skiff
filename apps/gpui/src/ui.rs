@@ -128,6 +128,7 @@ pub enum Act {
     WorkspaceNew,
     WorkspaceEdit,
     WorkspaceClose,
+    WorkspaceSaveAgain,
     /// The From branch of the New worktree dialog.
     PromptFrom(String),
 }

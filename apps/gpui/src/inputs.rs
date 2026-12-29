@@ -85,6 +85,7 @@ impl Workspace {
                     self.submit_editing();
                 }
             }
+            crate::fleet::NAME => self.name_fleet_done(true, !by_key, cx),
             _ => {
                 let text = self.input_text(key).to_owned();
                 self.settings_commit(key, &text, by_key, cx);
@@ -102,6 +103,7 @@ impl Workspace {
             crate::prompt::FIELD => self.close_prompt(),
             crate::prompt::HEX => self.close_color(),
             crate::workspace::NAME => self.close_editing(),
+            crate::fleet::NAME => self.name_fleet_done(false, false, cx),
             _ => self.settings_cancel(key, cx),
         }
     }
@@ -120,6 +122,11 @@ impl Workspace {
             crate::workspace::NAME => {
                 if let Some(e) = &mut self.editing {
                     e.error = None;
+                }
+            }
+            crate::fleet::NAME => {
+                if let Some((_, fault)) = &mut self.naming_fleet {
+                    *fault = None;
                 }
             }
             _ => self.settings_typed(key, cx),

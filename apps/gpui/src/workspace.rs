@@ -37,7 +37,13 @@ pub struct Profile {
 pub struct Doc {
     pub path: PathBuf,
     pub profile: Profile,
-    /// The last save failed with this error.
+    /// The profile last read or written: a change from it is saved.
+    pub written: Profile,
+    /// The file's revision when last read or written.
+    pub revision: Option<String>,
+    /// The file is gone or cannot be read. Changes wait until it is saved again.
+    pub missing: bool,
+    /// The last save failed with this error. The next change tries again.
     pub failed: Option<String>,
 }
 
@@ -189,14 +195,56 @@ pub fn serialize(p: &Profile, name: &str) -> String {
     format!("# Skiff workspace. It names projects and fleets; it holds no sessions.\n{doc}")
 }
 
-fn write(path: &Path, profile: &Profile) -> Result<(), String> {
+/// What tells an outside change: the length and a hash of the bytes. Only
+/// compared within one run.
+fn revision(bytes: &[u8]) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut h);
+    format!("{}-{:016x}", bytes.len(), h.finish())
+}
+
+/// The file's revision, `None` when it is not there.
+fn current_revision(path: &Path) -> Result<Option<String>, String> {
+    match std::fs::read(path) {
+        Ok(b) => Ok(Some(revision(&b))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("cannot read {}: {e}", path.display())),
+    }
+}
+
+fn read(path: &Path) -> Result<(Profile, String), String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let profile = parse(&String::from_utf8_lossy(&bytes))?;
+    Ok((profile, revision(&bytes)))
+}
+
+/// Writes the file when it is still what `expect` saw. Another revision is a
+/// conflict: nothing is written, so an edit made elsewhere is never replaced.
+fn write(path: &Path, profile: &Profile, expect: Option<&str>) -> Result<String, String> {
     if path.extension().and_then(|e| e.to_str()) != Some(EXT) {
         return Err(format!("a workspace file ends in .{EXT}"));
     }
-    let tmp = path.with_extension("skiffw.tmp");
-    std::fs::write(&tmp, serialize(profile, &name_of(path)))
-        .and_then(|_| std::fs::rename(&tmp, path))
-        .map_err(|e| format!("cannot save {}: {e}", path.display()))
+    let text = serialize(profile, &name_of(path));
+    if current_revision(path)?.as_deref() != expect {
+        return Err(format!("conflict: {} changed on disk", path.display()));
+    }
+    let tmp = path.with_extension(format!("skiffw.{}.tmp", std::process::id()));
+    let done = std::fs::write(&tmp, &text).and_then(|_| {
+        // A last look: the file must still be what this client saw.
+        if current_revision(path).ok().flatten().as_deref() != expect {
+            return Err(std::io::Error::other("changed on disk"));
+        }
+        std::fs::rename(&tmp, path)
+    });
+    if let Err(e) = done {
+        let _ = std::fs::remove_file(&tmp);
+        if e.to_string() == "changed on disk" {
+            return Err(format!("conflict: {} changed on disk", path.display()));
+        }
+        return Err(format!("cannot save {}: {e}", path.display()));
+    }
+    Ok(revision(text.as_bytes()))
 }
 
 impl Workspace {
@@ -226,41 +274,258 @@ impl Workspace {
             .is_some_and(|d| d.profile.projects.contains(&folder(p)))
     }
 
-    /// Saves the open workspace after a change. A failure shows, and the next change tries again.
-    fn workspace_changed(&mut self) {
+    /// Writes the open workspace when it differs from the file. False: the
+    /// file changed on disk since this client read it, and nothing was written.
+    fn workspace_save(&mut self) -> bool {
+        let Some(d) = &mut self.workspace else {
+            return true;
+        };
+        if d.missing || d.profile == d.written && d.failed.is_none() {
+            return true;
+        }
+        match write(&d.path, &d.profile, d.revision.as_deref()) {
+            Ok(rev) => {
+                d.revision = Some(rev);
+                d.written = d.profile.clone();
+                d.failed = None;
+                true
+            }
+            Err(e) if e.starts_with("conflict:") => false,
+            Err(e) => {
+                // It says so once. The next change or disk check tries again.
+                if d.failed.is_none() {
+                    self.error = Some(format!("Cannot save {}. {e}", name_of(&d.path)));
+                }
+                d.failed = Some(e);
+                true
+            }
+        }
+    }
+
+    /// A change of the open workspace. The file is read again first when
+    /// something else changed it, so the change lands on what the file
+    /// holds now and replaces no edit made elsewhere.
+    fn workspace_edit(&mut self, change: impl Fn(&mut Profile)) {
+        if self.workspace.is_none() {
+            return;
+        }
+        self.check_disk();
+        for _ in 0..2 {
+            if let Some(d) = &mut self.workspace {
+                change(&mut d.profile);
+            }
+            if self.workspace_save() {
+                return;
+            }
+            // Changed on disk between the look and the write: read it, then change it again.
+            self.check_disk();
+        }
+    }
+
+    /// Reads the file again when something else changed it. Gone or
+    /// unreadable: the mark says so, and changes wait.
+    pub fn check_disk(&mut self) {
         let Some(d) = &mut self.workspace else { return };
-        d.failed = write(&d.path, &d.profile).err();
-        if let Some(e) = &d.failed {
-            self.error = Some(format!("Cannot save {}. {e}", name_of(&d.path)));
+        let Ok(Some(now)) = current_revision(&d.path) else {
+            d.missing = true;
+            return;
+        };
+        if d.revision.as_deref() == Some(now.as_str()) && !d.missing {
+            if d.failed.is_some() {
+                self.workspace_save();
+            }
+            return;
+        }
+        let Ok((profile, rev)) = read(&d.path) else {
+            return;
+        };
+        // What this client changed and did not write yet is lost only when
+        // the file holds another change of the same list. A fold or a pick
+        // made here since the last write lands again at the next frame.
+        d.profile = profile.clone();
+        d.written = profile;
+        d.revision = Some(rev);
+        d.missing = false;
+        d.failed = None;
+        self.workspace_view();
+    }
+
+    /// The file was gone: write the workspace to it again.
+    pub fn save_again(&mut self) {
+        let Some(d) = &mut self.workspace else { return };
+        d.missing = false;
+        d.revision = None;
+        d.written = Profile::default();
+        d.failed = Some(String::new());
+        if !self.workspace_save()
+            && let Some(d) = &mut self.workspace
+        {
+            // Something else made the file meanwhile: read it.
+            d.failed = None;
+            self.check_disk();
+        }
+    }
+
+    /// The file's folds and pick are this view's.
+    fn workspace_view(&mut self) {
+        let Some(d) = &self.workspace else { return };
+        let profile = d.profile.clone();
+        for p in &self.projects {
+            let key = format!("project:{}", p.name);
+            if profile.folded_projects.contains(&folder(p)) {
+                self.folds.insert(key);
+            } else {
+                self.folds.remove(&key);
+            }
+        }
+        self.folds.retain(|k| !k.starts_with("fleet:"));
+        for f in &profile.folded_fleets {
+            self.folds.insert(format!("fleet:{f}"));
+        }
+        // The last project picked here, else one the workspace shows.
+        let picked = profile
+            .selected
+            .as_ref()
+            .and_then(|s| self.projects.iter().find(|p| folder(p) == *s))
+            .filter(|p| self.shows(p))
+            .map(|p| p.name.clone());
+        let gone = self
+            .current_project()
+            .is_none_or(|i| !self.shows(&self.projects[i]));
+        if let Some(name) = picked.filter(|_| gone || self.workspace_fresh) {
+            self.selected_project = Some(name);
+        } else if gone {
+            self.selected_project = self
+                .projects
+                .iter()
+                .find(|p| self.shows(p))
+                .map(|p| p.name.clone());
+        }
+        self.workspace_fresh = false;
+    }
+
+    /// Each frame: a fold or a pick made in the workspace goes to its file.
+    pub fn workspace_sync(&mut self) {
+        let Some(d) = &self.workspace else { return };
+        if d.missing {
+            return;
+        }
+        // A reference this view does not show keeps its place in the file.
+        let known: Vec<String> = self
+            .projects
+            .iter()
+            .filter(|p| self.shows(p))
+            .map(folder)
+            .collect();
+        let mut projects: Vec<String> = d
+            .profile
+            .folded_projects
+            .iter()
+            .filter(|x| !known.contains(x))
+            .cloned()
+            .collect();
+        projects.extend(
+            self.projects
+                .iter()
+                .filter(|p| self.shows(p) && self.folds.contains(&format!("project:{}", p.name)))
+                .map(folder),
+        );
+        let mut fleets: Vec<String> = self
+            .folds
+            .iter()
+            .filter_map(|k| k.strip_prefix("fleet:"))
+            .map(str::to_owned)
+            .collect();
+        fleets.sort();
+        let selected = self
+            .current_project()
+            .map(|i| &self.projects[i])
+            .filter(|p| self.shows(p))
+            .map(folder)
+            .or_else(|| d.profile.selected.clone());
+        let same = |a: &[String], b: &[String]| {
+            let (mut a, mut b) = (a.to_vec(), b.to_vec());
+            a.sort();
+            b.sort();
+            a == b
+        };
+        if same(&projects, &d.profile.folded_projects)
+            && same(&fleets, &d.profile.folded_fleets)
+            && selected == d.profile.selected
+        {
+            return;
+        }
+        // The file as it is now, with this view's folds and pick.
+        let before = d.revision.clone();
+        self.check_disk();
+        if self.workspace.as_ref().and_then(|d| d.revision.clone()) != before {
+            // The file changed elsewhere: its folds and pick win this time.
+            return;
+        }
+        if let Some(d) = &mut self.workspace {
+            d.profile.folded_projects = projects;
+            d.profile.folded_fleets = fleets;
+            d.profile.selected = selected;
+        }
+        self.workspace_save();
+    }
+
+    /// The references with nothing to point at: a fleet (true) or a project
+    /// folder, and why. They stay in the file until the person removes them.
+    pub fn workspace_missing(&self) -> Vec<(bool, String, String)> {
+        let Some(d) = &self.workspace else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for path in &d.profile.projects {
+            if self.projects.iter().any(|p| folder(p) == *path) {
+                continue;
+            }
+            let why = match self.closed.iter().find(|p| folder(p) == *path) {
+                Some(p) => format!("{} is closed", p.name),
+                None => "no project has this folder".to_owned(),
+            };
+            out.push((false, path.clone(), why));
+        }
+        for f in &d.profile.fleets {
+            if !self.projects.iter().any(|p| p.fleet.as_ref() == Some(f)) {
+                out.push((true, f.clone(), "no fleet has this name".to_owned()));
+            }
+        }
+        out
+    }
+
+    /// The one short mark beside the workspace's name: what needs a look
+    /// first. True: a warning, for a file that is gone or a save that failed.
+    pub fn workspace_mark(&self) -> Option<(String, bool)> {
+        let d = self.workspace.as_ref()?;
+        if d.missing {
+            return Some(("File missing".into(), true));
+        }
+        if d.failed.is_some() {
+            return Some(("Not saved".into(), true));
+        }
+        match self.workspace_missing().len() {
+            0 => None,
+            n => Some((format!("{n} not found"), false)),
         }
     }
 
     /// Opens a workspace file. A file that cannot be read leaves the view as it is.
     pub fn open_workspace(&mut self, path: &Path) {
-        let read = std::fs::read_to_string(path)
-            .map_err(|e| format!("cannot read {}: {e}", path.display()))
-            .and_then(|text| parse(&text));
-        match read {
+        match read(path) {
             Err(e) => self.error = Some(format!("Cannot open the workspace. {e}")),
-            Ok(profile) => {
-                // The file's folds are this view's folds.
-                for p in &self.projects {
-                    let key = format!("project:{}", p.name);
-                    if profile.folded_projects.contains(&folder(p)) {
-                        self.folds.insert(key);
-                    } else {
-                        self.folds.remove(&key);
-                    }
-                }
-                self.folds.retain(|k| !k.starts_with("fleet:"));
-                for f in &profile.folded_fleets {
-                    self.folds.insert(crate::fleet::section_key(Some(f)));
-                }
+            Ok((profile, rev)) => {
                 self.workspace = Some(Doc {
                     path: path.to_owned(),
+                    written: profile.clone(),
                     profile,
+                    revision: Some(rev),
+                    missing: false,
                     failed: None,
                 });
+                self.workspace_fresh = true;
+                self.workspace_view();
                 crate::store::set("workspace", Some(&path.display().to_string()));
                 let mut recent = crate::store::lines("workspaces_recent").unwrap_or_default();
                 let own = path.display().to_string();
@@ -268,17 +533,6 @@ impl Workspace {
                 recent.insert(0, own);
                 recent.truncate(8);
                 crate::store::set("workspaces_recent", Some(&recent.join("\n")));
-                // A project out of the view is not where we are.
-                let gone = self
-                    .current_project()
-                    .is_some_and(|i| !self.shows(&self.projects[i]));
-                if gone {
-                    self.selected_project = self
-                        .projects
-                        .iter()
-                        .find(|p| self.shows(p))
-                        .map(|p| p.name.clone());
-                }
             }
         }
     }
@@ -291,25 +545,25 @@ impl Workspace {
 
     /// Puts a project or a fleet in the open workspace, or takes it out, and saves it.
     pub fn set_included(&mut self, fleet: bool, reference: &str, on: bool) {
-        let Some(d) = &mut self.workspace else { return };
-        let list = if fleet {
-            &mut d.profile.fleets
-        } else {
-            &mut d.profile.projects
-        };
         let reference = if fleet {
             reference.to_owned()
         } else {
             trim(reference)
         };
-        list.retain(|x| *x != reference);
-        if on {
-            list.push(reference.clone());
-        }
-        if fleet && !on {
-            d.profile.folded_fleets.retain(|x| *x != reference);
-        }
-        self.workspace_changed();
+        self.workspace_edit(|profile| {
+            let list = if fleet {
+                &mut profile.fleets
+            } else {
+                &mut profile.projects
+            };
+            list.retain(|x| *x != reference);
+            if on {
+                list.push(reference.clone());
+            }
+            if fleet && !on {
+                profile.folded_fleets.retain(|x| *x != reference);
+            }
+        });
     }
 
     /// A project Skiff just added: in a workspace, it goes in too, so it shows where the person added it.
@@ -342,22 +596,24 @@ impl Workspace {
 
     /// A renamed fleet stays in the workspace, folded or open as it was.
     pub fn rename_workspace_fleet(&mut self, from: &str, to: &str) {
-        let Some(d) = &mut self.workspace else { return };
+        let Some(d) = &self.workspace else { return };
         if from == to
             || !d.profile.fleets.iter().any(|f| f == from)
                 && !d.profile.folded_fleets.iter().any(|f| f == from)
         {
             return;
         }
-        for list in [&mut d.profile.fleets, &mut d.profile.folded_fleets] {
-            for f in list.iter_mut() {
-                if f == from {
-                    *f = to.to_owned();
+        let (from, to) = (from.to_owned(), to.to_owned());
+        self.workspace_edit(|profile| {
+            for list in [&mut profile.fleets, &mut profile.folded_fleets] {
+                for f in list.iter_mut() {
+                    if *f == from {
+                        *f = to.clone();
+                    }
                 }
+                list.dedup();
             }
-            list.dedup();
-        }
-        self.workspace_changed();
+        });
     }
 
     /// The workspace item of a project's menu. None in All projects.
@@ -502,6 +758,16 @@ impl Workspace {
                 ..item("", "No recent workspaces", None, Act::WorkspaceClose)
             }));
         }
+        // The open workspace's file is gone: write it again.
+        if self.workspace.as_ref().is_some_and(|d| d.missing) {
+            entries.push(Entry::Sep);
+            entries.push(Entry::Item(item(
+                "schedule-refresh-cw",
+                "Save it again",
+                None,
+                Act::WorkspaceSaveAgain,
+            )));
+        }
         entries
     }
 
@@ -595,21 +861,69 @@ impl Workspace {
             e.error = Some(format!("A workspace named {name} exists."));
             return;
         }
+        let (fleets, projects) = (e.fleets.clone(), e.projects.clone());
+        // The same file: the change lands on what the file holds now.
+        if old.as_ref() == Some(&target) {
+            self.workspace_edit(|profile| {
+                profile.fleets = fleets.clone();
+                profile.projects = projects.clone();
+            });
+            return self.close_editing();
+        }
+        // A new file, or a new name: the folds and the pick go with it.
         let mut profile = match (&self.workspace, e.new) {
             (Some(d), false) => d.profile.clone(),
             _ => Profile::default(),
         };
-        profile.fleets = e.fleets.clone();
-        profile.projects = e.projects.clone();
-        if let Err(err) = write(&target, &profile) {
-            e.error = Some(err);
+        profile.fleets = fleets;
+        profile.projects = projects;
+        if let Err(err) = write(&target, &profile, None) {
+            e.error = Some(err.trim_start_matches("conflict: ").to_owned());
             return;
         }
-        if let Some(old) = old.filter(|o| *o != target) {
+        if let Some(old) = old {
             let _ = std::fs::remove_file(old);
         }
         self.close_editing();
         self.open_workspace(&target);
+    }
+
+    /// Select all: every project in no fleet and every fleet, or none of them.
+    fn select_all_editing(&mut self) {
+        let all = self.editing_all();
+        let loose: Vec<String> = self
+            .projects
+            .iter()
+            .filter(|p| p.fleet.is_none())
+            .map(folder)
+            .collect();
+        let mut fleets: Vec<String> = self
+            .projects
+            .iter()
+            .filter_map(|p| p.fleet.clone())
+            .collect();
+        fleets.dedup();
+        let known: Vec<String> = self.projects.iter().map(folder).collect();
+        let Some(e) = &mut self.editing else { return };
+        // A reference that is not found keeps its place.
+        e.projects.retain(|x| !known.contains(x));
+        e.fleets.retain(|x| !fleets.contains(x));
+        if !all {
+            e.projects.extend(loose);
+            e.fleets.extend(fleets);
+        }
+    }
+
+    /// Every project shows with what is checked now.
+    fn editing_all(&self) -> bool {
+        let Some(e) = &self.editing else {
+            return false;
+        };
+        !self.projects.is_empty()
+            && self.projects.iter().all(|p| {
+                e.projects.contains(&folder(p))
+                    || p.fleet.as_ref().is_some_and(|f| e.fleets.contains(f))
+            })
     }
 
     fn toggle_editing(&mut self, fleet: bool, reference: &str) {
@@ -802,9 +1116,119 @@ impl Workspace {
                         .text_color(rgb(t.text_3))
                         .child("Projects"),
                 )
+                .child(
+                    check(
+                        "ws-all".into(),
+                        "Select all".into(),
+                        self.editing_all(),
+                        false,
+                        false,
+                        String::new(),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.select_all_editing();
+                        cx.notify();
+                    })),
+                )
                 .children(rows)
                 .into_any_element(),
         );
+        // The references that are not found. Remove takes one out; the others stay in the file.
+        let lost: Vec<(bool, String, String)> = if e.new {
+            Vec::new()
+        } else {
+            self.workspace_missing()
+                .into_iter()
+                .filter(|(fleet, reference, _)| {
+                    if *fleet {
+                        e.fleets.contains(reference)
+                    } else {
+                        e.projects.contains(reference)
+                    }
+                })
+                .collect()
+        };
+        if !lost.is_empty() {
+            let mut list = div()
+                .flex()
+                .flex_col()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(rgb(t.rule))
+                .child(
+                    div()
+                        .h(px(28.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .px(px(8.))
+                        .bg(rgb(t.head))
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(t.text_3))
+                        .child("Not found"),
+                );
+            for (i, (fleet, reference, why)) in lost.into_iter().enumerate() {
+                let gone = reference.clone();
+                list = list.child(
+                    div()
+                        .h(px(40.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .px(px(8.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .font_family("JetBrains Mono")
+                                        .text_size(px(12.))
+                                        .child(reference),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(11.))
+                                        .text_color(rgb(t.text_3))
+                                        .child(why),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id(("ws-remove", i))
+                                .flex_none()
+                                .px(px(10.))
+                                .h(px(24.))
+                                .flex()
+                                .items_center()
+                                .rounded(px(4.))
+                                .bg(t.btn_fill())
+                                .cursor_pointer()
+                                .text_size(px(12.))
+                                .hover(|s| s.bg(t.hover()))
+                                .child("Remove")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(e) = &mut this.editing {
+                                        let list = if fleet {
+                                            &mut e.fleets
+                                        } else {
+                                            &mut e.projects
+                                        };
+                                        list.retain(|x| *x != gone);
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                );
+            }
+            content.push(list.into_any_element());
+        }
         Some(self.dialog(
             if e.new {
                 "New workspace".into()

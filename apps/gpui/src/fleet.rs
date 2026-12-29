@@ -15,6 +15,9 @@ use crate::{
     ui::{Act, Confirm, Entry, Item, item},
 };
 
+/// The name field under a new fleet's head.
+pub const NAME: &str = "fleet.name";
+
 /// The fold key of a section head. The Projects head, with no fleet, is `fleet:`.
 pub fn section_key(fleet: Option<&str>) -> String {
     format!("fleet:{}", fleet.unwrap_or_default())
@@ -248,12 +251,16 @@ impl Workspace {
             // The ⋯ opens the fleet's menu: the same items as a right-click.
             .when_some(menu_name.filter(|_| !live), |d, name| {
                 let right = name.clone();
-                d.child(button(format!("more:{key}"), "more").on_click(cx.listener(
-                    move |this, e: &ClickEvent, _, cx| {
-                        this.fleet_menu(&name, e.position());
-                        cx.notify();
-                    },
-                )))
+                d.child(
+                    button(format!("more:{key}"), "more")
+                        .when(!current, |b| {
+                            b.invisible().group_hover(group.clone(), |s| s.visible())
+                        })
+                        .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                            this.fleet_menu(&name, e.position());
+                            cx.notify();
+                        })),
+                )
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, e: &MouseDownEvent, _, cx| {
@@ -290,6 +297,114 @@ impl Workspace {
             projects: self.fleet_members(fleet),
             fleet: Some(fleet.to_owned()),
         })
+    }
+
+    /// The field under a new fleet's head closes. `keep`: Enter or a click
+    /// away, which keep what the field holds. Esc keeps the "Fleet N" name.
+    /// A name another fleet has stays in the field after Enter, with a line
+    /// that says so; after a click away, the fleet keeps its name.
+    pub fn name_fleet_done(&mut self, keep: bool, blur: bool, cx: &mut Context<Self>) {
+        let Some((name, _)) = self.naming_fleet.clone() else {
+            return;
+        };
+        let next = self.input_text(NAME).trim().to_owned();
+        let taken = next != name
+            && self
+                .projects
+                .iter()
+                .any(|p| p.fleet.as_ref() == Some(&next));
+        if keep && taken && !blur {
+            self.naming_fleet = Some((
+                name,
+                Some(format!("A fleet named {next} exists. Use another name.")),
+            ));
+            self.input_focus = Some(NAME.to_owned());
+            return;
+        }
+        self.naming_fleet = None;
+        self.inputs_clear(NAME);
+        if self.input_focused(NAME) {
+            self.input_focus = None;
+        }
+        self.current = Some(section_key(Some(&name)));
+        self.keys = Keys::Tree;
+        if !keep || taken || next.is_empty() || next == name {
+            return;
+        }
+        self.rename_fleet(name, next, cx);
+    }
+
+    /// The name field of a fleet a drop just made, under its head.
+    pub fn fleet_name_box(
+        &self,
+        fleet: &str,
+        window: &gpui::Window,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let t = self.tokens;
+        let (name, fault) = self.naming_fleet.as_ref()?;
+        if name != fleet {
+            return None;
+        }
+        Some(
+            div()
+                .mx(px(12.))
+                .mb(px(6.))
+                .p(px(8.))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .rounded(px(6.))
+                .bg(rgb(t.bg_raised))
+                .border_1()
+                .border_color(rgb(t.rule_strong))
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(t.text_3))
+                        .child("FLEET NAME"),
+                )
+                .child(
+                    div()
+                        .id("fleet-name-field")
+                        .h(px(28.))
+                        .flex()
+                        .items_center()
+                        .px(px(8.))
+                        .rounded(px(4.))
+                        .bg(rgb(t.bg))
+                        .border_1()
+                        .border_color(rgb(t.rule_strong))
+                        .child(self.input_el(
+                            NAME,
+                            crate::field::Look {
+                                mono: false,
+                                size: 13.,
+                                medium: false,
+                            },
+                            t.text,
+                            "",
+                            window,
+                            cx,
+                        )),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(if fault.is_some() {
+                            t.error_text
+                        } else {
+                            t.text_dim
+                        }))
+                        .child(
+                            fault
+                                .clone()
+                                .unwrap_or_else(|| "Enter or a click away keeps it.".into()),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 
     pub fn fleet_hidden(&self, fleet: &str) -> bool {
@@ -522,12 +637,14 @@ impl Workspace {
                     .map_err(|e| format!("{e:#}"))
             },
             move |this, done: Result<(), String>, _| match done {
-                Err(e) => {
-                    if let Some(p) = &mut this.prompt {
+                Err(e) => match &mut this.prompt {
+                    Some(p) => {
                         p.busy = false;
                         p.error = Some(e);
                     }
-                }
+                    // From the field under a new fleet's head: no dialog holds the refusal.
+                    None => this.error = Some(e),
+                },
                 Ok(()) => {
                     this.close_prompt();
                     // A renamed fleet keeps its choices.
@@ -731,6 +848,7 @@ impl Workspace {
             Act::WorkspaceNew => self.edit_workspace(true),
             Act::WorkspaceEdit => self.edit_workspace(false),
             Act::WorkspaceClose => self.close_workspace(),
+            Act::WorkspaceSaveAgain => self.save_again(),
             other => return Some(other),
         }
         None

@@ -8,7 +8,6 @@ use gpui::{Context, IntoElement, ParentElement, Render, Styled, Window, div, px,
 
 use crate::{
     Workspace,
-    prompt::{Ask, Prompt},
     ui::{Act, Confirm},
 };
 
@@ -380,17 +379,13 @@ impl Workspace {
         self.project_edit(cx, move || {
             skiff_core::config::arrange_projects(&order, &fleets)
         });
-        // A new fleet has its "Fleet N" name already: the dialog can give it another.
+        // A new fleet has its "Fleet N" name already: a field under its head
+        // can give it another.
         if let Some(name) = made {
-            self.open_prompt(Prompt {
-                title: "Fleet name".into(),
-                body: "Enter keeps the name in the field. Cancel keeps this one.".into(),
-                placeholder: "a fleet name".into(),
-                action: "Rename".into(),
-                value: name.clone(),
-                ask: Ask::RenameFleet(name),
-                ..Default::default()
-            });
+            let mut field = crate::field::Field::new(&name);
+            field.anchor = 0;
+            self.input_open(crate::fleet::NAME, field);
+            self.naming_fleet = Some((name, None));
         }
     }
 }

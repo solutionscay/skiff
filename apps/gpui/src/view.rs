@@ -201,6 +201,12 @@ impl Workspace {
                     .text_color(rgb(t.text_2))
                     .child(self.workspace_name()),
             )
+            // One short mark beside the name: what needs a look first.
+            .children(self.workspace_mark().map(|(mark, warn)| {
+                item()
+                    .text_color(rgb(if warn { t.waiting_text } else { t.text_2 }))
+                    .child(mark)
+            }))
             .child(item().child(counts))
             .when_some(self.error.clone(), |d, e| {
                 d.child(div().truncate().min_w_0().text_color(rgb(t.error)).child(e))
@@ -1710,6 +1716,7 @@ impl Render for Workspace {
         self.settle_modes();
         self.settle_theme();
         self.sync_preview(cx);
+        self.workspace_sync();
         // With nothing in the air, no row shows a drop.
         if !cx.has_active_drag() {
             self.tree_drop = None;

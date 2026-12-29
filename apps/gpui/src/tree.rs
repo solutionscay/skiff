@@ -164,6 +164,9 @@ impl Workspace {
             ));
             let none_here =
                 !self.projects.is_empty() && !self.projects.iter().any(|p| self.shows(p));
+            if let Some(name) = &fleet {
+                list = list.children(self.fleet_name_box(name, window, cx));
+            }
             if fleet.is_none() && (self.projects.is_empty() || none_here) {
                 // `.note-row`: the one line of an empty tree.
                 list = list.child(
