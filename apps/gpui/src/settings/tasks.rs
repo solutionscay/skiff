@@ -8,7 +8,9 @@ use gpui::{
     AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, prelude::FluentBuilder,
     px, rgb,
 };
+use skiff_client::host::data;
 use skiff_core::{config, open::Plan, project::AgentInfo, tasks::TaskType};
+use skiff_host_api::{Capability, HostSkipper, SkipperEdit, TaskEdit};
 
 use super::{
     Tab,
@@ -103,6 +105,50 @@ fn apply(edit: &Edit) -> anyhow::Result<()> {
     }
 }
 
+/// A remote Host's task types, as its `[skiff_agent]` answer has them.
+fn host_rows(set: HostSkipper) -> (Vec<Row>, Option<String>) {
+    let rows = set
+        .tasks
+        .into_iter()
+        .map(|t| {
+            let saved = config::TaskRow {
+                agent: t.agent.clone(),
+                model: t.saved_model.clone().or_else(|| t.model.clone()),
+            };
+            let task = TaskType {
+                name: t.name,
+                agent: t.agent,
+                model: t.model,
+                // The Host's path, for no use here: this computer opens none.
+                file: PathBuf::new(),
+                instructions: t.instructions,
+                command: t.command,
+                error: t.error,
+            };
+            (task, saved)
+        })
+        .collect();
+    (rows, set.agent)
+}
+
+/// One change, as a remote Host takes it.
+fn host_edit(edit: Edit) -> SkipperEdit {
+    match edit {
+        Edit::Add(name, agent) => SkipperEdit::AddTask(TaskEdit {
+            name,
+            agent,
+            model: None,
+        }),
+        Edit::Set(name, agent, model) => SkipperEdit::Task(TaskEdit { name, agent, model }),
+        Edit::Rename(from, to) => SkipperEdit::RenameTask { from, to },
+        Edit::Remove(name, expected) => SkipperEdit::RemoveTaskChecked(TaskEdit {
+            name,
+            agent: expected.agent,
+            model: expected.model,
+        }),
+    }
+}
+
 /// Edit: makes the type's file when it is missing, then opens it as Open with ›
 /// Text files says. A terminal tool has no peek here, so the default app opens
 /// the file. False: no app opens it.
@@ -166,7 +212,29 @@ impl Workspace {
             }
             self.tasks_fields();
         }
+        if self.remote() {
+            // The Host's own answer: nothing of this computer's config is read.
+            let Some(c) = self.host_can(Capability::skipper_settings()) else {
+                return;
+            };
+            return self.bg_host(
+                cx,
+                c,
+                |c| async move {
+                    data::skipper_settings(&c)
+                        .await
+                        .map(host_rows)
+                        .map_err(data::message)
+                },
+                |this, result: Read, _| this.tasks_read(result),
+            );
+        }
         self.bg(cx, read, |this, result, _| this.tasks_read(result));
+    }
+
+    /// A remote Host that takes no change of its task types: they show, and none changes.
+    fn tasks_read_only(&self) -> bool {
+        self.host_lacks(Capability::skipper_config())
     }
 
     /// A read ended: the rows and their fields follow it.
@@ -210,27 +278,55 @@ impl Workspace {
     /// Saves one change, then reads the task types again.
     fn edit_tasks(&mut self, edit: Edit, cx: &mut Context<Self>) {
         let adds = matches!(edit, Edit::Add(..));
+        if self.remote() {
+            let Some(c) = self.host_can(Capability::skipper_config()) else {
+                return self.tasks_settle(None);
+            };
+            return self.bg_host(
+                cx,
+                c,
+                move |c| async move {
+                    data::skipper_edit(&c, host_edit(edit))
+                        .await
+                        .map(host_rows)
+                        .map_err(data::message)
+                },
+                move |this, result: Read, cx| {
+                    let failed = result.is_err();
+                    this.tasks_edited(adds, result);
+                    // A refused change can mean the Host's rows moved on.
+                    if failed {
+                        this.open_tasks(false, cx);
+                    }
+                },
+            );
+        }
         self.bg(
             cx,
             move || apply(&edit).map_err(fail).and_then(|_| read()),
-            move |this, result: Read, _| match result {
-                Ok(read) => {
-                    if adds {
-                        if let Some(s) = &mut this.settings {
-                            s.tasks.adding = false;
-                        }
-                        if !this.input_focused(NEW) {
-                            this.input_drop(NEW);
-                        }
-                    }
-                    if let Some(s) = &mut this.settings {
-                        s.tasks.error = None;
-                    }
-                    this.tasks_read(Ok(read));
-                }
-                Err(e) => this.tasks_settle(Some(e)),
-            },
+            move |this, result: Read, _| this.tasks_edited(adds, result),
         );
+    }
+
+    /// A change ended: the rows it answered show, or its error.
+    fn tasks_edited(&mut self, adds: bool, result: Read) {
+        match result {
+            Ok(read) => {
+                if adds {
+                    if let Some(s) = &mut self.settings {
+                        s.tasks.adding = false;
+                    }
+                    if !self.input_focused(NEW) {
+                        self.input_drop(NEW);
+                    }
+                }
+                if let Some(s) = &mut self.settings {
+                    s.tasks.error = None;
+                }
+                self.tasks_read(Ok(read));
+            }
+            Err(e) => self.tasks_settle(Some(e)),
+        }
     }
 
     /// The agent of a new task type: the Skipper's while it is on, else the first one on.
@@ -284,6 +380,10 @@ impl Workspace {
 
     /// Edit: the type's instruction file opens. The sizes read again after it.
     fn edit_task_file(&mut self, name: &str, cx: &mut Context<Self>) {
+        // The file is on the Host: no app of this computer opens it.
+        if self.remote() {
+            return;
+        }
         if let Some(s) = &mut self.settings {
             s.tasks.type_errors.retain(|e| e.0 != name);
         }
@@ -471,6 +571,7 @@ impl Workspace {
             .into_any_element();
         let edit_name = name.clone();
         let expected = saved.clone();
+        let local = !self.remote();
         let end = div()
             .size_full()
             .flex()
@@ -479,16 +580,19 @@ impl Workspace {
             .gap(px(8.))
             .px(px(12.))
             .text_size(px(12.))
-            .child(self.set_btn(
-                format!("task-edit:{name}"),
-                i18n::tr("skipper.edit"),
-                Btn::Std,
-                Some(Self::press(cx, move |this, _, _, cx| {
-                    this.edit_task_file(&edit_name, cx);
-                    cx.notify();
-                })),
-                cx,
-            ))
+            // Edit opens the file in an app of this computer.
+            .when(local, |d| {
+                d.child(self.set_btn(
+                    format!("task-edit:{name}"),
+                    i18n::tr("skipper.edit"),
+                    Btn::Std,
+                    Some(Self::press(cx, move |this, _, _, cx| {
+                        this.edit_task_file(&edit_name, cx);
+                        cx.notify();
+                    })),
+                    cx,
+                ))
+            })
             .child(self.glyph_btn(
                 format!("task-rm:{name}"),
                 "−",
@@ -529,6 +633,30 @@ impl Workspace {
     pub fn page_tasks(&self, window: &Window, cx: &Context<Self>) -> Vec<AnyElement> {
         let state = self.settings.as_ref().map(|s| &s.tasks);
         let error = state.and_then(|s| s.error.as_deref());
+        if self.tasks_read_only() {
+            // As the desktop app: the Host's task types, one line each.
+            let read = state.and_then(|s| s.tasks.as_deref());
+            let host = self.shown_host_name();
+            let mut rows = vec![
+                self.set_head(i18n::tr("settings.tab.taskTypes"), Vec::new(), cx),
+                self.set_note(&fill(
+                    tr(if read.is_some() {
+                        "settings.remote.skipperOld"
+                    } else {
+                        "settings.remote.noSkipper"
+                    }),
+                    &[("host", &host)],
+                )),
+            ];
+            for (task, _) in read.unwrap_or_default() {
+                let what = task.command.as_deref().unwrap_or(&task.agent);
+                rows.push(self.set_note(&match &task.error {
+                    Some(e) => format!("{}: {what} ({e})", task.name),
+                    None => format!("{}: {what}", task.name),
+                }));
+            }
+            return rows;
+        }
         // Until the first read ends, the page is its head.
         let Some(tasks) = state.and_then(|s| s.tasks.as_deref()) else {
             let mut rows = vec![self.set_head(i18n::tr("settings.tab.taskTypes"), Vec::new(), cx)];

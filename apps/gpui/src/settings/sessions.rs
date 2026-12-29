@@ -576,23 +576,16 @@ impl Workspace {
         let id = TIMERS.fetch_add(1, AtomicOrdering::Relaxed) + 1;
         settings.sessions.timer = id;
         self.ses_refresh(Vec::new(), cx);
-        self.bg(
-            cx,
-            || {
-                skiff_core::project::list()
-                    .map(|all| {
-                        all.into_iter()
-                            .filter(|p| p.closed)
-                            .collect::<Vec<Project>>()
-                    })
-                    .unwrap_or_default()
-            },
-            |this, closed: Vec<Project>, _| {
-                if let Some(s) = this.settings.as_mut() {
-                    s.sessions.closed = closed;
-                }
-            },
-        );
+        // A remote Host's closed projects came with its projects: this
+        // computer's config is not read for them.
+        if self.remote() {
+            let closed = self.closed.clone();
+            if let Some(s) = self.settings.as_mut() {
+                s.sessions.closed = closed;
+            }
+        } else {
+            self.ses_read_closed(cx);
+        }
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(5)).await;
@@ -612,6 +605,27 @@ impl Workspace {
             }
         })
         .detach();
+    }
+
+    /// This computer's closed projects, from its config.
+    fn ses_read_closed(&mut self, cx: &mut Context<Self>) {
+        self.bg(
+            cx,
+            || {
+                skiff_core::project::list()
+                    .map(|all| {
+                        all.into_iter()
+                            .filter(|p| p.closed)
+                            .collect::<Vec<Project>>()
+                    })
+                    .unwrap_or_default()
+            },
+            |this, closed: Vec<Project>, _| {
+                if let Some(s) = this.settings.as_mut() {
+                    s.sessions.closed = closed;
+                }
+            },
+        );
     }
 
     /// The page has no field.
@@ -686,6 +700,43 @@ impl Workspace {
     ) {
         self.close_settings(window, cx);
         self.run(Act::Show(id.to_owned()), window, cx);
+        // A remote Host's closed project opens on that Host, from the
+        // revision its projects have now. This computer's config stays.
+        if self.remote() {
+            let Some(name) = closed else { return };
+            let Some(c) = self.host_can(skiff_host_api::Capability::project_config()) else {
+                return;
+            };
+            let project = name.clone();
+            return self.bg_host(
+                cx,
+                c,
+                move |c| async move {
+                    use skiff_client::host::data;
+                    let (_, revision) = data::project_rows(&c).await.map_err(data::message)?;
+                    let Some(revision) = revision else {
+                        return Ok(false);
+                    };
+                    data::project_edit(
+                        &c,
+                        &revision,
+                        &project,
+                        skiff_host_api::ProjectEdit::Closed { closed: false },
+                    )
+                    .await
+                    .map(|_| true)
+                    .map_err(data::message)
+                },
+                move |this, done: Result<bool, String>, _| match done {
+                    Ok(true) => {
+                        this.selected_project = Some(name);
+                        this.send(Command::Projects);
+                    }
+                    Ok(false) => {}
+                    Err(e) => this.error = Some(e),
+                },
+            );
+        }
         if let Some(name) = closed {
             let project = name.clone();
             self.bg(

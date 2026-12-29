@@ -42,16 +42,29 @@ pub struct State {
     poll: Option<gpui::Task<()>>,
 }
 
+/// Where the page reads: this computer's skiff-host, or the shown remote
+/// Host's connection. The Host runs the reads; this computer runs none for it.
+#[derive(Clone)]
+enum Source {
+    Local(std::sync::Arc<LocalHost>),
+    Remote(std::sync::Arc<skiff_client::host::HostConnection>),
+}
+
 async fn snapshot(
-    local: &LocalHost,
+    source: &Source,
     refresh: UsageRefresh,
 ) -> Result<Option<Vec<AgentUsage>>, String> {
-    let c = local.connection().await?;
+    let (c, local) = match source {
+        Source::Local(local) => (local.connection().await?, Some(local)),
+        Source::Remote(c) => (c.clone(), None),
+    };
     if c.hello().require(&Capability::agent_usage()).is_err() {
         return Ok(None);
     }
     let answer = data::usage_read(&c, refresh).await;
-    if !local.current(&c).await {
+    if let Some(local) = local
+        && !local.current(&c).await
+    {
         return Err(
             i18n::tr("gpui.serviceChanged")
                 .into(),
@@ -152,11 +165,14 @@ impl Workspace {
     }
 
     fn read_usage(&mut self, mut refresh: UsageRefresh, cx: &mut Context<Self>) {
-        if self.remote() {
-            return;
-        }
+        let remote = self.remote();
+        let source = if remote {
+            self.host_data().map(Source::Remote)
+        } else {
+            self.connection.local_host.clone().map(Source::Local)
+        };
         let Some(s) = &mut self.settings else { return };
-        let Some(local) = self.connection.local_host.clone() else {
+        let Some(local) = source else {
             s.usage = State {
                 unavailable: true,
                 ..Default::default()
@@ -173,7 +189,7 @@ impl Workspace {
                     .await
                     .unwrap_or_else(|e| Err(e.to_string()));
                 let Ok(Some(delay)) = this.update(cx, |view, cx| {
-                    if view.hosts.generation != route || view.hosts.down || view.remote() {
+                    if view.hosts.generation != route || view.hosts.down || view.remote() != remote {
                         return None;
                     }
                     let s = view.settings.as_mut()?;
@@ -202,7 +218,7 @@ impl Workspace {
                     this.update(cx, |v, _| {
                         v.hosts.generation == route
                             && !v.hosts.down
-                            && !v.remote()
+                            && v.remote() == remote
                             && v.settings.as_ref().is_some_and(|s| s.tab == Tab::Usage)
                     }),
                     Ok(true)
@@ -222,9 +238,6 @@ impl Workspace {
 
     /// The count on the page's tab: "4 of 6", agents with a reader of installed agents.
     pub fn count_usage(&self) -> String {
-        if self.remote() {
-            return String::new();
-        }
         let Some(reads) = self.settings.as_ref().and_then(|s| s.usage.reads.as_ref()) else {
             return String::new();
         };

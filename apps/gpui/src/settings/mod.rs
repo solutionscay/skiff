@@ -150,6 +150,7 @@ pub struct Settings {
     pub tab: Tab,
     /// The error of the last edit on the Agents page, under its table.
     pub error: Option<String>,
+    pub agents: agents::State,
     pub usage: usage::State,
     pub skippers: skippers::State,
     pub tasks: tasks::State,
@@ -161,6 +162,10 @@ pub struct Settings {
     pub open_with: open_with::State,
     /// The tab or control with the keys, and the scroll of the page.
     pub stops: stops::Stops,
+    /// The connection the Host pages were read from, as `hosts.generation`
+    /// names it, and a read of another one that waits to run.
+    route: std::cell::Cell<u64>,
+    rereading: std::cell::Cell<bool>,
 }
 
 impl Workspace {
@@ -177,6 +182,7 @@ impl Workspace {
             self.settings = Some(Settings {
                 tab,
                 error: None,
+                agents: Default::default(),
                 usage: Default::default(),
                 skippers: Default::default(),
                 tasks: Default::default(),
@@ -192,6 +198,8 @@ impl Workspace {
                 } else {
                     stops::At::Tab(tab)
                 }),
+                route: std::cell::Cell::new(self.hosts.generation),
+                rereading: std::cell::Cell::new(false),
             });
             // The nav shows each page's count: every page reads what it counts.
             for t in HOST_TABS.into_iter().chain(APP_TABS) {
@@ -229,6 +237,25 @@ impl Workspace {
             s.tab = tab;
         }
         self.open_tab(tab, true, cx);
+    }
+
+    /// The window shows another connection than the one the Host pages were
+    /// read from. Until they read again, no key, field or pick of a Host
+    /// page acts: what the page kept is the other Host's.
+    fn host_pages_stale(&self, tab: Tab) -> bool {
+        HOST_TABS.contains(&tab)
+            && self
+                .settings
+                .as_ref()
+                .is_some_and(|s| s.route.get() != self.hosts.generation)
+    }
+
+    /// The Host pages were read for this connection.
+    pub(super) fn host_pages_read(&self) {
+        if let Some(s) = &self.settings {
+            s.route.set(self.hosts.generation);
+            s.rereading.set(false);
+        }
     }
 
     /// A page reads its data. `shown`: it is the page on screen.
@@ -279,7 +306,7 @@ impl Workspace {
         let Some(s) = &self.settings else {
             return false;
         };
-        if self.tab_away(s.tab) {
+        if self.tab_away(s.tab) || self.host_pages_stale(s.tab) {
             return self.stops_key(key, cx);
         }
         let own = match (s.tab, s.stops.at()) {
@@ -301,7 +328,7 @@ impl Workspace {
             return;
         }
         let _ = by_key;
-        if Tab::of_key(key).is_some_and(|tab| self.tab_away(tab)) {
+        if Tab::of_key(key).is_some_and(|tab| self.tab_away(tab) || self.host_pages_stale(tab)) {
             return;
         }
         match Tab::of_key(key) {
@@ -350,7 +377,7 @@ impl Workspace {
             }
             return;
         }
-        if Tab::of_key(key).is_some_and(|tab| self.tab_away(tab)) {
+        if Tab::of_key(key).is_some_and(|tab| self.tab_away(tab) || self.host_pages_stale(tab)) {
             return;
         }
         match Tab::of_key(key) {
@@ -508,9 +535,22 @@ impl Workspace {
             .border_color(rgb(t.rule))
             .child(nav)
             .child(bar(&settings.stops.nav));
+        // Another connection shows: the Host pages read again after this
+        // frame, and until then a Host page is its head.
+        let stale = self.host_pages_stale(now);
+        if settings.route.get() != self.hosts.generation && !settings.rereading.replace(true) {
+            cx.spawn(async move |this, cx| {
+                let _ = this.update(cx, |view, cx| {
+                    view.settings_reread(cx);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         self.stops_begin();
         let rows = match now {
             tab if self.tab_away(tab) => self.page_away(tab, cx),
+            tab if stale => vec![self.set_head(tab.name(), Vec::new(), cx)],
             Tab::Agents => self.page_agents(window, cx),
             Tab::Usage => self.page_usage(window, cx),
             Tab::Skippers => self.page_skippers(window, cx),

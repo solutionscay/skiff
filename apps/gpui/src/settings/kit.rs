@@ -81,6 +81,64 @@ impl Workspace {
         self.bg(cx, move || rt.block_on(work(client)), done);
     }
 
+    /// The data connection of the remote Host this window shows. None: this
+    /// computer shows, the Host is down, or the connection is another Host's.
+    pub fn host_data(&self) -> Option<std::sync::Arc<skiff_client::host::HostConnection>> {
+        let endpoint = self.hosts.find(self.hosts.shown.as_deref()?)?;
+        let id = self.connection.identity.as_ref()?;
+        let c = self.connection.data.as_ref()?;
+        (!self.hosts.down
+            && endpoint.host_id.as_deref() == Some(id.as_str())
+            && &c.hello().host.host_id == id
+            && !c.is_closed())
+        .then(|| c.clone())
+    }
+
+    /// That connection, when the Host offers `cap`.
+    pub fn host_can(
+        &self,
+        cap: skiff_host_api::Capability,
+    ) -> Option<std::sync::Arc<skiff_client::host::HostConnection>> {
+        self.host_data()
+            .filter(|c| c.hello().require(&cap).is_ok())
+    }
+
+    /// A connected remote Host shows, and it does not offer `cap`. A Host
+    /// that is down says nothing of what it offers.
+    pub fn host_lacks(&self, cap: skiff_host_api::Capability) -> bool {
+        self.remote() && !self.hosts.down && self.host_can(cap).is_none()
+    }
+
+    /// Runs a Host data call off the window's thread, then `done` with its
+    /// result. `done` does not run when the window left that connection.
+    pub fn bg_host<T, F>(
+        &self,
+        cx: &mut Context<Self>,
+        c: std::sync::Arc<skiff_client::host::HostConnection>,
+        work: impl FnOnce(std::sync::Arc<skiff_client::host::HostConnection>) -> F + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+    ) where
+        T: Send + 'static,
+        F: Future<Output = T> + Send,
+    {
+        let rt = self.rt.clone();
+        let job = c.clone();
+        self.bg(
+            cx,
+            move || rt.block_on(work(job)),
+            move |this, value, cx| {
+                if this.remote() && this.connection.same_data(&Some(c)) {
+                    done(this, value, cx);
+                }
+            },
+        );
+    }
+
+    /// "This Host does not offer {what}…", as the desktop app says it.
+    pub fn host_refusal(what: &'static str) -> String {
+        crate::i18n::arg("hostCaps.refusal", "what", crate::i18n::tr(what))
+    }
+
     /// A Base Button that is a stop of the page: a press, Enter or Space runs
     /// `run`. With none, the button is off limits and no stop. The ring is
     /// `inset` px inside the button, with a `radius` px corner. The button

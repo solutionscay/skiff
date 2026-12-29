@@ -16,7 +16,10 @@ use gpui::{
     ParentElement, Pixels, Point, Styled, Transformation, Window, div, prelude::FluentBuilder, px,
     rgb, svg,
 };
-use skiff_client::skipper::{self, FileStatus, Scope, Status};
+use skiff_client::{
+    host::{HostConnection, data},
+    skipper::{self, FileStatus, Scope, Status},
+};
 use skiff_core::{
     config::{self, SkiffAgent, SkiffAgentKey},
     open::{self, Plan},
@@ -24,6 +27,7 @@ use skiff_core::{
     session::SessionInfo,
     tasks,
 };
+use skiff_host_api::{Capability, HostFileScope, HostSkipper, SkipperAgentEdit, SkipperEdit};
 
 use super::{
     kit::{Btn, Col},
@@ -115,6 +119,8 @@ pub struct State {
     file_errors: HashMap<String, String>,
     /// The error of the last read or edit.
     error: Option<String>,
+    /// A remote Host's folder and its refusal, for the read-only page.
+    folder: Option<(String, Option<String>)>,
 }
 
 /// One read of the page's data.
@@ -125,6 +131,8 @@ struct Loaded {
     files: Vec<FileStatus>,
     rows: Option<Vec<Row>>,
     set: SkiffAgent,
+    /// A remote Host's folder, and why the Host refused it.
+    folder: Option<(String, Option<String>)>,
 }
 
 /// One edit of `[skiff_agent]`.
@@ -183,7 +191,129 @@ fn read(sessions: Option<&[SessionInfo]>) -> Result<Loaded> {
         files: skipper::instructions(&cfg).unwrap_or_default(),
         rows,
         set: cfg.skiff_agent,
+        folder: None,
     })
+}
+
+/// `[skiff_agent]` of a remote Host, in the shape the page draws. The folder
+/// and the task types are not the page's: they stay empty.
+fn host_set(set: &HostSkipper) -> SkiffAgent {
+    SkiffAgent {
+        name: set.name.clone(),
+        skipper_name: set.skipper_name.clone(),
+        agent: set.agent.clone(),
+        model: set.model.clone(),
+        continue_on_restore: set.continue_on_restore,
+        project_agent: set.project_agent.clone(),
+        project_model: set.project_model.clone(),
+        skippers_order: set.skippers_order.clone(),
+        skippers: set
+            .skippers
+            .iter()
+            .map(|(scope, row)| {
+                (
+                    scope.clone(),
+                    config::TaskRow {
+                        agent: row.agent.clone(),
+                        model: row.model.clone(),
+                    },
+                )
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+/// The instruction files of a remote Host's Skippers. The Host's path stays
+/// on the Host: no file of this computer is named.
+fn host_files(set: &HostSkipper) -> Vec<FileStatus> {
+    set.instructions
+        .iter()
+        .filter_map(|f| {
+            let scope = match &f.scope {
+                HostFileScope::Skipper => Scope::Skipper,
+                HostFileScope::Fleet(n) => Scope::Fleet(n.clone()),
+                HostFileScope::Project(n) => Scope::Project(n.clone()),
+                HostFileScope::Type(_) | HostFileScope::Schedule(_) => return None,
+            };
+            Some(FileStatus {
+                scope,
+                file: f.file.clone(),
+                path: PathBuf::new(),
+                status: match f.status.as_str() {
+                    "none" => Status::None,
+                    "template" => Status::Template,
+                    "edited" => Status::Edited,
+                    _ => Status::EditedTemplateChanged,
+                },
+                modified: f.modified,
+                size: f.size,
+            })
+        })
+        .collect()
+}
+
+/// Reads a remote Host's settings, files and rows through its connection.
+/// `cleanup`: the Host offers its Skippers with a setup.
+async fn host_read(c: &HostConnection, cleanup: bool) -> Result<Loaded, String> {
+    let set = data::skipper_settings(c).await.map_err(data::message)?;
+    let rows = if cleanup {
+        data::skipper_rows(c).await.ok().map(|list| {
+            list.into_iter()
+                .map(|r| Row {
+                    scope: r.scope,
+                    project: r.project,
+                    status: r.status,
+                    file: r.file,
+                    running: r.running,
+                    open_work: r.open_work,
+                    last_used: r.last_used,
+                })
+                .collect()
+        })
+    } else {
+        None
+    };
+    let agent = host_set(&set);
+    Ok(Loaded {
+        main: agent.name(),
+        word: agent.skipper_word(),
+        agents: Vec::new(),
+        files: host_files(&set),
+        rows,
+        set: agent,
+        folder: Some((
+            set.folder.clone().unwrap_or_else(|| set.configured.clone()),
+            set.folder_error.clone(),
+        )),
+    })
+}
+
+/// One edit, as a remote Host takes it.
+fn host_edit(edit: Edit) -> SkipperEdit {
+    match edit {
+        Edit::Name(v) => SkipperEdit::Name(v),
+        Edit::Word(v) => SkipperEdit::SkipperName(v),
+        Edit::Agent(v) => SkipperEdit::Agent(v),
+        Edit::Model(v) => SkipperEdit::Model(v),
+        Edit::Continue(on) => SkipperEdit::ContinueOnRestore(on),
+        Edit::ProjectAgent(v) => SkipperEdit::ProjectAgent(v),
+        Edit::ProjectModel(v) => SkipperEdit::ProjectModel(v),
+        Edit::Skipper(scope, agent, model) => SkipperEdit::Skipper(SkipperAgentEdit {
+            scope,
+            agent,
+            model,
+        }),
+    }
+}
+
+/// The Host's name for an instruction file's scope.
+fn host_scope(scope: &Scope) -> HostFileScope {
+    match scope {
+        Scope::Skipper => HostFileScope::Skipper,
+        Scope::Fleet(n) => HostFileScope::Fleet(n.clone()),
+        Scope::Project(n) => HostFileScope::Project(n.clone()),
+    }
 }
 
 /// Writes one edit to the config.
@@ -443,6 +573,22 @@ impl Workspace {
 
     /// Reads the config, the files and the rows again, off the window's thread.
     fn skp_load(&mut self, cx: &mut Context<Self>) {
+        if self.remote() {
+            // The Host answers all of it: this computer's config is not read.
+            let Some(c) = self.host_can(Capability::skipper_settings()) else {
+                if let Some(state) = self.skp_mut() {
+                    state.ready = true;
+                }
+                return;
+            };
+            let cleanup = c.hello().require(&Capability::skipper_cleanup()).is_ok();
+            return self.bg_host(
+                cx,
+                c,
+                move |c| async move { host_read(&c, cleanup).await },
+                |this, out: Result<Loaded, String>, _| this.skp_loaded(out),
+            );
+        }
         let (client, rt) = (self.connection.client.clone(), self.rt.clone());
         self.bg(
             cx,
@@ -451,30 +597,39 @@ impl Workspace {
                 let sessions = rt.block_on(client.list_sessions()).ok();
                 read(sessions.as_deref()).map_err(|e| format!("{e:#}"))
             },
-            |this, out, _| {
-                match out {
-                    Ok(loaded) => {
-                        this.main_name = loaded.main;
-                        this.skipper_word = loaded.word;
-                        this.agent_pick = loaded.set.agent.clone();
-                        if let Some(state) = this.skp_mut() {
-                            state.set = Some(loaded.set);
-                            state.agents = loaded.agents;
-                            state.files = loaded.files;
-                            state.rows = loaded.rows;
-                            state.ready = true;
-                        }
-                    }
-                    Err(e) => {
-                        if let Some(state) = this.skp_mut() {
-                            state.error = Some(e);
-                            state.ready = true;
-                        }
-                    }
-                }
-                this.skp_fields();
-            },
+            |this, out, _| this.skp_loaded(out),
         );
+    }
+
+    /// A read ended: the page keeps it, and the fields follow.
+    fn skp_loaded(&mut self, out: Result<Loaded, String>) {
+        match out {
+            Ok(loaded) => {
+                self.main_name = loaded.main;
+                self.skipper_word = loaded.word;
+                self.agent_pick = loaded.set.agent.clone();
+                if let Some(state) = self.skp_mut() {
+                    state.set = Some(loaded.set);
+                    state.agents = loaded.agents;
+                    state.files = loaded.files;
+                    state.rows = loaded.rows;
+                    state.folder = loaded.folder;
+                    state.ready = true;
+                }
+            }
+            Err(e) => {
+                if let Some(state) = self.skp_mut() {
+                    state.error = Some(e);
+                    state.ready = true;
+                }
+            }
+        }
+        self.skp_fields();
+    }
+
+    /// A remote Host that takes no change of `[skiff_agent]`: it shows, and none changes.
+    fn skp_read_only(&self) -> bool {
+        self.host_lacks(Capability::skipper_config())
     }
 
     /// The name and model fields, from what the config holds.
@@ -510,6 +665,29 @@ impl Workspace {
     fn skp_save(&mut self, edit: Edit, cx: &mut Context<Self>) {
         if let Some(state) = self.skp_mut() {
             state.error = None;
+        }
+        if self.remote() {
+            let Some(c) = self.host_can(Capability::skipper_config()) else {
+                return self.skp_fields();
+            };
+            return self.bg_host(
+                cx,
+                c,
+                move |c| async move {
+                    data::skipper_edit(&c, host_edit(edit))
+                        .await
+                        .map(drop)
+                        .map_err(data::message)
+                },
+                |this, out: Result<(), String>, cx| {
+                    if let Err(e) = out
+                        && let Some(state) = this.skp_mut()
+                    {
+                        state.error = Some(e);
+                    }
+                    this.skp_load(cx);
+                },
+            );
         }
         self.bg(
             cx,
@@ -605,6 +783,17 @@ impl Workspace {
 
     /// Add Skipper…: the Skipper gets its own agent row.
     fn skp_add(&mut self, scope: String, cx: &mut Context<Self>) {
+        if self.remote() {
+            let Some(c) = self.host_can(Capability::skipper_cleanup()) else {
+                return;
+            };
+            return self.bg_host(
+                cx,
+                c,
+                move |c| async move { data::skipper_add(&c, &scope).await.map_err(data::message) },
+                |this, out: Result<(), String>, cx| this.skp_added(out, cx),
+            );
+        }
         self.bg(
             cx,
             move || {
@@ -612,25 +801,32 @@ impl Workspace {
                     .and_then(|cfg| skipper::add_skipper(&cfg, &scope))
                     .map_err(|e| format!("{e:#}"))
             },
-            |this, out, cx| {
-                if let Some(state) = this.skp_mut() {
-                    state.line = None;
-                    match out {
-                        Ok(()) => {
-                            state.open = true;
-                            state.errors.clear();
-                        }
-                        Err(e) => state.errors = vec![e],
-                    }
-                }
-                this.skp_load(cx);
-            },
+            |this, out, cx| this.skp_added(out, cx),
         );
+    }
+
+    /// An Add Skipper… ended.
+    fn skp_added(&mut self, out: Result<(), String>, cx: &mut Context<Self>) {
+        if let Some(state) = self.skp_mut() {
+            state.line = None;
+            match out {
+                Ok(()) => {
+                    state.open = true;
+                    state.errors.clear();
+                }
+                Err(e) => state.errors = vec![e],
+            }
+        }
+        self.skp_load(cx);
     }
 
     /// Edit: the file opens as Open with › Text files says. A missing file is
     /// written from the template first.
     fn skp_edit(&mut self, scope: Scope, cx: &mut Context<Self>) {
+        // The file is on the Host: no app of this computer opens it.
+        if self.remote() {
+            return;
+        }
         let file = scope.file();
         if let Some(state) = self.skp_mut() {
             state.file_errors.remove(&file);
@@ -699,6 +895,29 @@ impl Workspace {
         let file = scope.file();
         if let Some(state) = self.skp_mut() {
             state.file_errors.remove(&file);
+        }
+        if self.remote() {
+            let Some(c) = self.host_can(Capability::skipper_file()) else {
+                return;
+            };
+            let scope = host_scope(&scope);
+            return self.bg_host(
+                cx,
+                c,
+                move |c| async move {
+                    data::skipper_file_reset(&c, scope)
+                        .await
+                        .map_err(data::message)
+                },
+                move |this, out: Result<(), String>, cx| {
+                    if let Err(e) = out
+                        && let Some(state) = this.skp_mut()
+                    {
+                        state.file_errors.insert(file, e);
+                    }
+                    this.skp_load(cx);
+                },
+            );
         }
         self.bg(
             cx,
@@ -812,6 +1031,25 @@ impl Workspace {
             state.errors.clear();
             state.line = None;
         }
+        if self.remote() {
+            // The Host removes its own setups, and checks each one itself.
+            let Some(c) = self.host_can(Capability::skipper_cleanup()) else {
+                return;
+            };
+            return self.bg_host(
+                cx,
+                c,
+                move |c| async move {
+                    data::skipper_remove(&c, scopes)
+                        .await
+                        .map(|out| out.into_iter().map(|r| (r.scope, r.error)).collect())
+                        .map_err(data::message)
+                },
+                |this, out: Result<Vec<(String, Option<String>)>, String>, cx| {
+                    this.skp_removed(out, cx)
+                },
+            );
+        }
         let (client, rt) = (self.connection.client.clone(), self.rt.clone());
         self.bg(
             cx,
@@ -823,23 +1061,30 @@ impl Workspace {
                     skipper::remove_skippers(&cfg, &scopes, live).map_err(|e| format!("{e:#}"))?;
                 Ok(out.into_iter().map(|r| (r.scope, r.error)).collect())
             },
-            |this, out, cx| {
-                if let Some(state) = this.skp_mut() {
-                    match out {
-                        Ok(list) => {
-                            let done = list.iter().filter(|(_, e)| e.is_none()).count();
-                            state.line = Some(tn("skipper.removed", done, &[]));
-                            state.errors = list
-                                .iter()
-                                .filter_map(|(scope, e)| Some(refusal(scope, e.as_deref()?)))
-                                .collect();
-                        }
-                        Err(e) => state.errors = vec![e],
-                    }
-                }
-                this.skp_load(cx);
-            },
+            |this, out, cx| this.skp_removed(out, cx),
         );
+    }
+
+    /// A Remove ended: the line says how many went, and each refusal has its own line.
+    fn skp_removed(
+        &mut self,
+        out: Result<Vec<(String, Option<String>)>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(state) = self.skp_mut() {
+            match out {
+                Ok(list) => {
+                    let done = list.iter().filter(|(_, e)| e.is_none()).count();
+                    state.line = Some(tn("skipper.removed", done, &[]));
+                    state.errors = list
+                        .iter()
+                        .filter_map(|(scope, e)| Some(refusal(scope, e.as_deref()?)))
+                        .collect();
+                }
+                Err(e) => state.errors = vec![e],
+            }
+        }
+        self.skp_load(cx);
     }
 
     /// Add Skipper…: a menu of the open projects and fleets whose Skipper has no row.
@@ -1012,22 +1257,28 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> AnyElement {
         let mut acts: Vec<AnyElement> = Vec::new();
+        // Edit opens the file in an app of this computer. Reset… on a remote
+        // Host needs its `skipper_file`.
+        let remote = self.remote();
+        let can_reset = !remote || self.host_can(Capability::skipper_file()).is_some();
         if let Some(f) = f.filter(|_| editable) {
             let scope = f.scope.clone();
-            acts.push(
-                self.set_btn(
-                    format!("sk-edit:{}", f.file),
-                    tr("skipper.edit"),
-                    Btn::Std,
-                    Some(Self::press(cx, move |this, _, _, cx| {
-                        this.skp_edit(scope.clone(), cx);
-                        cx.notify();
-                    })),
-                    cx,
-                )
-                .into_any_element(),
-            );
-            if matches!(f.status, Status::Edited | Status::EditedTemplateChanged) {
+            if !remote {
+                acts.push(
+                    self.set_btn(
+                        format!("sk-edit:{}", f.file),
+                        tr("skipper.edit"),
+                        Btn::Std,
+                        Some(Self::press(cx, move |this, _, _, cx| {
+                            this.skp_edit(scope.clone(), cx);
+                            cx.notify();
+                        })),
+                        cx,
+                    )
+                    .into_any_element(),
+                );
+            }
+            if can_reset && matches!(f.status, Status::Edited | Status::EditedTemplateChanged) {
                 let file = f.clone();
                 acts.push(
                     self.set_btn(
@@ -1289,6 +1540,44 @@ impl Workspace {
         let Some(state) = self.skp() else {
             return out;
         };
+        if self.skp_read_only() {
+            // As the desktop app: the Host's Skiff agent in lines, and no control.
+            let host = self.shown_host_name();
+            out.push(self.set_note(&fill(
+                tr(if state.set.is_some() {
+                    "settings.remote.skipperOld"
+                } else {
+                    "settings.remote.noSkipper"
+                }),
+                &[("host", &host)],
+            )));
+            if let Some(set) = &state.set {
+                out.push(self.set_note(&fill(
+                    tr("settings.remote.skipperName"),
+                    &[
+                        ("name", &set.name()),
+                        (
+                            "agent",
+                            set.agent.as_deref().unwrap_or(tr("settings.remote.default")),
+                        ),
+                    ],
+                )));
+                if let Some((folder, error)) = &state.folder {
+                    out.push(self.set_note(&fill(
+                        tr(if error.is_some() {
+                            "settings.remote.folderRefused"
+                        } else {
+                            "settings.remote.folder"
+                        }),
+                        &[
+                            ("folder", folder.as_str()),
+                            ("error", error.as_deref().unwrap_or("")),
+                        ],
+                    )));
+                }
+            }
+            return out;
+        }
         let Some(set) = state.set.as_ref() else {
             if let Some(e) = &state.error {
                 out.push(self.set_error(e));

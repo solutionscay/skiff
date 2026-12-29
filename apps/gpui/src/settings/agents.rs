@@ -7,7 +7,9 @@ use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, PathPromptOptions,
     SharedString, Styled, Window, div, prelude::FluentBuilder, px, rgb,
 };
+use skiff_client::host::{data, restore_agent};
 use skiff_core::project::AgentInfo;
+use skiff_host_api::{AgentEdit as HostEdit, Capability, HostAgent};
 
 use super::{
     Tab,
@@ -82,6 +84,19 @@ pub fn name_list(list: &str) -> Vec<String> {
     })
 }
 
+/// The pick of the remove dialog for an agent of a remote Host: the agent's id follows.
+const REMOVE: &str = "set.agents.remove.";
+
+/// What the page keeps of a remote Host's `[agents]`.
+#[derive(Default)]
+pub struct State {
+    /// The revision the next change is made from. `None`: not read.
+    revision: Option<String>,
+}
+
+/// One read of a remote Host's agents, or one answer to a change.
+type HostRead = Result<(Vec<HostAgent>, String), String>;
+
 const COLS: [Col; 5] = [
     Col::W(56.),
     Col::W(160.),
@@ -138,11 +153,102 @@ impl Workspace {
     }
 
     /// The page reads the agents as skiffd lists them now, and makes its fields.
-    pub fn open_agents(&mut self, shown: bool, _: &mut Context<Self>) {
-        if shown {
-            self.send(Command::Agents(None));
-            self.agents_fields();
+    pub fn open_agents(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if !shown {
+            return;
         }
+        if self.remote() {
+            self.agents_fields();
+            // A Host without `agent_config` lists its agents through skiffd.
+            if self.host_can(Capability::agent_config()).is_none() {
+                self.send(Command::Agents(None));
+            }
+            return self.read_host_agents(cx);
+        }
+        self.send(Command::Agents(None));
+        self.agents_fields();
+    }
+
+    /// Reads the remote Host's `[agents]` and the revision of its next change.
+    fn read_host_agents(&mut self, cx: &mut Context<Self>) {
+        let Some(c) = self.host_can(Capability::agent_config()) else {
+            return;
+        };
+        self.bg_host(
+            cx,
+            c,
+            |c| async move { data::agent_config(&c).await.map_err(data::message) },
+            |this, got: HostRead, _| this.host_agents_read(got),
+        );
+    }
+
+    fn host_agents_read(&mut self, got: HostRead) {
+        match got {
+            Ok((agents, revision)) => {
+                if let Some(s) = &mut self.settings {
+                    s.agents.revision = Some(revision);
+                }
+                self.agents = Some(agents.into_iter().map(restore_agent).collect());
+                self.agents_fields();
+            }
+            Err(e) => {
+                if let Some(s) = &mut self.settings {
+                    s.agents.revision = None;
+                    s.error = Some(e);
+                }
+            }
+        }
+    }
+
+    /// One change of the remote Host's `[agents]`, sent one time from the
+    /// revision the page read. `expected`: the row the person confirmed; a
+    /// row that changed stays, and the page reads the agents again.
+    fn edit_host_agents(
+        &mut self,
+        edit: HostEdit,
+        expected: Option<AgentInfo>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(c) = self.host_can(Capability::agent_config()) else {
+            return self.agents_fields();
+        };
+        let Some(s) = &mut self.settings else { return };
+        s.error = None;
+        let Some(revision) = s.agents.revision.take() else {
+            self.agents_fields();
+            return self.read_host_agents(cx);
+        };
+        self.bg_host(
+            cx,
+            c,
+            move |c| async move {
+                if let Some(expected) = expected {
+                    match data::agent_config(&c).await {
+                        Ok((rows, current)) => {
+                            if current != revision
+                                || !rows.into_iter().map(restore_agent).any(|a| a == expected)
+                            {
+                                return Err(None);
+                            }
+                        }
+                        Err(e) => return Err(Some(data::message(e))),
+                    }
+                }
+                data::agent_edit(&c, &revision, edit)
+                    .await
+                    .map_err(|e| Some(data::message(e)))
+            },
+            |this, out: Result<(Vec<HostAgent>, String), Option<String>>, cx| match out {
+                Ok(read) => this.host_agents_read(Ok(read)),
+                Err(why) => {
+                    if let Some(s) = &mut this.settings {
+                        s.error = why;
+                    }
+                    this.agents_fields();
+                    this.read_host_agents(cx);
+                }
+            },
+        );
     }
 
     /// One name field for each agent, and the two word lists.
@@ -164,15 +270,37 @@ impl Workspace {
     }
 
     pub fn remove_agent_confirmed(&mut self, expected: Box<AgentInfo>) {
-        if self.settings.as_ref().is_some_and(|s| s.tab == Tab::Agents)
+        if !self.remote()
+            && self.settings.as_ref().is_some_and(|s| s.tab == Tab::Agents)
             && expected.used_by.is_none()
             && self.agent(&expected.id) == Some(expected.as_ref())
         {
-            self.edit_agents(AgentEdit::Remove(expected));
+            if let Some(s) = &mut self.settings {
+                s.error = None;
+            }
+            self.send(Command::Agents(Some(AgentEdit::Remove(expected))));
         }
     }
 
-    fn edit_agents(&mut self, edit: AgentEdit) {
+    /// One change of the shown Host's agents: this computer's config, or a
+    /// remote Host's through its skiff-host. Nothing of a remote Host's
+    /// change is written here.
+    fn edit_agents(&mut self, edit: AgentEdit, cx: &mut Context<Self>) {
+        if self.remote() {
+            let (edit, expected) = match edit {
+                AgentEdit::Enabled(agents) => (HostEdit::Enabled { agents }, None),
+                AgentEdit::Program(agent, command) => (HostEdit::Command { agent, command }, None),
+                AgentEdit::Rename(agent, name) => (HostEdit::Rename { agent, name }, None),
+                AgentEdit::Remove(row) => (
+                    HostEdit::Remove {
+                        agent: row.id.clone(),
+                    },
+                    Some(*row),
+                ),
+                AgentEdit::Restore => (HostEdit::Restore, None),
+            };
+            return self.edit_host_agents(edit, expected, cx);
+        }
         if let Some(s) = &mut self.settings {
             s.error = None;
         }
@@ -180,7 +308,7 @@ impl Workspace {
     }
 
     /// The switch of a row: the agent goes on or off in the + menu.
-    fn toggle_agent(&mut self, id: &str) {
+    fn toggle_agent(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(agents) = &self.agents else { return };
         let mut on: Vec<String> = agents
             .iter()
@@ -193,12 +321,16 @@ impl Workspace {
             }
             None => on.push(id.to_owned()),
         }
-        self.edit_agents(AgentEdit::Enabled(on));
+        self.edit_agents(AgentEdit::Enabled(on), cx);
     }
 
     /// Change… and Choose…: the program comes from the system's file picker.
     /// Add agent… takes the file's name as the agent's name.
     fn pick_program(&mut self, agent: Option<String>, cx: &mut Context<Self>) {
+        // The picker lists this computer's files: a remote Host's program is not one of them.
+        if self.remote() {
+            return;
+        }
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -221,6 +353,9 @@ impl Workspace {
             }
             let path: PathBuf = picked.remove(0);
             let _ = this.update(cx, |view, cx| {
+                if view.remote() {
+                    return;
+                }
                 let program = path.display().to_string();
                 let (id, command) = match agent {
                     Some(id) => {
@@ -232,7 +367,7 @@ impl Workspace {
                     }
                     None => (crate::base_name(&path), program),
                 };
-                view.edit_agents(AgentEdit::Program(id, command));
+                view.edit_agents(AgentEdit::Program(id, command), cx);
                 cx.notify();
             });
         })
@@ -240,7 +375,18 @@ impl Workspace {
     }
 
     /// A pick in a row's Flags picker: the command keeps its program and its other flags.
-    pub fn pick_agents(&mut self, key: &str, value: &str, _: &mut Context<Self>) {
+    pub fn pick_agents(&mut self, key: &str, value: &str, cx: &mut Context<Self>) {
+        // The remove dialog of a remote Host's agent said yes.
+        if let Some(id) = key.strip_prefix(REMOVE) {
+            if self.remote()
+                && self.settings.as_ref().is_some_and(|s| s.tab == Tab::Agents)
+                && let Some(row) = self.agent(id).filter(|a| a.used_by.is_none()).cloned()
+                && serde_json::to_string(&row).ok().as_deref() == Some(value)
+            {
+                self.edit_agents(AgentEdit::Remove(Box::new(row)), cx);
+            }
+            return;
+        }
         let Some(id) = key.strip_prefix("set.agents.flags.") else {
             return;
         };
@@ -260,18 +406,18 @@ impl Workspace {
             words.push(flag.clone());
         }
         let (id, command) = (id.to_owned(), words.join(" "));
-        self.edit_agents(AgentEdit::Program(id, command));
+        self.edit_agents(AgentEdit::Program(id, command), cx);
     }
 
     /// A name field renames its agent. A word list saves its words; an empty list goes back to the defaults.
-    pub fn commit_agents(&mut self, key: &str, text: &str, _: &mut Context<Self>) {
+    pub fn commit_agents(&mut self, key: &str, text: &str, cx: &mut Context<Self>) {
         if let Some(id) = key.strip_prefix("set.agents.name.") {
             let name = text.trim();
-            if name.is_empty() || name == id {
+            if name.is_empty() || name == id || self.agents_read_only() {
                 self.input_drop(key);
                 self.input_set(key, id, false);
             } else {
-                self.edit_agents(AgentEdit::Rename(id.to_owned(), name.to_owned()));
+                self.edit_agents(AgentEdit::Rename(id.to_owned(), name.to_owned()), cx);
             }
             return;
         }
@@ -295,6 +441,11 @@ impl Workspace {
                 self.input_set(key, &name_list(list).join("\n"), true);
             }
         }
+    }
+
+    /// A remote Host that does not offer `agent_config`: its agents show, and none changes.
+    fn agents_read_only(&self) -> bool {
+        self.host_lacks(Capability::agent_config())
     }
 
     pub fn count_agents(&self) -> String {
@@ -321,7 +472,7 @@ impl Workspace {
                 format!("agent-on:{id}"),
                 a.enabled,
                 (a.installed).then(|| -> Box<dyn Fn(&mut Self, bool, &mut Context<Self>)> {
-                    Box::new(move |this, _, _| this.toggle_agent(&toggle_id))
+                    Box::new(move |this, _, cx| this.toggle_agent(&toggle_id, cx))
                 }),
                 cx,
             )
@@ -364,20 +515,23 @@ impl Workspace {
                     .text_color(rgb(t.text_2))
                     .child(program),
             )
-            .child(self.set_btn(
-                format!("agent-prog:{id}"),
-                if a.installed {
-                    tr("skipper.change")
-                } else {
-                    tr("settings.agents.choose")
-                },
-                Btn::Std,
-                Some(Self::press(cx, move |this, _, _, cx| {
-                    this.pick_program(Some(change_id.clone()), cx);
-                    cx.notify();
-                })),
-                cx,
-            ))
+            // Change… and Choose… pick a file of this computer.
+            .when(!self.remote(), |d| {
+                d.child(self.set_btn(
+                    format!("agent-prog:{id}"),
+                    if a.installed {
+                        tr("skipper.change")
+                    } else {
+                        tr("settings.agents.choose")
+                    },
+                    Btn::Std,
+                    Some(Self::press(cx, move |this, _, _, cx| {
+                        this.pick_program(Some(change_id.clone()), cx);
+                        cx.notify();
+                    })),
+                    cx,
+                ))
+            })
             .into_any_element();
         let (skip, rest) = split_flags(a);
         let can_pick = !a.skip_approvals.is_empty() && a.installed;
@@ -410,6 +564,7 @@ impl Workspace {
         };
         let expected = Box::new(a.clone());
         let kept = a.used_by.is_some();
+        let remote = self.remote();
         let status = div()
             .size_full()
             .flex()
@@ -442,7 +597,15 @@ impl Workspace {
                                 title: fill(tr("settings.agents.removeTitle"), &args),
                                 body: fill(tr("settings.agents.removeBody"), &args),
                                 action: tr("table.remove").into(),
-                                act: Act::RemoveAgent(expected.clone()),
+                                // A remote Host's row goes through the page's pick, with the row as confirmed.
+                                act: if remote {
+                                    Act::Pick(
+                                        format!("{REMOVE}{}", expected.id),
+                                        serde_json::to_string(expected.as_ref()).unwrap_or_default(),
+                                    )
+                                } else {
+                                    Act::RemoveAgent(expected.clone())
+                                },
                             });
                             cx.notify();
                         })
@@ -505,6 +668,9 @@ impl Workspace {
 
     pub fn page_agents(&self, window: &Window, cx: &Context<Self>) -> Vec<AnyElement> {
         let agents: &[AgentInfo] = self.agents.as_deref().unwrap_or_default();
+        if self.agents_read_only() {
+            return self.page_agents_read_only(agents, cx);
+        }
         let mut acts = Vec::new();
         // Only a removed default can come back.
         if DEFAULT_AGENTS
@@ -517,7 +683,7 @@ impl Workspace {
                     tr("settings.restoreDefaults"),
                     Btn::Std,
                     Some(Self::press(cx, |this, _, _, cx| {
-                        this.edit_agents(AgentEdit::Restore);
+                        this.edit_agents(AgentEdit::Restore, cx);
                         cx.notify();
                     })),
                     cx,
@@ -525,19 +691,22 @@ impl Workspace {
                 .into_any_element(),
             );
         }
-        acts.push(
-            self.set_btn(
-                "agents-add",
-                tr("settings.agents.add"),
-                Btn::Go,
-                Some(Self::press(cx, |this, _, _, cx| {
-                    this.pick_program(None, cx);
-                    cx.notify();
-                })),
-                cx,
-            )
-            .into_any_element(),
-        );
+        // Add agent… picks a program file of this computer.
+        if !self.remote() {
+            acts.push(
+                self.set_btn(
+                    "agents-add",
+                    tr("settings.agents.add"),
+                    Btn::Go,
+                    Some(Self::press(cx, |this, _, _, cx| {
+                        this.pick_program(None, cx);
+                        cx.notify();
+                    })),
+                    cx,
+                )
+                .into_any_element(),
+            );
+        }
         let mut rows = vec![
             self.set_head(tr("settings.tab.agents"), acts, cx),
             self.set_cols(&[
@@ -561,6 +730,35 @@ impl Workspace {
                 .child(self.names_col("nouns", tr("settings.names.names"), window, cx))
                 .into_any_element(),
         );
+        rows
+    }
+
+    /// A Host from before `agent_config`: one line for each agent, as the
+    /// desktop app lists them, and no control.
+    fn page_agents_read_only(&self, agents: &[AgentInfo], cx: &Context<Self>) -> Vec<AnyElement> {
+        let mut rows = vec![
+            self.set_head(tr("settings.tab.agents"), Vec::new(), cx),
+            self.set_note(&fill(
+                tr("settings.remote.agentsOld"),
+                &[("host", &self.shown_host_name())],
+            )),
+        ];
+        if agents.is_empty() {
+            rows.push(self.set_note(tr("settings.remote.noAgents")));
+        }
+        rows.extend(agents.iter().map(|a| {
+            let state = if !a.installed {
+                tr("settings.agents.missing")
+            } else if a.enabled {
+                tr("settings.remote.on")
+            } else {
+                tr("settings.remote.off")
+            };
+            self.set_note(&format!("{}: {} ({state})", a.id, a.command))
+        }));
+        if let Some(e) = self.settings.as_ref().and_then(|s| s.error.as_deref()) {
+            rows.push(self.set_error(e));
+        }
         rows
     }
 }

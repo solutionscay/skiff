@@ -1195,22 +1195,30 @@ impl Workspace {
         rows
     }
 
-    /// The page is a Host's, and the window shows a remote Host. This client
-    /// has the settings of this computer only: it shows none in their place,
-    /// and no key or press of the page changes this computer's.
+    /// The page is a Host's, and the shown remote Host does not offer it.
+    /// Each Host page reads and writes through the Host's own connection,
+    /// so none shows this computer's settings in the Host's place. Only
+    /// Schedules needs one capability for all of its page: without it the
+    /// page is one line, and no key or press of it acts. A Host that is
+    /// down keeps the schedules it last sent.
     pub(super) fn tab_away(&self, tab: super::Tab) -> bool {
-        self.remote() && super::HOST_TABS.contains(&tab)
+        if !self.remote() || tab != super::Tab::Schedules {
+            return false;
+        }
+        match &self.connection.data {
+            Some(c) => c
+                .hello()
+                .require(&skiff_host_api::Capability::schedules())
+                .is_err(),
+            None => !self.hosts.down,
+        }
     }
 
-    /// What such a page shows: its head and one line.
+    /// What such a page shows: its head and one line, as the desktop app says it.
     pub(super) fn page_away(&self, tab: super::Tab, cx: &Context<Self>) -> Vec<AnyElement> {
         vec![
             self.set_head(tab.name(), Vec::new(), cx),
-            self.set_note(&i18n::fill(i18n::local(
-                "{host} keeps these settings on the server. This app shows the settings of this computer only.",
-                "{host} guarda estos ajustes en el servidor. Esta aplicación solo muestra los ajustes de este equipo.",
-                "{host} 将这些设置保存在服务器上。此应用仅显示本机设置。",
-            ), &[("host", &self.shown_host_name())])),
+            self.set_note(&Self::host_refusal("hostCaps.schedules")),
         ]
     }
 
@@ -1219,6 +1227,19 @@ impl Workspace {
         let Some(now) = self.settings.as_ref().map(|s| s.tab) else {
             return;
         };
+        self.host_pages_read();
+        // What the pages kept is the last Host's: none of it shows or is
+        // edited under the new Host's name.
+        if let Some(s) = &mut self.settings {
+            s.error = None;
+            s.agents = Default::default();
+            s.usage = Default::default();
+            s.skippers = Default::default();
+            s.tasks = Default::default();
+            s.sessions = Default::default();
+            s.disk = Default::default();
+            s.files = Default::default();
+        }
         for tab in super::HOST_TABS {
             self.inputs_clear(tab.prefix());
             self.open_tab(tab, tab == now, cx);

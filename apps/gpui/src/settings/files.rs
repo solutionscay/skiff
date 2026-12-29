@@ -7,9 +7,10 @@ mod images;
 
 use std::{
     cell::Cell,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     rc::Rc,
+    sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -19,7 +20,11 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, StyledImage, StyledText, Window,
     base::Button, canvas, div, img, point, prelude::FluentBuilder, px, rgb, svg,
 };
-use skiff_client::cache::{self, Image, Who};
+use skiff_client::{
+    cache::{self, Image, Who},
+    host::data,
+};
+use skiff_host_api::{HostCacheImage, HostImage, HostWho};
 use skiff_core::{
     config::{self, SkiffAgentKey},
     open::{self, Plan},
@@ -96,6 +101,47 @@ pub struct State {
     /// In the Files dialog: the gallery's scroll, and where the current tile is.
     scroll: ScrollHandle,
     spot: Rc<Cell<Bounds<Pixels>>>,
+    /// A remote Host's thumbnails, by its cache path, as the Host sent
+    /// them. `None`: the Host sent no picture this app draws. No path of
+    /// that Host is read on this computer.
+    thumbs: HashMap<String, Option<Arc<gpui::Image>>>,
+    /// A read of thumbnails runs.
+    thumbing: bool,
+}
+
+/// The thumbnails one read asks the Host for.
+const THUMBS: usize = 12;
+/// The long side of a thumbnail, as the desktop app asks for it.
+const THUMB_PX: u32 = 480;
+
+/// One file of a remote Host's library, in the shape the gallery draws.
+fn host_image(i: HostCacheImage) -> Image {
+    Image {
+        path: i.path,
+        entry: cache::Entry {
+            file: i.file,
+            name: i.name,
+            session: i.session,
+            title: i.title,
+            project: i.project,
+            at: i.at,
+            pinned: i.pinned,
+        },
+        size: i.size,
+    }
+}
+
+/// The picture of a Host's answer. `None`: a format this app does not draw.
+fn host_picture(i: HostImage) -> Option<Arc<gpui::Image>> {
+    let format = match i.mime.as_str() {
+        "image/png" => gpui::ImageFormat::Png,
+        "image/jpeg" => gpui::ImageFormat::Jpeg,
+        "image/gif" => gpui::ImageFormat::Gif,
+        "image/webp" => gpui::ImageFormat::Webp,
+        "image/bmp" => gpui::ImageFormat::Bmp,
+        _ => return None,
+    };
+    Some(Arc::new(gpui::Image::from_bytes(format, i.bytes)))
 }
 
 /// The Files dialog, as `appearance/imagesDialog.ts` opens it: the gallery
@@ -378,6 +424,38 @@ impl Workspace {
 
     /// Reads the library again.
     fn load_files(&mut self, cx: &mut Context<Self>) {
+        if self.remote() {
+            // The Host's own library: this computer's cache is not read.
+            let Some(c) = self.host_data() else {
+                return;
+            };
+            return self.bg_host(
+                cx,
+                c,
+                |c| async move { data::image_list(&c).await.map_err(data::message) },
+                |this, list: Result<Vec<HostCacheImage>, String>, cx| {
+                    let Some(st) = this.gallery_mut() else { return };
+                    st.limit = None;
+                    match list {
+                        Ok(list) => {
+                            st.list = list.into_iter().map(host_image).collect();
+                            st.error = None;
+                            let live: HashSet<&str> =
+                                st.list.iter().map(|i| i.path.as_str()).collect();
+                            st.thumbs.retain(|path, _| live.contains(path.as_str()));
+                        }
+                        Err(e) => {
+                            st.list = Vec::new();
+                            st.thumbs.clear();
+                            st.error = Some(e);
+                        }
+                    }
+                    this.files_prune();
+                    this.images_settle();
+                    this.files_thumbs(cx);
+                },
+            );
+        }
         self.bg(
             cx,
             move || {
@@ -406,6 +484,53 @@ impl Workspace {
         );
     }
 
+    /// Asks the remote Host for the thumbnails the gallery does not have,
+    /// a few at a time, until it has each image's.
+    fn files_thumbs(&mut self, cx: &mut Context<Self>) {
+        if !self.remote() {
+            return;
+        }
+        let Some(c) = self.host_data() else {
+            return;
+        };
+        let Some(st) = self.gallery_mut() else { return };
+        if st.thumbing {
+            return;
+        }
+        let want: Vec<String> = st
+            .list
+            .iter()
+            .filter(|i| is_image(i) && !st.thumbs.contains_key(&i.path))
+            .take(THUMBS)
+            .map(|i| i.path.clone())
+            .collect();
+        if want.is_empty() {
+            return;
+        }
+        st.thumbing = true;
+        self.bg_host(
+            cx,
+            c,
+            move |c| async move {
+                let mut out = Vec::new();
+                for path in want {
+                    let picture = data::image_thumb(&c, &path, THUMB_PX)
+                        .await
+                        .ok()
+                        .and_then(host_picture);
+                    out.push((path, picture));
+                }
+                out
+            },
+            |this, out: Vec<(String, Option<Arc<gpui::Image>>)>, cx| {
+                let Some(st) = this.gallery_mut() else { return };
+                st.thumbing = false;
+                st.thumbs.extend(out);
+                this.files_thumbs(cx);
+            },
+        );
+    }
+
     /// The search field keeps its text: it filters, and has nothing to save.
     pub fn commit_files(&mut self, _key: &str, _text: &str, _cx: &mut Context<Self>) {}
 
@@ -414,7 +539,8 @@ impl Workspace {
         if key == DELETE {
             return self.files_delete_now(cx);
         }
-        if key != LIMIT {
+        // The limit is this computer's setting.
+        if key != LIMIT || self.remote() {
             return;
         }
         let Ok(mb) = value.parse::<u32>() else { return };
@@ -710,6 +836,10 @@ impl Workspace {
 
     /// Open: each selected file opens in its app.
     fn files_open(&mut self, cx: &mut Context<Self>) {
+        // A remote Host's path names no file of this computer.
+        if self.remote() {
+            return;
+        }
         let paths: Vec<PathBuf> = self
             .files_picked()
             .iter()
@@ -740,10 +870,6 @@ impl Workspace {
     /// The pane Insert types into: the focused one, while its program runs.
     /// In the Files dialog: the pane that had the keys when the dialog opened.
     fn files_target(&self) -> Option<usize> {
-        // The library is this computer's: its paths do not go to a remote Host.
-        if self.remote() {
-            return None;
-        }
         let id = match &self.images {
             Some(d) => d.target.as_deref()?,
             None => self.active.as_deref()?,
@@ -755,9 +881,6 @@ impl Workspace {
     /// Insert: Settings closes, the paths go into the pane as a paste, and
     /// the files go to the top of the library with that session.
     fn files_insert(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.local_only(i18n::tr("images.title")) {
-            return;
-        }
         let Some(at) = self.files_target() else {
             return;
         };
@@ -793,6 +916,26 @@ impl Workspace {
         {
             self.error = Some(e.to_string());
         }
+        // A remote Host's library is its own cache: its paths went to its own
+        // pane as they are, and the Host records the Insert. A failed record
+        // costs only the library line.
+        if self.remote() {
+            if let Some(c) = self.host_data() {
+                let paths: Vec<String> = sel.iter().map(|i| i.path.clone()).collect();
+                let who = HostWho {
+                    session: who.session,
+                    title: who.title,
+                    project: who.project,
+                };
+                self.bg_host(
+                    cx,
+                    c,
+                    move |c| async move { data::image_touch(&c, paths, Some(who)).await.is_ok() },
+                    |_, _: bool, _| {},
+                );
+            }
+            return;
+        }
         self.bg(
             cx,
             move || -> anyhow::Result<()> {
@@ -818,6 +961,20 @@ impl Workspace {
             return;
         }
         let on = !sel.iter().all(|i| i.entry.pinned);
+        if self.remote() {
+            let Some(c) = self.host_data() else {
+                return;
+            };
+            let paths: Vec<String> = sel.iter().map(|i| i.path.clone()).collect();
+            return self.bg_host(
+                cx,
+                c,
+                move |c| async move { data::image_pin(&c, paths, on).await.map_err(data::message) },
+                |this, done: Result<(), String>, cx| {
+                    this.files_done(done.map_err(anyhow::Error::msg), cx)
+                },
+            );
+        }
         let paths: Vec<PathBuf> = sel.iter().map(|i| PathBuf::from(&i.path)).collect();
         self.bg(
             cx,
@@ -863,6 +1020,21 @@ impl Workspace {
             st.anchor = None;
         }
         self.images_settle();
+        if self.remote() {
+            // The Host deletes from its own cache.
+            let Some(c) = self.host_data() else {
+                return;
+            };
+            let paths: Vec<String> = gone.into_iter().collect();
+            return self.bg_host(
+                cx,
+                c,
+                move |c| async move { data::image_delete(&c, paths).await.map_err(data::message) },
+                |this, done: Result<(), String>, cx| {
+                    this.files_done(done.map_err(anyhow::Error::msg), cx)
+                },
+            );
+        }
         self.bg(
             cx,
             move || -> anyhow::Result<()> {
@@ -1032,7 +1204,8 @@ impl Workspace {
                 )
             })
             // The dialog has no Open: Enter and a double-click insert there.
-            .when(!pick, |d| {
+            // Open starts an app of this computer on a file of this computer.
+            .when(!pick && !self.remote(), |d| {
                 d.child(self.files_btn(
                     "files-open",
                     word(i18n::tr("menu.open")),
@@ -1155,12 +1328,29 @@ impl Workspace {
                 .items_center()
                 .justify_center()
                 .overflow_hidden()
-                .child(
-                    img(PathBuf::from(&i.path))
-                        .w_full()
-                        .h(px(PIC_ROOM))
-                        .max_h(px(PIC_ROOM))
-                        .object_fit(ObjectFit::Contain),
+                // A remote Host's picture is the bytes it sent, never its path.
+                .when(!self.remote(), |d| {
+                    d.child(
+                        img(PathBuf::from(&i.path))
+                            .w_full()
+                            .h(px(PIC_ROOM))
+                            .max_h(px(PIC_ROOM))
+                            .object_fit(ObjectFit::Contain),
+                    )
+                })
+                .when_some(
+                    self.gallery()
+                        .filter(|_| self.remote())
+                        .and_then(|st| st.thumbs.get(&i.path).cloned().flatten()),
+                    |d, picture| {
+                        d.child(
+                            img(picture)
+                                .w_full()
+                                .h(px(PIC_ROOM))
+                                .max_h(px(PIC_ROOM))
+                                .object_fit(ObjectFit::Contain),
+                        )
+                    },
                 )
         } else {
             // A file that is not an image: a file outline and its extension.
@@ -1430,6 +1620,10 @@ impl Workspace {
         }
         let width = page_width(window);
         let (tools, scroll) = self.gallery_parts(width, window, cx);
+        // The limit is this computer's setting: a remote Host's page has no such row.
+        if self.remote() {
+            return vec![head, tools, scroll];
+        }
         vec![head, self.files_limit_row(width, cx), tools, scroll]
     }
 

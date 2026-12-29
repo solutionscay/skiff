@@ -27,6 +27,7 @@ use skiff_core::{
     session::SessionInfo,
     state,
 };
+use skiff_host_api::{Capability, HostCacheUse, HostDiskStores, HostStore};
 
 use super::{kit::Btn, stops};
 use crate::i18n::{fill, plural, tr};
@@ -101,6 +102,31 @@ struct Store {
     days: u32,
 }
 
+/// What a remote Host answers for the page: its file cache and the stores
+/// its skiffd writes. No folder of this computer is counted for it.
+struct HostUse {
+    /// `None`: the Host does not offer its cache.
+    cache: Option<HostCacheUse>,
+    session_log: Option<Store>,
+    event_log: Option<Store>,
+}
+
+fn host_store(x: HostStore) -> Store {
+    Store {
+        bytes: x.bytes,
+        count: x.count,
+        reserve: x.reserve,
+        days: x.days,
+    }
+}
+
+/// Every store's size on a remote Host, for the page's head and its tab.
+fn host_total(u: &HostUse) -> u64 {
+    u.cache.map_or(0, |c| c.bytes)
+        + u.session_log.as_ref().map_or(0, |s| s.bytes)
+        + u.event_log.as_ref().map_or(0, |e| e.bytes + e.reserve)
+}
+
 /// One count of the folder, with the stores beside it.
 struct Loaded {
     usage: Usage,
@@ -134,6 +160,8 @@ struct Run {
 /// What the page keeps while Settings is open.
 #[derive(Default)]
 pub struct State {
+    /// The shown remote Host's answer. This computer's count is `loaded`.
+    host: Option<HostUse>,
     loaded: Option<Loaded>,
     folder: Option<FolderRow>,
     /// The count that runs.
@@ -814,6 +842,9 @@ impl Workspace {
     /// does. A count that runs is not started again. `keep_error`: the error
     /// line of the flush before it stays.
     fn disk_count(&mut self, keep_error: bool, cx: &mut Context<Self>) {
+        if self.remote() {
+            return self.disk_count_host(cx);
+        }
         let Some(settings) = self.settings.as_mut() else {
             return;
         };
@@ -905,11 +936,95 @@ impl Workspace {
         );
     }
 
+    /// A remote Host's page: its cache and its stores, as the Host answers.
+    fn disk_count_host(&mut self, cx: &mut Context<Self>) {
+        let Some(c) = self.host_data() else {
+            return;
+        };
+        let has_cache = c.hello().require(&Capability::image_cache()).is_ok();
+        // A Host from before `disk_use` has no stores to show.
+        let has_logs = c.hello().require(&Capability::disk_use()).is_ok();
+        if !has_cache && !has_logs {
+            if let Some(s) = self.disk_state_mut() {
+                s.host = None;
+                s.error = Some(Self::host_refusal("hostCaps.disk_use"));
+            }
+            return;
+        }
+        self.bg_host(
+            cx,
+            c,
+            move |c| async move {
+                use skiff_client::host::data;
+                let cache = if has_cache {
+                    Some(data::cache_use(&c).await.map_err(data::message))
+                } else {
+                    None
+                };
+                let logs = if has_logs {
+                    data::disk_stores(&c).await.unwrap_or_default()
+                } else {
+                    HostDiskStores::default()
+                };
+                (cache, logs)
+            },
+            |this, (cache, logs): (Option<Result<HostCacheUse, String>>, HostDiskStores), _| {
+                let Some(s) = this.disk_state_mut() else {
+                    return;
+                };
+                let (cache, error) = match cache {
+                    Some(Ok(u)) => (Some(u), None),
+                    Some(Err(e)) => (None, Some(e)),
+                    None => (None, None),
+                };
+                s.error = error;
+                s.host = Some(HostUse {
+                    cache,
+                    session_log: logs.session_log.map(host_store),
+                    event_log: logs.event_log.map(host_store),
+                });
+            },
+        );
+    }
+
     /// The page has no text field.
     pub fn commit_disk(&mut self, _key: &str, _text: &str, _cx: &mut Context<Self>) {}
 
     /// A pick in a Kept picker or in the Prune's age picker, or the Remove of the flush dialog.
     pub fn pick_disk(&mut self, key: &str, value: &str, cx: &mut Context<Self>) {
+        // A remote Host's page sets one thing: the session log's age, on the Host.
+        if self.remote() {
+            if key == K_LOG
+                && let Ok(d) = value.parse::<u32>()
+                && let Some(c) = self.host_can(Capability::disk_use())
+            {
+                self.bg_host(
+                    cx,
+                    c,
+                    move |c| async move {
+                        skiff_client::host::data::session_log_days(&c, d)
+                            .await
+                            .map_err(skiff_client::host::data::message)
+                    },
+                    move |this, out: Result<(), String>, _| {
+                        let Some(s) = this.disk_state_mut() else {
+                            return;
+                        };
+                        match out {
+                            Ok(()) => {
+                                s.error = None;
+                                if let Some(l) = s.host.as_mut().and_then(|u| u.session_log.as_mut())
+                                {
+                                    l.days = d;
+                                }
+                            }
+                            Err(e) => s.error = Some(e),
+                        }
+                    },
+                );
+            }
+            return;
+        }
         match key {
             K_FLUSH => self.disk_flush(value, cx),
             K_PRUNE_AGE => {
@@ -928,6 +1043,10 @@ impl Workspace {
 
     /// Saves an age in projects.toml: `[skiff_agent] cache_days` or `ledger_days`, or `[sessions] log_days`.
     fn disk_set_days(&mut self, key: &str, d: u32, cx: &mut Context<Self>) {
+        // This computer's folder and config: not a remote Host's.
+        if self.remote() {
+            return;
+        }
         let which = key.to_owned();
         self.bg(
             cx,
@@ -1008,6 +1127,10 @@ impl Workspace {
     /// the page counts again. The flush itself counts again and removes only
     /// what is still stale and unchanged.
     fn disk_flush(&mut self, path: &str, cx: &mut Context<Self>) {
+        // This computer's folder and config: not a remote Host's.
+        if self.remote() {
+            return;
+        }
         let Some(s) = self.disk_state_mut() else {
             return;
         };
@@ -1078,6 +1201,10 @@ impl Workspace {
 
     /// Opens the ledger's Prune under its row at `d` days, and counts what it takes.
     fn disk_prune_open(&mut self, d: u32, cx: &mut Context<Self>) {
+        // This computer's folder and config: not a remote Host's.
+        if self.remote() {
+            return;
+        }
         let Some(s) = self.disk_state_mut() else {
             return;
         };
@@ -1108,6 +1235,10 @@ impl Workspace {
 
     /// Prune: the rows of the closed work at the age go. The line says how many went.
     fn disk_prune_run(&mut self, cx: &mut Context<Self>) {
+        // This computer's folder and config: not a remote Host's.
+        if self.remote() {
+            return;
+        }
         let Some(s) = self.disk_state_mut() else {
             return;
         };
@@ -1159,6 +1290,10 @@ impl Workspace {
     /// Open with has no command for it and its type is passive. Only a file
     /// inside the agent folder. It changes nothing.
     fn disk_open_file(&mut self, path: &str, cx: &mut Context<Self>) {
+        // This computer's folder and config: not a remote Host's.
+        if self.remote() {
+            return;
+        }
         let rel = path.to_owned();
         self.bg(
             cx,
@@ -1194,6 +1329,10 @@ impl Workspace {
 
     /// A folder row's Show in file manager. Only a folder inside the agent folder.
     fn disk_reveal(&mut self, path: &str, cx: &mut Context<Self>) {
+        // This computer's folder and config: not a remote Host's.
+        if self.remote() {
+            return;
+        }
         let rel = path.to_owned();
         self.bg(
             cx,
@@ -1221,6 +1360,10 @@ impl Workspace {
     /// True: the key was the tree's.
     #[allow(dead_code)]
     pub fn key_disk(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        // This computer's folder and config: not a remote Host's.
+        if self.remote() {
+            return false;
+        }
         let Some(s) = self.disk_state() else {
             return false;
         };
@@ -1261,6 +1404,13 @@ impl Workspace {
 
     /// The count on the page's tab: every store's size.
     pub fn count_disk(&self) -> String {
+        if self.remote() {
+            return self
+                .disk_state()
+                .and_then(|s| s.host.as_ref())
+                .map(|u| size(host_total(u)))
+                .unwrap_or_default();
+        }
         self.disk_state()
             .and_then(|s| s.loaded.as_ref())
             .map(|u| size(stores_total(u)))
@@ -1528,7 +1678,6 @@ impl Workspace {
 
     /// The stores table's rows: work folders, the ledger, the session log, the event log.
     fn disk_stores(&self, s: &State, u: &Loaded, cx: &Context<Self>) -> Vec<AnyElement> {
-        let t = self.tokens;
         let busy = s.busy();
         let mut out = Vec::new();
         let root_flush = u.info.get("").map_or(0, |i| i.flush);
@@ -1588,7 +1737,20 @@ impl Workspace {
                 out.push(self.disk_prune_row(d, rows, cx));
             }
         }
-        if let Some(x) = &u.session_log {
+        out.extend(self.disk_log_rows(u.session_log.as_ref(), u.event_log.as_ref(), cx));
+        out
+    }
+
+    /// The rows of the stores skiffd writes: the session log, then the event log.
+    fn disk_log_rows(
+        &self,
+        session_log: Option<&Store>,
+        event_log: Option<&Store>,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
+        let t = self.tokens;
+        let mut out = Vec::new();
+        if let Some(x) = session_log {
             out.push(self.disk_store_row(
                 tr("disk.sessionLog"),
                 x.bytes,
@@ -1597,7 +1759,7 @@ impl Workspace {
                 None,
             ));
         }
-        if let Some(x) = &u.event_log {
+        if let Some(x) = event_log {
             let mut counts: Vec<String> = x
                 .count
                 .map(|n| many(n, "disk.events"))
@@ -1623,6 +1785,57 @@ impl Workspace {
             );
         }
         out
+    }
+
+    /// A remote Host's page: its head, then its stores. Its file cache is the File cache row.
+    fn page_disk_host(&self, s: &State, cx: &Context<Self>) -> Vec<AnyElement> {
+        let t = self.tokens;
+        let u = s.host.as_ref();
+        let mut rows = vec![
+            self.set_head(
+                tr("settings.tab.disk"),
+                vec![
+                    div()
+                        .flex_none()
+                        .text_size(px(12.))
+                        .text_color(rgb(t.text_3))
+                        .child(u.map(|u| size(host_total(u))).unwrap_or_default())
+                        .into_any_element(),
+                ],
+                cx,
+            ),
+            self.disk_cols(
+                [
+                    tr("disk.colName"),
+                    tr("disk.colSize"),
+                    tr("disk.colKept"),
+                    tr("disk.colCount"),
+                ],
+                false,
+            ),
+        ];
+        if let Some(u) = u {
+            if let Some(cache) = u.cache {
+                rows.push(
+                    self.disk_store_row(
+                        tr("disk.fileCache"),
+                        cache.bytes,
+                        // Kept as text: the Host's cache age is not set here.
+                        div()
+                            .px(px(12.))
+                            .truncate()
+                            .text_color(rgb(t.text_2))
+                            .child(tr("disk.keepAll"))
+                            .into_any_element(),
+                        vec![files(cache.images)],
+                        None,
+                    ),
+                );
+            }
+            rows.extend(self.disk_log_rows(u.session_log.as_ref(), u.event_log.as_ref(), cx));
+        }
+        rows.extend(s.error.iter().map(|e| self.set_error(e)));
+        rows
     }
 
     /// The Folder row on the tree's grid: its path takes the three middle columns.
@@ -1930,6 +2143,9 @@ impl Workspace {
         let Some(s) = self.disk_state() else {
             return vec![self.set_head(tr("settings.tab.disk"), Vec::new(), cx)];
         };
+        if self.remote() {
+            return self.page_disk_host(s, cx);
+        }
         let u = s.loaded.as_ref();
         // While it counts, the head shows the running totals. Then: every store's size.
         let total = match (&s.counting, u) {
