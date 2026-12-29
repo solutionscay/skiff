@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Skiff GPUI
+Exec=skiff-gpui
+TryExec=skiff-gpui
+Icon=skiff-gpui
+StartupWMClass=skiff-gpui
+Terminal=false
+Categories=Development;
