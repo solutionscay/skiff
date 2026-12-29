@@ -225,6 +225,8 @@ pub struct Workspace {
     workspace: Option<workspace::Doc>,
     editing: Option<workspace::Editing>,
     workspace_restored: bool,
+    /// The failed open message and the recent file it can remove.
+    failed_recent: Option<(String, String)>,
     /// A workspace just opened: its saved pick is the project to show.
     workspace_fresh: bool,
     /// The drop under the pointer while a row is in the air, and a drop that
@@ -514,6 +516,7 @@ impl Workspace {
             workspace: None,
             editing: None,
             workspace_restored: false,
+            failed_recent: None,
             workspace_fresh: false,
             fleets_hidden: store::lines("fleets_hidden")
                 .unwrap_or_default()
@@ -840,6 +843,7 @@ impl Workspace {
                 self.agent_pick = agent;
             }
             Update::Projects(mine, theirs, closed) => {
+                self.include_new_projects(&mine);
                 self.closed = closed;
                 if !self.remote() {
                     self.read_icons(cx);
@@ -858,7 +862,7 @@ impl Workspace {
                 if !self.remote() && !self.workspace_restored {
                     self.workspace_restored = true;
                     if let Some(path) = store::get("workspace").map(PathBuf::from) {
-                        self.open_workspace(&path);
+                        self.load_workspace(&path, true);
                     }
                 }
                 if self.current_project().is_none() {

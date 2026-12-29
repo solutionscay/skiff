@@ -37,6 +37,26 @@ pub struct Profile {
     pub selected: Option<String>,
 }
 
+impl Profile {
+    fn shows(&self, p: &Project) -> bool {
+        self.projects.contains(&folder(p))
+            || p.fleet.as_ref().is_some_and(|f| self.fleets.contains(f))
+    }
+
+    /// Keep the view of missing references and projects still in by fleet.
+    fn prune_view(&mut self, before: &[Project]) {
+        let left: Vec<_> = before
+            .iter()
+            .filter(|p| !self.shows(p))
+            .map(folder)
+            .collect();
+        self.folded_projects.retain(|p| !left.contains(p));
+        if self.selected.as_ref().is_some_and(|p| left.contains(p)) {
+            self.selected = None;
+        }
+    }
+}
+
 /// The open workspace: its file and what the file says.
 pub struct Doc {
     pub path: PathBuf,
@@ -279,13 +299,7 @@ impl Workspace {
     /// The project is in the open workspace, by itself or by its fleet.
     /// Always true in All projects.
     pub fn shows(&self, p: &Project) -> bool {
-        let Some(d) = &self.workspace else {
-            return true;
-        };
-        d.profile.projects.contains(&folder(p))
-            || p.fleet
-                .as_ref()
-                .is_some_and(|f| d.profile.fleets.contains(f))
+        self.workspace.as_ref().is_none_or(|d| d.profile.shows(p))
     }
 
     fn listed(&self, p: &Project) -> bool {
@@ -313,7 +327,7 @@ impl Workspace {
             Err(e) if e.starts_with("conflict:") => false,
             Err(e) => {
                 // It says so once. The next change or disk check tries again.
-                if d.failed.is_none() {
+                if d.failed.as_deref().is_none_or(str::is_empty) {
                     self.error = Some(format!("Cannot save {}. {e}", name_of(&d.path)));
                 }
                 d.failed = Some(e);
@@ -522,7 +536,7 @@ impl Workspace {
 
     /// The one short mark beside the workspace's name: what needs a look
     /// first. True: a warning, for a file that is gone or a save that failed.
-    pub fn workspace_mark(&self) -> Option<(String, bool)> {
+    pub fn workspace_mark(&self, missing: usize) -> Option<(String, bool)> {
         let d = self.workspace.as_ref()?;
         if d.missing {
             return Some(("File missing".into(), true));
@@ -530,7 +544,7 @@ impl Workspace {
         if d.failed.is_some() {
             return Some(("Not saved".into(), true));
         }
-        match self.workspace_missing().len() {
+        match missing {
             0 => None,
             n => Some((format!("{n} not found"), false)),
         }
@@ -538,11 +552,29 @@ impl Workspace {
 
     /// Opens a workspace file. A file that cannot be read leaves the view as it is.
     pub fn open_workspace(&mut self, path: &Path) {
+        if self.workspace.as_ref().is_none_or(|d| d.path != path) {
+            self.load_workspace(path, false);
+        }
+    }
+
+    pub(crate) fn load_workspace(&mut self, path: &Path, restoring: bool) {
         if self.local_only("Workspaces") {
             return;
         }
         match read(path) {
-            Err(e) => self.error = Some(format!("Cannot open the workspace. {e}")),
+            Err(e) => {
+                let mut message = format!("Cannot open the workspace. {e}");
+                if restoring {
+                    crate::store::set("workspace", None);
+                    message.push_str(" Skiff shows all projects.");
+                }
+                self.failed_recent = crate::store::lines("workspaces_recent")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .find(|r| Path::new(r) == path)
+                    .map(|r| (message.clone(), r));
+                self.error = Some(message);
+            }
             Ok((profile, rev)) => {
                 self.workspace = Some(Doc {
                     path: path.to_owned(),
@@ -552,7 +584,8 @@ impl Workspace {
                     missing: false,
                     failed: None,
                 });
-                self.workspace_fresh = true;
+                self.reset_workspace_scope();
+                self.workspace_fresh = !restoring;
                 self.workspace_view();
                 crate::store::set("workspace", Some(&path.display().to_string()));
                 let mut recent = crate::store::lines("workspaces_recent").unwrap_or_default();
@@ -565,9 +598,25 @@ impl Workspace {
         }
     }
 
+    pub fn dismiss_fault(&mut self, forget: bool) {
+        if let Some((message, path)) = self.failed_recent.take()
+            && forget
+            && self.error.as_ref() == Some(&message)
+        {
+            let mut recent = crate::store::lines("workspaces_recent").unwrap_or_default();
+            recent.retain(|r| *r != path);
+            crate::store::set("workspaces_recent", Some(&recent.join("\n")));
+        }
+        self.error = None;
+    }
+
     /// Show all projects: the workspace closes.
     pub fn close_workspace(&mut self) {
+        if self.workspace.is_none() {
+            return;
+        }
         self.workspace = None;
+        self.reset_workspace_scope();
         crate::store::set("workspace", None);
     }
 
@@ -578,6 +627,12 @@ impl Workspace {
         } else {
             trim(reference)
         };
+        let before: Vec<_> = self
+            .projects
+            .iter()
+            .filter(|p| self.shows(p))
+            .cloned()
+            .collect();
         self.workspace_edit(|profile| {
             let list = if fleet {
                 &mut profile.fleets
@@ -591,7 +646,42 @@ impl Workspace {
             if fleet && !on {
                 profile.folded_fleets.retain(|x| *x != reference);
             }
+            if !on {
+                profile.prune_view(&before);
+            }
         });
+        if !on {
+            self.workspace_view();
+        }
+    }
+
+    /// Compare with the previous open and closed folders on this Host.
+    /// The first project list arrives before workspace restoration.
+    pub fn include_new_projects(&mut self, projects: &[Project]) {
+        if !self.workspace_restored || self.workspace.is_none() || self.hosts.background {
+            return;
+        }
+        let known: std::collections::HashSet<_> = self
+            .projects
+            .iter()
+            .chain(&self.closed)
+            .map(folder)
+            .collect();
+        let added: Vec<_> = projects
+            .iter()
+            .filter(|p| !self.shows(p))
+            .map(folder)
+            .filter(|path| !known.contains(path))
+            .collect();
+        if !added.is_empty() {
+            self.workspace_edit(|profile| {
+                for path in &added {
+                    if !profile.projects.contains(path) {
+                        profile.projects.push(path.clone());
+                    }
+                }
+            });
+        }
     }
 
     /// A project Skiff just added: in a workspace, it goes in too, so it shows where the person added it.
@@ -691,37 +781,38 @@ impl Workspace {
         })
     }
 
-    /// File › Open recent workspace: the recent files, then Skiff's own.
-    pub fn workspace_entries(&self) -> Vec<Entry> {
-        let open = self.workspace.as_ref().map(|d| d.path.clone());
-        let mut files: Vec<PathBuf> = crate::store::lines("workspaces_recent")
+    /// The status menu and Open recent workspace share one list.
+    fn workspace_paths(&self) -> Vec<PathBuf> {
+        if self.remote() {
+            return Vec::new();
+        }
+        let mut files = list();
+        for path in crate::store::lines("workspaces_recent")
             .unwrap_or_default()
             .into_iter()
             .map(PathBuf::from)
-            .collect();
-        for f in list() {
-            if !files.contains(&f) {
-                files.push(f);
+            .chain(self.workspace.iter().map(|d| d.path.clone()))
+        {
+            if !files.contains(&path) {
+                files.push(path);
             }
         }
-        let mut entries: Vec<Entry> = files
+        files.sort_by_cached_key(|path| name_of(path).to_lowercase());
+        files
+    }
+
+    pub fn workspace_entries(&self) -> Vec<Entry> {
+        let mut entries: Vec<_> = self
+            .workspace_paths()
             .into_iter()
-            .map(|f| {
-                let name = name_of(&f);
-                let is_open = open.as_ref() == Some(&f);
+            .map(|path| {
+                let mut label = name_of(&path);
+                if self.workspace.as_ref().is_some_and(|d| d.path == path) {
+                    label.push_str(" (open)");
+                }
                 Entry::Item(Item {
-                    icon: is_open.then_some("indicators-check"),
-                    disabled: !f.is_file(),
-                    ..item(
-                        "",
-                        &if is_open {
-                            format!("{name} (open)")
-                        } else {
-                            name
-                        },
-                        None,
-                        Act::WorkspaceOpen(f),
-                    )
+                    icon: None,
+                    ..item("", &label, None, Act::WorkspaceOpen(path))
                 })
             })
             .collect();
@@ -732,17 +823,62 @@ impl Workspace {
                 ..item("", "No recent workspaces", None, Act::WorkspaceClose)
             }));
         }
-        // The open workspace's file is gone: write it again.
-        if self.workspace.as_ref().is_some_and(|d| d.missing) {
+        entries
+    }
+
+    pub fn workspace_menu(&mut self, at: gpui::Point<gpui::Pixels>) {
+        let open = self.workspace.as_ref();
+        let mut entries = Vec::new();
+        if open.is_some_and(|d| d.missing) {
+            entries.push(Entry::Head("FILE MISSING".into()));
+            entries.push(Entry::Item(Item {
+                icon: None,
+                ..item("", "Save it again", None, Act::WorkspaceSaveAgain)
+            }));
             entries.push(Entry::Sep);
+        }
+        entries.push(Entry::Head("WORKSPACES".into()));
+        let choice = |label: &str, current: bool, act| {
+            Entry::Item(Item {
+                icon: current.then_some("indicators-check"),
+                ..item("", label, None, act)
+            })
+        };
+        for path in self.workspace_paths() {
+            entries.push(choice(
+                &name_of(&path),
+                open.is_some_and(|d| d.path == path),
+                Act::WorkspaceOpen(path),
+            ));
+        }
+        entries.push(choice("All projects", open.is_none(), Act::WorkspaceClose));
+        entries.push(Entry::Sep);
+        if open.is_some() {
+            let mut label = format!("Edit {}…", self.workspace_name());
+            let lost = self.workspace_missing().len();
+            if lost > 0 {
+                label.push_str(&format!(" ({lost} not found)"));
+            }
             entries.push(Entry::Item(item(
-                "schedule-refresh-cw",
-                "Save it again",
+                "tools-pencil",
+                &label,
                 None,
-                Act::WorkspaceSaveAgain,
+                Act::WorkspaceEdit,
             )));
         }
-        entries
+        entries.push(Entry::Item(item(
+            "indicators-plus",
+            "New workspace…",
+            None,
+            Act::WorkspaceNew,
+        )));
+        entries.push(Entry::Item(item(
+            "documents-folder-open",
+            "Open workspace…",
+            None,
+            Act::WorkspaceChoose,
+        )));
+        self.open_ctx("Workspaces".into(), entries, at, self.project_color(None));
     }
 
     /// File › Open workspace…: the system's file picker.
@@ -819,6 +955,12 @@ impl Workspace {
     pub fn submit_editing(&mut self) {
         let name = self.input_text(NAME).trim().to_owned();
         let missing = self.workspace_missing();
+        let before: Vec<_> = self
+            .projects
+            .iter()
+            .filter(|p| self.shows(p))
+            .cloned()
+            .collect();
         let Some(e) = &mut self.editing else { return };
         if name.is_empty() || name.contains(['/', '\\']) {
             e.error = Some("The name is empty.".into());
@@ -867,6 +1009,7 @@ impl Workspace {
         let apply = move |profile: &mut Profile| {
             profile.fleets = fleets.clone();
             profile.projects = projects.clone();
+            profile.prune_view(&before);
             for (fleet, r) in &gone {
                 if *fleet {
                     profile.folded_fleets.retain(|x| x != r);
@@ -886,6 +1029,7 @@ impl Workspace {
                 }
             }
             self.workspace_edit(apply);
+            self.workspace_view();
             return self.close_editing();
         }
         for (fleet, r) in &removed {

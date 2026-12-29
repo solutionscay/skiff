@@ -243,9 +243,124 @@ impl Workspace {
             )
     }
 
-    /// `#statusbar`: the daemon, the workspace, the counts, then the memory
-    /// and the socket. A narrow window drops the socket first.
-    fn status_bar(&self, window: &Window) -> impl IntoElement {
+    /// The same height offsets both the pane area and its divider hit targets.
+    fn error_height(&self, window: &Window) -> f32 {
+        let Some(message) = &self.error else {
+            return 0.;
+        };
+        let buttons = if self.recent_fault() { 2. } else { 1. };
+        let width = f32::from(window.viewport_size().width) - 16. - buttons * (16. + 144.);
+        let text = message.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut wrapper = window.text_system().line_wrapper(font("Inter"), px(13.));
+        let lines = 1 + wrapper
+            .wrap_line(
+                &[LineFragment::text(&text)],
+                px(width.max(8.)),
+                IndentAdjustment::NoIndent,
+            )
+            .count();
+        (lines as f32 * 18. + 17.).max(40.)
+    }
+
+    fn recent_fault(&self) -> bool {
+        self.failed_recent
+            .as_ref()
+            .is_some_and(|(error, _)| self.error.as_ref() == Some(error))
+    }
+
+    /// ui/alerts.ts keeps the latest fault above the body until dismissed.
+    fn error_band(&self, cx: &Context<Self>) -> Option<Div> {
+        let message = self.error.as_ref()?;
+        let t = self.tokens;
+        let bg = crate::theme::mix(t.bg, t.error, if t.light { 0.1 } else { 0.14 });
+        let hover = crate::theme::mix(t.bg, t.error, if t.light { 0.16 } else { 0.2 });
+        let rule = crate::theme::mix(t.bg, t.error, 0.4);
+        let button = |id: &'static str, label: &'static str, forget: bool| {
+            Button::new(id)
+                .accessibility_label(label)
+                .self_stretch()
+                .flex_none()
+                .w(px(144.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .border_l_1()
+                .border_color(rgb(rule))
+                .cursor_pointer()
+                .text_size(px(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .hover(move |s| s.bg(rgb(hover)))
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.dismiss_fault(forget);
+                    cx.notify();
+                }))
+        };
+        Some(
+            div()
+                .flex_none()
+                .min_h(px(40.))
+                .flex()
+                .items_center()
+                .gap(px(16.))
+                .pl(px(16.))
+                .bg(rgb(bg))
+                .border_b_1()
+                .border_color(rgb(rule))
+                .text_color(rgb(t.error_text))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .py(px(8.))
+                        .line_height(px(18.))
+                        .child(message.split_whitespace().collect::<Vec<_>>().join(" ")),
+                )
+                .when(self.recent_fault(), |d| {
+                    d.child(button("remove-recent", "Remove from recent", true))
+                })
+                .child(button("dismiss-error", "Dismiss", false)),
+        )
+    }
+
+    /// Copy just the pid. A second click restarts the feedback timer.
+    fn pid_copy(&self, pid: i32, window: &mut Window, cx: &mut Context<Self>) -> Button {
+        let t = self.tokens;
+        let timer = window.use_keyed_state(("pid-copy", pid as usize), cx, |_, _| None::<Task<()>>);
+        let copied = timer.read(cx).is_some();
+        let button = Button::new("copy-pid")
+            .accessibility_label(format!("Copy pid {pid}"))
+            .relative()
+            .flex_none()
+            .size(px(20.))
+            .ml(px(-2.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .text_color(rgb(if copied { t.ok } else { t.text_3 }))
+            .when(!copied, |b| b.hover(move |s| s.text_color(rgb(t.text))))
+            .child(svg().path(icons::path("code-copy")).size(px(12.)))
+            .on_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(pid.to_string()));
+                timer.update(cx, |task, cx| {
+                    *task = Some(cx.spawn(async move |timer, cx| {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(1200))
+                            .await;
+                        let _ = timer.update(cx, |task, cx| {
+                            *task = None;
+                            cx.notify();
+                        });
+                    }));
+                    cx.notify();
+                });
+            });
+        self.tip(button, if copied { "Copied" } else { "Copy pid" })
+    }
+
+    /// Drop whole items in the order used by workspace/status.ts.
+    fn status_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let t = self.tokens;
         let count = |st: SessionState| self.screens.iter().filter(|s| s.info.state == st).count();
         let n = self.screens.len();
@@ -275,11 +390,94 @@ impl Workspace {
             Some(mb) => format!("{mb} MB"),
             None => "mem ?".into(),
         };
-        // Whole items only: the socket goes when the bar has no room for it.
-        let used = (daemon.len() + counts.len() + memory.len() + 12) as f32 * 7. + 220.;
-        let room = f32::from(window.viewport_size().width) - used;
-        let fits = socket.chars().count() as f32 * 7.3 <= room;
-        let item = || div().flex().flex_none().items_center().gap(px(6.));
+        let name = self.workspace_name();
+        let missing = self.workspace_missing();
+        let lost = missing.len();
+        let mark = self.workspace_mark(lost);
+        let mut tip = name.clone();
+        if let Some(doc) = &self.workspace {
+            tip = doc.path.display().to_string();
+            if let Some(error) = &doc.failed {
+                tip.push_str(&format!("\n{error}"));
+            }
+            for (fleet, reference, why) in missing {
+                let prefix = if fleet { "fleet " } else { "" };
+                tip.push_str(&format!("\n{prefix}{reference}: {why}"));
+            }
+        }
+        let width = |text: &str, family: &'static str| {
+            let run = TextRun {
+                len: text.len(),
+                font: font(family),
+                color: black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let line =
+                window
+                    .text_system()
+                    .shape_line(text.to_owned().into(), px(12.), &[run], None);
+            f32::from(line.width()).ceil()
+        };
+        let mark_width = mark
+            .as_ref()
+            .map_or(0., |(label, _)| 6. + width(label, "Inter"));
+        let workspace_width = (width(&name, "Inter") + mark_width).min(200.);
+        let pid = self.connection.client.daemon_pid;
+        // Left padding, daemon dot and gap, daemon label, then the first gap.
+        let left = 16. + 7. + 6. + width(&daemon, "Inter") + 20.;
+        let at = point(px(left), window.viewport_size().height - px(24.));
+        // The spacer always has a gap before it. Each optional item adds one gap.
+        let room = f32::from(window.viewport_size().width) - left - workspace_width - 20. - 16.;
+        let room = room - 20. - 13. - 6. - width(&memory, "JetBrains Mono");
+        let show_memory = room >= 0.;
+        let room = room - 20. - width(&counts, "Inter");
+        let show_counts = room >= 0.;
+        let show_socket =
+            room >= 20. + width(&socket, "JetBrains Mono") + if pid.is_some() { 24. } else { 0. };
+        let mut label = format!("Workspace: {name}");
+        if let Some((text, warn)) = &mark {
+            let state = if *warn {
+                text.to_lowercase()
+            } else {
+                format!(
+                    "{lost} reference{} not found",
+                    if lost == 1 { "" } else { "s" }
+                )
+            };
+            label.push_str(&format!(", {state}"));
+        }
+        let switcher = Button::new("ws-status")
+            .accessibility_label(label)
+            .relative()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .max_w(px(200.))
+            .cursor_pointer()
+            .text_color(rgb(t.text_2))
+            .hover(move |s| s.text_color(rgb(t.text)))
+            .child(div().min_w_0().truncate().child(name))
+            .children(mark.map(|(text, warn)| {
+                div()
+                    .flex_none()
+                    .text_color(rgb(if warn { t.waiting_text } else { t.text_3 }))
+                    .child(text)
+            }))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.workspace_menu(at);
+                cx.notify();
+            }));
+        let item = || {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(6.))
+                .whitespace_nowrap()
+        };
         div()
             .h(px(32.))
             .flex_none()
@@ -298,40 +496,30 @@ impl Workspace {
                     .child(div().size(px(7.)).bg(rgb(t.working)))
                     .child(daemon),
             )
-            .child(
-                item()
-                    .text_color(rgb(t.text_2))
-                    .child(self.workspace_name()),
-            )
-            // One short mark beside the name: what needs a look first.
-            .children(self.workspace_mark().map(|(mark, warn)| {
-                item()
-                    .text_color(rgb(if warn { t.waiting_text } else { t.text_2 }))
-                    .child(mark)
-            }))
-            .child(item().child(counts))
-            .when_some(self.error.clone(), |d, e| {
-                d.child(div().truncate().min_w_0().text_color(rgb(t.error)).child(e))
-            })
+            .child(self.tip(switcher, tip))
+            .when(show_counts, |d| d.child(item().child(counts)))
             .child(div().flex_1())
-            .child(
-                item()
-                    .font_family("JetBrains Mono")
-                    .text_color(rgb(t.text_dim))
-                    .child(
-                        svg()
-                            .path(icons::path("memory"))
-                            .size(px(13.))
-                            .text_color(rgb(t.text_dim)),
-                    )
-                    .child(memory),
-            )
-            .when(fits, |d| {
+            .when(show_memory, |d| {
                 d.child(
                     item()
                         .font_family("JetBrains Mono")
                         .text_color(rgb(t.text_dim))
-                        .child(socket),
+                        .child(
+                            svg()
+                                .path(icons::path("memory"))
+                                .size(px(13.))
+                                .text_color(rgb(t.text_dim)),
+                        )
+                        .child(memory),
+                )
+            })
+            .when(show_socket, |d| {
+                d.child(
+                    item()
+                        .font_family("JetBrains Mono")
+                        .text_color(rgb(t.text_dim))
+                        .child(socket)
+                        .when_some(pid, |d, pid| d.child(self.pid_copy(pid, window, cx))),
                 )
             })
     }
@@ -1486,7 +1674,7 @@ impl Workspace {
             f32::from(v.height),
         );
         // The window's own title bar stays in every mode.
-        let h = h - self.title_h();
+        let h = h - self.title_h() - self.error_height(window);
         if self.modes_on() {
             (w, h.max(0.))
         } else {
@@ -1685,6 +1873,7 @@ impl Render for Workspace {
                         px(self.title_h() + 48. + self.menu_bar_height()),
                     )
                 };
+                let origin = origin + point(px(0.), px(self.error_height(window)));
                 let at = Bounds::new(origin, size(px(w), px(h)));
                 self.layout(&g.layout.clone(), "", at, cx)
             }
@@ -1705,6 +1894,7 @@ impl Render for Workspace {
                         px(self.title_h() + 48. + self.menu_bar_height()),
                     )
                 };
+                let origin = origin + point(px(0.), px(self.error_height(window)));
                 let room = size(px(w.max(0.)), px(h));
                 self.layout(&split, "", Bounds::new(origin, room), cx)
             }
@@ -1836,6 +2026,7 @@ impl Render for Workspace {
             .when(chrome || self.mission.open, |d| {
                 d.child(self.top_bar(window, cx))
             })
+            .children(self.error_band(cx))
             .child(
                 div()
                     .flex()
@@ -1878,7 +2069,7 @@ impl Render for Workspace {
                     // Mission control covers them too, under the top bar.
                     .children(mission),
             )
-            .when(chrome, |d| d.child(self.status_bar(window)))
+            .when(chrome, |d| d.child(self.status_bar(window, cx)))
             // The color picker of Custom color… is over Avatar….
             .children(avatar)
             .children(prompt)

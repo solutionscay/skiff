@@ -77,6 +77,7 @@ host_fields! {
     workspace: Option<workspace::Doc> = Default::default(),
     editing: Option<workspace::Editing> = Default::default(),
     workspace_restored: bool = true,
+    failed_recent: Option<(String, String)> = None,
     workspace_fresh: bool = Default::default(),
     tree_drop: Option<drag::TreeDrop> = Default::default(),
     pending_drop: Option<(Vec<String>, drag::TreeDrop)> = Default::default(),

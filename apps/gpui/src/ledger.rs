@@ -1374,6 +1374,11 @@ impl Workspace {
         );
     }
 
+    /// A workspace switch starts with that workspace's work.
+    pub(crate) fn reset_workspace_scope(&mut self) {
+        self.ledger.all_work = false;
+    }
+
     fn toggle_all_work(&mut self) {
         self.ledger.all_work = !self.ledger.all_work;
         store::set(ALL_KEY, Some(if self.ledger.all_work { "1" } else { "0" }));
