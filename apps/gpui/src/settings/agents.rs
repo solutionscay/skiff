@@ -161,9 +161,6 @@ impl Workspace {
     }
 
     fn edit_agents(&mut self, edit: AgentEdit) {
-        if self.live() {
-            return;
-        }
         if let Some(s) = &mut self.settings {
             s.error = None;
         }
@@ -190,9 +187,6 @@ impl Workspace {
     /// Change… and Choose…: the program comes from the system's file picker.
     /// Add agent… takes the file's name as the agent's name.
     fn pick_program(&mut self, agent: Option<String>, cx: &mut Context<Self>) {
-        if self.live() {
-            return;
-        }
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -299,25 +293,18 @@ impl Workspace {
     fn agent_row(&self, a: &AgentInfo, window: &Window, cx: &Context<Self>) -> AnyElement {
         let t = self.tokens;
         let id = a.id.clone();
-        let live = self.live();
         let toggle_id = id.clone();
         let switch = self
             .set_switch(
                 format!("agent-on:{id}"),
                 a.enabled,
-                (a.installed && !live).then(
-                    || -> Box<dyn Fn(&mut Self, bool, &mut Context<Self>)> {
-                        Box::new(move |this, _, _| this.toggle_agent(&toggle_id))
-                    },
-                ),
+                (a.installed).then(|| -> Box<dyn Fn(&mut Self, bool, &mut Context<Self>)> {
+                    Box::new(move |this, _, _| this.toggle_agent(&toggle_id))
+                }),
                 cx,
             )
             .into_any_element();
-        let name = if live {
-            self.cell_text(a.id.clone())
-        } else {
-            self.set_name_field(&format!("set.agents.name.{id}"), window, cx)
-        };
+        let name = self.set_name_field(&format!("set.agents.name.{id}"), window, cx);
         let program = a
             .path
             .clone()
@@ -350,25 +337,23 @@ impl Workspace {
                     .text_color(rgb(t.text_2))
                     .child(program),
             )
-            .when(!live, |d| {
-                d.child(self.set_btn(
-                    format!("agent-prog:{id}"),
-                    if a.installed {
-                        "Change…"
-                    } else {
-                        "Choose…"
-                    },
-                    Btn::Std,
-                    Some(Self::press(cx, move |this, _, _, cx| {
-                        this.pick_program(Some(change_id.clone()), cx);
-                        cx.notify();
-                    })),
-                    cx,
-                ))
-            })
+            .child(self.set_btn(
+                format!("agent-prog:{id}"),
+                if a.installed {
+                    "Change…"
+                } else {
+                    "Choose…"
+                },
+                Btn::Std,
+                Some(Self::press(cx, move |this, _, _, cx| {
+                    this.pick_program(Some(change_id.clone()), cx);
+                    cx.notify();
+                })),
+                cx,
+            ))
             .into_any_element();
         let (skip, rest) = split_flags(a);
-        let can_pick = !a.skip_approvals.is_empty() && a.installed && !live;
+        let can_pick = !a.skip_approvals.is_empty() && a.installed;
         let flags = if !a.skip_approvals.is_empty() {
             let options = if can_pick {
                 vec![
@@ -401,7 +386,7 @@ impl Workspace {
             self.cell_none()
         };
         let remove_id = id.clone();
-        let kept = a.used_by.is_some() || live;
+        let kept = a.used_by.is_some();
         let status = div()
             .size_full()
             .flex()
@@ -491,13 +476,11 @@ impl Workspace {
 
     pub fn page_agents(&self, window: &Window, cx: &Context<Self>) -> Vec<AnyElement> {
         let agents: &[AgentInfo] = self.agents.as_deref().unwrap_or_default();
-        let live = self.live();
         let mut acts = Vec::new();
         // Only a removed default can come back.
-        if !live
-            && DEFAULT_AGENTS
-                .iter()
-                .any(|d| !agents.iter().any(|a| a.id == *d))
+        if DEFAULT_AGENTS
+            .iter()
+            .any(|d| !agents.iter().any(|a| a.id == *d))
         {
             acts.push(
                 self.set_btn(
@@ -513,21 +496,19 @@ impl Workspace {
                 .into_any_element(),
             );
         }
-        if !live {
-            acts.push(
-                self.set_btn(
-                    "agents-add",
-                    "Add agent…",
-                    Btn::Go,
-                    Some(Self::press(cx, |this, _, _, cx| {
-                        this.pick_program(None, cx);
-                        cx.notify();
-                    })),
-                    cx,
-                )
-                .into_any_element(),
-            );
-        }
+        acts.push(
+            self.set_btn(
+                "agents-add",
+                "Add agent…",
+                Btn::Go,
+                Some(Self::press(cx, |this, _, _, cx| {
+                    this.pick_program(None, cx);
+                    cx.notify();
+                })),
+                cx,
+            )
+            .into_any_element(),
+        );
         let mut rows = vec![
             self.set_head("Agents", acts, cx),
             self.set_cols(&[

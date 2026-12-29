@@ -1253,7 +1253,7 @@ impl Workspace {
         let Some(p) = self.projects.iter().find(|p| p.name == project) else {
             return;
         };
-        if self.live() || p.background.is_none() {
+        if self.remote() || p.background.is_none() {
             return;
         }
         self.ctx = None;
@@ -1329,7 +1329,7 @@ impl Workspace {
 
     /// `pickProjectColor`: the picker for a project's accent.
     pub fn open_color(&mut self, project: &str) {
-        if self.live() {
+        if self.remote() {
             return;
         }
         let Some(p) = self.projects.iter().find(|p| p.name == project) else {

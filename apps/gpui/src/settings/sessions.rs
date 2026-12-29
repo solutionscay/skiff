@@ -630,7 +630,7 @@ impl Workspace {
 
     /// The Abandon Ship dialog said yes: the sessions of `value` end.
     pub fn pick_sessions(&mut self, key: &str, value: &str, cx: &mut Context<Self>) {
-        if key != SINK || self.live() {
+        if key != SINK {
             return;
         }
         let ids: Vec<String> = value
@@ -654,7 +654,7 @@ impl Workspace {
 
     /// Sink: asks with the Abandon Ship dialog. `picked`: each selected session's id and name.
     fn ses_ask_sink(&mut self, picked: &[(String, String)]) {
-        if self.live() || picked.is_empty() {
+        if picked.is_empty() {
             return;
         }
         let n = picked.len();
@@ -694,9 +694,7 @@ impl Workspace {
     ) {
         self.close_settings(window, cx);
         self.run(Act::Show(id.to_owned()), window, cx);
-        if let Some(name) = closed
-            && !self.live()
-        {
+        if let Some(name) = closed {
             let project = name.clone();
             self.bg(
                 cx,
@@ -722,7 +720,6 @@ impl Workspace {
         let Some(state) = self.settings.as_ref().map(|s| &s.sessions) else {
             return page;
         };
-        let live = self.live();
         let sort = SORT.lock().ok().and_then(|s| *s);
         let now = now_ms();
         let mut rows: Vec<Row> = state
@@ -776,7 +773,7 @@ impl Workspace {
                 "ses-sink",
                 word,
                 Btn::Danger,
-                (n > 0 && !live).then(|| {
+                (n > 0).then(|| {
                     Self::press(cx, move |this, _, _, cx| {
                         this.ses_ask_sink(&picked);
                         cx.notify();

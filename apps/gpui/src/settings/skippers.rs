@@ -502,9 +502,6 @@ impl Workspace {
 
     /// Saves one edit, then reads the page again.
     fn skp_save(&mut self, edit: Edit, cx: &mut Context<Self>) {
-        if self.live() {
-            return self.skp_fields();
-        }
         if let Some(state) = self.skp_mut() {
             state.error = None;
         }
@@ -602,9 +599,6 @@ impl Workspace {
 
     /// Add Skipper…: the Skipper gets its own agent row.
     fn skp_add(&mut self, scope: String, cx: &mut Context<Self>) {
-        if self.live() {
-            return;
-        }
         self.bg(
             cx,
             move || {
@@ -631,9 +625,6 @@ impl Workspace {
     /// Edit: the file opens as Open with › Text files says. A missing file is
     /// written from the template first.
     fn skp_edit(&mut self, scope: Scope, cx: &mut Context<Self>) {
-        if self.live() {
-            return;
-        }
         let file = scope.file();
         if let Some(state) = self.skp_mut() {
             state.file_errors.remove(&file);
@@ -674,9 +665,6 @@ impl Workspace {
 
     /// Reset…: asks, with the file's date and size.
     fn skp_ask_reset(&mut self, f: &FileStatus) {
-        if self.live() {
-            return;
-        }
         let base = f.file.rsplit('/').next().unwrap_or(&f.file);
         let who = match &f.scope {
             Scope::Skipper => "Every Skipper reads".to_owned(),
@@ -696,9 +684,6 @@ impl Workspace {
 
     /// The template again. The old file goes to `<name>.bak`.
     fn skp_reset(&mut self, scope: Scope, cx: &mut Context<Self>) {
-        if self.live() {
-            return;
-        }
         let file = scope.file();
         if let Some(state) = self.skp_mut() {
             state.file_errors.remove(&file);
@@ -724,9 +709,6 @@ impl Workspace {
 
     /// Remove… on one row: the dialog names the Skipper and what goes.
     fn skp_ask_remove(&mut self, scope: &str, edited: bool, word: &str) {
-        if self.live() {
-            return;
-        }
         let mut body = "Removes its face, agent, model and instructions.".to_owned();
         if edited {
             body.push_str(" The instructions have edits: they are lost.");
@@ -741,9 +723,6 @@ impl Workspace {
 
     /// Remove… on the band: the ages to pick from, each with its count.
     fn skp_remove_menu(&mut self, at: Point<Pixels>) {
-        if self.live() {
-            return;
-        }
         let rows = self.skp().and_then(|s| s.rows.clone()).unwrap_or_default();
         let now = now_ms();
         let counts: Vec<usize> = AGES.iter().map(|age| goes(&rows, age, now).len()).collect();
@@ -776,9 +755,6 @@ impl Workspace {
 
     /// The dialog of the bulk Remove at `age`: each Skipper that goes, and what goes.
     fn skp_ask_many(&mut self, age: &str) {
-        if self.live() {
-            return;
-        }
         let Some(state) = self.skp() else { return };
         let word = state
             .set
@@ -818,9 +794,6 @@ impl Workspace {
     /// Remove: the setups of `scopes`. The line says how many went, and each
     /// refusal has its own line.
     fn skp_remove(&mut self, scopes: Vec<String>, cx: &mut Context<Self>) {
-        if self.live() {
-            return;
-        }
         if let Some(state) = self.skp_mut() {
             state.errors.clear();
             state.line = None;
@@ -920,26 +893,8 @@ impl Workspace {
     }
 
     /// A name field beside a face: words until it has the keys. `hint`: the default name.
-    fn skp_name(
-        &self,
-        key: &str,
-        hint: &str,
-        value: &str,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> AnyElement {
+    fn skp_name(&self, key: &str, hint: &str, window: &Window, cx: &Context<Self>) -> AnyElement {
         let t = self.tokens;
-        if self.live() {
-            return div()
-                .flex_1()
-                .min_w_0()
-                .px(px(4.))
-                .truncate()
-                .font_weight(FontWeight::MEDIUM)
-                .when(value.is_empty(), |d| d.text_color(rgb(t.text_dim)))
-                .child(if value.is_empty() { hint } else { value }.to_owned())
-                .into_any_element();
-        }
         let look = Look {
             mono: false,
             size: 13.,
@@ -972,7 +927,6 @@ impl Workspace {
         &self,
         key: &str,
         agent: Option<&AgentInfo>,
-        value: Option<&str>,
         hint: &str,
         window: &Window,
         cx: &Context<Self>,
@@ -989,18 +943,6 @@ impl Workspace {
                     ""
                 })
                 .into_any_element();
-        }
-        if self.live() {
-            return match value.filter(|v| !v.is_empty()) {
-                Some(v) => self.cell_mono(v),
-                None => div()
-                    .px(px(12.))
-                    .truncate()
-                    .font_family("JetBrains Mono")
-                    .text_color(rgb(t.text_dim))
-                    .child(hint.to_owned())
-                    .into_any_element(),
-            };
         }
         self.set_field(key, hint, true, window, cx)
     }
@@ -1126,7 +1068,6 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
         let t = self.tokens;
-        let live = self.live();
         let who = div()
             .size_full()
             .flex()
@@ -1164,7 +1105,7 @@ impl Workspace {
             }
             (Some(o), None) => format!("{} (gone)", o.agent),
         };
-        let options = if live || d.choices.is_empty() {
+        let options = if d.choices.is_empty() {
             Vec::new()
         } else {
             entries(&d.choices, Some("Same as all".to_owned()))
@@ -1180,18 +1121,10 @@ impl Workspace {
         );
         let key = format!("{KEY}m.{scope}");
         let model = match own {
-            Some(o) => self.skp_model(
-                &key,
-                own_agent,
-                o.model.as_deref(),
-                "agent's default",
-                window,
-                cx,
-            ),
+            Some(_) => self.skp_model(&key, own_agent, "agent's default", window, cx),
             None => self.skp_model(
                 &key,
                 d.shared,
-                None,
                 d.set.project_model.as_deref().unwrap_or("agent's default"),
                 window,
                 cx,
@@ -1338,7 +1271,6 @@ impl Workspace {
             }
             return out;
         };
-        let live = self.live();
         let agents = self.skp_agents();
         // Enabled agents and the person's own.
         let choices: Vec<&AgentInfo> = agents.iter().filter(|a| a.enabled || a.custom).collect();
@@ -1377,38 +1309,27 @@ impl Workspace {
                 vec![
                     self.skp_who(
                         self.face(None, 28.),
-                        self.skp_name(
-                            &format!("{KEY}name"),
-                            skipper::DEFAULT_NAME,
-                            set.name.as_deref().unwrap_or_default(),
-                            window,
-                            cx,
-                        ),
+                        self.skp_name(&format!("{KEY}name"), skipper::DEFAULT_NAME, window, cx),
                     ),
                     self.set_picker(
                         &format!("{KEY}agent"),
                         &format!("{}'s agent", self.main_name),
                         &chosen.map_or_else(|| "No agent is on".to_owned(), label),
                         false,
-                        if live {
-                            Vec::new()
-                        } else {
-                            entries(&choices, None)
-                        },
+                        { entries(&choices, None) },
                         chosen.map_or("", |a| a.id.as_str()),
                         cx,
                     ),
                     self.skp_model(
                         &format!("{KEY}model"),
                         chosen,
-                        set.model.as_deref(),
                         "agent's default",
                         window,
                         cx,
                     ),
                     self.skp_used(if admiral_runs { "Running" } else { "" }, false),
                     self.skp_file(admin_file),
-                    self.skp_acts(admin_file, !live, None, cx),
+                    self.skp_acts(admin_file, true, None, cx),
                 ],
             )
             .into_any_element(),
@@ -1418,7 +1339,7 @@ impl Workspace {
         // Continue on restore: the Admiral's. The line it runs, and the switch. A custom agent has no line: off.
         let line = chosen.and_then(|a| skipper::continue_line(&a.id, &a.command));
         let on = line.is_some() && set.continue_on_restore;
-        let can_switch = line.is_some() && !live;
+        let can_switch = line.is_some();
         let words = match (&line, chosen) {
             (Some(line), _) => line.clone(),
             (None, Some(a)) => format!("{} has no continue command.", a.id),
@@ -1462,7 +1383,7 @@ impl Workspace {
         // The band, with Add Skipper… for the open projects and fleets whose Skipper has no row.
         let fallback = fallback(state, &self.avatars);
         let mut acts = Vec::new();
-        if let Some(list) = list.filter(|_| !live) {
+        if let Some(list) = list {
             let open: Vec<_> = self.projects.iter().filter(|p| p.error.is_none()).collect();
             let mut free: Vec<String> = Vec::new();
             for fleet in open.iter().filter_map(|p| p.fleet.as_deref()) {
@@ -1517,31 +1438,20 @@ impl Workspace {
                             .text_color(rgb(t.text_3))
                             .child("all")
                             .into_any_element(),
-                        self.skp_name(
-                            &format!("{KEY}word"),
-                            "Skipper",
-                            set.skipper_name.as_deref().unwrap_or_default(),
-                            window,
-                            cx,
-                        ),
+                        self.skp_name(&format!("{KEY}word"), "Skipper", window, cx),
                     ),
                     self.set_picker(
                         &format!("{KEY}pagent"),
                         "Project and fleet Skippers' agent",
                         &own.map_or_else(|| same.clone(), label),
                         false,
-                        if live {
-                            Vec::new()
-                        } else {
-                            entries(&choices, Some(same.clone()))
-                        },
+                        { entries(&choices, Some(same.clone())) },
                         own.map_or("", |a| a.id.as_str()),
                         cx,
                     ),
                     self.skp_model(
                         &format!("{KEY}pmodel"),
                         shared,
-                        set.project_model.as_deref(),
                         "agent's default",
                         window,
                         cx,
@@ -1574,7 +1484,7 @@ impl Workspace {
                         scope,
                         file_of(&state.files, Some(scope)),
                         (String::new(), false),
-                        !live,
+                        true,
                         None,
                         None,
                         window,
@@ -1593,7 +1503,7 @@ impl Workspace {
                         &r.scope,
                         Some(&f),
                         ("Running".to_owned(), false),
-                        !live,
+                        true,
                         None,
                         None,
                         window,
@@ -1604,7 +1514,7 @@ impl Workspace {
                 let mut idle: Vec<&Row> = list.iter().filter(|r| !r.running).collect();
                 idle.sort_by(|a, b| b.last_used.unwrap_or(0).cmp(&a.last_used.unwrap_or(0)));
                 if !idle.is_empty() {
-                    let can_remove = !live && idle.iter().any(|r| removable(r));
+                    let can_remove = idle.iter().any(|r| removable(r));
                     out.push(self.skp_fold(idle.len(), state.open, state.open && can_remove, cx));
                 }
                 if state.open && !idle.is_empty() {
@@ -1625,7 +1535,7 @@ impl Workspace {
                             last_used(last, now)
                         };
                         let old = last.is_some_and(|u| now.saturating_sub(u) > 60 * DAY);
-                        let end = if removable(r) && !live {
+                        let end = if removable(r) {
                             let (scope, edited, word) =
                                 (r.scope.clone(), r.status == "edited", d.word.clone());
                             self.stop_btn(
@@ -1660,7 +1570,7 @@ impl Workspace {
                             &r.scope,
                             Some(&f),
                             (words, old),
-                            !live && r.project != "gone",
+                            r.project != "gone",
                             mark,
                             Some(end),
                             window,

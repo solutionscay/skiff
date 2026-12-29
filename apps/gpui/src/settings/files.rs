@@ -344,19 +344,14 @@ impl Workspace {
         self.load_files(cx);
     }
 
-    /// Reads the library again. Live mode makes no folder.
+    /// Reads the library again.
     fn load_files(&mut self, cx: &mut Context<Self>) {
-        let live = self.live();
         self.bg(
             cx,
             move || {
                 let cfg = config::load().unwrap_or_default();
                 let limit = cfg.skiff_agent.cache_max_mb();
-                let dir = if live {
-                    cache::dir(&cfg)
-                } else {
-                    cache::ensure(&cfg)
-                };
+                let dir = cache::ensure(&cfg);
                 let list = dir.map(|d| cache::list(&d)).map_err(|e| format!("{e:#}"));
                 (limit, list)
             },
@@ -384,9 +379,6 @@ impl Workspace {
 
     /// A pick of a size limit, or the Delete that the person confirmed.
     pub fn pick_files(&mut self, key: &str, value: &str, cx: &mut Context<Self>) {
-        if self.live() {
-            return;
-        }
         if key == DELETE {
             return self.files_delete_now(cx);
         }
@@ -686,9 +678,6 @@ impl Workspace {
 
     /// Open: each selected file opens in its app.
     fn files_open(&mut self, cx: &mut Context<Self>) {
-        if self.live() {
-            return;
-        }
         let paths: Vec<PathBuf> = self
             .files_picked()
             .iter()
@@ -734,7 +723,7 @@ impl Workspace {
     /// Insert: Settings closes, the paths go into the pane as a paste, and
     /// the files go to the top of the library with that session.
     fn files_insert(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.live() || self.local_only("The files") {
+        if self.local_only("The files") {
             return;
         }
         let Some(at) = self.files_target() else {
@@ -792,9 +781,6 @@ impl Workspace {
 
     /// Pin, or Unpin when every selected file is pinned.
     fn files_pin(&mut self, cx: &mut Context<Self>) {
-        if self.live() {
-            return;
-        }
         let sel = self.files_picked();
         if sel.is_empty() {
             return;
@@ -813,9 +799,6 @@ impl Workspace {
 
     /// Delete: one file goes at once. Two or more ask first.
     fn files_delete(&mut self, cx: &mut Context<Self>) {
-        if self.live() {
-            return;
-        }
         let sel = self.files_picked();
         if sel.len() < 2 {
             return self.files_delete_now(cx);
@@ -910,7 +893,6 @@ impl Workspace {
     /// `.img-tools`: the search, the count, then the actions on the selection.
     fn files_tools(&self, shown: usize, window: &Window, cx: &Context<Self>) -> AnyElement {
         let t = self.tokens;
-        let live = self.live();
         let Some(st) = self.gallery() else {
             return div().into_any_element();
         };
@@ -973,7 +955,7 @@ impl Workspace {
         };
         let unpin = !none && picked.iter().all(|i| i.entry.pinned);
         let word = |w: &str| div().child(w.to_owned()).into_any_element();
-        let can_edit = !none && !live;
+        let can_edit = !none;
         let can_insert = can_edit && self.files_target().is_some();
         div()
             .h(px(40.))
@@ -1344,8 +1326,8 @@ impl Workspace {
             values.push(mb);
             values.sort_unstable();
         }
-        // Not read yet, or live mode: the picker does not open.
-        let options: Vec<(String, String)> = if mb.is_some() && !self.live() {
+        // Not read yet: the picker does not open.
+        let options: Vec<(String, String)> = if mb.is_some() {
             values
                 .into_iter()
                 .map(|n| (n.to_string(), mb_text(n)))

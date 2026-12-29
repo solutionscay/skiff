@@ -630,20 +630,15 @@ fn ledger_row(file: &Path, days: u32) -> Option<LedgerRow> {
     })
 }
 
-/// Counts the folder and reads the ledger's row. `make`: the folder is made when it is missing.
+/// Counts the folder and reads the ledger row.
 fn load(
     sessions: Option<Vec<SessionInfo>>,
     session_log: Option<Store>,
     event_log: Option<Store>,
     run: &Run,
-    make: bool,
 ) -> anyhow::Result<Loaded> {
     let cfg = config::load()?;
-    let folder = if make {
-        skipper::make_folder(&cfg)?
-    } else {
-        skipper::folder(&cfg)?
-    };
+    let folder = skipper::make_folder(&cfg)?;
     let cache = skipper::cache_dir(&cfg)?;
     let ledger_file = ledger::path()?;
     let _ = run.shown.set(tilde(&folder));
@@ -843,8 +838,6 @@ impl Workspace {
     /// does. A count that runs is not started again. `keep_error`: the error
     /// line of the flush before it stays.
     fn disk_count(&mut self, keep_error: bool, cx: &mut Context<Self>) {
-        // A read-only client makes no folder.
-        let make = !self.live();
         let Some(s) = self.disk_state_mut() else {
             return;
         };
@@ -870,8 +863,8 @@ impl Workspace {
                     reserve: x.reserve,
                     days: x.days,
                 });
-                let loaded = load(sessions, session_log, event_log, &run, make)
-                    .map_err(|e| format!("{e:#}"));
+                let loaded =
+                    load(sessions, session_log, event_log, &run).map_err(|e| format!("{e:#}"));
                 (loaded, folder_row())
             },
             move |this, (loaded, folder): (Result<Loaded, String>, Option<FolderRow>), _| {
@@ -935,9 +928,6 @@ impl Workspace {
 
     /// A pick in a Kept picker or in the Prune's age picker, or the Remove of the flush dialog.
     pub fn pick_disk(&mut self, key: &str, value: &str, cx: &mut Context<Self>) {
-        if self.live() {
-            return;
-        }
         match key {
             K_FLUSH => self.disk_flush(value, cx),
             K_PRUNE_AGE => {
@@ -996,9 +986,6 @@ impl Workspace {
 
     /// Flush on a row: the dialog says what goes and what stays, by reason.
     fn disk_ask_flush(&mut self, path: &str) {
-        if self.live() {
-            return;
-        }
         let Some(s) = self.disk_state_mut() else {
             return;
         };
@@ -1107,9 +1094,6 @@ impl Workspace {
 
     /// Opens the ledger's Prune under its row at `d` days, and counts what it takes.
     fn disk_prune_open(&mut self, d: u32, cx: &mut Context<Self>) {
-        if self.live() {
-            return;
-        }
         let Some(s) = self.disk_state_mut() else {
             return;
         };
@@ -1140,9 +1124,6 @@ impl Workspace {
 
     /// Prune: the rows of the closed work at the age go. The line says how many went.
     fn disk_prune_run(&mut self, cx: &mut Context<Self>) {
-        if self.live() {
-            return;
-        }
         let Some(s) = self.disk_state_mut() else {
             return;
         };
@@ -1427,7 +1408,7 @@ impl Workspace {
         }
     }
 
-    /// A Kept picker. A read-only client shows the age as words.
+    /// A Kept picker.
     fn disk_days_picker(
         &self,
         key: &str,
@@ -1443,11 +1424,7 @@ impl Workspace {
             K_LOG => "Session log: kept",
             _ => "Prune: closed more than",
         };
-        let options = if self.live() {
-            Vec::new()
-        } else {
-            day_options(value, choices, keep_all)
-        };
+        let options = day_options(value, choices, keep_all);
         self.set_picker(
             key,
             label,
@@ -1576,11 +1553,10 @@ impl Workspace {
     /// The stores table's rows: work folders, the ledger, the session log, the event log.
     fn disk_stores(&self, s: &State, u: &Loaded, cx: &Context<Self>) -> Vec<AnyElement> {
         let t = self.tokens;
-        let live = self.live();
         let busy = s.busy();
         let mut out = Vec::new();
         let root_flush = u.info.get("").map_or(0, |i| i.flush);
-        let flush = (root_flush > 0 && !live).then(|| {
+        let flush = (root_flush > 0).then(|| {
             self.disk_quiet_btn(
                 "disk-flush-all".to_owned(),
                 "Flush…",
@@ -1606,7 +1582,7 @@ impl Workspace {
         ));
         if let Some(l) = &u.ledger {
             let can_prune = !busy && s.confirm.is_none();
-            let prune = (l.closed > 0 && l.error.is_none() && !live).then(|| {
+            let prune = (l.closed > 0 && l.error.is_none()).then(|| {
                 self.disk_quiet_btn(
                     "disk-prune".to_owned(),
                     "Prune…",
@@ -1767,7 +1743,6 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> AnyElement {
         let t = self.tokens;
-        let live = self.live();
         let busy = s.busy();
         let path = n.path.clone();
         let root = path.is_empty();
@@ -1867,24 +1842,22 @@ impl Workspace {
 
         let mut acts: Vec<AnyElement> = Vec::new();
         if flush > 0 {
-            if !live {
-                let ask = path.clone();
-                acts.push(
-                    self.disk_quiet_btn(
-                        format!("disk-flush:{path}"),
-                        "Flush…",
-                        (!busy).then(|| {
-                            Self::press(cx, move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.disk_ask_flush(&ask);
-                                cx.notify();
-                            })
-                        }),
-                        cx,
-                    )
-                    .into_any_element(),
-                );
-            }
+            let ask = path.clone();
+            acts.push(
+                self.disk_quiet_btn(
+                    format!("disk-flush:{path}"),
+                    "Flush…",
+                    (!busy).then(|| {
+                        Self::press(cx, move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.disk_ask_flush(&ask);
+                            cx.notify();
+                        })
+                    }),
+                    cx,
+                )
+                .into_any_element(),
+            );
         } else {
             acts.push(
                 div()

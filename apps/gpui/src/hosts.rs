@@ -159,11 +159,7 @@ impl State {
             error: None,
             file: known::path(),
             options,
-            local: (
-                launch.socket.clone(),
-                launch.inventory.clone(),
-                launch.mode,
-            ),
+            local: (launch.socket.clone(), launch.inventory.clone(), launch.mode),
             started: launch.started.is_some(),
         }
     }
@@ -242,11 +238,11 @@ impl Workspace {
     pub fn folder_of_host(&self, cwd: &std::path::Path) -> bool {
         !self.remote()
             || self.screens.iter().any(|s| s.info.cwd == cwd)
-            || self
-                .connection
-                .groups
-                .iter()
-                .any(|g| g.cwd.as_ref().is_some_and(|c| std::path::Path::new(c) == cwd))
+            || self.connection.groups.iter().any(|g| {
+                g.cwd
+                    .as_ref()
+                    .is_some_and(|c| std::path::Path::new(c) == cwd)
+            })
     }
 
     /// This computer's label: "This computer (thr0w-deb)".
@@ -297,10 +293,7 @@ impl Workspace {
         };
         if gone(&self.hosts.shown) || self.hosts.attempt.as_ref().is_some_and(|a| gone(&a.to)) {
             self.host_pick(None, cx);
-        } else if first
-            && self.hosts.local.2 != Mode::Live
-            && let Some(id) = file.selected.filter(|id| self.hosts.find(id).is_some())
-        {
+        } else if first && let Some(id) = file.selected.filter(|id| self.hosts.find(id).is_some()) {
             self.host_pick(Some(id), cx);
         }
         cx.notify();
@@ -319,10 +312,6 @@ impl Workspace {
 
     /// Shows another Host in this window, once it answers. `None`: this computer.
     pub fn host_pick(&mut self, to: Option<String>, cx: &mut Context<Self>) {
-        // Live mode only watches the running Skiff's daemon.
-        if self.hosts.local.2 == Mode::Live {
-            return;
-        }
         if self.hosts.up(to.as_deref()) {
             // The Host is shown: a try for another one ends.
             self.hosts.attempt = None;
@@ -477,7 +466,12 @@ impl Workspace {
                 if let Some(id) = &to {
                     self.host_note(id, |m| m.ok = Some(false));
                 }
-                if self.hosts.attempt.as_ref().is_some_and(|a| a.next.is_some()) {
+                if self
+                    .hosts
+                    .attempt
+                    .as_ref()
+                    .is_some_and(|a| a.next.is_some())
+                {
                     cx.spawn(async move |this, cx| {
                         cx.background_executor().timer(wait).await;
                         let _ = this.update(cx, |view, cx| {
@@ -586,21 +580,21 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The link to the shown remote Host ended. The window keeps the Host and
+    /// The link to the shown Host ended. The window keeps the Host and
     /// tries it again: 1 s, then twice as long each time, up to 30 s.
     pub fn host_lost(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.hosts.shown.clone() else {
-            return;
-        };
+        let shown = self.hosts.shown.clone();
         if self.hosts.down {
             return;
         }
         self.hosts.down = true;
-        self.host_note(&id, |m| m.ok = Some(false));
-        self.error = Some(format!("The link to {} ended.", self.host_label(Some(&id))));
+        if let Some(id) = &shown {
+            self.host_note(id, |m| m.ok = Some(false));
+        }
+        self.error = Some(format!("The link to {} ended.", self.host_label(shown.as_deref())));
         // A try for another Host stays: the person picked it.
         if self.hosts.attempt.is_none() {
-            self.host_pick(Some(id), cx);
+            self.host_pick(shown, cx);
         }
         cx.notify();
     }

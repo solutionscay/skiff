@@ -3,18 +3,16 @@
 //! the fold chevron, then one 28px line for each row. Folded, it is a 28px
 //! rail with the chevron and the amber count.
 use gpui::{
-    Animation, AnimationExt, AnyElement, Context, Div, FontWeight, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, SharedString, Stateful, StatefulInteractiveElement,
-    Styled, Transformation,
+    Animation, AnimationExt, AnyElement, Context, Div, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Transformation,
     base::{Tab as KitTab, Tabs},
     div, phi,
     prelude::FluentBuilder,
     px, rgb, svg,
 };
 
-use super::{
-    FADE, Item, Line, MOVE, Mark, Projection, RAIL, Stop, Tab, model::St, model::Target,
-};
+use super::{FADE, Item, Line, MOVE, Mark, Projection, RAIL, Stop, Tab, model::St, model::Target};
 use crate::{
     Keys, Workspace, icons, theme,
     tree::rgba_of,
@@ -295,7 +293,7 @@ impl Workspace {
             };
             head = head.child(self.tip(button, tip));
         }
-        if schedules && !self.live() {
+        if schedules {
             let add = self
                 .icon_btn("lg-add", "plus", "New schedule…", 12., (24., 24.))
                 .w(px(24.))
@@ -992,11 +990,9 @@ impl Workspace {
         self.open_ctx("Children".into(), entries, at, pc);
         if let Some(menu) = &mut self.ctx {
             menu.filter = true;
-            if let Some(at) = menu
-                .entries
-                .iter()
-                .position(|e| matches!(e, Entry::Item(i) if matches!(&i.act, Act::Child(c) if c == id)))
-            {
+            if let Some(at) = menu.entries.iter().position(
+                |e| matches!(e, Entry::Item(i) if matches!(&i.act, Act::Child(c) if c == id)),
+            ) {
                 menu.lit = at;
             }
         }

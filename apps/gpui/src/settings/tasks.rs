@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use gpui::{
-    AnyElement, Context, FontWeight, IntoElement, ParentElement, Styled, Window, div,
+    AnyElement, Context, IntoElement, ParentElement, Styled, Window, div,
     prelude::FluentBuilder, px, rgb,
 };
 use skiff_core::{config, open::Plan, project::AgentInfo, tasks::TaskType};
@@ -195,9 +195,6 @@ impl Workspace {
 
     /// Saves one change, then reads the task types again.
     fn edit_tasks(&mut self, edit: Edit, cx: &mut Context<Self>) {
-        if self.live() {
-            return;
-        }
         let adds = matches!(edit, Edit::Add(..));
         self.bg(
             cx,
@@ -240,9 +237,6 @@ impl Workspace {
 
     /// Add task type…: a new row takes the keys for its name.
     fn add_task(&mut self) {
-        if self.live() {
-            return;
-        }
         let agent = self.new_task_agent();
         let Some(s) = &mut self.settings else {
             return;
@@ -276,9 +270,6 @@ impl Workspace {
 
     /// Edit: the type's instruction file opens. The sizes read again after it.
     fn edit_task_file(&mut self, name: &str, cx: &mut Context<Self>) {
-        if self.live() {
-            return;
-        }
         if let Some(s) = &mut self.settings {
             s.tasks.type_errors.retain(|e| e.0 != name);
         }
@@ -364,20 +355,10 @@ impl Workspace {
     /// One task type: its name, agent, model, instruction file, then Edit and −.
     fn task_row(&self, task: &TaskType, window: &Window, cx: &Context<Self>) -> AnyElement {
         let t = self.tokens;
-        let live = self.live();
         let name = task.name.clone();
         let agents: &[AgentInfo] = self.agents.as_deref().unwrap_or_default();
         let known = agents.iter().find(|a| a.id == task.agent);
-        let kind = if live {
-            div()
-                .px(px(12.))
-                .truncate()
-                .font_weight(FontWeight::MEDIUM)
-                .child(name.clone())
-                .into_any_element()
-        } else {
-            self.set_name_field(&format!("{TYPE}{name}"), window, cx)
-        };
+        let kind = self.set_name_field(&format!("{TYPE}{name}"), window, cx);
         let mut options: Vec<(String, String)> = agents
             .iter()
             .filter(|a| a.enabled || a.custom)
@@ -404,9 +385,7 @@ impl Workspace {
             .find(|o| o.0 == task.agent)
             .map(|o| o.1.clone())
             .unwrap_or_default();
-        let agent = if live {
-            self.cell_text(shown)
-        } else {
+        let agent = {
             self.set_picker(
                 &format!("{AGENT}{name}"),
                 &format!("{name} agent"),
@@ -428,11 +407,6 @@ impl Workspace {
                 .text_color(rgb(t.text_dim))
                 .child(if known.is_some() { "set by agent" } else { "" })
                 .into_any_element()
-        } else if live {
-            match &task.model {
-                Some(m) => self.cell_mono(m.clone()),
-                None => self.cell_dim("agent's default"),
-            }
         } else {
             self.set_field(
                 &format!("{MODEL}{name}"),
@@ -472,32 +446,30 @@ impl Workspace {
             .gap(px(8.))
             .px(px(12.))
             .text_size(px(12.))
-            .when(!live, |d| {
-                d.child(self.set_btn(
-                    format!("task-edit:{name}"),
-                    "Edit",
-                    Btn::Std,
+            .child(self.set_btn(
+                format!("task-edit:{name}"),
+                "Edit",
+                Btn::Std,
+                Some(Self::press(cx, move |this, _, _, cx| {
+                    this.edit_task_file(&edit_name, cx);
+                    cx.notify();
+                })),
+                cx,
+            ))
+            .child(
+                // − takes the type away at once.
+                self.glyph_btn(
+                    format!("task-rm:{name}"),
+                    "−",
+                    "Remove",
                     Some(Self::press(cx, move |this, _, _, cx| {
-                        this.edit_task_file(&edit_name, cx);
+                        this.edit_tasks(Edit::Remove(remove_name.clone()), cx);
                         cx.notify();
                     })),
+                    true,
                     cx,
-                ))
-                .child(
-                    // − takes the type away at once.
-                    self.glyph_btn(
-                        format!("task-rm:{name}"),
-                        "−",
-                        "Remove",
-                        Some(Self::press(cx, move |this, _, _, cx| {
-                            this.edit_tasks(Edit::Remove(remove_name.clone()), cx);
-                            cx.notify();
-                        })),
-                        true,
-                        cx,
-                    ),
-                )
-            })
+                ),
+            )
             .into_any_element();
         self.set_row(&COLS, vec![kind, agent, model, state, end])
             .into_any_element()
@@ -520,7 +492,6 @@ impl Workspace {
 
     /// The page: its head with Add task type…, the column heads, then one row for each type.
     pub fn page_tasks(&self, window: &Window, cx: &Context<Self>) -> Vec<AnyElement> {
-        let live = self.live();
         let state = self.settings.as_ref().map(|s| &s.tasks);
         let error = state.and_then(|s| s.error.as_deref());
         // Until the first read ends, the page is its head.
@@ -532,21 +503,19 @@ impl Workspace {
             return rows;
         };
         let mut acts = Vec::new();
-        if !live {
-            acts.push(
-                self.set_btn(
-                    "tasks-add",
-                    "Add task type…",
-                    Btn::Go,
-                    Some(Self::press(cx, |this, _, _, cx| {
-                        this.add_task();
-                        cx.notify();
-                    })),
-                    cx,
-                )
-                .into_any_element(),
-            );
-        }
+        acts.push(
+            self.set_btn(
+                "tasks-add",
+                "Add task type…",
+                Btn::Go,
+                Some(Self::press(cx, |this, _, _, cx| {
+                    this.add_task();
+                    cx.notify();
+                })),
+                cx,
+            )
+            .into_any_element(),
+        );
         let mut rows = vec![
             self.set_head("Task types", acts, cx),
             self.set_cols(&[
@@ -565,7 +534,7 @@ impl Workspace {
                 rows.push(self.set_error(why));
             }
         }
-        if !live && state.is_some_and(|s| s.adding) {
+        if state.is_some_and(|s| s.adding) {
             rows.push(self.new_task_row(window, cx));
         }
         if let Some(e) = error {

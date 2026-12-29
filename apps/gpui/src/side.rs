@@ -338,11 +338,10 @@ impl Workspace {
         }
     }
 
-    /// Starts the Skiff agent as `skiff skipper` does: its folder, its
-    /// agent and its watcher. skiffd marks the session, and its row and pane
+    /// Starts the Skiff agent. skiffd marks the session, and its row and pane
     /// show when the session arrives.
     pub fn start_admiral(&mut self) {
-        if self.live() || self.admiral_wanted {
+        if self.admiral_wanted {
             return;
         }
         // The `skiff` command here starts it on this computer's skiffd.
@@ -351,6 +350,22 @@ impl Workspace {
         }
         if self.admiral_choice().is_none() {
             self.error = Some("No agent is on. Turn one on in Settings › Agents.".into());
+            return;
+        }
+        // The CLI can bootstrap a daemon and watcher. Live uses only this connection.
+        if self.live() {
+            self.admiral_wanted = true;
+            let client = self.connection.client.clone();
+            let errors = self.errors.clone();
+            self.rt.spawn(async move {
+                use skiff_client::skipper::{Open, open};
+                let message = match open(&client, Open::Start).await {
+                    Ok(Some(_)) => return,
+                    Ok(None) => "Skiff did not start the Skiff agent".to_owned(),
+                    Err(e) => format!("{e:#}"),
+                };
+                let _ = errors.try_send(message);
+            });
             return;
         }
         let Some(skiff) = std::env::current_exe()

@@ -426,9 +426,7 @@ impl Workspace {
                 if this.update(cx, |view, cx| view.ledger_poll(cx)).is_err() {
                     break;
                 }
-                cx.background_executor()
-                    .timer(Duration::from_secs(1))
-                    .await;
+                cx.background_executor().timer(Duration::from_secs(1)).await;
             }
         })
         .detach();
@@ -945,11 +943,13 @@ impl Workspace {
     pub fn ledger_split_ids(&self) -> Option<Vec<String>> {
         let (sk, child) = self.split_pair()?;
         let ids = self.ledger.splits.get(&sk)?.layout.sessions();
-        Some(if ids.len() == 2 && ids.contains(&sk) && ids.contains(&child) {
-            ids
-        } else {
-            vec![sk, child]
-        })
+        Some(
+            if ids.len() == 2 && ids.contains(&sk) && ids.contains(&child) {
+                ids
+            } else {
+                vec![sk, child]
+            },
+        )
     }
 
     /// The Skipper split as a layout: its saved tree, with the divider where the person left it.
@@ -957,11 +957,13 @@ impl Workspace {
         let (sk, child) = self.split_pair()?;
         let layout = &self.ledger.splits.get(&sk)?.layout;
         let ids = layout.sessions();
-        Some(if ids.len() == 2 && ids.contains(&sk) && ids.contains(&child) {
-            layout.clone()
-        } else {
-            pair(&sk, &child)
-        })
+        Some(
+            if ids.len() == 2 && ids.contains(&sk) && ids.contains(&child) {
+                layout.clone()
+            } else {
+                pair(&sk, &child)
+            },
+        )
     }
 
     /// The child pane of the split on screen.
@@ -1066,7 +1068,7 @@ impl Workspace {
 
     /// Keeps the split on screen for the next run. A divider drag saves at its end.
     fn split_save(&mut self) {
-        if !self.ledger.restored || self.divider.is_some() || self.live() || self.remote() {
+        if !self.ledger.restored || self.divider.is_some() || self.remote() {
             return;
         }
         let now = self.split_text();
@@ -1086,7 +1088,7 @@ impl Workspace {
         }
         let late = self.ledger.born.elapsed() > Duration::from_secs(5);
         let saved: Option<serde_json::Value> = serde_json::from_str(&self.ledger.saved).ok();
-        let Some(saved) = saved.filter(|_| !self.live()) else {
+        let Some(saved) = saved else {
             self.ledger.restored = true;
             return;
         };
@@ -1527,7 +1529,7 @@ impl Workspace {
     /// Schedules. The scope button, the count and the chevron take a click only.
     fn ledger_stops(&self) -> Vec<Stop> {
         let mut out = vec![Stop::Tasks, Stop::Schedules];
-        if self.ledger.tab == Tab::Schedules && !self.live() {
+        if self.ledger.tab == Tab::Schedules {
             out.push(Stop::Add);
         }
         out

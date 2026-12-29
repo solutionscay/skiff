@@ -284,7 +284,7 @@ impl Workspace {
         self.look_load(cx);
     }
 
-    /// The active card follows the window, including an unsaved live pick.
+    /// The active card follows the window, including a pick still being saved.
     fn look_load(&mut self, cx: &mut Context<Self>) {
         self.bg(
             cx,
@@ -332,9 +332,6 @@ impl Workspace {
             s.appearance.error = None;
             s.appearance.status = None;
         }
-        if self.live() {
-            return;
-        }
         let id = picked.id;
         self.bg(
             cx,
@@ -351,9 +348,6 @@ impl Workspace {
 
     /// Import themes…: the files come from the system's file picker.
     fn look_import_themes(&mut self, cx: &mut Context<Self>) {
-        if self.live() {
-            return;
-        }
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -386,9 +380,6 @@ impl Workspace {
 
     /// Open theme folder: the folder opens in the system's file manager.
     fn look_open_folder(&mut self, cx: &mut Context<Self>) {
-        if self.live() {
-            return;
-        }
         self.bg(
             cx,
             || -> Result<(), String> {
@@ -729,28 +720,26 @@ impl Workspace {
             );
         }
         let mut tools = Vec::new();
-        if !self.live() {
-            tools.push(self.look_filter_tool(
-                "tc-import",
-                "Import themes",
-                ICON_IMPORT,
-                Self::press(cx, |this, _, _, cx| {
-                    this.look_import_themes(cx);
-                    cx.notify();
-                }),
-                cx,
-            ));
-            tools.push(self.look_filter_tool(
-                "tc-folder",
-                "Open the themes folder",
-                ICON_FOLDER,
-                Self::press(cx, |this, _, _, cx| {
-                    this.look_open_folder(cx);
-                    cx.notify();
-                }),
-                cx,
-            ));
-        }
+        tools.push(self.look_filter_tool(
+            "tc-import",
+            "Import themes",
+            ICON_IMPORT,
+            Self::press(cx, |this, _, _, cx| {
+                this.look_import_themes(cx);
+                cx.notify();
+            }),
+            cx,
+        ));
+        tools.push(self.look_filter_tool(
+            "tc-folder",
+            "Open the themes folder",
+            ICON_FOLDER,
+            Self::press(cx, |this, _, _, cx| {
+                this.look_open_folder(cx);
+                cx.notify();
+            }),
+            cx,
+        ));
         let total = a.cards.len();
         let status = a.status.clone().unwrap_or_else(|| {
             format!(

@@ -813,9 +813,6 @@ impl Workspace {
 
     /// Opens a schedule's page, or with `None` the page of a new one.
     fn open_schedule(&mut self, uid: Option<String>, cx: &mut Context<Self>) {
-        if self.live() {
-            return;
-        }
         let Some(st) = self.settings.as_mut().map(|s| &mut s.schedules) else {
             return;
         };
@@ -889,9 +886,6 @@ impl Workspace {
 
     /// Adds a call of `skiff schedule` to the queue.
     fn sched_queue(&mut self, job: Job, cx: &mut Context<Self>) {
-        if self.live() {
-            return;
-        }
         let Some(st) = self.settings.as_mut().map(|s| &mut s.schedules) else {
             return;
         };
@@ -1016,9 +1010,6 @@ impl Workspace {
 
     /// Run now, Pause, Resume or Delete. One call runs for a schedule at a time.
     fn schedule_act(&mut self, uid: &str, act: Do, cx: &mut Context<Self>) {
-        if self.live() {
-            return;
-        }
         let Some(st) = self.settings.as_mut().map(|s| &mut s.schedules) else {
             return;
         };
@@ -1037,9 +1028,6 @@ impl Workspace {
 
     /// −: asks first.
     fn sched_ask_delete(&mut self, uid: &str) {
-        if self.live() {
-            return;
-        }
         let Some(name) = self
             .sched()
             .and_then(|st| st.list.iter().find(|s| s.schedule.uid == uid))
@@ -1295,9 +1283,6 @@ impl Workspace {
 
     /// A pick in a picker of the schedule's page, and the answer of the delete dialog.
     pub fn pick_schedules(&mut self, key: &str, value: &str, cx: &mut Context<Self>) {
-        if self.live() {
-            return;
-        }
         let Some(what) = key.strip_prefix("set.schedules.") else {
             return;
         };
@@ -1394,9 +1379,6 @@ impl Workspace {
     /// A field of the schedule's page gave up the keys: its text saves. A new
     /// schedule keeps it until Create.
     pub fn commit_schedules(&mut self, key: &str, text: &str, cx: &mut Context<Self>) {
-        if self.live() {
-            return;
-        }
         let Some(st) = self.settings.as_mut().map(|s| &mut s.schedules) else {
             return;
         };
@@ -1617,7 +1599,6 @@ impl Workspace {
         let t = self.tokens;
         let uid = s.schedule.uid.clone();
         let paused = s.schedule.paused_at.is_some();
-        let live = self.live();
         let lead = div()
             .size_full()
             .flex()
@@ -1704,9 +1685,7 @@ impl Workspace {
                     .into_any_element()
             }
         };
-        let end = if live {
-            self.cell_none()
-        } else {
+        let end = {
             let (edit, remove) = (uid.clone(), uid.clone());
             div()
                 .size_full()
@@ -2372,16 +2351,14 @@ impl Workspace {
             return self.schedule_page(f, st, window, cx);
         }
         let mut acts = Vec::new();
-        if !self.live() {
-            acts.push(self.schedule_btn(
-                "sched-add".to_owned(),
-                "Add…",
-                Btn::Go,
-                true,
-                cx,
-                |this, cx| this.open_schedule(None, cx),
-            ));
-        }
+        acts.push(self.schedule_btn(
+            "sched-add".to_owned(),
+            "Add…",
+            Btn::Go,
+            true,
+            cx,
+            |this, cx| this.open_schedule(None, cx),
+        ));
         let mut rows = vec![self.set_head("Schedules", acts, cx)];
         if let Some(e) = st.error.as_deref().or(st.read_error.as_deref()) {
             rows.push(self.set_error(e));

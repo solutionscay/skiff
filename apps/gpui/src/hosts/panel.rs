@@ -6,13 +6,13 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, ClipboardItem, Context, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, base::Button, deferred, div,
-    phi, prelude::FluentBuilder, px, rgb, svg,
+    AnyElement, ClipboardItem, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, base::Button, deferred, div, phi,
+    prelude::FluentBuilder, px, rgb, svg,
 };
 
 use super::{Page, Phase};
-use crate::{Workspace, icons, launch::Mode, settings::Tab};
+use crate::{Workspace, icons, settings::Tab};
 
 /// What a Host's row offers.
 #[derive(Clone, Copy, PartialEq)]
@@ -244,11 +244,10 @@ impl Workspace {
             (false, false) => RowAct::Connect,
         };
         // This computer is where a Host that disconnects gives way to: it
-        // has no Disconnect of its own. Live mode shows one daemon only.
+        // has no Disconnect of its own.
         let off = match act {
             RowAct::Disconnect => id.is_none(),
-            RowAct::Connect => self.hosts.local.2 == Mode::Live,
-            RowAct::Cancel => false,
+            RowAct::Connect | RowAct::Cancel => false,
         };
         let words = match act {
             RowAct::Connect => "Connect",
@@ -268,7 +267,11 @@ impl Workspace {
             .child(div().size(px(6.)).flex_none().bg(rgb(square)))
             .child(
                 svg()
-                    .path(icons::path(if id.is_some() { "host-remote" } else { "host" }))
+                    .path(icons::path(if id.is_some() {
+                        "host-remote"
+                    } else {
+                        "host"
+                    }))
                     .size(px(14.))
                     .flex_none()
                     .text_color(rgb(t.text_3)),

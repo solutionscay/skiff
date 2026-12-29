@@ -49,10 +49,9 @@ impl Workspace {
         let auto = format!("Auto ({})", timeset::system_zone());
         let chosen = self.time_zone.clone().filter(|z| timeset::valid(z));
         let shown = chosen.clone().unwrap_or_else(|| auto.clone());
-        let live = self.live();
         let place = Rc::new(Cell::new(Bounds::default()));
         let under = place.clone();
-        let run = (!live).then(|| {
+        let run = Some({
             Self::press(cx, move |this, _, _, cx| {
                 // The list opens under the picker, from its left edge.
                 this.look_zone_menu(under.get().bottom_left());
@@ -123,11 +122,7 @@ impl Workspace {
             .find(|o| o.0 == now)
             .map_or("Auto (12-hour)", |o| o.1.as_str())
             .to_owned();
-        let control = if self.live() {
-            self.cell_text(shown)
-        } else {
-            self.set_picker(CLOCK, "Clock", &shown, false, options, &now, cx)
-        };
+        let control = self.set_picker(CLOCK, "Clock", &shown, false, options, &now, cx);
         self.set_row(
             &COLS,
             vec![self.look_label("Clock"), control, self.cell_none()],
@@ -157,11 +152,7 @@ impl Workspace {
             .find(|o| o.0 == now)
             .map_or(auto_words, |o| o.1.as_str())
             .to_owned();
-        let control = if self.live() {
-            self.cell_text(shown)
-        } else {
-            self.set_picker(MENU, "Menu layout", &shown, false, options, &now, cx)
-        };
+        let control = self.set_picker(MENU, "Menu layout", &shown, false, options, &now, cx);
         let wanted = self.menu_set.clone().unwrap_or_else(|| auto.to_owned());
         let pending = if wanted != self.menu_now {
             self.cell_dim("On restart")
@@ -203,9 +194,6 @@ impl Workspace {
         }
         self.glass_set = Some(level);
         let turn = self.ground.moved(level);
-        if self.live() {
-            return;
-        }
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_AFTER).await;
             let _ = this.update(cx, |view, cx| {
@@ -246,21 +234,19 @@ impl Workspace {
                     .into_any_element(),
             );
         }
-        if !self.live() {
-            acts.push(
-                self.set_btn(
-                    SharedString::from("themes-reset"),
-                    "Apply app theme to workspace",
-                    super::kit::Btn::Std,
-                    Some(Self::press(cx, |this, _, _, cx| {
-                        this.look_reset_themes(cx);
-                        cx.notify();
-                    })),
-                    cx,
-                )
-                .into_any_element(),
-            );
-        }
+        acts.push(
+            self.set_btn(
+                SharedString::from("themes-reset"),
+                "Apply app theme to workspace",
+                super::kit::Btn::Std,
+                Some(Self::press(cx, |this, _, _, cx| {
+                    this.look_reset_themes(cx);
+                    cx.notify();
+                })),
+                cx,
+            )
+            .into_any_element(),
+        );
         self.set_band("App theme", "", acts)
     }
 
@@ -310,9 +296,6 @@ impl Workspace {
 
     /// A pick in the Time zone, Clock or Menu picker. True: the key is one of them.
     pub fn look_pick(&mut self, key: &str, value: &str, cx: &mut Context<Self>) -> bool {
-        if self.live() {
-            return matches!(key, ZONE | CLOCK | MENU);
-        }
         let set = (!value.is_empty()).then(|| value.to_owned());
         match key {
             ZONE => {

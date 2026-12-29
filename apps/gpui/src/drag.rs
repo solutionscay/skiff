@@ -265,7 +265,7 @@ impl Workspace {
         let Some(drop) = self.tree_drop.take() else {
             return;
         };
-        if self.live() {
+        if self.remote() {
             return;
         }
         self.pending_drop = None;

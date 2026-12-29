@@ -716,9 +716,6 @@ impl Workspace {
         typed: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        if self.live() {
-            return;
-        }
         if typed.is_none()
             && let Some(s) = &mut self.settings
         {
@@ -782,9 +779,6 @@ impl Workspace {
         let Some(key) = key.strip_prefix(PICK).and_then(row_key) else {
             return;
         };
-        if self.live() {
-            return;
-        }
         if value == "choose" {
             return self.choose_open_app(key, cx);
         }
@@ -855,9 +849,6 @@ impl Workspace {
 
     /// The ▾ of a row: the default, the tools for the peek, the apps with a window, then the file picker.
     fn open_with_menu(&mut self, key: &'static str, at: Point<Pixels>) {
-        if self.live() {
-            return;
-        }
         let Some(s) = &self.settings else {
             return;
         };
@@ -1021,7 +1012,6 @@ impl Workspace {
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let t = self.tokens;
         let empty = Found::default();
         let list = state.found.get(key).unwrap_or(&empty);
         let name = div()
@@ -1030,25 +1020,7 @@ impl Workspace {
             .font_weight(FontWeight::MEDIUM)
             .child(label.to_owned())
             .into_any_element();
-        let command = if self.live() {
-            // Read-only: the command as words, or the default's words.
-            let text = shown(o, key);
-            let none = text.is_empty();
-            div()
-                .px(px(16.))
-                .truncate()
-                .font_family("JetBrains Mono")
-                .text_size(px(13.))
-                .text_color(rgb(if none { t.text_dim } else { t.text }))
-                .child(if none {
-                    default_label(key).to_owned()
-                } else {
-                    text
-                })
-                .into_any_element()
-        } else {
-            self.open_combo(state, key, window, cx)
-        };
+        let command = self.open_combo(state, key, window, cx);
         let mode = self.cell_dim(if in_peek(o, list, key) {
             "Peek"
         } else {
