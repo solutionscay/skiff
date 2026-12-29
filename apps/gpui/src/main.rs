@@ -27,6 +27,7 @@ mod peek;
 mod perf;
 mod project;
 mod prompt;
+mod resume;
 mod screen;
 mod session_theme;
 mod settings;

@@ -28,6 +28,8 @@ mod palette;
 /// One thing the app does, with its target.
 #[derive(Clone, PartialEq)]
 pub enum Act {
+    Resume(Box<crate::resume::Pick>),
+    RestartDaemon(u64),
     Selection(
         crate::tree_selection::Action,
         Box<crate::tree_selection::Batch>,
@@ -875,6 +877,8 @@ impl Workspace {
             None => return,
         };
         match act {
+            Act::Resume(pick) => self.resume_pick(*pick, at, cx),
+            Act::RestartDaemon(route) => self.restart_now(route, cx),
             Act::Host(id, generation, action) => self.host_action(id, generation, action, cx),
             Act::Selection(action, batch) => self.run_selection(action, *batch),
             Act::Key(key) => self.app_key(key, window, cx),

@@ -70,7 +70,8 @@ impl Workspace {
 
     // Find can stay open after its field gives the keys back to a pane.
     fn terminal_input_blocked(&self) -> bool {
-        self.renaming.is_some()
+        self.daemon_blocks_input()
+            || self.renaming.is_some()
             || self.confirm.is_some()
             || self.ctx.is_some()
             || self.bar.is_some()

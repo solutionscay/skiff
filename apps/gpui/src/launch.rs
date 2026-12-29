@@ -109,7 +109,7 @@ pub fn prepare() -> Result<Launch> {
     let started = if UnixStream::connect(&socket).is_ok() {
         None
     } else {
-        Some(start_daemon(&dir, &socket)?)
+        Some(start_daemon(&dir, &socket, true)?)
     };
     Ok(Launch {
         socket,
@@ -151,7 +151,7 @@ fn live() -> Result<Launch> {
 
 /// Starts `skiffd` beside this executable, in its own session, so closing
 /// the window does not end it. Waits until the socket answers.
-fn start_daemon(dir: &Path, socket: &Path) -> Result<u32> {
+pub(crate) fn start_daemon(dir: &Path, socket: &Path, clear_stale: bool) -> Result<u32> {
     let exe = std::env::current_exe()?;
     let daemon = exe.with_file_name("skiffd");
     if !daemon.is_file() {
@@ -160,7 +160,7 @@ fn start_daemon(dir: &Path, socket: &Path) -> Result<u32> {
             daemon.display()
         );
     }
-    if socket.exists() {
+    if clear_stale && socket.exists() {
         // A socket file that no daemon answers.
         std::fs::remove_file(socket)?;
     }

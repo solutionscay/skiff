@@ -51,7 +51,7 @@ impl Workspace {
     }
 
     pub(crate) fn type_bytes(&mut self, bytes: Vec<u8>, paste: bool, cx: &mut Context<Self>) {
-        if self.hosts.down {
+        if self.hosts.down || self.daemon_blocks_input() {
             return;
         }
         let Some(i) = self.active_index() else { return };
@@ -84,6 +84,10 @@ impl Workspace {
     }
 
     pub fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.daemon_key(e, cx) {
+            cx.stop_propagation();
+            return;
+        }
         // Windows flags AltGr and dead keys before it delivers the text.
         // Let the platform finish composition before interpreting Ctrl+Alt.
         if e.prefer_character_input && self.terminal_accepts_text() {

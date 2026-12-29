@@ -5,6 +5,7 @@ mod views;
 pub use sidebar::HostAction;
 mod link;
 mod panel;
+mod restart;
 pub(crate) mod recovery;
 pub mod store;
 
@@ -106,6 +107,7 @@ pub enum Page {
 }
 
 pub struct State {
+    pub(crate) restart: restart::State,
     /// The Hosts of `hosts.toml`, as last read.
     pub known: Vec<KnownHost>,
     /// The file's text at the last read.
@@ -149,6 +151,7 @@ impl State {
             options.program = stub.into();
         }
         Self {
+            restart: Default::default(),
             known: Vec::new(),
             stamp: None,
             shown: None,
@@ -839,6 +842,7 @@ impl Workspace {
                             v.apply(event, cx);
                         }
                         if redraw {
+                            v.restart_if_idle(cx);
                             crate::perf::add(&crate::perf::REDRAWS, 1);
                             cx.notify();
                         }
@@ -868,6 +872,9 @@ impl Workspace {
             return;
         }
         self.hosts.down = true;
+        if self.hosts.restart.idle == Some(self.hosts.generation) {
+            self.hosts.restart.idle = None;
+        }
         self.connection.retire();
         self.starting.clear();
         self.find = None;

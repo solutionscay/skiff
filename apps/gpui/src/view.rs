@@ -241,6 +241,7 @@ impl Workspace {
                 |d| d.child(self.menu_button(cx)),
             )
             .children(self.update_badge(cx))
+            .children(self.daemon_badge(cx))
             .child(
                 self.tip(
                     self.icon_btn("open-settings", "gear", "Settings", 14., (28., 28.))
@@ -413,14 +414,12 @@ impl Workspace {
             count(SessionState::Waiting),
             count(SessionState::Working),
         );
-        let version = &self.connection.version;
-        let daemon = if self.started {
-            format!("skiffd {version} (started)")
-        } else {
-            format!("skiffd {version}")
-        };
-        let socket = match self.connection.client.daemon_pid {
-            Some(pid) => format!("{} · pid {pid}", self.socket),
+        let daemon = self.daemon_label();
+        let pid = self.connection.client.daemon_pid
+            .filter(|_| !self.remote() && !self.hosts.down && !self.connection.hung);
+        let socket = match pid {
+            Some(pid) => crate::i18n::fill(crate::i18n::tr("daemon.socketPid"),
+                &[("socket", &self.socket), ("pid", &pid.to_string())]),
             None => self.socket.clone(),
         };
         let memory = match self.memory {
@@ -462,7 +461,6 @@ impl Workspace {
             .as_ref()
             .map_or(0., |(label, _)| 6. + width(label, "Inter"));
         let workspace_width = (width(&name, "Inter") + mark_width).min(200.);
-        let pid = self.connection.client.daemon_pid;
         // Left padding, daemon dot and gap, daemon label, then the first gap.
         let left = 16. + 7. + 6. + width(&daemon, "Inter") + 20.;
         let at = point(px(left), window.viewport_size().height - px(24.));
@@ -533,7 +531,7 @@ impl Workspace {
             .text_color(rgb(t.text_3))
             .child(
                 item()
-                    .child(div().size(px(7.)).bg(rgb(t.working)))
+                    .child(div().size(px(7.)).rounded_full().bg(rgb(if self.hosts.down || self.connection.hung { t.error } else { t.working })))
                     .child(daemon),
             )
             .child(self.tip(switcher, tip))
@@ -656,6 +654,7 @@ impl Workspace {
         )
         .size_full();
 
+        let offer = crate::resume::offer(&s.info, route);
         let kind = icons::agent_kind(&s.info);
         let note = status_note(&s.info);
         let done = s.info.state == SessionState::Done;
@@ -754,7 +753,11 @@ impl Workspace {
                         .child(n),
                 )
             })
+            .when_some(offer.as_ref(), |d, o| {
+                d.child(div().min_w_0().truncate().text_color(rgb(t.text_3)).child(o.label()))
+            })
             .child(div().flex_1())
+            .children(offer.map(|o| self.resume_button(o, cx)))
             // The program's own progress, along the head's lower edge.
             .when_some(progress_of(&s.info), |d, n| {
                 d.relative().child(
@@ -2108,6 +2111,7 @@ impl Render for Workspace {
             .children(palette)
             .children(info)
             .children(confirm)
+            .children(self.daemon_overlay(window, cx))
             .children(edges)
             .child(self.tips_layer())
     }

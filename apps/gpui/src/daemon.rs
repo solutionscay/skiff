@@ -143,6 +143,8 @@ pub struct Connection {
     pub groups: Vec<Group>,
     /// The daemon's version, for the status bar.
     pub version: String,
+    pub protocol: u32,
+    pub hung: bool,
     tasks: Tasks,
     /// A remote Host's selection: it holds the SSH forward open.
     link: Option<Arc<SelectedHost>>,
@@ -228,6 +230,38 @@ pub async fn serve(
     owner: String,
     link: Option<Arc<SelectedHost>>,
 ) -> Result<(Connection, Receiver<Update>)> {
+    // A local socket can accept a connection without answering even Ping.
+    // Keep its client for a requested restart, with no subscriptions or input.
+    let info = if link.is_none() {
+        match tokio::time::timeout(std::time::Duration::from_secs(2), client.daemon_info()).await {
+            Ok(info) => info?,
+            Err(_) => {
+                let (tx, updates) = async_channel::bounded(1);
+                let (commands, _) = async_channel::unbounded();
+                let tasks = Tasks::default();
+                tasks.spawn(watch_link(client.clone(), tx));
+                return Ok((Connection {
+                    local_host: None,
+                    identity: None,
+                    data: None,
+                    picker_fault: None,
+                    projects_loaded: false,
+                    admiral_folder: false,
+                    client,
+                    commands,
+                    sessions: Vec::new(),
+                    groups: Vec::new(),
+                    version: String::new(),
+                    protocol: 0,
+                    hung: true,
+                    tasks,
+                    link,
+                }, updates));
+            }
+        }
+    } else {
+        client.daemon_info().await?
+    };
     // The connection names this client: its peek tools stay its own, and no
     // other app ends them as strays.
     let named = skiff_core::protocol::Request::PeekOwner { owner };
@@ -238,7 +272,6 @@ pub async fn serve(
     let mut sessions = client.list_sessions().await?;
     sessions.retain(|s| s.state != SessionState::Done);
     let groups = client.list_groups().await?;
-    let info = client.daemon_info().await?;
     let version = info.version;
     let identity = info
         .identity
@@ -267,6 +300,8 @@ pub async fn serve(
             sessions,
             groups,
             version,
+            protocol: info.protocol,
+            hung: false,
             tasks,
             link,
         },

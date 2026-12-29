@@ -36,6 +36,8 @@ struct Panel {
     /// The action starts something: the main button, not the red one.
     go: bool,
     cancel_first: bool,
+    restart: bool,
+    when_idle: bool,
     host: crate::hosts::recovery::Dialog,
     /// A field behind the dialog has the keys.
     field: bool,
@@ -82,6 +84,17 @@ impl RenderOnce for Panel {
         let escape = run(&self.view, false);
         let enter = self.view.clone();
         let ground = run(&self.view, false);
+        let idle = self.when_idle.then(|| {
+            let view = self.view.clone();
+            let button = foot_button("daemon-idle", "daemon-idle", t, cx)
+                .bg(t.btn_fill())
+                .hover(move |s| s.bg(pressed))
+                .child(crate::i18n::tr("daemon.whenIdle"))
+                .on_click(move |_, _, cx| {
+                    view.update(cx, |this, cx| this.restart_when_idle(cx));
+                });
+            self.view.read(cx).tip(button, crate::i18n::tr("daemon.whenIdleTitle"))
+        });
         Dialog::new(cx)
             // The dialog's own focus handle: the Kit keeps Tab between the
             // two buttons under it.
@@ -175,6 +188,7 @@ impl RenderOnce for Panel {
                                 div()
                                     .id("confirm-skippers")
                                     .min_h_0()
+                                    .max_h(px(if self.restart { 280. } else { f32::from(room.height) }))
                                     .overflow_y_scroll()
                                     .children(self.warnings)
                             })),
@@ -196,6 +210,8 @@ impl RenderOnce for Panel {
                                     .styles(|s| s.disabled(|s| s.opacity(0.45)))
                                     .child(if failed {
                                         crate::i18n::tr("update.close")
+                                    } else if self.restart {
+                                        crate::i18n::tr("daemon.cancel")
                                     } else if self.cancel_first {
                                         crate::i18n::tr("dialog.cancel")
                                     } else {
@@ -203,6 +219,7 @@ impl RenderOnce for Panel {
                                     })
                                     .on_click(run(&self.view, false)),
                             )
+                            .children(idle)
                             .children(copy)
                             .child(
                                 foot_button("confirm-act", CONFIRM_ACT, t, cx)
@@ -269,7 +286,9 @@ impl Workspace {
                 }
             }
             "enter" if stop_has_keys(CONFIRM_CANCEL, window) => self.confirm_cancel(),
-            "enter" if self.task_removal_open() && !stop_has_keys(CONFIRM_ACT, window) => {}
+            "enter" if stop_has_keys("daemon-idle", window) => self.restart_when_idle(cx),
+            "enter" if (self.task_removal_open() || matches!(self.confirm.as_ref().map(|c| &c.act), Some(Act::RestartDaemon(_))))
+                && !stop_has_keys(CONFIRM_ACT, window) => {}
             "enter" => self.confirm_accept(window, cx),
             "escape" => self.confirm_cancel(),
             _ => {}
@@ -284,11 +303,16 @@ impl Workspace {
 
     pub fn confirm_view(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let c = self.confirm.as_ref()?;
-        let cancel_first = self.task_removal_open();
+        let restart = matches!(c.act, Act::RestartDaemon(_));
+        let cancel_first = restart || self.task_removal_open();
         // Fingerprints and session names must stay readable in a short window.
         let host = matches!(&c.act, Act::Pick(k, _) if k.starts_with("set.hosts."));
         let mut body = c.body.clone();
         let mut warnings = match &c.act {
+            Act::RestartDaemon(_) => {
+                body = self.restart_summary();
+                self.restart_rows()
+            }
             Act::Selection(_, batch) => self.selection_warnings(batch),
             _ => Vec::new(),
         };
@@ -315,6 +339,8 @@ impl Workspace {
                 // A takeover's confirm starts something.
                 go: matches!(c.act, Act::InstallCli | Act::SkipperRun(..) | Act::JoinFleet(..)),
                 cancel_first,
+                restart,
+                when_idle: restart && self.daemon_working() > 0,
                 field: self.input_focus.is_some() && !cancel_first,
             }
             .into_any_element(),
