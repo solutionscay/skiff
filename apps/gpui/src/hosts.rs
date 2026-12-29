@@ -1,5 +1,6 @@
 //! Each accepted Host owns one session stream and one view. A generation
 //! identifies one connection, including while another Host has focus.
+use crate::i18n;
 mod sidebar;
 mod views;
 pub use sidebar::HostAction;
@@ -245,7 +246,7 @@ impl Workspace {
             return false;
         };
         let name = self.host_label(Some(&id));
-        self.error = Some(format!("{what} of {name} are not available in this app."));
+        self.error = Some(i18n::unavailable(what, &name));
         true
     }
 
@@ -268,9 +269,9 @@ impl Workspace {
     /// This computer's label: "This computer (thr0w-deb)".
     pub fn local_host_name(&self) -> String {
         if self.host.is_empty() {
-            "This computer".to_owned()
+            i18n::tr("hosts.thisComputer").to_owned()
         } else {
-            format!("This computer ({})", self.host)
+            i18n::arg("hosts.thisComputerName", "name", &self.host)
         }
     }
 
@@ -625,7 +626,7 @@ impl Workspace {
                     link::reach(host, known_socket, options, file, owner, log).await
                 }
                 (Some(_), None) => Err(link::Failure {
-                    message: "That Host is not in the list any more.".into(),
+                    message: i18n::tr("gpui.hostGone").into(),
                     received: None,
                 }),
             }
@@ -686,7 +687,7 @@ impl Workspace {
                     || pin.as_deref() != reached.connection.identity.as_ref().map(|h| h.as_str())
                 {
                     return Err(link::Failure {
-                        message: "Host identity changed.".into(),
+                        message: i18n::tr("gpui.identityChanged").into(),
                         received: None,
                     });
                 }
@@ -701,7 +702,7 @@ impl Workspace {
                         .any(|(other, v)| *other != to && v.connection.identity == *identity))
             {
                 return Err(link::Failure {
-                    message: "This Host is already connected.".into(),
+                    message: i18n::tr("gpui.hostConnected").into(),
                     received: None,
                 });
             }
@@ -903,7 +904,7 @@ impl Workspace {
             .filter(|a| a.n.to_string() == n)
             .and_then(|a| Some((a.tried.clone()?, a.received.clone()?)));
         let Some((host, received)) = received else {
-            self.hosts.error = Some("This Host reported no new identity to accept.".into());
+            self.hosts.error = Some(i18n::tr("gpui.noIdentity").into());
             return;
         };
         match store::accept_checked_identity(&self.hosts.file, &host, &received) {

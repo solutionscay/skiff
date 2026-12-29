@@ -3,6 +3,7 @@
 //! character and Enter find the next match, Shift+Enter the one before, and
 //! Escape closes the bar and gives the keys back to the pane. The search
 //! itself is [`crate::screen::Screen::search`].
+use crate::i18n;
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, Modifiers, MouseButton, ParentElement,
     Styled, Window, base::Button, div, px, rgb,
@@ -145,11 +146,11 @@ impl Workspace {
                         .flex()
                         .items_center()
                         .bg(self.field_fill())
-                        .child(self.input_el(FIELD, look, t.text, "Find", window, cx)),
+                        .child(self.input_el(FIELD, look, t.text, i18n::tr("search.find"), window, cx)),
                 )
-                .child(button("find-prev", "↑", "Previous match", Step::Previous))
-                .child(button("find-next", "↓", "Next match", Step::Next))
-                .child(button("find-close", "×", "Close", Step::Close))
+                .child(button("find-prev", "↑", i18n::tr("gpui.previousMatch"), Step::Previous))
+                .child(button("find-next", "↓", i18n::tr("gpui.nextMatch"), Step::Next))
+                .child(button("find-close", "×", i18n::tr("dialog.close"), Step::Close))
                 .into_any_element(),
         )
     }

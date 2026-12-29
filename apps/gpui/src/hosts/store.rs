@@ -1,6 +1,7 @@
 //! Every write of `hosts.toml`, as the desktop app's `hosts/store.rs` and
 //! `hosts/form.rs` do them: one locked step from the read to the rename, the
 //! checked form, and the identity a Host first reported.
+use crate::i18n;
 use std::path::Path;
 
 use anyhow::{Result, anyhow, bail, ensure};
@@ -52,7 +53,7 @@ impl Form {
         let destination = self.destination.trim().to_owned();
         ensure!(
             !destination.is_empty(),
-            "Pick a server or type its address."
+            i18n::tr("gpui.pickServer")
         );
         let user = Some(self.user.trim().to_owned()).filter(|u| !u.is_empty());
         let port = match self.port.trim() {
@@ -61,7 +62,7 @@ impl Form {
                 p.parse::<u16>()
                     .ok()
                     .filter(|&p| p > 0)
-                    .ok_or_else(|| anyhow!("Type a port from 1 to 65535."))?,
+                    .ok_or_else(|| anyhow!(i18n::tr("gpui.port")))?,
             ),
         };
         let target = SshTarget {
@@ -77,7 +78,7 @@ impl Form {
         };
         ensure!(
             !name.chars().any(|c| c.is_control()),
-            "Type a name on one line."
+            i18n::tr("gpui.singleName")
         );
         Ok((name, target))
     }
@@ -96,11 +97,11 @@ pub fn default_name(destination: &str) -> String {
 fn check_unique(hosts: &Hosts, name: &str, target: &SshTarget, except: Option<&str>) -> Result<()> {
     let others = || hosts.hosts.iter().filter(|h| Some(h.id.as_str()) != except);
     if let Some(h) = others().find(|h| h.logs_in_as(target)) {
-        bail!("{} is in the list already.", h.name);
+        bail!(i18n::fill(i18n::local("{name} is in the list already.", "{name} ya está en la lista.", "{name} 已在列表中。"), &[("name", &h.name)]));
     }
     ensure!(
         !others().any(|h| h.name.eq_ignore_ascii_case(name)),
-        "Another Host has this name."
+        i18n::tr("gpui.duplicateName")
     );
     Ok(())
 }
@@ -110,7 +111,7 @@ fn known<'a>(hosts: &'a mut Hosts, id: &str) -> Result<&'a mut KnownHost> {
         .hosts
         .iter_mut()
         .find(|h| h.id == id)
-        .ok_or_else(|| anyhow!("That Host is not in the list any more."))
+        .ok_or_else(|| anyhow!(i18n::tr("gpui.hostGone")))
 }
 
 /// A new local id: `h_` and 8 hex digits, not in the list yet.
@@ -158,8 +159,11 @@ pub fn edit(path: &Path, id: &str, form: &Form, shown: bool) -> Result<bool> {
         let moved = !h.logs_in_as(&target);
         ensure!(
             !(moved && shown),
-            "This window shows {}. Pick another Host first, then change its server.",
-            h.name
+            i18n::fill(i18n::local(
+                "This window shows {name}. Pick another Host first, then change its server.",
+                "Esta ventana muestra {name}. Elige otro Host antes de cambiar el servidor.",
+                "此窗口正在显示 {name}。请先选择其他 Host，再更改服务器。",
+            ), &[("name", &h.name)])
         );
         h.name = name;
         h.destination = target.destination;
@@ -175,7 +179,7 @@ pub fn rename(path: &Path, id: &str, name: &str) -> Result<()> {
         let name = name.trim().to_owned();
         ensure!(
             !name.is_empty() && !name.chars().any(|c| c.is_control()),
-            "Type a name on one line."
+            i18n::tr("gpui.singleName")
         );
         let me = known(hosts, id)?.target_with(None);
         check_unique(hosts, &name, &me, Some(id))?;
@@ -230,7 +234,7 @@ pub fn pin_first(path: &Path, id: &str, host_id: &HostId) -> Result<()> {
 pub fn accept_checked_identity(path: &Path, tried: &KnownHost, host_id: &HostId) -> Result<()> {
     update(path, |hosts| {
         let h = known(hosts, &tried.id)?;
-        ensure!(&*h == tried, "Host identity changed.");
+        ensure!(&*h == tried, i18n::tr("gpui.identityChanged"));
         h.host_id = Some(host_id.as_str().to_owned());
         h.clipboard_host = None;
         Ok(())

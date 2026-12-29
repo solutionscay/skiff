@@ -1,4 +1,5 @@
 //! Ordered picks belong to one Host. Moving the cursor never opens a pane.
+use crate::i18n;
 use anyhow::{Result, ensure};
 use gpui::{prelude::*, *};
 use skiff_client::Client;
@@ -321,8 +322,8 @@ impl Batch {
                     add: Some((*group).clone()),
                     panes: all,
                     focus,
-                    label: format!("Add to {}", group.name),
-                    status: format!("{n} selected. Enter to add {count} to {}.", group.name),
+                    label: i18n::arg("select.addTo", "name", &group.name),
+                    status: i18n::fill(i18n::tr("select.addToStatus"), &[("n", &n.to_string()), ("count", &count.to_string()), ("name", &(group.name).to_string())]),
                 });
             }
         }
@@ -330,11 +331,11 @@ impl Batch {
             add: None,
             focus: panes.first()?.clone(),
             panes,
-            label: "New group".into(),
+            label: i18n::tr("select.newGroup").into(),
             status: if groups.is_empty() {
-                format!("{n} selected. Enter to group them.")
+                i18n::arg("select.newGroupStatus", "n", &n)
             } else {
-                format!("{n} selected. Enter to make a new group; they leave their groups.")
+                i18n::arg("select.newGroupLeave", "n", &n)
             },
         })
     }
@@ -384,16 +385,17 @@ impl Workspace {
             .filter_map(|t| t.scope.as_deref())
         {
             let name = if scope == "grand" {
-                format!("{}, the Skiff agent", self.main_name)
+                i18n::arg("endSkipper.agent", "name", &self.main_name)
             } else if let Some(fleet) = scope.strip_prefix("fleet:") {
-                format!("the {fleet} fleet {}", self.skipper_word)
+                i18n::fill(i18n::tr("endSkipper.fleet"), &[("name", &fleet.to_string()), ("word", &(self.skipper_word).to_string())])
             } else {
-                format!("the {scope} {}", self.skipper_word)
+                i18n::fill(i18n::tr("endSkipper.project"), &[("name", &scope.to_string()), ("word", &(self.skipper_word).to_string())])
             };
-            let mut line = format!("Ends {name}.");
+            let mut line = i18n::arg("endSkipper.line", "name", &name);
             let count = self.skipper_open_tasks(scope);
             if count > 0 {
-                line.push_str(&format!(" Open Ledger tasks: {count}"));
+                line.push_str(i18n::tr("sentence.join"));
+                line.push_str(&i18n::tn("endSkipper.tasks", count as usize, &[]));
             }
             warnings.push((scope.to_owned(), line));
         }
@@ -421,33 +423,29 @@ impl Workspace {
             let label = if plan.add.is_some() {
                 plan.label
             } else {
-                format!("Group {n} sessions")
+                i18n::tn("menu.groupSelected", n as usize, &[])
             };
             let mut entry = item("code-group", &label, None, act(Action::Group));
             entry.disabled = !can_group || plan.panes.len() > MAX_PANES;
             entries.push(Entry::Item(entry));
         }
         if grouped > 0 {
-            let label = if grouped == 1 {
-                "Remove 1 from its group".into()
-            } else {
-                format!("Remove {grouped} from their groups")
-            };
+            let label = i18n::tn("menu.ungroupSelected", grouped as usize, &[]);
             let mut entry = item("code-ungroup", &label, None, act(Action::Ungroup));
             entry.disabled = !can_group;
             entries.push(Entry::Item(entry));
         }
         let (icon, label) = if batch.running() == 0 {
-            ("tools-trash-2", format!("Remove {n} from list"))
+            ("tools-trash-2", i18n::tn("menu.removeSelected", n as usize, &[]))
         } else {
-            ("indicators-square-stop", format!("End {n} sessions…"))
+            ("indicators-square-stop", i18n::tn("menu.endSelected", n as usize, &[]))
         };
         let mut end = item(icon, &label, None, act(Action::AskEnd));
         end.danger = true;
         end.disabled = !self.selection_allowed(Capability::session_lifecycle());
         entries.push(Entry::Item(end));
         self.open_ctx(
-            format!("{n} sessions selected"),
+            i18n::tn("menu.selected", n as usize, &[]),
             entries,
             at,
             self.project_color(None),
@@ -481,14 +479,11 @@ impl Workspace {
                 }
                 let running = batch.running();
                 if running > 0 && action == Action::AskEnd {
-                    let word = if running == 1 { "process" } else { "processes" };
                     batch.warnings = self.skipper_warnings(&batch.targets);
                     self.confirm = Some(Confirm {
-                        title: format!("End {n} sessions?"),
-                        body: format!(
-                            "Stops {running} running {word} and removes the sessions. Their unsaved work in the terminal is lost."
-                        ),
-                        action: "End sessions".into(),
+                        title: i18n::tn("endSessions.title", n as usize, &[]),
+                        body: i18n::tn("endSessions.body", running, &[]),
+                        action: i18n::tr("endSessions.action").into(),
                         act: Act::Selection(Action::End, Box::new(batch)),
                     });
                     return;
@@ -584,7 +579,7 @@ impl Change {
             let s = sessions
                 .iter()
                 .find(|s| s.id == target.id && !s.peek && Target::of(s) == *target);
-            selected.push(s.ok_or_else(|| anyhow::anyhow!("Session changed"))?);
+            selected.push(s.ok_or_else(|| anyhow::anyhow!(i18n::tr("gpui.sessionChanged")))?);
         }
         if matches!(self.edit, Edit::End) {
             return daemon::end_sessions(client, ids).await;
@@ -592,7 +587,7 @@ impl Change {
         let groups = client.list_groups().await?;
         ensure!(
             touched(&groups, &self.batch.targets) == self.batch.groups,
-            "Group changed"
+            i18n::tr("gpui.groupChanged")
         );
         let (keep, focus) = match self.edit {
             Edit::End => unreachable!(),
@@ -695,13 +690,13 @@ impl Workspace {
         let ready = n >= 2 && excess == 0 && self.selection_allowed(Capability::session_groups());
         let (status, tip) = if excess > 0 {
             (
-                format!("{n} selected. A group holds {MAX_PANES}: deselect {excess}."),
-                format!("A group holds {MAX_PANES}. Deselect {excess}."),
+                i18n::fill(i18n::tr("select.tooMany"), &[("n", &n.to_string()), ("max", &MAX_PANES.to_string()), ("count", &excess.to_string())]),
+                i18n::fill(i18n::tr("select.tooManyTitle"), &[("max", &MAX_PANES.to_string()), ("count", &excess.to_string())]),
             )
         } else if n == 1 {
             (
-                "1 selected. Ctrl+click to add more.".into(),
-                "Select at least 2 sessions.".into(),
+                i18n::tr("select.one").into(),
+                i18n::tr("select.tooFew").into(),
             )
         } else {
             (plan.status, plan.label.clone())
@@ -773,7 +768,7 @@ impl Workspace {
                                 .justify_center()
                                 .cursor_pointer()
                                 .hover(|s| s.bg(t.hover()))
-                                .child("Clear")
+                                .child(i18n::tr("select.clear"))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     if route != this.hosts.generation {
                                         return;

@@ -1,6 +1,7 @@
 //! Settings › Schedules and the inline editor shared with the Ledger.
 //! The list and the task file are read-only until the person makes a change.
 //! Each change runs `skiff schedule`, the ledger's only writer.
+use crate::i18n;
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, VecDeque},
@@ -318,7 +319,7 @@ pub(crate) fn read_list(all: &[SessionInfo]) -> Result<Vec<Summary>, String> {
     let db = ledger::open_read(&file).map_err(|e| format!("{e:#}"))?;
     let dir = file
         .parent()
-        .ok_or_else(|| "the ledger has no folder".to_owned())?;
+        .ok_or_else(|| i18n::tr("gpui.noLedgerFolder").to_owned())?;
     schedule::summaries(&db, dir, Some(all), 20).map_err(|e| format!("{e:#}"))
 }
 
@@ -355,7 +356,7 @@ fn read_task(uid: &str) -> Result<String, String> {
     let file = ledger::path().map_err(|e| format!("{e:#}"))?;
     let dir = file
         .parent()
-        .ok_or_else(|| "the ledger has no folder".to_owned())?;
+        .ok_or_else(|| i18n::tr("gpui.noLedgerFolder").to_owned())?;
     let path = schedule::prompt_file(dir, uid).map_err(|e| e.to_string())?;
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     Ok(schedule::prompt_of(&text).unwrap_or_default())
@@ -368,7 +369,7 @@ fn call(socket: &str, args: &[String]) -> Result<(), String> {
         .and_then(|exe| Some(exe.parent()?.join("skiff")))
         .filter(|p| p.is_file())
     else {
-        return Err("The skiff command is not beside this program".to_owned());
+        return Err(i18n::tr("gpui.cliMissing").to_owned());
     };
     let out = std::process::Command::new(skiff)
         .arg("--socket")
@@ -379,7 +380,7 @@ fn call(socket: &str, args: &[String]) -> Result<(), String> {
         .env_remove("SKIFF_SESSION")
         .stdin(std::process::Stdio::null())
         .output()
-        .map_err(|e| format!("cannot run skiff schedule: {e}"))?;
+        .map_err(|e| format!("{}: {e}", i18n::local("cannot run skiff schedule", "no se puede ejecutar skiff schedule", "无法运行 skiff schedule")))?;
     if out.status.success() {
         return Ok(());
     }
@@ -388,7 +389,7 @@ fn call(socket: &str, args: &[String]) -> Result<(), String> {
         .lines()
         .rev()
         .find(|l| !l.trim().is_empty())
-        .unwrap_or("skiff schedule failed");
+        .unwrap_or(i18n::tr("gpui.scheduleFailed"));
     Err(line.trim().trim_start_matches("skiff: ").to_owned())
 }
 
@@ -504,7 +505,9 @@ pub(crate) fn date_time(utc: &str, clock24: bool) -> Option<String> {
     let (month, day, time) = (parts.next()?, parts.next()?, parts.next()?);
     let (h, m) = time.split_once(':')?;
     Some(format!(
-        "{month} {day}, {}",
+        "{}, {}",
+        i18n::month_day(["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+            .iter().position(|m| *m == month)?, day),
         wall(h.parse().ok()?, m.parse().ok()?, clock24)
     ))
 }
@@ -514,8 +517,8 @@ fn list_words(words: &[String]) -> String {
     match words {
         [] => String::new(),
         [one] => one.clone(),
-        [a, b] => format!("{a} and {b}"),
-        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
+        [a, b] => format!("{a}{}{b}", i18n::local(" and ", " y ", "和")),
+        [rest @ .., last] => format!("{}{}{last}", rest.join(i18n::local(", ", ", ", "、")), i18n::local(", and ", " y ", "和")),
     }
 }
 
@@ -531,7 +534,7 @@ pub(crate) fn when_words(line: &str, other: &str, c24: bool) -> String {
             let one = on.len() == 1;
             let names: Vec<String> = on
                 .iter()
-                .map(|d| (if one { d.2 } else { d.1 }).to_owned())
+                .map(|d| i18n::weekday(d.0 as usize, one).to_owned())
                 .collect();
             fill(
                 tr("schedules.runs.week"),
@@ -570,7 +573,7 @@ pub(crate) fn when_words(line: &str, other: &str, c24: bool) -> String {
             } else {
                 WEEK.iter()
                     .filter(|d| days & (1u8 << d.0) != 0)
-                    .map(|d| d.1)
+                    .map(|d| i18n::weekday(d.0 as usize, false))
                     .collect::<Vec<_>>()
                     .join(", ")
             };
@@ -745,9 +748,9 @@ fn week_words(days: u8) -> String {
         d => WEEK
             .iter()
             .filter(|x| d & (1u8 << x.0) != 0)
-            .map(|x| x.1)
+            .map(|x| i18n::weekday(x.0 as usize, false))
             .collect::<Vec<_>>()
-            .join(", "),
+            .join(i18n::local(", ", ", ", "、")),
     }
 }
 
@@ -759,7 +762,7 @@ fn days_choices(days: u8) -> Vec<Choice> {
             choice(
                 "set.schedules.days",
                 format!("t{}", d.0),
-                d.1,
+                i18n::weekday(d.0 as usize, false),
                 days & (1u8 << d.0) != 0,
             )
         })
@@ -2222,7 +2225,7 @@ impl Workspace {
                             choice(
                                 "set.schedules.window",
                                 n.to_string(),
-                                format!("from {}", hhmm((n, 0), c24)),
+                                i18n::arg("schedules.fromHour", "at", &hhmm((n, 0), c24)),
                                 false,
                             )
                         }));
@@ -2683,9 +2686,9 @@ impl Workspace {
             && let Some(command) = &s.schedule.command
         {
             let gate_word = match s.schedule.gate.as_deref() {
-                Some("on-fail") => "on fail",
-                Some("on-output") => "on output",
-                _ => "always",
+                Some("on-fail") => tr("schedules.gate.on-fail"),
+                Some("on-output") => tr("schedules.gate.on-output"),
+                _ => tr("schedules.gate.always"),
             };
             let gate = s.schedule.target.as_ref().map(|_| gate_word.to_owned());
             let limit = format!("{} s", s.schedule.timeout.unwrap_or(schedule::TIMEOUT));

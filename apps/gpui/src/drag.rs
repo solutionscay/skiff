@@ -4,6 +4,7 @@
 //! takes a project at the top of its fleet. The Projects head takes it out
 //! of its fleet. A fleet moves whole, before or after another fleet.
 //! `workspace/treeDrag.ts` and `fleets.ts` of the desktop app.
+use crate::i18n;
 use gpui::{Context, IntoElement, ParentElement, Render, Styled, Window, div, px, rgb};
 
 use crate::{
@@ -107,8 +108,8 @@ impl Workspace {
             .find(|p| p.name == moving)
             .and_then(|p| p.fleet.clone());
         match (fleet, from) {
-            (Some(name), _) => format!("Add to {name}"),
-            (None, Some(from)) => format!("Take out of {from}"),
+            (Some(name), _) => i18n::arg("fleet.dropAdd", "name", &name),
+            (None, Some(from)) => i18n::arg("fleet.dropOut", "name", &from),
             (None, None) => String::new(),
         }
     }
@@ -167,7 +168,7 @@ impl Workspace {
                     make: Some(q.name.clone()),
                     key,
                     mark: Mark::Into,
-                    label: "Make fleet".into(),
+                    label: i18n::tr("fleet.dropMake").into(),
                 },
             });
         }
@@ -310,9 +311,9 @@ impl Workspace {
                 }
                 Ok(taken) => {
                     this.confirm = Some(Confirm {
-                        title: format!("Add {project} to {fleet}?"),
+                        title: i18n::fill(i18n::tr("skiffAgent.joinTitle"), &[("project", &project.to_string()), ("fleet", &fleet.to_string())]),
                         body: skiff_client::fleet::summary(&taken),
-                        action: "Add to fleet".into(),
+                        action: i18n::tr("skiffAgent.joinAction").into(),
                         act: Act::JoinFleet(project, fleet, taken),
                     });
                 }

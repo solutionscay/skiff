@@ -3,6 +3,7 @@
 //! computer and one for each known Host, with its state and one action, the
 //! lines of a try while it connects or after it failed, then Add SSH Host…
 //! and Manage Hosts….
+use crate::i18n;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -84,7 +85,7 @@ impl Workspace {
         let name = self.shown_host_name();
         Button::new("host-cell")
             .focusable(false)
-            .accessibility_label(SharedString::from(format!("Hosts · {name}")))
+            .accessibility_label(SharedString::from(format!("{} · {name}", i18n::tr("settings.tab.hosts"))))
             .h_full()
             .min_w_0()
             .relative()
@@ -216,11 +217,11 @@ impl Workspace {
                                 .text_size(px(12.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(t.text_3))
-                                .child("Hosts"),
+                                .child(i18n::tr("settings.tab.hosts")),
                         )
                         .children(rows)
                         .child(
-                            self.hp_btn("hp-add", "Add SSH Host…")
+                            self.hp_btn("hp-add", i18n::tr("hosts.addSsh"))
                                 .w_full()
                                 .justify_start()
                                 .border_b_1()
@@ -231,7 +232,7 @@ impl Workspace {
                                 })),
                         )
                         .child(
-                            self.hp_btn("hp-manage", "Manage Hosts…")
+                            self.hp_btn("hp-manage", i18n::tr("hosts.manage"))
                                 .w_full()
                                 .justify_start()
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -254,11 +255,11 @@ impl Workspace {
         let up = self.hosts.up(id.as_deref());
         let lost = self.hosts.shown == id && self.hosts.down;
         let (square, state, bad) = match attempt.map(|a| a.phase) {
-            Some(Phase::Connecting) => (t.text_3, format!("Connecting to {label}"), false),
-            Some(Phase::Failed) => (t.error, "Needs attention".to_owned(), true),
-            None if up => (t.working, "Connected".to_owned(), false),
-            None if lost => (t.error, "Needs attention".to_owned(), true),
-            None => (t.text_3, "Disconnected".to_owned(), false),
+            Some(Phase::Connecting) => (t.text_3, i18n::arg("connect.connecting", "host", &label), false),
+            Some(Phase::Failed) => (t.error, i18n::tr("hosts.needsAttention").to_owned(), true),
+            None if up => (t.working, i18n::tr("hosts.connected").to_owned(), false),
+            None if lost => (t.error, i18n::tr("hosts.needsAttention").to_owned(), true),
+            None => (t.text_3, i18n::tr("hosts.disconnected").to_owned(), false),
         };
         let act = match (attempt.is_some(), up) {
             (true, _) => RowAct::Cancel,
@@ -270,9 +271,9 @@ impl Workspace {
             RowAct::Connect => false,
         };
         let words = match act {
-            RowAct::Connect => "Connect",
-            RowAct::Cancel => "Cancel",
-            RowAct::Disconnect => "Disconnect",
+            RowAct::Connect => i18n::tr("hosts.connect"),
+            RowAct::Cancel => i18n::tr("dialog.cancel"),
+            RowAct::Disconnect => i18n::tr("hosts.disconnect"),
         };
         let pick = id.clone();
         // A successful handshake must not turn a pending Cancel click into Disconnect.
@@ -369,10 +370,7 @@ impl Workspace {
             );
         let now = Instant::now();
         let time = match (failed, a.next) {
-            (true, Some(next)) => format!(
-                "Next try in {} s",
-                next.saturating_duration_since(now).as_secs_f32().ceil() as u64
-            ),
+            (true, Some(next)) => i18n::arg("connect.nextTry", "n", next.saturating_duration_since(now).as_secs_f32().ceil() as u64),
             (true, None) => String::new(),
             (false, _) => format!("{} s", a.since.elapsed().as_secs()),
         };
@@ -400,7 +398,7 @@ impl Workspace {
             .border_color(rgb(t.rule))
             .when_some(check, |d, host| {
                 d.child(
-                    self.hp_btn(SharedString::from(format!("hp-check:{key}")), "Check…")
+                    self.hp_btn(SharedString::from(format!("hp-check:{key}")), i18n::tr("connect.check"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             if this
@@ -416,7 +414,7 @@ impl Workspace {
             // A Host with another identity is tried again once the person accepts it.
             .when(!changed, |d| {
                 d.child(
-                    self.hp_btn(SharedString::from(format!("hp-again:{key}")), "Try again")
+                    self.hp_btn(SharedString::from(format!("hp-again:{key}")), i18n::tr("connect.tryAgain"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.host_retry(attempt_id, cx);
@@ -427,7 +425,7 @@ impl Workspace {
                 d.child(
                     self.hp_btn(
                         SharedString::from(format!("hp-accept:{key}")),
-                        "Accept identity…",
+                        i18n::tr("gpui.acceptIdentity"),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
@@ -442,7 +440,7 @@ impl Workspace {
                 )
             })
             .child(
-                self.hp_btn(SharedString::from(format!("hp-copy:{key}")), "Copy output")
+                self.hp_btn(SharedString::from(format!("hp-copy:{key}")), i18n::tr("hosts.copyOutput"))
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.stop_propagation();
                         cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
@@ -460,7 +458,7 @@ impl Workspace {
                 d.child(
                     quiet()
                         .text_color(rgb(t.error))
-                        .child(format!("Cannot connect to {label}")),
+                        .child(i18n::arg("connect.cannot", "host", &label)),
                 )
             })
             .when(!time.is_empty(), |d| {
@@ -485,9 +483,9 @@ impl Workspace {
         self.open_settings_at(Tab::Hosts, cx);
         self.hosts.page = Page::List;
         self.confirm = Some(crate::ui::Confirm {
-            title: format!("Accept the new identity of {name}?"),
-            body: "Skiff then connects to the Host that answers there now. Accept only if you know why it changed, such as a new install of Skiff on that Host. Clipboard writes from it are blocked again.".into(),
-            action: "Accept identity".into(),
+            title: i18n::arg("hosts.identityTitle", "name", &name),
+            body: i18n::tr("hosts.identityBody").into(),
+            action: i18n::tr("hosts.identityAction").into(),
             act: crate::ui::Act::Pick("set.hosts.accept".into(), token),
         });
         cx.notify();

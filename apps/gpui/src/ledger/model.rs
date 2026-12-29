@@ -2,6 +2,7 @@
 //! sections and counts, as `workspace/ledgerModel.ts` of the desktop app
 //! works them out. It reads the rows, the sessions and the view, and draws
 //! nothing.
+use crate::i18n;
 use std::collections::{HashMap, HashSet};
 
 use skiff_client::ledger::{self, Row};
@@ -36,11 +37,11 @@ impl St {
     /// The word of a state that needs the person. It takes the pane name's place.
     pub fn need(self) -> Option<&'static str> {
         Some(match self {
-            St::Approval => "asks approval",
-            St::Blocked => "blocked",
-            St::Interrupted => "restarted",
-            St::Gone => "pane gone",
-            St::Exited => "exited",
+            St::Approval => i18n::tr("ledger.needApproval"),
+            St::Blocked => i18n::tr("ledger.needBlocked"),
+            St::Interrupted => i18n::tr("ledger.needRestarted"),
+            St::Gone => i18n::tr("ledger.needGone"),
+            St::Exited => i18n::tr("ledger.needExited"),
             _ => return None,
         })
     }
@@ -206,7 +207,7 @@ impl Input<'_> {
             };
             return Look {
                 pane: None,
-                place: "elsewhere".into(),
+                place: i18n::tr("ledger.elsewhere").into(),
                 ..look(st)
             };
         }

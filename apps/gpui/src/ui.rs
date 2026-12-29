@@ -7,6 +7,7 @@
 //! `menu` draws a menu and its flyouts and reads their keys and the pointer,
 //! `confirm` is the dialog that asks first, and `palette` has the command
 //! list and the palette.
+use crate::i18n;
 use std::path::PathBuf;
 
 use gpui::{
@@ -421,9 +422,9 @@ impl Workspace {
                     "indicators-square-stop"
                 },
                 if done {
-                    "Remove from list…"
+                    i18n::tr("menu.removeFromList")
                 } else {
-                    "End session…"
+                    i18n::tr("cmd.endSession")
                 },
                 Some("k"),
                 Act::AskEnd(s.id.clone()),
@@ -445,7 +446,7 @@ impl Workspace {
             .enumerate()
             .map(|(i, c)| {
                 let (kind, label) = match c {
-                    None => ("shell", "Shell".to_owned()),
+                    None => ("shell", i18n::tr("menu.shell").to_owned()),
                     Some(a) => (icons::agent_id_kind(&a.id, &a.command), a.id.clone()),
                 };
                 Entry::Item(Item {
@@ -505,7 +506,7 @@ impl Workspace {
         if self.group_of(id).is_some() {
             entries.push(Entry::Item(item(
                 "code-ungroup",
-                "Remove from group",
+                i18n::tr("cmd.removeFromGroup"),
                 Some("w"),
                 Act::RemoveFromGroup(id.to_owned()),
             )));
@@ -514,7 +515,7 @@ impl Workspace {
         if s.skipper.is_none() {
             entries.push(Entry::Item(item(
                 "tools-pencil",
-                "Rename",
+                i18n::tr("menu.rename"),
                 Some("r"),
                 Act::Rename(id.to_owned()),
             )));
@@ -523,7 +524,7 @@ impl Workspace {
         if let Some(scope) = &s.skipper {
             entries.push(Entry::Item(item(
                 "playback-image",
-                "Avatar…",
+                i18n::tr("menu.avatar"),
                 None,
                 Act::Avatar(scope.clone()),
             )));
@@ -538,7 +539,7 @@ impl Workspace {
         if !self.remote() {
             entries.push(Entry::Item(item(
                 "documents-folder-open",
-                "Show in file manager",
+                i18n::tr("menu.showInFileManager"),
                 None,
                 Act::AdmiralFolder,
             )));
@@ -549,9 +550,9 @@ impl Workspace {
             entries.push(Entry::Item(item(
                 "view-focus",
                 if self.focus_mode {
-                    "Leave focus mode"
+                    i18n::tr("cmd.leaveFocusMode")
                 } else {
-                    "Focus mode"
+                    i18n::tr("cmd.focusMode")
                 },
                 Some("e"),
                 Act::FocusMode(id.clone()),
@@ -562,9 +563,9 @@ impl Workspace {
                     ..item(
                         "layouts-panel-left",
                         if self.ledger.folded {
-                            "Show Ledger"
+                            i18n::tr("cmd.showLedger")
                         } else {
-                            "Hide Ledger"
+                            i18n::tr("cmd.hideLedger")
                         },
                         Some("ledger"),
                         Act::LedgerToggle,
@@ -605,7 +606,7 @@ impl Workspace {
                 disabled: full,
                 ..item(
                     "layouts-panel-left",
-                    "Add pane right…",
+                    i18n::tr("cmd.splitRight"),
                     Some("d"),
                     Act::SplitMenu(own.clone(), SplitDir::Row),
                 )
@@ -614,7 +615,7 @@ impl Workspace {
                 disabled: full,
                 ..item(
                     "layouts-panel-bottom",
-                    "Add pane below…",
+                    i18n::tr("cmd.splitDown"),
                     Some("s"),
                     Act::SplitMenu(own.clone(), SplitDir::Col),
                 )
@@ -623,7 +624,7 @@ impl Workspace {
         if self.screens[i].info.skipper.is_none() {
             entries.push(Entry::Item(item(
                 "tools-pencil",
-                "Rename",
+                i18n::tr("menu.rename"),
                 Some("r"),
                 Act::Rename(own.clone()),
             )));
@@ -632,7 +633,7 @@ impl Workspace {
             let max = self.maximized.is_some();
             entries.push(Entry::Item(item(
                 if max { "view-restore" } else { "view-maximize" },
-                if max { "Restore pane" } else { "Maximize pane" },
+                if max { i18n::tr("cmd.restore") } else { i18n::tr("cmd.maximize") },
                 Some("enter"),
                 Act::Maximize(own.clone()),
             )));
@@ -640,9 +641,9 @@ impl Workspace {
         entries.push(Entry::Item(item(
             "view-focus",
             if self.focus_mode {
-                "Leave focus mode"
+                i18n::tr("cmd.leaveFocusMode")
             } else {
-                "Focus mode"
+                i18n::tr("cmd.focusMode")
             },
             Some("e"),
             Act::FocusMode(own.clone()),
@@ -654,7 +655,7 @@ impl Workspace {
             disabled: self.remote(),
             ..item(
                 "documents-file",
-                "Files…",
+                i18n::tr("cmd.images"),
                 Some("images"),
                 Act::Key("images"),
             )
@@ -662,7 +663,7 @@ impl Workspace {
         if multi {
             entries.push(Entry::Item(item(
                 "code-ungroup",
-                "Remove from group",
+                i18n::tr("cmd.removeFromGroup"),
                 Some("w"),
                 Act::ClosePane(own.clone()),
             )));
@@ -688,9 +689,9 @@ impl Workspace {
         let mut entries = vec![Entry::Head(format!("NEW IN {}", place.to_uppercase()))];
         entries.extend(self.launch_items(0, |n| Act::SplitStart(own.clone(), dir, n), false));
         let title = if dir == SplitDir::Row {
-            "Add pane right:"
+            i18n::tr("menu.addPaneRightTitle")
         } else {
-            "Add pane below:"
+            i18n::tr("menu.addPaneBelowTitle")
         };
         self.open_ctx(title.to_owned(), entries, at, self.project_color(None));
     }
@@ -700,7 +701,7 @@ impl Workspace {
         let has = g.layout.sessions().iter().any(|s| self.find(s).is_some());
         let mut out = vec![Entry::Item(item(
             "code-ungroup",
-            "Ungroup",
+            i18n::tr("menu.ungroup"),
             Some("w"),
             Act::Ungroup(g.id.clone()),
         ))];
@@ -709,7 +710,7 @@ impl Workspace {
                 danger: true,
                 ..item(
                     "indicators-square-stop",
-                    "Kill all sessions…",
+                    i18n::tr("menu.killGroup"),
                     Some("k"),
                     Act::AskKillGroup(g.id.clone()),
                 )
@@ -743,17 +744,17 @@ impl Workspace {
         let mut entries = Vec::new();
         entries.push(Entry::Head(format!("NEW IN {}", place.to_uppercase())));
         entries.extend(self.launch_items(0, |n| Act::GroupStart(own.clone(), n), full));
-        entries.push(Entry::Head("GROUP".into()));
+        entries.push(Entry::Head(i18n::tr("menu.headGroup").into()));
         entries.push(Entry::Item(item(
             "tools-pencil",
-            "Rename",
+            i18n::tr("menu.rename"),
             Some("r"),
             Act::RenameGroup(g.id.clone()),
         )));
         entries.push(self.group_theme_item(&g.id));
         entries.extend(self.group_close_items(&g));
         let pc = self.project_color(None);
-        self.open_ctx(format!("Group: {}", g.name), entries, at, pc);
+        self.open_ctx(i18n::arg("menu.group", "name", &g.name), entries, at, pc);
     }
 
     /// `deleteKeyMenu`: Delete or Backspace on a row. One way to remove it
@@ -779,7 +780,7 @@ impl Workspace {
             };
             let entries = self.group_close_items(&g);
             let pc = self.project_color(None);
-            return self.open_ctx(format!("Group: {}", g.name), entries, at, pc);
+            return self.open_ctx(i18n::arg("menu.group", "name", &g.name), entries, at, pc);
         }
         let Some(id) = row.strip_prefix("session:") else {
             return;
@@ -794,7 +795,7 @@ impl Workspace {
         let entries = vec![
             Entry::Item(item(
                 "code-ungroup",
-                "Remove from group",
+                i18n::tr("cmd.removeFromGroup"),
                 Some("w"),
                 Act::RemoveFromGroup(id.to_owned()),
             )),
@@ -813,25 +814,22 @@ impl Workspace {
         }
         self.confirm = Some(if s.state == SessionState::Done {
             Confirm {
-                title: format!("Remove {name}?"),
+                title: i18n::arg("removeSession.title", "name", &name),
                 body:
-                    "This session has already exited. Removing it clears it from the session list."
+                    i18n::tr("removeSession.body")
                         .into(),
-                action: "Remove session".into(),
+                action: i18n::tr("removeSession.action").into(),
                 act: Act::End(id.to_owned()),
             }
         } else {
             Confirm {
-                title: format!("End {name}?"),
+                title: i18n::arg("endSession.title", "name", &name),
                 body: if s.coordinator {
                     self.skipper_end_body(s)
                 } else {
-                    format!(
-                        "Stops {} and removes the session. Its unsaved work in the terminal is lost.",
-                        Self::agent_name(s)
-                    )
+                    i18n::arg("endSession.body", "agent", &Self::agent_name(s))
                 },
-                action: "End session".into(),
+                action: i18n::tr("endSession.action").into(),
                 act: Act::End(id.to_owned()),
             }
         });
@@ -909,13 +907,7 @@ impl Workspace {
                 if running == 0 {
                     return self.run(Act::KillGroup(ids), window, cx);
                 }
-                let mut body = if running == 1 {
-                    "This stops 1 running process and deletes its session. Unsaved work in it is lost.\nThe group goes when its last session ends.".to_owned()
-                } else {
-                    format!(
-                        "This stops {running} running processes and deletes their sessions. Unsaved work in them is lost.\nThe group goes when its last session ends."
-                    )
-                };
+                let mut body = i18n::tn("killGroup.body", running as usize, &[]);
                 for i in ids.iter().filter_map(|id| self.find(id)) {
                     let s = &self.screens[i].info;
                     body.push_str(&format!("\n{}", self.task_title(s)));
@@ -924,9 +916,9 @@ impl Workspace {
                     }
                 }
                 self.confirm = Some(Confirm {
-                    title: "Kill all sessions in this group?".into(),
+                    title: i18n::tr("killGroup.title").into(),
                     body,
-                    action: "Kill all sessions".into(),
+                    action: i18n::tr("killGroup.action").into(),
                     act: Act::KillGroup(ids),
                 });
             }
@@ -950,7 +942,7 @@ impl Workspace {
             }
             Act::GroupStart(gid, choice) => {
                 let Some(g) = self.connection.groups.iter().find(|g| g.id == gid).cloned() else {
-                    self.error = Some("Group closed".into());
+                    self.error = Some(i18n::tr("gpui.groupClosed").into());
                     return;
                 };
                 let ids = g.layout.sessions();
@@ -964,7 +956,7 @@ impl Workspace {
                     .or_else(|| Some(self.screens[self.find(target.as_ref()?)?].info.cwd.clone()))
                     .or_else(|| (!self.remote()).then(dirs::home_dir).flatten());
                 let Some(cwd) = cwd else {
-                    self.error = Some("Group folder unavailable".into());
+                    self.error = Some(i18n::tr("gpui.groupFolder").into());
                     return;
                 };
                 let choice = choice.map(|a| *a);
@@ -984,7 +976,7 @@ impl Workspace {
                         group: Some(gid),
                     })
                 } else {
-                    self.error = Some("Group has no available pane".into());
+                    self.error = Some(i18n::tr("gpui.emptyGroup").into());
                     return;
                 };
                 self.start_tree_session(cwd, choice, Some(place));
@@ -1000,7 +992,7 @@ impl Workspace {
             Act::ShowGroup(id) => self.show_group(&id),
             Act::Show(id) => {
                 if self.find(&id).is_none() {
-                    self.error = Some("Session closed".into());
+                    self.error = Some(i18n::tr("gpui.sessionClosed").into());
                     return;
                 }
                 self.show_session(&id);
@@ -1074,14 +1066,14 @@ impl Workspace {
                     },
                 );
             }
-            _ => self.error = Some("Action unavailable".into()),
+            _ => self.error = Some(i18n::tr("gpui.unavailable").into()),
         }
     }
 
     // A row can belong to a group that is not on screen.
     fn detach_row(&mut self, id: &str) {
         let Some(mut group) = self.group_of(id).cloned() else {
-            self.error = Some("Session is no longer grouped".into());
+            self.error = Some(i18n::tr("gpui.notGrouped").into());
             return;
         };
         let Some(layout) = group
@@ -1270,7 +1262,7 @@ impl Workspace {
                             .flex_grow(1.)
                             .min_w_0()
                             .truncate()
-                            .child("Commands, sessions, worktrees"),
+                            .child(i18n::tr("switcher.hint")),
                     )
                     .child(
                         div()

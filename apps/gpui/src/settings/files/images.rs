@@ -3,6 +3,7 @@
 //! It shares the gallery of Settings › Files. Enter, a double-click or Insert
 //! types the selected files into the pane that had the keys when the dialog
 //! opened, then the dialog closes. Esc, its own key or a press outside closes it.
+use crate::i18n;
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, Modifiers, MouseButton,
     ParentElement, Styled, Window, base::Button, div, phi, px, rgb,
@@ -24,7 +25,7 @@ impl Workspace {
             return self.close_images();
         }
         // The library is this computer's: it has no files of a remote Host.
-        if self.local_only("The files") {
+        if self.local_only(i18n::tr("images.title")) {
             return;
         }
         // The dialog has the gallery to itself.
@@ -143,12 +144,12 @@ impl Workspace {
                     .truncate()
                     .text_size(px(13.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Files"),
+                    .child(i18n::tr("images.title")),
             )
             .child(
                 Button::new("images-x")
                     .focusable(false)
-                    .accessibility_label("Close")
+                    .accessibility_label(i18n::tr("dialog.close"))
                     .px(px(6.))
                     .py(px(2.))
                     .rounded(px(4.))

@@ -1,4 +1,5 @@
 //! Tokio owns socket I/O. Only the GPUI thread touches the terminal grids.
+use crate::i18n;
 use std::{
     collections::HashSet,
     path::PathBuf,
@@ -580,13 +581,11 @@ async fn run(
             && let Some(what) = local_only(&cmd)
         {
             if let Command::Peek(_, preview) = cmd {
-                let why = format!("{what} of {name} are not available in this app.");
+                let why = i18n::unavailable(what, &name);
                 let _ = tx.send(Update::Peeked(preview, Err(why))).await;
             } else {
                 let _ = tx
-                    .send(Update::Error(format!(
-                        "{what} of {name} are not available in this app."
-                    )))
+                    .send(Update::Error(i18n::unavailable(what, &name)))
                     .await;
             }
             continue;
@@ -602,7 +601,7 @@ async fn run(
                         .and_then(|opened| {
                             opened
                                 .map(|o| skiff_client::host::restore_session(o.session).id)
-                                .ok_or_else(|| "Skiff did not start the Skiff agent".to_owned())
+                                .ok_or_else(|| i18n::tr("gpui.startAgent").to_owned())
                         });
                     let _ = tx.send(Update::Admiral(c, result)).await;
                 });
@@ -729,10 +728,10 @@ pub(crate) async fn end_sessions(client: &Client, ids: Vec<String>) -> Result<()
 /// has its own, and this client cannot reach them.
 fn local_only(cmd: &Command) -> Option<&'static str> {
     match cmd {
-        Command::AddProject(..) => Some("The projects"),
-        Command::Agents(Some(_)) => Some("The agent settings"),
+        Command::AddProject(..) => Some(i18n::tr("section.projects")),
+        Command::Agents(Some(_)) => Some(i18n::tr("settings.tab.agents")),
         // A preview runs a tool on a file of this computer.
-        Command::Peek(..) => Some("File previews"),
+        Command::Peek(..) => Some(i18n::tr("gpui.previews")),
         _ => None,
     }
 }
@@ -790,7 +789,7 @@ async fn open(
             groups
                 .into_iter()
                 .find(|g| g.id == *id)
-                .ok_or_else(|| anyhow::anyhow!("Group closed"))?
+                .ok_or_else(|| anyhow::anyhow!(i18n::tr("gpui.groupClosed")))?
         } else {
             Group {
                 id: String::new(),
@@ -804,9 +803,9 @@ async fn open(
         };
         ensure!(
             group.layout.sessions().contains(&split.session),
-            "Pane closed"
+            i18n::tr("gpui.paneClosed")
         );
-        ensure!(group.layout.sessions().len() < 4, "Group is full");
+        ensure!(group.layout.sessions().len() < 4, i18n::tr("view.full"));
         target = Some((group, split));
     }
     if let Some((gid, slot)) = &into_slot {
@@ -816,7 +815,7 @@ async fn open(
                 .await?
                 .iter()
                 .any(|g| g.id == *gid && g.layout.sessions().contains(slot)),
-            "Empty pane closed"
+            i18n::tr("gpui.emptyPaneClosed")
         );
     }
     // The configured command line runs as it is: no flag is added to it.
@@ -847,7 +846,7 @@ async fn open(
             }
         } else {
             tx.send(Update::Error(
-                "Pane closed. The new session opened separately.".into(),
+                i18n::tr("gpui.paneSeparate").into(),
             ))
             .await?;
         }

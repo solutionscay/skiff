@@ -3,6 +3,7 @@
 //! instructions. The Admiral first, with its Continue on restore row, then
 //! the row all project and fleet Skippers take their agent and model from,
 //! then each of them: the running ones, and the Not running group that folds.
+use crate::i18n;
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -75,9 +76,6 @@ fn columns(width: f32, used: bool) -> Vec<(Col, &'static str)> {
 /// The ages of the bulk Remove: days not used, or the project gone.
 const AGES: [&str; 4] = ["30", "60", "90", "gone"];
 
-const MONTHS: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
 
 /// One project or fleet Skipper with a setup, as `skipper::skipper_rows` gives it.
 #[derive(Clone)]
@@ -220,7 +218,7 @@ fn changed(now: Option<String>, was: &Option<String>) -> Option<Option<String>> 
 /// An agent in a picker: a custom agent says so.
 fn label(a: &AgentInfo) -> String {
     if a.custom {
-        format!("{} (custom)", a.id)
+        i18n::arg("skipper.custom", "id", &a.id)
     } else {
         a.id.clone()
     }
@@ -248,7 +246,7 @@ fn scope_name(scope: &str) -> &str {
 /// `skipperLabel`: "skiff Skipper", "harbor fleet Skipper".
 fn skipper_label(scope: &str, word: &str) -> String {
     match scope.strip_prefix("fleet:") {
-        Some(fleet) => format!("{fleet} fleet {word}"),
+        Some(fleet) => i18n::fill(i18n::tr("skipper.avatarFleet"), &[("scope", &fleet.to_string()), ("skipper", &word.to_string())]),
         None => format!("{scope} {word}"),
     }
 }
@@ -377,9 +375,8 @@ fn full_date(ms: u64) -> String {
         tm
     };
     format!(
-        "{} {}, {}",
-        MONTHS[tm.tm_mon.rem_euclid(12) as usize],
-        tm.tm_mday,
+        "{}, {}",
+        i18n::month_day(tm.tm_mon.rem_euclid(12) as usize, tm.tm_mday),
         tm.tm_year + 1900
     )
 }
@@ -397,12 +394,12 @@ fn file_size(n: u64) -> String {
 fn refusal(scope: &str, why: &str) -> String {
     let name = scope_name(scope);
     match why {
-        skipper::RUNNING => format!("{name}: the Skipper runs. Its setup stays."),
-        skipper::OPEN_WORK => format!("{name}: the Skipper has open tasks. Its setup stays."),
+        skipper::RUNNING => i18n::arg("skipper.refusedRunning", "name", &name),
+        skipper::OPEN_WORK => i18n::arg("skipper.refusedOpen", "name", &name),
         skipper::NO_SESSIONS => {
-            format!("{name}: Skiff cannot read the sessions. The setup stays.")
+            i18n::arg("skipper.refusedNoSessions", "name", &name)
         }
-        skipper::NO_LEDGER => format!("{name}: Skiff cannot read the Ledger. The setup stays."),
+        skipper::NO_LEDGER => i18n::arg("skipper.refusedNoLedger", "name", &name),
         _ => format!("{name}: {why}"),
     }
 }
@@ -951,7 +948,7 @@ impl Workspace {
                 .truncate()
                 .text_color(rgb(t.text_3))
                 .child(if agent.is_some() {
-                    "in the command"
+                    i18n::tr("skipper.inCommand")
                 } else {
                     ""
                 })
@@ -1127,9 +1124,9 @@ impl Workspace {
             (None, _) => d.shared.map(|a| a.id.clone()).unwrap_or_default(),
             (Some(_), Some(a)) => label(a),
             (Some(o), None) if d.agents.iter().any(|a| a.id == o.agent) => {
-                format!("{} (off)", o.agent)
+                i18n::arg("tasks.agentOff", "id", &o.agent)
             }
-            (Some(o), None) => format!("{} (gone)", o.agent),
+            (Some(o), None) => i18n::arg("tasks.agentGone", "id", &o.agent),
         };
         let options = if d.choices.is_empty() {
             Vec::new()
@@ -1138,7 +1135,7 @@ impl Workspace {
         };
         let agent = self.set_picker(
             &format!("{KEY}a.{scope}"),
-            &format!("{}'s agent", skipper_label(scope, &d.word)),
+            &i18n::arg("skipper.agentOf", "name", &skipper_label(scope, &d.word)),
             &shows,
             own.is_none(),
             options,
@@ -1147,11 +1144,11 @@ impl Workspace {
         );
         let key = format!("{KEY}m.{scope}");
         let model = match own {
-            Some(_) => self.skp_model(&key, own_agent, "agent's default", window, cx),
+            Some(_) => self.skp_model(&key, own_agent, i18n::tr("skipper.agentDefault"), window, cx),
             None => self.skp_model(
                 &key,
                 d.shared,
-                d.set.project_model.as_deref().unwrap_or("agent's default"),
+                d.set.project_model.as_deref().unwrap_or(i18n::tr("skipper.agentDefault")),
                 window,
                 cx,
             ),
@@ -1324,7 +1321,7 @@ impl Workspace {
                     ),
                     self.set_picker(
                         &format!("{KEY}agent"),
-                        &format!("{}'s agent", self.main_name),
+                        &i18n::arg("skipper.agentOf", "name", &self.main_name),
                         &chosen.map_or_else(|| tr("skipper.noAgentOnShort").to_owned(), label),
                         false,
                         entries(&choices, None),
@@ -1334,7 +1331,7 @@ impl Workspace {
                     self.skp_model(
                         &format!("{KEY}model"),
                         chosen,
-                        "agent's default",
+                        i18n::tr("skipper.agentDefault"),
                         window,
                         cx,
                     ),
@@ -1470,7 +1467,7 @@ impl Workspace {
                     self.skp_model(
                         &format!("{KEY}pmodel"),
                         shared,
-                        "agent's default",
+                        i18n::tr("skipper.agentDefault"),
                         window,
                         cx,
                     ),

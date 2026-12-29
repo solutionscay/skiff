@@ -3,6 +3,7 @@
 //! `theme_picker.rs` with the cards of the level above first. A session's own theme
 //! replaces its project's. A group theme sets the theme of each member
 //! session. skiffd keeps a session's theme with the session.
+use crate::i18n;
 use gpui::{Context, Pixels, Point, Window};
 
 use crate::{
@@ -16,7 +17,7 @@ impl Workspace {
     pub(crate) fn theme_item(&self, id: &str) -> Entry {
         Entry::Item(item(
             "tools-sparkles",
-            "Session theme…",
+            i18n::tr("cmd.sessionTheme"),
             Some("x"),
             Act::SessionTheme(id.to_owned()),
         ))
@@ -30,7 +31,7 @@ impl Workspace {
             }),
             ..item(
                 "tools-sparkles",
-                "Group theme…",
+                i18n::tr("menu.groupTheme"),
                 Some("x"),
                 Act::GroupTheme(gid.to_owned()),
             )
@@ -78,8 +79,8 @@ impl Workspace {
     fn session_theme_menu(&mut self, id: &str) {
         let Some(i) = self.find(id) else { return };
         let now = self.screens[i].info.theme.clone();
-        let title = format!("Session theme: {}", self.screens[i].name());
-        let words = "This session only. It replaces the project theme.";
+        let title = i18n::arg("theme.sessionTitle", "name", &self.screens[i].name());
+        let words = i18n::tr("theme.sessionScope");
         self.theme_dialog(title, words, vec![id.to_owned()], now);
     }
 
@@ -89,14 +90,14 @@ impl Workspace {
             return;
         };
         let ids = g.layout.sessions();
-        let title = format!("Group theme: {}", g.name);
+        let title = i18n::arg("theme.groupTitle", "name", &g.name);
         let mut own = ids
             .iter()
             .filter_map(|id| self.find(id))
             .map(|i| self.screens[i].info.theme.clone());
         let first = own.next().flatten();
         let shared = if own.all(|t| t == first) { first } else { None };
-        let words = "Every session in this group. It replaces the project theme.";
+        let words = i18n::tr("theme.groupScope");
         self.theme_dialog(title, words, ids, shared);
     }
 
@@ -119,7 +120,7 @@ impl Workspace {
         self.open_theme_pick(
             title,
             words,
-            "Same as project",
+            i18n::tr("theme.sameAsProject"),
             above,
             now,
             Scope::Sessions(ids),
@@ -143,7 +144,7 @@ impl Workspace {
             .filter(|id| self.find(id).is_some())
             .collect();
         if ids.is_empty() {
-            self.error = Some("No sessions to theme".into());
+            self.error = Some(i18n::tr("gpui.noSessions").into());
             return;
         }
         self.bg_client(
@@ -159,7 +160,7 @@ impl Workspace {
             },
             |this, fault: Option<String>, _| {
                 if let Some(e) = fault {
-                    this.error = Some(format!("Session theme: {e}"));
+                    this.error = Some(i18n::arg("theme.sessionTitle", "name", e));
                 }
             },
         );

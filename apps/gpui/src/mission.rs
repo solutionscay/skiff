@@ -26,6 +26,7 @@
 //! block has a frame and a head. Each Host keeps its own graph in its own
 //! `Mission`; the shown Host's `Mission` holds the board: the blocks and
 //! every card by Host and session, so two Hosts can have the same session id.
+use crate::i18n;
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
@@ -420,11 +421,6 @@ pub fn clock_time(ms: u64) -> String {
     }
 }
 
-/// "3 tasks": the count with its word, one or many.
-fn count(n: usize, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
-}
-
 /// The search matches when each of its words is in the text, letter after letter.
 fn matches(query: &str, text: &str) -> bool {
     let hay: Vec<char> = text.to_lowercase().chars().collect();
@@ -483,9 +479,8 @@ fn children_note(s: &SessionInfo) -> String {
     let waiting = kids.iter().filter(|c| c.state == "blocked").count();
     match (kids.len(), waiting) {
         (0, _) => String::new(),
-        (_, 0) => count(kids.len(), "subtask", "subtasks"),
-        (_, 1) => "1 subtask waits".into(),
-        (_, n) => format!("{n} subtasks wait"),
+        (_, 0) => i18n::tn("status.children", kids.len(), &[]),
+        (_, n) => i18n::tn("status.childrenWaiting", n as usize, &[]),
     }
 }
 
@@ -495,10 +490,10 @@ fn cause(s: &SessionInfo) -> &'static str {
         return "";
     }
     match s.waiting_cause.as_deref() {
-        Some("bell") => "bell",
-        Some("prompt") => "approval",
-        Some("title") => "action",
-        Some("report") => "blocked",
+        Some("bell") => i18n::tr("mission.win.cause.bell"),
+        Some("prompt") => i18n::tr("mission.win.cause.prompt"),
+        Some("title") => i18n::tr("mission.win.cause.title"),
+        Some("report") => i18n::tr("mission.win.cause.report"),
         _ => "",
     }
 }
@@ -825,13 +820,13 @@ impl Workspace {
     /// An agent's state: the word the Skippers list uses, or how a shell ended.
     fn word_of(&self, s: &SessionInfo) -> (&'static str, &'static str) {
         match kind_of(s) {
-            Kind::Waiting => ("needs", "Needs you"),
-            Kind::Failed => ("failed", "Failed"),
-            Kind::Working => ("working", "Working"),
-            Kind::Quiet if s.state == SessionState::Done => ("done", "Exited"),
-            Kind::Quiet if s.unread => ("done", "Done"),
-            Kind::Quiet if s.role == Role::Shell => ("idle", "At the prompt"),
-            Kind::Quiet => ("idle", "Idle"),
+            Kind::Waiting => ("needs", i18n::tr("skippers.wordNeeds")),
+            Kind::Failed => ("failed", i18n::tr("mission.failed")),
+            Kind::Working => ("working", i18n::tr("skippers.wordWorking")),
+            Kind::Quiet if s.state == SessionState::Done => ("done-exited", i18n::tr("mission.exited")),
+            Kind::Quiet if s.unread => ("done", i18n::tr("skippers.wordDone")),
+            Kind::Quiet if s.role == Role::Shell => ("idle", i18n::tr("mission.atPrompt")),
+            Kind::Quiet => ("idle", i18n::tr("skippers.wordIdle")),
         }
     }
 
@@ -862,13 +857,13 @@ impl Workspace {
         let watched = s.watch.as_ref().is_some_and(|w| w.failure.is_none());
         let waits = if exited || !watched { 0 } else { self.mission_waiting(owner) };
         match s.state {
-            SessionState::Waiting => ("needs", "Needs you".into()),
-            _ if self.watch_failed(s) => ("watch-failed", "Watcher failed".into()),
-            SessionState::Working => ("working", "Working".into()),
-            _ if waits > 0 => ("waiting-on", format!("Waiting on {waits}")),
-            _ if s.unread => ("done", "Done".into()),
-            _ if !exited => ("idle", "Idle".into()),
-            _ => ("exited", "Agent exited".into()),
+            SessionState::Waiting => ("needs", i18n::tr("skippers.wordNeeds").into()),
+            _ if self.watch_failed(s) => ("watch-failed", i18n::tr("skippers.wordWatchFailed").into()),
+            SessionState::Working => ("working", i18n::tr("skippers.wordWorking").into()),
+            _ if waits > 0 => ("waiting-on", i18n::tn("skippers.wordWaitingOn", waits as usize, &[])),
+            _ if s.unread => ("done", i18n::tr("skippers.wordDone").into()),
+            _ if !exited => ("idle", i18n::tr("skippers.wordIdle").into()),
+            _ => ("exited", i18n::tr("skippers.wordExited").into()),
         }
     }
 
@@ -881,7 +876,7 @@ impl Workspace {
         let text = match kind_of(s) {
             Kind::Waiting => reported_msg(s).or((!note.is_empty()).then_some(note)).unwrap_or(task),
             Kind::Failed => reported_msg(s)
-                .or(code.map(|c| format!("Exited with {c}")))
+                .or(code.map(|c| i18n::arg("mission.exitedWith", "code", &c)))
                 .unwrap_or(task),
             _ if !note.is_empty() => note,
             _ if !task.is_empty() => task,
@@ -967,12 +962,12 @@ impl Workspace {
             .count();
         let counts = [
             if s.coordinator && !handoffs.is_empty() {
-                count(handoffs.len(), "hand-off", "hand-offs")
+                i18n::tn("mission.win.handoffs", handoffs.len(), &[])
             } else {
                 String::new()
             },
-            if tasks.is_empty() { String::new() } else { count(tasks.len(), "task", "tasks") },
-            if waits > 0 { format!("{waits} waiting") } else { String::new() },
+            if tasks.is_empty() { String::new() } else { i18n::tn("mission.win.tasks", tasks.len(), &[]) },
+            if waits > 0 { i18n::tn("mission.win.waiting", waits as usize, &[]) } else { String::new() },
         ];
         let (key, word) = self.skipper_word(s, owner);
         let unfound = m.found.as_ref().is_some_and(|f| !f.contains(&s.id));
@@ -1206,9 +1201,9 @@ impl Workspace {
                 let name = self.host_label(host.as_deref());
                 let up = self.hosts.up(host.as_deref());
                 let status = match self.hosts.attempt_to(host.as_deref()).map(|a| a.phase) {
-                    Some(crate::hosts::Phase::Failed) => "Needs attention".to_owned(),
-                    Some(crate::hosts::Phase::Connecting) => format!("Connecting to {name}"),
-                    None if !up => "Needs attention".to_owned(),
+                    Some(crate::hosts::Phase::Failed) => i18n::tr("hosts.needsAttention").to_owned(),
+                    Some(crate::hosts::Phase::Connecting) => i18n::arg("connect.connecting", "host", &name),
+                    None if !up => i18n::tr("hosts.needsAttention").to_owned(),
                     None => String::new(),
                 };
                 Block {
@@ -1702,7 +1697,7 @@ impl Workspace {
                 m.screen = lines.map_err(|e| {
                     // An older skiffd does not know the request.
                     if e.contains("unknown variant") || e.contains("bad request") {
-                        "Update skiffd to see screens.".to_owned()
+                        i18n::tr("mission.updateDaemon").to_owned()
                     } else {
                         e
                     }
@@ -1867,12 +1862,12 @@ impl Workspace {
             None => o,
         };
         self.ctx = Some(crate::ui::CtxMenu {
-            title: "MISSION CONTROL".into(),
+            title: i18n::tr("section.missionControl").into(),
             entries: vec![crate::ui::Entry::Item(crate::ui::Item {
                 icon: None,
                 glyph: false,
                 flip: false,
-                label: "Fit".into(),
+                label: i18n::tr("mission.fit").into(),
                 hint: "Home".into(),
                 key: None,
                 danger: false,

@@ -1,5 +1,6 @@
 //! The Ledger's Schedules tab shares the editor with Settings. Its list and
 //! detail page have separate scroll positions and never change the pane.
+use crate::i18n;
 use super::{
     Line, Mark, Tab,
     model::{St, Target},
@@ -18,11 +19,11 @@ pub(super) fn countdown(utc: &str) -> Option<String> {
     let minutes = ((at - now + 30) / 60).max(1);
     let hours = minutes / 60;
     Some(if hours >= 24 {
-        format!("in {} d {} h", hours / 24, hours % 24)
+        i18n::fill(i18n::tr("usage.in.days"), &[("d", &(hours / 24).to_string()), ("h", &(hours % 24).to_string())])
     } else if hours > 0 {
-        format!("in {hours} h")
+        i18n::arg("usage.in.hours", "h", &hours)
     } else {
-        format!("in {minutes} min")
+        i18n::arg("usage.in.minutes", "m", &minutes)
     })
 }
 
@@ -109,7 +110,7 @@ impl Workspace {
                     .and_then(|id| self.find(id))
                     .map(|i| self.task_title(&self.screens[i].info));
                 let title = if row.kind == "handoff" {
-                    "Hand-off".to_owned()
+                    i18n::tr("schedules.handoff").to_owned()
                 } else {
                     row.task.clone()
                 };

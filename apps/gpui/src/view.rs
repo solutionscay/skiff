@@ -1,5 +1,6 @@
 //! The window around the tree: top bar, panes, status bar and menus, as
 //! `styles/shell*.css`, `styles/terminal.css` and `styles/menus.css` draw them.
+use crate::i18n;
 use alacritty_terminal::selection::{Selection, SelectionType};
 use gpui::{base::Button, prelude::*, *};
 use skiff_core::{
@@ -229,10 +230,10 @@ impl Workspace {
             })
             .child(div().flex_1())
             .when(waiting > 0, |d| {
-                d.child(self.count_cell("next-waiting", "bell", "Waiting", waiting, true, cx))
+                d.child(self.count_cell("next-waiting", "bell", i18n::tr("topbar.waiting"), waiting, true, cx))
             })
             .when(unread > 0, |d| {
-                d.child(self.count_cell("next-unread", "flag", "Unread", unread, false, cx))
+                d.child(self.count_cell("next-unread", "flag", i18n::tr("topbar.unread"), unread, false, cx))
             })
             // The Host this window shows. A press opens the Hosts panel.
             .child(self.host_cell(cx))
@@ -244,10 +245,10 @@ impl Workspace {
             .children(self.daemon_badge(cx))
             .child(
                 self.tip(
-                    self.icon_btn("open-settings", "gear", "Settings", 14., (28., 28.))
+                    self.icon_btn("open-settings", "gear", i18n::tr("cmd.settings"), 14., (28., 28.))
                         .w(px(40.))
                         .h_full(),
-                    "Settings",
+                    i18n::tr("cmd.settings"),
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.open_settings(cx);
@@ -345,7 +346,7 @@ impl Workspace {
                         .child(message.split_whitespace().collect::<Vec<_>>().join(" ")),
                 )
                 .when(self.recent_fault(), |d| {
-                    d.child(button("remove-recent", "Remove from recent", true))
+                    d.child(button("remove-recent", i18n::tr("workspace.removeRecent"), true))
                 })
                 .when(self.picker_fault(), |d| {
                     if self.picker_needs_update() {
@@ -355,10 +356,10 @@ impl Workspace {
                             true,
                         ))
                     } else {
-                        d.child(button("start-picker-host", "Start", true))
+                        d.child(button("start-picker-host", i18n::tr("picker.start"), true))
                     }
                 })
-                .child(button("dismiss-error", "Dismiss", false)),
+                .child(button("dismiss-error", i18n::tr("alert.dismiss"), false)),
         )
     }
 
@@ -368,7 +369,7 @@ impl Workspace {
         let timer = window.use_keyed_state(("pid-copy", pid as usize), cx, |_, _| None::<Task<()>>);
         let copied = timer.read(cx).is_some();
         let button = Button::new("copy-pid")
-            .accessibility_label(format!("Copy pid {pid}"))
+            .accessibility_label(i18n::arg("daemon.copyPidN", "pid", &pid))
             .relative()
             .flex_none()
             .size(px(20.))
@@ -395,7 +396,7 @@ impl Workspace {
                     cx.notify();
                 });
             });
-        self.tip(button, if copied { "Copied" } else { "Copy pid" })
+        self.tip(button, if copied { i18n::tr("daemon.copied") } else { i18n::tr("daemon.copyPid") })
     }
 
     /// Drop whole items in the order used by workspace/status.ts.
@@ -408,12 +409,12 @@ impl Workspace {
             .iter()
             .filter(|s| s.info.unread && s.info.state == SessionState::Idle)
             .count();
-        let counts = format!(
-            "{n} session{} · {} waiting · {unread} unread · {} working",
-            if n == 1 { "" } else { "s" },
-            count(SessionState::Waiting),
-            count(SessionState::Working),
-        );
+        let counts = [
+            i18n::tn("status.sessions", n, &[]),
+            i18n::tn("status.waiting", count(SessionState::Waiting), &[]),
+            i18n::tn("status.unread", unread, &[]),
+            i18n::tn("status.working", count(SessionState::Working), &[]),
+        ].join(" · ");
         let daemon = self.daemon_label();
         let pid = self.connection.client.daemon_pid
             .filter(|_| !self.remote() && !self.hosts.down && !self.connection.hung);
@@ -425,7 +426,7 @@ impl Workspace {
         let memory = match self.memory {
             Some(mb) if mb >= 1024 => format!("{:.1} GB", mb as f64 / 1024.),
             Some(mb) => format!("{mb} MB"),
-            None => "mem ?".into(),
+            None => i18n::tr("memory.unknown").into(),
         };
         let name = self.workspace_name();
         let missing = self.workspace_missing();
@@ -474,15 +475,12 @@ impl Workspace {
         let show_counts = room >= 0.;
         let show_socket =
             room >= 20. + width(&socket, "JetBrains Mono") + if pid.is_some() { 24. } else { 0. };
-        let mut label = format!("Workspace: {name}");
+        let mut label = i18n::arg("workspace.statusLabel", "name", &name);
         if let Some((text, warn)) = &mark {
             let state = if *warn {
                 text.to_lowercase()
             } else {
-                format!(
-                    "{lost} reference{} not found",
-                    if lost == 1 { "" } else { "s" }
-                )
+                i18n::tn("workspace.sayNotFound", lost, &[])
             };
             label.push_str(&format!(", {state}"));
         }
@@ -800,9 +798,9 @@ impl Workspace {
                     "view-maximize"
                 },
                 if maximized {
-                    "Restore pane (Ctrl+Shift+Enter)"
+                    i18n::tr("cmd.restore")
                 } else {
-                    "Maximize pane (Ctrl+Shift+Enter)"
+                    i18n::tr("cmd.maximize")
                 },
                 active,
                 HeadAct::Maximize,
@@ -813,9 +811,9 @@ impl Workspace {
             &id,
             "view-focus",
             if hidden && !(multi && maximized) || self.focus_mode {
-                "Leave focus mode (Ctrl+Shift+E)"
+                i18n::tr("cmd.leaveFocusMode")
             } else {
-                "Focus mode (Ctrl+Shift+E)"
+                i18n::tr("cmd.focusMode")
             },
             active,
             HeadAct::Focus,
@@ -828,9 +826,9 @@ impl Workspace {
                 &id,
                 "x",
                 if grouped {
-                    "Remove from group. The session keeps running. (Ctrl+Shift+W)"
+                    i18n::tr("pane.removeFromGroup")
                 } else {
-                    "Close the split. The session keeps running. (Ctrl+Shift+W)"
+                    i18n::tr("pane.closeSplit")
                 },
                 active || split_child,
                 HeadAct::Close,
@@ -930,7 +928,7 @@ impl Workspace {
         &self,
         session: &str,
         icon: &'static str,
-        tip: &'static str,
+        label: &'static str,
         focused: bool,
         act: HeadAct,
         cx: &Context<Self>,
@@ -939,7 +937,12 @@ impl Workspace {
         let head = SharedString::from(format!("head:{session}"));
         let name = SharedString::from(format!("{icon}:{session}"));
         // What it does, without the key: the name a screen reader says.
-        let label = tip.split(" (").next().unwrap_or(tip);
+        let key = match act {
+            HeadAct::Maximize => "Ctrl+Shift+Enter",
+            HeadAct::Focus => "Ctrl+Shift+E",
+            HeadAct::Close => "Ctrl+Shift+W",
+        };
+        let tip = format!("{label} ({key})");
         let button = self
             .icon_btn(name, icon, label, 14., (28., 28.))
             .w(px(40.))
@@ -1162,7 +1165,7 @@ impl Workspace {
                 .text_size(px(12.))
                 .line_height(px(18.))
                 .text_color(rgb(t.error))
-                .child("No agent is on PATH.")
+                .child(i18n::tr("welcome.noAgent"))
         };
         let mut bx = div()
             .size_full()
@@ -1186,15 +1189,15 @@ impl Workspace {
                 .h(px(HEAD))
                 .px(px(20.))
                 .text_size(px(14.))
-                .child("Add project")
+                .child(i18n::tr("welcome.addProject"))
                 .on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
                     this.add_project_menu(e.position(), cx);
                     cx.notify();
                 }));
             bx = bx
-                .child(title(div()).child("Add your first project"))
+                .child(title(div()).child(i18n::tr("welcome.firstTitle")))
                 .child(text(div()).child(
-                    "Pick a folder. Skiff runs agents in it. In a git repository, it also lists the worktrees.",
+                    i18n::tr("welcome.firstText"),
                 ));
             if no_agent {
                 bx = bx.child(add).child(no_agent_line());
@@ -1214,10 +1217,7 @@ impl Workspace {
                         .text_size(px(12.))
                         .line_height(px(18.))
                         .text_color(rgb(t.text_dim))
-                        .child(format!(
-                            "{} starts and tracks agents for you.",
-                            self.main_name
-                        )),
+                        .child(i18n::arg("welcome.skiffAgentLine", "name", &self.main_name)),
                 );
             }
         } else if let (Some(p), Some(w)) = (project, main) {
@@ -1234,8 +1234,11 @@ impl Workspace {
                     .flex()
                     .gap(px(6.))
                     .child(name)
-                    .when(ready, |d| d.child("is ready")),
+                    .when(ready, |d| d.child(i18n::tr("welcome.ready").trim_start_matches("{name}").trim_start())),
             );
+            let key = if folder { "welcome.startIn" } else { "welcome.startInRepo" };
+            let (before, after) = i18n::tr(key).split_once("{branch}").unwrap_or_default();
+            let (punctuation, rest) = after.split_once(' ').unwrap_or((after, ""));
             bx = if no_agent {
                 bx.child(no_agent_line())
             } else {
@@ -1245,19 +1248,19 @@ impl Workspace {
                         .flex_wrap()
                         .justify_center()
                         .gap(px(4.))
-                        .child("Start an agent in")
+                        .child(before.trim_end())
                         .child(
                             div()
                                 .font_family("JetBrains Mono")
-                                .child(format!("{branch}{}", if folder { "." } else { "," })),
+                                .child(format!("{branch}{punctuation}")),
                         )
-                        .when(!folder, |d| d.child("or make a worktree for a task first.")),
+                        .when(!rest.is_empty(), |d| d.child(rest)),
                 )
             };
             let mut actions = div().flex().gap(px(8.));
             for (i, c) in self.launch_choices().into_iter().enumerate() {
                 let (kind, word) = match c {
-                    None => ("shell", "shell".to_owned()),
+                    None => ("shell", i18n::tr("welcome.shell").to_owned()),
                     Some(a) => (icons::agent_id_kind(&a.id, &a.command), a.id.clone()),
                 };
                 let cwd = w.path.clone();
@@ -1274,7 +1277,7 @@ impl Workspace {
             }
             bx = bx.child(actions);
         } else {
-            bx = bx.child(text(div()).child("No session. Press + on a worktree to start one."));
+            bx = bx.child(text(div()).child(i18n::tr("welcome.noSession")));
         }
         bx.into_any_element()
     }
@@ -1430,13 +1433,13 @@ impl Workspace {
             .text_size(px(13.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(rgb(t.text_dim))
-            .child("Start a session")
+            .child(i18n::tr("pane.startSession"))
             .child(
                 self.tip(
                     self.icon_btn(
                         format!("x:{slot}"),
                         "x",
-                        "Remove this pane",
+                        i18n::tr("pane.remove"),
                         14.,
                         (28., 28.),
                     )
@@ -1445,7 +1448,7 @@ impl Workspace {
                     .when(!keys_here, |d| {
                         d.invisible().group_hover(head_group, |s| s.visible())
                     }),
-                    "Remove this pane",
+                    i18n::tr("pane.remove"),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.remove_slot(&x_id);
@@ -1460,14 +1463,14 @@ impl Workspace {
                 .px(px(16.))
                 .text_size(px(12.))
                 .text_color(rgb(t.text_3))
-                .child(format!("Starting {name}…"))
+                .child(i18n::arg("pane.starting", "name", &name))
                 .into_any_element()
         } else {
             let choices: Vec<(&'static str, String)> = self
                 .launch_choices()
                 .into_iter()
                 .map(|c| match c {
-                    None => ("shell", "shell".to_owned()),
+                    None => ("shell", i18n::tr("welcome.shell").to_owned()),
                     Some(a) => (icons::agent_id_kind(&a.id, &a.command), a.id.clone()),
                 })
                 .collect();
@@ -1790,18 +1793,18 @@ pub(crate) fn status_note(s: &skiff_core::session::SessionInfo) -> Option<String
     let p = s.program_status.as_ref()?;
     let what = match (s.state, p.state.as_str()) {
         (SessionState::Waiting, "blocked") => match p.kind.as_deref() {
-            Some("permission") => "asks for permission",
-            Some("question") => "asks a question",
-            Some("auth") => "asks to sign in",
+            Some("permission") => i18n::tr("status.permission"),
+            Some("question") => i18n::tr("status.question"),
+            Some("auth") => i18n::tr("status.auth"),
             _ => "",
         },
-        (SessionState::Idle, "done") if s.unread => "finished",
-        (SessionState::Idle, "error") if s.unread => "failed",
-        (SessionState::Working, _) if p.stalled => "no output for 5 minutes",
+        (SessionState::Idle, "done") if s.unread => i18n::tr("status.done"),
+        (SessionState::Idle, "error") if s.unread => i18n::tr("status.failed"),
+        (SessionState::Working, _) if p.stalled => i18n::tr("status.stalled"),
         _ => "",
     };
     let what = match (s.state, p.progress) {
-        (SessionState::Working, Some(n)) if what.is_empty() && !p.stalled => format!("{n}% done"),
+        (SessionState::Working, Some(n)) if what.is_empty() && !p.stalled => i18n::arg("status.progress", "n", &n),
         _ => what.to_owned(),
     };
     // A message says more only while the program waits or after its turn.
@@ -1811,7 +1814,7 @@ pub(crate) fn status_note(s: &skiff_core::session::SessionInfo) -> Option<String
         String::new()
     };
     let note = match (what.is_empty(), msg.is_empty()) {
-        (false, false) => format!("{what}: {msg}"),
+        (false, false) => i18n::fill(i18n::tr("status.withMsg"), &[("what", &what), ("msg", &msg)]),
         (false, true) => what,
         _ => msg,
     };

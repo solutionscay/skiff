@@ -16,6 +16,7 @@
 //! The name column stays in place; the timeline shows the window. A window
 //! that ends at now follows at a fixed scale. The window's length is kept
 //! for the next open.
+use crate::i18n;
 mod navigator;
 mod tasks;
 use navigator::{Drag, Strip, duration};
@@ -65,17 +66,13 @@ const NAME_LEAST: f32 = 60.;
 const TWO_LINES: f32 = 38.;
 /// The most characters of a wait's message.
 const MSG_MAX: usize = 120;
-const MONTHS: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
 
 /// "Nov 17, 14:05".
 fn date_time(ms: f64) -> String {
     let (_, tm) = local(ms);
     format!(
-        "{} {}, {}",
-        MONTHS[(tm.tm_mon as usize).min(11)],
-        tm.tm_mday,
+        "{}, {}",
+        i18n::month_day((tm.tm_mon as usize).min(11), tm.tm_mday),
         super::clock_time(ms as u64)
     )
 }
@@ -94,8 +91,8 @@ fn times_text(start: f64, end: Option<f64>, now: f64) -> [String; 2] {
     };
     let span = duration(stop - start);
     let full = match end {
-        None => format!("since {} · {span}", stamp(start)),
-        Some(_) => format!("{} to {} · {span}", stamp(start), stamp(stop)),
+        None => i18n::fill(i18n::tr("recorder.since"), &[("start", &(stamp(start)).to_string()), ("span", &span.to_string())]),
+        Some(_) => i18n::fill(i18n::tr("recorder.window"), &[("start", &(stamp(start)).to_string()), ("end", &(stamp(stop)).to_string()), ("span", &span.to_string())]),
     };
     [full, span]
 }
@@ -335,7 +332,7 @@ fn local(ms: f64) -> (f64, libc::tm) {
 /// A tick's words: the time, with seconds on a step under a minute, and the date on a day's first tick.
 fn axis_label(at: f64, step: f64, first: bool) -> String {
     let (_, tm) = local(at);
-    let date = format!("{} {}", MONTHS[(tm.tm_mon as usize).min(11)], tm.tm_mday);
+    let date = i18n::month_day((tm.tm_mon as usize).min(11), tm.tm_mday);
     if step >= DAY || (tm.tm_hour == 0 && tm.tm_min == 0 && tm.tm_sec == 0) {
         return date;
     }
@@ -986,15 +983,23 @@ impl Seg {
     /// A wait's words: "permission: Bash …", "question", or the cause of a screen wait.
     fn wait_text(&self) -> String {
         if let Some(kind) = &self.kind {
+            let kind = match kind.as_str() {
+                "permission" => i18n::tr("recorder.kindPermission"),
+                "question" => i18n::tr("recorder.kindQuestion"),
+                "auth" => i18n::tr("recorder.kindAuth"),
+                _ => kind.as_str(),
+            };
             let msg = self.msg.as_deref().map(clean).filter(|m| !m.is_empty());
             return match msg {
-                Some(msg) => format!("{kind}: {msg}"),
-                None => kind.clone(),
+                Some(msg) => i18n::fill(i18n::tr("recorder.waitKind"), &[("kind", kind), ("msg", &msg)]),
+                None => kind.to_owned(),
             };
         }
         match self.cause.as_deref() {
-            Some(cause @ ("prompt" | "title" | "bell")) => cause.to_owned(),
-            _ => "waiting".into(),
+            Some("prompt") => i18n::tr("recorder.waitPrompt").into(),
+            Some("title") => i18n::tr("recorder.waitTitle").into(),
+            Some("bell") => i18n::tr("recorder.waitBell").into(),
+            _ => i18n::tr("state.waiting").into(),
         }
     }
 
@@ -1446,7 +1451,7 @@ impl Workspace {
                             group: "other".into(),
                             order: usize::MAX,
                             scope: None,
-                            name: "Other".into(),
+                            name: i18n::tr("recorder.other").into(),
                             agent: None,
                             icon: "shell",
                             runs: Vec::new(),
@@ -1835,7 +1840,7 @@ impl Workspace {
     fn recorder_host_head(&self, b: &Block, hidden: usize, now_x: Option<f32>) -> AnyElement {
         let t = self.tokens;
         let status = if b.up {
-            (b.waits > 0).then(|| (format!("{} wait", b.waits), t.waiting_text))
+            (b.waits > 0).then(|| (i18n::tn("mission.wait", b.waits as usize, &[]), t.waiting_text))
         } else {
             Some((b.status.clone(), t.text_3))
         };
@@ -1885,7 +1890,7 @@ impl Workspace {
             .child(div().min_w_0().truncate().child(b.name.clone()))
             .child(div().flex_1())
             .children(status.map(|(text, ink)| note(text, ink)))
-            .when(hidden > 0, |d| d.child(note(format!("{hidden} quiet"), t.text_3)))
+            .when(hidden > 0, |d| d.child(note(i18n::tn("recorder.quietHost", hidden as usize, &[]), t.text_3)))
             // The now line crosses the Host heads too.
             .children(now_x.map(|x| {
                 div()
@@ -2438,7 +2443,7 @@ impl Workspace {
                                 this.recorder_result_lit(cx);
                                 cx.notify();
                             })),
-                        "Open result",
+                        i18n::tr("ledger.openResult"),
                     )
                 };
                 let mut words: Option<gpui::Div> = None;
@@ -2730,7 +2735,7 @@ impl Workspace {
                     .text_color(rgb(t.text_3))
                     .children(rec.error.clone())
                     .when(rec.error.is_none() && rec.none, |d| {
-                        d.child("No session log: the lanes start when this view opened.")
+                        d.child(i18n::tr("gpui.noLog"))
                     }),
             )
             .child(

@@ -8,6 +8,7 @@
 //! decides what shows: a tool that takes the terminal shows; a command that
 //! prints and exits shows its output until a key; an app with its own window
 //! never shows.
+use crate::i18n;
 use std::path::{Path, PathBuf};
 
 use alacritty_terminal::{grid::Scroll, term::TermMode};
@@ -168,8 +169,8 @@ fn split(path: &str) -> (String, String) {
 /// The whole-worktree diff's title: what it counts from, when not HEAD.
 fn all_changes(base: Option<&str>) -> String {
     match base {
-        Some(base) => format!("All changes since {base}"),
-        None => "All changes".to_owned(),
+        Some(base) => i18n::arg("peek.allChangesSince", "base", &base),
+        None => i18n::tr("peek.allChanges").to_owned(),
     }
 }
 
@@ -242,7 +243,7 @@ impl Workspace {
         let Some(preview) = self.previews.borrow().get(&key).cloned() else {
             return;
         };
-        if self.local_only("Files") {
+        if self.local_only(i18n::tr("menu.files")) {
             return;
         }
         self.peek_gen += 1;
@@ -279,7 +280,7 @@ impl Workspace {
                 self.card(
                     "folder",
                     &shown,
-                    Some(("Show in file manager".into(), CardAct::Folder(path))),
+                    Some((i18n::tr("menu.showInFileManager").into(), CardAct::Folder(path))),
                 );
             }
             Preview::Diff {
@@ -296,7 +297,7 @@ impl Workspace {
                     return self.card(
                         "diff",
                         &path,
-                        Some(("Review all changes".into(), CardAct::Diff)),
+                        Some((i18n::tr("menu.reviewChanges").into(), CardAct::Diff)),
                     );
                 }
                 self.card("diff", &path, None);
@@ -372,7 +373,7 @@ impl Workspace {
                             .and_then(|c| c.split_whitespace().next())
                             .and_then(|c| Path::new(c).file_name())
                             .and_then(|c| c.to_str())
-                            .unwrap_or("default app")
+                            .unwrap_or(i18n::tr("gpui.defaultApp"))
                             .to_owned();
                         let cwd = file.parent().unwrap_or(Path::new("/")).to_owned();
                         let peek = skiff_core::open::previews_file(&file, &open);
@@ -396,7 +397,7 @@ impl Workspace {
                             Ok(Planned::App(app)) => this.card(
                                 "file",
                                 &shown,
-                                Some((format!("Open in {app}"), CardAct::Open(path))),
+                                Some((i18n::arg("peek.openIn", "app", &app), CardAct::Open(path))),
                             ),
                             Err(e) => this.error = Some(e),
                         }
@@ -448,9 +449,9 @@ impl Workspace {
             let title = file.clone().unwrap_or_else(|| all_changes(base.as_deref()));
             let (name, dir) = split(&format!("{}/{title}", wt.display()));
             let words = if file.is_some() {
-                "Show diff"
+                i18n::tr("menu.showDiff")
             } else {
-                "Review all changes"
+                i18n::tr("menu.reviewChanges")
             };
             p.card = Some(Card {
                 kind: "diff",
@@ -563,7 +564,7 @@ impl Workspace {
     /// Shift+Enter, a double-click, the card's button, a menu's Open: opens
     /// the file over the current row, as Settings › Open with says.
     pub fn open_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        if self.local_only("Files") {
+        if self.local_only(i18n::tr("menu.files")) {
             return;
         }
         // Its own generation: a reply still due for the row's preview shows nothing.
@@ -596,7 +597,7 @@ impl Workspace {
                         .map(|_| None)
                         .map_err(|_| {
                             let name = file.file_name().unwrap_or_default().to_string_lossy();
-                            format!("No app opens {name}.")
+                            i18n::arg("peek.noApp", "title", &name)
                         }),
                 }
             },
@@ -866,7 +867,7 @@ impl Workspace {
         if code == Some(127) {
             let name = missing.unwrap_or_else(|| tool.program.clone());
             self.close_tool(false);
-            self.error = Some(format!("{name} not found"));
+            self.error = Some(i18n::arg("peek.notFound", "name", &name));
             return;
         }
         // It printed and exited: the output shows until a key.
@@ -876,17 +877,17 @@ impl Workspace {
         // names the stage that failed.
         let line = match (code, tool.render) {
             (None, _) | (Some(130), true) => {
-                "The session was ended. Press any key to close.".into()
+                i18n::tr("peek.ended").into()
             }
-            (Some(90), true) => "Git could not make the diff. Press any key to close.".into(),
-            (Some(91), true) => "The folder is gone. Press any key to close.".into(),
+            (Some(90), true) => i18n::tr("peek.gitFailed").into(),
+            (Some(91), true) => i18n::tr("peek.folderGone").into(),
             (Some(92), true) => {
-                format!("{program} was stopped by a signal. Press any key to close.")
+                i18n::arg("peek.signaled", "program", &program)
             }
-            (Some(126), true) => format!("{program} cannot start. Press any key to close."),
-            (Some(0), _) => "Press any key to close.".to_owned(),
+            (Some(126), true) => i18n::arg("peek.cannotRun", "program", &program),
+            (Some(0), _) => i18n::tr("peek.pressKey").to_owned(),
             (Some(code), _) => {
-                format!("{program} exited with code {code}. Press any key to close.")
+                i18n::fill(i18n::tr("peek.exited"), &[("program", &program.to_string()), ("code", &code.to_string())])
             }
         };
         self.tools[i].feed(format!("\r\n\x1b[2m{line}\x1b[0m").as_bytes(), None);
@@ -1094,7 +1095,7 @@ impl Workspace {
             .child(
                 Button::new("peek-esc")
                     .focusable(false)
-                    .accessibility_label("Close the preview")
+                    .accessibility_label(i18n::tr("peek.close"))
                     .line_height(phi())
                     .mr(px(12.))
                     .px(px(6.))

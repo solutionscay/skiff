@@ -2,6 +2,7 @@
 //! draw it: the stores Skiff keeps (work folders, ledger, session log, event
 //! log), then the Skiff agent's folder as a tree with the rule's verdict on
 //! each row. The rule and the flush are in `skiff_client::disk`.
+use crate::i18n;
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -1732,7 +1733,7 @@ impl Workspace {
             name = name.child(
                 Button::new(SharedString::from(format!("disk-chev:{path}")))
                     .focusable(false)
-                    .accessibility_label(if is_open { "Fold" } else { "Unfold" })
+                    .accessibility_label(if is_open { i18n::tr("gpui.fold") } else { i18n::tr("gpui.unfold") })
                     .size(px(16.))
                     .flex_none()
                     .child(

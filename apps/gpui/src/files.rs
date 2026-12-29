@@ -1,6 +1,7 @@
 //! The Files section under a worktree: its folders and files, read one
 //! folder at a time, without `.git` and what git ignores.
 //! `workspace/files.ts` of the desktop app.
+use crate::i18n;
 use std::path::{Path, PathBuf};
 
 use gpui::{
@@ -74,7 +75,7 @@ impl Workspace {
                     .map(|r| r.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 if remote {
-                    let c = data.ok_or("Files are unavailable.")?;
+                    let c = data.ok_or(i18n::tr("gpui.filesUnavailable"))?;
                     let page = rt
                         .block_on(skiff_client::host::data::file_list_page(
                             &c,
@@ -245,13 +246,13 @@ impl Workspace {
                         .flex_none()
                         .text_color(rgb(t.text_dim)),
                 )
-                .child(div().flex_1().min_w_0().truncate().child("Files"))
+                .child(div().flex_1().min_w_0().truncate().child(i18n::tr("menu.files")))
                 .on_mouse_down(MouseButton::Right, {
                     let (menu_project, row) = (name.clone(), k.clone());
                     let wt = wt.clone();
                     cx.listener(move |this, e: &MouseDownEvent, _, cx| {
                         this.select_file_row(&menu_project, &row);
-                        this.folder_menu("Files", &wt, false, e.position);
+                        this.folder_menu(i18n::tr("menu.files"), &wt, false, e.position);
                         cx.notify();
                     })
                 })
@@ -323,7 +324,7 @@ impl Workspace {
             Ok(l) => l,
         };
         if l.entries.is_empty() && !l.truncated {
-            return rows.push(self.file_note("Empty", depth, indent, false));
+            return rows.push(self.file_note(i18n::tr("files.empty"), depth, indent, false));
         }
         for e in &l.entries {
             let path = dir.join(&e.name);
@@ -442,7 +443,7 @@ impl Workspace {
         if l.truncated {
             match l.next {
                 None => rows.push(self.file_note(
-                    "No entries show. The folder has too many to list.",
+                    i18n::tr("files.tooMany"),
                     depth,
                     indent,
                     false,
@@ -461,7 +462,7 @@ impl Workspace {
                             .text_size(px(13.))
                             .text_color(rgb(t.text_dim))
                             .hover(|s| s.text_color(rgb(t.text)))
-                            .child("Show more")
+                            .child(i18n::tr("files.more"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.read_folder(&root, &dir, Some(next), cx);
                                 cx.notify();
@@ -478,13 +479,13 @@ impl Workspace {
         let mut entries = vec![
             Entry::Item(item(
                 "schedule-refresh-cw",
-                "Refresh",
+                i18n::tr("menu.refresh"),
                 None,
                 Act::RefreshFolder(dir.to_owned()),
             )),
             Entry::Item(item(
                 "documents-folder-open",
-                "Show in file manager",
+                i18n::tr("menu.showInFileManager"),
                 hints.then_some("z"),
                 Act::Reveal(dir.to_owned()),
             )),
@@ -492,7 +493,7 @@ impl Workspace {
         if hints {
             entries.push(Entry::Item(item(
                 "code-copy",
-                "Copy path",
+                i18n::tr("menu.copyPath"),
                 Some("y"),
                 Act::CopyPath(dir.to_owned()),
             )));
@@ -508,7 +509,7 @@ impl Workspace {
                 hint: "Enter".into(),
                 ..item(
                     "indicators-square-arrow-out-up-right",
-                    "Open",
+                    i18n::tr("menu.open"),
                     None,
                     Act::OpenFile(path.to_owned()),
                 )
@@ -516,13 +517,13 @@ impl Workspace {
         }
         entries.push(Entry::Item(item(
             "documents-folder-open",
-            "Show in file manager",
+            i18n::tr("menu.showInFileManager"),
             Some("z"),
             Act::RevealFile(path.to_owned()),
         )));
         entries.push(Entry::Item(item(
             "code-copy",
-            "Copy path",
+            i18n::tr("menu.copyPath"),
             Some("y"),
             Act::CopyPath(path.to_owned()),
         )));

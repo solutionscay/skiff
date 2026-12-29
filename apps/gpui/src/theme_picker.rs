@@ -7,6 +7,7 @@
 //! Esc, the Esc button and a press outside close and change nothing. The
 //! row or the terminal that had the keys has them again after it closes.
 //! The search and the two filters stay as they are for the next dialog.
+use crate::i18n;
 use std::cell::RefCell;
 
 use gpui::{
@@ -108,7 +109,7 @@ impl Pick {
             id: None,
             card,
             label: self.none_label,
-            badge: "default",
+            badge: i18n::tr("theme.default"),
         });
         none.chain(
             self.cards
@@ -118,7 +119,7 @@ impl Pick {
                     id: Some(&card.id),
                     card,
                     label: &card.name,
-                    badge: card.family,
+                    badge: theme_cards::family_name(card.family),
                 }),
         )
         .collect()
@@ -494,7 +495,7 @@ impl Workspace {
             .h(px(40.))
             .flex_1()
             .min_w(px(240.))
-            .child(self.input_el(FIELD, look, t.text, "Find by name or color", window, cx));
+            .child(self.input_el(FIELD, look, t.text, i18n::tr("theme.search"), window, cx));
         fn filter(
             cx: &Context<Workspace>,
             set: fn(&mut Filters, Option<&'static str>),
@@ -512,18 +513,23 @@ impl Workspace {
         let modes = MODES.map(|word| {
             let on = mode == Some(word);
             let b = self.pick_stop(format!("{MODE}{word}"), cx);
-            theme_cards::word_button(b, word, word, on, 8., 28., t)
+            let label = i18n::tr(match word {
+                "Light" => "theme.light",
+                "Soft" => "theme.soft",
+                _ => "theme.dark",
+            });
+            theme_cards::word_button(b, word, label, on, 8., 28., t)
                 .px(px(1.))
-                .w(px(word_width(window, word) + 20.))
+                .w(px(word_width(window, label) + 20.))
                 .on_click(filter(cx, |f, to| f.mode = to, (!on).then_some(word)))
         });
         // One swatch for each color family in the list. All clears the filter.
         let all = self.pick_stop(format!("{SWATCH}all"), cx);
         let mut swatches = vec![
-            theme_cards::word_button(all, "all", "All", family.is_none(), 4., 20., t)
+            theme_cards::word_button(all, "all", i18n::tr("theme.all"), family.is_none(), 4., 20., t)
                 .h(px(20.))
                 .px(px(1.))
-                .w(px(word_width(window, "All") + 12.))
+                .w(px(word_width(window, i18n::tr("theme.all")) + 12.))
                 .on_click(filter(cx, |f, to| f.family = to, None))
                 .into_any_element(),
         ];
@@ -562,14 +568,14 @@ impl Workspace {
             );
         }
         let import = self
-            .tool_button(self.pick_stop(IMPORT, cx), IMPORT, "Import themes", ICON_IMPORT)
+            .tool_button(self.pick_stop(IMPORT, cx), IMPORT, i18n::tr("theme.import"), ICON_IMPORT)
             .h(px(40.))
             .on_click(cx.listener(|this, _, _, cx| this.theme_pick_import(cx)));
         let folder = self
             .tool_button(
                 self.pick_stop(FOLDER, cx),
                 FOLDER,
-                "Open the themes folder",
+                i18n::tr("theme.openFolder"),
                 ICON_FOLDER,
             )
             .h(px(40.))
@@ -672,7 +678,7 @@ impl Workspace {
             .child(
                 Button::new(CLOSE)
                     .track_focus(&stop(CLOSE, cx))
-                    .accessibility_label("Close")
+                    .accessibility_label(i18n::tr("dialog.close"))
                     .cursor_pointer()
                     .group(group.clone())
                     .h_full()

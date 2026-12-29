@@ -6,6 +6,7 @@
 //! and Space press the button with the keys. Esc, Cancel and a press outside
 //! cancel. No key and no press reaches the app behind it, and the row or the
 //! terminal that had the keys has them again when it closes.
+use crate::i18n;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, FocusHandle, FontWeight, InteractiveElement,
     IntoElement, MouseButton, ParentElement, RenderOnce, StatefulInteractiveElement, Styled,
@@ -215,7 +216,7 @@ impl RenderOnce for Panel {
                                     } else if self.cancel_first {
                                         crate::i18n::tr("dialog.cancel")
                                     } else {
-                                        "Cancel"
+                                        i18n::tr("dialog.cancel")
                                     })
                                     .on_click(run(&self.view, false)),
                             )

@@ -9,6 +9,7 @@
 //! Kit places the lists: `Popup` under a menu's name or the button, and
 //! `Positioner` beside the item of a submenu. A long list scrolls in the
 //! window, with the Kit's `Scrollbar`.
+use crate::i18n;
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -882,10 +883,10 @@ impl Workspace {
         // The same quiet icon button as the gear beside it.
         let button = self
             .tip(
-                self.icon_btn("open-menu", "menu", "Main menu", 14., (28., 28.))
+                self.icon_btn("open-menu", "menu", i18n::tr("gpui.mainMenu"), 14., (28., 28.))
                     .w(px(40.))
                     .h_full(),
-                "Main menu",
+                i18n::tr("gpui.mainMenu"),
             )
             .on_mouse_down(
                 MouseButton::Left,
@@ -999,9 +1000,9 @@ impl Workspace {
             items.push(Node::Sep);
             items.extend(settings);
             items.push(Node::Sep);
-            items.push(leaf("Hide Skiff", Run::Hide, true));
-            items.push(leaf("Hide Others", Run::HideOthers, true));
-            items.push(leaf("Show All", Run::ShowAll, true));
+            items.push(leaf(i18n::tr("gpui.hideSkiff"), Run::Hide, true));
+            items.push(leaf(i18n::tr("gpui.hideOthers"), Run::HideOthers, true));
+            items.push(leaf(i18n::tr("gpui.showAll"), Run::ShowAll, true));
             items.push(Node::Sep);
             items.extend(quit);
             menus.insert(0, ("Skiff", items));

@@ -1,6 +1,7 @@
 //! The side panel's tree, as `workspace/tree.ts` and the tree styles draw it:
 //! section heads, project rows, worktree rows, groups and sessions. Sizes
 //! follow `styles/tree*.css` and `styles/loudness.css` at normal zoom.
+use crate::i18n;
 use gpui::{prelude::*, *};
 use skiff_core::{
     group::Group,
@@ -212,15 +213,15 @@ impl Workspace {
                         .text_size(px(12.))
                         .text_color(rgb(t.text_3))
                         .child(if none_here {
-                            "No projects in this workspace".to_owned()
+                            i18n::tr("sidebar.noProjectsHere").to_owned()
                         } else if !self.connection.projects_loaded && self.remote() {
-                            format!("Waiting for {}", self.shown_host_name())
+                            i18n::arg("sidebar.waitingFor", "host", &self.shown_host_name())
                         } else if !self.connection.projects_loaded {
-                            "Loading projects…".to_owned()
+                            i18n::tr("sidebar.loadingProjects").to_owned()
                         } else if self.remote() {
-                            format!("No projects on {}", self.shown_host_name())
+                            i18n::arg("sidebar.noProjectsOn", "host", &self.shown_host_name())
                         } else {
-                            "No projects".to_owned()
+                            i18n::tr("sidebar.noProjects").to_owned()
                         }),
                 );
             }
@@ -256,7 +257,7 @@ impl Workspace {
             if let Some(place) = self.outside_workspace(&screen.info) {
                 if !outside {
                     list =
-                        list.child(self.head("outside-head", "Not in this workspace", false, cx));
+                        list.child(self.head("outside-head", i18n::tr("sidebar.outside"), false, cx));
                     outside = true;
                 }
                 list = list.child(self.session_at(i, EDGE, Some(place), window, cx));
@@ -274,7 +275,7 @@ impl Workspace {
             .collect();
         self.by_start(&mut other);
         if !other.is_empty() || !other_groups.is_empty() {
-            list = list.child(self.head("other-head", "Other", false, cx));
+            list = list.child(self.head("other-head", i18n::tr("sidebar.other"), false, cx));
             for g in other_groups {
                 list = list.children(self.group_rows(g, EDGE, window, cx));
             }
@@ -312,7 +313,7 @@ impl Workspace {
             .when(add, |d| {
                 d.child(
                     // `.tree-head-add`: no stop. Its action is in the Ctrl+Shift+M menu.
-                    self.icon_btn(format!("{id}-add"), "plus", "Add project", 14., (28., 28.))
+                    self.icon_btn(format!("{id}-add"), "plus", i18n::tr("sidebar.addProject"), 14., (28., 28.))
                         .w(px(40.))
                         .h_full()
                         .on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
@@ -479,7 +480,7 @@ impl Workspace {
                 self.icon_btn(
                     format!("{key}-more"),
                     "more",
-                    "Project menu",
+                    i18n::tr("gpui.projectMenu"),
                     14.,
                     (28., 28.),
                 )
@@ -686,7 +687,7 @@ impl Workspace {
                 self.icon_btn(
                     format!("wt-plus:{key}"),
                     "plus",
-                    "New session",
+                    i18n::tr("menu.newSessionIn"),
                     14.,
                     (28., ROW - 2.),
                 )

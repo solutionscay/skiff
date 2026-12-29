@@ -2,6 +2,7 @@
 //! tree. The file names projects by folder and fleets by name, and holds
 //! nothing else. `workspace_file.rs` and `workspace/profile` of the desktop
 //! app; the file format is the same.
+use crate::i18n;
 use std::path::{Path, PathBuf};
 
 use gpui::{
@@ -292,7 +293,7 @@ impl Workspace {
     pub fn workspace_name(&self) -> String {
         match &self.workspace {
             Some(d) => name_of(&d.path),
-            None => "All projects".into(),
+            None => i18n::tr("workspace.allProjects").into(),
         }
     }
 
@@ -355,7 +356,7 @@ impl Workspace {
             Err(e) => {
                 // It says so once. The next change or disk check tries again.
                 if d.failed.as_deref().is_none_or(str::is_empty) {
-                    self.error = Some(format!("Cannot save {}. {e}", name_of(&d.path)));
+                    self.error = Some(i18n::fill(i18n::tr("workspace.cannotSave"), &[("name", &(name_of(&d.path)).to_string()), ("error", &e.to_string())]));
                 }
                 d.failed = Some(e);
                 true
@@ -548,14 +549,14 @@ impl Workspace {
                 continue;
             }
             let why = match self.closed.iter().find(|p| folder(p) == *path) {
-                Some(p) => format!("{} is closed", p.name),
-                None => "no project has this folder".to_owned(),
+                Some(p) => i18n::arg("workspace.whyClosed", "name", &p.name),
+                None => i18n::tr("workspace.whyNoProject").to_owned(),
             };
             out.push((false, path.clone(), why));
         }
         for f in &d.profile.fleets {
             if !self.projects.iter().any(|p| p.fleet.as_ref() == Some(f)) {
-                out.push((true, f.clone(), "no fleet has this name".to_owned()));
+                out.push((true, f.clone(), i18n::tr("workspace.whyNoFleet").to_owned()));
             }
         }
         out
@@ -566,14 +567,14 @@ impl Workspace {
     pub fn workspace_mark(&self, missing: usize) -> Option<(String, bool)> {
         let d = self.workspace.as_ref()?;
         if d.missing {
-            return Some(("File missing".into(), true));
+            return Some((i18n::tr("workspace.fileMissing").into(), true));
         }
         if d.failed.is_some() {
-            return Some(("Not saved".into(), true));
+            return Some((i18n::tr("workspace.markNotSaved").into(), true));
         }
         match missing {
             0 => None,
-            n => Some((format!("{n} not found"), false)),
+            n => Some((i18n::tn("workspace.markNotFound", n as usize, &[]), false)),
         }
     }
 
@@ -585,15 +586,15 @@ impl Workspace {
     }
 
     pub(crate) fn load_workspace(&mut self, path: &Path, restoring: bool) {
-        if self.local_only("Workspaces") {
+        if self.local_only(i18n::tr("workspace.headList")) {
             return;
         }
         match read(path) {
             Err(e) => {
-                let mut message = format!("Cannot open the workspace. {e}");
+                let key = if restoring { "workspace.cannotOpenStart" } else { "workspace.cannotOpen" };
+                let message = i18n::arg(key, "error", &e);
                 if restoring {
                     crate::store::set("workspace", None);
-                    message.push_str(" Skiff shows all projects.");
                 }
                 self.failed_recent = crate::store::lines("workspaces_recent")
                     .unwrap_or_default()
@@ -767,7 +768,7 @@ impl Workspace {
         Some(if self.listed(p) {
             item(
                 "code-ungroup",
-                "Remove from workspace",
+                i18n::tr("workspace.removeProject"),
                 None,
                 Act::WorkspaceSet(false, folder(p), false),
             )
@@ -777,10 +778,7 @@ impl Workspace {
                 disabled: true,
                 ..item(
                     "code-ungroup",
-                    &format!(
-                        "Remove from workspace (in by fleet {})",
-                        p.fleet.as_deref().unwrap_or_default()
-                    ),
+                    &i18n::arg("workspace.inByFleet", "fleet", &p.fleet.as_deref().unwrap_or_default()),
                     None,
                     Act::WorkspaceSet(false, folder(p), false),
                 )
@@ -794,14 +792,14 @@ impl Workspace {
         Some(if d.profile.fleets.iter().any(|f| f == fleet) {
             item(
                 "code-ungroup",
-                "Remove fleet from workspace",
+                i18n::tr("workspace.removeFleet"),
                 None,
                 Act::WorkspaceSet(true, fleet.to_owned(), false),
             )
         } else {
             item(
                 "indicators-plus",
-                "Add whole fleet to workspace",
+                i18n::tr("workspace.addFleet"),
                 None,
                 Act::WorkspaceSet(true, fleet.to_owned(), true),
             )
@@ -847,7 +845,7 @@ impl Workspace {
             entries.push(Entry::Item(Item {
                 icon: None,
                 disabled: true,
-                ..item("", "No recent workspaces", None, Act::WorkspaceClose)
+                ..item("", i18n::tr("workspace.noRecent"), None, Act::WorkspaceClose)
             }));
         }
         entries
@@ -857,14 +855,14 @@ impl Workspace {
         let open = self.workspace.as_ref();
         let mut entries = Vec::new();
         if open.is_some_and(|d| d.missing) {
-            entries.push(Entry::Head("FILE MISSING".into()));
+            entries.push(Entry::Head(i18n::tr("workspace.fileMissing").into()));
             entries.push(Entry::Item(Item {
                 icon: None,
-                ..item("", "Save it again", None, Act::WorkspaceSaveAgain)
+                ..item("", i18n::tr("workspace.saveAgain"), None, Act::WorkspaceSaveAgain)
             }));
             entries.push(Entry::Sep);
         }
-        entries.push(Entry::Head("WORKSPACES".into()));
+        entries.push(Entry::Head(i18n::tr("workspace.headList").into()));
         let choice = |label: &str, current: bool, act| {
             Entry::Item(Item {
                 icon: current.then_some("indicators-check"),
@@ -878,14 +876,16 @@ impl Workspace {
                 Act::WorkspaceOpen(path),
             ));
         }
-        entries.push(choice("All projects", open.is_none(), Act::WorkspaceClose));
+        entries.push(choice(i18n::tr("workspace.allProjects"), open.is_none(), Act::WorkspaceClose));
         entries.push(Entry::Sep);
         if open.is_some() {
-            let mut label = format!("Edit {}…", self.workspace_name());
+            let name = self.workspace_name();
             let lost = self.workspace_missing().len();
-            if lost > 0 {
-                label.push_str(&format!(" ({lost} not found)"));
-            }
+            let label = if lost > 0 {
+                i18n::tn("workspace.editNamedNotFound", lost, &[("name", &name)])
+            } else {
+                i18n::arg("workspace.editNamed", "name", name)
+            };
             entries.push(Entry::Item(item(
                 "tools-pencil",
                 &label,
@@ -895,29 +895,29 @@ impl Workspace {
         }
         entries.push(Entry::Item(item(
             "indicators-plus",
-            "New workspace…",
+            i18n::tr("cmd.newWorkspace"),
             None,
             Act::WorkspaceNew,
         )));
         entries.push(Entry::Item(item(
             "documents-folder-open",
-            "Open workspace…",
+            i18n::tr("cmd.openWorkspace"),
             None,
             Act::WorkspaceChoose,
         )));
-        self.open_ctx("Workspaces".into(), entries, at, self.project_color(None));
+        self.open_ctx(i18n::tr("workspace.headList").into(), entries, at, self.project_color(None));
     }
 
     /// File › Open workspace…: the system's file picker.
     pub fn choose_workspace(&mut self, cx: &mut Context<Self>) {
-        if self.local_only("Workspaces") {
+        if self.local_only(i18n::tr("workspace.headList")) {
             return;
         }
         let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Open workspace".into()),
+            prompt: Some(i18n::tr("workspace.openTitle").into()),
         });
         let route = self.hosts.generation;
         cx.spawn(async move |this, cx| {
@@ -931,7 +931,7 @@ impl Workspace {
                         view.open_workspace(&picked.remove(0));
                     }
                     // No file picker on this system: the fault shows.
-                    Ok(Err(e)) => view.error = Some(format!("Cannot open the file picker. {e}")),
+                    Ok(Err(e)) => view.error = Some(format!("{} {e}", i18n::local("Cannot open the file picker.", "No se puede abrir el selector de archivos.", "无法打开文件选择器。"))),
                     _ => {}
                 }
                 cx.notify();
@@ -944,7 +944,7 @@ impl Workspace {
 
     /// New workspace…, and Edit workspace… on the open one.
     pub fn edit_workspace(&mut self, new: bool) {
-        if self.local_only("Workspaces") {
+        if self.local_only(i18n::tr("workspace.headList")) {
             return;
         }
         let base = match (&self.workspace, new) {
@@ -990,7 +990,7 @@ impl Workspace {
             .collect();
         let Some(e) = &mut self.editing else { return };
         if name.is_empty() || name.contains(['/', '\\']) {
-            e.error = Some("The name is empty.".into());
+            e.error = Some(i18n::tr("workspace.nameEmpty").into());
             // The name takes the keys for the text.
             self.input_focus = Some(NAME.to_owned());
             return;
@@ -1017,7 +1017,7 @@ impl Workspace {
             .filter(|_| !e.new)
             .map(|d| d.path.clone());
         if target.exists() && old.as_ref() != Some(&target) {
-            e.error = Some(format!("A workspace named {name} exists."));
+            e.error = Some(i18n::arg("workspace.nameTaken", "name", &name));
             self.input_focus = Some(NAME.to_owned());
             return;
         }
@@ -1488,7 +1488,7 @@ impl Workspace {
                             .pl(px(20.))
                             .text_size(px(12.))
                             .text_color(rgb(t.text_3))
-                            .child("Name"),
+                            .child(i18n::tr("workspace.name")),
                     )
                     .child(
                         self.field_box("ws-name", NAME)
@@ -1504,20 +1504,20 @@ impl Workspace {
         }
         // The Select all head: its box sits in the rows' box column.
         if self.projects.is_empty() {
-            body = body.child(self.editing_sec().child("PROJECTS")).child(
+            body = body.child(self.editing_sec().child(i18n::tr("workspace.projects"))).child(
                 div()
                     .flex_none()
                     .px(px(20.))
                     .py(px(8.))
                     .text_size(px(12.))
                     .text_color(rgb(t.text_3))
-                    .child("No open projects."),
+                    .child(i18n::tr("workspace.noProjects")),
             );
         } else {
             body = body.child(
                 self.editing_check(
                     BOX_ALL.into(),
-                    "SELECT ALL".into(),
+                    i18n::tr("workspace.selectAll").into(),
                     self.editing_all(),
                     false,
                     false,
@@ -1538,7 +1538,7 @@ impl Workspace {
         // The references that are not found. Remove takes one out; the others stay in the file.
         let lost = self.editing_lost();
         if !lost.is_empty() {
-            body = body.child(self.editing_sec().child("NOT FOUND"));
+            body = body.child(self.editing_sec().child(i18n::tr("workspace.notFound")));
             let pressed = crate::tree::rgba_of(t.text, 0.14);
             for (i, (fleet, reference, why)) in lost.into_iter().enumerate() {
                 let id = remove_id(fleet, &reference);
@@ -1575,7 +1575,7 @@ impl Workspace {
                         .child(
                             Button::new(("ws-remove", i))
                                 .track_focus(&keys)
-                                .accessibility_label(format!("Remove {reference}"))
+                                .accessibility_label(i18n::arg("table.removeRow", "id", &reference))
                                 .flex_none()
                                 .h(px(24.))
                                 .px(px(9.))
@@ -1589,7 +1589,7 @@ impl Workspace {
                                 .cursor_pointer()
                                 .text_color(rgb(t.text))
                                 .hover(move |s| s.bg(pressed))
-                                .child("Remove")
+                                .child(i18n::tr("workspace.remove"))
                                 .on_click(move |_, window, cx| {
                                     view.update(cx, |this, cx| {
                                         this.editing_remove(&id, window, cx);
@@ -1602,14 +1602,14 @@ impl Workspace {
         }
         Some(self.dialog_of(
             if e.new {
-                "New workspace".into()
+                i18n::tr("workspace.newTitle").into()
             } else {
-                "Edit workspace".into()
+                i18n::tr("workspace.editTitle").into()
             },
             560.,
             vec![crate::prompt::scrolled("ws.body", body, t).into_any_element()],
             Vec::new(),
-            "Done".into(),
+            i18n::tr("workspace.done").into(),
             false,
             cx,
         ))

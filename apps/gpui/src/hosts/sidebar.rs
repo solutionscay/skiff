@@ -1,3 +1,4 @@
+use crate::i18n;
 use super::{Check, Page, Phase, store};
 use crate::{
     Workspace, icons,
@@ -82,7 +83,7 @@ impl Workspace {
                             .py(px(10.))
                             .text_size(px(12.))
                             .text_color(rgb(t.text_3))
-                            .child(format!("Waiting for {}", self.host_label(id.as_deref()))),
+                            .child(i18n::arg("sidebar.waitingFor", "host", &self.host_label(id.as_deref()))),
                     );
                 }
             }
@@ -113,8 +114,8 @@ impl Workspace {
         let small = self.skippers_view;
         let name = self.host_label(id.as_deref());
         let status = self.hosts.attempts.get(id).map(|a| match a.phase {
-            Phase::Failed => "Needs attention".to_owned(),
-            Phase::Connecting => format!("Connecting to {name}"),
+            Phase::Failed => i18n::tr("hosts.needsAttention").to_owned(),
+            Phase::Connecting => i18n::arg("connect.connecting", "host", &name),
         });
         let counts = if folded && status.is_none() {
             self.host_route(id)
@@ -287,7 +288,7 @@ impl Workspace {
             entries.push(Entry::Item(row));
         };
         if let Some(endpoint) = &id {
-            add(&format!("Check {name}…"), HostAction::Check, false);
+            add(&i18n::arg("hosts.checkHost", "name", &name), HostAction::Check, false);
             if self.hosts.up(Some(endpoint)) {
                 let connection = if self.hosts.shown == id {
                     &self.connection
@@ -301,9 +302,9 @@ impl Workspace {
                 });
                 add(
                     if allowed {
-                        "Block clipboard writes from this Host"
+                        i18n::tr("hosts.clipboardBlock")
                     } else {
-                        "Allow clipboard writes from this Host…"
+                        i18n::tr("hosts.clipboardAllow")
                     },
                     HostAction::Clipboard(!allowed),
                     false,
@@ -311,11 +312,11 @@ impl Workspace {
             }
         }
         add(
-            "Disconnect",
+            i18n::tr("hosts.disconnect"),
             HostAction::Disconnect,
             !self.can_disconnect(&id),
         );
-        add("Manage Hosts…", HostAction::Manage, false);
+        add(i18n::tr("hosts.manage"), HostAction::Manage, false);
         self.open_ctx(name, entries, at, self.tokens.working);
     }
 
@@ -339,9 +340,9 @@ impl Workspace {
             HostAction::Disconnect => self.host_disconnect(id, cx),
             HostAction::Clipboard(true) if id.is_some() && self.focus_route(n) => {
                 self.confirm = Some(Confirm {
-                    title: format!("Allow clipboard writes from {}?", self.shown_host_name()),
-                    body: "A program in a terminal on this Host can then replace this computer's clipboard with OSC 52. It cannot read the clipboard.".into(),
-                    action: "Allow writes".into(),
+                    title: i18n::arg("hosts.clipboardTitle", "name", &self.shown_host_name()),
+                    body: i18n::tr("hosts.clipboardBody").into(),
+                    action: i18n::tr("hosts.clipboardAction").into(),
                     act: Act::Host(id, n, HostAction::Allow),
                 });
             }
@@ -360,7 +361,7 @@ impl Workspace {
                         .hosts
                         .iter_mut()
                         .find(|h| h.id == endpoint && h.host_id.as_deref() == Some(live.as_str()))
-                        .ok_or_else(|| anyhow::anyhow!("Host identity changed."))?;
+                        .ok_or_else(|| anyhow::anyhow!(i18n::tr("gpui.identityChanged")))?;
                     h.clipboard_host =
                         (action == HostAction::Allow).then(|| live.as_str().to_owned());
                     Ok(())

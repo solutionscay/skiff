@@ -1,6 +1,7 @@
 //! The Changes section under a worktree: the files changed since the branch
 //! left the default branch, or the uncommitted files on the default branch.
 //! `workspace/changes.ts` of the desktop app.
+use crate::i18n;
 use std::path::{Path, PathBuf};
 
 use gpui::{
@@ -176,8 +177,8 @@ impl Workspace {
         );
         let ringed = self.ringed(&key);
         let label = match &list.base {
-            Some(base) => format!("Changes since {base}"),
-            None => "Changes".to_owned(),
+            Some(base) => i18n::arg("changes.since", "base", &base),
+            None => i18n::tr("menu.changes").to_owned(),
         };
         let pad = (indent - 16.).max(8.);
         let (k, wt, name) = (key.clone(), w.path.clone(), p.name.clone());
@@ -401,18 +402,18 @@ impl Workspace {
         let entries = vec![
             Entry::Item(item(
                 "code-git-branch",
-                "Review all changes",
+                i18n::tr("menu.reviewChanges"),
                 None,
                 Act::ReviewChanges(wt.to_owned()),
             )),
             Entry::Item(item(
                 "schedule-refresh-cw",
-                "Refresh",
+                i18n::tr("menu.refresh"),
                 None,
                 Act::RefreshChanges(wt.to_owned()),
             )),
         ];
-        self.open_ctx("Changes".into(), entries, at, self.project_color(None));
+        self.open_ctx(i18n::tr("menu.changes").into(), entries, at, self.project_color(None));
     }
 
     /// A right-click on a changed file's row.
@@ -421,7 +422,7 @@ impl Workspace {
             hint: "Enter".into(),
             ..item(
                 "code-git-branch",
-                "Show diff",
+                i18n::tr("menu.showDiff"),
                 None,
                 Act::ShowDiff(key.to_owned()),
             )
@@ -431,21 +432,21 @@ impl Workspace {
                 hint: "Shift+Enter".into(),
                 ..item(
                     "indicators-square-arrow-out-up-right",
-                    "Open file",
+                    i18n::tr("menu.openFile"),
                     None,
                     Act::OpenFile(path.to_owned()),
                 )
             }));
             entries.push(Entry::Item(item(
                 "documents-folder-open",
-                "Show in file manager",
+                i18n::tr("menu.showInFileManager"),
                 Some("z"),
                 Act::RevealFile(path.to_owned()),
             )));
         }
         entries.push(Entry::Item(item(
             "code-copy",
-            "Copy path",
+            i18n::tr("menu.copyPath"),
             Some("y"),
             Act::CopyPath(path.to_owned()),
         )));

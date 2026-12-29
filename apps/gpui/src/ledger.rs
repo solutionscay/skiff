@@ -10,6 +10,7 @@
 //!
 //! The Skipper split (`workspace/skipperSplit.ts`): the Skipper's pane at
 //! the left and one child pane at the right. It is a view: no group is made.
+use crate::i18n;
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
@@ -744,15 +745,15 @@ impl Workspace {
                 items.push(Item::Note(e.clone()));
             } else if x.working.is_empty() && x.open.is_empty() && x.finished.is_empty() {
                 if let Some(f) = filter {
-                    items.push(Item::Note(format!("No work in {}.", model::scope_name(f))));
+                    items.push(Item::Note(i18n::arg("ledger.noWorkIn", "name", &model::scope_name(f))));
                 } else if self.ledger_scope().is_some() {
-                    items.push(Item::Note("No work in this workspace.".into()));
+                    items.push(Item::Note(i18n::tr("ledger.noWorkHere").into()));
                 }
             }
             for (label, part, fin) in [
-                ("Working", &x.working, false),
-                ("Open", &x.open, false),
-                ("Finished", &x.finished, true),
+                (i18n::tr("ledger.working"), &x.working, false),
+                (i18n::tr("ledger.open"), &x.open, false),
+                (i18n::tr("ledger.finished"), &x.finished, true),
             ] {
                 if part.is_empty() {
                     continue;
@@ -880,7 +881,7 @@ impl Workspace {
             uid: r.uid.clone(),
             title: model::title_of(r),
             label: if flushed {
-                "Result flushed".into()
+                i18n::tr("ledger.resultFlushed").into()
             } else {
                 label
             },

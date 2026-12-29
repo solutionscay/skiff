@@ -2,6 +2,7 @@
 //! draw it: the size limit of one cached file, a tool row (search, count,
 //! Open, Insert, Pin, Copy path, Delete), then the library as a gallery. A
 //! tile shows a thumbnail for an image and a type icon for another file.
+use crate::i18n;
 mod images;
 
 use std::{
@@ -172,9 +173,6 @@ pub(super) fn clock_time(ms: u64) -> String {
     )
 }
 
-const MONTHS: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
 
 /// `compactWhen`: the time today, else the day: "Oct 29".
 fn compact_when(ms: u64) -> String {
@@ -182,7 +180,7 @@ fn compact_when(ms: u64) -> String {
     if at.year == now.year && at.yday == now.yday {
         clock_time(ms)
     } else {
-        format!("{} {}", MONTHS[at.mon], at.mday)
+        i18n::month_day(at.mon, at.mday)
     }
 }
 
@@ -295,11 +293,11 @@ fn shown_name(i: &Image) -> String {
         return file_base(i).to_owned();
     }
     if i.entry.session.as_deref().is_some_and(|s| !s.is_empty()) {
-        return "Pasted image".to_owned();
+        return i18n::tr("images.pasted").to_owned();
     }
     match i.entry.file.rsplit_once('.') {
-        Some((_, ext)) if !ext.is_empty() => format!("{} image", ext.to_uppercase()),
-        _ => "Image".to_owned(),
+        Some((_, ext)) if !ext.is_empty() => i18n::arg("images.ofType", "ext", &ext.to_uppercase()),
+        _ => i18n::tr("images.image").to_owned(),
     }
 }
 
@@ -321,7 +319,7 @@ fn ext_of(i: &Image) -> String {
 
 /// "1 file", "3 files".
 fn files_text(n: usize) -> String {
-    format!("{n} file{}", if n == 1 { "" } else { "s" })
+    i18n::tn("images.files", n, &[])
 }
 
 /// The dialog's gallery scrolls so the tile at `bounds` shows.
@@ -347,7 +345,7 @@ fn cache_dir() -> anyhow::Result<PathBuf> {
 /// app. Another file opens as its kind says.
 fn open_file(path: PathBuf) -> anyhow::Result<()> {
     if !path.is_file() {
-        anyhow::bail!("The file is gone: {}", path.display());
+        anyhow::bail!("{}: {}", i18n::local("The file is gone", "El archivo ya no existe", "文件已不存在"), path.display());
     }
     let open = config::load().map(|c| c.open).unwrap_or_default();
     if cache::is_image(&path) {
@@ -785,7 +783,7 @@ impl Workspace {
     /// Insert: Settings closes, the paths go into the pane as a paste, and
     /// the files go to the top of the library with that session.
     fn files_insert(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.local_only("The files") {
+        if self.local_only(i18n::tr("images.title")) {
             return;
         }
         let Some(at) = self.files_target() else {
@@ -867,20 +865,15 @@ impl Workspace {
         }
         let pinned = sel.iter().filter(|i| i.entry.pinned).count();
         let bytes: u64 = sel.iter().map(|i| i.size).sum();
-        let mut body = format!(
-            "Delete {} ({}) from cache/.",
-            files_text(sel.len()),
-            size_text(bytes)
-        );
-        if pinned == 1 {
-            body.push_str("\n1 of them is pinned.");
-        } else if pinned > 1 {
-            body.push_str(&format!("\n{pinned} of them are pinned."));
+        let mut body = i18n::fill(i18n::tr("images.deleteBody"), &[("images", &files_text(sel.len())), ("size", &size_text(bytes))]);
+        if pinned > 0 {
+            body.push('\n');
+            body.push_str(&i18n::tn("images.pinnedOf", pinned, &[]));
         }
         self.confirm = Some(Confirm {
-            title: format!("Delete {}?", files_text(sel.len())),
+            title: i18n::tn("images.deleteTitle", sel.len(), &[]),
             body,
-            action: "Delete".to_owned(),
+            action: i18n::tr("images.delete").to_owned(),
             act: Act::Pick(DELETE.to_owned(), String::new()),
         });
     }
@@ -926,7 +919,7 @@ impl Workspace {
     /// letters in their color, then the session's title.
     fn files_insert_label(&self) -> AnyElement {
         let Some(at) = self.files_target() else {
-            return div().child("Insert").into_any_element();
+            return div().child(i18n::tr("images.insert")).into_any_element();
         };
         let s = &self.screens[at];
         let project = self
@@ -936,7 +929,7 @@ impl Workspace {
             .min_w_0()
             .flex()
             .items_center()
-            .child(div().flex_none().mr(px(4.)).child("Insert into"))
+            .child(div().flex_none().mr(px(4.)).child(i18n::tr("images.insertInto").trim_end()))
             .when_some(project, |d, p| {
                 d.child(
                     div()
@@ -966,7 +959,7 @@ impl Workspace {
         let count = if words.is_empty() {
             st.list.len().to_string()
         } else {
-            format!("{shown} of {}", st.list.len())
+            i18n::fill(i18n::tr("images.countOf"), &[("n", &shown.to_string()), ("total", &st.list.len().to_string())])
         };
         let look = Look {
             mono: false,
@@ -980,7 +973,7 @@ impl Workspace {
                 .min_w_0()
                 .text_size(px(13.))
                 .text_color(rgb(t.text_dim))
-                .child("Search")
+                .child(i18n::tr("images.search"))
                 .into_any_element()
         } else {
             div()
@@ -1009,7 +1002,7 @@ impl Workspace {
                         )
                     })
                 })
-                .child(self.input_el(search, look, t.text, "Search", window, cx))
+                .child(self.input_el(search, look, t.text, i18n::tr("images.search"), window, cx))
                 .into_any_element()
         };
         let unpin = !none && picked.iter().all(|i| i.entry.pinned);
@@ -1063,14 +1056,14 @@ impl Workspace {
                         .truncate()
                         .text_size(px(12.))
                         .text_color(rgb(t.text_3))
-                        .child(format!("· {} selected", picked.len())),
+                        .child(format!("· {}", i18n::arg("images.selected", "n", picked.len()))),
                 )
             })
             // The dialog has no Open: Enter and a double-click insert there.
             .when(!pick, |d| {
                 d.child(self.files_btn(
                     "files-open",
-                    word("Open"),
+                    word(i18n::tr("menu.open")),
                     (can_edit).then(|| {
                         Self::press(cx, |this, _, _, cx| {
                             this.files_open(cx);
@@ -1102,7 +1095,7 @@ impl Workspace {
             )
             .child(self.files_btn(
                 "files-pin",
-                word(if unpin { "Unpin" } else { "Pin" }),
+                word(if unpin { i18n::tr("images.unpin") } else { i18n::tr("images.pin") }),
                 (can_edit).then(|| {
                     Self::press(cx, |this, _, _, cx| {
                         this.files_pin(cx);
@@ -1114,7 +1107,7 @@ impl Workspace {
             ))
             .child(self.files_btn(
                 "files-copy",
-                word("Copy path"),
+                word(i18n::tr("menu.copyPath")),
                 (!none).then(|| {
                     Self::press(cx, |this, _, _, cx| {
                         this.files_copy(cx);
@@ -1126,7 +1119,7 @@ impl Workspace {
             ))
             .child(self.files_btn(
                 "files-delete",
-                word("Delete"),
+                word(i18n::tr("images.delete")),
                 (can_edit).then(|| {
                     Self::press(cx, |this, _, _, cx| {
                         this.files_delete(cx);
@@ -1442,11 +1435,11 @@ impl Workspace {
             .truncate()
             .font_weight(FontWeight::MEDIUM)
             .text_color(rgb(t.text_3))
-            .child("Size limit")
+            .child(i18n::tr("images.sizeLimit"))
             .into_any_element();
         let picker = self.set_picker(
             LIMIT,
-            "Size limit",
+            i18n::tr("images.sizeLimit"),
             &mb.map(mb_text).unwrap_or_default(),
             false,
             options,
@@ -1459,7 +1452,7 @@ impl Workspace {
 
     /// The page: its head, the size limit, the tool row, then the gallery.
     pub fn page_files(&self, window: &Window, cx: &Context<Self>) -> Vec<AnyElement> {
-        let head = self.set_head("Files", Vec::new(), cx);
+        let head = self.set_head(i18n::tr("images.title"), Vec::new(), cx);
         if self.settings.is_none() {
             return vec![head];
         }
@@ -1501,9 +1494,9 @@ impl Workspace {
         if let Some(e) = &st.error {
             kids.push(self.set_error(e));
         } else if st.list.is_empty() {
-            kids.push(none("No files"));
+            kids.push(none(i18n::tr("images.none")));
         } else if shown.is_empty() {
-            kids.push(none("No files match"));
+            kids.push(none(i18n::tr("images.noMatch")));
         }
         let pins: Vec<&Image> = shown.iter().copied().filter(|i| i.entry.pinned).collect();
         let rest: Vec<&Image> = shown.iter().copied().filter(|i| !i.entry.pinned).collect();
@@ -1531,12 +1524,12 @@ impl Workspace {
             });
         }
         if !pins.is_empty() {
-            kids.push(self.files_section("Pinned", pins.len()));
+            kids.push(self.files_section(i18n::tr("images.pinned"), pins.len()));
             kids.push(self.files_grid(&pins, cols, &now, cx));
         }
         if !rest.is_empty() {
             if !pins.is_empty() {
-                kids.push(self.files_section("Recent", rest.len()));
+                kids.push(self.files_section(i18n::tr("images.recent"), rest.len()));
             }
             kids.push(self.files_grid(&rest, cols, &now, cx));
         }

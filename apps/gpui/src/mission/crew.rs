@@ -5,6 +5,7 @@
 //!
 //! The world is laid out in unzoomed px. Each element stands at its place
 //! times the zoom, and its text is that much bigger or smaller.
+use crate::i18n;
 use gpui::{
     AnyElement, Bounds, Context, FontWeight, IndentAdjustment, LineFragment, MouseButton,
     MouseDownEvent, MouseMoveEvent, PathBuilder, ScrollEvent, SharedString, TextRun, Window,
@@ -224,7 +225,7 @@ impl Workspace {
         }
         match m.projects.get(key).copied().flatten() {
             Some(p) => self.projects[p].name.clone(),
-            None if key == OTHER => "Other".into(),
+            None if key == OTHER => i18n::tr("recorder.other").into(),
             None => String::new(),
         }
     }
@@ -297,7 +298,7 @@ impl Workspace {
         match key {
             "needs" => t.waiting_text,
             "working" => t.working,
-            "done" | "waiting-on" => t.text_2,
+            "done" | "done-exited" | "waiting-on" => t.text_2,
             "failed" | "watch-failed" => t.error_text,
             "exited" => t.text_3,
             _ => t.text_dim,
@@ -319,13 +320,13 @@ impl Workspace {
             ));
             return Some(img(icon).size(px(12. * z)).flex_none().into_any_element());
         }
-        let (name, color) = match (line.key, line.word.as_str()) {
-            ("needs", _) => ("bell", t.waiting),
-            ("working", _) => ("working", t.working),
-            ("failed" | "watch-failed", _) => ("failed", t.error),
-            ("done", "Exited") => ("ok", t.done),
-            ("done", _) => ("flag", t.text_3),
-            ("exited", _) => ("shell", t.text_3),
+        let (name, color) = match line.key {
+            "needs" => ("bell", t.waiting),
+            "working" => ("working", t.working),
+            "failed" | "watch-failed" => ("failed", t.error),
+            "done-exited" => ("ok", t.done),
+            "done" => ("flag", t.text_3),
+            "exited" => ("shell", t.text_3),
             _ => return None,
         };
         Some(
@@ -696,7 +697,7 @@ impl Workspace {
                     .text_size(px(12. * z))
                     .font_weight(FontWeight::NORMAL)
                     .text_color(rgb(t.waiting_text))
-                    .child(format!("{} wait", h.waits))
+                    .child(i18n::tn("mission.wait", h.waits as usize, &[]))
             });
             let name = div()
                 .flex()
@@ -887,12 +888,7 @@ impl Workspace {
                     .text_color(rgb(t.text_3))
                     .truncate()
                     .when(done && !pl.plan.cards.is_empty(), |d| d.opacity(0.4))
-                    .child(format!(
-                        "Plan · {} · {}/{} done",
-                        pl.plan.title,
-                        pl.plan.done,
-                        pl.plan.cards.len()
-                    )),
+                    .child(i18n::fill(i18n::tr("mission.plan"), &[("title", &(pl.plan.title).to_string()), ("done", &(pl.plan.done).to_string()), ("total", &(pl.plan.cards.len()).to_string())])),
             );
         }
         world
@@ -921,7 +917,7 @@ impl Workspace {
                 .into_any_element();
         }
         let status = if b.up {
-            (b.waits > 0).then(|| (format!("{} wait", b.waits), t.waiting_text))
+            (b.waits > 0).then(|| (i18n::tn("mission.wait", b.waits as usize, &[]), t.waiting_text))
         } else {
             Some((b.status.clone(), t.text_3))
         };
@@ -1102,7 +1098,7 @@ impl Workspace {
             let target = id.clone();
             let tick = Button::new(SharedString::from(format!("mission-tick:{id}")))
                 .focusable(false)
-                .accessibility_label(format!("{name} waits"))
+                .accessibility_label(i18n::arg("mission.waits", "name", name))
                 .line_height(phi())
                 .justify_start()
                 .absolute()
@@ -1135,7 +1131,7 @@ impl Workspace {
                     this.mission_light(Some(target.clone()), true, cx);
                     cx.notify();
                 }));
-            out.push(self.tip(tick, format!("{name} waits")).into_any_element());
+            out.push(self.tip(tick, i18n::arg("mission.waits", "name", name)).into_any_element());
         }
         out
     }
@@ -1143,10 +1139,10 @@ impl Workspace {
     /// Zoom: out, in, fit, and the level.
     fn zoom_bar(&self, cx: &Context<Self>) -> AnyElement {
         let t = self.tokens;
-        let button = |id: &'static str, text: &'static str, tip: &'static str, cx: &Context<Self>| {
+        let button = |id: &'static str, text: &'static str, tip: String, cx: &Context<Self>| {
             let d = Button::new(id)
                 .focusable(false)
-                .accessibility_label(tip)
+                .accessibility_label(tip.clone())
                 .line_height(phi())
                 .w(px(28.))
                 .h(px(24.))
@@ -1179,9 +1175,9 @@ impl Workspace {
             .rounded(px(6.))
             .bg(rgb(t.bg_panel))
             .overflow_hidden()
-            .child(button("mission-zoom-out", "−", "Zoom out: -", cx))
-            .child(button("mission-zoom-in", "+", "Zoom in: =", cx))
-            .child(button("mission-fit", "⌂", "Fit: Home", cx))
+            .child(button("mission-zoom-out", "−", i18n::arg("mission.zoomOut", "key", "-"), cx))
+            .child(button("mission-zoom-in", "+", i18n::arg("mission.zoomIn", "key", "="), cx))
+            .child(button("mission-fit", "⌂", i18n::arg("mission.fitTip", "key", "Home"), cx))
             .child(
                 div()
                     .w(px(44.))
@@ -1211,7 +1207,7 @@ impl Workspace {
             .map(|&i| &self.screens[i].info);
         let fold = Button::new("mission-fold")
             .focusable(false)
-            .accessibility_label("Fold the panel")
+            .accessibility_label(i18n::tr("gpui.foldPanel"))
             .ml_auto()
             .size(px(20.))
             .flex()
@@ -1234,7 +1230,7 @@ impl Workspace {
             }));
         let fold = self.tip(
             fold,
-            format!("Fold the panel: {}", crate::keys::label_of("ledger")),
+            i18n::arg("mission.foldPanel", "key", crate::keys::label_of("ledger")),
         );
         let mut head = div()
             .h(px(20.))
@@ -1405,9 +1401,9 @@ impl Workspace {
             } else {
                 m.pane_handoffs.get(&s.id).unwrap_or(&empty)
             };
-            side = side.child(side_head("Hand-offs", hos.len().to_string()));
+            side = side.child(side_head(i18n::tr("mission.handoffsHead"), hos.len().to_string()));
             if hos.is_empty() {
-                side = side.child(none("None."));
+                side = side.child(none(i18n::tr("mission.noneDot")));
             }
             for &r in hos {
                 let row = &m.ledger[r];
@@ -1417,7 +1413,7 @@ impl Workspace {
                         .and_then(|p| self.screens.iter().find(|x| x.info.id == p))
                         .map_or(row.project.clone(), |x| self.card_name(&x.info))
                 } else {
-                    format!("from {}", self.main_name)
+                    i18n::arg("mission.from", "name", &self.main_name)
                 };
                 side = side.child(kv(
                     row.uid.clone(),
@@ -1428,9 +1424,9 @@ impl Workspace {
             }
         } else {
             let row = m.rows.get(&s.id).map(|&r| &m.ledger[r]);
-            side = side.child(side_head("Task", row.map(|r| r.uid.clone()).unwrap_or_default()));
+            side = side.child(side_head(i18n::tr("mission.taskHead"), row.map(|r| r.uid.clone()).unwrap_or_default()));
             match row {
-                None => side = side.child(none("No ledger task.")),
+                None => side = side.child(none(i18n::tr("mission.noTask"))),
                 Some(r) => {
                     let owner = match self.owner_of(&r.owner) {
                         Some(i) => self.card_name(&self.screens[i].info),
@@ -1439,13 +1435,13 @@ impl Workspace {
                     };
                     let (state, need) = self.mission_state(&r.uid).unwrap_or((r.state.clone(), false));
                     let result = if r.state != "done" {
-                        "not yet"
+                        i18n::tr("mission.resultNotYet")
                     } else if self.mission_result(&r.uid) {
-                        "ready"
+                        i18n::tr("mission.resultReady")
                     } else if r.flushed_at.is_some() {
-                        "flushed"
+                        i18n::tr("mission.resultFlushed")
                     } else {
-                        "none"
+                        i18n::tr("mission.resultNone")
                     };
                     side = side
                         .child(
@@ -1461,14 +1457,14 @@ impl Workspace {
                                 .text_color(rgb(t.text_2))
                                 .child(r.task.clone()),
                         )
-                        .child(kv("Owner".into(), owner, t.text, false))
+                        .child(kv(i18n::tr("mission.owner").into(), owner, t.text, false))
                         .child(kv(
-                            "State".into(),
+                            i18n::tr("mission.state").into(),
                             state,
                             if need { t.waiting_text } else { t.text },
                             false,
                         ))
-                        .child(kv("Result".into(), result.into(), t.text, false));
+                        .child(kv(i18n::tr("mission.result").into(), result.into(), t.text, false));
                 }
             }
         }
@@ -1593,7 +1589,7 @@ impl Workspace {
                     medium: false,
                 },
                 t.text,
-                "Search sessions",
+                i18n::tr("mission.search"),
                 window,
                 cx,
             ))
@@ -1604,7 +1600,7 @@ impl Workspace {
                     cx.notify();
                 }
             }));
-        let field = self.tip(field, format!("Search sessions: {}", crate::keys::label_of("palette")));
+        let field = self.tip(field, i18n::arg("mission.searchTip", "key", crate::keys::label_of("palette")));
         div()
             .h_full()
             .w(px(560.))
@@ -1622,8 +1618,8 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .h_full()
-                    .child(tab("mission-view-crew", "Crew", Which::Crew, cx))
-                    .child(tab("mission-view-recorder", "Recorder", Which::Recorder, cx)),
+                    .child(tab("mission-view-crew", i18n::tr("mission.viewCrew"), Which::Crew, cx))
+                    .child(tab("mission-view-recorder", i18n::tr("mission.viewRecorder"), Which::Recorder, cx)),
             )
             .into_any_element()
     }

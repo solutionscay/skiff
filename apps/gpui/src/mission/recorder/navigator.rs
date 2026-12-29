@@ -1,4 +1,5 @@
 //! The strip has its own time extent. A drag freezes its scale until release.
+use crate::i18n;
 use super::{DAY, HOUR, MIN_LEN, Recorder, SEC, Win, axis_label, clamp_len, local, pad};
 use crate::{
     Workspace, icons,
@@ -23,12 +24,12 @@ pub(super) fn duration(ms: f64) -> String {
     let s = (ms / SEC).round() as u64;
     let m = s / 60;
     match m {
-        0 => format!("{s}s"),
-        1..60 => format!("{m}m"),
-        60..=2880 if m % 60 == 0 => format!("{}h", m / 60),
-        60..=2880 => format!("{}h {}m", m / 60, m % 60),
-        _ if m / 60 % 24 == 0 => format!("{}d", m / 1440),
-        _ => format!("{}d {}h", m / 1440, m / 60 % 24),
+        0 => i18n::tn("recorder.dur.s", s as usize, &[]),
+        1..60 => i18n::tn("recorder.dur.m", m as usize, &[]),
+        60..=2880 if m % 60 == 0 => i18n::tn("recorder.dur.h", (m / 60) as usize, &[]),
+        60..=2880 => i18n::fill(i18n::tr("recorder.dur.hm"), &[("h", &(m / 60).to_string()), ("m", &(m % 60).to_string())]),
+        _ if m / 60 % 24 == 0 => i18n::tn("recorder.dur.d", (m / 1440) as usize, &[]),
+        _ => i18n::fill(i18n::tr("recorder.dur.dh"), &[("d", &(m / 1440).to_string()), ("h", &(m / 60 % 24).to_string())]),
     }
 }
 
@@ -373,20 +374,20 @@ impl Workspace {
                 clock_time(ms as u64)
             }
         };
-        let label = |full| format!("{} to {} · {len}", stamp(a, full), stamp(stop, full));
+        let label = |full| i18n::fill(i18n::tr("recorder.window"), &[("start", &(stamp(a, full)).to_string()), ("end", &(stamp(stop, full)).to_string()), ("span", &len.to_string())]);
         let title = label(local(a).1.tm_yday != local(stop).1.tm_yday);
         let text = if width < 920. {
             len.clone()
         } else if dates && width >= 1250. {
             label(true)
         } else if dates && stop - a >= DAY {
-            format!(
-                "{} to {} · {len}",
-                axis_label(a, DAY, false),
-                axis_label(stop, DAY, false)
-            )
+            i18n::fill(i18n::tr("recorder.window"), &[("start", &(axis_label(a, DAY, false)).to_string()), ("end", &(axis_label(stop, DAY, false)).to_string()), ("span", &len.to_string())])
         } else {
             label(false)
+        };
+        let quiet_label = || {
+            let key = if rec.show_quiet { "recorder.quietShown" } else { "recorder.quietHidden" };
+            i18n::tn(key, rec.board_quiet as usize, &[])
         };
         let button = |action: Action, name: String, enabled: bool, on: bool| {
             let arrow = matches!(action, Action::Earlier | Action::Later);
@@ -451,7 +452,7 @@ impl Workspace {
             } else if narrow && matches!(action, Action::Quiet) {
                 self.tip(
                     d,
-                    format!("{name} {}", if rec.show_quiet { "shown" } else { "hidden" }),
+                    quiet_label(),
                 )
             } else {
                 d
@@ -468,11 +469,11 @@ impl Workspace {
             .px(px(8.))
             .child(button(
                 Action::Earlier,
-                "Earlier".into(),
+                i18n::tr("recorder.earlier").into(),
                 rec.strip.s > rec.reach(now) + 1.,
                 false,
             ));
-        for (i, name) in ["6h", "1d", "7d", "All"].iter().enumerate() {
+        for (i, name) in ["6h", "1d", "7d", i18n::tr("recorder.rangeAll")].iter().enumerate() {
             bar = bar.child(button(
                 Action::Span(i),
                 name.to_string(),
@@ -580,14 +581,11 @@ impl Workspace {
                             .bg(rgb(t.text_3)),
                     )
             }));
-        let quiet = format!("{} quiet", rec.board_quiet);
-        let quiet_text = format!(
-            "{quiet} {}",
-            if rec.show_quiet { "shown" } else { "hidden" }
-        );
+        let quiet = i18n::tn("recorder.quietHost", rec.board_quiet as usize, &[]);
+        let quiet_text = quiet_label();
         bar.child(button(
             Action::Later,
-            "Later".into(),
+            i18n::tr("recorder.later").into(),
             !rec.strip.tail,
             false,
         ))
@@ -612,7 +610,7 @@ impl Workspace {
                     .text_color(rgb(t.text_2))
                     .child(text),
                 if rec.win.follow {
-                    format!("{title}, follows now")
+                    i18n::arg("recorder.following", "window", &title)
                 } else {
                     title
                 },

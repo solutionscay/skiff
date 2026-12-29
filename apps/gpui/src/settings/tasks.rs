@@ -1,6 +1,7 @@
 //! Settings › Task types, as `taskTable` in `appearance/skiffAgentSettings.ts`
 //! and `appearance/rowTable.ts` draw it: one row for each task type with its
 //! name, agent, model and instruction file, and Add task type… in the head.
+use crate::i18n;
 use std::path::PathBuf;
 
 use gpui::{
@@ -36,8 +37,6 @@ const AGENT: &str = "set.tasks.agent.";
 /// The name field of the row that Add task type… makes.
 const NEW: &str = "set.tasks.new";
 
-const BAD_NAME: &str = "Use lowercase letters, digits and -, as in code-review.";
-const BAD_MODEL: &str = "A model is one word, as in opus.";
 
 /// Keep the saved row with its preview. A preview can omit an invalid model.
 type Row = (TaskType, config::TaskRow);
@@ -257,7 +256,7 @@ impl Workspace {
             return;
         };
         if agent.is_none() {
-            s.tasks.error = Some("No agent is on.".into());
+            s.tasks.error = Some(i18n::tr("skiffAgent.noAgent").into());
             return;
         }
         s.tasks.adding = true;
@@ -275,11 +274,11 @@ impl Workspace {
             return;
         }
         if !name_ok(name) {
-            return self.tasks_settle(Some(BAD_NAME.into()));
+            return self.tasks_settle(Some(i18n::tr("tasks.badName").into()));
         }
         match self.new_task_agent() {
             Some(agent) => self.edit_tasks(Edit::Add(name.to_owned(), agent), cx),
-            None => self.tasks_settle(Some("No agent is on.".into())),
+            None => self.tasks_settle(Some(i18n::tr("skiffAgent.noAgent").into())),
         }
     }
 
@@ -295,7 +294,7 @@ impl Workspace {
             move |this, result: Result<bool, String>, cx| {
                 let why = match result {
                     Ok(true) => None,
-                    Ok(false) => Some(format!("No app opens {own}.md.")),
+                    Ok(false) => Some(i18n::arg("settings.noApp", "file", format!("{own}.md"))),
                     Err(e) => Some(e),
                 };
                 if let (Some(why), Some(s)) = (why, &mut this.settings) {
@@ -317,10 +316,10 @@ impl Workspace {
                 return self.tasks_fields();
             }
             if value.is_empty() {
-                return self.tasks_settle(Some("A name is needed.".into()));
+                return self.tasks_settle(Some(i18n::tr("table.needsName").into()));
             }
             if !name_ok(value) {
-                return self.tasks_settle(Some(format!("{BAD_NAME} {old} keeps its name.")));
+                return self.tasks_settle(Some(i18n::fill(i18n::tr("table.keepsName"), &[("why", i18n::tr("tasks.badName")), ("id", &old)])));
             }
             return self.edit_tasks(Edit::Rename(old.to_owned(), value.to_owned()), cx);
         }
@@ -332,7 +331,7 @@ impl Workspace {
                 return self.tasks_fields();
             }
             if value.chars().any(char::is_whitespace) {
-                return self.tasks_settle(Some(BAD_MODEL.into()));
+                return self.tasks_settle(Some(i18n::tr("tasks.badModel").into()));
             }
             let edit = Edit::Set(
                 name.to_owned(),
@@ -399,7 +398,7 @@ impl Workspace {
             .filter(|a| a.enabled || a.custom)
             .map(|a| {
                 let label = if a.custom {
-                    format!("{} (custom)", a.id)
+                    i18n::arg("skipper.custom", "id", &a.id)
                 } else {
                     a.id.clone()
                 };
@@ -409,9 +408,9 @@ impl Workspace {
         // A row keeps an agent that is off or gone, so the picker shows the truth.
         if !options.iter().any(|o| o.0 == task.agent) {
             let label = if known.is_some() {
-                format!("{} (off)", task.agent)
+                i18n::arg("tasks.agentOff", "id", &task.agent)
             } else {
-                format!("{} (gone)", task.agent)
+                i18n::arg("tasks.agentGone", "id", &task.agent)
             };
             options.insert(0, (task.agent.clone(), label));
         }
@@ -438,12 +437,12 @@ impl Workspace {
                 .truncate()
                 .text_size(px(12.))
                 .text_color(rgb(t.text_dim))
-                .child(if known.is_some() { "set by agent" } else { "" })
+                .child(if known.is_some() { i18n::tr("tasks.setByAgent") } else { "" })
                 .into_any_element()
         } else {
             self.set_field(
                 &format!("{MODEL}{name}"),
-                "agent's default",
+                i18n::tr("skipper.agentDefault"),
                 true,
                 window,
                 cx,
@@ -467,7 +466,7 @@ impl Workspace {
             )
             .child(
                 task.instructions
-                    .map_or_else(|| "none".to_owned(), file_size),
+                    .map_or_else(|| i18n::tr("tasks.none").to_owned(), file_size),
             )
             .into_any_element();
         let edit_name = name.clone();
@@ -482,7 +481,7 @@ impl Workspace {
             .text_size(px(12.))
             .child(self.set_btn(
                 format!("task-edit:{name}"),
-                "Edit",
+                i18n::tr("skipper.edit"),
                 Btn::Std,
                 Some(Self::press(cx, move |this, _, _, cx| {
                     this.edit_task_file(&edit_name, cx);
@@ -516,7 +515,7 @@ impl Workspace {
         self.set_row(
             &COLS,
             vec![
-                self.set_field(NEW, "New task type", false, window, cx),
+                self.set_field(NEW, i18n::tr("table.taskType.newName"), false, window, cx),
                 self.cell_text(self.new_task_agent().unwrap_or_default()),
                 self.cell_none(),
                 self.cell_none(),
@@ -532,7 +531,7 @@ impl Workspace {
         let error = state.and_then(|s| s.error.as_deref());
         // Until the first read ends, the page is its head.
         let Some(tasks) = state.and_then(|s| s.tasks.as_deref()) else {
-            let mut rows = vec![self.set_head("Task types", Vec::new(), cx)];
+            let mut rows = vec![self.set_head(i18n::tr("settings.tab.taskTypes"), Vec::new(), cx)];
             if let Some(e) = error {
                 rows.push(self.set_error(e));
             }
@@ -542,7 +541,7 @@ impl Workspace {
         acts.push(
             self.set_btn(
                 "tasks-add",
-                "Add task type…",
+                i18n::tr("skipper.addTask"),
                 Btn::Go,
                 Some(Self::press(cx, |this, _, _, cx| {
                     this.add_task();
@@ -553,12 +552,12 @@ impl Workspace {
             .into_any_element(),
         );
         let mut rows = vec![
-            self.set_head("Task types", acts, cx),
+            self.set_head(i18n::tr("settings.tab.taskTypes"), acts, cx),
             self.set_cols(&[
-                (COLS[0], "Type"),
-                (COLS[1], "Agent"),
-                (COLS[2], "Model"),
-                (COLS[3], "Instructions"),
+                (COLS[0], i18n::tr("tasks.colType")),
+                (COLS[1], i18n::tr("settings.agents.colAgent")),
+                (COLS[2], i18n::tr("tasks.colModel")),
+                (COLS[3], i18n::tr("tasks.colInstructions")),
                 (COLS[4], ""),
             ]),
         ];

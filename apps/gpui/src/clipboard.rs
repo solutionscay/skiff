@@ -1,4 +1,5 @@
 //! Terminal selections and paste. Images follow the Files upload path.
+use crate::i18n;
 use alacritty_terminal::{
     index::Column,
     selection::SelectionType,
@@ -128,7 +129,7 @@ impl Workspace {
         let route = self.hosts.generation;
         let remote = if self.remote() {
             let Some(data) = self.image_host() else {
-                self.error = Some("Host connection changed.".into());
+                self.error = Some(i18n::tr("gpui.clipboardChanged").into());
                 return;
             };
             Some((data, self.shown_host_name()))
@@ -194,7 +195,7 @@ async fn store_image(
     })
     .await??;
     let uploaded = if let Some((c, name)) = remote {
-        ensure!(!c.is_closed(), "Host connection closed.");
+        ensure!(!c.is_closed(), i18n::tr("gpui.clipboardClosed"));
         let record = HostWho {
             session: who.session.clone(),
             title: who.title.clone(),

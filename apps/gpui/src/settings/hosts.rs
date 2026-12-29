@@ -2,6 +2,7 @@
 //! `hostCheck.ts` draw it: the known Hosts with this computer first, the form
 //! that adds or edits one, and a Host's check list. The list is this
 //! computer's own `hosts.toml`, so the page is the same while any Host shows.
+use crate::i18n;
 mod recovery;
 use crate::{
     hosts::recovery::{self as repair, RowResult},
@@ -211,7 +212,7 @@ impl Workspace {
                 act: Act::Pick(key.to_owned(), id.to_owned()),
             })
         };
-        let mut entries = vec![item(Some("indicators-check"), "Check", CHECK_PICK, false)];
+        let mut entries = vec![item(Some("indicators-check"), i18n::tr("hosts.check"), CHECK_PICK, false)];
         if self.hosts.memo(id).update {
             entries.push(item(
                 Some("schedule-refresh-cw"),
@@ -223,14 +224,14 @@ impl Workspace {
         entries.extend([
             item(
                 h.auto_update.then_some("indicators-check"),
-                "Auto update",
+                i18n::tr("hosts.colAuto"),
                 AUTO_PICK,
                 false,
             ),
-            item(Some("tools-pencil"), "Edit…", EDIT_PICK, false),
-            item(None, "Rename…", RENAME_PICK, false),
+            item(Some("tools-pencil"), i18n::tr("hosts.edit"), EDIT_PICK, false),
+            item(None, i18n::tr("hosts.rename"), RENAME_PICK, false),
             Entry::Sep,
-            item(Some("x"), "Remove…", ASK_REMOVE_PICK, true),
+            item(Some("x"), i18n::tr("hosts.remove"), ASK_REMOVE_PICK, true),
         ]);
         self.ctx = Some(CtxMenu {
             title: h.name.clone(),
@@ -255,10 +256,10 @@ impl Workspace {
         let Some(h) = self.hosts.find(id) else { return };
         let (name, id) = (h.name.clone(), h.id.clone());
         self.open_prompt(Prompt {
-            title: format!("Rename {name}"),
-            body: "The server stays the same.".into(),
-            placeholder: "a name".into(),
-            action: "Rename".into(),
+            title: i18n::arg("hosts.renameTitle", "name", &name),
+            body: i18n::tr("hosts.renameBody").into(),
+            placeholder: i18n::tr("hosts.namePlaceholder").into(),
+            action: i18n::tr("hosts.renameAction").into(),
             value: name,
             ask: Ask::Host(id),
             ..Default::default()
@@ -284,20 +285,20 @@ impl Workspace {
     fn host_ask_remove(&mut self, id: &str) {
         let Some(h) = self.hosts.find(id) else { return };
         if self.host_in_use(id) {
-            self.hosts.error = Some("This window shows that Host. Pick another Host first.".into());
+            self.hosts.error = Some(i18n::tr("gpui.shownHost").into());
             return;
         }
         self.confirm = Some(Confirm {
-            title: format!("Remove {}?", h.name),
-            body: format!("Its sessions keep running on {}.", h.name),
-            action: "Remove Host".into(),
+            title: i18n::arg("hosts.removeTitle", "name", &h.name),
+            body: i18n::arg("hosts.removeKept", "name", &h.name),
+            action: i18n::tr("hosts.removeAction").into(),
             act: Act::Pick(REMOVE_PICK.to_owned(), id.to_owned()),
         });
     }
 
     fn host_remove(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.host_in_use(id) {
-            self.hosts.error = Some("This window shows that Host. Pick another Host first.".into());
+            self.hosts.error = Some(i18n::tr("gpui.shownHost").into());
             return;
         }
         let stored = store::remove(&self.hosts.file(), id);
@@ -314,9 +315,9 @@ impl Workspace {
             Some(id) => self.hosts.memo(id).ok,
         };
         let (color, word) = match ok {
-            Some(true) => (t.ok, "Connected"),
-            Some(false) => (t.error, "Needs attention"),
-            None => (t.text_3, "Not checked"),
+            Some(true) => (t.ok, i18n::tr("hosts.connected")),
+            Some(false) => (t.error, i18n::tr("hosts.needsAttention")),
+            None => (t.text_3, i18n::tr("hosts.notChecked")),
         };
         div()
             .flex()
@@ -404,7 +405,7 @@ impl Workspace {
                 .child(self.glyph_btn(
                     SharedString::from(format!("host-more:{id}")),
                     "⋯",
-                    "More",
+                    i18n::tr("hosts.more"),
                     Some(Self::press(cx, move |this, e: &ClickEvent, _, cx| {
                         cx.stop_propagation();
                         this.host_menu(&id, e.position());
@@ -473,11 +474,11 @@ impl Workspace {
         let cols = self
             .hosts_row(vec![
                 none(),
-                head("Name"),
-                head("Server"),
+                head(i18n::tr("hosts.colName")),
+                head(i18n::tr("hosts.colServer")),
                 head("Skiff"),
-                head("Auto update"),
-                head("State"),
+                head(i18n::tr("hosts.colAuto")),
+                head(i18n::tr("hosts.colState")),
                 none(),
             ])
             .text_size(px(12.))
@@ -487,7 +488,7 @@ impl Workspace {
         let add = self
             .set_btn(
                 "hosts-add",
-                "Add SSH Host…",
+                i18n::tr("hosts.addSsh"),
                 Btn::Go,
                 Some(Self::press(cx, |this, _, _, cx| {
                     this.host_form_open(None, cx);
@@ -497,13 +498,13 @@ impl Workspace {
             )
             .into_any_element();
         let mut rows = vec![
-            self.set_head("Hosts", vec![add], cx),
+            self.set_head(i18n::tr("settings.tab.hosts"), vec![add], cx),
             cols,
             self.host_row(None, cx),
         ];
         rows.extend(self.hosts.known.iter().map(|h| self.host_row(Some(h), cx)));
         if self.hosts.known.is_empty() {
-            rows.push(self.set_note("No servers yet."));
+            rows.push(self.set_note(i18n::tr("hosts.none")));
         }
         if let Some(e) = &self.hosts.error {
             rows.push(self.set_error(e));
@@ -589,9 +590,9 @@ impl Workspace {
                         let jump = if r.jump.is_empty() {
                             String::new()
                         } else {
-                            format!(", through {}", r.jump)
+                            i18n::arg("hosts.through", "jump", &r.jump)
                         };
-                        let words = format!("{}@{}, port {}{jump}.", r.user, r.hostname, r.port);
+                        let words = i18n::fill(i18n::tr("hosts.resolved"), &[("user", &(r.user).to_string()), ("host", &(r.hostname).to_string()), ("port", &(r.port).to_string()), ("jump", &jump.to_string())]);
                         f.line = (key, words, false);
                         f.resolved = Some(r);
                     }
@@ -667,7 +668,7 @@ impl Workspace {
     fn hosts_back(&self, cx: &Context<Self>) -> AnyElement {
         self.set_btn(
             "hosts-back",
-            "‹ Hosts",
+            i18n::tr("hosts.back"),
             Btn::Std,
             Some(Self::press(cx, |this, _, _, cx| {
                 this.hosts.page = Page::List;
@@ -700,20 +701,20 @@ impl Workspace {
     /// server… opens the fields.
     fn hosts_pick_list(&self, f: &Form, cx: &Context<Self>) -> Vec<AnyElement> {
         let mut rows = vec![
-            self.set_head("Add SSH Host", vec![self.hosts_back(cx)], cx),
-            self.set_cols(&[(PICK[0], "Name"), (PICK[1], "Goes to"), (PICK[2], "")]),
+            self.set_head(i18n::tr("hosts.addTitle"), vec![self.hosts_back(cx)], cx),
+            self.set_cols(&[(PICK[0], i18n::tr("hosts.colName")), (PICK[1], i18n::tr("hosts.colGoesTo")), (PICK[2], "")]),
         ];
         for a in &self.hosts.aliases {
             let known = self.hosts.known.iter().any(|h| h.destination == a.name);
             let act = if known {
-                self.cell_dim("Added")
+                self.cell_dim(i18n::tr("hosts.added"))
             } else {
                 let name = a.name.clone();
                 div()
                     .px(px(12.))
                     .child(self.set_btn(
                         SharedString::from(format!("hosts-alias:{}", a.name)),
-                        "Connect",
+                        i18n::tr("hosts.connect"),
                         Btn::Std,
                         (!f.busy).then(|| {
                             Self::press(cx, move |this, _, _, cx| {
@@ -743,7 +744,7 @@ impl Workspace {
             vec![
                 self.set_btn(
                     "hosts-other",
-                    "Other server…",
+                    i18n::tr("hosts.other"),
                     Btn::Std,
                     Some(Self::press(cx, |this, _, _, cx| {
                         if let Page::Form(f) = &mut this.hosts.page {
@@ -773,14 +774,14 @@ impl Workspace {
         }
         let editing = f.id.as_deref().and_then(|id| self.hosts.find(id));
         let title = editing.map_or_else(
-            || "Add SSH Host".to_owned(),
-            |h| format!("Edit {}", h.name),
+            || i18n::tr("hosts.addTitle").to_owned(),
+            |h| i18n::arg("hosts.editTitle", "name", &h.name),
         );
         let draft = self.host_draft();
-        let from_config = |v: Option<String>| v.unwrap_or_else(|| "from SSH config".to_owned());
+        let from_config = |v: Option<String>| v.unwrap_or_else(|| i18n::tr("hosts.fromConfig").to_owned());
         let r = f.resolved.as_ref();
         let name_hint = match store::default_name(draft.destination.trim()) {
-            n if n.is_empty() => "the server's name".to_owned(),
+            n if n.is_empty() => i18n::tr("hosts.namePlaceholderForm").to_owned(),
             n => n,
         };
         let field = |label: &str, key: &str, hint: &str| {
@@ -795,7 +796,7 @@ impl Workspace {
         };
         let mut rows = vec![
             self.set_head(&title, vec![self.hosts_back(cx)], cx),
-            field("Server", SERVER, "devbox, devbox.lan or 10.0.0.5"),
+            field(i18n::tr("hosts.colServer"), SERVER, i18n::tr("hosts.serverPlaceholder")),
         ];
         // What `ssh -G` makes of the fields. Nothing to say: no line.
         if !f.line.1.is_empty() {
@@ -805,21 +806,21 @@ impl Workspace {
                 self.set_note(&f.line.1)
             });
         }
-        rows.push(field("Name", NAME, &name_hint));
+        rows.push(field(i18n::tr("hosts.colName"), NAME, &name_hint));
         rows.push(field(
-            "User",
+            i18n::tr("hosts.fieldUser"),
             USER,
             &from_config(r.map(|r| r.user.clone()).filter(|u| !u.is_empty())),
         ));
         rows.push(field(
-            "Port",
+            i18n::tr("hosts.fieldPort"),
             PORT,
             &from_config(r.map(|r| r.port.to_string())),
         ));
         let mut right = vec![
             self.set_btn(
                 "hosts-cancel",
-                "Cancel",
+                i18n::tr("dialog.cancel"),
                 Btn::Std,
                 Some(Self::press(cx, |this, _, _, cx| {
                     this.hosts.page = Page::List;
@@ -834,7 +835,7 @@ impl Workspace {
             right.push(
                 self.set_btn(
                     "hosts-save",
-                    "Save",
+                    i18n::tr("hosts.save"),
                     Btn::Std,
                     (!f.busy).then(|| {
                         Self::press(cx, |this, _, window, cx| {
@@ -851,7 +852,7 @@ impl Workspace {
         right.push(
             self.set_btn(
                 "hosts-connect",
-                if f.busy { "…" } else { "Connect" },
+                if f.busy { "…" } else { i18n::tr("hosts.connect") },
                 Btn::Go,
                 (!f.busy).then(|| {
                     Self::press(cx, |this, _, window, cx| {
@@ -902,7 +903,7 @@ impl Workspace {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let Some(h) = self.hosts.find(&id).cloned() else {
             self.hosts.page = Page::List;
-            self.hosts.error = Some("That Host is not in the list any more.".into());
+            self.hosts.error = Some(i18n::tr("gpui.hostGone").into());
             return;
         };
         let mut c = Check::new(id.clone());
@@ -962,7 +963,7 @@ impl Workspace {
     fn hosts_check(&self, c: &Check, cx: &Context<Self>) -> Vec<AnyElement> {
         let t = self.tokens;
         let x = self.hosts.find(&c.id);
-        let name = x.map_or_else(|| "this Host".to_owned(), |h| h.name.clone());
+        let name = x.map_or_else(|| i18n::tr("hosts.thisHost").to_owned(), |h| h.name.clone());
         let mut rows = vec![self.set_head(
             &fill(tr("hosts.checkTitle"), &[("name", &name)]),
             vec![self.hosts_back(cx)],
@@ -1125,9 +1126,9 @@ impl Workspace {
             .set_btn(
                 "hosts-again",
                 if running {
-                    "Checking…"
+                    i18n::tr("hosts.checking")
                 } else {
-                    "Check again"
+                    i18n::tr("hosts.checkAgain")
                 },
                 Btn::Std,
                 (!running).then(|| {
@@ -1201,10 +1202,11 @@ impl Workspace {
     pub(super) fn page_away(&self, tab: super::Tab, cx: &Context<Self>) -> Vec<AnyElement> {
         vec![
             self.set_head(tab.name(), Vec::new(), cx),
-            self.set_note(&format!(
-                "{} keeps these settings on the server. This app shows the settings of this computer only.",
-                self.shown_host_name()
-            )),
+            self.set_note(&i18n::fill(i18n::local(
+                "{host} keeps these settings on the server. This app shows the settings of this computer only.",
+                "{host} guarda estos ajustes en el servidor. Esta aplicación solo muestra los ajustes de este equipo.",
+                "{host} 将这些设置保存在服务器上。此应用仅显示本机设置。",
+            ), &[("host", &self.shown_host_name())])),
         ]
     }
 

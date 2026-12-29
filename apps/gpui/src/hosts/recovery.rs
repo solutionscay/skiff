@@ -1,5 +1,6 @@
 //! Remote repairs use the same strict SSH options and Host check as the list.
 //! The dialog holds the exact login, key and session names it presented.
+use crate::i18n;
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -204,7 +205,7 @@ impl Request {
             return Err(stale());
         }
         if matches!(fix, Fix::TrustKey | Fix::ReviewKey) {
-            let home = dirs::home_dir().ok_or("This computer gives Skiff no home folder.")?;
+            let home = dirs::home_dir().ok_or(i18n::tr("gpui.noHome"))?;
             let Some(scan) = scan else {
                 let s = keys::scan_host_key(&target, &options, &home).await?;
                 if s.fingerprints.is_empty() || (fix == Fix::ReviewKey && s.known.is_empty()) {
@@ -226,7 +227,7 @@ impl Request {
             return Ok(Done::Key(None));
         }
         if fix == Fix::MakeKey {
-            let home = dirs::home_dir().ok_or("This computer gives Skiff no home folder.")?;
+            let home = dirs::home_dir().ok_or(i18n::tr("gpui.noHome"))?;
             let user = std::env::var("USER").unwrap_or_default();
             keys::make_key(&home, &format!("{user}@{} (Skiff)", crate::host_name())).await?;
             return Ok(Done::MadeKey);
@@ -235,7 +236,7 @@ impl Request {
             fix,
             Fix::UnlockKey | Fix::InstallKey | Fix::CopyPublicKey | Fix::FixPermissions
         ) {
-            let home = dirs::home_dir().ok_or("This computer gives Skiff no home folder.")?;
+            let home = dirs::home_dir().ok_or(i18n::tr("gpui.noHome"))?;
             let key = keys::local_key(&target, &options, &home, true).await?;
             if fix == Fix::UnlockKey {
                 if let LocalKey::Locked(path) = key {
@@ -246,10 +247,10 @@ impl Request {
             let line = match key {
                 LocalKey::Ready(line) => line,
                 LocalKey::Locked(_) => {
-                    return Err("Your SSH key is locked. Unlock it first.".into());
+                    return Err(i18n::tr("gpui.unlockKey").into());
                 }
                 LocalKey::None => {
-                    return Err("This computer has no SSH key. Make one first.".into());
+                    return Err(i18n::tr("gpui.makeKey").into());
                 }
             };
             if fix == Fix::CopyPublicKey {
@@ -257,7 +258,7 @@ impl Request {
                     return Ok(Done::Reveal(path));
                 }
                 let dir = dirs::cache_dir()
-                    .ok_or("This computer has no cache folder.")?
+                    .ok_or(i18n::tr("gpui.noCache"))?
                     .join("skiff");
                 std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
                 let path = dir.join("public-key.pub");

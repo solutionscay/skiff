@@ -2,6 +2,7 @@
 //! project sits in, and the Skipper items of the project and fleet menus.
 //! `workspace/sectionRows.ts`, `menus/fleet.ts` and `menus/skipper.ts` of
 //! the desktop app.
+use crate::i18n;
 use gpui::{
     AnyElement, AppContext, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement,
     MouseButton, MouseDownEvent, ParentElement, Pixels, Point, SharedString,
@@ -97,7 +98,7 @@ impl Workspace {
             self.foldable.borrow_mut().insert(key.clone());
         }
         let ringed = self.ringed(&key);
-        let label = fleet.unwrap_or("Projects").to_owned();
+        let label = fleet.unwrap_or(i18n::tr("section.projects")).to_owned();
         let group = SharedString::from(format!("head-{key}"));
         let button = |id: String, icon: &'static str| {
             div()
@@ -225,7 +226,11 @@ impl Workspace {
                 d.child(
                     Button::new(SharedString::from(format!("hidden:{key}")))
                         .focusable(false)
-                        .accessibility_label(format!("Show {n} hidden projects"))
+                        .accessibility_label(i18n::fill(i18n::local(
+                            "Show {count} hidden projects",
+                            if n == 1 { "Mostrar {count} proyecto oculto" } else { "Mostrar {count} proyectos ocultos" },
+                            "显示 {count} 个隐藏项目",
+                        ), &[("count", &n.to_string())]))
                         .line_height(phi())
                         .px(px(8.))
                         .h_full()
@@ -271,8 +276,8 @@ impl Workspace {
                             self.tip(
                                 b.relative()
                                     .role(gpui::Role::Button)
-                                    .aria_label("Add project"),
-                                "Add project",
+                                    .aria_label(i18n::tr("welcome.addProject")),
+                                i18n::tr("welcome.addProject"),
                             )
                         })
                         .when(fleet_head && !current, |b| {
@@ -322,7 +327,7 @@ impl Workspace {
         if keep && taken && !blur {
             self.naming_fleet = Some((
                 name,
-                Some(format!("A fleet named {next} exists. Use another name.")),
+                Some(i18n::arg("fleet.nameTaken", "name", &next)),
             ));
             self.input_focus = Some(NAME.to_owned());
             return;
@@ -370,7 +375,7 @@ impl Workspace {
                         .text_size(px(11.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(t.text_3))
-                        .child("FLEET NAME"),
+                        .child(i18n::tr("fleet.nameLabel")),
                 )
                 .child(
                     div()
@@ -407,7 +412,7 @@ impl Workspace {
                         .child(
                             fault
                                 .clone()
-                                .unwrap_or_else(|| "Enter or a click away keeps it.".into()),
+                                .unwrap_or_else(|| i18n::tr("fleet.nameHint").into()),
                         ),
                 )
                 .into_any_element(),
@@ -444,9 +449,9 @@ impl Workspace {
             .map(|f| format!("fleet:{f}"))
             .filter(|scope| !runs && self.skipper_of(scope).is_some());
         let (label, scope) = match fleet {
-            Some(scope) => ("Open fleet Skipper", scope),
-            None if runs => ("Open project Skipper", project.to_owned()),
-            None => ("Start project Skipper", project.to_owned()),
+            Some(scope) => (i18n::tr("menu.openFleetSkipper"), scope),
+            None if runs => (i18n::tr("menu.openProjectSkipper"), project.to_owned()),
+            None => (i18n::tr("menu.startProjectSkipper"), project.to_owned()),
         };
         Some(Item {
             disabled: self.skipper_of(&scope).is_none() && (self.remote() || p.error.is_some()),
@@ -466,9 +471,9 @@ impl Workspace {
     pub fn skipper_stop_item(&self, scope: &str) -> Option<Item> {
         self.skipper_of(scope)?;
         let label = if scope.starts_with("fleet:") {
-            "Stop fleet Skipper…"
+            i18n::tr("menu.stopFleetSkipper")
         } else {
-            "Stop project Skipper…"
+            i18n::tr("menu.stopProjectSkipper")
         };
         Some(Item {
             danger: true,
@@ -493,7 +498,7 @@ impl Workspace {
             self.keys = Keys::Tree;
             return;
         }
-        if self.local_only("Skippers") || self.skipper_wanted.as_deref() == Some(scope) {
+        if self.local_only(i18n::tr("settings.tab.skippers")) || self.skipper_wanted.as_deref() == Some(scope) {
             return;
         }
         let Some(fleet) = scope.strip_prefix("fleet:").map(str::to_owned) else {
@@ -520,9 +525,9 @@ impl Workspace {
                 Ok(taken) if taken.is_empty() => this.run_skipper(&scope, taken, cx),
                 Ok(taken) => {
                     this.confirm = Some(Confirm {
-                        title: format!("Start the {name} Skipper?"),
+                        title: i18n::arg("skiffAgent.startFleetTitle", "fleet", &name),
                         body: skiff_client::fleet::summary(&taken),
-                        action: "Start fleet Skipper".into(),
+                        action: i18n::tr("menu.startFleetSkipper").into(),
                         act: Act::SkipperRun(scope, taken),
                     });
                 }
@@ -543,7 +548,7 @@ impl Workspace {
             return;
         }
         // The `skiff` command here starts it on this computer's skiffd.
-        if self.local_only("The Skippers") {
+        if self.local_only(i18n::tr("settings.tab.skippers")) {
             return;
         }
         let Some(cli) = std::env::current_exe()
@@ -551,7 +556,7 @@ impl Workspace {
             .and_then(|exe| Some(exe.parent()?.join("skiff")))
             .filter(|p| p.is_file())
         else {
-            self.error = Some("The skiff command is not beside this program".into());
+            self.error = Some(i18n::tr("gpui.cliMissing").into());
             return;
         };
         self.skipper_wanted = Some(scope.to_owned());
@@ -599,7 +604,7 @@ impl Workspace {
     /// takes it over: one confirm names it first. A cancel or a failed
     /// preview changes nothing.
     pub fn join_fleet(&mut self, project: String, fleet: String, cx: &mut Context<Self>) {
-        if self.local_only("Fleets") {
+        if self.local_only(i18n::tr("gpui.fleets")) {
             return;
         }
         self.pending_drop = None;
@@ -629,9 +634,9 @@ impl Workspace {
                 }),
                 Ok(taken) => {
                     this.confirm = Some(Confirm {
-                        title: format!("Add {project} to {fleet}?"),
+                        title: i18n::fill(i18n::tr("skiffAgent.joinTitle"), &[("project", &project.to_string()), ("fleet", &fleet.to_string())]),
                         body: skiff_client::fleet::summary(&taken),
-                        action: "Add to fleet".into(),
+                        action: i18n::tr("skiffAgent.joinAction").into(),
                         act: Act::JoinFleet(project, fleet, taken),
                     });
                 }
@@ -648,7 +653,7 @@ impl Workspace {
         confirmed: Vec<skiff_client::fleet::Taken>,
         cx: &mut Context<Self>,
     ) {
-        if self.local_only("Fleets") {
+        if self.local_only(i18n::tr("gpui.fleets")) {
             return;
         }
         let scope = format!("fleet:{fleet}");
@@ -660,7 +665,7 @@ impl Workspace {
                     .await
                     .map_err(|e| format!("{e:#}"))?;
                 if current != confirmed {
-                    return Err("The fleet changed. Open the menu again.".to_owned());
+                    return Err(i18n::tr("gpui.fleetChanged").to_owned());
                 }
                 skiff_client::fleet::takeover(&client, &socket, &fleet, Some(&project), true)
                     .await
@@ -691,7 +696,7 @@ impl Workspace {
     /// and name, and its projects take the new name in one move. A refusal
     /// stays in the dialog.
     pub fn rename_fleet(&mut self, old: String, new: String, cx: &mut Context<Self>) {
-        if self.local_only("Fleets") {
+        if self.local_only(i18n::tr("gpui.fleets")) {
             return;
         }
         let (from, to) = (old.clone(), new.trim().to_owned());
@@ -744,10 +749,11 @@ impl Workspace {
 
     pub(crate) fn skipper_end_body(&self, s: &SessionInfo) -> String {
         let count = self.skipper_open_tasks(s.skipper.as_deref().unwrap_or("grand"));
-        format!(
-            "Stops {} and removes its session. Its panes keep running and its Ledger rows stay. Open tasks: {count}.",
-            Self::agent_name(s)
-        )
+        i18n::fill(i18n::local(
+            "Stops {agent} and removes its session. Its panes keep running and its Ledger rows stay. Open tasks: {count}.",
+            "Detiene {agent} y elimina su sesión. Sus paneles siguen activos y sus filas del Ledger se conservan. Tareas abiertas: {count}.",
+            "停止 {agent} 并移除其会话。其窗格继续运行，Ledger 中的行保留。未完成任务数：{count}。",
+        ), &[("agent", &Self::agent_name(s)), ("count", &count.to_string())])
     }
 
     pub(crate) fn watch_items(&self, i: usize) -> Vec<Entry> {
@@ -761,9 +767,9 @@ impl Workspace {
             entries.push(Entry::Item(item(
                 "schedule-refresh-cw",
                 if restart {
-                    "Restart watcher"
+                    i18n::tr("menu.restartWatcher")
                 } else {
-                    "Start watcher"
+                    i18n::tr("menu.startWatcher")
                 },
                 None,
                 Act::Watch(s.id.clone(), restart),
@@ -772,7 +778,7 @@ impl Workspace {
         if s.coordinator {
             entries.push(Entry::Item(item(
                 "indicators-square-arrow-out-up-right",
-                "Open watch log",
+                i18n::tr("menu.openWatchLog"),
                 None,
                 Act::WatchLog,
             )));
@@ -781,16 +787,16 @@ impl Workspace {
     }
 
     fn watch_session(&mut self, id: String, restart: bool, cx: &mut Context<Self>) {
-        if self.live() || self.local_only("Watchers") {
+        if self.live() || self.local_only(i18n::tr("gpui.watchers")) {
             return;
         }
         let Some(i) = self.find(&id) else {
-            self.error = Some("Session closed".into());
+            self.error = Some(i18n::tr("gpui.sessionClosed").into());
             return;
         };
         let s = &self.screens[i].info;
         if restart && !s.watch.as_ref().is_some_and(|w| w.failure.is_some()) {
-            self.error = Some("Watcher no longer reports a failure".into());
+            self.error = Some(i18n::tr("gpui.watcherRecovered").into());
             return;
         }
         self.bg(
@@ -799,7 +805,7 @@ impl Workspace {
                 let cli = std::env::current_exe()?.with_file_name("skiff");
                 anyhow::ensure!(
                     cli.is_file(),
-                    "The skiff command is not beside this program"
+                    i18n::tr("gpui.cliMissing")
                 );
                 let socket = skiff_core::state::socket();
                 if restart {
@@ -810,7 +816,7 @@ impl Workspace {
             },
             |this, result, _| match result {
                 Err(e) => this.error = Some(format!("{e:#}")),
-                Ok(false) => this.error = Some("A watcher already runs".into()),
+                Ok(false) => this.error = Some(i18n::tr("gpui.watcherRunning").into()),
                 Ok(true) => {}
             },
         );
@@ -848,12 +854,12 @@ impl Workspace {
         let s = &self.screens[i].info;
         let fleet = scope.strip_prefix("fleet:");
         self.confirm = Some(Confirm {
-            title: format!("Stop the {} Skipper?", fleet.unwrap_or(scope)),
+            title: i18n::arg("stopSkipper.title", "name", &fleet.unwrap_or(scope)),
             body: self.skipper_end_body(s),
             action: if fleet.is_some() {
-                "Stop fleet Skipper".into()
+                i18n::tr("stopFleetSkipper.action").into()
             } else {
-                "Stop project Skipper".into()
+                i18n::tr("stopProjectSkipper.action").into()
             },
             act: Act::End(s.id.clone()),
         });
@@ -868,9 +874,9 @@ impl Workspace {
         let mut entries = vec![Entry::Item(item(
             "tools-sparkles",
             if runs {
-                "Open fleet Skipper"
+                i18n::tr("menu.openFleetSkipper")
             } else {
-                "Start fleet Skipper"
+                i18n::tr("menu.startFleetSkipper")
             },
             None,
             self.skipper_action(scope.clone()),
@@ -882,9 +888,9 @@ impl Workspace {
         entries.push(Entry::Item(item(
             if hidden { "eye" } else { "eye-off" },
             if hidden {
-                "Show projects"
+                i18n::tr("menu.showProjects")
             } else {
-                "Hide projects"
+                i18n::tr("menu.hideProjects")
             },
             None,
             Act::FleetHide(fleet.to_owned(), !hidden),
@@ -892,16 +898,16 @@ impl Workspace {
         entries.push(Entry::Sep);
         entries.push(Entry::Item(item(
             "tools-pencil",
-            "Rename fleet…",
+            i18n::tr("menu.renameFleet"),
             None,
             Act::FleetRenameAsk(fleet.to_owned()),
         )));
         entries.push(Entry::Item(item(
             "code-ungroup",
             if runs {
-                "Remove fleet…"
+                i18n::tr("menu.removeFleetAsk")
             } else {
-                "Remove fleet"
+                i18n::tr("menu.removeFleet")
             },
             None,
             Act::FleetRemoveAsk(fleet.to_owned()),
@@ -917,7 +923,7 @@ impl Workspace {
             entries.extend(self.fleet_workspace_item(fleet).map(Entry::Item));
         }
         self.open_ctx(
-            format!("Fleet {fleet}"),
+            i18n::arg("menu.fleet", "name", &fleet),
             entries,
             at,
             self.project_color(None),
@@ -931,14 +937,14 @@ impl Workspace {
         };
         let now = p.fleet.clone();
         self.open_prompt(Prompt {
-            title: format!("Fleet for {project}"),
-            body: "Projects with the same fleet go under one fleet head in the side panel. Pick a fleet or type a new name.".into(),
-            placeholder: "a fleet name".into(),
-            action: "Set fleet".into(),
+            title: i18n::arg("fleet.title", "name", &project),
+            body: i18n::tr("fleet.body").into(),
+            placeholder: i18n::tr("fleet.placeholder").into(),
+            action: i18n::tr("fleet.action").into(),
             value: now.clone().unwrap_or_default(),
             allow_empty: true,
             options: self.fleet_names(),
-            clear: now.map(|_| "No fleet: back under Projects".to_owned()),
+            clear: now.map(|_| i18n::tr("fleet.clear").to_owned()),
             ask: Ask::Fleet(project.to_owned()),
             ..Default::default()
         });
@@ -947,14 +953,10 @@ impl Workspace {
     fn ask_rename_fleet(&mut self, fleet: &str) {
         let n = self.fleet_members(fleet).len();
         self.open_prompt(Prompt {
-            title: format!("Rename fleet {fleet}"),
-            body: if n == 1 {
-                "The 1 project in it keeps the new name.".into()
-            } else {
-                format!("The {n} projects in it keep the new name.")
-            },
-            placeholder: "a fleet name".into(),
-            action: "Rename".into(),
+            title: i18n::arg("renameFleet.title", "name", &fleet),
+            body: i18n::tn("renameFleet.body", n as usize, &[]),
+            placeholder: i18n::tr("fleet.placeholder").into(),
+            action: i18n::tr("menu.rename").into(),
             value: fleet.to_owned(),
             ask: Ask::RenameFleet(fleet.to_owned()),
             ..Default::default()
@@ -994,14 +996,14 @@ impl Workspace {
             Act::AdmiralFolder if !self.remote() => {
                 match skiff_core::config::load().and_then(|cfg| skipper::folder(&cfg)) {
                     Ok(dir) if dir.is_dir() => self.reveal_path(dir, false, cx),
-                    Ok(_) => self.error = Some("Skiff agent folder unavailable".into()),
+                    Ok(_) => self.error = Some(i18n::tr("gpui.agentFolder").into()),
                     Err(e) => self.error = Some(e.to_string()),
                 }
             }
             Act::WatchLog if !self.remote() => {
                 let path = skiff_core::state::socket().with_extension("watch.log");
                 if !path.is_file() {
-                    self.error = Some("Watcher log unavailable".into());
+                    self.error = Some(i18n::tr("gpui.watcherLog").into());
                 } else if let Err(e) = skiff_core::open::open_default(&path) {
                     self.error = Some(e.to_string());
                 }
@@ -1017,24 +1019,24 @@ impl Workspace {
                 };
                 let id = self.screens[i].info.id.clone();
                 self.confirm = Some(Confirm {
-                    title: format!("Remove fleet {fleet}?"),
-                    body: format!(
-                        "{}. The {fleet} Skipper stops.",
-                        self.fleet_members(&fleet).join(", ")
-                    ),
-                    action: "Remove fleet".into(),
+                    title: i18n::arg("removeFleet.title", "name", &fleet),
+                    body: i18n::fill(i18n::tr("removeFleet.body"), &[
+                        ("projects", &self.fleet_members(&fleet).join(", ")),
+                        ("name", &fleet),
+                    ]),
+                    action: i18n::tr("menu.removeFleet").into(),
                     act: Act::FleetRemove(fleet, Some(id)),
                 });
             }
             Act::FleetRemove(fleet, confirmed) => {
-                if self.local_only("Fleets") {
+                if self.local_only(i18n::tr("gpui.fleets")) {
                     return None;
                 }
                 let current = self
                     .skipper_of(&format!("fleet:{fleet}"))
                     .map(|i| self.screens[i].info.id.clone());
                 if current != confirmed {
-                    self.error = Some("Fleet Skipper changed. Open the menu again.".into());
+                    self.error = Some(i18n::tr("gpui.fleetSkipperChanged").into());
                 } else if let Some(id) = confirmed {
                     self.bg_client(
                         cx,
@@ -1061,7 +1063,7 @@ impl Workspace {
             Act::WorkspaceRecent => {
                 let entries = self.workspace_entries();
                 self.open_ctx(
-                    "Open recent workspace".into(),
+                    i18n::tr("cmd.openRecentWorkspace").into(),
                     entries,
                     at,
                     self.project_color(None),
@@ -1093,7 +1095,7 @@ async fn open_live_skipper(
         let preview = fleet::preview(client, name, None).await?;
         ensure!(
             preview == confirmed,
-            "The fleet changed. Start the Skipper again."
+            i18n::tr("gpui.restartSkipper")
         );
         let opened = skipper::open_fleet(client, name).await?;
         let mut note = String::new();
@@ -1102,7 +1104,7 @@ async fn open_live_skipper(
             let current = fleet::preview(client, name, None).await?;
             ensure!(
                 current == confirmed,
-                "The fleet changed. Check its Skippers."
+                i18n::tr("gpui.checkSkippers")
             );
             let rows = fleet::takeover(client, &socket, name, None, !opened.created).await?;
             note = format!(" {}", fleet::line(name, &rows));
@@ -1128,13 +1130,13 @@ async fn open_live_skipper(
                 .into_iter()
                 .find(|s| s.id == id)
             else {
-                bail!("The Skipper closed")
+                bail!(i18n::tr("gpui.skipperClosed"))
             };
             ensure!(
                 !session.draft
                     && session.last_person_input_at.is_none()
                     && !matches!(session.state, SessionState::Waiting | SessionState::Done),
-                "The Skipper did not receive its first message"
+                i18n::tr("gpui.skipperMessage")
             );
             if session.state == SessionState::Idle
                 && !session.turn.open
@@ -1144,7 +1146,7 @@ async fn open_live_skipper(
             }
             ensure!(
                 std::time::Instant::now() < until,
-                "The Skipper was not ready for its first message"
+                i18n::tr("gpui.skipperNotReady")
             );
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }

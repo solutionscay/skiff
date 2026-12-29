@@ -1,6 +1,7 @@
 //! Settings › Usage, as `appearance/usagePage.ts` draws it: one band for
 //! each installed agent, in Settings › Agents order, and one row for each
 //! limit its last read returned. Every number is percent used.
+use crate::i18n;
 use std::time::Duration;
 
 use gpui::{
@@ -30,10 +31,8 @@ fn columns(width: f32) -> [Col; 3] {
     [Col::W(limit), Col::Grow, Col::W(resets)]
 }
 
-const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 /// The Host has no agent_usage capability.
-const UNAVAILABLE: &str = "This Host does not offer agent usage. Its Skiff is older than this app, or its skiff-host does not run: use Update Skiff… on that Host in Settings › Hosts.";
 
 #[derive(Default)]
 pub struct State {
@@ -56,7 +55,7 @@ async fn snapshot(
     let answer = data::usage_read(&c, refresh).await;
     if !local.current(&c).await {
         return Err(
-            "The connection to the projects service changed during the read. Skiff reads again."
+            i18n::tr("gpui.serviceChanged")
                 .into(),
         );
     }
@@ -81,18 +80,18 @@ fn product_name(id: &str) -> &str {
 /// The window's name from its length: "5-hour", "Daily", "Weekly".
 fn span_name(minutes: u32) -> String {
     match minutes {
-        1440 => "Daily".to_owned(),
-        10080 => "Weekly".to_owned(),
-        m if m % 1440 == 0 => format!("{}-day", m / 1440),
-        m if m % 60 == 0 => format!("{}-hour", m / 60),
-        m => format!("{m}-minute"),
+        1440 => i18n::tr("usage.span.daily").to_owned(),
+        10080 => i18n::tr("usage.span.weekly").to_owned(),
+        m if m % 1440 == 0 => i18n::arg("usage.span.days", "n", m / 1440),
+        m if m % 60 == 0 => i18n::arg("usage.span.hours", "n", m / 60),
+        m => i18n::arg("usage.span.minutes", "n", &m),
     }
 }
 
 /// The Limit column's name, without the group: "Weekly", "Weekly credits".
 fn window_name(w: &UsageWindow) -> String {
     if w.credits {
-        format!("{} credits", span_name(w.minutes))
+        i18n::arg("usage.credits", "span", &span_name(w.minutes))
     } else {
         span_name(w.minutes)
     }
@@ -111,7 +110,7 @@ fn pace(w: &UsageWindow, now: u64) -> Option<f32> {
 
 /// The clock time of a reset: "Wed 2:05 PM".
 fn reset_clock(ms: u64) -> String {
-    format!("{} {}", WEEKDAYS[local(ms).wday], clock_time(ms))
+    format!("{} {}", i18n::weekday(local(ms).wday, false), clock_time(ms))
 }
 
 /// The time to a reset: "in 1 d 4 h", "in 21 h", "in 12 min".
@@ -119,11 +118,11 @@ fn countdown(ms: u64, now: u64) -> String {
     let min = ((ms as f64 - now as f64) / 60_000.).round().max(0.) as u64;
     let (d, h) = (min / 1440, (min % 1440) / 60);
     if d > 0 {
-        format!("in {d} d {h} h")
+        i18n::fill(i18n::tr("usage.in.days"), &[("d", &d.to_string()), ("h", &h.to_string())])
     } else if h > 0 {
-        format!("in {h} h")
+        i18n::arg("usage.in.hours", "h", &h)
     } else {
-        format!("in {min} min")
+        i18n::arg("usage.in.minutes", "m", &min)
     }
 }
 
@@ -240,7 +239,7 @@ impl Workspace {
             .iter()
             .filter(|a| a.installed && reads.iter().any(|r| r.agent == a.id))
             .count();
-        format!("{on} of {shown}")
+        i18n::fill(i18n::tr("settings.ofCount"), &[("on", &on.to_string()), ("all", &shown.to_string())])
     }
 
     /// `.set-row.note`: one dim line under a band.
@@ -435,7 +434,7 @@ impl Workspace {
             } else {
                 vec![
                     band,
-                    self.usage_note(format!("No usage read. {name} has no usage command.")),
+                    self.usage_note(i18n::arg("usage.noSource", "name", &name)),
                 ]
             };
         };
@@ -443,29 +442,25 @@ impl Workspace {
             .plan
             .clone()
             .into_iter()
-            .chain(u.read_at.map(|at| format!("read {}", clock_time(at))))
+            .chain(u.read_at.map(|at| i18n::arg("usage.readAt", "time", &clock_time(at))))
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
             .join(" · ");
         let mut rows = vec![self.usage_band(a, name, right)];
         if let Some(error) = &u.error {
-            rows.push(self.set_error(&format!(
-                "Read failed at {}: {}",
-                clock_time(error.at),
-                error.message
-            )));
+            rows.push(self.set_error(&i18n::fill(i18n::tr("usage.failed"), &[("time", &(clock_time(error.at)).to_string()), ("message", &(error.message).to_string())])));
         }
         if u.read_at.is_none() {
             if u.reading {
-                rows.push(self.usage_note("Reading…".to_owned()));
+                rows.push(self.usage_note(i18n::tr("usage.reading").to_owned()));
             }
         } else if u.windows.is_empty() {
-            rows.push(self.usage_note("No limits in the last read.".to_owned()));
+            rows.push(self.usage_note(i18n::tr("usage.noWindows").to_owned()));
         }
         rows.extend(u.windows.iter().map(|w| self.usage_window(w, cols, now)));
         if let Some(credits) = &u.credits {
             let value = if credits.unlimited {
-                "Unlimited".to_owned()
+                i18n::tr("usage.unlimited").to_owned()
             } else {
                 whole(credits.balance.unwrap_or(0.))
             };
@@ -473,7 +468,7 @@ impl Workspace {
                 self.set_row(
                     cols,
                     vec![
-                        self.cell_text("Credits"),
+                        self.cell_text(i18n::tr("usage.creditsRow")),
                         div()
                             .px(px(12.))
                             .truncate()
@@ -495,16 +490,20 @@ impl Workspace {
     pub fn page_usage(&self, window: &Window, cx: &Context<Self>) -> Vec<AnyElement> {
         let read = self.set_btn(
             "usage-read",
-            "Read now",
+            i18n::tr("usage.readNow"),
             Btn::Std,
             Some(Self::press(cx, |this, _, _, cx| {
                 this.read_usage(UsageRefresh::All, cx);
             })),
             cx,
         );
-        let mut rows = vec![self.set_head("Usage", vec![read.into_any_element()], cx)];
+        let mut rows = vec![self.set_head(i18n::tr("settings.tab.usage"), vec![read.into_any_element()], cx)];
         if self.settings.as_ref().is_some_and(|s| s.usage.unavailable) {
-            rows.push(self.set_note(UNAVAILABLE));
+            rows.push(self.set_note(i18n::local(
+                "This Host does not offer agent usage. Its Skiff is older than this app, or its skiff-host does not run: use Update Skiff… on that Host in Settings › Hosts.",
+                "Este Host no ofrece datos de uso de agentes. Su versión de Skiff es anterior o skiff-host no está en ejecución. Usa Actualizar Skiff… en Ajustes › Hosts para ese Host.",
+                "此 Host 不提供代理用量。其 Skiff 版本较旧，或 skiff-host 未运行。请在设置 › Hosts 中为该 Host 选择“更新 Skiff…”。",
+            )));
             return rows;
         }
         if let Some(e) = self
@@ -515,7 +514,7 @@ impl Workspace {
             rows.push(self.set_error(e));
         }
         let cols = columns(f32::from(window.viewport_size().width) - NAV);
-        rows.push(self.set_cols(&[(cols[0], "Limit"), (cols[1], "Used"), (cols[2], "Resets")]));
+        rows.push(self.set_cols(&[(cols[0], i18n::tr("usage.col.limit")), (cols[1], i18n::tr("usage.col.used")), (cols[2], i18n::tr("usage.col.resets"))]));
         let now = now_ms();
         // Not installed: not shown, as Settings › Agents "Not found".
         for a in self.agents.iter().flatten().filter(|a| a.installed) {

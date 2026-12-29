@@ -3,6 +3,7 @@
 //! command field with a list: the default, the tools and apps found on this
 //! computer, then the file picker. The list comes from this computer as
 //! `open_apps.rs` of the desktop app reads it.
+use crate::i18n;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
@@ -980,7 +981,7 @@ impl Workspace {
                         // The field's keys open it too.
                         Button::new(SharedString::from(format!("open-list:{key}")))
                             .focusable(false)
-                            .accessibility_label("Open the list")
+                            .accessibility_label(i18n::tr("gpui.openList"))
                             .w(px(28.))
                             .h_full()
                             .flex_none()

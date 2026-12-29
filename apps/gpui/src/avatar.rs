@@ -11,6 +11,7 @@
 //! choice goes to the Skipper's folder (`avatar.toml`). A remote Host's
 //! choice stays on this computer, in the client's own store: nothing is
 //! written on the remote Host.
+use crate::i18n;
 use std::{cell::RefCell, collections::HashMap, path::Path};
 
 use anyhow::Context as _;
@@ -293,7 +294,7 @@ impl Workspace {
     /// A Skipper's shown name: "skiff Skipper", "Tools fleet Skipper".
     pub(crate) fn avatar_name(&self, scope: &str) -> String {
         match scope.strip_prefix("fleet:") {
-            Some(fleet) => format!("{fleet} fleet {}", self.skipper_word),
+            Some(fleet) => i18n::fill(i18n::tr("skipper.avatarFleet"), &[("scope", &fleet.to_string()), ("skipper", &(self.skipper_word).to_string())]),
             None => format!("{scope} {}", self.skipper_word),
         }
     }
@@ -420,7 +421,7 @@ impl Workspace {
             // The keys come back here when the picker closes.
             let Some(p) = &mut self.avatar else { return };
             p.first = CUSTOM.to_owned();
-            let title = format!("Avatar color: {}", p.name);
+            let title = i18n::arg("avatar.colorTitle", "name", &p.name);
             let start = self.avatar.as_ref().map(|p| self.avatar_paint(p));
             self.open_avatar_color(title, start.as_deref().unwrap_or_default());
         } else if name == RESET {
@@ -511,7 +512,7 @@ impl Workspace {
     pub fn avatar_view(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
         let p = self.avatar.as_ref()?;
         let t = self.tokens;
-        let title = format!("Avatar: {}", p.name);
+        let title = i18n::arg("skipper.avatarTitle", "name", &p.name);
         let group = SharedString::from("avatar-x:hover");
         // `.tc-head`: the title, then the Esc button over the head's full height.
         let head = div()
@@ -534,7 +535,7 @@ impl Workspace {
             .child(
                 Button::new(CLOSE)
                     .track_focus(&stop(CLOSE, cx))
-                    .accessibility_label("Close")
+                    .accessibility_label(i18n::tr("dialog.close"))
                     .cursor_pointer()
                     .group(group.clone())
                     .h_full()
@@ -581,7 +582,7 @@ impl Workspace {
                 life: motion::Life::Awake,
             };
             self.avatar_stop(&format!("{FACE}{i}"), (i % 6 > 0, i >= 6), window, cx)
-                .accessibility_label(format!("Avatar {seed}"))
+                .accessibility_label(i18n::arg("avatar.seed", "seed", &seed))
                 .selected(seed == p.now)
                 .h(px(64.))
                 .hover(move |s| s.bg(rgb(t.bg_raised)))
@@ -599,7 +600,7 @@ impl Workspace {
             let sw = crate::theme::hex(c).unwrap_or(t.project_default);
             let on = own.as_deref() == Some(c);
             self.avatar_stop(&format!("{SWATCH}{i}"), (i % 6 > 0, i >= 6), window, cx)
-                .accessibility_label(format!("Color {c}"))
+                .accessibility_label(i18n::arg("avatar.color", "color", &c))
                 .selected(on)
                 .h(px(40.))
                 .map(|b| {
@@ -649,9 +650,9 @@ impl Workspace {
         let acts = div()
             .flex_none()
             .flex()
-            .child(act(SHUFFLE, 0, "Shuffle", true))
-            .child(act(CUSTOM, 1, "Custom color…", true))
-            .child(act(RESET, 2, "Reset color", own.is_some()));
+            .child(act(SHUFFLE, 0, i18n::tr("avatar.shuffle"), true))
+            .child(act(CUSTOM, 1, i18n::tr("avatar.customColor"), true))
+            .child(act(RESET, 2, i18n::tr("avatar.resetColor"), own.is_some()));
         let mut content = vec![
             head,
             grid.into_any_element(),

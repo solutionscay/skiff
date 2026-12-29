@@ -5,6 +5,7 @@
 //! buttons, the boxes and the slider of a dialog are the Kit's tab stops, and
 //! the window's focus is on one of them while the dialog is open. This module
 //! gives the dialog Skiff's look and says what each dialog means.
+use crate::i18n;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use gpui::{
@@ -381,7 +382,7 @@ impl RenderOnce for Frame {
                                     .bg(t.btn_fill())
                                     .hover(move |s| s.bg(pressed))
                                     .text_color(rgb(t.text))
-                                    .child("Cancel")
+                                    .child(i18n::tr("dialog.cancel"))
                                     .on_click(run(&self.view, false)),
                             )
                             .child(
@@ -619,7 +620,7 @@ impl Workspace {
             p.listed(&typed).cloned().unwrap_or(typed)
         };
         if value.is_empty() && !p.allow_empty {
-            p.error = Some(format!("Type {}.", p.placeholder));
+            p.error = Some(i18n::arg("dialog.typeField", "field", &p.placeholder));
             // The field takes the keys for the text.
             self.input_focus = Some(FIELD.to_owned());
             return;
@@ -1223,13 +1224,13 @@ impl Workspace {
                             .flex_none()
                             .text_size(px(12.))
                             .text_color(rgb(t.text_2))
-                            .child("From:"),
+                            .child(i18n::tr("newWorktree.from")),
                     )
                     .child(
                         Button::new("prompt-from")
                             .track_focus(&from_stop)
                             .disabled(p.busy)
-                            .accessibility_label("The branch the new branch starts from")
+                            .accessibility_label(i18n::tr("newWorktree.fromAria"))
                             .relative()
                             .flex_1()
                             .min_w_0()
@@ -1362,12 +1363,12 @@ impl Workspace {
                     .child(format!("{percent}%")),
             );
         let body = self.dialog_body(
-            "How opaque this project's terminals are over its image. Lower shows more of the image.",
+            i18n::tr("opacity.body"),
         );
         Some(self.dialog(
-            format!("Background opacity: {project}"),
+            i18n::arg("opacity.title", "name", &project),
             vec![body, row.into_any_element()],
-            "Set opacity".into(),
+            i18n::tr("opacity.action").into(),
             false,
             cx,
         ))
@@ -1387,7 +1388,7 @@ impl Workspace {
         self.ctx = None;
         self.input_put(HEX, &format!("#{start:06x}"));
         self.color = Some(ColorPick {
-            title: format!("Color for {project}"),
+            title: i18n::arg("color.title", "name", &project),
             project: Some(project.to_owned()),
             hsv: to_hsv(start),
             error: None,
@@ -1616,7 +1617,7 @@ impl Workspace {
         Some(self.dialog(
             c.title.clone(),
             content,
-            "Set color".into(),
+            i18n::tr("color.action").into(),
             false,
             cx,
         ))

@@ -1,6 +1,7 @@
 //! The command list of the menu bar and the palette, and the palette, as
 //! `app/commands.ts` and `ui/switcher.ts` do them. The list has the desktop
 //! app's commands that this client has, in its order.
+use crate::i18n;
 use gpui::{
     AnyElement, ClickEvent, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, rgb,
@@ -491,7 +492,7 @@ impl Workspace {
     pub fn palette_items(&self) -> Vec<Found> {
         let t = self.tokens;
         let command = |section: &str, primary: String, meta: String, act: Act| Found {
-            kind: "command",
+            kind: i18n::tr("switcher.kind.command"),
             state: None,
             color: t.text_3,
             text: format!("{section} {primary}"),
@@ -582,7 +583,7 @@ impl Workspace {
                             .unwrap_or_else(|| crate::base_name(&w.path))
                     )
                 }
-                None => format!("other / {}", s.cwd.display()),
+                None => format!("{} / {}", i18n::tr("sidebar.other"), s.cwd.display()),
             };
             let word = match s.state {
                 SessionState::Waiting => "waiting",
@@ -590,21 +591,27 @@ impl Workspace {
                 SessionState::Idle => "idle",
                 SessionState::Done => "done",
             };
+            let localized = i18n::tr(match s.state {
+                SessionState::Waiting => "state.waiting",
+                SessionState::Working => "state.working",
+                SessionState::Idle => "state.idle",
+                SessionState::Done => "state.done",
+            });
             let primary = self.session_label(i);
             out.push(Found {
-                kind: word,
+                kind: localized,
                 state: Some(s.state),
                 color: self.project_color(place.map(|pl| &self.projects[pl.project])),
                 // The state matches by its shown word and by its id.
                 text: format!(
-                    "{whereabouts} {} {} {word} {word}",
+                    "{whereabouts} {} {} {localized} {word}",
                     Self::agent_name(s),
                     self.screens[i].name()
                 ),
                 primary,
                 secondary: whereabouts,
                 meta: if matches!(s.state, SessionState::Waiting | SessionState::Idle) {
-                    word.to_owned()
+                    localized.to_owned()
                 } else {
                     String::new()
                 },
@@ -612,14 +619,14 @@ impl Workspace {
             });
         }
         for p in &self.closed {
-            let primary = format!("Open project: {}", p.name);
+            let primary = i18n::arg("palette.openProject", "name", &p.name);
             out.push(Found {
-                kind: "command",
+                kind: i18n::tr("switcher.kind.command"),
                 state: None,
                 color: self.project_color(Some(p)),
-                text: format!("{primary} closed"),
+                text: format!("{primary} {} closed", i18n::tr("palette.closed")),
                 primary,
-                secondary: "closed".to_owned(),
+                secondary: i18n::tr("palette.closed").to_owned(),
                 meta: String::new(),
                 act: Act::OpenClosed(p.name.clone()),
             });
@@ -655,13 +662,13 @@ impl Workspace {
                     })
                     .count();
                 out.push(Found {
-                    kind: "worktree",
+                    kind: i18n::tr("switcher.kind.worktree"),
                     state: None,
                     color: self.project_color(Some(p)),
                     text: format!("{} / {branch} worktree worktree", p.name),
                     primary: branch,
                     secondary: p.name.clone(),
-                    meta: format!("{n} session{}", if n == 1 { "" } else { "s" }),
+                    meta: i18n::tn("palette.sessions", n as usize, &[]),
                     act: Act::Worktree(p.name.clone(), w.path.clone()),
                 });
             }
@@ -787,7 +794,7 @@ impl Workspace {
                     .items_center()
                     .px(px(16.))
                     .text_color(rgb(t.text_3))
-                    .child("No match"),
+                    .child(i18n::tr("switcher.noMatch")),
             );
         }
         for (i, f) in found.into_iter().enumerate() {
@@ -938,7 +945,7 @@ impl Workspace {
                                         medium: false,
                                     },
                                     t.text,
-                                    "Jump to project, worktree, or session",
+                                    i18n::tr("switcher.search"),
                                     window,
                                     cx,
                                 ))
@@ -962,9 +969,9 @@ impl Workspace {
                                 .border_color(rgb(t.rule))
                                 .text_size(px(11.))
                                 .text_color(rgb(t.text_3))
-                                .child(hint(vec!["↑", "↓"], "move"))
-                                .child(hint(vec!["Enter"], "focus"))
-                                .child(hint(vec!["Esc"], "close")),
+                                .child(hint(vec!["↑", "↓"], i18n::tr("switcher.move")))
+                                .child(hint(vec!["Enter"], i18n::tr("switcher.focus")))
+                                .child(hint(vec!["Esc"], i18n::tr("switcher.close"))),
                         ),
                 )
                 .into_any_element(),

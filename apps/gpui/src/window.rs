@@ -4,6 +4,7 @@
 //! a window never has two. The bar does what the desktop app's does: drag to
 //! move, double-click to maximize, right-click for the window menu, and
 //! minimize, maximize and close in the system's order.
+use crate::i18n;
 use gpui::{
     AnyElement, ClickEvent, Context, CursorStyle, Decorations, FontWeight, InteractiveElement,
     IntoElement, MouseButton, MouseDownEvent, ParentElement, ResizeEdge,
@@ -112,10 +113,10 @@ impl Workspace {
             _ => return None,
         };
         let tip = match which {
-            WindowButton::Minimize => "Minimize",
-            WindowButton::Maximize if window.is_maximized() => "Restore",
-            WindowButton::Maximize => "Maximize",
-            WindowButton::Close => "Close",
+            WindowButton::Minimize => i18n::tr("gpui.minimize"),
+            WindowButton::Maximize if window.is_maximized() => i18n::tr("gpui.restore"),
+            WindowButton::Maximize => i18n::tr("gpui.maximize"),
+            WindowButton::Close => i18n::tr("dialog.close"),
         };
         let id = which.id();
         let button = Button::new(id)
@@ -224,10 +225,10 @@ impl Workspace {
                 .when(header, |d| {
                     d.child(
                         self.tip(
-                            self.icon_btn("title-search", "search", "Search", 14., (28., 28.))
+                            self.icon_btn("title-search", "search", i18n::tr("images.search"), 14., (28., 28.))
                                 .w(px(40.))
                                 .h_full(),
-                            "Search",
+                            i18n::tr("images.search"),
                         )
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(|this, _, _, cx| {

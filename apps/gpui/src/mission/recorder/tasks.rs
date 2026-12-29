@@ -1,6 +1,7 @@
 //! Join the ledger to the run it addressed, even when a session id was reused.
 //! `placeTasks`, `stretchesOf`, `stackTasks`, `fitWords` and `sumsOf` of the
 //! desktop app's `recorderModel.ts`, and the words of its `recorder.ts`.
+use crate::i18n;
 use super::{Lane, LaneKind, MIN, Recorder, SEC, St, navigator::duration};
 use crate::{Workspace, mission::key_parts};
 use gpui::Context;
@@ -94,24 +95,24 @@ impl Mark {
             out.push(word(need, 1, ' '));
         }
         match r.outcome.as_deref() {
-            Some("failed") => out.push(word("failed", 1, 'f')),
-            Some("interrupted") => out.push(word("interrupted", 1, ' ')),
-            Some("unobserved") => out.push(word("unobserved", 1, ' ')),
+            Some("failed") => out.push(word(i18n::tr("recorder.failed"), 1, 'f')),
+            Some("interrupted") => out.push(word(i18n::tr("recorder.interrupted"), 1, ' ')),
+            Some("unobserved") => out.push(word(i18n::tr("recorder.unobserved"), 1, ' ')),
             _ => {}
         }
         if r.gone_at.is_some() && self.need.is_none() {
-            out.push(word("pane gone", 1, ' '));
+            out.push(word(i18n::tr("ledger.needGone"), 1, ' '));
         }
         if !self.result && r.flushed_at.is_some() {
-            out.push(word("Result flushed", 2, ' '));
+            out.push(word(i18n::tr("ledger.resultFlushed"), 2, ' '));
         }
         if r.elsewhere {
-            out.push(word("elsewhere", 1, ' '));
+            out.push(word(i18n::tr("ledger.elsewhere"), 1, ' '));
         }
         if let Some((count, total)) = self.reported {
-            out.push(word(&format!("{count} of {total} reported"), 2, ' '));
+            out.push(word(&i18n::fill(i18n::tr("recorder.reportedOf"), &[("count", &count.to_string()), ("total", &total.to_string())]), 2, ' '));
         } else if self.handoff && r.reported_at.is_some() {
-            out.push(word("reported", 2, ' '));
+            out.push(word(i18n::tr("recorder.reported"), 2, ' '));
         }
         out
     }
@@ -134,7 +135,7 @@ impl Mark {
         }
         if self.sends > 1 {
             out.push(Word {
-                text: format!("sent ×{}", self.sends),
+                text: i18n::arg("recorder.sentAgain", "count", &self.sends),
                 tier: 2,
                 kind: ' ',
             });
@@ -148,7 +149,7 @@ impl Mark {
         );
         if stalled {
             out.push(Word {
-                text: "stalled".into(),
+                text: i18n::tr("recorder.stalled").into(),
                 tier: 1,
                 kind: ' ',
             });
@@ -168,32 +169,32 @@ impl Mark {
     pub fn said(&self, now: f64, sender: &str) -> String {
         let clock = |ms: f64| crate::mission::clock_time(ms as u64);
         let state = if self.pending {
-            "not sent"
+            i18n::tr("recorder.pending")
         } else if let Some(need) = self.need {
             need
         } else if self.end.is_some() {
-            "done"
+            i18n::tr("state.done")
         } else {
-            "working"
+            i18n::tr("state.working")
         };
         let stop = self.end.unwrap_or(now);
         let mut out: Vec<String> = Vec::new();
         if self.sends > 1 {
-            out.push(format!("sent ×{}", self.sends));
+            out.push(i18n::arg("recorder.sentAgain", "count", &self.sends));
         }
         out.extend(self.plan_title.clone());
         out.push(self.title.clone());
         out.push(state.to_owned());
-        out.push(format!("{} to {}", clock(self.start), clock(stop)));
+        out.push(i18n::fill(i18n::tr("recorder.span"), &[("start", &clock(self.start)), ("end", &clock(stop))]));
         out.push(duration(stop - self.start));
         for s in &self.stretches {
             let word = match s.state {
-                Phase::Pending => "not sent",
-                Phase::Sent => "sent",
-                Phase::Blocked => "blocked",
-                Phase::Done => "done",
+                Phase::Pending => i18n::tr("recorder.pending"),
+                Phase::Sent => i18n::tr("recorder.sent"),
+                Phase::Blocked => i18n::tr("ledger.needBlocked"),
+                Phase::Done => i18n::tr("state.done"),
             };
-            out.push(format!("{word} {}", clock(s.from)));
+            out.push(i18n::fill(i18n::tr("recorder.stretch"), &[("state", word), ("start", &clock(s.from))]));
         }
         out.extend(
             self.chips()
@@ -357,11 +358,11 @@ impl Look {
     /// The word of a state that needs the person.
     fn need(self) -> Option<&'static str> {
         Some(match self {
-            Look::Approval => "asks approval",
-            Look::Blocked => "blocked",
-            Look::Interrupted => "restarted",
-            Look::Gone => "pane gone",
-            Look::Exited => "exited",
+            Look::Approval => i18n::tr("ledger.needApproval"),
+            Look::Blocked => i18n::tr("ledger.needBlocked"),
+            Look::Interrupted => i18n::tr("ledger.needRestarted"),
+            Look::Gone => i18n::tr("ledger.needGone"),
+            Look::Exited => i18n::tr("ledger.needExited"),
             _ => return None,
         })
     }
@@ -755,20 +756,19 @@ impl Sum {
     fn words(self) -> Vec<(char, String)> {
         let mut words = vec![];
         if self.needs > 0 {
-            let word = if self.needs == 1 { "needs" } else { "need" };
-            words.push(('w', format!("{} {word} you", self.needs)))
+            words.push(('w', i18n::tn("ledger.needsYou", self.needs, &[])))
         }
         for (n, text, mark) in [
-            (self.failed, "failed", 'f'),
-            (self.working, "working", 'r'),
-            (self.done, "done", ' '),
+            (self.failed, "recorder.sumFailed", 'f'),
+            (self.working, "recorder.sumWorking", 'r'),
+            (self.done, "recorder.sumDone", ' '),
         ] {
             if n > 0 {
-                words.push((mark, format!("{n} {text}")))
+                words.push((mark, i18n::tn(text, n, &[])))
             }
         }
         if self.waited >= MIN {
-            words.push((' ', format!("waited {}", duration(self.waited))))
+            words.push((' ', i18n::arg("recorder.sumWaited", "time", &duration(self.waited))))
         }
         words
     }

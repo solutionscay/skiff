@@ -2,6 +2,7 @@
 //! new worktree, the folder, the path, color, theme and initials, close and
 //! remove. `workspace/menus.ts`, `menus/worktree.ts` and `projectClose.ts`
 //! of the desktop app.
+use crate::i18n;
 use std::path::{Path, PathBuf};
 
 use gpui::{ClipboardItem, Context, Pixels, Point, Window, point, px};
@@ -50,10 +51,10 @@ fn presets() -> Vec<(&'static str, Layout)> {
         b: Box::new(b),
     };
     vec![
-        ("2 side by side", sp(SplitDir::Row, slot(), slot(), 0.5)),
-        ("2 stacked", sp(SplitDir::Col, slot(), slot(), 0.5)),
+        (i18n::local("2 side by side", "2 en paralelo", "左右两栏"), sp(SplitDir::Row, slot(), slot(), 0.5)),
+        (i18n::local("2 stacked", "2 en vertical", "上下两行"), sp(SplitDir::Col, slot(), slot(), 0.5)),
         (
-            "1 left, 2 right",
+            i18n::local("1 left, 2 right", "1 a la izquierda, 2 a la derecha", "左 1 右 2"),
             sp(
                 SplitDir::Row,
                 slot(),
@@ -62,7 +63,7 @@ fn presets() -> Vec<(&'static str, Layout)> {
             ),
         ),
         (
-            "1 over 2",
+            i18n::local("1 over 2", "1 arriba, 2 abajo", "上 1 下 2"),
             sp(
                 SplitDir::Col,
                 slot(),
@@ -71,7 +72,7 @@ fn presets() -> Vec<(&'static str, Layout)> {
             ),
         ),
         (
-            "3 side by side",
+            i18n::local("3 side by side", "3 en paralelo", "左右三栏"),
             sp(
                 SplitDir::Row,
                 slot(),
@@ -80,7 +81,7 @@ fn presets() -> Vec<(&'static str, Layout)> {
             ),
         ),
         (
-            "2 by 2",
+            i18n::local("2 by 2", "2 × 2", "2 × 2"),
             sp(
                 SplitDir::Col,
                 sp(SplitDir::Row, slot(), slot(), 0.5),
@@ -116,10 +117,6 @@ fn beside(menu: &CtxMenu, wide: f32) -> Point<Pixels> {
         x + 318.
     };
     point(px(x), menu.at.y + px(y))
-}
-
-fn plural(n: usize) -> &'static str {
-    if n == 1 { "session" } else { "sessions" }
 }
 
 impl Workspace {
@@ -175,7 +172,7 @@ impl Workspace {
             entries.extend(self.launch_items(first, |i| Act::StartAt(cwd.clone(), i), false));
             entries.push(Entry::Item(item(
                 "code-group",
-                "New group",
+                i18n::tr("select.newGroup"),
                 None,
                 Act::GroupSub(name.clone(), cwd.clone()),
             )));
@@ -185,7 +182,7 @@ impl Workspace {
                 disabled: off,
                 ..item(
                     "indicators-plus",
-                    "New session",
+                    i18n::tr("menu.newSessionIn"),
                     None,
                     Act::ProjectSub(name.clone(), "session"),
                 )
@@ -195,7 +192,7 @@ impl Workspace {
                 disabled: off,
                 ..item(
                     "code-group",
-                    "New group",
+                    i18n::tr("select.newGroup"),
                     None,
                     Act::ProjectSub(name.clone(), "group"),
                 )
@@ -207,7 +204,7 @@ impl Workspace {
                 disabled: p.error.is_some() || locked,
                 ..item(
                     "code-git-branch",
-                    "New worktree…",
+                    i18n::tr("cmd.newWorktree"),
                     Some("n"),
                     Act::NewWorktree(name.clone()),
                 )
@@ -219,13 +216,13 @@ impl Workspace {
         entries.push(Entry::Sep);
         entries.push(Entry::Item(item(
             "documents-folder-open",
-            "Show in file manager",
+            i18n::tr("menu.showInFileManager"),
             Some("z"),
             Act::Reveal(p.path.clone()),
         )));
         entries.push(Entry::Item(item(
             "code-copy",
-            "Copy path",
+            i18n::tr("menu.copyPath"),
             Some("y"),
             Act::CopyPath(p.path.clone()),
         )));
@@ -233,7 +230,7 @@ impl Workspace {
             disabled: locked,
             ..item(
                 "tools-sparkles",
-                "Appearance",
+                i18n::tr("menu.appearance"),
                 None,
                 Act::ProjectSub(name.clone(), "appearance"),
             )
@@ -243,7 +240,7 @@ impl Workspace {
             disabled: locked,
             ..item(
                 "layouts-panel-left",
-                "Sidebar",
+                i18n::tr("menu.sidebar"),
                 None,
                 Act::ProjectSub(name.clone(), "sidebar"),
             )
@@ -255,9 +252,9 @@ impl Workspace {
             ..item(
                 "code-group",
                 if p.fleet.is_some() {
-                    "Move to fleet…"
+                    i18n::tr("menu.moveToFleet")
                 } else {
-                    "Add to fleet…"
+                    i18n::tr("menu.addToFleet")
                 },
                 None,
                 Act::SetFleetAsk(name.clone()),
@@ -311,11 +308,11 @@ impl Workspace {
         let (title, entries) = match which {
             // A closed project: open it again, or remove it.
             "closed" => (
-                "Closed project",
+                i18n::tr("gpui.closedProject"),
                 vec![
                     Entry::Item(item(
                         "documents-folder-open",
-                        "Open",
+                        i18n::tr("menu.open"),
                         None,
                         Act::OpenClosed(name.clone()),
                     )),
@@ -323,7 +320,7 @@ impl Workspace {
                         danger: true,
                         ..item(
                             "tools-trash-2",
-                            "Remove…",
+                            i18n::tr("menu.removeAsk"),
                             None,
                             Act::AskRemoveProject(name.clone()),
                         )
@@ -331,24 +328,24 @@ impl Workspace {
                 ],
             ),
             "sidebar" => (
-                "Sidebar",
+                i18n::tr("menu.sidebar"),
                 // A plain folder has no git: no Changes.
                 (p.kind != ProjectKind::Folder)
                     .then(|| {
                         Entry::Item(Item {
                             icon: crate::changes::shows_changes(&p).then_some("indicators-check"),
-                            ..item("", "Changes", Some("g"), Act::ToggleChanges(name.clone()))
+                            ..item("", i18n::tr("menu.changes"), Some("g"), Act::ToggleChanges(name.clone()))
                         })
                     })
                     .into_iter()
                     .chain([Entry::Item(Item {
                         icon: p.files.then_some("indicators-check"),
-                        ..item("", "Files", Some("h"), Act::ToggleFiles(name.clone()))
+                        ..item("", i18n::tr("menu.files"), Some("h"), Act::ToggleFiles(name.clone()))
                     })])
                     .collect(),
             ),
             "group" => (
-                "New group",
+                i18n::tr("select.newGroup"),
                 worktrees(&p)
                     .into_iter()
                     .map(|w| {
@@ -362,7 +359,7 @@ impl Workspace {
                     .collect(),
             ),
             "session" => (
-                "New session",
+                i18n::tr("menu.newSessionIn"),
                 worktrees(&p)
                     .into_iter()
                     .map(|w| {
@@ -376,51 +373,51 @@ impl Workspace {
                     .collect(),
             ),
             _ => (
-                "Appearance",
+                i18n::tr("menu.appearance"),
                 vec![
                     Entry::Item(item(
                         "tools-sparkles",
-                        "Color…",
+                        i18n::tr("menu.color"),
                         Some("i"),
                         Act::ProjectColor(name.clone()),
                     )),
                     Entry::Item(item(
                         "tools-sparkles",
-                        "Project theme…",
+                        i18n::tr("menu.projectTheme"),
                         Some("x"),
                         Act::ProjectTheme(name.clone()),
                     )),
                     Entry::Item(item(
                         "tools-pencil",
-                        "Initials…",
+                        i18n::tr("menu.initials"),
                         None,
                         Act::Initials(name.clone()),
                     )),
                     // One place for the project icon: pick a file, detect one, or use letters.
-                    Entry::Head("ICON".into()),
+                    Entry::Head(i18n::tr("menu.headIcon").into()),
                     Entry::Item(item(
                         "documents-folder-open",
-                        "Choose file…",
+                        i18n::tr("menu.chooseFile"),
                         None,
                         Act::IconChoose(name.clone()),
                     )),
                     Entry::Item(item(
                         "schedule-refresh-cw",
-                        "Detect",
+                        i18n::tr("menu.detect"),
                         None,
                         Act::IconSet(name.clone(), None),
                     )),
                     Entry::Item(item(
                         "indicators-minus",
-                        "Letters only",
+                        i18n::tr("menu.lettersOnly"),
                         None,
                         Act::IconSet(name.clone(), Some(String::new())),
                     )),
                     // One image behind every pane of the project's terminal area.
-                    Entry::Head("BACKGROUND".into()),
+                    Entry::Head(i18n::tr("menu.headBackground").into()),
                     Entry::Item(item(
                         "documents-folder-open",
-                        "Choose image…",
+                        i18n::tr("menu.chooseImage"),
                         None,
                         Act::BackgroundChoose(name.clone()),
                     )),
@@ -430,7 +427,7 @@ impl Workspace {
                 .chain(p.background.is_some().then(|| {
                     Entry::Item(item(
                         "tools-sparkles",
-                        "Opacity…",
+                        i18n::tr("menu.opacity"),
                         None,
                         Act::BackgroundOpacity(name.clone()),
                     ))
@@ -439,7 +436,7 @@ impl Workspace {
                     disabled: p.background.is_none(),
                     ..item(
                         "indicators-minus",
-                        "None",
+                        i18n::tr("menu.none"),
                         None,
                         Act::BackgroundNone(name.clone()),
                     )
@@ -482,7 +479,7 @@ impl Workspace {
             disabled: self.hosts.down,
             ..item(
                 "code-group",
-                "New group",
+                i18n::tr("select.newGroup"),
                 None,
                 Act::GroupSub(name.to_owned(), path),
             )
@@ -508,7 +505,7 @@ impl Workspace {
             disabled: p.error.is_some() || self.hosts.down,
             ..item(
                 "indicators-plus",
-                "New session…",
+                i18n::tr("cmd.newSession"),
                 Some("t"),
                 Act::StartMenu(p.name.clone(), w.path.clone()),
             )
@@ -518,7 +515,7 @@ impl Workspace {
             disabled: p.error.is_some() || self.hosts.down,
             ..item(
                 "code-group",
-                "New group",
+                i18n::tr("select.newGroup"),
                 None,
                 Act::GroupSub(p.name.clone(), w.path.clone()),
             )
@@ -533,7 +530,7 @@ impl Workspace {
                 disabled: self.remote(),
                 ..item(
                     "code-git-branch",
-                    "Review all changes",
+                    i18n::tr("menu.reviewChanges"),
                     None,
                     Act::ReviewChanges(w.path.clone()),
                 )
@@ -541,13 +538,13 @@ impl Workspace {
         }
         entries.push(Entry::Item(item(
             "documents-folder-open",
-            "Show in file manager",
+            i18n::tr("menu.showInFileManager"),
             None,
             Act::Reveal(w.path.clone()),
         )));
         entries.push(Entry::Item(item(
             "code-copy",
-            "Copy path",
+            i18n::tr("menu.copyPath"),
             None,
             Act::CopyPath(w.path.clone()),
         )));
@@ -558,7 +555,7 @@ impl Workspace {
                 disabled: locked || self.removing.contains(&w.path),
                 ..item(
                     "tools-trash-2",
-                    "Remove worktree…",
+                    i18n::tr("menu.removeWorktree"),
                     None,
                     Act::AskRemoveWorktree(p.name.clone(), w.path.clone()),
                 )
@@ -597,7 +594,7 @@ impl Workspace {
                 if let Some(title) = w.map(crate::start_in) {
                     self.tree_launch(&name, path, title, at);
                 } else {
-                    self.error = Some("Worktree unavailable".into());
+                    self.error = Some(i18n::tr("gpui.worktreeUnavailable").into());
                 }
             }
             Act::StartAt(cwd, agent) => {
@@ -608,7 +605,7 @@ impl Workspace {
                 {
                     self.start_tree_session(cwd, agent.map(|a| *a), None);
                 } else {
-                    self.error = Some("Worktree unavailable".into());
+                    self.error = Some(i18n::tr("gpui.worktreeUnavailable").into());
                 }
             }
             Act::NewWorktree(name) => self.new_worktree(&name, cx),
@@ -687,13 +684,13 @@ impl Workspace {
                     entries.push(Entry::Item(Item {
                         icon: None,
                         disabled: true,
-                        ..item("", "No closed projects", None, Act::ClosedMenu)
+                        ..item("", i18n::tr("closed.none"), None, Act::ClosedMenu)
                     }));
                 }
                 // From the File menu it is a flyout. From the palette it stands alone.
                 let at = from.as_ref().map_or(at, |m| beside(m, wide));
                 self.open_ctx(
-                    "Open closed project".into(),
+                    i18n::tr("cmd.openClosedProject").into(),
                     entries,
                     at,
                     self.project_color(None),
@@ -729,7 +726,7 @@ impl Workspace {
                     .collect();
                 let at = from.as_ref().map_or(at, |m| beside(m, wide));
                 let pc = from.as_ref().map_or(self.project_color(None), |m| m.pc);
-                self.open_ctx("New group".into(), entries, at, pc);
+                self.open_ctx(i18n::tr("select.newGroup").into(), entries, at, pc);
                 if let Some(m) = &mut self.ctx {
                     m.parent = from.map(Box::new);
                 }
@@ -738,7 +735,7 @@ impl Workspace {
                 if !self.projects.iter().any(|p| {
                     p.name == name && p.error.is_none() && p.worktrees.iter().any(|w| w.path == wt)
                 }) {
-                    self.error = Some("Worktree unavailable".into());
+                    self.error = Some(i18n::tr("gpui.worktreeUnavailable").into());
                     return None;
                 }
                 let Some((label, layout)) = presets().into_iter().nth(index) else {
@@ -785,7 +782,7 @@ impl Workspace {
         cx: &mut Context<Self>,
         work: impl FnOnce() -> anyhow::Result<()> + Send + 'static,
     ) {
-        if self.local_only("Projects") {
+        if self.local_only(i18n::tr("section.projects")) {
             return;
         }
         self.bg(
@@ -804,7 +801,7 @@ impl Workspace {
     /// a file, and the file manager shows it selected in its folder. One
     /// without that opens the folder.
     pub fn reveal_path(&mut self, path: PathBuf, select: bool, cx: &mut Context<Self>) {
-        if self.local_only("Folders") {
+        if self.local_only(i18n::tr("picker.folders")) {
             return;
         }
         let run = |program: &str, args: &[&str]| {
@@ -879,7 +876,7 @@ impl Workspace {
     /// picker, then the icon or the background is that file. An icon in the
     /// project is kept by its path from the project.
     fn choose_image(&mut self, name: &str, icon: bool, cx: &mut Context<Self>) {
-        if self.local_only("Projects") {
+        if self.local_only(i18n::tr("section.projects")) {
             return;
         }
         let Some(root) = self.project_named(name).map(|p| p.path.clone()) else {
@@ -892,9 +889,9 @@ impl Workspace {
             multiple: false,
             prompt: Some(
                 if icon {
-                    format!("Icon for {name}")
+                    i18n::arg("icon.title", "name", &name)
                 } else {
-                    format!("Background for {name}")
+                    i18n::arg("background.title", "name", &name)
                 }
                 .into(),
             ),
@@ -908,7 +905,7 @@ impl Workspace {
                 }
                 if let Ok(Err(e)) = &chosen {
                     // No file picker on this system: the fault shows.
-                    view.error = Some(format!("Cannot open the file picker. {e}"));
+                    view.error = Some(format!("{} {e}", i18n::local("Cannot open the file picker.", "No se puede abrir el selector de archivos.", "无法打开文件选择器。")));
                 }
                 if let Ok(Ok(Some(mut picked))) = chosen
                     && !picked.is_empty()
@@ -999,17 +996,17 @@ impl Workspace {
                 from_list.extend(branches.iter().map(|b| b.name.clone()));
                 let head = head.unwrap_or_default();
                 this.open_prompt(Prompt {
-                    title: format!("New worktree in {name}"),
+                    title: i18n::arg("newWorktree.title", "name", &name),
                     body: if free.is_empty() {
-                        "Git makes a new branch and checks it out in its own folder next to the project."
+                        i18n::tr("newWorktree.body")
                     } else {
-                        "Type a new branch name, or pick a branch with no worktree. Git checks it out in its own folder next to the project."
+                        i18n::tr("newWorktree.bodyFree")
                     }
                     .into(),
-                    placeholder: "a branch name".into(),
-                    action: "Create".into(),
+                    placeholder: i18n::tr("newWorktree.placeholder").into(),
+                    action: i18n::tr("newWorktree.action").into(),
                     options: free,
-                    options_head: "Branches without a worktree".into(),
+                    options_head: i18n::tr("newWorktree.freeHead").into(),
                     from: head.clone(),
                     from_list,
                     ask: Ask::Worktree {
@@ -1032,7 +1029,7 @@ impl Workspace {
         checkout: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.local_only("Worktrees") {
+        if self.local_only(i18n::tr("remote.worktrees")) {
             return;
         }
         let name = project.clone();
@@ -1068,10 +1065,10 @@ impl Workspace {
         };
         let short = p.short.clone();
         self.open_prompt(Prompt {
-            title: format!("Initials for {name}"),
-            body: "Up to 3 characters on the project's row in the side panel. Leave the field empty to use the first 3 letters of the name. A project icon replaces the letters.".into(),
-            placeholder: "the initials".into(),
-            action: "Set initials".into(),
+            title: i18n::arg("initials.title", "name", &name),
+            body: i18n::tr("initials.body").into(),
+            placeholder: i18n::tr("initials.placeholder").into(),
+            action: i18n::tr("initials.action").into(),
             value: short,
             allow_empty: true,
             max: Some(3),
@@ -1090,9 +1087,9 @@ impl Workspace {
         let now = p.theme.clone();
         let above = self.ground.app_id().map(str::to_owned);
         self.open_theme_pick(
-            format!("Project theme: {name}"),
-            "This project and its sessions without a theme of their own. It replaces the app theme.",
-            "Same as app",
+            i18n::arg("theme.projectTitle", "name", &name),
+            i18n::tr("theme.projectScope"),
+            i18n::tr("theme.sameAsApp"),
             above,
             now,
             crate::theme_picker::Scope::Project(name.to_owned()),
@@ -1126,8 +1123,8 @@ impl Workspace {
                     running += 1;
                 }
                 let state = match s.state {
-                    SessionState::Working => " (working)",
-                    SessionState::Waiting => " (waiting)",
+                    SessionState::Working => i18n::tr("state.working"),
+                    SessionState::Waiting => i18n::tr("state.waiting"),
                     _ => "",
                 };
                 if self.has_own_row(s) {
@@ -1138,11 +1135,12 @@ impl Workspace {
                     ));
                     continue;
                 }
-                lines.push(format!(
-                    "  {} · {}{state}",
-                    Self::agent_name(s),
-                    self.screens[i].name()
-                ));
+                let key = if state.is_empty() { "project.sessionLine" } else { "project.sessionLineState" };
+                lines.push(i18n::fill(i18n::tr(key), &[
+                    ("agent", &Self::agent_name(s)),
+                    ("title", &self.screens[i].name()),
+                    ("state", state),
+                ]));
             }
         }
         (ids, running, lines.join("\n"))
@@ -1155,12 +1153,9 @@ impl Workspace {
             return self.end_project(name, ids, false, cx);
         }
         self.confirm = Some(Confirm {
-            title: format!("Close {name}?"),
-            body: format!(
-                "Ends {running} running {}. Their unsaved work in the terminal is lost.\n\n{list}\n\nThe project keeps its settings. Open it again from File › Open closed project.",
-                plural(running)
-            ),
-            action: format!("End {running} {} and close", plural(running)),
+            title: i18n::arg("project.closeTitle", "name", &name),
+            body: i18n::tn("project.closeBody", running, &[("list", &list)]),
+            action: i18n::tn("project.closeAction", running, &[]),
             act: Act::CloseProject(name.to_owned(), ids),
         });
     }
@@ -1172,23 +1167,18 @@ impl Workspace {
         };
         let path = p.path.display().to_string();
         let (ids, running, list) = self.project_sessions(name);
-        let forgets = format!(
-            "Skiff forgets this project and its settings: color, icon, background and theme. The folder {path} and its worktrees stay on disk."
-        );
+        let forgets = i18n::arg("project.removeBody", "path", &path);
         self.confirm = Some(Confirm {
-            title: format!("Remove {name}?"),
+            title: i18n::arg("project.removeTitle", "name", &name),
             body: if running == 0 {
                 forgets
             } else {
-                format!(
-                    "{forgets}\n\nEnds {running} running {}. Their unsaved work in the terminal is lost.\n\n{list}",
-                    plural(running)
-                )
+                i18n::tn("project.removeBodyRunning", running, &[("path", &path), ("list", &list)])
             },
             action: if running == 0 {
-                "Remove project".into()
+                i18n::tr("project.removeProject").into()
             } else {
-                format!("End {running} {} and remove", plural(running))
+                i18n::tn("project.removeAction", running, &[])
             },
             act: Act::RemoveProject(name.to_owned(), ids),
         });
@@ -1197,7 +1187,7 @@ impl Workspace {
     /// Ends the project's sessions, then closes the project or removes it.
     /// The folder stays on disk.
     fn end_project(&mut self, name: &str, ids: Vec<String>, remove: bool, cx: &mut Context<Self>) {
-        if self.local_only("Projects") {
+        if self.local_only(i18n::tr("section.projects")) {
             return;
         }
         if self
@@ -1206,7 +1196,7 @@ impl Workspace {
             .iter()
             .any(|id| !ids.contains(id))
         {
-            self.error = Some("Project sessions changed. Open the menu again.".into());
+            self.error = Some(i18n::tr("gpui.sessionsChanged").into());
             return;
         }
         let name = name.to_owned();
@@ -1278,12 +1268,9 @@ impl Workspace {
             return;
         };
         self.confirm = Some(Confirm {
-            title: format!("Remove worktree {}?", branch_name(w)),
-            body: format!(
-                "Deletes the folder {}.\nThe branch stays. Git also deletes ignored files in it, such as .env and build output.",
-                path.display()
-            ),
-            action: "Remove worktree".into(),
+            title: i18n::arg("removeWorktree.title", "name", &branch_name(w)),
+            body: i18n::arg("removeWorktree.body", "path", &path.display()),
+            action: i18n::tr("removeWorktree.action").into(),
             act: Act::RemoveWorktree(project.to_owned(), path.to_owned(), false),
         });
     }
@@ -1325,9 +1312,9 @@ impl Workspace {
                     }
                     Err(e) if !force && e.contains("uncommitted changes") => {
                         this.confirm = Some(Confirm {
-                            title: format!("Worktree {branch} has uncommitted changes"),
-                            body: "Removing it deletes them. You cannot get them back.\nCommits on the branch stay.".into(),
-                            action: "Remove anyway".into(),
+                            title: i18n::arg("dirtyWorktree.title", "name", &branch),
+                            body: i18n::tr("dirtyWorktree.body").into(),
+                            action: i18n::tr("dirtyWorktree.action").into(),
                             act: Act::RemoveWorktree(project, path, true),
                         });
                     }

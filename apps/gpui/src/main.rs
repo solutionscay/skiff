@@ -710,7 +710,7 @@ impl Workspace {
             return;
         }
         if self.connection.commands.try_send(command).is_err() {
-            self.error = Some("Connection closed".into());
+            self.error = Some(i18n::tr("gpui.disconnected").into());
         }
     }
 
@@ -1320,7 +1320,7 @@ impl Workspace {
                 }
                 None => Some((
                     s.cwd.clone(),
-                    format!("Start in {}", base_name(&s.cwd)),
+                    i18n::arg("launch.startIn", "name", &base_name(&s.cwd)),
                     None,
                 )),
             }
@@ -1330,7 +1330,7 @@ impl Workspace {
     /// Add project: the projects the daemon knows that this list does not
     /// show, then Choose folder…. With none, the folder dialog opens at once.
     fn add_project_menu(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
-        if self.local_only("Projects") {
+        if self.local_only(i18n::tr("section.projects")) {
             return;
         }
         if self.inventory.is_empty() {
@@ -1350,11 +1350,11 @@ impl Workspace {
         entries.push(ui::Entry::Sep);
         entries.push(ui::Entry::Item(ui::item(
             "folder",
-            "Choose folder…",
+            i18n::tr("remote.chooseFolder"),
             None,
             ui::Act::ChooseFolder,
         )));
-        self.open_ctx("ADD PROJECT".into(), entries, at, self.project_color(None));
+        self.open_ctx(i18n::tr("project.add").into(), entries, at, self.project_color(None));
     }
 
     /// Add a project the daemon knows, from Add project.
@@ -1404,7 +1404,7 @@ impl Workspace {
         place: Option<Placement>,
     ) {
         // A folder of this computer is no folder of a remote Host.
-        if !self.folder_of_host(&cwd) && self.local_only("The folders") {
+        if !self.folder_of_host(&cwd) && self.local_only(i18n::tr("picker.folders")) {
             return;
         }
         let (cols, rows) = self
@@ -1452,7 +1452,7 @@ impl Workspace {
         });
         let Some(cwd) = cwd else { return };
         let gid = g.id.clone();
-        let name = choice.as_ref().map_or("shell".to_owned(), |a| a.id.clone());
+        let name = choice.as_ref().map_or(i18n::tr("welcome.shell").to_owned(), |a| a.id.clone());
         self.starting.insert(slot.to_owned(), name);
         self.start_in(cwd, choice, None, Some((gid, slot.to_owned())));
     }
@@ -1518,14 +1518,14 @@ impl Workspace {
     }
 
     fn choose_folder(&mut self, cx: &mut Context<Self>) {
-        if self.local_only("Projects") {
+        if self.local_only(i18n::tr("section.projects")) {
             return;
         }
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Open".into()),
+            prompt: Some(i18n::tr("menu.open").into()),
         });
         let route = self.hosts.generation;
         cx.spawn(async move |this, cx| {
@@ -1539,8 +1539,8 @@ impl Workspace {
                         view.send(Command::AddProject(p.remove(0), None))
                     }
                     Ok(Ok(_)) => {}
-                    Ok(Err(e)) => view.error = Some(format!("Folder picker: {e}")),
-                    Err(_) => view.error = Some("Folder picker closed".into()),
+                    Ok(Err(e)) => view.error = Some(format!("{}: {e}", i18n::local("Folder picker", "Selector de carpetas", "文件夹选择器"))),
+                    Err(_) => view.error = Some(i18n::tr("gpui.pickerClosed").into()),
                 }
                 cx.notify();
             });
@@ -1618,7 +1618,7 @@ pub fn start_in(w: &Worktree) -> String {
             "detached".into()
         }
     });
-    format!("Start in {name}")
+    i18n::arg("launch.startIn", "name", &name)
 }
 
 /// A new call sign, as the desktop app picks one, avoiding names in use.

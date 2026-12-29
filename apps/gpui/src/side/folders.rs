@@ -1,5 +1,6 @@
 //! The Projects and fleet + on a remote Host. Paths here are Host strings.
 //! Only the service that opened the picker can list, inspect or change them.
+use crate::i18n;
 use gpui::{prelude::*, *};
 use skiff_client::host::{HostConnection, data};
 use skiff_host_api::{Capability, Error, FolderListing, FolderPlaces, HostFolder, ProjectEdit};
@@ -36,6 +37,15 @@ enum Mode {
     Browse,
     New,
     Init(String),
+}
+
+fn place_label(place: &str) -> &'static str {
+    match place {
+        "Home" => i18n::tr("picker.home"),
+        "Recent" => i18n::tr("picker.recent"),
+        "Git repos" => i18n::tr("picker.repos"),
+        _ => "",
+    }
 }
 
 fn name(path: &str) -> &str {
@@ -94,18 +104,14 @@ impl Workspace {
     pub(crate) fn pick_host_project(&mut self, fleet: Option<String>, cx: &mut Context<Self>) {
         let host = self.shown_host_name();
         let Some(c) = self.connection.data.clone().filter(|c| !c.is_closed()) else {
-            self.error = Some(format!(
-                "{host} cannot show its folders. Its projects service is not running."
-            ));
+            self.error = Some(i18n::arg("picker.noService", "host", &host));
             self.connection.picker_fault = self.error.clone();
             return;
         };
         if c.hello().require(&Capability::folders()).is_err()
             || c.hello().require(&Capability::project_config()).is_err()
         {
-            self.error = Some(format!(
-                "{host} cannot show its folders. Its Skiff is too old."
-            ));
+            self.error = Some(i18n::arg("picker.tooOld", "host", &host));
             self.connection.picker_fault = self.error.clone();
             return;
         }
@@ -211,7 +217,7 @@ impl Workspace {
         let request = p.request.clone();
         if !self.connection.same_data(&Some(c.clone())) {
             self.close_prompt();
-            self.error = Some(format!("Waiting for {}", self.shown_host_name()));
+            self.error = Some(i18n::arg("sidebar.waitingFor", "host", &self.shown_host_name()));
             return;
         }
         let rt = self.rt.clone();
@@ -228,7 +234,7 @@ impl Workspace {
                 }
                 if !this.connection.same_data(&Some(c)) {
                     this.close_prompt();
-                    this.error = Some(format!("Waiting for {}", this.shown_host_name()));
+                    this.error = Some(i18n::arg("sidebar.waitingFor", "host", &this.shown_host_name()));
                     return;
                 }
                 let prompt = this.prompt.as_mut().unwrap();
@@ -239,10 +245,10 @@ impl Workspace {
                         let host = this.shown_host_name();
                         let text = match e {
                             Error::Permission { .. } => {
-                                format!("{host} does not let your account open this folder.")
+                                i18n::arg("picker.denied", "host", &host)
                             }
                             Error::NotFound { .. } => {
-                                format!("This folder is no longer on {host}.")
+                                i18n::arg("picker.gone", "host", &host)
                             }
                             other => data::message(other),
                         };
@@ -469,7 +475,7 @@ impl Workspace {
             let value = self.input_text(FIELD).trim().to_owned();
             let prompt = self.prompt.as_mut().unwrap();
             if matches!(value.as_str(), "" | "." | "..") || value.contains(['/', '\0']) {
-                prompt.error = Some("Type one folder name, with no /.".into());
+                prompt.error = Some(i18n::tr("picker.oneName").into());
                 return;
             }
             prompt.busy = true;
@@ -480,13 +486,10 @@ impl Workspace {
                         .await
                         .map_err(|e| match e {
                             Error::Conflict { .. } => Error::Conflict {
-                                message: format!(
-                                    "{} has a folder with this name already.",
-                                    name(&parent)
-                                ),
+                                message: i18n::arg("picker.exists", "name", &name(&parent)),
                             },
                             Error::Invalid { .. } => Error::Invalid {
-                                message: "Type one folder name, with no /.".into(),
+                                message: i18n::tr("picker.oneName").into(),
                             },
                             other => other,
                         })
@@ -579,7 +582,7 @@ impl Workspace {
             prompt::foot_button("pick-new", "pick.new", t, cx)
                 .disabled(p.dir.is_none() || self.prompt.as_ref()?.busy)
                 .bg(t.btn_fill())
-                .child("New folder…")
+                .child(i18n::tr("picker.newFolder"))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.pick_mode(Mode::New);
                     cx.notify();
@@ -610,23 +613,18 @@ impl Workspace {
         if p.mode != Mode::Browse {
             let (title, content, action) = match &p.mode {
                 Mode::Init(path) => (
-                    format!("Initialize a git repository in {}?", name(path)),
-                    self.dialog_body(&format!(
-                        "Git makes a .git folder in {path} on {host}. Nothing else changes."
-                    )),
-                    "Initialize",
+                    i18n::arg("project.initTitle", "name", &name(path)),
+                    self.dialog_body(&i18n::fill(i18n::tr("project.initBody"), &[("path", &path.to_string()), ("host", &host.to_string())])),
+                    i18n::tr("project.initAction"),
                 ),
                 _ => (
-                    format!(
-                        "New folder in {}",
-                        p.dir.as_ref().map_or("", |d| name(&d.real))
-                    ),
+                    i18n::arg("picker.newFolderTitle", "name", p.dir.as_ref().map_or("", |d| name(&d.real))),
                     self.field_box("pick-name", FIELD)
                         .mx(px(20.))
                         .mt(px(16.))
-                        .child(input("a folder name"))
+                        .child(input(i18n::tr("picker.namePlaceholder")))
                         .into_any_element(),
-                    "Create",
+                    i18n::tr("picker.create"),
                 ),
             };
             let mut body = vec![content];
@@ -651,7 +649,7 @@ impl Workspace {
                 parts.push((part.to_owned(), path.clone()));
             }
         } else {
-            parts.push((p.place.to_string(), String::new()));
+            parts.push((place_label(p.place).to_string(), String::new()));
         }
         let last = parts.len() - 1;
         for (i, (word, path)) in parts.into_iter().enumerate() {
@@ -694,7 +692,7 @@ impl Workspace {
                     .text_size(px(12.))
                     .cursor_pointer()
                     .when(p.hidden, |b| b.bg(t.btn_fill()))
-                    .child("Hidden")
+                    .child(i18n::tr("picker.hidden"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         let q = this.input_text(FIELD).to_string();
                         if let Some(p) = this.picker_mut() {
@@ -713,7 +711,7 @@ impl Workspace {
                     .w(px(200.))
                     .h_full()
                     .flex_none()
-                    .child(input("Filter")),
+                    .child(input(i18n::tr("picker.filter"))),
             );
         let mut places = div()
             .flex()
@@ -736,7 +734,7 @@ impl Workspace {
                     .when(p.place == place, |d| {
                         d.font_weight(FontWeight::SEMIBOLD).text_color(rgb(t.text))
                     })
-                    .child(place)
+                    .child(place_label(place))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.pick_place(place, cx);
                         cx.notify();
@@ -757,9 +755,9 @@ impl Workspace {
         if paths.is_empty() && (p.place != "Git repos" || !q.is_empty()) {
             rows = rows.child(div().px(px(16.)).text_color(rgb(t.text_dim)).child(
                 if p.dir.is_some() && q.is_empty() {
-                    "No folders here."
+                    i18n::tr("picker.noFolders")
                 } else {
-                    "No folders match."
+                    i18n::tr("picker.noMatch")
                 },
             ));
         }
@@ -833,7 +831,7 @@ impl Workspace {
                                     .font_family("JetBrains Mono")
                                     .text_size(px(11.))
                                     .text_color(rgb(t.text_3))
-                                    .child(branch.clone().unwrap_or_else(|| "detached".into())),
+                                    .child(branch.clone().unwrap_or_else(|| i18n::tr("picker.detached").into())),
                             )
                             .child(
                                 div()
@@ -858,30 +856,30 @@ impl Workspace {
         let path = p.target(q).unwrap_or_default();
         let mut note = match &p.dir {
             Some(d) if d.truncated => {
-                format!("{host} shows the first 2000 folders here. Type in Filter to find others.")
+                i18n::fill(i18n::tr("picker.truncated"), &[("host", &host), ("count", "2000")])
             }
             None if p.place == "Git repos" && p.places.as_ref().is_some_and(|x| x.scanning) => {
-                format!("Looking for git repositories on {host}…")
+                i18n::arg("picker.scanning", "host", &host)
             }
             None if p.place == "Git repos"
                 && p.places.as_ref().is_some_and(|x| x.repos.is_empty()) =>
             {
-                format!("No git repositories in your home folder on {host}.")
+                i18n::arg("picker.noRepos", "host", &host)
             }
             _ => String::new(),
         };
-        let mut action = "Add project";
+        let mut action = i18n::tr("project.add");
         if let Some(f) = &p.checked {
             if f.root.is_none() {
-                action = "Initialize repository…";
-                note = format!("{} is not a git repository.", name(&path));
+                action = i18n::tr("project.initRepo");
+                note = i18n::arg("project.notRepo", "name", &name(&path));
             } else if self
                 .projects
                 .iter()
                 .any(|x| x.path.to_str() == f.root.as_deref())
             {
-                action = "Show it";
-                note = format!("{} is a project already.", name(&path));
+                action = i18n::tr("project.showIt");
+                note = i18n::arg("project.already", "name", &name(&path));
             }
         }
         if let Some(e) = &prompt.error {
@@ -924,7 +922,7 @@ impl Workspace {
                 .into_any_element(),
         );
         self.dialog_of(
-            format!("Pick a folder on {host}"),
+            i18n::arg("picker.title", "host", &host),
             720.,
             body,
             vec![],
@@ -945,10 +943,10 @@ fn when(stamp: Option<u64>) -> String {
         .as_secs();
     let ago = now.saturating_sub(t);
     if ago < 3600 {
-        return format!("{} min ago", ((ago + 30) / 60).max(1));
+        return i18n::tn("disk.agoMin", (((ago + 30) / 60).max(1)) as usize, &[]);
     }
     if ago < 21600 {
-        return format!("{} h ago", (ago + 1800) / 3600);
+        return i18n::tn("disk.agoHours", ((ago + 1800) / 3600) as usize, &[]);
     }
     let local = |s: u64| {
         // SAFETY: localtime_r writes to a private, initialized tm.
@@ -974,8 +972,8 @@ fn when(stamp: Option<u64>) -> String {
         + then.tm_sec as i64)
         / 86400;
     match days {
-        0 => "today".into(),
-        1 => "yesterday".into(),
-        _ => format!("{days} days ago"),
+        0 => i18n::tr("picker.today").into(),
+        1 => i18n::tr("picker.yesterday").into(),
+        _ => i18n::tn("disk.agoDays", days as usize, &[]),
     }
 }

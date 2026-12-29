@@ -2,6 +2,7 @@
 //! agent's row, the Skipper rows and the Skippers list, as
 //! `workspace/skipperRows.ts`, `workspace/skippersView.ts`,
 //! `styles/skippers.css` and `styles/tabs.css` draw them.
+use crate::i18n;
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled,
@@ -122,8 +123,8 @@ impl Workspace {
     /// The line of a Skiff agent with no session: "start claude".
     fn start_line(&self) -> String {
         match self.admiral_choice() {
-            Some(a) => format!("start {}", a.id),
-            None => "no agent on".into(),
+            Some(a) => i18n::arg("sidebar.agentStart", "agent", &a.id),
+            None => i18n::tr("sidebar.noAgentOn").into(),
         }
     }
 
@@ -201,8 +202,8 @@ impl Workspace {
             .flex_none()
             .flex()
             .px(px(10.))
-            .child(tab("tab-tree", "tab-tree", "Tree", false))
-            .child(tab("tab-skippers", "tab-skippers", "Skippers", true))
+            .child(tab("tab-tree", "tab-tree", i18n::tr("skippers.tabTree"), false))
+            .child(tab("tab-skippers", "tab-skippers", i18n::tr("skippers.tabSkippers"), true))
             .into_any_element()
     }
 
@@ -528,12 +529,12 @@ impl Workspace {
                 self.admiral_wanted = true;
                 self.send(crate::daemon::Command::Admiral(c));
             } else {
-                self.local_only("The Skippers");
+                self.local_only(i18n::tr("settings.tab.skippers"));
             }
             return;
         }
         if self.admiral_choice().is_none() {
-            self.error = Some("No agent is on. Turn one on in Settings › Agents.".into());
+            self.error = Some(i18n::tr("gpui.enableAgent").into());
             return;
         }
         // The CLI can bootstrap a daemon and watcher. Live uses only this connection.
@@ -545,7 +546,7 @@ impl Workspace {
                 use skiff_client::skipper::{Open, open};
                 let message = match open(&client, Open::Start).await {
                     Ok(Some(_)) => return,
-                    Ok(None) => "Skiff did not start the Skiff agent".to_owned(),
+                    Ok(None) => i18n::tr("gpui.startAgent").to_owned(),
                     Err(e) => format!("{e:#}"),
                 };
                 let _ = errors.try_send((route, message));
@@ -557,7 +558,7 @@ impl Workspace {
             .and_then(|exe| Some(exe.parent()?.join("skiff")))
             .filter(|p| p.is_file())
         else {
-            self.error = Some("The skiff command is not beside this program".into());
+            self.error = Some(i18n::tr("gpui.cliMissing").into());
             return;
         };
         self.admiral_wanted = true;
@@ -677,22 +678,22 @@ impl Workspace {
     ) -> (String, Option<&'static str>, u32, bool) {
         let t = self.tokens;
         let Some(s) = s else {
-            return ("Not running".into(), None, t.text_dim, false);
+            return (i18n::tr("skipper.notRunning").into(), None, t.text_dim, false);
         };
         let exited = s.state == SessionState::Done || s.agent_exit.is_some();
         let waits = self.skipper_counts(owner).0;
         match s.state {
-            SessionState::Waiting => ("Needs you".into(), Some("bell"), t.waiting_text, true),
-            SessionState::Working => ("Working".into(), Some("working"), t.working, true),
+            SessionState::Waiting => (i18n::tr("skippers.wordNeeds").into(), Some("bell"), t.waiting_text, true),
+            SessionState::Working => (i18n::tr("skippers.wordWorking").into(), Some("working"), t.working, true),
             _ if !exited && s.watch.as_ref().is_some_and(|w| w.failure.is_none()) && waits > 0 => (
-                format!("Waiting on {waits}"),
+                i18n::tn("skippers.wordWaitingOn", waits as usize, &[]),
                 Some("waiting-on"),
                 t.text_2,
                 true,
             ),
-            _ if s.unread => ("Done".into(), Some("flag"), t.text_2, true),
-            _ if !exited => ("Idle".into(), None, t.text_dim, false),
-            _ => ("Agent exited".into(), Some("shell"), t.text_3, true),
+            _ if s.unread => (i18n::tr("skippers.wordDone").into(), Some("flag"), t.text_2, true),
+            _ if !exited => (i18n::tr("skippers.wordIdle").into(), None, t.text_dim, false),
+            _ => (i18n::tr("skippers.wordExited").into(), Some("shell"), t.text_3, true),
         }
     }
 

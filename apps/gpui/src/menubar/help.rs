@@ -1,5 +1,6 @@
 //! Help shares the command list with the palette. Only packaged Linux installs
 //! already have a CLI on PATH. GPUI has no bundle installer or updater key.
+use crate::i18n;
 use super::Info;
 use crate::{
     Workspace,
@@ -107,9 +108,9 @@ impl Workspace {
     pub(super) fn update_panel(&self, cx: &Context<Self>) -> AnyElement {
         let t = self.tokens;
         let reason = if cfg!(debug_assertions) {
-            "A development build does not update itself."
+            i18n::tr("gpui.development")
         } else {
-            "This build has no update key."
+            i18n::tr("gpui.noUpdateKey")
         };
         let close = |id: &'static str| {
             Button::new(id)

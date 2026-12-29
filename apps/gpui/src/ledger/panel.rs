@@ -2,6 +2,7 @@
 //! Tasks | Schedules tabs, the count of the tasks that need the person and
 //! the fold chevron, then one 28px line for each row. Folded, it is a 28px
 //! rail with the chevron and the amber count.
+use crate::i18n;
 use gpui::{
     Animation, AnimationExt, AnyElement, Context, Div, FontWeight, InteractiveElement, IntoElement,
     MouseButton, ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled,
@@ -50,9 +51,9 @@ impl Workspace {
         let t = self.tokens;
         let folded = self.ledger_railed();
         let what = if folded {
-            "Show the Ledger"
+            i18n::tr("ledger.show")
         } else {
-            "Hide the Ledger"
+            i18n::tr("ledger.hide")
         };
         let key = crate::keys::label_of("ledger");
         let tip = if key.is_empty() {
@@ -93,11 +94,7 @@ impl Workspace {
     /// The folded panel: a chevron that opens it, and the amber count under it.
     fn ledger_rail(&self, need: usize, cx: &Context<Self>) -> AnyElement {
         let t = self.tokens;
-        let words = if need == 1 {
-            "1 ledger task needs you".to_owned()
-        } else {
-            format!("{need} ledger tasks need you")
-        };
+        let words = i18n::tn("ledger.tasksNeedYou", need as usize, &[]);
         let count = Button::new("lg-rail-need")
             .focusable(false)
             .accessibility_label(words.clone())
@@ -146,11 +143,11 @@ impl Workspace {
     fn ledger_tab_el(&self, tab: Tab, count: usize, cx: &Context<Self>) -> KitTab {
         let t = self.tokens;
         let (id, icon, word, stop) = match tab {
-            Tab::Tasks => ("lg-tab-tasks", "tab-tasks", "Tasks", Stop::Tasks),
+            Tab::Tasks => ("lg-tab-tasks", "tab-tasks", i18n::tr("ledger.tabTasks"), Stop::Tasks),
             Tab::Schedules => (
                 "lg-tab-schedules",
                 "tab-schedules",
-                "Schedules",
+                i18n::tr("ledger.tabSchedules"),
                 Stop::Schedules,
             ),
         };
@@ -235,9 +232,9 @@ impl Workspace {
             let name = crate::workspace::name_of(&d.path);
             let all = self.ledger.all_work;
             let tip = if all {
-                format!("Every row shows. Show only {name} work.")
+                i18n::arg("ledger.allWorkTip", "name", &name)
             } else {
-                format!("Only {name} work shows. Show all work.")
+                i18n::arg("ledger.workspaceTip", "name", &name)
             };
             let button = Button::new("lg-scope")
                 .focusable(false)
@@ -257,7 +254,7 @@ impl Workspace {
                 .child(
                     div()
                         .truncate()
-                        .child(if all { "All work".to_owned() } else { name }),
+                        .child(if all { i18n::tr("ledger.allWork").to_owned() } else { name }),
                 )
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.ledger_press(Stop::Scope, window, cx);
@@ -266,11 +263,7 @@ impl Workspace {
             head = head.child(self.tip(button, tip));
         }
         if need > 0 {
-            let words = if need == 1 {
-                "1 needs you".to_owned()
-            } else {
-                format!("{need} need you")
-            };
+            let words = i18n::tn("ledger.needsYou", need as usize, &[]);
             // Beside "+" the count stands alone, with its dot.
             let button = Button::new("lg-need")
                 .focusable(false)
@@ -296,19 +289,19 @@ impl Workspace {
             let tip = if schedules {
                 words
             } else {
-                "Go to the first row that needs you".to_owned()
+                i18n::tr("ledger.firstNeed").to_owned()
             };
             head = head.child(self.tip(button, tip));
         }
         if schedules {
             let add = self
-                .icon_btn("lg-add", "plus", "New schedule…", 12., (24., 24.))
+                .icon_btn("lg-add", "plus", i18n::tr("gpui.newSchedule"), 12., (24., 24.))
                 .w(px(24.))
                 .h(px(28.))
                 .when(self.stop_on(Stop::Add), |d| {
                     d.border_1().border_color(rgb(t.text_3))
                 });
-            head = head.child(self.tip(add, "New schedule…").on_click(cx.listener(
+            head = head.child(self.tip(add, i18n::tr("gpui.newSchedule")).on_click(cx.listener(
                 |this, _, window, cx| {
                     this.ledger_press(Stop::Add, window, cx);
                     cx.notify();
@@ -498,8 +491,8 @@ impl Workspace {
             Some(_) if ghost => row = row.child(div().w(px(20.)).flex_none()),
             Some(icon) => {
                 let (glyph, tip) = match icon {
-                    Target::Result(_) => ("ledger-result", "Open result"),
-                    _ => ("ledger-pane", "Open pane"),
+                    Target::Result(_) => ("ledger-result", i18n::tr("ledger.openResult")),
+                    _ => ("ledger-pane", i18n::tr("ledger.openPane")),
                 };
                 let target = icon.clone();
                 let button = self
@@ -611,18 +604,18 @@ impl Workspace {
             .and_then(super::series::countdown)
             .or_else(|| s.next.clone());
         let (state, color, icon) = if s.schedule.paused_at.is_some() {
-            ("Paused".to_owned(), t.text_dim, "pause")
+            (i18n::tr("schedules.statePaused").to_owned(), t.text_dim, "pause")
         } else if s.last == Some("running") {
-            ("Running".to_owned(), t.working, "working")
+            (i18n::tr("schedules.stateRunning").to_owned(), t.working, "working")
         } else if s.last == Some("failed") {
             (
-                next.map_or_else(|| "Failed".to_owned(), |at| format!("Failed · next {at}")),
+                next.map_or_else(|| i18n::tr("schedules.stateFailed").to_owned(), |at| format!("{} · {}", i18n::tr("schedules.stateFailed"), i18n::arg("schedules.nextAt", "at", at))),
                 t.error_text,
                 "failed",
             )
         } else {
             (
-                next.map(|at| format!("Next {at}")).unwrap_or_default(),
+                next.map(|at| i18n::arg("schedules.nextAt", "at", &at)).unwrap_or_default(),
                 t.text_3,
                 if s.last == Some("succeeded") {
                     "ok"
@@ -687,7 +680,7 @@ impl Workspace {
         self.icon_btn(
             format!("lg-more:{id}"),
             "more",
-            "Schedule menu",
+            i18n::tr("gpui.scheduleMenu"),
             16.,
             (24., 24.),
         )
@@ -851,10 +844,10 @@ impl Workspace {
             if let Some(page) = st.page() {
                 keyed.push((None, self.schedule_body(window, cx)));
                 if page.is_some() {
-                    keyed.push((None, self.ledger_sec("Runs", false)));
+                    keyed.push((None, self.ledger_sec(i18n::tr("schedules.runs"), false)));
                     let lines = self.series_lines();
                     if lines.is_empty() {
-                        keyed.push((None, self.ledger_note("No runs yet.")));
+                        keyed.push((None, self.ledger_note(i18n::tr("schedules.noRuns"))));
                     }
                     for l in lines {
                         keyed.push((None, self.ledger_line(&l, child.as_deref(), false, cx)));
@@ -863,7 +856,7 @@ impl Workspace {
             } else {
                 let list = self.shown_schedules();
                 if list.is_empty() && st.read_error.is_none() {
-                    keyed.push((None, self.ledger_note("No schedules.")));
+                    keyed.push((None, self.ledger_note(i18n::tr("schedules.none"))));
                 }
                 for (i, s) in list.into_iter().enumerate() {
                     let key = format!("sc:{}", s.schedule.uid);
@@ -1038,11 +1031,11 @@ impl Workspace {
         let on = self.ledger_split_child().is_some();
         let key = crate::keys::label_of("child-next");
         let tip = if on {
-            "Close the split. The session keeps running.".to_owned()
+            i18n::tr("pane.closeSplit").to_owned()
         } else if key.is_empty() {
-            "Show the first child".to_owned()
+            i18n::tr("pane.openSplit").to_owned()
         } else {
-            format!("Show the first child ({key})")
+            format!("{} ({key})", i18n::tr("pane.openSplit"))
         };
         let ink = if n == 0 {
             t.text_dim
@@ -1053,7 +1046,7 @@ impl Workspace {
         };
         let button = Button::new(SharedString::from(format!("head-split:{id}")))
             .focusable(false)
-            .accessibility_label("Children in a split")
+            .accessibility_label(i18n::tr("gpui.splitChildren"))
             .line_height(phi())
             .group("head-split")
             .h_full()
@@ -1104,7 +1097,7 @@ impl Workspace {
         let own = id.to_owned();
         let button = Button::new(SharedString::from(format!("head-pick:{id}")))
             .focusable(false)
-            .accessibility_label("Children")
+            .accessibility_label(i18n::tr("pane.children"))
             .h_full()
             .flex_none()
             .ml(px(-6.))
@@ -1125,7 +1118,7 @@ impl Workspace {
                 this.child_menu(&own, e.position());
                 cx.notify();
             }));
-        Some(self.tip(button, "Children").into_any_element())
+        Some(self.tip(button, i18n::tr("pane.children")).into_any_element())
     }
 
     /// The split's children in their order: agent, name and newest task.
@@ -1136,7 +1129,7 @@ impl Workspace {
         if !list.iter().any(|c| c == id)
             && let Some(i) = self.find(id)
         {
-            entries.push(Entry::Head(format!("Shown: {}", self.screens[i].name())));
+            entries.push(Entry::Head(i18n::arg("pane.splitShown", "name", &self.screens[i].name())));
         }
         for c in &list {
             let Some(i) = self.find(c) else { continue };
@@ -1157,7 +1150,7 @@ impl Workspace {
             self.current_project_of_view()
                 .and_then(|name| self.projects.iter().find(|p| p.name == name)),
         );
-        self.open_ctx("Children".into(), entries, at, pc);
+        self.open_ctx(i18n::tr("pane.children").into(), entries, at, pc);
         if let Some(menu) = &mut self.ctx {
             menu.filter = true;
             if let Some(at) = menu.entries.iter().position(
