@@ -59,8 +59,12 @@ impl Workspace {
         if s.exited || bytes.is_empty() {
             return;
         }
-        s.term.selection = None;
-        s.term.scroll_display(Scroll::Bottom);
+        // listen_host redraws visible output. Input alone paints no glyphs.
+        let selected = s.term.selection.take().is_some();
+        let scrolled = s.term.grid().display_offset() != 0;
+        if scrolled {
+            s.term.scroll_display(Scroll::Bottom);
+        }
         let sent = self.latency.running().then(std::time::Instant::now);
         if let Err(e) =
             self.connection
@@ -68,10 +72,15 @@ impl Workspace {
                 .input_now(&s.info.id, bytes, paste, InputOrigin::Terminal)
         {
             self.error = Some(e.to_string());
-        } else if let Some(at) = sent {
+            return cx.notify();
+        }
+        if let Some(at) = sent {
             self.latency.sent(self.hosts.generation, &s.info.id, at);
         }
-        cx.notify();
+        // An image paste also starts a visual signal in the pane.
+        if selected || scrolled || paste {
+            cx.notify();
+        }
     }
 
     pub fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -106,7 +115,6 @@ impl Workspace {
                     if !self.terminal_key(&e.keystroke, cx) {
                         return;
                     }
-                    cx.notify();
                 } else if !over && self.keys == Keys::Peek {
                     self.peek_key(&e.keystroke.key, &e.keystroke, cx);
                     cx.notify();
@@ -306,6 +314,7 @@ impl Workspace {
             return true;
         }
         if page(&mut self.screens[i], k) {
+            cx.notify();
             return true;
         }
         let app_cursor = self.screens[i].term.mode().contains(TermMode::APP_CURSOR);
@@ -332,6 +341,8 @@ impl Workspace {
         let k = &e.keystroke;
         let m = k.modifiers;
         let key = key.to_owned();
+        // Terminal input schedules its own redraw only for local changes.
+        let mut redraw = true;
         let plain = !m.control && !m.alt && !m.platform;
         if key == "f1" && plain && !m.shift {
             self.open_info(crate::menubar::Info::Keys);
@@ -374,6 +385,7 @@ impl Workspace {
                 (true, "s") => self.skippers_view = !self.skippers_view,
                 _ if self.keys == Keys::Terminal => {
                     self.terminal_key(k, cx);
+                    redraw = false;
                 }
                 _ if self.keys == Keys::Peek => {
                     self.peek_key(&key, k, cx);
@@ -407,10 +419,13 @@ impl Workspace {
                     if !self.terminal_key(k, cx) {
                         return;
                     }
+                    redraw = false;
                 }
             }
         }
-        cx.notify();
+        if redraw {
+            cx.notify();
+        }
         window.prevent_default();
         cx.stop_propagation();
     }
@@ -1166,8 +1181,10 @@ impl EntityInputHandler for Workspace {
         (!self.marked.is_empty()).then(|| 0..self.marked.encode_utf16().count())
     }
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.marked.clear();
-        cx.notify()
+        if !self.marked.is_empty() {
+            self.marked.clear();
+            cx.notify();
+        }
     }
     fn replace_text_in_range(
         &mut self,
@@ -1205,7 +1222,10 @@ impl EntityInputHandler for Workspace {
             return cx.notify();
         }
         // A session row gives the keys to its pane only on commit.
-        self.keys = Keys::Terminal;
+        if self.keys != Keys::Terminal {
+            self.keys = Keys::Terminal;
+            cx.notify();
+        }
         self.type_bytes(text.as_bytes().to_vec(), false, cx);
     }
     fn replace_and_mark_text_in_range(
