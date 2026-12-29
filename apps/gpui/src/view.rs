@@ -1919,6 +1919,7 @@ impl Render for Workspace {
                 self.layout(&g.layout.clone(), "", at, cx)
             }
             (None, None, Some(i)) => self.pane(i, cx),
+            (None, None, None) if self.awaiting_selection => div().size_full().into_any_element(),
             (None, None, None) => self.welcome(cx),
         };
         // A preview covers the panes.

@@ -91,6 +91,8 @@ pub struct Workspace {
     screens: Vec<Screen>,
     /// The focused session.
     active: Option<String>,
+    /// The inventory lost the focused session. Only a new pick can take the keys.
+    awaiting_selection: bool,
     /// The group on screen, by id. `None`: the active session alone.
     group: Option<String>,
     /// The current tree row: `project:<name>`, a worktree path, or `session:<id>`.
@@ -468,6 +470,7 @@ impl Workspace {
             tree_scroll: Default::default(),
             current: active.as_ref().map(|id| format!("session:{id}")),
             active,
+            awaiting_selection: false,
             screens,
             group: None,
             projects: Vec::new(),
@@ -985,6 +988,15 @@ impl Workspace {
             }
             Update::Sessions(list) => {
                 let ids: HashSet<String> = list.iter().map(|s| s.id.clone()).collect();
+                // A missed removal is not a live close. Keep any surviving split
+                // on screen, but do not give a neighbor the missing pane's input.
+                if self.active.as_ref().is_some_and(|id| !ids.contains(id)) {
+                    self.active = None;
+                    self.awaiting_selection = true;
+                    self.marked.clear();
+                    self.dragging = None;
+                    self.leave_modes();
+                }
                 let gone: Vec<String> = self
                     .screens
                     .iter()
@@ -1058,7 +1070,7 @@ impl Workspace {
             Event::SessionCreated { session } => {
                 // Started elsewhere (the CLI, another client): it joins the tree
                 // and leaves the focus where it is.
-                let first = self.active.is_none();
+                let first = self.active.is_none() && !self.awaiting_selection;
                 let id = session.id.clone();
                 let wanted = self.admiral_wanted && session.coordinator
                     || self.skipper_wanted.is_some()
@@ -1217,6 +1229,7 @@ impl Workspace {
         if self.active.as_deref() != Some(id) {
             self.previous = self.active.clone();
         }
+        self.awaiting_selection = false;
         self.active = Some(id.to_owned());
         if let Some(pl) = self.session_place(&self.screens[i].info) {
             self.selected_project = Some(self.projects[pl.project].name.clone());

@@ -40,6 +40,7 @@ macro_rules! host_fields {
 host_fields! {
     screens: Vec<Screen> = Default::default(),
     active: Option<String> = Default::default(),
+    awaiting_selection: bool = false,
     group: Option<String> = Default::default(),
     current: Option<String> = Default::default(),
     tree_selection: crate::tree_selection::Selection = Default::default(),

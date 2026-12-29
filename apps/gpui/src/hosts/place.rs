@@ -142,6 +142,11 @@ impl Workspace {
     /// Reconcile only after both inventories arrived. On reconnect, use the
     /// live view, including any picks that have not reached a frame yet.
     pub(super) fn restore_place(&mut self, prior: Option<Place>) {
+        // A reconnect can repeat before the user picks a pane. Neither the
+        // group's focus nor the startup default is an input target then.
+        if self.awaiting_selection {
+            return;
+        }
         let reconnect = prior.is_some();
         let saved = prior.or_else(|| Place::load(self.connection.identity.as_ref()?.as_str()))
             .unwrap_or_default();
