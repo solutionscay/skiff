@@ -27,6 +27,7 @@ use x11rb::{
     cursor,
     errors::ConnectionError,
     protocol::randr::ConnectionExt as _,
+    protocol::xfixes::{ConnectionExt as _, SelectionEventMask},
     protocol::xinput::ConnectionExt,
     protocol::xkb::ConnectionExt as _,
     protocol::xproto::{
@@ -214,6 +215,7 @@ pub struct X11ClientState {
     pub(crate) keyboard_focused_window: Option<xproto::Window>,
     pub(crate) xkb: xkbc::State,
     keyboard_layout: LinuxKeyboardLayout,
+    xim_selection: Option<xproto::Atom>,
     pub(crate) ximc: Option<X11rbClient<Rc<XCBConnection>>>,
     pub(crate) xim_handler: Option<XimHandler>,
     pub modifiers: Modifiers,
@@ -490,8 +492,12 @@ impl X11Connection {
         let screen = &xcb_connection.setup().roots[x_root_index];
         let compositor_gpu = detect_compositor_gpu(&xcb_connection, screen);
 
+        // skiff: Watch the configured XIM owner so loss is visible before the next key.
+        let xim_selection = std::env::var("XMODIFIERS").ok().and_then(|modifiers| {
+            let name = modifiers.strip_prefix("@im=")?;
+            watch_xim_owner(&xcb_connection, screen.root, name).log_err()
+        });
         let xcb_connection = Rc::new(xcb_connection);
-
         let ximc = X11rbClient::init(Rc::clone(&xcb_connection), x_root_index, None).ok();
         let xim_handler = if ximc.is_some() {
             Some(XimHandler::new())
@@ -535,6 +541,7 @@ impl X11Connection {
                 keyboard_focused_window: None,
                 xkb: xkb_state,
                 keyboard_layout,
+                xim_selection,
                 ximc,
                 xim_handler,
 
@@ -752,6 +759,16 @@ impl X11Client {
 
             for event in events.into_iter() {
                 let mut state = self.0.borrow_mut();
+                if let Event::XfixesSelectionNotify(change) = &event
+                    && Some(change.selection) == state.xim_selection
+                {
+                    drop(state);
+                    self.disconnect_xim();
+                    if change.owner != x11rb::NONE {
+                        self.reconnect_xim().log_err();
+                    }
+                    continue;
+                }
                 if !state.has_xim() {
                     drop(state);
                     self.handle_event(event);
@@ -787,14 +804,8 @@ impl X11Client {
                         }
                     }
                     Err(err) => {
-                        // this might happen when xim server crashes on one of the events
-                        // we do lose 1-2 keys when crash happens since there is no reliable way to get that info
-                        // luckily, x11 sends us window not found error when xim server crashes upon further key press
-                        // hence we fall back to handle_event
                         log::error!("XIMClientError: {}", err);
-                        let mut state = self.0.borrow_mut();
-                        state.take_xim();
-                        drop(state);
+                        self.disconnect_xim();
                         self.handle_event(event);
                     }
                 }
@@ -818,6 +829,31 @@ impl X11Client {
             }
         }
         Ok(())
+    }
+
+    fn reconnect_xim(&self) -> Result<(), xim::ClientError> {
+        let mut state = self.0.borrow_mut();
+        let client = X11rbClient::init(Rc::clone(&state.xcb_connection), state.x_root_index, None)?;
+        // The window can stay focused across an XIM restart, with no new FocusIn.
+        let mut handler = XimHandler::new();
+        handler.window = state.keyboard_focused_window.unwrap_or_default();
+        state.restore_xim(client, handler);
+        Ok(())
+    }
+
+    fn disconnect_xim(&self) {
+        let mut state = self.0.borrow_mut();
+        let Some(handler) = state.xim_handler.take() else {
+            return;
+        };
+        log::warn!("XIM server disconnected");
+        state.ximc = None;
+        state.pre_key_char_down = None;
+        let composing = std::mem::take(&mut state.composing);
+        drop(state);
+        if composing && let Some(window) = self.get_window(handler.window) {
+            window.handle_ime_delete();
+        }
     }
 
     pub fn enable_ime(&self) {
@@ -1968,6 +2004,25 @@ impl X11Client {
             .map(|x_window| std::future::ready(Some(WindowIdentifier::from_xid(x_window))))
             .unwrap_or(std::future::ready(None))
     }
+}
+
+fn watch_xim_owner(
+    connection: &XCBConnection,
+    root: xproto::Window,
+    name: &str,
+) -> anyhow::Result<xproto::Atom> {
+    connection.xfixes_query_version(1, 0)?.reply()?;
+    let selection = connection
+        .intern_atom(false, format!("@server={name}").as_bytes())?
+        .reply()?
+        .atom;
+    let mask = SelectionEventMask::SET_SELECTION_OWNER
+        | SelectionEventMask::SELECTION_WINDOW_DESTROY
+        | SelectionEventMask::SELECTION_CLIENT_CLOSE;
+    connection
+        .xfixes_select_selection_input(root, selection, mask)?
+        .check()?;
+    Ok(selection)
 }
 
 impl X11ClientState {
