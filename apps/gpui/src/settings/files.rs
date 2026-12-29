@@ -1148,19 +1148,23 @@ impl Workspace {
         let pick = self.images.is_some();
         let spot = self.images.as_ref().map(|d| d.files.spot.clone());
         let picture = if is_image(i) {
-            // The picture has a fixed height: a percent height does not hold a
-            // tall picture, which then takes the height of its own shape.
+            // GPUI applies the intrinsic aspect ratio during layout. Cap the
+            // image itself so Contain gets the cell height before clipping.
             div()
                 .absolute()
                 .top(px(PIC_GAP_Y))
                 .left(px(PIC_GAP_X))
                 .right(px(PIC_GAP_X))
                 .h(px(PIC_ROOM))
+                .flex()
+                .items_center()
+                .justify_center()
                 .overflow_hidden()
                 .child(
                     img(PathBuf::from(&i.path))
                         .w_full()
                         .h(px(PIC_ROOM))
+                        .max_h(px(PIC_ROOM))
                         .object_fit(ObjectFit::Contain),
                 )
         } else {
