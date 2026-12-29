@@ -1,0 +1,325 @@
+use super::{Check, Page, Phase, store};
+use crate::{
+    Workspace, icons,
+    ui::{Act, Confirm, Entry, item},
+};
+use gpui::{prelude::*, *};
+
+#[derive(Clone, PartialEq)]
+pub enum HostAction {
+    Check,
+    Clipboard(bool),
+    Allow,
+    Disconnect,
+    Manage,
+}
+
+impl Workspace {
+    pub fn render_tree(&mut self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let t = self.tokens;
+        let mut list = div()
+            .id("sidebar-scroll")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll();
+        let ids = self.endpoints();
+        let multi = ids.len() > 1;
+        self.hosts.navigation.clear();
+        for id in ids {
+            let route = self.host_route(&id);
+            let folded = multi && self.hosts.folded.contains(&id);
+            let mut section = div()
+                .id(SharedString::from(format!("host:{id:?}:{route:?}")))
+                .flex()
+                .flex_col()
+                .flex_none();
+            if multi {
+                section = section.child(self.host_head(&id, folded, cx));
+            }
+            if !folded {
+                if let Some(route) = route {
+                    let tree = self.with_host(route, |view| {
+                        // A parked pane keeps its selection but paints no highlight.
+                        let saved = view
+                            .hosts
+                            .background
+                            .then(|| (view.current.take(), view.active.take()));
+                        let tree = view.host_tree(window, cx);
+                        if let Some((current, active)) = saved {
+                            view.current = current;
+                            view.active = active;
+                        }
+                        if !view.hosts.down {
+                            view.hosts
+                                .navigation
+                                .extend(view.rows.borrow().iter().cloned().map(|key| (route, key)));
+                        }
+                        tree.when(view.hosts.down, |d| d.opacity(0.45))
+                            .capture_any_mouse_down(cx.listener(move |view, _, _, cx| {
+                                if !view.focus_route(route) {
+                                    cx.stop_propagation();
+                                }
+                                cx.notify();
+                            }))
+                            .capture_any_mouse_up(cx.listener(move |view, _, _, cx| {
+                                if view.hosts.generation != route || view.hosts.down {
+                                    cx.stop_propagation();
+                                }
+                            }))
+                    });
+                    section = section.children(tree);
+                } else {
+                    section = section.child(
+                        div()
+                            .px(px(16.))
+                            .py(px(10.))
+                            .text_size(px(12.))
+                            .text_color(rgb(t.text_3))
+                            .child(format!("Waiting for {}", self.host_label(id.as_deref()))),
+                    );
+                }
+            }
+            list = list.child(section);
+        }
+        div()
+            .id("sidebar")
+            .w(px(284.))
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(self.panel(t.item))
+            .border_r_1()
+            .border_color(rgb(t.rule))
+            .child(self.view_tabs(cx))
+            .child(list)
+    }
+
+    fn host_head(
+        &mut self,
+        id: &Option<String>,
+        folded: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = self.tokens;
+        let small = self.skippers_view;
+        let name = self.host_label(id.as_deref());
+        let status = self.hosts.attempts.get(id).map(|a| match a.phase {
+            Phase::Failed => "Needs attention".to_owned(),
+            Phase::Connecting => format!("Connecting to {name}"),
+        });
+        let counts = if folded && status.is_none() {
+            self.host_route(id)
+                .and_then(|route| self.with_host(route, |view| view.rollup(None)))
+        } else {
+            None
+        };
+        let fold = id.clone();
+        let menu = id.clone();
+        let group = SharedString::from(format!("host-head:{id:?}"));
+        div()
+            .group(group.clone())
+            .flex()
+            .items_center()
+            .flex_none()
+            .gap(px(8.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .when(small, |d| {
+                d.h(px(40.))
+                    .pt(px(12.))
+                    .text_color(rgb(t.text_3))
+                    .text_size(px(11.))
+            })
+            .when(!small, |d| {
+                d.h(px(42.))
+                    .bg(rgb(t.bg_raised))
+                    .border_y_1()
+                    .border_color(rgb(t.rule_strong))
+                    .text_color(rgb(t.text))
+                    .text_size(px(13.))
+            })
+            .child(
+                div()
+                    .id("host-fold")
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(12.))
+                    .cursor_pointer()
+                    .child(
+                        svg()
+                            .path(icons::path(if id.is_some() {
+                                "host-remote"
+                            } else {
+                                "host"
+                            }))
+                            .size(px(14.))
+                            .flex_none()
+                            .text_color(rgb(t.text_3)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .truncate()
+                            .min_w_0()
+                            .when(status.is_some(), |d| d.text_color(rgb(t.text_dim)))
+                            .child(name),
+                    )
+                    .children(status.map(|s| {
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(t.text_3))
+                            .truncate()
+                            .child(s)
+                    }))
+                    .children(counts)
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(9.))
+                            .when(!folded, |d| {
+                                d.invisible().group_hover(group.clone(), |d| d.visible())
+                            })
+                            .child(if folded { "▸" } else { "▾" }),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.hosts.folded.remove(&fold) {
+                            this.hosts.folded.insert(fold.clone());
+                        }
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .id("host-more")
+                    .flex_none()
+                    .w(px(38.))
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .px(px(12.))
+                    .cursor_pointer()
+                    .invisible()
+                    .group_hover(group, |d| d.visible())
+                    .child("⋯")
+                    .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                        this.section_menu(menu.clone(), e.position());
+                        cx.notify();
+                    })),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn menu_generation(&self, id: &Option<String>) -> Option<u64> {
+        self.hosts
+            .attempts
+            .get(id)
+            .map(|a| a.n)
+            .or_else(|| self.host_route(id))
+    }
+
+    fn section_menu(&mut self, id: Option<String>, at: Point<Pixels>) {
+        let Some(n) = self.menu_generation(&id) else {
+            return;
+        };
+        let name = self.host_label(id.as_deref());
+        let mut entries = Vec::new();
+        let mut add = |label: &str, action, disabled| {
+            let mut row = item("", label, None, Act::Host(id.clone(), n, action));
+            row.icon = None;
+            row.disabled = disabled;
+            entries.push(Entry::Item(row));
+        };
+        if let Some(endpoint) = &id {
+            add(&format!("Check {name}…"), HostAction::Check, false);
+            if self.hosts.up(Some(endpoint)) {
+                let connection = if self.hosts.shown == id {
+                    &self.connection
+                } else {
+                    &self.hosts.parked[&id].connection
+                };
+                let allowed = connection.identity.as_ref().is_some_and(|live| {
+                    self.hosts
+                        .find(endpoint)
+                        .is_some_and(|h| h.clipboard_for(live))
+                });
+                add(
+                    if allowed {
+                        "Block clipboard writes from this Host"
+                    } else {
+                        "Allow clipboard writes from this Host…"
+                    },
+                    HostAction::Clipboard(!allowed),
+                    false,
+                );
+            }
+        }
+        add(
+            "Disconnect",
+            HostAction::Disconnect,
+            !self.can_disconnect(&id),
+        );
+        add("Manage Hosts…", HostAction::Manage, false);
+        self.open_ctx(name, entries, at, self.tokens.working);
+    }
+
+    pub fn host_action(
+        &mut self,
+        id: Option<String>,
+        n: u64,
+        action: HostAction,
+        cx: &mut Context<Self>,
+    ) {
+        if self.menu_generation(&id) != Some(n) {
+            return;
+        }
+        match action {
+            HostAction::Manage => self.hosts_manage(Page::List, cx),
+            HostAction::Check => {
+                if let Some(id) = id {
+                    self.hosts_manage(Page::Check(Check::new(id)), cx)
+                }
+            }
+            HostAction::Disconnect => self.host_disconnect(id, cx),
+            HostAction::Clipboard(true) if id.is_some() && self.focus_route(n) => {
+                self.confirm = Some(Confirm {
+                    title: format!("Allow clipboard writes from {}?", self.shown_host_name()),
+                    body: "A program in a terminal on this Host can then replace this computer's clipboard with OSC 52. It cannot read the clipboard.".into(),
+                    action: "Allow writes".into(),
+                    act: Act::Host(id, n, HostAction::Allow),
+                });
+            }
+            HostAction::Allow | HostAction::Clipboard(false) => {
+                let Some(endpoint) = id else {
+                    return;
+                };
+                if !self.focus_route(n) {
+                    return;
+                }
+                let Some(live) = self.connection.identity.clone() else {
+                    return;
+                };
+                let result = store::update(&self.hosts.file, |hosts| {
+                    let h = hosts
+                        .hosts
+                        .iter_mut()
+                        .find(|h| h.id == endpoint && h.host_id.as_deref() == Some(live.as_str()))
+                        .ok_or_else(|| anyhow::anyhow!("Host identity changed."))?;
+                    h.clipboard_host =
+                        (action == HostAction::Allow).then(|| live.as_str().to_owned());
+                    Ok(())
+                });
+                if let Err(e) = result {
+                    self.error = Some(e.to_string());
+                }
+                self.hosts_reload(cx);
+            }
+            _ => {}
+        }
+    }
+}

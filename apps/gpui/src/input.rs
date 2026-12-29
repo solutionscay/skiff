@@ -51,6 +51,9 @@ impl Workspace {
     }
 
     fn type_bytes(&mut self, bytes: Vec<u8>, paste: bool, cx: &mut Context<Self>) {
+        if self.hosts.down {
+            return;
+        }
         let Some(i) = self.active_index() else { return };
         let s = &mut self.screens[i];
         if s.exited || bytes.is_empty() {
@@ -423,7 +426,14 @@ impl Workspace {
             .strip_prefix("change:")
             .or_else(|| row.strip_prefix("file:"))?;
         let path = std::path::PathBuf::from(path);
-        let file = !path.is_dir();
+        let file = if self.remote() {
+            !matches!(
+                self.previews.borrow().get(row),
+                Some(crate::peek::Preview::Folder(_))
+            )
+        } else {
+            !path.is_dir()
+        };
         Some((path, file))
     }
 
@@ -439,7 +449,7 @@ impl Workspace {
             .flatten()
         })?;
         let path = std::path::PathBuf::from(path);
-        path.is_file().then_some(path)
+        (!self.remote() && path.is_file()).then_some(path)
     }
 
     /// Space, Left and Right on the current row: `open` sets it, none flips it.
@@ -849,21 +859,24 @@ impl Workspace {
 
     /// Ctrl+Shift+Up and Down: the previous or next row of the tree, wrapping.
     fn step_list(&mut self, up: bool) {
-        let rows = self.rows.borrow().clone();
+        let rows = self.hosts.navigation.clone();
         if rows.is_empty() {
             return;
         }
-        let at = self
-            .current
-            .as_ref()
-            .and_then(|c| rows.iter().position(|r| r == c));
+        let at = self.current.as_ref().and_then(|c| {
+            rows.iter()
+                .position(|(route, r)| *route == self.hosts.generation && r == c)
+        });
         let next = match (at, up) {
             (None, true) => rows.len() - 1,
             (None, false) => 0,
             (Some(i), true) => (i + rows.len() - 1) % rows.len(),
             (Some(i), false) => (i + 1) % rows.len(),
         };
-        self.land_on(&rows[next].clone());
+        let (route, key) = &rows[next];
+        if self.focus_route(*route) {
+            self.land_on(key);
+        }
     }
 
     /// Ctrl+Shift+Left: the keys go to the current project's row. The panes stay.

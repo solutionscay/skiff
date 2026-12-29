@@ -70,20 +70,12 @@ impl Workspace {
         self.rows.borrow_mut().push(key.to_owned());
     }
 
-    pub fn render_tree(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub fn host_tree(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let t = self.tokens;
         self.rows.borrow_mut().clear();
         self.previews.borrow_mut().clear();
         self.foldable.borrow_mut().clear();
-        let mut list = div()
-            .id("sidebar-scroll")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .pb(px(8.));
-
+        let mut list = div().flex().flex_col().flex_none();
         // Where each session and group sits.
         let mut placed_groups: Vec<(usize, usize, &Group)> = Vec::new();
         let mut other_groups: Vec<&Group> = Vec::new();
@@ -109,18 +101,7 @@ impl Workspace {
 
         if self.skippers_view {
             list = list.children(self.skipper_rows(cx));
-            return div()
-                .id("sidebar")
-                .w(px(284.))
-                .flex_none()
-                .h_full()
-                .flex()
-                .flex_col()
-                .bg(self.panel(t.item))
-                .border_r_1()
-                .border_color(rgb(t.rule))
-                .child(self.view_tabs(cx))
-                .child(list);
+            return list;
         }
         // The Skiff agent: one fixed row above the projects, with or without a session.
         let admiral = self.admiral();
@@ -264,18 +245,7 @@ impl Workspace {
             }
         }
 
-        div()
-            .id("sidebar")
-            .w(px(284.))
-            .flex_none()
-            .h_full()
-            .flex()
-            .flex_col()
-            .bg(self.panel(t.item))
-            .border_r_1()
-            .border_color(rgb(t.rule))
-            .child(self.view_tabs(cx))
-            .child(list)
+        list.pb(px(8.))
     }
 
     /// A section head: 28px of quiet words with 12px above. The Projects
@@ -392,7 +362,7 @@ impl Workspace {
             .first()
             .filter(|_| p.error.is_none())
             .map(|w| (w.path.clone(), crate::start_in(w)));
-        let group_name = SharedString::from(format!("prow-{}", p.name));
+        let group_name = SharedString::from(format!("prow-{}-{}", self.hosts.generation, p.name));
         let row = div()
             .id(SharedString::from(key.clone()))
             .group(group_name.clone())
@@ -434,7 +404,7 @@ impl Workspace {
                     ),
                 )
             })
-            .when(!open, |d| d.child(self.rollup(pi)))
+            .when(!open, |d| d.child(self.rollup(Some(pi))))
             .when_some(launch_target, |d, (cwd, title)| {
                 let project = p.name.clone();
                 d.child(
@@ -649,12 +619,12 @@ impl Workspace {
                     (add + f.added.unwrap_or(0), del + f.removed.unwrap_or(0))
                 })
             });
-        let chevron_group = SharedString::from(format!("wt-{}", w.path.display()));
+        let chevron_group = SharedString::from(format!("wt-{}-{key}", self.hosts.generation));
         let ringed = self.ringed(&key);
-        let group_name = SharedString::from(format!("wt-{key}"));
+        let group_name = chevron_group.clone();
         let (cwd, title, project) = (w.path.clone(), crate::start_in(w), p.name.clone());
         let row_project = p.name.clone();
-        let unavailable = self.remote() || p.error.is_some();
+        let unavailable = self.hosts.down || p.error.is_some();
         div()
             .id(SharedString::from(format!("wt:{key}")))
             .group(group_name.clone())
@@ -1011,18 +981,18 @@ impl Workspace {
     }
 
     /// A folded project's waiting, working and unread counts.
-    fn rollup(&self, pi: usize) -> AnyElement {
+    pub fn rollup(&self, pi: Option<usize>) -> AnyElement {
         let t = self.tokens;
         let (mut waiting, mut working, mut unread) = (0, 0, 0);
         for s in &self.screens {
-            if self
-                .session_place(&s.info)
-                .is_some_and(|pl| pl.project == pi)
-            {
+            if pi.is_none_or(|pi| {
+                self.session_place(&s.info)
+                    .is_some_and(|pl| pl.project == pi)
+            }) {
                 match s.info.state {
                     SessionState::Waiting => waiting += 1,
                     SessionState::Working => working += 1,
-                    _ if s.info.unread => unread += 1,
+                    SessionState::Idle if s.info.unread => unread += 1,
                     _ => {}
                 }
             }

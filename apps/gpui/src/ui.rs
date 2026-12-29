@@ -28,6 +28,7 @@ mod palette;
 /// One thing the app does, with its target.
 #[derive(Clone, PartialEq)]
 pub enum Act {
+    Host(Option<String>, u64, crate::hosts::HostAction),
     /// An action of the keymap, by its key after Ctrl+Shift: "t", "enter", "up".
     Key(&'static str),
     Rename(String),
@@ -896,6 +897,7 @@ impl Workspace {
             None => return,
         };
         match act {
+            Act::Host(id, generation, action) => self.host_action(id, generation, action, cx),
             Act::Key(key) => self.app_key(key, window, cx),
             Act::Rename(id) => self.start_rename(Renaming::Session(id)),
             Act::RenameGroup(id) => self.start_rename(Renaming::Group(id)),

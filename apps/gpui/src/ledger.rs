@@ -417,6 +417,9 @@ impl Workspace {
 
     /// Starts the reads: now, and then when the file changed.
     fn ledger_start(&mut self, cx: &mut Context<Self>) {
+        if self.remote() {
+            return;
+        }
         if self.ledger.started {
             return;
         }
@@ -437,6 +440,9 @@ impl Workspace {
     }
 
     fn ledger_poll(&mut self, cx: &mut Context<Self>) {
+        if self.remote() {
+            return;
+        }
         if self.ledger.reading {
             return;
         }

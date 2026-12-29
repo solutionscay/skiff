@@ -148,7 +148,7 @@ impl Workspace {
         let locked = self.remote();
         let wts = worktrees(&p);
         let bare = bare_worktree(&p);
-        let off = p.error.is_some() || wts.is_empty() || locked;
+        let off = p.error.is_some() || wts.is_empty() || self.hosts.down;
         let name = p.name.clone();
         let mut entries = Vec::new();
         // The project's Skipper leads the menu: open it, or start it.
@@ -465,10 +465,10 @@ impl Workspace {
         entries.extend(self.launch_items(
             first,
             |i| Act::StartAt(path.clone(), i),
-            self.remote(),
+            self.hosts.down,
         ));
         entries.push(Entry::Item(Item {
-            disabled: self.remote(),
+            disabled: self.hosts.down,
             ..item(
                 "code-group",
                 "New group",
@@ -494,7 +494,7 @@ impl Workspace {
         };
         let locked = self.remote();
         let mut entries = vec![Entry::Item(Item {
-            disabled: p.error.is_some() || locked,
+            disabled: p.error.is_some() || self.hosts.down,
             ..item(
                 "indicators-plus",
                 "New session…",
@@ -504,7 +504,7 @@ impl Workspace {
         })];
         // A new group stands on its own, beside New session: its layouts.
         entries.push(Entry::Item(Item {
-            disabled: p.error.is_some() || locked,
+            disabled: p.error.is_some() || self.hosts.down,
             ..item(
                 "code-group",
                 "New group",
@@ -715,9 +715,6 @@ impl Workspace {
                 }
             }
             Act::NewGroup(name, wt, index) => {
-                if self.remote() {
-                    return None;
-                }
                 if !self.projects.iter().any(|p| {
                     p.name == name && p.error.is_none() && p.worktrees.iter().any(|w| w.path == wt)
                 }) {
@@ -862,6 +859,9 @@ impl Workspace {
     /// picker, then the icon or the background is that file. An icon in the
     /// project is kept by its path from the project.
     fn choose_image(&mut self, name: &str, icon: bool, cx: &mut Context<Self>) {
+        if self.local_only("Projects") {
+            return;
+        }
         let Some(root) = self.project_named(name).map(|p| p.path.clone()) else {
             return;
         };
@@ -879,9 +879,13 @@ impl Workspace {
                 .into(),
             ),
         });
+        let route = self.hosts.generation;
         cx.spawn(async move |this, cx| {
             let chosen = paths.await;
             let _ = this.update(cx, |view, cx| {
+                if view.hosts.generation != route || view.hosts.down {
+                    return;
+                }
                 if let Ok(Err(e)) = &chosen {
                     // No file picker on this system: the fault shows.
                     view.error = Some(format!("Cannot open the file picker. {e}"));

@@ -183,7 +183,7 @@ impl Workspace {
 
     /// This window shows the Host, or tries to: its server stays as it is.
     fn host_in_use(&self, id: &str) -> bool {
-        self.hosts.shown.as_deref() == Some(id) || self.hosts.attempt_to(Some(id)).is_some()
+        self.hosts.up(Some(id)) || self.hosts.attempt_to(Some(id)).is_some()
     }
 
     /// The row menu: Check, the auto update switch, Edit…, Rename…, Remove….

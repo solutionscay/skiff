@@ -986,6 +986,7 @@ impl Workspace {
 
     /// Each frame while the Recorder shows: what the view saw, the read of the log, and the lanes.
     pub(super) fn recorder_settle(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        let local = !self.remote();
         let now = now_ms() as f64;
         // The states the open view sees, for the time the log does not hold yet.
         for sc in &self.screens {
@@ -1011,7 +1012,8 @@ impl Workspace {
             .as_ref()
             .is_some_and(|l| l.from <= start + SEC && l.to >= end.min(now));
         let stale = rec.strip.e >= now && now - rec.read_at > 5. * SEC;
-        if !rec.reading
+        if local
+            && !rec.reading
             && !rec.none
             && rec.drag.is_none()
             && (rec.error.is_none() || now - rec.read_at >= 30. * SEC)

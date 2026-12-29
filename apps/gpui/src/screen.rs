@@ -56,7 +56,10 @@ impl EventListener for Replies {
     fn send_event(&self, event: Event) {
         if matches!(
             event,
-            Event::PtyWrite(_) | Event::ColorRequest(..) | Event::TextAreaSizeRequest(_)
+            Event::ClipboardStore(..)
+                | Event::PtyWrite(_)
+                | Event::ColorRequest(..)
+                | Event::TextAreaSizeRequest(_)
         ) {
             self.0.borrow_mut().push(event);
         }
@@ -340,6 +343,21 @@ impl Screen {
             data,
             snapshot,
         );
+    }
+
+    /// Snapshot replay clears all requests. Never answer a clipboard read.
+    pub fn clipboard_write(&self) -> Option<String> {
+        self.replies
+            .0
+            .borrow()
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                Event::ClipboardStore(alacritty_terminal::term::ClipboardType::Clipboard, text) => {
+                    Some(text.clone())
+                }
+                _ => None,
+            })
     }
 
     pub fn has_replies(&self) -> bool {

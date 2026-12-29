@@ -538,6 +538,9 @@ impl Workspace {
 
     /// Opens a workspace file. A file that cannot be read leaves the view as it is.
     pub fn open_workspace(&mut self, path: &Path) {
+        if self.local_only("Workspaces") {
+            return;
+        }
         match read(path) {
             Err(e) => self.error = Some(format!("Cannot open the workspace. {e}")),
             Ok((profile, rev)) => {
@@ -744,15 +747,22 @@ impl Workspace {
 
     /// File › Open workspace…: the system's file picker.
     pub fn choose_workspace(&mut self, cx: &mut Context<Self>) {
+        if self.local_only("Workspaces") {
+            return;
+        }
         let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
             prompt: Some("Open workspace".into()),
         });
+        let route = self.hosts.generation;
         cx.spawn(async move |this, cx| {
             let chosen = paths.await;
             let _ = this.update(cx, |view, cx| {
+                if view.hosts.generation != route || view.hosts.down {
+                    return;
+                }
                 match chosen {
                     Ok(Ok(Some(mut picked))) if !picked.is_empty() => {
                         view.open_workspace(&picked.remove(0));
@@ -771,6 +781,9 @@ impl Workspace {
 
     /// New workspace…, and Edit workspace… on the open one.
     pub fn edit_workspace(&mut self, new: bool) {
+        if self.local_only("Workspaces") {
+            return;
+        }
         let base = match (&self.workspace, new) {
             (Some(d), false) => d.profile.clone(),
             (None, false) => return,

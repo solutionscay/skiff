@@ -51,11 +51,16 @@ impl Workspace {
         work: impl FnOnce() -> T + Send + 'static,
         done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
     ) {
+        let route = self.hosts.generation;
         let task = cx.background_spawn(async move { work() });
         cx.spawn(async move |this, cx| {
             let value = task.await;
             let _ = this.update(cx, |view, cx| {
-                done(view, value, cx);
+                view.with_host(route, |view| {
+                    if !view.hosts.down {
+                        done(view, value, cx);
+                    }
+                });
                 cx.notify();
             });
         })

@@ -55,6 +55,10 @@ impl Workspace {
         }
         let (root, dir) = (root.to_owned(), dir.to_owned());
         let at = dir.clone();
+        let remote = self.remote();
+        let data = self.connection.data.clone();
+        let source = data.clone();
+        let rt = self.rt.clone();
         self.bg(
             cx,
             move || -> Result<Listing, String> {
@@ -62,12 +66,30 @@ impl Workspace {
                     .strip_prefix(&root)
                     .map(|r| r.to_string_lossy().into_owned())
                     .unwrap_or_default();
+                if remote {
+                    let c = data.ok_or("Files are unavailable.")?;
+                    let page = rt
+                        .block_on(skiff_client::host::data::file_list_page(
+                            &c,
+                            &root.to_string_lossy(),
+                            &rel,
+                            false,
+                            cursor,
+                        ))
+                        .map_err(skiff_client::host::data::message)?;
+                    return serde_json::to_value(page)
+                        .and_then(serde_json::from_value)
+                        .map_err(|e| e.to_string());
+                }
                 let held = skiff_core::git::Root::open(&root).map_err(|e| format!("{e:#}"))?;
                 // This computer follows a link to a folder.
                 skiff_core::files::list_page(&held, &root, &rel, true, cursor.unwrap_or(0))
                     .map_err(|e| format!("{e:#}"))
             },
             move |this, read, _| {
+                if remote && !this.connection.same_data(&source) {
+                    return;
+                }
                 this.files_reading.borrow_mut().remove(&at);
                 let read = match (read, cursor, this.listings.get(&at)) {
                     // A next page joins the entries read before.
@@ -120,6 +142,7 @@ impl Workspace {
     /// Opens or closes a Files section or a folder. Opening reads again, so
     /// the tree is as fresh as the last click.
     pub fn files_toggle(&mut self, key: &str, open: Option<bool>, cx: &mut Context<Self>) {
+        let local = !self.remote();
         let head = key.starts_with("files:");
         let set = if head {
             &mut self.files_open
@@ -138,10 +161,12 @@ impl Workspace {
         }
         let mut list: Vec<&str> = set.iter().map(String::as_str).collect();
         list.sort_unstable();
-        crate::store::set(
-            if head { "files_open" } else { "folders_open" },
-            Some(&list.join("\n")),
-        );
+        if local {
+            crate::store::set(
+                if head { "files_open" } else { "folders_open" },
+                Some(&list.join("\n")),
+            );
+        }
         if want {
             let dir = PathBuf::from(key.split_once(':').map_or("", |(_, p)| p));
             if let Some(root) = self.root_of(&dir) {

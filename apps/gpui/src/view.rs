@@ -73,16 +73,8 @@ impl Workspace {
 
     fn top_bar(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let t = self.tokens;
-        let waiting = self
-            .screens
-            .iter()
-            .filter(|s| s.info.state == SessionState::Waiting)
-            .count();
-        let unread = self
-            .screens
-            .iter()
-            .filter(|s| s.info.unread && s.info.state != SessionState::Waiting)
-            .count();
+        let waiting = self.attention(true).len();
+        let unread = self.attention(false).len();
         let cell = || div().h_full().flex().items_center().gap(px(8.)).px(px(16.));
         div()
             .h(px(48.))
@@ -145,7 +137,7 @@ impl Workspace {
         let unread = self
             .screens
             .iter()
-            .filter(|s| s.info.unread && s.info.state != SessionState::Waiting)
+            .filter(|s| s.info.unread && s.info.state == SessionState::Idle)
             .count();
         let counts = format!(
             "{n} session{} · {} waiting · {unread} unread · {} working",
@@ -269,16 +261,20 @@ impl Workspace {
         let waiting = s.info.state == SessionState::Waiting;
         let view = cx.entity();
         let surface_id = id.clone();
+        let route = self.hosts.generation;
         let surface = canvas(
             |_, _, _| (),
             move |bounds, _, window, cx| {
                 view.update(cx, |this, cx| {
+                    if this.hosts.generation != route {
+                        return;
+                    }
                     let Some(i) = this.find(&surface_id) else {
                         return;
                     };
                     // The front window sizes the PTY. A background window follows
                     // its dimensions without sending a competing resize.
-                    let foreground = window.is_window_active();
+                    let foreground = window.is_window_active() && !this.hosts.down;
                     // The pane's own text size, else the app's, and its cell width.
                     let face = this.face.clone();
                     let size = this.pane_font(&surface_id);
@@ -577,7 +573,12 @@ impl Workspace {
                     .px(px(16.))
                     .overflow_hidden()
                     .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| {
-                        let Some(i) = this.find(&wheel_id) else { return };
+                        if this.hosts.generation != route || this.hosts.down {
+                            return;
+                        }
+                        let Some(i) = this.find(&wheel_id) else {
+                            return;
+                        };
                         cx.stop_propagation();
                         let selecting = this.dragging.as_ref() == Some(&wheel_id);
                         if let Some(bytes) = this.screens[i].scroll(e, selecting)

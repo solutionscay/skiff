@@ -246,6 +246,9 @@ impl Workspace {
         let Some(preview) = self.previews.borrow().get(&key).cloned() else {
             return;
         };
+        if self.local_only("Files") {
+            return;
+        }
         self.peek_gen += 1;
         self.peek = Some(Peek {
             key,
@@ -492,6 +495,9 @@ impl Workspace {
     /// Keeps what the next run needs to show its tools again: the editor on
     /// screen, the parked ones, and the last run's not shown yet.
     pub fn peek_save(&self) {
+        if self.remote() {
+            return;
+        }
         let open = self
             .peek
             .as_ref()
@@ -561,6 +567,9 @@ impl Workspace {
     /// Shift+Enter, a double-click, the card's button, a menu's Open: opens
     /// the file over the current row, as Settings › Open with says.
     pub fn open_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.local_only("Files") {
+            return;
+        }
         // Its own generation: a reply still due for the row's preview shows nothing.
         self.peek_gen += 1;
         let mine = self.peek_gen;
@@ -728,10 +737,12 @@ impl Workspace {
             return;
         }
         // Still hidden and still running by then: an app with its own window.
+        let route = self.hosts.generation;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(APP_AFTER).await;
             let _ = this.update(cx, |view, cx| {
-                let hidden = view.peek_live(mine)
+                let hidden = view.hosts.generation == route
+                    && view.peek_live(mine)
                     && view
                         .peek
                         .as_ref()

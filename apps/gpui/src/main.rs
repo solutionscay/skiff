@@ -254,7 +254,7 @@ pub struct Workspace {
     /// The Skiff agent was asked to start: its pane shows when its session arrives.
     admiral_wanted: bool,
     /// Errors from work off the window's thread.
-    errors: async_channel::Sender<String>,
+    errors: async_channel::Sender<(u64, String)>,
     keys: Keys,
     /// The lit tile of the empty pane with the keys.
     slot_lit: usize,
@@ -359,51 +359,7 @@ impl Workspace {
             }
         })
         .detach();
-        cx.spawn(async move |this, cx| {
-            while let Ok(first) = updates.recv().await {
-                // The updates that wait go in one pass, with one redraw at most.
-                let mut batch = vec![first];
-                while batch.len() < 512
-                    && let Ok(more) = updates.try_recv()
-                {
-                    batch.push(more);
-                }
-                let current = this.update(cx, |view, cx| {
-                    let mut redraw = false;
-                    for update in batch {
-                        // The window moved to another Host: this connection's updates end.
-                        if view.hosts.generation != 0 {
-                            return false;
-                        }
-                        perf::add(&perf::UPDATES, 1);
-                        redraw |= view.drawn(&update);
-                        view.apply(update, cx);
-                    }
-                    if redraw {
-                        perf::add(&perf::REDRAWS, 1);
-                        cx.notify();
-                    }
-                    true
-                });
-                if !matches!(current, Ok(true)) {
-                    break;
-                }
-            }
-        })
-        .detach();
-        // Branches and worktrees change outside: read the projects again now and then.
-        let refresh = connection.commands.clone();
-        cx.spawn(async move |_, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_secs(20))
-                    .await;
-                if refresh.send(Command::Projects).await.is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
+        Self::listen_host(0, updates, connection.commands.clone(), cx);
         // The status bar's memory reading.
         cx.spawn(async move |this, cx| {
             loop {
@@ -429,12 +385,14 @@ impl Workspace {
         })
         .detach();
         hosts::watch(cx);
-        let (errors, failed) = async_channel::unbounded::<String>();
+        let (errors, failed) = async_channel::unbounded::<(u64, String)>();
         cx.spawn(async move |this, cx| {
-            while let Ok(message) = failed.recv().await {
+            while let Ok((route, message)) = failed.recv().await {
                 let ok = this.update(cx, |view, cx| {
-                    view.admiral_wanted = false;
-                    view.error = Some(message);
+                    view.with_host(route, |view| {
+                        view.admiral_wanted = false;
+                        view.error = Some(message);
+                    });
                     cx.notify();
                 });
                 if ok.is_err() {
@@ -699,6 +657,9 @@ impl Workspace {
     }
 
     fn send(&mut self, command: Command) {
+        if self.hosts.down {
+            return;
+        }
         if self.connection.commands.try_send(command).is_err() {
             self.error = Some("Connection closed".into());
         }
@@ -721,7 +682,7 @@ impl Workspace {
                         && (info.interactive || info.state == SessionState::Done)
                         && !self.orphans.values().any(|(session, _)| *session == id);
                     self.tools.push(Screen::new(info));
-                    if stray && !self.live() {
+                    if stray && !self.remote() && !self.live() {
                         self.send(Command::Kill(vec![id.clone()]));
                     }
                 }
@@ -779,17 +740,37 @@ impl Workspace {
 
     fn apply(&mut self, update: Update, cx: &mut Context<Self>) {
         match update {
+            Update::Admiral(source, result) => {
+                if self.connection.same_data(&Some(source)) {
+                    self.admiral_wanted = false;
+                    match result {
+                        Ok(id) if self.find(&id).is_some() => self.open_crew(Some(&id)),
+                        Ok(_) => self.admiral_wanted = true,
+                        Err(error) => self.error = Some(error),
+                    }
+                }
+            }
+            Update::Data(data) => {
+                self.admiral_wanted = false;
+                self.connection.data = data;
+                self.changes.clear();
+                self.listings.clear();
+                self.files_reading.borrow_mut().clear();
+                self.changes_asked.borrow_mut().clear();
+            }
             Update::Error(message) => {
                 self.starting.clear();
                 // A failed edit in Settings shows on its page.
                 match &mut self.settings {
-                    Some(s) => s.error = Some(message),
-                    None => self.error = Some(message),
+                    Some(s) if !self.hosts.background => s.error = Some(message),
+                    _ => self.error = Some(message),
                 }
             }
             Update::Agents(a) => {
                 self.agents = Some(a);
-                self.agents_fields();
+                if !self.hosts.background {
+                    self.agents_fields();
+                }
             }
             Update::Avatars(a) => {
                 self.avatars = a;
@@ -802,7 +783,9 @@ impl Workspace {
             }
             Update::Projects(mine, theirs, closed) => {
                 self.closed = closed;
-                self.read_icons(cx);
+                if !self.remote() {
+                    self.read_icons(cx);
+                }
                 self.changes_reload();
                 self.project_themes.clear();
                 for p in &mine {
@@ -814,7 +797,7 @@ impl Workspace {
                 self.projects = mine;
                 self.inventory = theirs;
                 // The last run's workspace opens again, once the projects are known.
-                if !self.workspace_restored {
+                if !self.remote() && !self.workspace_restored {
                     self.workspace_restored = true;
                     if let Some(path) = store::get("workspace").map(PathBuf::from) {
                         self.open_workspace(&path);
@@ -1018,33 +1001,45 @@ impl Workspace {
         }
         let own = id.clone();
         let replies = fed && screen.has_replies();
+        let clipboard = replies.then(|| screen.clipboard_write()).flatten();
         // A program can leave synchronized output open. Flush it at the
         // parser deadline even if no more bytes arrive.
         if let Some(deadline) = screen.sync_deadline()
             && screen.timer != Some(deadline)
         {
             screen.timer = Some(deadline);
+            let route = self.hosts.generation;
             cx.spawn(async move |this, cx| {
                 cx.background_executor()
                     .timer(deadline.saturating_duration_since(std::time::Instant::now()))
                     .await;
                 let _ = this.update(cx, |view, cx| {
-                    let screen = match view.find(&id) {
-                        Some(i) => view.screens.get_mut(i),
-                        None => view.tools.iter_mut().find(|s| s.info.id == id),
-                    };
-                    if let Some(screen) = screen {
-                        if screen.sync_deadline() == Some(deadline) {
-                            screen.flush();
-                            view.answer_terminal(&id);
-                            if view.painted(&id) {
-                                cx.notify();
+                    view.with_host(route, |view| {
+                        let screen = match view.find(&id) {
+                            Some(i) => view.screens.get_mut(i),
+                            None => view.tools.iter_mut().find(|s| s.info.id == id),
+                        };
+                        if let Some(screen) = screen {
+                            if screen.sync_deadline() == Some(deadline) {
+                                screen.flush();
+                                view.answer_terminal(&id);
+                                if view.painted(&id) {
+                                    cx.notify();
+                                }
                             }
                         }
-                    }
+                    });
                 });
             })
             .detach();
+        }
+        if let Some(text) = clipboard
+            && self.foreground
+            && !self.hosts.background
+            && self.painted(&own)
+            && self.clipboard_allowed()
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
         if replies {
             self.answer_terminal(&own);
@@ -1066,7 +1061,9 @@ impl Workspace {
         else {
             return;
         };
-        let answer = self.foreground
+        let answer = !self.hosts.background
+            && !self.hosts.down
+            && self.foreground
             && if screen.info.peek {
                 self.shown_tool()
                     .is_some_and(|i| self.tools[i].info.id == id)
@@ -1433,15 +1430,22 @@ impl Workspace {
     }
 
     fn choose_folder(&mut self, cx: &mut Context<Self>) {
+        if self.local_only("Projects") {
+            return;
+        }
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
             prompt: Some("Add project".into()),
         });
+        let route = self.hosts.generation;
         cx.spawn(async move |this, cx| {
             let chosen = paths.await;
             let _ = this.update(cx, |view, cx| {
+                if view.hosts.generation != route || view.hosts.down {
+                    return;
+                }
                 match chosen {
                     Ok(Ok(Some(mut p))) if !p.is_empty() => {
                         view.send(Command::AddProject(p.remove(0), None))
@@ -1458,21 +1462,18 @@ impl Workspace {
 
     /// The next session that waits, or the next unread one, after the focused one.
     fn next_attention(&mut self, waiting: bool) {
-        let n = self.screens.len();
-        let start = self.active_index().map_or(0, |i| i + 1);
-        let wants = |s: &SessionInfo| {
-            if waiting {
-                s.state == SessionState::Waiting
-            } else {
-                s.unread && s.state != SessionState::Waiting
-            }
-        };
-        if let Some(i) = (0..n)
-            .map(|k| (start + k) % n)
-            .find(|&i| wants(&self.screens[i].info))
-        {
-            let id = self.screens[i].info.id.clone();
-            self.show_session(&id);
+        let rows = self.attention(waiting);
+        if rows.is_empty() {
+            return;
+        }
+        let index = rows
+            .iter()
+            .position(|(r, id)| *r == self.hosts.generation && Some(id) == self.active.as_ref())
+            .map_or(0, |i| (i + 1) % rows.len());
+        let (route, id) = &rows[index];
+        if self.focus_route(*route) {
+            self.hosts.folded.remove(&self.hosts.shown);
+            self.show_session(id);
         }
     }
 }

@@ -38,7 +38,7 @@ impl Workspace {
                 loop {
                     cx.background_executor().timer(Duration::from_secs(1)).await;
                     let open = this.update(cx, |view, cx| {
-                        if view.hosts.attempt.is_some() {
+                        if !view.hosts.attempts.is_empty() {
                             cx.notify();
                         }
                         view.hosts.panel
@@ -64,7 +64,7 @@ impl Workspace {
     }
 
     /// Settings › Hosts from the panel: the list, the Add form, or a Host's check list.
-    fn hosts_manage(&mut self, page: Page, cx: &mut Context<Self>) {
+    pub(super) fn hosts_manage(&mut self, page: Page, cx: &mut Context<Self>) {
         self.hosts.panel = false;
         self.open_settings_at(Tab::Hosts, cx);
         match page {
@@ -265,11 +265,9 @@ impl Workspace {
             (false, true) => RowAct::Disconnect,
             (false, false) => RowAct::Connect,
         };
-        // This computer is where a Host that disconnects gives way to: it
-        // has no Disconnect of its own.
         let off = match act {
-            RowAct::Disconnect => id.is_none(),
-            RowAct::Connect | RowAct::Cancel => false,
+            RowAct::Disconnect | RowAct::Cancel => !self.can_disconnect(&id),
+            RowAct::Connect => false,
         };
         let words = match act {
             RowAct::Connect => "Connect",
@@ -277,6 +275,8 @@ impl Workspace {
             RowAct::Disconnect => "Disconnect",
         };
         let pick = id.clone();
+        // A successful handshake must not turn a pending Cancel click into Disconnect.
+        let generation = self.menu_generation(&id);
         let row = div()
             .h(px(40.))
             .flex_none()
@@ -316,27 +316,36 @@ impl Workspace {
                     .child(state),
             )
             .child(
-                self.hp_btn(SharedString::from(format!("hp-act:{key}")), words)
-                    .w(px(108.))
-                    .h_full()
-                    .justify_center()
-                    .px(px(12.))
-                    .disabled(off)
-                    .when(!off, |b| {
-                        b.on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            match act {
-                                RowAct::Connect => this.host_pick(pick.clone(), cx),
-                                RowAct::Cancel => this.host_cancel(cx),
-                                // The window goes back to this computer.
-                                RowAct::Disconnect => this.host_pick(None, cx),
+                self.hp_btn(
+                    SharedString::from(format!("hp-act:{key}:{words}:{generation:?}")),
+                    words,
+                )
+                .w(px(108.))
+                .h_full()
+                .justify_center()
+                .px(px(12.))
+                .disabled(off)
+                .when(!off, |b| {
+                    b.on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        if this.menu_generation(&pick) != generation
+                            || this.hosts.up(pick.as_deref()) != up
+                        {
+                            return;
+                        }
+                        match act {
+                            RowAct::Connect => this.host_pick(pick.clone(), cx),
+                            RowAct::Cancel | RowAct::Disconnect => {
+                                this.host_disconnect(pick.clone(), cx)
                             }
-                        }))
-                    }),
+                        }
+                    }))
+                }),
             );
         let Some(a) = attempt else {
             return div().flex_none().child(row).into_any_element();
         };
+        let attempt_id = a.n;
         let failed = a.phase == Phase::Failed;
         // While it connects, the last lines. After it failed, all of them.
         let from = if failed {
@@ -402,9 +411,9 @@ impl Workspace {
             .when(!changed, |d| {
                 d.child(
                     self.hp_btn(SharedString::from(format!("hp-again:{key}")), "Try again")
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            this.host_retry(cx);
+                            this.host_retry(attempt_id, cx);
                         })),
                 )
             })

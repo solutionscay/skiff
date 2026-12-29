@@ -125,6 +125,8 @@ async fn attempt(
     let socket = selection.remote_socket();
     let scope = Scope::Remote {
         name: host.name.clone(),
+        selection: selection.clone(),
+        identity: selected.connection().hello().host.host_id.clone(),
     };
     let (connection, updates) =
         daemon::serve(selected.client(), scope, owner, Some(selected)).await?;

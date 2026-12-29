@@ -1,17 +1,8 @@
-//! Remote Hosts, as the desktop app's `app/hosts.ts`, `app/connections.ts` and
-//! `src-tauri/src/hosts.rs` have them: the known Hosts of `hosts.toml`, the
-//! Host this window shows, and the link to it.
-//!
-//! The window shows one Host at a time. Every session action goes to
-//! `Workspace::connection`, and that connection is the shown Host's: a pick
-//! of another Host replaces it only after the other Host answered as itself.
-//! A try that fails changes nothing, so the name in the top bar is always the
-//! Host that takes the actions. While a remote Host's link is down, its
-//! connection is closed: an action fails, and none goes to this computer.
-//!
-//! A remote Host's projects, files, Ledger and Skippers are on that Host.
-//! This client has no data link to it, so `daemon::Scope::Remote` shows none
-//! and refuses the commands that would use this computer's files in their place.
+//! Each accepted Host owns one session stream and one view. A generation
+//! identifies one connection, including while another Host has focus.
+mod sidebar;
+mod views;
+pub use sidebar::HostAction;
 mod link;
 mod panel;
 pub mod store;
@@ -33,7 +24,7 @@ use skiff_host_api::HostId;
 
 use crate::{
     Workspace,
-    daemon::{self, Command, Connection, Update},
+    daemon::{self, Command, Update},
     launch::{Launch, Mode},
     peek,
 };
@@ -59,7 +50,7 @@ pub enum Phase {
     Failed,
 }
 
-/// A connection the window tries to move to.
+/// One endpoint’s current connection attempt and retry timer.
 pub struct Attempt {
     /// The Host, by id. None: this computer.
     pub to: Option<String>,
@@ -70,6 +61,7 @@ pub struct Attempt {
     /// When the next try starts. None: no next try.
     pub next: Option<Instant>,
     wait: Duration,
+    task: Option<tokio::task::AbortHandle>,
     /// The count of this try: the answer of an older one is dropped.
     n: u64,
     /// The Host answered with this identity, which is not its pin.
@@ -116,7 +108,13 @@ pub struct State {
     pub shown: Option<String>,
     /// The shown Host's link is down.
     pub down: bool,
-    pub attempt: Option<Attempt>,
+    pub attempts: HashMap<Option<String>, Attempt>,
+    parked: HashMap<Option<String>, Box<views::View>>,
+    pub folded: std::collections::HashSet<Option<String>>,
+    visits: Vec<Option<String>>,
+    pub background: bool,
+    pub navigation: Vec<(u64, String)>,
+    restore_remote_only: bool,
     tries: u64,
     /// The count of the connection in use. Updates of an older one are dropped.
     pub generation: u64,
@@ -149,7 +147,13 @@ impl State {
             stamp: None,
             shown: None,
             down: false,
-            attempt: None,
+            attempts: HashMap::new(),
+            parked: HashMap::new(),
+            folded: Default::default(),
+            visits: vec![None],
+            navigation: Vec::new(),
+            background: false,
+            restore_remote_only: false,
             tries: 0,
             generation: 0,
             memo: HashMap::new(),
@@ -182,18 +186,23 @@ impl State {
 
     /// The try to reach Host `id`, if one runs or waits.
     pub fn attempt_to(&self, id: Option<&str>) -> Option<&Attempt> {
-        self.attempt.as_ref().filter(|a| a.to.as_deref() == id)
+        self.attempts.get(&id.map(str::to_owned))
     }
 
-    /// The window shows Host `id`, and its link is up.
+    /// The Host has an accepted connection, focused or parked.
     pub fn up(&self, id: Option<&str>) -> bool {
-        self.shown.as_deref() == id && !self.down
+        if self.shown.as_deref() == id {
+            !self.down
+        } else {
+            self.parked
+                .get(&id.map(str::to_owned))
+                .is_some_and(|v| !v.down)
+        }
     }
 }
 
 /// Follows `hosts.toml` as it changes, by this app or by hand, so the Hosts
-/// panel and Settings › Hosts show it. The first read connects the Host the
-/// file names as shown.
+/// panel and Settings › Hosts show it. Restore saved connections once.
 pub fn watch(cx: &mut Context<Workspace>) {
     cx.spawn(async move |this, cx| {
         let mut first = true;
@@ -214,8 +223,7 @@ pub fn watch(cx: &mut Context<Workspace>) {
 }
 
 impl Workspace {
-    /// The window shows a remote Host: this computer's projects, files,
-    /// Ledger and Skippers are not its data.
+    /// The current render or action belongs to an SSH endpoint.
     pub fn remote(&self) -> bool {
         self.hosts.shown.is_some()
     }
@@ -232,11 +240,14 @@ impl Workspace {
         true
     }
 
-    /// A new session on a remote Host starts only in a folder of that Host:
-    /// the folder of one of its sessions or of one of its groups. A path of
-    /// this computer never goes to it.
+    /// Only a worktree, session or group on this Host can supply the folder.
     pub fn folder_of_host(&self, cwd: &std::path::Path) -> bool {
         !self.remote()
+            || self
+                .projects
+                .iter()
+                .flat_map(|p| &p.worktrees)
+                .any(|w| w.path == cwd)
             || self.screens.iter().any(|s| s.info.cwd == cwd)
             || self.connection.groups.iter().any(|g| {
                 g.cwd
@@ -287,14 +298,35 @@ impl Workspace {
             }
         };
         self.hosts.known = file.hosts;
-        let gone = |id: &Option<String>| {
-            id.as_deref()
-                .is_some_and(|id| !self.hosts.known.iter().any(|h| h.id == id))
-        };
-        if gone(&self.hosts.shown) || self.hosts.attempt.as_ref().is_some_and(|a| gone(&a.to)) {
-            self.host_pick(None, cx);
-        } else if first && let Some(id) = file.selected.filter(|id| self.hosts.find(id).is_some()) {
-            self.host_pick(Some(id), cx);
+        if first {
+            let ids: Vec<Option<String>> =
+                std::fs::read(self.hosts.file.with_file_name("connected-hosts.json"))
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                    .unwrap_or_else(|| vec![None, file.selected]);
+            // Keep a usable connection until at least one saved Host answers.
+            self.hosts.restore_remote_only = !ids.contains(&None);
+            for id in ids.into_iter().flatten() {
+                if self.hosts.find(&id).is_some() {
+                    self.host_pick(Some(id), cx);
+                }
+            }
+        } else {
+            let gone: Vec<_> = self
+                .hosts
+                .parked
+                .keys()
+                .chain(self.hosts.attempts.keys())
+                .chain([&self.hosts.shown])
+                .filter(|id| {
+                    id.as_deref()
+                        .is_some_and(|id| self.hosts.find(id).is_none())
+                })
+                .cloned()
+                .collect();
+            for id in gone {
+                self.host_disconnect(id, cx);
+            }
         }
         cx.notify();
     }
@@ -310,44 +342,211 @@ impl Workspace {
         change(self.hosts.memo.entry(id.to_owned()).or_default());
     }
 
-    /// Shows another Host in this window, once it answers. `None`: this computer.
+    pub fn clipboard_allowed(&self) -> bool {
+        if self.hosts.down {
+            return false;
+        }
+        let Some(endpoint) = &self.hosts.shown else {
+            return true;
+        };
+        let Some(live) = &self.connection.identity else {
+            return false;
+        };
+        known::load(&self.hosts.file)
+            .is_ok_and(|file| file.find(endpoint).is_some_and(|h| h.clipboard_for(live)))
+    }
+
+    pub fn endpoints(&self) -> Vec<Option<String>> {
+        std::iter::once(None)
+            .chain(self.hosts.known.iter().map(|h| Some(h.id.clone())))
+            .filter(|id| {
+                *id == self.hosts.shown
+                    || self.hosts.parked.contains_key(id)
+                    || self.hosts.attempts.contains_key(id)
+            })
+            .collect()
+    }
+
+    fn remember_hosts(&mut self) {
+        if self.hosts.restore_remote_only {
+            return;
+        }
+        let path = self.hosts.file.with_file_name("connected-hosts.json");
+        let bytes = serde_json::to_vec(&self.endpoints()).unwrap();
+        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+        if let Err(e) = std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, path)) {
+            self.hosts.error = Some(e.to_string());
+        }
+    }
+
+    /// All live trees contribute to the two top bar counts, even when folded.
+    pub fn attention(&self, waiting: bool) -> Vec<(u64, String)> {
+        let mut rows = Vec::new();
+        for id in self.endpoints() {
+            if !self.hosts.up(id.as_deref()) {
+                continue;
+            }
+            let (route, screens) = if id == self.hosts.shown {
+                (self.hosts.generation, &self.screens)
+            } else {
+                let view = &self.hosts.parked[&id];
+                (view.generation, &view.screens)
+            };
+            let start = rows.len();
+            for screen in screens {
+                use skiff_core::session::SessionState;
+                let s = &screen.info;
+                let wanted = if waiting {
+                    s.state == SessionState::Waiting
+                } else {
+                    s.state == SessionState::Idle && s.unread
+                };
+                if wanted {
+                    rows.push((route, s));
+                }
+            }
+            rows[start..].sort_by_key(|(_, s)| s.started_at);
+        }
+        rows.into_iter()
+            .map(|(route, s)| (route, s.id.clone()))
+            .collect()
+    }
+
+    pub fn can_disconnect(&self, id: &Option<String>) -> bool {
+        self.hosts
+            .visits
+            .iter()
+            .any(|other| other != id && self.hosts.up(other.as_deref()))
+    }
+
+    pub fn host_disconnect(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        self.hosts.restore_remote_only = false;
+        if !self.can_disconnect(&id) {
+            return;
+        }
+        if id == self.hosts.shown {
+            let next = self
+                .hosts
+                .visits
+                .iter()
+                .rev()
+                .find(|other| **other != id && self.hosts.up(other.as_deref()))
+                .unwrap()
+                .clone();
+            self.focus_host(next);
+        }
+        if let Some(mut attempt) = self.hosts.attempts.remove(&id)
+            && let Some(task) = attempt.task.take()
+        {
+            task.abort();
+        }
+        self.hosts.parked.remove(&id);
+        self.hosts.folded.remove(&id);
+        self.hosts.visits.retain(|v| *v != id);
+        self.remember_hosts();
+        cx.notify();
+    }
+
+    fn exchange(&mut self, id: Option<String>) {
+        if self.hosts.shown == id {
+            return;
+        }
+        let mut other = self.hosts.parked.remove(&id).expect("accepted Host");
+        other.exchange(self);
+        let old = std::mem::replace(&mut self.hosts.shown, id);
+        self.hosts.parked.insert(old, other);
+    }
+
+    pub fn host_route(&self, id: &Option<String>) -> Option<u64> {
+        if *id == self.hosts.shown {
+            Some(self.hosts.generation)
+        } else {
+            self.hosts.parked.get(id).map(|v| v.generation)
+        }
+    }
+
+    pub fn focus_route(&mut self, route: u64) -> bool {
+        if self.hosts.generation == route {
+            return !self.hosts.down;
+        }
+        let Some((id, _)) = self
+            .hosts
+            .parked
+            .iter()
+            .find(|(_, v)| v.generation == route)
+        else {
+            return false;
+        };
+        self.focus_host(id.clone());
+        !self.hosts.down
+    }
+
+    fn focus_host(&mut self, id: Option<String>) {
+        self.close_preview();
+        self.ctx = None;
+        self.bar = None;
+        self.palette = None;
+        self.renaming = None;
+        self.confirm = None;
+        self.dragging = None;
+        self.divider = None;
+        self.marked.clear();
+        self.zoom_badge = None;
+        self.input_focus = None;
+        self.hosts.visits.retain(|v| *v != id);
+        self.hosts.visits.push(id.clone());
+        self.exchange(id);
+        self.menu_sent.clear();
+        for s in &mut self.screens {
+            s.requested = None;
+        }
+    }
+
+    /// Scope a synchronous callback to the connection that requested it.
+    /// Never redirect a late reply to a replacement with the same endpoint.
+    pub fn with_host<T>(&mut self, route: u64, f: impl FnOnce(&mut Self) -> T) -> Option<T> {
+        if self.hosts.generation == route {
+            return Some(f(self));
+        }
+        let (id, _) = self
+            .hosts
+            .parked
+            .iter()
+            .find(|(_, v)| v.generation == route)?;
+        let shown = self.hosts.shown.clone();
+        self.exchange(id.clone());
+        self.hosts.background = true;
+        let result = f(self);
+        self.hosts.background = false;
+        self.exchange(shown);
+        Some(result)
+    }
+
     pub fn host_pick(&mut self, to: Option<String>, cx: &mut Context<Self>) {
-        if self.hosts.up(to.as_deref()) {
-            // The Host is shown: a try for another one ends.
-            self.hosts.attempt = None;
-            cx.notify();
+        if self.hosts.up(to.as_deref()) || self.hosts.attempts.contains_key(&to) {
             return;
         }
         self.hosts.tries += 1;
-        self.hosts.attempt = Some(Attempt {
-            to,
-            phase: Phase::Connecting,
-            lines: Vec::new(),
-            since: Instant::now(),
-            next: None,
-            wait: Duration::from_secs(1),
-            n: self.hosts.tries,
-            received: None,
-        });
-        self.host_try(cx);
+        self.hosts.attempts.insert(
+            to.clone(),
+            Attempt {
+                to,
+                phase: Phase::Connecting,
+                lines: Vec::new(),
+                since: Instant::now(),
+                next: None,
+                wait: Duration::from_secs(1),
+                task: None,
+                n: self.hosts.tries,
+                received: None,
+            },
+        );
+        self.host_try(self.hosts.tries, cx);
         cx.notify();
     }
 
-    /// Cancel on a Host's row: its try ends. A shown Host whose link is down
-    /// gives way to this computer.
-    pub fn host_cancel(&mut self, cx: &mut Context<Self>) {
-        let Some(a) = self.hosts.attempt.take() else {
-            return;
-        };
-        if self.hosts.down && a.to == self.hosts.shown && a.to.is_some() {
-            self.host_pick(None, cx);
-        }
-        cx.notify();
-    }
-
-    /// Try again on a failed Host.
-    pub fn host_retry(&mut self, cx: &mut Context<Self>) {
-        let Some(a) = &mut self.hosts.attempt else {
+    pub fn host_retry(&mut self, n: u64, cx: &mut Context<Self>) {
+        let Some(a) = self.hosts.attempts.values_mut().find(|a| a.n == n) else {
             return;
         };
         if a.phase != Phase::Failed {
@@ -360,19 +559,24 @@ impl Workspace {
         a.lines.clear();
         a.next = None;
         a.received = None;
-        self.host_try(cx);
+        self.host_try(self.hosts.tries, cx);
         cx.notify();
     }
 
     /// One try of the current attempt, off the window's thread.
-    fn host_try(&mut self, cx: &mut Context<Self>) {
-        let Some(a) = &self.hosts.attempt else { return };
+    fn host_try(&mut self, n: u64, cx: &mut Context<Self>) {
+        let Some(a) = self.hosts.attempts.values().find(|a| a.n == n) else {
+            return;
+        };
         let (n, to) = (a.n, a.to.clone());
         let since = a.since;
         let owner = peek::owner_id();
         let (lines, said) = async_channel::unbounded::<String>();
         let (socket, inventory, mode) = self.hosts.local.clone();
-        let host = to.as_deref().and_then(|id| self.hosts.find(id)).cloned();
+        // Re-read the pin for each try, including a retry before the file watcher ticks.
+        let host = to
+            .as_deref()
+            .and_then(|id| known::load(&self.hosts.file).ok()?.find(id).cloned());
         let known_socket = to.as_deref().and_then(|id| self.hosts.memo(id).socket);
         let (options, file) = (self.hosts.options(), self.hosts.file());
         let tried = self.rt.spawn(async move {
@@ -400,11 +604,14 @@ impl Workspace {
                 }),
             }
         });
+        if let Some(a) = self.hosts.attempts.values_mut().find(|a| a.n == n) {
+            a.task = Some(tried.abort_handle());
+        }
         // The lines of this try, as they come: "0.4 s  ssh -v devbox".
         cx.spawn(async move |this, cx| {
             while let Ok(line) = said.recv().await {
                 let alive = this.update(cx, |view, cx| {
-                    if let Some(a) = view.hosts.attempt.as_mut().filter(|a| a.n == n) {
+                    if let Some(a) = view.hosts.attempts.values_mut().find(|a| a.n == n) {
                         let at = since.elapsed().as_secs_f32();
                         a.lines.push(format!("{at:.1} s  {line}"));
                         cx.notify();
@@ -440,10 +647,40 @@ impl Workspace {
         result: Result<link::Reached, link::Failure>,
         cx: &mut Context<Self>,
     ) {
-        let Some(a) = self.hosts.attempt.as_mut().filter(|a| a.n == n) else {
+        let Some(a) = self.hosts.attempts.values_mut().find(|a| a.n == n) else {
             return;
         };
         let to = a.to.clone();
+        let result = result.and_then(|reached| {
+            if let Some(id) = &to {
+                let pin = known::load(&self.hosts.file)
+                    .ok()
+                    .and_then(|file| file.find(id)?.host_id.clone());
+                if pin.is_none()
+                    || pin.as_deref() != reached.connection.identity.as_ref().map(|h| h.as_str())
+                {
+                    return Err(link::Failure {
+                        message: "Host identity changed.".into(),
+                        received: None,
+                    });
+                }
+            }
+            let identity = &reached.connection.identity;
+            if identity.is_some()
+                && (self.hosts.shown != to && self.connection.identity == *identity
+                    || self
+                        .hosts
+                        .parked
+                        .iter()
+                        .any(|(other, v)| *other != to && v.connection.identity == *identity))
+            {
+                return Err(link::Failure {
+                    message: "This Host is already connected.".into(),
+                    received: None,
+                });
+            }
+            Ok(reached)
+        });
         match result {
             Ok(reached) => {
                 if let Some(id) = &to {
@@ -453,7 +690,7 @@ impl Workspace {
                         m.socket = socket.or(m.socket.take());
                     });
                 }
-                self.host_swap(to, reached.connection, reached.updates, cx);
+                self.host_connected(to, n, reached, cx);
             }
             Err(failure) => {
                 a.phase = Phase::Failed;
@@ -468,22 +705,13 @@ impl Workspace {
                 }
                 if self
                     .hosts
-                    .attempt
-                    .as_ref()
+                    .attempts
+                    .get(&to)
                     .is_some_and(|a| a.next.is_some())
                 {
                     cx.spawn(async move |this, cx| {
                         cx.background_executor().timer(wait).await;
-                        let _ = this.update(cx, |view, cx| {
-                            let waits = view
-                                .hosts
-                                .attempt
-                                .as_ref()
-                                .is_some_and(|a| a.n == n && a.phase == Phase::Failed);
-                            if waits {
-                                view.host_retry(cx);
-                            }
-                        });
+                        let _ = this.update(cx, |view, cx| view.host_retry(n, cx));
                     })
                     .detach();
                 }
@@ -491,97 +719,113 @@ impl Workspace {
         }
     }
 
-    /// The window moves to a Host that answered. What it showed of the Host
-    /// before goes: its sessions, its groups, its projects and its agents.
-    fn host_swap(
+    fn host_connected(
         &mut self,
         to: Option<String>,
-        mut connection: Connection,
-        updates: async_channel::Receiver<Update>,
+        generation: u64,
+        reached: link::Reached,
         cx: &mut Context<Self>,
     ) {
-        let reconnect = self.hosts.down && self.hosts.shown == to;
-        let previous = reconnect.then(|| (self.active.clone(), self.group.clone()));
-        self.hosts.generation += 1;
-        let generation = self.hosts.generation;
-        // What is open belongs to the Host the window leaves.
-        self.close_preview();
-        self.ctx = None;
-        self.renaming = None;
-        self.confirm = None;
-        self.skipper_wanted = None;
-        self.find = None;
-        self.starting.clear();
-        self.pending_group = None;
-        self.maximized = None;
-        self.group = None;
-        self.admiral_wanted = false;
-        self.just_added = None;
-        self.error = None;
-        let sessions = std::mem::take(&mut connection.sessions);
-        let groups = connection.groups.clone();
-        self.socket = match to.as_deref().and_then(|id| self.hosts.find(id)) {
-            Some(h) => match self.hosts.memo(&h.id).socket {
-                Some(socket) => format!("{}:{socket}", h.destination),
-                None => h.destination.clone(),
-            },
+        self.hosts.attempts.remove(&to);
+        self.hosts_reload(cx);
+        let link::Reached {
+            mut connection,
+            updates,
+            socket,
+        } = reached;
+        let label = match to.as_deref().and_then(|id| self.hosts.find(id)) {
+            Some(h) => socket.map_or_else(
+                || h.destination.clone(),
+                |socket| format!("{}:{socket}", h.destination),
+            ),
             None => self.hosts.local.0.display().to_string(),
         };
-        self.started = to.is_none() && self.hosts.started;
-        // The old connection closes here: its tasks end, and its forward with them.
-        self.connection = connection;
-        self.agents = None;
-        self.apply(Update::Projects(Vec::new(), Vec::new(), Vec::new()), cx);
+        let sessions = std::mem::take(&mut connection.sessions);
+        let groups = connection.groups.clone();
+        Self::listen_host(generation, updates, connection.commands.clone(), cx);
+        let shown = self.hosts.shown.clone();
+        let started = to.is_none() && self.hosts.started;
+        if self.host_route(&to).is_some() {
+            self.exchange(to.clone());
+            if self.connection.identity != connection.identity {
+                let mut fresh = views::View::new(connection, generation, label, started);
+                fresh.exchange(self);
+            } else {
+                self.connection = connection;
+                self.socket = label;
+                self.hosts.generation = generation;
+                self.hosts.down = false;
+                self.error = None;
+                self.starting.clear();
+                self.pending_group = None;
+                self.ctx = None;
+                self.confirm = None;
+                self.renaming = None;
+                self.files_reading.borrow_mut().clear();
+                self.changes_asked.borrow_mut().clear();
+            }
+        } else {
+            self.hosts.parked.insert(
+                to.clone(),
+                Box::new(views::View::new(connection, generation, label, started)),
+            );
+            self.hosts.visits.insert(0, to.clone());
+            self.exchange(to.clone());
+        }
+        self.hosts.background = shown != to;
         self.apply(Update::Sessions(sessions), cx);
         self.apply(Update::Groups(groups), cx);
-        self.active = self.screens.first().map(|s| s.info.id.clone());
-        if let Some((Some(id), group)) = previous
-            && self.find(&id).is_some()
-        {
-            self.group = group.filter(|gid| {
-                self.connection
-                    .groups
-                    .iter()
-                    .any(|g| g.id == *gid && g.layout.sessions().contains(&id))
-            });
-            self.active = Some(id);
+        if self.active.is_none() {
+            self.active = self.screens.first().map(|s| s.info.id.clone());
+            self.current = self.active.as_ref().map(|id| format!("session:{id}"));
         }
-        self.current = self.active.as_ref().map(|id| format!("session:{id}"));
-        self.selected_project = None;
-        self.hosts.shown = to.clone();
-        self.hosts.down = false;
-        self.hosts.attempt = None;
-        // Reconnecting the same Host must not change the saved selection.
-        if !reconnect {
-            let file = self.hosts.file();
-            let stored = store::update(&file, |hosts| {
-                hosts.selected = to;
-                Ok(())
-            });
-            if let Err(e) = stored {
-                self.hosts.error = Some(format!("hosts.toml: {e}"));
-            }
-            self.hosts.stamp = std::fs::read_to_string(&file).ok();
+        self.hosts.background = false;
+        self.exchange(shown);
+        if to.is_some() && std::mem::take(&mut self.hosts.restore_remote_only) {
+            self.host_disconnect(None, cx);
+        } else {
+            self.remember_hosts();
         }
-        self.settings_reread(cx);
+        cx.notify();
+    }
+
+    pub fn listen_host(
+        generation: u64,
+        updates: async_channel::Receiver<Update>,
+        refresh: async_channel::Sender<Command>,
+        cx: &mut Context<Self>,
+    ) {
         cx.spawn(async move |this, cx| {
-            while let Ok(update) = updates.recv().await {
-                let current = this.update(cx, |view, cx| {
-                    if view.hosts.generation != generation {
-                        return false;
-                    }
-                    view.apply(update, cx);
-                    cx.notify();
-                    true
+            while let Ok(first) = updates.recv().await {
+                let mut batch = vec![first];
+                while batch.len() < 512
+                    && let Ok(next) = updates.try_recv()
+                {
+                    batch.push(next);
+                }
+                let alive = this.update(cx, |view, cx| {
+                    view.with_host(generation, |v| {
+                        let mut redraw = false;
+                        for event in batch {
+                            if v.hosts.down {
+                                break;
+                            }
+                            crate::perf::add(&crate::perf::UPDATES, 1);
+                            redraw |= v.drawn(&event);
+                            v.apply(event, cx);
+                        }
+                        if redraw {
+                            crate::perf::add(&crate::perf::REDRAWS, 1);
+                            cx.notify();
+                        }
+                    })
                 });
-                if !matches!(current, Ok(true)) {
+                if !matches!(alive, Ok(Some(()))) {
                     break;
                 }
             }
         })
         .detach();
-        // Branches and worktrees change outside: read the projects again now and then.
-        let refresh = self.connection.commands.clone();
         cx.spawn(async move |_, cx| {
             loop {
                 cx.background_executor()
@@ -593,29 +837,27 @@ impl Workspace {
             }
         })
         .detach();
-        cx.notify();
     }
 
-    /// The link to the shown Host ended. The window keeps the Host and
-    /// tries it again: 1 s, then twice as long each time, up to 30 s.
     pub fn host_lost(&mut self, cx: &mut Context<Self>) {
-        let shown = self.hosts.shown.clone();
         if self.hosts.down {
             return;
         }
         self.hosts.down = true;
-        if let Some(id) = &shown {
-            self.host_note(id, |m| m.ok = Some(false));
-        }
-        self.error = Some(format!(
-            "The link to {} ended.",
-            self.host_label(shown.as_deref())
-        ));
-        // A try for another Host stays: the person picked it.
-        if self.hosts.attempt.is_none() {
-            self.host_pick(shown, cx);
-        }
-        cx.notify();
+        self.connection.retire();
+        self.starting.clear();
+        self.find = None;
+        self.pending_drop = None;
+        self.skipper_wanted = None;
+        self.admiral_wanted = false;
+        self.pending_group = None;
+        self.prompt = None;
+        self.theme_pick = None;
+        self.ctx = None;
+        self.confirm = None;
+        self.renaming = None;
+        self.error = Some(format!("The link to {} ended.", self.shown_host_name()));
+        self.host_pick(self.hosts.shown.clone(), cx);
     }
 
     /// The person accepts the identity the Host answered with: it becomes the
@@ -632,7 +874,9 @@ impl Workspace {
         match store::accept_identity(&self.hosts.file, id, &received) {
             Ok(()) => {
                 self.hosts_reload(cx);
-                self.host_retry(cx);
+                if let Some(a) = self.hosts.attempt_to(Some(id)) {
+                    self.host_retry(a.n, cx);
+                }
             }
             Err(e) => self.hosts.error = Some(e.to_string()),
         }

@@ -52,6 +52,57 @@ impl Workspace {
         }
         let dir = wt.to_owned();
         let path = dir.clone();
+        if self.remote() {
+            let Some(c) = self.connection.data.clone() else {
+                return;
+            };
+            let source = Some(c.clone());
+            let rt = self.rt.clone();
+            self.bg(
+                cx,
+                move || {
+                    rt.block_on(skiff_client::host::data::git_changes(
+                        &c,
+                        &dir.to_string_lossy(),
+                    ))
+                },
+                move |this, reply, _| {
+                    if !this.connection.same_data(&source) {
+                        return;
+                    }
+                    this.changes_asked.borrow_mut().remove(&path);
+                    let list = reply
+                        .map(|list| Changes {
+                            base: list.base,
+                            files: list
+                                .changes
+                                .into_iter()
+                                .map(|f| {
+                                    use skiff_host_api::ChangeStatus;
+                                    skiff_core::git::Change {
+                                        path: f.path,
+                                        status: match f.status {
+                                            ChangeStatus::M => 'M',
+                                            ChangeStatus::A => 'A',
+                                            ChangeStatus::D => 'D',
+                                            ChangeStatus::U => 'U',
+                                        },
+                                        added: f.added,
+                                        removed: f.removed,
+                                        committed: f.committed,
+                                    }
+                                })
+                                .collect(),
+                        })
+                        .unwrap_or(Changes {
+                            base: None,
+                            files: Vec::new(),
+                        });
+                    this.changes.insert(path, list);
+                },
+            );
+            return;
+        }
         self.bg(
             cx,
             // Not a repository, or git is missing: the worktree shows no changes.
@@ -81,6 +132,9 @@ impl Workspace {
             self.changes_open.insert(key.to_owned());
         } else {
             self.changes_open.remove(key);
+        }
+        if self.remote() {
+            return;
         }
         let mut list: Vec<&str> = self.changes_open.iter().map(String::as_str).collect();
         list.sort_unstable();

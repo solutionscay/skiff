@@ -341,8 +341,19 @@ impl Workspace {
         if self.admiral_wanted {
             return;
         }
-        // The `skiff` command here starts it on this computer's skiffd.
-        if self.local_only("The Skippers") {
+        let route = self.hosts.generation;
+        if self.remote() {
+            if let Some(c) = self.connection.data.clone().filter(|c| {
+                !c.is_closed()
+                    && c.hello()
+                        .require(&skiff_host_api::Capability::skipper_run())
+                        .is_ok()
+            }) {
+                self.admiral_wanted = true;
+                self.send(crate::daemon::Command::Admiral(c));
+            } else {
+                self.local_only("The Skippers");
+            }
             return;
         }
         if self.admiral_choice().is_none() {
@@ -361,7 +372,7 @@ impl Workspace {
                     Ok(None) => "Skiff did not start the Skiff agent".to_owned(),
                     Err(e) => format!("{e:#}"),
                 };
-                let _ = errors.try_send(message);
+                let _ = errors.try_send((route, message));
             });
             return;
         }
@@ -385,7 +396,7 @@ impl Workspace {
                 Ok(o) => String::from_utf8_lossy(&o.stderr).trim().to_owned(),
                 Err(e) => e.to_string(),
             };
-            let _ = errors.try_send(failed);
+            let _ = errors.try_send((route, failed));
         });
     }
 

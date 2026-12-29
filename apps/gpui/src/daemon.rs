@@ -17,6 +17,7 @@ use skiff_core::{
 use tokio::sync::broadcast::error::RecvError;
 
 pub enum Command {
+    Admiral(Arc<skiff_client::host::HostConnection>),
     Resize(String, u16, u16),
     /// Start a session. `split` puts it beside a pane and saves the group.
     Create(Box<SessionSpec>, Option<Placement>),
@@ -64,6 +65,11 @@ pub enum Placement {
 }
 
 pub enum Update {
+    Admiral(
+        Arc<skiff_client::host::HostConnection>,
+        Result<String, String>,
+    ),
+    Data(Option<Arc<skiff_client::host::HostConnection>>),
     Open(Box<SessionInfo>, Option<Group>),
     Event(Event),
     Groups(Vec<Group>),
@@ -94,7 +100,11 @@ pub enum Scope {
     /// A remote Host's skiffd, by its shown name. Its projects, its agent
     /// settings and its files are on that Host: no command reads or writes
     /// this computer's files for it.
-    Remote { name: String },
+    Remote {
+        name: String,
+        selection: skiff_client::host::local::HostSelection,
+        identity: skiff_host_api::HostId,
+    },
 }
 
 /// The tasks of one connection. They end with it, so nothing of a Host the
@@ -118,6 +128,8 @@ impl Tasks {
 }
 
 pub struct Connection {
+    pub identity: Option<skiff_host_api::HostId>,
+    pub data: Option<Arc<skiff_client::host::HostConnection>>,
     pub client: Arc<Client>,
     pub commands: Sender<Command>,
     pub sessions: Vec<SessionInfo>,
@@ -127,6 +139,22 @@ pub struct Connection {
     tasks: Tasks,
     /// A remote Host's selection: it holds the SSH forward open.
     _link: Option<Arc<SelectedHost>>,
+}
+
+impl Connection {
+    pub fn same_data(&self, source: &Option<Arc<skiff_client::host::HostConnection>>) -> bool {
+        match (&self.data, source) {
+            (Some(now), Some(old)) => Arc::ptr_eq(now, old) && !now.is_closed(),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    pub fn retire(&mut self) {
+        self.tasks.end();
+        self._link = None;
+        self.data = None;
+    }
 }
 
 impl Drop for Connection {
@@ -168,7 +196,11 @@ pub async fn serve(
     let mut sessions = client.list_sessions().await?;
     sessions.retain(|s| s.state != SessionState::Done);
     let groups = client.list_groups().await?;
-    let version = client.hello().await.map(|h| h.0).unwrap_or_default();
+    let info = client.daemon_info().await?;
+    let version = info.version;
+    let identity = info
+        .identity
+        .and_then(|i| skiff_host_api::HostId::try_from(i.host_id).ok());
     let (tx, updates) = async_channel::bounded(1024);
     let (commands, rx) = async_channel::unbounded();
     let followed: Followed = (Default::default(), Tasks::default());
@@ -182,6 +214,8 @@ pub async fn serve(
     tasks.spawn(catalog(client.clone(), tx.clone(), scope));
     Ok((
         Connection {
+            identity,
+            data: None,
             client,
             commands,
             sessions,
@@ -217,22 +251,93 @@ async fn catalog(client: Arc<Client>, tx: Sender<Update>, scope: Scope) {
             let _ = tx.send(Update::Error(format!("Agents: {e}"))).await;
         }
     }
-    projects(&tx, &scope).await;
+    match scope {
+        Scope::Remote {
+            selection,
+            identity,
+            ..
+        } => remote_catalog(selection, identity, tx).await,
+        local => projects(&tx, &local).await,
+    }
+}
+
+/// The data forward lives independently of terminal input. Subscribe before
+/// fetching the first snapshot so an intervening project edit is observed.
+async fn remote_catalog(
+    selection: skiff_client::host::local::HostSelection,
+    identity: skiff_host_api::HostId,
+    tx: Sender<Update>,
+) {
+    use skiff_client::host::data;
+    use std::time::Duration;
+    while !tx.is_closed() {
+        let Ok(plane) = selection.connect_data(&identity).await else {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            continue;
+        };
+        let c = plane.connection();
+        let mut events = plane.events().ok();
+        if tx.send(Update::Data(Some(c.clone()))).await.is_err() {
+            return;
+        }
+        while !c.is_closed() {
+            if let Ok(rows) = data::project_list(&c).await {
+                // Both project models share the serialized contract. A remote
+                // background path must never reach the local image loader.
+                let projects = rows
+                    .into_iter()
+                    .map(|mut p| {
+                        p.background = None;
+                        serde_json::from_value::<Project>(serde_json::to_value(p)?)
+                    })
+                    .collect::<Result<Vec<_>, serde_json::Error>>();
+                match projects {
+                    Ok(rows) => {
+                        let (closed, open) = rows.into_iter().partition(|p| p.closed);
+                        if tx
+                            .send(Update::Projects(open, Vec::new(), closed))
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Update::Error(format!("Projects: {e}"))).await;
+                    }
+                }
+            }
+            if let Ok(s) = data::skipper_settings(&c).await {
+                let _ = tx
+                    .send(Update::Names(
+                        s.name.unwrap_or_else(|| "Admiral".into()),
+                        s.skipper_name.unwrap_or_else(|| "Skipper".into()),
+                        s.agent,
+                    ))
+                    .await;
+            }
+            if c.is_closed() {
+                break;
+            }
+            let wait = Duration::from_secs(10);
+            match &mut events {
+                Some(events) => {
+                    if let Ok(Err(_)) = tokio::time::timeout(wait, events.recv()).await {
+                        break;
+                    }
+                }
+                None => tokio::time::sleep(wait).await,
+            }
+        }
+        let _ = tx.send(Update::Data(None)).await;
+    }
 }
 
 /// Reads `projects.toml` and runs git with optional locks off: no file changes.
 async fn projects(tx: &Sender<Update>, scope: &Scope) {
     let (inventory, live) = match scope {
         Scope::Local { inventory, live } => (inventory.clone(), *live),
-        // A remote Host's projects are in its own files. This client reads
-        // none of them, and it shows none of this computer's in their place.
-        Scope::Remote { .. } => {
-            let _ = tx.send(Update::Avatars(Default::default())).await;
-            let _ = tx
-                .send(Update::Projects(Vec::new(), Vec::new(), Vec::new()))
-                .await;
-            return;
-        }
+        Scope::Remote { .. } => return,
     };
     let names = tokio::task::spawn_blocking(|| {
         let cfg = skiff_core::config::load().unwrap_or_default();
@@ -387,7 +492,7 @@ async fn run(
     while let Ok(cmd) = rx.recv().await {
         // A command that reads or writes this computer's files is not for a
         // remote Host: it is refused, and nothing runs here in its place.
-        if let Scope::Remote { name } = &scope
+        if let Scope::Remote { name, .. } = &scope
             && let Some(what) = local_only(&cmd)
         {
             if let Command::Peek(_, preview) = cmd {
@@ -403,6 +508,22 @@ async fn run(
             continue;
         }
         let result = match cmd {
+            Command::Admiral(c) => {
+                use skiff_client::host::data;
+                let tx = tx.clone();
+                followed.1.spawn(async move {
+                    let result = data::skipper_open(&c, None)
+                        .await
+                        .map_err(data::message)
+                        .and_then(|opened| {
+                            opened
+                                .map(|o| skiff_client::host::restore_session(o.session).id)
+                                .ok_or_else(|| "Skiff did not start the Skiff agent".to_owned())
+                        });
+                    let _ = tx.send(Update::Admiral(c, result)).await;
+                });
+                Ok(())
+            }
             Command::Resize(id, cols, rows) => client.resize(&id, cols, rows).await,
             Command::Create(spec, split) => open(&client, &tx, &followed, *spec, split).await,
             Command::Seen(id) => client.seen(&id).await,
