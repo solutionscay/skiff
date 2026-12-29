@@ -33,7 +33,6 @@ env:
   MODE: ${{ inputs.mode }}
   RUSTUP_TOOLCHAIN: 1.101.0
   CARGO_BUILD_JOBS: 8
-  SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
 
 jobs:
   check:
@@ -64,9 +63,6 @@ jobs:
           esac
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || reject
           git merge-base --is-ancestor HEAD refs/remotes/origin/main || reject
-          if [[ "$MODE" == draft ]]; then
-            : "${SPARKLE_PUBLIC_KEY:?Missing Sparkle public key}"
-          fi
           python3 scripts/gpui/release.py check
           echo "version=${TAG#gpui-v}" >> "$GITHUB_OUTPUT"
       - name: Check release order before signing

@@ -1,10 +1,12 @@
 """Write the macOS bundle metadata and Sparkle enclosure from the same version."""
 
-import os
 import plistlib
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts/gpui"))
+from updater_key import public_key
 
 BASE = "https://github.com/solutionscay/skiff/releases/download/"
 MINIMUM = "12.0"
@@ -29,7 +31,7 @@ def info(version, mode):
     if mode == "draft":
         bundle.update(
             SUFeedURL=BASE + "gpui-channel/appcast.xml",
-            SUPublicEDKey=os.environ["SPARKLE_PUBLIC_KEY"],
+            SUPublicEDKey=public_key(),
             SUEnableAutomaticChecks=True,
             SUAutomaticallyUpdate=True,
         )

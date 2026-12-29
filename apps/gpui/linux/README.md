@@ -57,7 +57,8 @@ Only explicit publication updates the [GPUI channel](https://github.com/solution
 Keep GitHub latest, stable aliases and `latest.json` separate.
 
 Verify `latest-gpui.json.sig` (base64 Ed25519) against the exact manifest
-bytes with the trusted Sparkle public key. For a newer GPUI version, select
+bytes with the key embedded from [updater.pub](../updater.pub).
+For a newer GPUI version, select
 the matching `linux.x86_64` entry by format (`tar.gz`, `deb`, `rpm` or
 `AppImage`). Check the download from its `url` against its `sha256`.
 

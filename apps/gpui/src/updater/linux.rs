@@ -126,9 +126,14 @@ fn small(url: &str, limit: u64) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(super) fn check(key: &str, package: Package) -> Result<Option<Offer>> {
-    let key = STANDARD.decode(key.trim())?;
-    ensure!(key.len() == 32);
+pub(super) fn public_key() -> Option<[u8; 32]> {
+    let encoded = include_bytes!("../../updater.pub").as_slice();
+    let encoded = encoded.strip_suffix(b"\n").unwrap_or(encoded);
+    let encoded = encoded.strip_suffix(b"\r").unwrap_or(encoded);
+    STANDARD.decode(encoded).ok()?.try_into().ok()
+}
+
+pub(super) fn check(key: [u8; 32], package: Package) -> Result<Option<Offer>> {
     let url = format!("{RELEASES}/{MANIFEST}");
     let bytes = small(&url, 64 * 1024)?;
     let sig = small(&format!("{url}.sig"), 256)?;

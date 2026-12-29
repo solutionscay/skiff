@@ -28,5 +28,4 @@ jobs:
         env:
           TAG: ${{ github.event.release.tag_name }}
           RELEASE_ID: ${{ github.event.release.id }}
-          SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
           GH_TOKEN: ${{ github.token }}

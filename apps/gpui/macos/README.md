@@ -22,8 +22,9 @@ Only the packaging step receives the Apple secrets
 `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`,
 `APPLE_ID`, `APPLE_PASSWORD` and `APPLE_TEAM_ID`. Missing credentials stop the job.
 
-Drafts also require the repository variable `SPARKLE_PUBLIC_KEY` and the
-step secret `SPARKLE_PRIVATE_KEY` for both signing scripts. Keep the key pair stable.
+Drafts embed the public key from [updater.pub](../updater.pub) in `Info.plist`.
+Both signing scripts require the matching step secret `SPARKLE_PRIVATE_KEY`.
+Keep the key pair stable.
 The scripts fetch Sparkle 2 from the upstream release and check its SHA-256
 against the GitHub release asset digest. This trusts the upstream release.
 
@@ -43,7 +44,7 @@ explicit publication.
    lookup in an isolated account. Check cold start and reuse of the same daemon.
 2. In both modes, verify the upstream SDK layout, nested signatures,
    notarization results and tickets. Check Gatekeeper on each extracted app.
-3. In draft mode, verify the ZIP and manifest signatures against the configured public key.
+3. In draft mode, verify the ZIP and manifest signatures against the key in `updater.pub`.
    Check rejection after a byte change on disposable copies.
 4. On an isolated Mac, check a manual update and a scheduled update from a
    previous signed build. Confirm relaunch and that the Tauri app bundle stays unchanged.

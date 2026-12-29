@@ -149,9 +149,13 @@ after validation. No workflow publishes a versioned draft.
 
 ## GPUI feeds
 
-Set the GitHub Actions repository variable `SPARKLE_PUBLIC_KEY` to the public
-verification key. Configure the matching `SPARKLE_PRIVATE_KEY` as an Actions
-secret. Use signing only in trusted release jobs. Keep private keys out of
+Track the Sparkle public key in `apps/gpui/updater.pub`. Use one line of
+standard padded base64 for the 32-byte Ed25519 public key. Linux embeds it
+at compile time. Mac drafts embed it in `Info.plist`. Promotion verifies both
+signatures with the copy on `main`. Keep the key stable across releases.
+
+Configure the matching `SPARKLE_PRIVATE_KEY` as an Actions secret.
+Use signing only in trusted release jobs. Keep private keys out of
 commands, build artifacts and logs.
 
 Verify the four `skiff-gpui-X.Y.Z-linux-x86_64` packages (`.tar.gz`, `.deb`,

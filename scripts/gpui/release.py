@@ -10,6 +10,8 @@ import sys
 import tomllib
 import xml.etree.ElementTree as ET
 
+from updater_key import public_key
+
 REPO = "solutionscay/skiff"
 BASE = f"https://github.com/{REPO}/releases/download/"
 CHANNEL = "gpui-channel"
@@ -45,6 +47,7 @@ def check_ref(promoting=False):
     number(VERSION)
     sha = os.environ["GITHUB_SHA"]
     if promoting or os.environ["MODE"] == "draft":
+        public_key()
         subprocess.run(["git", "merge-base", "--is-ancestor", sha,
                         "refs/remotes/origin/main"], check=True)
         ref = "refs/tags/" + TAG
@@ -89,7 +92,7 @@ def unique(pairs):
 def verify(path, signature):
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-    key = base64.b64decode(os.environ["SPARKLE_PUBLIC_KEY"], validate=True)
+    key = base64.b64decode(public_key())
     Ed25519PublicKey.from_public_bytes(key).verify(
         base64.b64decode(signature, validate=True), path.read_bytes())
 
@@ -189,6 +192,7 @@ def main(command, directory="dist"):
     if command == "check":
         check_ref()
     elif command == "preflight":
+        public_key()
         releases(False)
     elif command in ("manifest", "check-linux"):
         names = {LINUX + ext for ext in FORMATS}

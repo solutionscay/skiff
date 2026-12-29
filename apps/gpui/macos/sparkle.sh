@@ -5,9 +5,11 @@ fail() {
 }
 
 require_sparkle() {
-    [[ -n ${SPARKLE_PUBLIC_KEY:-} && -n ${SPARKLE_PRIVATE_KEY:-} ]] ||
-        fail "Both Sparkle keys are required"
+    [[ -n ${SPARKLE_PRIVATE_KEY:-} ]] || fail "Missing Sparkle private key"
     export -n SPARKLE_PRIVATE_KEY
+    local key
+    key=$(python3 "$here/../../../scripts/gpui/updater_key.py") || fail "Invalid updater key"
+    readonly updater_key="$key"
 }
 
 fetch_sparkle() {
@@ -40,7 +42,7 @@ sign_file() {
         "$work/sdk/bin/sign_update" --ed-key-file - -p "$1" 2>/dev/null) ||
         fail "Sparkle signing failed"
     [[ $signature =~ ^[A-Za-z0-9+/]{86}==$ ]] || fail "Invalid Sparkle signature"
-    xcrun swift "$here/verify.swift" "$1" "$signature" >/dev/null 2>&1 ||
+    xcrun swift "$here/verify.swift" "$1" "$signature" "$updater_key" >/dev/null 2>&1 ||
         fail "Sparkle signature does not verify"
     printf '%s' "$signature"
 }

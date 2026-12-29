@@ -164,7 +164,6 @@ jobs:
     env:
       MODE: draft
       TAG: ${{ needs.route.outputs.gpui }}
-      SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write

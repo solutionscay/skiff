@@ -143,8 +143,7 @@ impl Workspace {
             self.updater.state = State::Off("gpui.development");
         } else if !cfg!(target_arch = "x86_64") {
             self.updater.state = State::Off("gpui.unsupportedPackage");
-        } else if let Some(key) = option_env!("SPARKLE_PUBLIC_KEY").filter(|k| !k.trim().is_empty())
-        {
+        } else if let Some(key) = linux::public_key() {
             self.update_job(State::Checking, cx, move || {
                 let Ok(package) = Package::installed() else {
                     return State::Off("gpui.unsupportedPackage");
