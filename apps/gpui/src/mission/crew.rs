@@ -400,7 +400,7 @@ impl Workspace {
     // ---- Cards ----
 
     /// An agent's little terminal: the head in the project's tint, then what it is on and its state.
-    fn tile_el(&self, tile: &Tile, r: Rect, line: bool, lit: bool, z: f32) -> AnyElement {
+    fn tile_el(&self, id: &str, tile: &Tile, r: Rect, line: bool, lit: bool, z: f32) -> AnyElement {
         let t = self.tokens;
         let sel = self.sel();
         let (border, ground, head, name) = match tile.kind {
@@ -425,7 +425,11 @@ impl Workspace {
             Kind::Working => (
                 if lit { t.text_3 } else { t.rule_strong },
                 if lit { sel } else { t.bg },
-                if lit && line { sel } else { Self::blend(tile.pc, 13., t.bg_panel) },
+                if lit && line {
+                    sel
+                } else {
+                    Self::blend(tile.pc, 13., t.bg_panel)
+                },
                 t.text,
             ),
         };
@@ -453,7 +457,11 @@ impl Workspace {
                     .min_w_0()
                     .truncate()
                     .text_size(px(13. * z))
-                    .font_weight(if quiet { FontWeight::MEDIUM } else { FontWeight::SEMIBOLD })
+                    .font_weight(if quiet {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::SEMIBOLD
+                    })
                     .text_color(rgb(name))
                     .child(tile.name.clone()),
             )
@@ -471,7 +479,9 @@ impl Workspace {
                         )
                     })
             });
-        div()
+        let tile_box = div()
+            .id(SharedString::from(format!("mission-tile:{id}")))
+            .cursor_pointer()
             .absolute()
             .left(px(r.x * z))
             .top(px(r.y * z))
@@ -508,15 +518,22 @@ impl Workspace {
                         })
                         .child(self.state_line(&tile.state, z)),
                 )
-            })
-            .into_any_element()
+            });
+        self.tip(
+            tile_box,
+            super::join(&[&tile.name, &tile.state.word, &tile.state.notes, &tile.work]),
+        )
+        .into_any_element()
     }
 
     /// Admiral's or a Skipper's lines: no box, the text on the ground.
     fn crew_el(&self, f: &Face, r: Rect, face: Rect, lit: bool, z: f32) -> AnyElement {
         let t = self.tokens;
-        let (title_px, title_lh, work_px, work_lh) =
-            if f.coordinator { (22., 28., 14., 20.) } else { (16., 21., 13., 18.) };
+        let (title_px, title_lh, work_px, work_lh) = if f.coordinator {
+            (22., 28., 14., 20.)
+        } else {
+            (16., 21., 13., 18.)
+        };
         let badge = div()
             .flex()
             .items_center()
@@ -568,7 +585,11 @@ impl Workspace {
                 d.truncate().child(f.work.clone())
             }
         });
-        let (inline, foot) = if f.coordinator { (Some(badge), None) } else { (None, Some(badge)) };
+        let (inline, foot) = if f.coordinator {
+            (Some(badge), None)
+        } else {
+            (None, Some(badge))
+        };
         let text = div()
             .flex()
             .flex_col()
@@ -578,6 +599,8 @@ impl Workspace {
             .children(work)
             .child(self.state_line(&f.state, z));
         let card = div()
+            .id(SharedString::from(format!("mission-crew:{:?}", f.scope)))
+            .cursor_pointer()
             .absolute()
             .left(px(r.x * z))
             .top(px(r.y * z))
@@ -585,6 +608,7 @@ impl Workspace {
             .h(px(r.h * z))
             .when(lit, |d| d.bg(rgb(self.sel())))
             .when(f.dim && !lit, |d| d.opacity(0.35));
+        let card = self.tip(card, super::join(&[&f.title, &f.state.word, &f.state.notes, &f.work]));
         if f.coordinator {
             card.flex()
                 .items_center()
@@ -601,11 +625,7 @@ impl Workspace {
                     .w(px((r.w - 6.).max(40.) * z)),
             )
             // The model's icon and the number stand at the foot of the face.
-            .children(foot.map(|b| {
-                b.absolute()
-                    .left(px((8. + face.w) * z))
-                    .top(px((face.h - 12.) * z))
-            }))
+            .children(foot.map(|b| b.absolute().left(px((8. + face.w) * z)).top(px((face.h - 12.) * z))))
             .into_any_element()
         }
     }
@@ -832,7 +852,7 @@ impl Workspace {
         }
         for (id, r) in &p.cards {
             if let Some(tile) = f.tiles.get(id) {
-                world = world.child(self.tile_el(tile, *r, p.folded.contains(id), lit == Some(id.as_str()), z));
+                world = world.child(self.tile_el(id, tile, *r, p.folded.contains(id), lit == Some(id.as_str()), z));
             }
         }
         // A plan: a caption above its cards. It has no pane, so it does not light.
@@ -857,6 +877,7 @@ impl Workspace {
         }
 
         let cell = mi.canvas.clone();
+        let view = cx.entity();
         let panning = mi.pan.as_ref().is_some_and(|p| p.moved);
         div()
             .id("mission-canvas")
@@ -873,6 +894,20 @@ impl Workspace {
                 canvas(
                     |_, _, _| (),
                     move |bounds, _, window, _| {
+                        let view = view.clone();
+                        let area = cell.clone();
+                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                            if phase == gpui::DispatchPhase::Capture
+                                && event.dragging()
+                                && !area.get().contains(&event.position)
+                            {
+                                view.update(cx, |this, cx| {
+                                    if this.mission.pan.is_some() {
+                                        this.mission_drag(event.position, true, cx)
+                                    }
+                                });
+                            }
+                        });
                         if cell.get() != bounds {
                             cell.set(bounds);
                             window.refresh();
@@ -897,6 +932,14 @@ impl Workspace {
                 cx.listener(|this, _, _, cx| {
                     this.mission_release(cx);
                     cx.notify();
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.mission.pan.take().is_some() {
+                        cx.notify();
+                    }
                 }),
             )
             .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
@@ -1349,20 +1392,46 @@ impl Workspace {
         let focused = self.input_focused(FIELD);
         let tab = |id: &'static str, word: &'static str, which: Which, cx: &Context<Self>| {
             let on = self.mission.which == which;
+            let color = if on { t.text } else { t.text_3 };
+            let shape = match which {
+                Which::Crew => {
+                    r#"<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/><circle cx="9" cy="7" r="4"/>"#
+                }
+                Which::Recorder => r#"<path d="M10 6h8M12 16h6M3 3v16a2 2 0 0 0 2 2h16M8 11h7"/>"#,
+            };
+            let source = format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#{color:06x}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{shape}</svg>"##
+            );
+            let icon = std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Svg, source.into_bytes()));
+            let width = text_w(window, word, 13., FontWeight::SEMIBOLD, false).ceil() + 42.;
             div()
                 .id(id)
-                .h(px(28.))
+                .group(id)
+                .h_full()
                 .flex_none()
                 .flex()
                 .items_center()
-                .px(px(12.))
-                .rounded(px(6.))
-                .text_size(px(13.))
-                .text_color(rgb(if on { t.text } else { t.text_3 }))
+                .px(px(2.))
                 .cursor_pointer()
-                .when(on, |d| d.bg(t.btn_fill()).font_weight(FontWeight::SEMIBOLD))
-                .when(!on, |d| d.hover(|s| s.bg(t.btn_fill()).text_color(rgb(t.text))))
-                .child(word)
+                .child(
+                    div()
+                        .id("fill")
+                        .w(px(width))
+                        .h(px(28.))
+                        .rounded(px(6.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(6.))
+                        .text_size(px(13.))
+                        .text_color(rgb(color))
+                        .when(on, |d| d.bg(rgba_of(t.text, 0.10)).font_weight(FontWeight::SEMIBOLD))
+                        .when(!on, |d| {
+                            d.group_hover(id, |s| s.bg(t.btn_fill()).text_color(rgb(t.text)))
+                        })
+                        .child(img(icon).size(px(16.)).flex_none())
+                        .child(word),
+                )
                 // The keys stay where they are: on the board or in the search.
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -1383,7 +1452,11 @@ impl Workspace {
             .cursor_text()
             .child(self.input_el(
                 FIELD,
-                Look { mono: false, size: 13., medium: false },
+                Look {
+                    mono: false,
+                    size: 13.,
+                    medium: false,
+                },
                 t.text,
                 "Search sessions",
                 window,
@@ -1396,15 +1469,12 @@ impl Workspace {
                     cx.notify();
                 }
             }));
-        let field = self.tip(
-            field,
-            format!("Search sessions: {}", crate::keys::label_of("palette")),
-        );
+        let field = self.tip(field, format!("Search sessions: {}", crate::keys::label_of("palette")));
         div()
             .h_full()
-            .flex_1()
-            .min_w_0()
-            .max_w(px(560.))
+            .w(px(560.))
+            .flex_shrink(1.)
+            .min_w(px(260.))
             .ml(px((width / 2. - 280. - 356.).max(0.)))
             .flex()
             .items_center()
@@ -1415,7 +1485,7 @@ impl Workspace {
                     .flex_none()
                     .flex()
                     .items_center()
-                    .gap(px(2.))
+                    .h_full()
                     .child(tab("mission-view-crew", "Crew", Which::Crew, cx))
                     .child(tab("mission-view-recorder", "Recorder", Which::Recorder, cx)),
             )

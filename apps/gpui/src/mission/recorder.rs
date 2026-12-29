@@ -11,25 +11,25 @@
 //! The name column stays in place; the timeline shows the window. A window
 //! that ends at now follows at a fixed scale. The window's length is kept
 //! for the next open.
-//!
-//! Here so far: the lanes, their state bars, the axis, the now line, the
-//! window's keys and wheel, the lit lane and its pane. The navigator strip
-//! over the axis, the ledger's task blocks with their send lines, and the
-//! sums under a head are not here yet.
+mod navigator;
+mod tasks;
+use navigator::{Drag, Strip, duration};
+use skiff_client::ledger::{self, Row};
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
     path::PathBuf,
     rc::Rc,
 };
+use tasks::{Mark, Tone};
 
 use gpui::{
-    AnyElement, Bounds, Context, FontWeight, MouseButton, Pixels, ScrollHandle, ScrollEvent,
+    AnyElement, Bounds, Context, FontWeight, MouseButton, Pixels, ScrollEvent, ScrollHandle,
     SharedString, Window, canvas, div, prelude::*, px, rgb, svg,
 };
 use skiff_core::session::{SessionInfo, SessionState};
 
-use super::{Which, layout::BoardCommand, layout::Dir, now_ms};
+use super::{layout::BoardCommand, layout::Dir, now_ms};
 use crate::{Workspace, face::motion::Life, icons, theme::mix};
 
 const SEC: f64 = 1000.;
@@ -79,7 +79,11 @@ impl Win {
 
     /// "The last N", following.
     fn last(len: f64, now: f64, reach: f64) -> Win {
-        Win { len: clamp_len(len, now, reach), at: now, follow: true }
+        Win {
+            len: clamp_len(len, now, reach),
+            at: now,
+            follow: true,
+        }
     }
 
     /// A window after a move: an end at now, past it, or within 10% of the
@@ -89,24 +93,45 @@ impl Win {
         let len = clamp_len(self.len, now, reach);
         let at = self.at.max(reach + len).min(now);
         if at >= now || (!back && at >= now - 0.1 * len) {
-            Win { len, at: now, follow: true }
+            Win {
+                len,
+                at: now,
+                follow: true,
+            }
         } else {
-            Win { len, at, follow: false }
+            Win {
+                len,
+                at,
+                follow: false,
+            }
         }
     }
 
     fn pan(self, ms: f64, now: f64, reach: f64) -> Win {
         let at = if self.follow { now } else { self.at };
-        Win { at: at + ms, ..self }.settle(now, reach, ms < 0.)
+        Win {
+            at: at + ms,
+            ..self
+        }
+        .settle(now, reach, ms < 0.)
     }
 
     /// The window `f` times as long. A following window keeps following; another keeps its middle.
     fn zoom(self, f: f64, now: f64, reach: f64) -> Win {
         let len = clamp_len(self.len * f, now, reach);
         if self.follow {
-            return Win { len, at: now, follow: true };
+            return Win {
+                len,
+                at: now,
+                follow: true,
+            };
         }
-        Win { len, at: self.at + (len - self.len) / 2., follow: false }.settle(now, reach, false)
+        Win {
+            len,
+            at: self.at + (len - self.len) / 2.,
+            follow: false,
+        }
+        .settle(now, reach, false)
     }
 }
 
@@ -122,7 +147,11 @@ fn tick_step(span: f64) -> f64 {
             return s;
         }
     }
-    if span / 6. / HOUR <= 8. { 6. * HOUR } else { (span / DAY / 8.).ceil() * DAY }
+    if span / 6. / HOUR <= 8. {
+        6. * HOUR
+    } else {
+        (span / DAY / 8.).ceil() * DAY
+    }
 }
 
 /// A bar's least width in px: 4 at 1 h or less, 8 at 4 h or more.
@@ -155,16 +184,25 @@ fn axis_label(at: f64, step: f64, first: bool) -> String {
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
     let date = format!("{} {}", MONTHS[(tm.tm_mon as usize).min(11)], tm.tm_mday);
-    if step >= DAY {
+    if step >= DAY || (tm.tm_hour == 0 && tm.tm_min == 0 && tm.tm_sec == 0) {
         return date;
     }
-    let time = if step < MIN {
-        format!("{:02}:{:02}:{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec)
+    let mut time = super::clock_time(at as u64);
+    if crate::timeset::hour12() {
+        if step >= MIN && tm.tm_min == 0 {
+            time = time.replace(":00", "")
+        } else {
+            time.truncate(time.find(' ').unwrap_or(time.len()));
+        }
+    }
+    if step < MIN {
+        time.push_str(&format!(":{:02}", tm.tm_sec))
+    }
+    if first {
+        format!("{date} {time}")
     } else {
-        super::clock_time(at as u64)
-    };
-    let midnight = tm.tm_hour == 0 && tm.tm_min == 0 && tm.tm_sec == 0;
-    if midnight || (first && step >= HOUR) { format!("{date} {time}") } else { time }
+        time
+    }
 }
 
 /// A state a bar draws.
@@ -194,6 +232,8 @@ fn same(a: &Pt, b: &Pt) -> bool {
 #[derive(Clone, Debug)]
 struct Run {
     key: String,
+    /// The ledger addresses this generation even before the log arrives.
+    generation: f64,
     id: String,
     start: f64,
     end: Option<f64>,
@@ -228,6 +268,7 @@ pub struct Lane {
     live: Option<String>,
     /// The scope has a Skipper in the data, so the head shows a face.
     face: bool,
+    tasked: bool,
 }
 
 /// One session of the log.
@@ -257,6 +298,8 @@ pub struct Log {
     rows: Vec<LogRow>,
     /// The log's retention in days. 0: all rows stay.
     days: f64,
+    tasks: Vec<Row>,
+    results: HashSet<String>,
 }
 
 /// Reads skiffd's session log for `[from, to]`: the sessions that overlap
@@ -267,9 +310,11 @@ fn read_log(file: PathBuf, from: f64, to: f64) -> Result<Option<Log>, String> {
         return Ok(None);
     }
     let fail = |e: rusqlite::Error| e.to_string();
-    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let flags =
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let db = rusqlite::Connection::open_with_flags(&file, flags).map_err(fail)?;
-    db.busy_timeout(std::time::Duration::from_secs(2)).map_err(fail)?;
+    db.busy_timeout(std::time::Duration::from_secs(2))
+        .map_err(fail)?;
     let (a, b) = (from as i64, to as i64);
     let mut q = db
         .prepare(
@@ -304,16 +349,20 @@ fn read_log(file: PathBuf, from: f64, to: f64) -> Result<Option<Log>, String> {
     // The newest rows of the window, then oldest first.
     let mut q = db
         .prepare(&format!(
-            "SELECT session, at, state, cause, msg FROM transitions \
+            "SELECT session, at, state, coalesce(kind,cause), msg FROM transitions \
              WHERE at >= ?1 AND at <= ?2 ORDER BY at DESC LIMIT {READ_MAX}"
         ))
         .map_err(fail)?;
-    let mut rows: Vec<LogRow> = q.query_map([a, b], row).map_err(fail)?.filter_map(Result::ok).collect();
+    let mut rows: Vec<LogRow> = q
+        .query_map([a, b], row)
+        .map_err(fail)?
+        .filter_map(Result::ok)
+        .collect();
     rows.reverse();
     // Each session's state at the window's start: its last row before it.
     let mut q = db
         .prepare(
-            "SELECT session, at, state, cause, msg FROM transitions \
+            "SELECT session, at, state, coalesce(kind,cause), msg FROM transitions \
              WHERE session = ?1 AND at < ?2 ORDER BY at DESC LIMIT 1",
         )
         .map_err(fail)?;
@@ -330,15 +379,52 @@ fn read_log(file: PathBuf, from: f64, to: f64) -> Result<Option<Log>, String> {
     before.sort_by(|x, y| x.at.total_cmp(&y.at));
     before.extend(rows);
     let days = skiff_core::config::load().map_or(LOG_DAYS, |c| f64::from(c.sessions.log_days()));
-    Ok(Some(Log { from, to, sessions, rows: before, days }))
+    let ledger_path = ledger::path().map_err(|e| e.to_string())?;
+    let mut tasks =
+        ledger::span(&ledger_path, from as u64, to as u64, 4000).map_err(|e| e.to_string())?;
+    ledger::mark_live(&skiff_core::state::socket(), None, &mut tasks);
+    let home = dirs::home_dir();
+    let results = tasks
+        .iter()
+        .filter(|r| {
+            r.result_path.as_ref().is_some_and(|path| {
+                ledger::result_file(&ledger_path, path, home.as_deref()).is_ok()
+            })
+        })
+        .map(|r| r.uid.clone())
+        .collect();
+    Ok(Some(Log {
+        from,
+        to,
+        sessions,
+        rows: before,
+        days,
+        tasks,
+        results,
+    }))
 }
 
 pub struct Recorder {
     win: Win,
-    /// The lit lane's key.
+    strip: Strip,
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+    drag: Option<Drag>,
+    suppress_click: bool,
+    show_quiet: bool,
+    quiet: usize,
+    sweep: f64,
+    built: f64,
+    last_size: (Pixels, Pixels),
+    marks: Vec<Mark>,
+    stops: Vec<(String, String)>,
+    sums: HashMap<String, String>,
+    columns: Vec<(f64, [usize; 3])>,
+    slice: f64,
+    /// A lane key or the key of a task on that lane.
     lit: Option<String>,
     /// The session the board opened on, for the first light.
     focus: Option<String>,
+    first_draw: bool,
     /// When the view opened: with no log, a lane starts there.
     opened: f64,
     /// The states the open view saw, by run key.
@@ -359,9 +445,28 @@ pub struct Recorder {
 impl Recorder {
     pub fn new() -> Self {
         Self {
-            win: Win { len: HOUR, at: 0., follow: true },
+            strip: Strip::default(),
+            bounds: Default::default(),
+            drag: None,
+            suppress_click: false,
+            show_quiet: false,
+            quiet: 0,
+            sweep: 0.,
+            built: 0.,
+            last_size: Default::default(),
+            marks: Vec::new(),
+            stops: Vec::new(),
+            sums: HashMap::new(),
+            columns: Vec::new(),
+            slice: MIN,
+            win: Win {
+                len: HOUR,
+                at: 0.,
+                follow: true,
+            },
             lit: None,
             focus: None,
+            first_draw: true,
             opened: 0.,
             seen: HashMap::new(),
             log: None,
@@ -378,10 +483,19 @@ impl Recorder {
     /// The view shows, following. `focus`: the session to light.
     pub fn opened(&mut self, focus: Option<String>) {
         let now = now_ms() as f64;
-        let kept = crate::store::get(LEN_KEY).and_then(|v| v.parse::<f64>().ok()).unwrap_or(HOUR);
+        let kept = crate::store::get(LEN_KEY)
+            .and_then(|v| v.parse::<f64>().ok())
+            .unwrap_or(HOUR);
         self.win = Win::last(kept, now, now - LOG_DAYS * DAY);
+        self.reset_nav();
+        self.lanes.clear();
+        self.none = false;
+        self.error = None;
         self.opened = now;
         self.focus = focus;
+        self.first_draw = true;
+        self.stops.clear();
+        self.suppress_click = false;
         self.lit = None;
         self.seen.clear();
         self.log = None;
@@ -393,7 +507,11 @@ impl Recorder {
         match self.log.as_ref().map(|l| l.days) {
             Some(d) if d > 0. => now - d * DAY,
             Some(_) => {
-                let oldest = self.log.as_ref().and_then(|l| l.sessions.first()).map_or(now, |s| s.started);
+                let oldest = self
+                    .log
+                    .as_ref()
+                    .and_then(|l| l.sessions.first())
+                    .map_or(now, |s| s.started);
                 oldest.min(now - LOG_DAYS * DAY)
             }
             None => now - LOG_DAYS * DAY,
@@ -401,6 +519,7 @@ impl Recorder {
     }
 
     fn set_win(&mut self, w: Win) {
+        self.sweep = 0.;
         self.win = w;
         crate::store::set(LEN_KEY, Some(&format!("{}", w.len.round())));
     }
@@ -416,7 +535,9 @@ fn shell_now(s: &SessionInfo) -> bool {
         return false;
     }
     s.agent_exit.is_some()
-        || s.was.as_ref().is_some_and(|w| s.foreground_program.as_deref() != Some(w.agent.as_str()))
+        || s.was
+            .as_ref()
+            .is_some_and(|w| s.foreground_program.as_deref() != Some(w.agent.as_str()))
 }
 
 /// A live session's state as a point at `at`.
@@ -434,7 +555,9 @@ fn live_point(s: &SessionInfo, at: f64) -> Pt {
         state,
         cause: match state {
             Some(St::Waiting) => s.waiting_cause.clone(),
-            Some(St::Working) if s.program_status.as_ref().is_some_and(|p| p.stalled) => Some("stalled".into()),
+            Some(St::Working) if s.program_status.as_ref().is_some_and(|p| p.stalled) => {
+                Some("stalled".into())
+            }
             _ => None,
         },
         msg: if state == Some(St::Waiting) && report {
@@ -450,6 +573,7 @@ struct Seg {
     x0: f32,
     x1: f32,
     state: St,
+    wait: Option<String>,
     stalled: bool,
     /// It runs to now.
     now: bool,
@@ -458,7 +582,14 @@ struct Seg {
 /// A session's bar at the window's scale. `tw`: the timeline's width in px.
 /// The bar starts at the session's start and ends at its exit, else at now.
 /// A span narrower than 1 px merges into its neighbor; a wait keeps 2 px.
-fn bar_of(r: &Run, start: f64, end: f64, now: f64, tw: f32, least: f32) -> Option<(f32, f32, Vec<Seg>)> {
+fn bar_of(
+    r: &Run,
+    start: f64,
+    end: f64,
+    now: f64,
+    tw: f32,
+    least: f32,
+) -> Option<(f32, f32, Vec<Seg>)> {
     let stop = r.end.unwrap_or(now);
     let k = f64::from(tw) / (end - start).max(1.);
     let x = |ms: f64| ((ms - start) * k) as f32;
@@ -476,6 +607,15 @@ fn bar_of(r: &Run, start: f64, end: f64, now: f64, tw: f32, least: f32) -> Optio
             x0: clip(x(a)),
             x1: clip(x(b)),
             state: p.and_then(|p| p.state).unwrap_or(St::Idle),
+            wait: p.filter(|p| p.state == Some(St::Waiting)).map(|p| {
+                let cause = p.cause.as_deref().unwrap_or("waiting");
+                let word = match (cause, p.msg.as_deref()) {
+                    ("report", msg) => msg.unwrap_or("waiting").to_owned(),
+                    (_, Some(msg)) => format!("{cause}: {msg}"),
+                    _ => cause.to_owned(),
+                };
+                format!("{}  {word}", duration(b - a))
+            }),
             stalled: p.is_some_and(|p| p.cause.as_deref() == Some("stalled")),
             now: r.end.is_none() && b >= stop,
         });
@@ -496,7 +636,9 @@ fn bar_of(r: &Run, start: f64, end: f64, now: f64, tw: f32, least: f32) -> Optio
     for s in raw {
         match segs.last_mut() {
             Some(prev) if s.state != St::Waiting && s.x1 - s.x0 < 1. => prev.x1 = prev.x1.max(s.x1),
-            Some(prev) if prev.state == s.state && prev.stalled == s.stalled && s.state != St::Waiting => {
+            Some(prev)
+                if prev.state == s.state && prev.stalled == s.stalled && s.state != St::Waiting =>
+            {
                 prev.x1 = s.x1;
                 prev.now = s.now;
             }
@@ -517,7 +659,11 @@ fn bar_of(r: &Run, start: f64, end: f64, now: f64, tw: f32, least: f32) -> Optio
 impl Workspace {
     /// The heads in the tree's order: Admiral, each fleet with its projects, the other projects.
     fn recorder_groups(&self) -> Vec<(String, LaneKind, String)> {
-        let mut out = vec![("grand".to_owned(), LaneKind::Admiral, self.main_name.clone())];
+        let mut out = vec![(
+            "grand".to_owned(),
+            LaneKind::Admiral,
+            self.main_name.clone(),
+        )];
         let mut fleets: Vec<&str> = Vec::new();
         for p in self.projects.iter().filter(|p| self.shows(p)) {
             if let Some(f) = p.fleet.as_deref()
@@ -528,11 +674,19 @@ impl Workspace {
         }
         for f in fleets {
             out.push((format!("fleet:{f}"), LaneKind::Fleet, f.to_owned()));
-            for p in self.projects.iter().filter(|p| self.shows(p) && p.fleet.as_deref() == Some(f)) {
+            for p in self
+                .projects
+                .iter()
+                .filter(|p| self.shows(p) && p.fleet.as_deref() == Some(f))
+            {
                 out.push((p.name.clone(), LaneKind::Project, p.name.clone()));
             }
         }
-        for p in self.projects.iter().filter(|p| self.shows(p) && p.fleet.is_none()) {
+        for p in self
+            .projects
+            .iter()
+            .filter(|p| self.shows(p) && p.fleet.is_none())
+        {
             out.push((p.name.clone(), LaneKind::Project, p.name.clone()));
         }
         out
@@ -541,7 +695,7 @@ impl Workspace {
     /// Every lane the data can show, in the tree's order: a head for each
     /// group, a lane for each Skipper scope with its sessions one after the
     /// other, and one for each worker agent session. A plain shell gets none.
-    fn build_lanes(&self) -> Vec<Lane> {
+    fn build_lanes(&self, rows: &[Row]) -> Vec<Lane> {
         struct Info {
             run: Run,
             actor: Option<String>,
@@ -557,7 +711,15 @@ impl Workspace {
             let key = run_key(&s.id, s.started);
             by_key.insert(key.clone(), infos.len());
             infos.push(Info {
-                run: Run { key, id: s.id.clone(), start: s.started, end: s.ended, lost: false, points: Vec::new() },
+                run: Run {
+                    key,
+                    id: s.id.clone(),
+                    generation: s.started,
+                    start: s.started,
+                    end: s.ended,
+                    lost: false,
+                    points: Vec::new(),
+                },
                 actor: s.actor.clone(),
                 agent: s.agent.clone(),
                 name: s.name.clone(),
@@ -566,14 +728,15 @@ impl Workspace {
             });
         }
         // A transition belongs to the session with its id and the newest start at or before it.
+        let mut starts: HashMap<&str, Vec<(f64, usize)>> = HashMap::new();
+        for (i, s) in rec.log.iter().flat_map(|l| &l.sessions).enumerate() {
+            starts.entry(&s.id).or_default().push((s.started, i));
+        }
         for tr in rec.log.iter().flat_map(|l| &l.rows) {
-            let Some(i) = infos
-                .iter()
-                .enumerate()
-                .filter(|(_, x)| x.run.id == tr.session && x.run.start <= tr.at)
-                .max_by(|a, b| a.1.run.start.total_cmp(&b.1.run.start))
-                .map(|(i, _)| i)
-            else {
+            let Some(list) = starts.get(tr.session.as_str()) else {
+                continue;
+            };
+            let Some(&(_, i)) = list.iter().rev().find(|(start, _)| *start <= tr.at) else {
                 continue;
             };
             let run = &mut infos[i].run;
@@ -589,7 +752,12 @@ impl Workspace {
                 "shell" => St::Shell,
                 _ => continue,
             };
-            run.points.push(Pt { at: tr.at, state: Some(state), cause: tr.cause.clone(), msg: tr.msg.clone() });
+            run.points.push(Pt {
+                at: tr.at,
+                state: Some(state),
+                cause: tr.cause.clone(),
+                msg: tr.msg.clone(),
+            });
         }
         let has_log = rec.log.is_some();
         for (si, sc) in self.screens.iter().enumerate() {
@@ -597,9 +765,21 @@ impl Workspace {
             let key = run_key(&s.id, s.started_at as f64);
             let i = *by_key.entry(key.clone()).or_insert_with(|| {
                 // With no log, the view knows a session's states from the time it opened.
-                let start = if has_log { s.started_at as f64 } else { (s.started_at as f64).max(rec.opened) };
+                let start = if has_log {
+                    s.started_at as f64
+                } else {
+                    (s.started_at as f64).max(rec.opened)
+                };
                 infos.push(Info {
-                    run: Run { key, id: s.id.clone(), start, end: None, lost: false, points: Vec::new() },
+                    run: Run {
+                        key,
+                        id: s.id.clone(),
+                        generation: s.started_at as f64,
+                        start,
+                        end: None,
+                        lost: false,
+                        points: Vec::new(),
+                    },
                     actor: None,
                     agent: None,
                     name: None,
@@ -621,8 +801,15 @@ impl Workspace {
         // The states the open view saw stand where the log does not hold
         // them yet: skiffd holds and batches its writes.
         for info in &mut infos {
-            let Some(obs) = rec.seen.get(&info.run.key) else { continue };
-            let last_log = info.run.points.last().map(|p| p.at).unwrap_or(f64::NEG_INFINITY);
+            let Some(obs) = rec.seen.get(&info.run.key) else {
+                continue;
+            };
+            let last_log = info
+                .run
+                .points
+                .last()
+                .map(|p| p.at)
+                .unwrap_or(f64::NEG_INFINITY);
             for p in obs {
                 if p.state.is_none() {
                     info.run.end.get_or_insert(p.at);
@@ -638,14 +825,22 @@ impl Workspace {
             if let Some(p) = obs.last().filter(|p| p.state.is_some())
                 && info.run.points.last().is_none_or(|l| !same(l, p))
             {
-                info.run.points.push(Pt { at: p.at.max(last_log), ..p.clone() });
+                info.run.points.push(Pt {
+                    at: p.at.max(last_log),
+                    ..p.clone()
+                });
             }
             info.run.points.sort_by(|a, b| a.at.total_cmp(&b.at));
         }
 
         let groups = self.recorder_groups();
         let mut lanes: Vec<Lane> = Vec::new();
-        let head = |lanes: &mut Vec<Lane>, scope: &str, kind: LaneKind, name: &str, order: usize| -> usize {
+        let head = |lanes: &mut Vec<Lane>,
+                    scope: &str,
+                    kind: LaneKind,
+                    name: &str,
+                    order: usize|
+         -> usize {
             let key = format!("scope:{scope}");
             match lanes.iter().position(|l| l.key == key) {
                 Some(i) => i,
@@ -660,6 +855,7 @@ impl Workspace {
                         agent: None,
                         runs: Vec::new(),
                         live: None,
+                        tasked: false,
                         face: kind != LaneKind::Project,
                     });
                     lanes.len() - 1
@@ -671,12 +867,7 @@ impl Workspace {
         }
         let mut extra = groups.len();
         infos.sort_by(|a, b| a.run.start.total_cmp(&b.run.start));
-        let tasked: HashSet<String> = self
-            .mission_rows()
-            .into_iter()
-            .filter(|r| r.kind == "task")
-            .filter_map(|r| r.pane_id)
-            .collect();
+        let tasked: HashSet<_> = rows.iter().filter_map(|r| r.pane_id.as_ref()).collect();
         for info in infos {
             let live = info.live.map(|i| &self.screens[i].info);
             let scoped = match info.actor.as_deref() {
@@ -705,28 +896,40 @@ impl Workspace {
                 l.runs.push(info.run);
                 continue;
             }
+            let task = rows
+                .iter()
+                .filter(|r| {
+                    r.kind == "task"
+                        && !r.elsewhere
+                        && r.pane_id.as_ref() == Some(&info.run.id)
+                        && r.pane_gen.is_none_or(|g| g as f64 == info.run.generation)
+                })
+                .max_by_key(|r| &r.sent_at);
             // A plain shell gets no lane: only a program that is an agent, a pane a task joins, or an agent's session.
             let known = |a: &str| {
                 icons::agent_id_kind(a, a) != "other"
-                    || self.agents.iter().flatten().any(|g| {
-                        g.id == a || g.command.split_whitespace().next() == Some(a)
-                    })
+                    || self
+                        .agents
+                        .iter()
+                        .flatten()
+                        .any(|g| g.id == a || g.command.split_whitespace().next() == Some(a))
             };
             let agentic = info.agent.as_deref().is_some_and(known)
                 || tasked.contains(&info.run.id)
                 || live.is_some_and(|s| {
-                    s.role == skiff_core::session::Role::Agent
-                        || s.was.is_some()
-                        || !matches!(icons::agent_kind(s), "shell" | "other")
+                    s.was.is_some() || !matches!(icons::agent_kind(s), "shell" | "other")
                 });
             if !agentic {
                 continue;
             }
-            // Under its project's Skipper by folder; with none, under Other.
+            // The newest task owns the lane. Fall back to the project folder.
             let project = self
                 .place(std::path::Path::new(&info.cwd))
                 .map(|pl| self.projects[pl.project].name.clone());
-            let group = project
+            let group = task
+                .map(|r| r.owner.clone())
+                .filter(|p| lanes.iter().any(|l| l.scope.as_ref() == Some(p)))
+                .or(project)
                 .and_then(|p| lanes.iter().position(|l| l.key == format!("scope:{p}")))
                 .unwrap_or_else(|| match lanes.iter().position(|l| l.key == "other") {
                     Some(i) => i,
@@ -741,13 +944,17 @@ impl Workspace {
                             agent: None,
                             runs: Vec::new(),
                             live: None,
+                            tasked: false,
                             face: false,
                         });
                         lanes.len() - 1
                     }
                 });
             let (group, order) = (lanes[group].key.clone(), lanes[group].order);
-            let name = live.map(|s| self.card_name(s)).or(info.name).unwrap_or_default();
+            let name = live
+                .map(|s| self.card_name(s))
+                .or(info.name)
+                .unwrap_or_default();
             lanes.push(Lane {
                 key: format!("w:{}", info.run.key),
                 kind: LaneKind::Worker,
@@ -756,8 +963,11 @@ impl Workspace {
                 scope: None,
                 name,
                 agent: live.map(|s| icons::agent_kind(s).to_owned()).or(info.agent),
-                live: live.map(|s| s.id.clone()),
+                live: live
+                    .filter(|s| s.state != SessionState::Done)
+                    .map(|s| s.id.clone()),
                 runs: vec![info.run],
+                tasked: task.is_some(),
                 face: false,
             });
         }
@@ -767,6 +977,7 @@ impl Workspace {
             a.order
                 .cmp(&b.order)
                 .then((a.kind == LaneKind::Worker).cmp(&(b.kind == LaneKind::Worker)))
+                .then(b.tasked.cmp(&a.tasked))
                 .then(first(a).total_cmp(&first(b)))
                 .then_with(|| a.key.cmp(&b.key))
         });
@@ -780,33 +991,51 @@ impl Workspace {
         for sc in &self.screens {
             let s = &sc.info;
             let p = live_point(s, now);
-            let list = self.mission.rec.seen.entry(run_key(&s.id, s.started_at as f64)).or_default();
+            let list = self
+                .mission
+                .rec
+                .seen
+                .entry(run_key(&s.id, s.started_at as f64))
+                .or_default();
             match list.last() {
                 Some(last) if last.state.is_none() || same(last, &p) => {}
                 _ => list.push(p),
             }
         }
         let reach = self.mission.rec.reach(now);
-        let (start, end) = self.mission.rec.win.range(now);
-        // One read for the window when it moved out of what was read, and one every 5 s while it follows.
         let rec = &mut self.mission.rec;
-        let held = rec.log.as_ref().is_some_and(|l| l.from <= start && (l.to >= end.min(now) || rec.win.follow));
-        let stale = rec.win.follow && now - rec.read_at > 5. * SEC;
-        if !rec.reading && !rec.none && (!held || stale || rec.read_at == 0.) {
+        rec.sync_strip(now);
+        let (start, end) = (rec.strip.s, rec.strip.e);
+        let held = rec
+            .log
+            .as_ref()
+            .is_some_and(|l| l.from <= start + SEC && l.to >= end.min(now));
+        let stale = rec.strip.e >= now && now - rec.read_at > 5. * SEC;
+        if !rec.reading
+            && !rec.none
+            && rec.drag.is_none()
+            && (rec.error.is_none() || now - rec.read_at >= 30. * SEC)
+            && (!held || stale || rec.read_at == 0.)
+        {
             rec.reading = true;
             rec.read_at = now;
+            let opened = rec.opened;
             let file = skiff_core::state::session_log_path();
-            let span = end - start;
+            let span = ((end - start) / 4.).min(HOUR);
             let (from, to) = ((start - span).max(reach), end + span);
             self.bg(
                 cx,
                 move || read_log(file, from, to),
-                |this, got, _| {
+                move |this, got, _| {
                     let rec = &mut this.mission.rec;
                     rec.reading = false;
+                    if rec.opened != opened {
+                        return;
+                    }
                     match got {
                         Ok(Some(log)) => {
                             rec.log = Some(log);
+                            rec.built = 0.;
                             rec.error = None;
                         }
                         Ok(None) => rec.none = true,
@@ -815,90 +1044,61 @@ impl Workspace {
                 },
             );
         }
-        // The lanes for the window: each lane with a session that overlaps it,
-        // and the head of each group with a worker that does.
-        let all = self.build_lanes();
-        let overlaps = |l: &Lane| l.runs.iter().any(|r| r.start <= end && r.end.unwrap_or(now) >= start);
-        let mut set: HashSet<String> = HashSet::new();
-        for l in &all {
-            if overlaps(l) {
-                set.insert(l.key.clone());
-                if l.kind == LaneKind::Worker {
-                    set.insert(l.group.clone());
-                }
-            }
-        }
-        let q = self.input_text(super::FIELD).trim().to_owned();
-        let lanes: Vec<Lane> = all.into_iter().filter(|l| set.contains(&l.key)).collect();
+        // A drag changes the scale and position only. Keep the same lanes
+        // and task stops until release, even as a log read finishes.
         let rec = &mut self.mission.rec;
-        rec.lanes = lanes;
-        let _ = q;
-        // The first light: the session the board opened on, else the first lane.
-        if !rec.lit.as_ref().is_some_and(|k| rec.lanes.iter().any(|l| l.key == *k)) {
-            let focus = rec.focus.take();
-            rec.lit = rec
-                .lanes
-                .iter()
-                .find(|l| focus.is_some() && l.live == focus)
-                .or(rec.lanes.first())
-                .map(|l| l.key.clone());
+        let size = (rec.bounds.get().size.width, rec.time.get().size.width);
+        if rec.drag.is_some()
+            || (rec.sweep != 0. && now - rec.built < 500. && size == rec.last_size)
+        {
+            return;
         }
-        // A following window draws again as time passes.
-        if rec.win.follow {
-            let every = (rec.win.len / 600.).max(SEC);
-            cx.spawn(async move |this, cx| {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(every as u64))
-                    .await;
-                let _ = this.update(cx, |view, cx| {
-                    if view.mission.open && view.mission.which == Which::Recorder {
-                        cx.notify();
-                    }
-                });
-            })
-            .detach();
-        }
+        rec.last_size = size;
+        rec.built = now;
+        let rows = self.recorder_rows();
+        let all = self.build_lanes(&rows);
+        let rec = &self.mission.rec;
+        let slack = 6. * (rec.win.len + pad(rec.win.len))
+            / f64::from(f32::from(rec.time.get().size.width)).max(1.);
+        let marks = self.recorder_marks(&all, rows, slack);
+        let rec = &mut self.mission.rec;
+        rec.marks = marks;
+        rec.update_lanes(all, now);
+        // Mission control's shared one-second tick advances a following window.
     }
 
-    /// The lane passes the search: its name, its program and its state.
+    /// The search matches the name, program and session ids.
     fn lane_found(&self, l: &Lane) -> bool {
         let q = self.input_text(super::FIELD).trim();
         if q.is_empty() {
             return true;
         }
-        let state = l
-            .live
-            .as_deref()
-            .and_then(|id| self.find(id))
-            .map(|i| format!("{:?}", self.screens[i].info.state))
-            .unwrap_or_default();
-        super::matches(q, &format!("{} {} {state}", l.name, l.agent.as_deref().unwrap_or_default()))
+        let id = l.runs.first().map_or("", |r| r.id.as_str());
+        super::matches(
+            q,
+            &format!(
+                "{} {} {} {}",
+                l.name,
+                l.agent.as_deref().unwrap_or_default(),
+                id,
+                l.live.as_deref().unwrap_or_default()
+            ),
+        )
     }
 
     fn recorder_light(&mut self, key: Option<String>) {
         let rec = &mut self.mission.rec;
-        let Some(i) = key.as_ref().and_then(|k| rec.lanes.iter().position(|l| l.key == *k)) else {
+        let Some((_, lane)) = rec.stops.iter().find(|(k, _)| Some(k) == key.as_ref()) else {
             return;
         };
-        rec.lit = key;
-        rec.scroll.scroll_to_item(i);
-    }
-
-    /// The lit lane's pane: its live session.
-    fn recorder_go(&mut self, max: bool) {
-        let rec = &self.mission.rec;
-        let live = rec
-            .lit
-            .as_ref()
-            .and_then(|k| rec.lanes.iter().find(|l| l.key == *k))
-            .and_then(|l| l.live.clone());
-        if let Some(id) = live.filter(|id| self.find(id).is_some()) {
-            self.close_mission(Some(id), max);
+        if let Some(i) = rec.lanes.iter().position(|l| l.key == *lane) {
+            rec.scroll.scroll_to_item(i)
         }
+        rec.lit = key;
     }
 
     /// The Recorder's own commands. `false`: the board runs it.
-    pub(super) fn recorder_run(&mut self, cmd: BoardCommand, _: &mut Context<Self>) -> bool {
+    pub(super) fn recorder_run(&mut self, cmd: BoardCommand, cx: &mut Context<Self>) -> bool {
         use BoardCommand as C;
         let now = now_ms() as f64;
         let reach = self.mission.rec.reach(now);
@@ -906,13 +1106,18 @@ impl Workspace {
         let len = w.len;
         let step = |this: &mut Self, dir: i32| {
             let rec = &this.mission.rec;
-            let n = rec.lanes.len() as i32;
+            let n = rec.stops.len() as i32;
             if n == 0 {
                 return;
             }
-            let at = rec.lit.as_ref().and_then(|k| rec.lanes.iter().position(|l| l.key == *k));
-            let next = at.map_or(0, |i| (i as i32 + dir).clamp(0, n - 1)) as usize;
-            let key = rec.lanes[next].key.clone();
+            let at = rec
+                .lit
+                .as_ref()
+                .and_then(|k| rec.stops.iter().position(|(id, _)| id == k));
+            let next = at.map_or(if dir > 0 { 0 } else { n - 1 }, |i| {
+                (i as i32 + dir).clamp(0, n - 1)
+            }) as usize;
+            let key = rec.stops[next].0.clone();
             this.recorder_light(Some(key));
         };
         match cmd {
@@ -925,26 +1130,44 @@ impl Workspace {
             C::ZoomIn => self.mission.rec.set_win(w.zoom(1. / 1.25, now, reach)),
             C::ZoomOut => self.mission.rec.set_win(w.zoom(1.25, now, reach)),
             C::Fit => {
-                let next = Win { len, at: reach + len, follow: false }.settle(now, reach, false);
+                let next = Win {
+                    len,
+                    at: reach + len,
+                    follow: false,
+                }
+                .settle(now, reach, false);
                 self.mission.rec.set_win(next);
             }
             // End: to now, following, with the same length.
             C::End => self.mission.rec.set_win(Win::last(len, now, reach)),
-            C::Go | C::GoAlt => self.recorder_go(false),
-            C::GoMax => self.recorder_go(true),
+            C::Go | C::GoAlt | C::GoMax => {
+                self.recorder_act(matches!(cmd, C::GoMax), matches!(cmd, C::GoAlt), false, cx)
+            }
             C::NextWaiting => {
                 let rec = &self.mission.rec;
-                let waits: Vec<&Lane> = rec
+                let mut waits: Vec<&Lane> = rec
                     .lanes
                     .iter()
                     .filter(|l| {
-                        l.live.as_deref().and_then(|id| self.find(id)).is_some_and(|i| {
-                            self.screens[i].info.state == SessionState::Waiting
-                        })
+                        l.live
+                            .as_deref()
+                            .and_then(|id| self.find(id))
+                            .is_some_and(|i| self.screens[i].info.state == SessionState::Waiting)
                     })
                     .collect();
+                waits.sort_by(|a, b| {
+                    let since = |l: &Lane| {
+                        l.runs
+                            .last()
+                            .and_then(|r| r.points.last())
+                            .map_or(0., |p| p.at)
+                    };
+                    since(a).total_cmp(&since(b))
+                });
                 let at = waits.iter().position(|l| Some(&l.key) == rec.lit.as_ref());
-                let next = waits.get(at.map_or(0, |i| (i + 1) % waits.len().max(1))).map(|l| l.key.clone());
+                let next = waits
+                    .get(at.map_or(0, |i| (i + 1) % waits.len().max(1)))
+                    .map(|l| l.key.clone());
                 self.recorder_light(next);
             }
             // The panel and the board menu belong to Crew.
@@ -955,13 +1178,19 @@ impl Workspace {
     }
 
     /// The Recorder: the axis head, then the name column and the timeline.
-    pub(super) fn recorder_view(&self, _: &Window, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn recorder_view(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
         let t = self.tokens;
         let rec = &self.mission.rec;
         let now = now_ms() as f64;
         let (start, end) = rec.win.range(now);
+        let narrow = f32::from(window.viewport_size().width) < 600.;
+        let name_w = if narrow { 72. } else { NAME_W };
         let b = rec.time.get();
-        let tw = if b.size.width > px(0.) { f32::from(b.size.width) } else { 800. };
+        let tw = if b.size.width > px(0.) {
+            f32::from(b.size.width)
+        } else {
+            800.
+        };
         let k = f64::from(tw) / (end - start).max(1.);
         let x = |ms: f64| ((ms - start) * k) as f32;
         let least = min_bar(end - start);
@@ -1004,7 +1233,7 @@ impl Workspace {
             .border_color(rgb(t.rule))
             .child(
                 div()
-                    .w(px(NAME_W))
+                    .w(px(name_w))
                     .flex_none()
                     .h_full()
                     .border_r_1()
@@ -1035,6 +1264,13 @@ impl Workspace {
                 ),
             );
 
+        let indices: HashMap<&str, usize> = rec
+            .lanes
+            .iter()
+            .enumerate()
+            .map(|(i, l)| (l.key.as_str(), i))
+            .collect();
+        let wheel = cx.entity();
         let mut body = div()
             .id("recorder-lanes")
             .flex_1()
@@ -1043,21 +1279,34 @@ impl Workspace {
             .track_scroll(&rec.scroll)
             .flex()
             .flex_col();
-        for l in &rec.lanes {
+        for (index, l) in rec.lanes.iter().enumerate() {
             let worker = l.kind == LaneKind::Worker;
             let lit = rec.lit.as_deref() == Some(l.key.as_str());
-            let live = l.live.as_deref().and_then(|id| self.find(id)).map(|i| &self.screens[i].info);
+            let live = l
+                .live
+                .as_deref()
+                .and_then(|id| self.find(id))
+                .map(|i| &self.screens[i].info);
             let band = live.is_some_and(|s| s.state == SessionState::Waiting);
-            let h = if worker { LANE_H } else { LANE_HEAD };
+            let rows = rec.rows(l, start, end, now) as f32;
+            let h = if worker {
+                LANE_H * rows
+            } else {
+                (if matches!(l.kind, LaneKind::Admiral | LaneKind::Fleet) {
+                    56.
+                } else {
+                    LANE_HEAD
+                }) + 24. * (rows - 1.)
+            };
             let ground = if lit { sel } else { t.item };
             let name = div()
-                .w(px(NAME_W))
+                .w(px(name_w))
                 .flex_none()
                 .h_full()
                 .flex()
                 .items_center()
                 .gap(px(if worker { 8. } else { 12. }))
-                .pl(px(if worker { 64. } else { 12. }))
+                .pl(px(if worker && !narrow { 64. } else { 12. }))
                 .pr(px(16.))
                 .border_r_1()
                 .border_color(rgb(t.rule))
@@ -1073,27 +1322,66 @@ impl Workspace {
                             }))
                             .size(px(14.))
                             .flex_none()
-                            .text_color(rgb(icons::agent_color(l.agent.as_deref().unwrap_or_default())))
+                            .text_color(rgb(icons::agent_color(
+                                l.agent.as_deref().unwrap_or_default(),
+                            )))
                             .into_any_element(),
                     ),
                     // A face with no running Skipper, or a done one, does not move.
-                    LaneKind::Admiral if l.face => Some(self.face_as(None, 40., Life::of_session(live.map(|s| s.state)))),
-                    LaneKind::Fleet if l.face => Some(self.face_as(l.scope.as_deref(), 40., Life::of_session(live.map(|s| s.state)))),
-                    LaneKind::Project if l.face => Some(self.face_as(l.scope.as_deref(), 36., Life::of_session(live.map(|s| s.state)))),
+                    LaneKind::Admiral if l.face => {
+                        Some(self.face_as(None, 40., Life::of_session(live.map(|s| s.state))))
+                    }
+                    LaneKind::Fleet if l.face => Some(self.face_as(
+                        l.scope.as_deref(),
+                        40.,
+                        Life::of_session(live.map(|s| s.state)),
+                    )),
+                    LaneKind::Project if l.face => Some(self.face_as(
+                        l.scope.as_deref(),
+                        36.,
+                        Life::of_session(live.map(|s| s.state)),
+                    )),
                     _ => None,
                 })
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(if worker { 13. } else { 15. }))
-                        .font_weight(if worker { FontWeight::NORMAL } else { FontWeight::SEMIBOLD })
-                        .text_color(rgb(if worker { t.text_2 } else { t.text }))
-                        .child(l.name.clone()),
-                )
-                .children(live.and_then(|s| self.state_mark(s)));
+                .when(!narrow, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(if worker { 13. } else { 15. }))
+                                    .font_weight(if worker {
+                                        FontWeight::NORMAL
+                                    } else {
+                                        FontWeight::SEMIBOLD
+                                    })
+                                    .text_color(rgb(if worker { t.text_2 } else { t.text }))
+                                    .child(l.name.clone()),
+                            )
+                            .when(!worker, |d| {
+                                d.child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .text_color(rgb(t.text_3))
+                                        .truncate()
+                                        .child(rec.sums.get(&l.key).cloned().unwrap_or_default()),
+                                )
+                            }),
+                    )
+                });
             // The bars: a 1px line while idle, a low mark for a turn, a block for a wait.
-            let mut time = div().relative().flex_1().min_w_0().h_full().overflow_hidden();
+            let mut time = div()
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .overflow_hidden();
+            let foot = if worker { 3. } else { 5. };
+            let turn = if worker { 6. } else { TURN };
             for r in &l.runs {
                 let Some((_, bx1, segs)) = bar_of(r, start, end, now, tw, least) else {
                     continue;
@@ -1102,19 +1390,34 @@ impl Workspace {
                     let w = (s.x1 - s.x0).max(1.);
                     let seg = div().absolute().left(px(s.x0)).w(px(w));
                     time = time.child(match s.state {
-                        St::Idle => seg.bottom(px(FOOT)).h(px(1.)).bg(rgb(t.rule_strong)),
-                        St::Shell => seg.bottom(px(FOOT)).h(px(1.)).bg(rgb(t.text_3)).opacity(0.5),
+                        St::Idle => seg.bottom(px(foot)).h(px(1.)).bg(rgb(t.rule_strong)),
+                        St::Shell => seg
+                            .bottom(px(foot))
+                            .h(px(1.))
+                            .bg(rgb(t.text_3))
+                            .opacity(0.5),
                         St::Working => seg
-                            .bottom(px(FOOT))
-                            .h(px(TURN))
-                            .bg(rgb(if s.now { t.working } else { mix(t.item, t.text_3, 0.55) }))
+                            .bottom(px(foot))
+                            .h(px(turn))
+                            .bg(rgb(if s.now {
+                                t.working
+                            } else {
+                                mix(t.item, t.text_3, 0.55)
+                            }))
                             .when(s.stalled, |d| d.opacity(0.5)),
                         St::Waiting => seg
                             .top(px(2.))
                             .bottom(px(2.))
                             .bg(rgb(mix(t.item, t.waiting, 0.34)))
                             .border_b_2()
-                            .border_color(rgb(t.waiting)),
+                            .border_color(rgb(t.waiting))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .flex()
+                            .items_center()
+                            .text_size(px(13.))
+                            .text_color(rgb(t.waiting_text))
+                            .when(w > 32., |d| d.px(px(8.)).children(s.wait)),
                     });
                 }
                 // An exit: a short mark at the bar's end. Lost with the daemon: quiet.
@@ -1130,10 +1433,165 @@ impl Workspace {
                     );
                 }
             }
+            let row_h = if worker { LANE_H } else { (h - 11.) / rows };
+            for m in rec.marks.iter().filter(|m| m.overlaps(start, end, now)) {
+                let left = x(m.start);
+                if let Some(from) = m
+                    .from
+                    .as_ref()
+                    .and_then(|k| indices.get(k.as_str()).copied())
+                    && let Some(&to) = indices.get(m.lane.as_str())
+                    && (from.min(to)..=from.max(to)).contains(&index)
+                    && from != to
+                {
+                    let top = if index == from && from < to {
+                        h - FOOT
+                    } else if index == to && from > to {
+                        h / 2.
+                    } else {
+                        0.
+                    };
+                    let bottom = if index == to && from < to {
+                        h / 2.
+                    } else if index == from && from > to {
+                        FOOT
+                    } else {
+                        0.
+                    };
+                    time = time.child(
+                        div()
+                            .absolute()
+                            .left(px(left))
+                            .top(px(top))
+                            .bottom(px(bottom))
+                            .w(px(1.))
+                            .bg(rgb(t.rule_strong)),
+                    );
+                }
+                if m.lane != l.key {
+                    continue;
+                }
+                let right = x(m.end.unwrap_or(now))
+                    .max(left + least)
+                    .min(x(m.next))
+                    .min(tw);
+                let left = left.max(0.);
+                let width = (right - left).max(1.);
+                let color = match m.tone {
+                    Tone::Ask => t.waiting,
+                    Tone::Failed => t.error,
+                    Tone::Work => t.working,
+                    _ => t.text_3,
+                };
+                let selected = rec.lit.as_ref() == Some(&m.key);
+                let text = if m.tone == Tone::Ask {
+                    t.waiting_text
+                } else {
+                    t.text
+                };
+                let bg = if selected {
+                    mix(mix(t.item, t.text, 0.22), color, 0.4)
+                } else if m.tone == Tone::Ask {
+                    t.waiting_bg
+                } else {
+                    mix(t.item, color, if m.task.is_handoff() { 0.08 } else { 0.24 })
+                };
+                let key = m.key.clone();
+                let times = format!(
+                    "{} to {} · {}",
+                    super::clock_time(m.start as u64),
+                    super::clock_time(m.end.unwrap_or(now) as u64),
+                    duration(m.end.unwrap_or(now) - m.start)
+                );
+                let label = match m.tone {
+                    Tone::Failed => format!("{}  failed", m.title),
+                    Tone::Unsent => format!("not sent · {}", m.title),
+                    _ => m.title.clone(),
+                };
+                let block = div()
+                    .id(SharedString::from(key.clone()))
+                    .absolute()
+                    .left(px(left))
+                    .top(px(m.row as f32 * row_h + if worker { 1. } else { 5. }))
+                    .h(px(row_h - if worker { 2. } else { 4. }))
+                    .w(px(width))
+                    .bg(rgb(bg))
+                    .overflow_hidden()
+                    .flex()
+                    .items_center()
+                    .text_color(rgb(text))
+                    .text_size(px(13.))
+                    .whitespace_nowrap()
+                    .when(!selected, |d| {
+                        d.hover(move |s| s.bg(rgb(mix(t.item, color, 0.34))))
+                    })
+                    .when(m.tone != Tone::Unsent, |d| {
+                        d.border_b_2().border_color(rgb(mix(t.item, color, 0.7)))
+                    })
+                    .when(m.tone == Tone::Unsent, |d| {
+                        d.border_1().border_color(rgb(t.text_3))
+                    })
+                    .when(
+                        width >= 14. && width <= 28. && m.result && m.tone != Tone::Ask,
+                        |d| {
+                            d.justify_center().child(
+                                svg()
+                                    .path(icons::path("documents-file"))
+                                    .size(px(14.))
+                                    .text_color(rgb(text)),
+                            )
+                        },
+                    )
+                    .when(width > 28., |d| {
+                        d.px(px(6.))
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .child(div().truncate().child(label.clone()))
+                                    .when(row_h >= 40., |d| {
+                                        d.child(div().truncate().opacity(0.75).child(times.clone()))
+                                    }),
+                            )
+                            .when(m.result && m.tone != Tone::Ask, |d| {
+                                d.child(
+                                    self.tip(
+                                        div().id("rec-result").size(px(14.)).flex_none().child(
+                                            svg()
+                                                .path(icons::path("documents-file"))
+                                                .size(px(14.))
+                                                .text_color(rgb(text)),
+                                        ),
+                                        "Open result",
+                                    ),
+                                )
+                            })
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        if this.mission.rec.suppress_click {
+                            return;
+                        }
+                        this.mission.rec.lit = Some(key.clone());
+                        this.recorder_act(false, false, true, cx);
+                        cx.notify();
+                    }));
+                time = time.child(self.tip(block, format!("{label} · {times}")));
+            }
             // The now line: 1px of the text color, over the rows.
             let nx = x(now);
             if nx >= 0. && nx <= tw {
-                time = time.child(div().absolute().left(px(nx)).top_0().h_full().w(px(1.)).bg(rgb(t.text)));
+                time = time.child(
+                    div()
+                        .absolute()
+                        .left(px(nx))
+                        .top_0()
+                        .h_full()
+                        .w(px(1.))
+                        .bg(rgb(t.text)),
+                );
             }
             let key = l.key.clone();
             body = body.child(
@@ -1146,13 +1604,26 @@ impl Workspace {
                     .cursor_pointer()
                     .when(!lit, |d| d.hover(|s| s.bg(rgb(mix(t.item, t.text, 0.05)))))
                     .when(!worker, |d| d.border_t_1().border_color(rgb(t.rule)))
+                    .when(lit && self.kbd && !self.input_focused(super::FIELD), |d| {
+                        d.border_1().border_color(rgb(t.text_3))
+                    })
                     .when(!self.lane_found(l), |d| d.opacity(0.35))
-                    .child(name)
+                    .child(self.tip(
+                        name.id("name"),
+                        format!(
+                            "{} · {}",
+                            l.name,
+                            l.runs.last().map_or("", |r| r.id.as_str())
+                        ),
+                    ))
                     .child(time)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.input_focus = None;
-                        this.recorder_light(Some(key.clone()));
-                        this.recorder_go(false);
+                        if this.mission.rec.suppress_click {
+                            return;
+                        }
+                        this.mission.rec.lit = Some(key.clone());
+                        this.recorder_act(false, false, true, cx);
                         cx.notify();
                     })),
             );
@@ -1164,30 +1635,37 @@ impl Workspace {
             .flex_col()
             .bg(rgb(t.item))
             .text_size(px(14.))
-            .child(head)
-            .child(body)
-            // Shift+wheel moves the window in time, Ctrl+wheel changes its length.
-            .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
-                let m = e.modifiers;
-                if !(m.shift || m.control || m.platform) {
-                    return;
-                }
-                let d = e.delta.pixel_delta(px(40.));
-                let dy = f64::from(f32::from(if d.y == px(0.) { d.x } else { d.y }));
-                let now = now_ms() as f64;
-                let rec = &mut this.mission.rec;
-                let (reach, w) = (rec.reach(now), rec.win);
-                let tw = f64::from(f32::from(rec.time.get().size.width)).max(1.);
-                let next = if m.shift {
-                    w.pan(-dy / tw * w.len, now, reach)
-                } else {
-                    w.zoom((-dy * 0.0015).exp(), now, reach)
-                };
-                rec.set_win(next);
-                cx.stop_propagation();
-                cx.notify();
-            }))
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, _| this.input_focus = None))
+            .child(self.navigator(window, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .relative()
+                    .child(
+                        canvas(
+                            |_, _, _| (),
+                            move |bounds, _, window, _| {
+                                let wheel = wheel.clone();
+                                window.on_mouse_event(move |e: &ScrollEvent, phase, _, cx| {
+                                    if phase == gpui::DispatchPhase::Capture
+                                        && bounds.contains(&e.position)
+                                    {
+                                        wheel.update(cx, |this, cx| this.recorder_wheel(e, cx));
+                                    }
+                                });
+                            },
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
+                    .child(head)
+                    .child(body.on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, e, _, _| this.lane_press(e)),
+                    )),
+            )
             .into_any_element()
     }
 }

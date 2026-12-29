@@ -1371,7 +1371,7 @@ impl Workspace {
 
     /// The number keys here: the Skipper card with that number, as a click on it.
     fn pick_skipper(&mut self, n: usize, cx: &mut Context<Self>) {
-        let Some(id) = self.mission.frame.numbered.get(n - 1).cloned() else {
+        let Some(id) = self.numbered_skippers().get(n - 1).cloned() else {
             return;
         };
         if self.mission.which == Which::Crew && self.mission.frame.placed.card(&id).is_none() {
@@ -1544,7 +1544,7 @@ impl Workspace {
         }
         if in_search {
             // The field takes what it types. A chord of the app does nothing here.
-            return shortcut || m.control || m.platform;
+            return shortcut;
         }
         // Type to search: the character goes at the end of the search, which takes the keys.
         let typed = e.keystroke.key_char.clone().unwrap_or_else(|| key.to_owned());
@@ -1561,8 +1561,7 @@ impl Workspace {
             return false;
         }
         if key == "home" {
-            self.mission_fit();
-            return true;
+            return self.mission_run(BoardCommand::Fit, window, cx);
         }
         let Some(action) = Self::mission_action(key, false) else {
             return false;
@@ -1678,7 +1677,7 @@ impl Workspace {
             self.mission_zoom((dy * 0.0015).exp(), Some(p));
         } else {
             let v = &mut self.mission.v;
-            v.x += if m.shift { dy } else { dx };
+            v.x += if m.shift && dy != 0. { dy } else { dx };
             v.y += if m.shift { 0. } else { dy };
             self.mission_clamp();
         }
