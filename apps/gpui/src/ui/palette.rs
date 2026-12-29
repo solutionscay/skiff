@@ -162,7 +162,14 @@ impl Workspace {
                 Act::WorkspaceClose,
                 self.workspace.is_some(),
             ),
-            absent("File", "cmd.images", "Files…", Some("images")),
+            cmd(
+                "File",
+                "cmd.images",
+                "Files…",
+                Some("images"),
+                Act::Key("images"),
+                true,
+            ),
             cmd(
                 "File",
                 "cmd.settings",

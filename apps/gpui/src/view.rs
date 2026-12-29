@@ -1816,6 +1816,7 @@ impl Render for Workspace {
         let confirm = self.confirm_view(cx);
         let prompt = self.prompt_view(window, cx);
         let palette = self.palette_view(window, cx);
+        let images = self.images_view(window, cx);
         let find = self.find_view(window, cx);
         let settings = self.settings_view(window, cx);
         // Typed text comes through the platform's input handler, for the
@@ -1974,6 +1975,7 @@ impl Render for Workspace {
                 )
             })
             .children(ctx)
+            .children(images)
             .children(bar_menu)
             .children(palette)
             .children(info)

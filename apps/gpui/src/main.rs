@@ -159,6 +159,8 @@ pub struct Workspace {
     themes_cleared: Option<usize>,
     /// The F1 sheet or About Skiff.
     info: Option<menubar::Info>,
+    /// File › Files…: the library's gallery in a dialog.
+    images: Option<settings::FilesDialog>,
     /// The dialog that asks for a branch or for initials, and the color picker.
     prompt: Option<prompt::Prompt>,
     color: Option<prompt::ColorPick>,
@@ -464,6 +466,7 @@ impl Workspace {
             ground: glass::Ground::new(app.as_ref()),
             themes_cleared: None,
             info: None,
+            images: None,
             prompt: None,
             color: None,
             color_at: [None, None],

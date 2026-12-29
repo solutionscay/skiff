@@ -27,6 +27,7 @@ use gpui::{
 };
 
 pub use agents::name_list;
+pub use files::Dialog as FilesDialog;
 
 use crate::Workspace;
 
@@ -287,7 +288,8 @@ impl Workspace {
 
     /// A pick in a page's picker.
     pub fn settings_pick(&mut self, key: &str, value: &str, cx: &mut Context<Self>) {
-        if self.settings.is_none() {
+        // The Files dialog has the gallery's picks with Settings closed.
+        if self.settings.is_none() && self.images.is_none() {
             return;
         }
         match Tab::of_key(key) {

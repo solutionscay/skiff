@@ -605,6 +605,16 @@ impl Workspace {
             Act::FocusMode(own.clone()),
         )));
         entries.push(self.theme_item(&own));
+        entries.push(Entry::Item(Item {
+            // The dialog's own key opens it: no letter picks the item.
+            key: None,
+            ..item(
+                "documents-file",
+                "Files…",
+                Some("images"),
+                Act::Key("images"),
+            )
+        }));
         if multi {
             entries.push(Entry::Item(Item {
                 disabled: self.live(),

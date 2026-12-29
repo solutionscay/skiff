@@ -77,6 +77,7 @@ impl Workspace {
                     || self.bar.is_some()
                     || self.ctx.is_some()
                     || self.info.is_some()
+                    || self.images.is_some()
                     || self.palette.is_some()
                     || self.input_focus.is_some()
                     || self.prompt.is_some()
@@ -157,6 +158,11 @@ impl Workspace {
         } else if self.info.is_some() {
             // The F1 sheet: Esc or F1 closes it, and its search takes the rest.
             if !self.info_key(&key) && !self.input_key(&key, m, window, cx) {
+                return;
+            }
+        } else if self.images.is_some() {
+            // The Files dialog: its gallery has the keys, and its search takes the rest.
+            if !self.images_key(&key, m, window, cx) {
                 return;
             }
         } else if self.find_key(&key, m, shortcut) {
@@ -293,6 +299,8 @@ impl Workspace {
                 ) => self.app_key(&key, window, cx),
                 // The Ledger's own key: fold the panel, or open it.
                 (true, "l") => self.app_key("ledger", window, cx),
+                // File › Files…
+                (true, "f") => self.app_key("images", window, cx),
                 // Maximize shows one pane: the pane keys do nothing.
                 (true, "left" | "right" | "up" | "down") if self.maximized.is_some() => {}
                 (true, "left" | "right" | "up" | "down") => self.focus_beside(&key),
@@ -652,6 +660,7 @@ impl Workspace {
             }
             "p" => self.toggle_palette(),
             "f" => self.open_find(),
+            "images" => self.toggle_images(window, cx),
             "x" => self.theme_key(window, cx),
             "m" => self.row_menu_key(),
             // New worktree in the highlighted project.

@@ -2,17 +2,21 @@
 //! draw it: the size limit of one cached file, a tool row (search, count,
 //! Open, Insert, Pin, Copy path, Delete), then the library as a gallery. A
 //! tile shows a thumbnail for an image and a type icon for another file.
+mod images;
+
 use std::{
     cell::Cell,
     collections::HashSet,
     path::PathBuf,
+    rc::Rc,
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use gpui::{
-    AnyElement, ClickEvent, ClipboardItem, Context, FontWeight, InteractiveElement, IntoElement,
-    Modifiers, ObjectFit, ParentElement, SharedString, StatefulInteractiveElement, Styled,
-    StyledImage, Window, base::Button, div, img, prelude::FluentBuilder, px, rgb, svg,
+    AnyElement, Bounds, ClickEvent, ClipboardItem, Context, FontWeight, InteractiveElement,
+    IntoElement, Modifiers, ObjectFit, ParentElement, Pixels, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, StyledImage, Window, base::Button, canvas, div, img, point,
+    prelude::FluentBuilder, px, rgb, svg,
 };
 use skiff_client::cache::{self, Image, Who};
 use skiff_core::{
@@ -29,7 +33,7 @@ use super::{
     stops::{At, Kind, Run},
 };
 use crate::{
-    Workspace, icons,
+    Keys, Workspace, icons,
     inputs::Look,
     theme::mix,
     ui::{Act, Confirm},
@@ -37,6 +41,8 @@ use crate::{
 
 /// The search field, the size limit's picker, and the pick that a confirmed Delete sends.
 const SEARCH: &str = "set.files.search";
+/// The search field of the Files dialog.
+const PICK_SEARCH: &str = "set.files.pick";
 const LIMIT: &str = "set.files.limit";
 const DELETE: &str = "set.files.delete";
 /// The gallery's one stop: the current tile has the gallery's keys.
@@ -73,6 +79,21 @@ pub struct State {
     cols: Cell<u16>,
     /// The current tile moved by a key: the gallery scrolls to it.
     follow: Cell<bool>,
+    /// In the Files dialog: the gallery's scroll, and where the current tile is.
+    scroll: ScrollHandle,
+    spot: Rc<Cell<Bounds<Pixels>>>,
+}
+
+/// The Files dialog, as `appearance/imagesDialog.ts` opens it: the gallery
+/// in a modal, where Insert types into the pane that had the keys.
+pub struct Dialog {
+    files: State,
+    /// The session of the pane that had the keys when the dialog opened.
+    target: Option<String>,
+    /// The library is not read yet: the search field takes the keys when it is.
+    fresh: bool,
+    /// What had the keys when the dialog opened.
+    back: Keys,
 }
 
 /// A time in the system's zone.
@@ -241,6 +262,19 @@ fn files_text(n: usize) -> String {
     format!("{n} file{}", if n == 1 { "" } else { "s" })
 }
 
+/// The dialog's gallery scrolls so the tile at `bounds` shows.
+fn reveal(list: &ScrollHandle, bounds: Bounds<Pixels>) {
+    let view = list.bounds();
+    let (top, bottom) = (f32::from(view.origin.y), f32::from(view.bottom()));
+    let (a, z) = (f32::from(bounds.origin.y), f32::from(bounds.bottom()));
+    let offset = list.offset();
+    if a < top {
+        list.set_offset(point(offset.x, offset.y + px(top - a)));
+    } else if z > bottom {
+        list.set_offset(point(offset.x, offset.y - px(z - bottom)));
+    }
+}
+
 /// The cache folder, made when it is missing.
 fn cache_dir() -> anyhow::Result<PathBuf> {
     let cfg = config::load().unwrap_or_default();
@@ -278,6 +312,30 @@ fn open_file(path: PathBuf) -> anyhow::Result<()> {
 }
 
 impl Workspace {
+    /// The gallery on screen: the Files dialog's, else the Settings page's.
+    fn gallery(&self) -> Option<&State> {
+        match &self.images {
+            Some(d) => Some(&d.files),
+            None => self.settings.as_ref().map(|s| &s.files),
+        }
+    }
+
+    fn gallery_mut(&mut self) -> Option<&mut State> {
+        match &mut self.images {
+            Some(d) => Some(&mut d.files),
+            None => self.settings.as_mut().map(|s| &mut s.files),
+        }
+    }
+
+    /// The search field of the gallery on screen.
+    fn gallery_search(&self) -> &'static str {
+        if self.images.is_some() {
+            PICK_SEARCH
+        } else {
+            SEARCH
+        }
+    }
+
     /// The page reads the library and the size limit. `shown`: it is the page on screen.
     pub fn open_files(&mut self, shown: bool, cx: &mut Context<Self>) {
         if shown && !self.inputs.contains_key(SEARCH) {
@@ -303,8 +361,7 @@ impl Workspace {
                 (limit, list)
             },
             |this, (limit, list), _| {
-                let Some(s) = &mut this.settings else { return };
-                let st = &mut s.files;
+                let Some(st) = this.gallery_mut() else { return };
                 st.limit = Some(limit);
                 match list {
                     Ok(list) => {
@@ -317,6 +374,7 @@ impl Workspace {
                     }
                 }
                 this.files_prune();
+                this.images_settle();
             },
         );
     }
@@ -352,8 +410,13 @@ impl Workspace {
 
     /// The search field changed: the selection keeps the files that still match.
     pub fn typed_files(&mut self, key: &str, cx: &mut Context<Self>) {
-        if key == SEARCH {
+        if key == SEARCH || key == PICK_SEARCH {
             self.files_prune();
+            // A new query shows the dialog's gallery from its top.
+            if let Some(d) = &self.images {
+                let at = d.files.scroll.offset();
+                d.files.scroll.set_offset(point(at.x, px(0.)));
+            }
             cx.notify();
         }
     }
@@ -388,16 +451,11 @@ impl Workspace {
 
     /// The files that match the search: the pinned ones first, each part newest first.
     fn files_shown(&self) -> Vec<&Image> {
-        let Some(s) = &self.settings else {
+        let Some(st) = self.gallery() else {
             return Vec::new();
         };
-        let words = query_words(self.input_text(SEARCH));
-        let part = |pinned: bool| {
-            s.files
-                .list
-                .iter()
-                .filter(move |i| i.entry.pinned == pinned)
-        };
+        let words = query_words(self.input_text(self.gallery_search()));
+        let part = |pinned: bool| st.list.iter().filter(move |i| i.entry.pinned == pinned);
         part(true)
             .chain(part(false))
             .filter(|i| self.file_matches(i, &words))
@@ -406,12 +464,12 @@ impl Workspace {
 
     /// The selected files, in the order shown.
     fn files_picked(&self) -> Vec<Image> {
-        let Some(s) = &self.settings else {
+        let Some(st) = self.gallery() else {
             return Vec::new();
         };
         self.files_shown()
             .into_iter()
-            .filter(|i| s.files.sel.contains(&i.path))
+            .filter(|i| st.sel.contains(&i.path))
             .cloned()
             .collect()
     }
@@ -423,8 +481,7 @@ impl Workspace {
             .into_iter()
             .map(|i| i.path.clone())
             .collect();
-        if let Some(s) = &mut self.settings {
-            let st = &mut s.files;
+        if let Some(st) = self.gallery_mut() {
             st.sel.retain(|p| shown.contains(p));
             if st.anchor.as_ref().is_some_and(|a| !shown.contains(a)) {
                 st.anchor = None;
@@ -440,8 +497,7 @@ impl Workspace {
             .into_iter()
             .map(|i| i.path.clone())
             .collect();
-        let Some(s) = &mut self.settings else { return };
-        let st = &mut s.files;
+        let Some(st) = self.gallery_mut() else { return };
         if extend {
             if !add {
                 st.sel.clear();
@@ -468,10 +524,7 @@ impl Workspace {
     /// pinned files, then the others.
     fn gallery_rows(&self) -> Vec<Vec<String>> {
         let shown = self.files_shown();
-        let cols = self
-            .settings
-            .as_ref()
-            .map_or(1, |s| s.files.cols.get().max(1)) as usize;
+        let cols = self.gallery().map_or(1, |st| st.cols.get().max(1)) as usize;
         let part = |pinned: bool| -> Vec<String> {
             shown
                 .iter()
@@ -489,8 +542,7 @@ impl Workspace {
     /// A key moved the current tile to `to`. `extend`: with Shift, the
     /// selection runs from the anchor to it.
     fn files_move(&mut self, order: &[String], to: &str, extend: bool) {
-        let Some(s) = &mut self.settings else { return };
-        let st = &mut s.files;
+        let Some(st) = self.gallery_mut() else { return };
         st.now = Some(to.to_owned());
         let at = |p: &str| order.iter().position(|x| x == p);
         let from = st.anchor.as_deref().and_then(at);
@@ -521,6 +573,22 @@ impl Workspace {
         if s.tab != Tab::Files || s.stops.at() != At::Stop(GRID.to_owned()) {
             return false;
         }
+        self.gallery_key(key, m, window, cx)
+    }
+
+    /// A key of the gallery, in Settings and in the Files dialog. In the
+    /// dialog, Enter inserts and Left stays in the gallery.
+    fn gallery_key(
+        &mut self,
+        key: &str,
+        m: Modifiers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let pick = self.images.is_some();
+        let Some(st) = self.gallery() else {
+            return false;
+        };
         let (main, other) = if cfg!(target_os = "macos") {
             (m.platform, m.control)
         } else {
@@ -529,15 +597,15 @@ impl Workspace {
         if m.alt || other {
             return false;
         }
-        let now = s.files.now.clone();
+        let now = st.now.clone();
         let rows = self.gallery_rows();
         let order: Vec<String> = rows.iter().flatten().cloned().collect();
         if main {
             if key != "a" || m.shift {
                 return false;
             }
-            if let Some(s) = &mut self.settings {
-                s.files.sel = order.into_iter().collect();
+            if let Some(st) = self.gallery_mut() {
+                st.sel = order.into_iter().collect();
             }
             return true;
         }
@@ -550,6 +618,7 @@ impl Workspace {
         let col = rows[row].iter().position(|p| *p == now).unwrap_or(0);
         match key {
             // Left from the first column goes back to the tab.
+            "left" if col == 0 && !m.shift && pick => {}
             "left" if col == 0 && !m.shift => self.stops_to_tab(),
             "left" | "right" => {
                 let to = if key == "left" {
@@ -560,6 +629,9 @@ impl Workspace {
                 self.files_move(&order, &order[to], m.shift);
             }
             // Up from the top row goes back to the search field.
+            "up" if row == 0 && !m.shift && pick => {
+                self.input_focus = Some(PICK_SEARCH.to_owned());
+            }
             "up" if row == 0 && !m.shift => self.stops_go_to(SEARCH),
             "up" | "down" => {
                 let to = if key == "up" {
@@ -573,8 +645,7 @@ impl Workspace {
                 }
             }
             "space" => {
-                if let Some(s) = &mut self.settings {
-                    let st = &mut s.files;
+                if let Some(st) = self.gallery_mut() {
                     if !st.sel.remove(&now) {
                         st.sel.insert(now.clone());
                     }
@@ -582,6 +653,7 @@ impl Workspace {
                     st.now = Some(now);
                 }
             }
+            "enter" if pick => self.files_insert(window, cx),
             "enter" => self.files_open(cx),
             "i" if !m.shift => self.files_insert(window, cx),
             "p" if !m.shift => self.files_pin(cx),
@@ -606,8 +678,8 @@ impl Workspace {
 
     /// An edit ended: its fault shows, and the library reads again.
     fn files_done(&mut self, done: anyhow::Result<()>, cx: &mut Context<Self>) {
-        if let Some(s) = &mut self.settings {
-            s.files.fault = done.err().map(|e| format!("{e:#}"));
+        if let Some(st) = self.gallery_mut() {
+            st.fault = done.err().map(|e| format!("{e:#}"));
         }
         self.load_files(cx);
     }
@@ -629,8 +701,8 @@ impl Workspace {
             cx,
             move || paths.into_iter().try_for_each(open_file),
             |this, done: anyhow::Result<()>, _| {
-                if let Some(s) = &mut this.settings {
-                    s.files.fault = done.err().map(|e| format!("{e:#}"));
+                if let Some(st) = this.gallery_mut() {
+                    st.fault = done.err().map(|e| format!("{e:#}"));
                 }
             },
         );
@@ -645,8 +717,13 @@ impl Workspace {
     }
 
     /// The pane Insert types into: the focused one, while its program runs.
+    /// In the Files dialog: the pane that had the keys when the dialog opened.
     fn files_target(&self) -> Option<usize> {
-        let i = self.find(self.active.as_deref()?)?;
+        let id = match &self.images {
+            Some(d) => d.target.as_deref()?,
+            None => self.active.as_deref()?,
+        };
+        let i = self.find(id)?;
         (!self.screens[i].exited).then_some(i)
     }
 
@@ -678,7 +755,12 @@ impl Workspace {
             .map(|i| format!("{} ", quote_word(&i.path)))
             .collect();
         // Close first: the keys go to that pane.
-        self.close_settings(window, cx);
+        if self.images.is_some() {
+            self.close_images();
+            self.keys = Keys::Terminal;
+        } else {
+            self.close_settings(window, cx);
+        }
         if let Err(e) =
             self.connection
                 .client
@@ -761,12 +843,12 @@ impl Workspace {
             return;
         }
         let gone: HashSet<String> = sel.into_iter().map(|i| i.path).collect();
-        if let Some(s) = &mut self.settings {
-            let st = &mut s.files;
+        if let Some(st) = self.gallery_mut() {
             st.list.retain(|i| !gone.contains(&i.path));
             st.sel.clear();
             st.anchor = None;
         }
+        self.images_settle();
         self.bg(
             cx,
             move || -> anyhow::Result<()> {
@@ -825,12 +907,14 @@ impl Workspace {
     fn files_tools(&self, shown: usize, window: &Window, cx: &Context<Self>) -> AnyElement {
         let t = self.tokens;
         let live = self.live();
-        let Some(st) = self.settings.as_ref().map(|s| &s.files) else {
+        let Some(st) = self.gallery() else {
             return div().into_any_element();
         };
+        let pick = self.images.is_some();
+        let search = self.gallery_search();
         let picked = self.files_picked();
         let none = picked.is_empty();
-        let words = query_words(self.input_text(SEARCH));
+        let words = query_words(self.input_text(search));
         let mut count = if words.is_empty() {
             st.list.len().to_string()
         } else {
@@ -861,8 +945,26 @@ impl Workspace {
                 .relative()
                 .flex()
                 .items_center()
-                .child(self.stop(SEARCH, Kind::Field, 4., 6., cx))
-                .child(self.input_el(SEARCH, look, t.text, "Search", window, cx))
+                .map(|d| {
+                    if !pick {
+                        return d.child(self.stop(SEARCH, Kind::Field, 4., 6., cx));
+                    }
+                    // The dialog's field shows its line while it has the keys.
+                    d.when(self.input_focused(search), |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .top(px(4.))
+                                .bottom(px(4.))
+                                .left(px(-8.))
+                                .right(px(0.))
+                                .rounded(px(6.))
+                                .border_1()
+                                .border_color(rgb(t.text_3)),
+                        )
+                    })
+                })
+                .child(self.input_el(search, look, t.text, "Search", window, cx))
                 .into_any_element()
         };
         let unpin = !none && picked.iter().all(|i| i.entry.pinned);
@@ -903,18 +1005,21 @@ impl Workspace {
                     .whitespace_nowrap()
                     .child(count),
             )
-            .child(self.files_btn(
-                "files-open",
-                word("Open"),
-                (can_edit).then(|| {
-                    Self::press(cx, |this, _, _, cx| {
-                        this.files_open(cx);
-                        cx.notify();
-                    })
-                }),
-                false,
-                cx,
-            ))
+            // The dialog has no Open: Enter and a double-click insert there.
+            .when(!pick, |d| {
+                d.child(self.files_btn(
+                    "files-open",
+                    word("Open"),
+                    (can_edit).then(|| {
+                        Self::press(cx, |this, _, _, cx| {
+                            this.files_open(cx);
+                            cx.notify();
+                        })
+                    }),
+                    false,
+                    cx,
+                ))
+            })
             .child(
                 self.files_btn(
                     "files-insert",
@@ -997,6 +1102,8 @@ impl Workspace {
     fn files_tile(&self, i: &Image, on: bool, cur: bool, cx: &Context<Self>) -> AnyElement {
         let t = self.tokens;
         let path = i.path.clone();
+        let pick = self.images.is_some();
+        let spot = self.images.as_ref().map(|d| d.files.spot.clone());
         let picture = if is_image(i) {
             div()
                 .absolute()
@@ -1149,7 +1256,27 @@ impl Workspace {
             )
             .child(caption)
             // The current tile is the gallery's one stop: it has the gallery's keys.
-            .when(cur, |d| d.child(self.stop(GRID, Kind::Own, 0., 0., cx)))
+            .when(cur && !pick, |d| {
+                d.child(self.stop(GRID, Kind::Own, 0., 0., cx))
+            })
+            // In the dialog: the gallery scrolls to the current tile, and
+            // the tile shows a line while the gallery has the keys.
+            .when_some(spot.filter(|_| cur), |d, spot| {
+                d.child(
+                    canvas(move |at, _, _| spot.set(at), |_, _, _, _| {})
+                        .absolute()
+                        .size_full(),
+                )
+                .when(self.kbd && !self.input_focused(PICK_SEARCH), |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .border_1()
+                            .border_color(rgb(t.text_3)),
+                    )
+                })
+            })
             // The selection mark, as in the tree.
             .when(on, |d| {
                 d.child(
@@ -1162,24 +1289,26 @@ impl Workspace {
                         .bg(rgb(t.sel_bar)),
                 )
             })
-            .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+            .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 // The scroll area under the tile clears the selection: the press stops here.
                 cx.stop_propagation();
                 this.stop_take(GRID);
-                if let Some(s) = &mut this.settings {
-                    s.files.now = Some(path.clone());
+                if let Some(st) = this.gallery_mut() {
+                    st.now = Some(path.clone());
                 }
                 let m = e.modifiers();
                 if e.click_count() >= 2 {
                     // The first click of the two selected the tile.
-                    let picked = this
-                        .settings
-                        .as_ref()
-                        .is_some_and(|s| s.files.sel.contains(&path));
+                    let picked = this.gallery().is_some_and(|st| st.sel.contains(&path));
                     if !picked {
                         this.files_click(&path, false, false);
                     }
-                    this.files_open(cx);
+                    // In the dialog a double-click inserts.
+                    if this.images.is_some() {
+                        this.files_insert(window, cx);
+                    } else {
+                        this.files_open(cx);
+                    }
                 } else {
                     this.files_click(&path, m.control || m.platform, m.shift);
                 }
@@ -1190,7 +1319,7 @@ impl Workspace {
 
     /// `.img-grid`: as many columns of 208px or more as the page holds.
     fn files_grid(&self, part: &[&Image], cols: u16, now: &str, cx: &Context<Self>) -> AnyElement {
-        let sel = self.settings.as_ref().map(|s| &s.files.sel);
+        let sel = self.gallery().map(|st| &st.sel);
         div()
             .grid()
             .grid_cols(cols)
@@ -1242,13 +1371,28 @@ impl Workspace {
 
     /// The page: its head, the size limit, the tool row, then the gallery.
     pub fn page_files(&self, window: &Window, cx: &Context<Self>) -> Vec<AnyElement> {
-        let t = self.tokens;
         let head = self.set_head("Files", Vec::new(), cx);
-        let Some(st) = self.settings.as_ref().map(|s| &s.files) else {
+        if self.settings.is_none() {
             return vec![head];
+        }
+        let width = f32::from(window.viewport_size().width) - NAV_W;
+        let (tools, scroll) = self.gallery_parts(width, window, cx);
+        vec![head, self.files_limit_row(cx), tools, scroll]
+    }
+
+    /// The tool row and the gallery, `width` px wide, of Settings or of the Files dialog.
+    fn gallery_parts(
+        &self,
+        width: f32,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> (AnyElement, AnyElement) {
+        let t = self.tokens;
+        let pick = self.images.is_some();
+        let Some(st) = self.gallery() else {
+            return (div().into_any_element(), div().into_any_element());
         };
         let shown = self.files_shown();
-        let width = f32::from(window.viewport_size().width) - NAV_W;
         let cols = (((width + 1.) / (TILE_W + 1.)).floor() as u16).max(1);
         let none = |words: &str| {
             div()
@@ -1289,7 +1433,9 @@ impl Workspace {
             let view = cx.entity();
             window.on_next_frame(move |window, cx| {
                 view.update(cx, |this, _| {
-                    if let Some(s) = &this.settings {
+                    if let Some(d) = &this.images {
+                        reveal(&d.files.scroll, d.files.spot.get());
+                    } else if let Some(s) = &this.settings {
                         s.stops.reveal_in("files", GRID);
                     }
                 });
@@ -1313,21 +1459,34 @@ impl Workspace {
             .children(kids)
             // A press on the ground of the gallery clears the selection.
             .on_click(cx.listener(|this, _, _, cx| {
-                if let Some(s) = &mut this.settings
-                    && !s.files.sel.is_empty()
+                if let Some(st) = this.gallery_mut()
+                    && !st.sel.is_empty()
                 {
-                    s.files.sel.clear();
+                    st.sel.clear();
                     cx.notify();
                 }
             }));
-        let scroll = self
-            .set_scroller("files", div().flex_1().min_h_0(), scroll)
-            .into_any_element();
-        vec![
-            head,
-            self.files_limit_row(cx),
+        let frame = div().flex_1().min_h_0();
+        let scroll = if pick {
+            // The dialog has its own scroll: Settings is not open under it.
+            frame
+                .relative()
+                .flex()
+                .flex_col()
+                .child(
+                    scroll
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(&st.scroll),
+                )
+                .child(self.scroll_bar(&st.scroll))
+        } else {
+            self.set_scroller("files", frame, scroll)
+        };
+        (
             self.files_tools(shown.len(), window, cx),
-            scroll,
-        ]
+            scroll.into_any_element(),
+        )
     }
 }
