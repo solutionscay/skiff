@@ -139,10 +139,25 @@ pub struct Connection {
     pub version: String,
     tasks: Tasks,
     /// A remote Host's selection: it holds the SSH forward open.
-    _link: Option<Arc<SelectedHost>>,
+    link: Option<Arc<SelectedHost>>,
 }
 
 impl Connection {
+    /// Never infer a local clipboard route from missing remote metadata.
+    pub fn matches_clipboard_route(&self, remote: bool) -> bool {
+        if self.client.is_closed() {
+            return false;
+        }
+        match (&self.link, remote) {
+            (None, false) => true,
+            (Some(link), true) => {
+                self.identity.as_ref() == Some(&link.connection().hello().host.host_id)
+                    && Arc::ptr_eq(&link.client(), &self.client)
+            }
+            _ => false,
+        }
+    }
+
     pub fn same_data(&self, source: &Option<Arc<skiff_client::host::HostConnection>>) -> bool {
         match (&self.data, source) {
             (Some(now), Some(old)) => Arc::ptr_eq(now, old) && !now.is_closed(),
@@ -153,7 +168,7 @@ impl Connection {
 
     pub fn retire(&mut self) {
         self.tasks.end();
-        self._link = None;
+        self.link = None;
         self.data = None;
     }
 }
@@ -223,7 +238,7 @@ pub async fn serve(
             groups,
             version,
             tasks,
-            _link: link,
+            link,
         },
         updates,
     ))

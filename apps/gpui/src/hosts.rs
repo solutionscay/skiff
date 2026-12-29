@@ -354,7 +354,10 @@ impl Workspace {
     }
 
     pub fn clipboard_allowed(&self) -> bool {
-        if self.hosts.down {
+        if self.hosts.down
+            || self.hosts.background
+            || !self.connection.matches_clipboard_route(self.remote())
+        {
             return false;
         }
         let Some(endpoint) = &self.hosts.shown else {

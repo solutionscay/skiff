@@ -13,13 +13,26 @@ use crate::{Keys, Workspace, input::clean_paste};
 
 impl Workspace {
     pub(crate) fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
-        if self.hosts.down || self.hosts.background {
+        if self.hosts.down
+            || self.hosts.background
+            || !self.connection.matches_clipboard_route(self.remote())
+        {
             return;
         }
         let Some(item) = cx.read_from_clipboard() else {
             return;
         };
-        if let Some(text) = item.text() {
+        // ClipboardItem::text also flattens local file paths to a string.
+        // A local path is not a remote upload.
+        let text: String = item
+            .entries()
+            .iter()
+            .filter_map(|entry| match entry {
+                ClipboardEntry::String(value) => Some(value.text().as_str()),
+                _ => None,
+            })
+            .collect();
+        if !text.is_empty() {
             if self.keys == Keys::Peek {
                 self.peek_type(clean_paste(&text), true);
             } else {
@@ -69,7 +82,8 @@ impl Workspace {
                     || v.hosts.down
                     || v.hosts.background
                     || v.active.as_deref() != Some(&session)
-                    || !v.connection.same_data(&source) && source.is_some()
+                    || !v.connection.matches_clipboard_route(v.remote())
+                    || (source.is_some() && !v.connection.same_data(&source))
                     || v.remote() != source.is_some()
                     || v.remote() && v.image_host().is_none()
                 {
@@ -77,6 +91,21 @@ impl Workspace {
                 }
                 match result {
                     Ok(path) => {
+                        if let Some(i) = v.active_index() {
+                            let color = if v.tokens.light {
+                                v.tokens.ok
+                            } else {
+                                0x7fd08a
+                            };
+                            v.screens[i].signal_image(color);
+                            cx.spawn(async move |this, cx| {
+                                cx.background_executor()
+                                    .timer(std::time::Duration::from_secs(1))
+                                    .await;
+                                let _ = this.update(cx, |_, cx| cx.notify());
+                            })
+                            .detach();
+                        }
                         v.type_bytes(clean_paste(&format!("{} ", quote_word(&path))), true, cx)
                     }
                     Err(e) => {

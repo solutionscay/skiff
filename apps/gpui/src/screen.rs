@@ -81,6 +81,7 @@ pub struct Screen {
     pub yielded: Option<GridSize>,
     pub retry_resize: bool,
     pub cursor_visible: bool,
+    image_row: Option<(i32, u32, std::time::Instant)>,
     pub exited: bool,
     last_motion: Option<(u8, usize, usize)>,
     pane_wheel: scroll::Wheel,
@@ -261,6 +262,7 @@ impl Screen {
             yielded: None,
             retry_resize: false,
             cursor_visible: true,
+            image_row: None,
             exited: false,
             last_motion: None,
             pane_wheel: Default::default(),
@@ -364,6 +366,7 @@ impl Screen {
             self.pane_wheel = Default::default();
             self.extra_back = 0;
             self.last_motion = None;
+            self.image_row = None;
             self.framing = Default::default();
             self.protocol = Default::default();
             self.protocol.resize(size.usable().1);
@@ -496,6 +499,16 @@ impl Screen {
         )
     }
 
+    /// Desktop insertSignal.ts marks the buffer row for one second.
+    pub fn signal_image(&mut self, color: u32) {
+        let grid = self.term.grid();
+        self.image_row = Some((
+            grid.cursor.point.line.0 + grid.history_size() as i32,
+            color,
+            std::time::Instant::now(),
+        ));
+    }
+
     pub fn paint(
         &mut self,
         active: bool,
@@ -553,6 +566,15 @@ impl Screen {
                     .collect()
             }
         };
+        let tint = self
+            .image_row
+            .filter(|(_, _, start)| start.elapsed() < std::time::Duration::from_secs(1))
+            .map(|(row, color, _)| {
+                (
+                    row - grid.history_size() as i32,
+                    crate::theme::mix(colors.bg, color, 0.18),
+                )
+            });
         let height = px(line_of(text_px));
         // `minimumContrastRatio` of themes.ts: 7 on a light terminal, 4.5 on the glass.
         let min = if crate::theme::is_light(colors.bg) {
@@ -586,6 +608,12 @@ impl Screen {
             }
             if flags.contains(Flags::INVERSE) {
                 std::mem::swap(&mut fg, &mut bg)
+            }
+            if let Some((row, tint)) = tint
+                && item.point.line.0 == row
+                && bg == colors.bg
+            {
+                bg = tint;
             }
             // The found text of this cell, and whether it is the selected match.
             while found.get(found_at).is_some_and(|m| m.1 < item.point) {
