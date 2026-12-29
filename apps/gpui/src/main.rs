@@ -6,6 +6,7 @@ mod daemon;
 mod drag;
 mod face;
 mod files;
+mod find;
 mod fleet;
 mod glass;
 mod icons;
@@ -19,6 +20,7 @@ mod peek;
 mod project;
 mod prompt;
 mod screen;
+mod session_theme;
 mod settings;
 mod side;
 mod slider;
@@ -104,6 +106,8 @@ pub struct Workspace {
     menu_sent: String,
     confirm: Option<ui::Confirm>,
     palette: Option<ui::Palette>,
+    /// The find bar of the terminal, while it is open.
+    find: Option<find::Find>,
     renaming: Option<ui::Renaming>,
     /// The text fields by key, the one with the keys, where each was drawn
     /// last, and the one a press drags a selection in.
@@ -417,6 +421,7 @@ impl Workspace {
             ctx: None,
             confirm: None,
             palette: None,
+            find: None,
             renaming: None,
             rt,
             inputs: HashMap::new(),

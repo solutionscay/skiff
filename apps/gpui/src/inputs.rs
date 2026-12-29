@@ -401,6 +401,8 @@ impl Workspace {
                 }
             }
             crate::fleet::NAME => self.name_fleet_done(true, !by_key, cx),
+            // The find bar stays open without the keys.
+            crate::find::FIELD => {}
             _ => {
                 let text = self.input_text(key).to_owned();
                 self.settings_commit(key, &text, by_key, cx);
@@ -418,6 +420,7 @@ impl Workspace {
             crate::prompt::HEX => self.close_color(),
             crate::workspace::NAME => self.close_editing(),
             crate::fleet::NAME => self.name_fleet_done(false, false, cx),
+            crate::find::FIELD => self.close_find(),
             _ => self.settings_cancel(key, cx),
         }
     }
@@ -443,6 +446,7 @@ impl Workspace {
                     *fault = None;
                 }
             }
+            crate::find::FIELD => self.find_step(false),
             _ => self.settings_typed(key, cx),
         }
     }

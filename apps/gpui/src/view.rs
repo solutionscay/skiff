@@ -1770,6 +1770,7 @@ impl Render for Workspace {
         let confirm = self.confirm_view(cx);
         let prompt = self.prompt_view(window, cx);
         let palette = self.palette_view(window, cx);
+        let find = self.find_view(window, cx);
         let settings = self.settings_view(window, cx);
         // Typed text comes through the platform's input handler, for the
         // terminal and for a field, also with no pane on screen.
@@ -1876,7 +1877,7 @@ impl Render for Workspace {
                                         .size_full()
                                         .object_fit(gpui::ObjectFit::Cover)
                                 }))
-                                .child(div().relative().size_full().child(area)),
+                                .child(div().relative().size_full().child(area).children(find)),
                         )
                     })
                     // Settings covers the side panel and the terminal.

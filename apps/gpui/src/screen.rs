@@ -1,8 +1,9 @@
 use alacritty_terminal::{
     Term,
     event::VoidListener,
-    grid::Dimensions,
-    index::{Column, Point as CellPoint, Side},
+    grid::{Dimensions, Scroll},
+    index::{Column, Line, Point as CellPoint, Side},
+    selection::{Selection, SelectionType},
     term::{cell::Flags, color::Colors, viewport_to_point},
     vte::ansi::{Color, CursorShape, Processor, Rgb},
 };
@@ -54,6 +55,8 @@ pub struct Screen {
     pub px: f32,
     pub cell: Pixels,
     pub timer: Option<std::time::Instant>,
+    /// The text the find bar looks for, in lower case. Its matches on screen are lit.
+    pub found: Vec<char>,
 }
 
 impl Screen {
@@ -72,6 +75,7 @@ impl Screen {
             px: FONT_SIZE,
             cell: px(8.4),
             timer: None,
+            found: Vec::new(),
         }
     }
 
@@ -178,6 +182,8 @@ impl Screen {
         cx: &mut App,
     ) {
         let (width, text_px) = (self.cell, self.px);
+        let found = self.found_on_screen();
+        let mut found_at = 0;
         let content = self.term.renderable_content();
         let height = px(line_of(text_px));
         for item in content.display_iter {
@@ -202,6 +208,14 @@ impl Screen {
             if flags.contains(Flags::INVERSE) {
                 std::mem::swap(&mut fg, &mut bg)
             }
+            // The found text of this cell, and whether it is the selected match.
+            while found.get(found_at).is_some_and(|m| m.1 < item.point) {
+                found_at += 1;
+            }
+            let mark = found
+                .get(found_at)
+                .filter(|m| m.0 <= item.point)
+                .map(|m| (m.2, fg, bg));
             if content
                 .selection
                 .as_ref()
@@ -209,6 +223,11 @@ impl Screen {
             {
                 bg = colors.selection;
                 fg = colors.selection_fg.unwrap_or(fg);
+            }
+            // A match shows over the selection that marks it.
+            if let Some((selected, ink, ground)) = mark {
+                fg = ink;
+                bg = crate::theme::mix(ground, FOUND, if selected { 0.4 } else { 0.2 });
             }
             let cursor = active && item.point == content.cursor.point;
             if cursor {
@@ -281,6 +300,129 @@ impl Screen {
                 .shape_line(text.into(), px(text_px), &[run], None);
             let _ = line.paint(origin, height, gpui::TextAlign::Left, None, window, cx);
         }
+    }
+}
+
+/// The color of found text, as `terminalSearch.ts` sets it: 20% over the
+/// ground of a match, 40% for the selected match.
+const FOUND: u32 = 0xffb454;
+
+/// A match: its first and last cell.
+type Match = (CellPoint, CellPoint);
+
+fn lower(c: char) -> char {
+    c.to_lowercase().next().unwrap_or(c)
+}
+
+impl Screen {
+    /// The matches of `query` in the lines `from` to `to`, in order. Case
+    /// does not count. A line that wraps is one line with the lines it runs into.
+    fn matches(&self, query: &[char], from: i32, to: i32) -> Vec<Match> {
+        let g = self.term.grid();
+        let (top, bottom, cols) = (g.topmost_line().0, g.bottommost_line().0, g.columns());
+        let mut out = Vec::new();
+        if query.is_empty() || cols == 0 {
+            return out;
+        }
+        let wraps = |l: i32| g[Line(l)][Column(cols - 1)].flags.contains(Flags::WRAPLINE);
+        let (mut l, to) = (from.max(top), to.min(bottom));
+        while l > top && wraps(l - 1) {
+            l -= 1;
+        }
+        let mut text: Vec<(char, CellPoint)> = Vec::new();
+        while l <= bottom {
+            for c in 0..cols {
+                let cell = &g[Line(l)][Column(c)];
+                if !cell
+                    .flags
+                    .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                {
+                    text.push((lower(cell.c), CellPoint::new(Line(l), Column(c))));
+                }
+            }
+            if !wraps(l) || l == bottom {
+                // The empty cells after the text are not text.
+                while text.last().is_some_and(|(c, _)| *c == ' ') {
+                    text.pop();
+                }
+                let mut i = 0;
+                while i + query.len() <= text.len() {
+                    let hit = text[i..i + query.len()]
+                        .iter()
+                        .zip(query)
+                        .all(|((c, _), q)| c == q);
+                    if hit {
+                        out.push((text[i].1, text[i + query.len() - 1].1));
+                        i += query.len();
+                    } else {
+                        i += 1;
+                    }
+                }
+                text.clear();
+                if l >= to {
+                    break;
+                }
+            }
+            l += 1;
+        }
+        out
+    }
+
+    /// The matches on screen, each with whether it is the selected one.
+    fn found_on_screen(&self) -> Vec<(CellPoint, CellPoint, bool)> {
+        if self.found.is_empty() {
+            return Vec::new();
+        }
+        let top = -(self.term.grid().display_offset() as i32);
+        let selected = self
+            .term
+            .selection
+            .as_ref()
+            .and_then(|s| s.to_range(&self.term));
+        self.matches(&self.found, top, top + self.term.screen_lines() as i32 - 1)
+            .into_iter()
+            .map(|(a, b)| {
+                let on = selected.as_ref().is_some_and(|r| r.start == a && r.end == b);
+                (a, b, on)
+            })
+            .collect()
+    }
+
+    /// Find `query` in every line the terminal holds, scrollback too, as the
+    /// search of xterm does: the next match after the selection, or the one
+    /// before it, and from the other end after the last one. With no
+    /// selection, the first match or the last. The match is selected, and a
+    /// match out of sight comes to the middle of the pane. No match: no
+    /// selection. True: there is a match.
+    pub fn search(&mut self, query: &str, back: bool) -> bool {
+        self.found = query.chars().map(lower).collect();
+        let g = self.term.grid();
+        let all = self.matches(&self.found, g.topmost_line().0, g.bottommost_line().0);
+        let from = self
+            .term
+            .selection
+            .as_ref()
+            .and_then(|s| s.to_range(&self.term));
+        let pick = match (&from, back) {
+            (Some(r), false) => all.iter().find(|m| m.0 > r.end).or(all.first()),
+            (Some(r), true) => all.iter().rev().find(|m| m.1 < r.start).or(all.last()),
+            (None, false) => all.first(),
+            (None, true) => all.last(),
+        };
+        let Some(&(start, end)) = pick else {
+            self.term.selection = None;
+            return false;
+        };
+        let mut selection = Selection::new(SelectionType::Simple, start, Side::Left);
+        selection.update(end, Side::Right);
+        self.term.selection = Some(selection);
+        let rows = self.term.screen_lines() as i32;
+        let offset = self.term.grid().display_offset() as i32;
+        if !(0..rows).contains(&(start.line.0 + offset)) {
+            self.term
+                .scroll_display(Scroll::Delta(rows / 2 - start.line.0 - offset));
+        }
+        true
     }
 }
 

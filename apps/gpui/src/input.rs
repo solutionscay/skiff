@@ -120,6 +120,8 @@ impl Workspace {
             if !self.info_key(&key) && !self.input_key(&key, m, window, cx) {
                 return;
             }
+        } else if self.find_key(&key, m, shortcut) {
+            // The find bar's field has the keys: Enter, Shift+Enter and Esc are its own.
         } else if self.palette.is_some() && shortcut && key == "p" {
             self.toggle_palette();
         } else if self.settings_field_key(&key, shortcut, window, cx) {
@@ -241,7 +243,7 @@ impl Workspace {
                     false,
                     "t" | "o" | "j" | "d" | "s" | "e" | "w" | "enter" | "up" | "down" | "left"
                     | "right" | "home" | "c" | "v" | "p" | "r" | "k" | "," | "<" | "q" | "m" | "b"
-                    | "l" | "n" | "z" | "y" | "i" | "g" | "h",
+                    | "l" | "n" | "z" | "y" | "i" | "g" | "h" | "x" | "f",
                 ) => self.app_key(&key, window, cx),
                 // Maximize shows one pane: the pane keys do nothing.
                 (true, "left" | "right" | "up" | "down") if self.maximized.is_some() => {}
@@ -592,6 +594,8 @@ impl Workspace {
                 }
             }
             "p" => self.toggle_palette(),
+            "f" => self.open_find(),
+            "x" => self.theme_key(window, cx),
             "m" => self.row_menu_key(),
             // New worktree in the highlighted project.
             "n" => {

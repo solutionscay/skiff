@@ -55,9 +55,9 @@ const ACTIONS: [(&str, &str, Option<&str>); 52] = [
     // No key of its own here: the desktop app's Usage page key, kept so an
     // override of it is no unknown name.
     ("usage", "ctrl+shift+.", None),
+    ("theme", "ctrl+shift+x", Some("x")),
+    ("find", "ctrl+shift+f", Some("f")),
     // No code of their own here yet: their menu items show these keys.
-    ("theme", "ctrl+shift+x", None),
-    ("find", "ctrl+shift+f", None),
     ("mission-control", "ctrl+shift+a", None),
     ("ledger", "ctrl+shift+alt+l", None),
     ("child-next", "ctrl+shift+pagedown", None),

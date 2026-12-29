@@ -77,6 +77,11 @@ pub enum Act {
     ProjectTheme(String),
     /// The project's theme. `None`: the app's.
     SetProjectTheme(String, Option<String>),
+    /// The themes for a session, and for every session of a group.
+    SessionTheme(String),
+    GroupTheme(String),
+    /// The sessions' own theme. `None`: the project's.
+    SetSessionTheme(Vec<String>, Option<String>),
     Initials(String),
     /// Close project: asks first while a session runs.
     AskCloseProject(String),
@@ -508,6 +513,7 @@ impl Workspace {
                 )
             }));
         }
+        entries.push(self.theme_item(id));
         entries.push(Entry::Item(self.end_item(i)));
         self.open_ctx(self.session_label(i), entries, at, self.project_color(None));
     }
@@ -527,6 +533,7 @@ impl Workspace {
                 Some("e"),
                 Act::FocusMode(id.clone()),
             )),
+            self.theme_item(&id),
             Entry::Item(self.end_item(i)),
         ];
         self.open_ctx(self.session_label(i), entries, at, self.project_color(None));
@@ -595,6 +602,7 @@ impl Workspace {
             Some("e"),
             Act::FocusMode(own.clone()),
         )));
+        entries.push(self.theme_item(&own));
         if multi {
             entries.push(Entry::Item(Item {
                 disabled: self.live(),
@@ -699,6 +707,7 @@ impl Workspace {
                 Act::RenameGroup(g.id.clone()),
             )
         }));
+        entries.push(self.group_theme_item(&g.id));
         entries.extend(self.group_close_items(&g));
         let pc = self.project_color(None);
         self.open_ctx(format!("Group: {}", g.name), entries, at, pc);
@@ -804,6 +813,10 @@ impl Workspace {
                 }
                 return;
             }
+        };
+        let act = match self.theme_act(act, at, cx) {
+            Some(act) => act,
+            None => return,
         };
         match act {
             Act::Key(key) => self.app_key(key, window, cx),

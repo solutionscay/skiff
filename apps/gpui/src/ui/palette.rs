@@ -193,7 +193,14 @@ impl Workspace {
                 Act::SettingsTab(crate::settings::Tab::Files),
                 true,
             ),
-            absent("Edit", "cmd.find", "Find…", Some("find")),
+            cmd(
+                "Edit",
+                "cmd.find",
+                "Find…",
+                Some("find"),
+                Act::Key("f"),
+                shown,
+            ),
             cmd(
                 "Edit",
                 "cmd.rename",
@@ -202,7 +209,14 @@ impl Workspace {
                 Act::Key("r"),
                 named && !live,
             ),
-            absent("Edit", "cmd.sessionTheme", "Session theme…", Some("theme")),
+            cmd(
+                "Edit",
+                "cmd.sessionTheme",
+                "Session theme…",
+                Some("theme"),
+                Act::SessionTheme(self.key_session().unwrap_or_default()),
+                s.is_some() && !live,
+            ),
             cmd(
                 "Edit",
                 "cmd.endSession",
