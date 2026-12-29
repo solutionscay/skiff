@@ -42,6 +42,8 @@ for bin in $programs; do
 done
 install -m755 -- "$here/launcher.sh" "$stage/bin/skiff-gpui"
 install -m644 -- "$here/skiff-gpui.desktop" "$share/applications/"
+metadata=com.solutionscay.skiff.gpui.metainfo.xml
+install -Dm644 -- "$here/$metadata" "$share/metainfo/$metadata"
 install -m644 -- "$root/LICENSE" "$stage/LICENSE"
 for size in 32 128 256; do
     png=${size}x${size}.png

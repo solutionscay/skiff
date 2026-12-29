@@ -6,14 +6,19 @@
 Name: skiff-gpui
 Version: %{gpui_version}
 Release: 1
-Summary: Skiff GPUI terminal session manager
+Summary: Manage coding agents and shell sessions across projects
+Vendor: Solutions Cay LLC
 License: MIT
-URL: https://github.com/solutionscay/skiff
+URL: https://skiff.solutionscay.com/
 ExclusiveArch: x86_64
 Requires: libvulkan.so.1()(64bit)
 
 %description
-Skiff GPUI manages terminal sessions with its own client and helper programs.
+Skiff GPUI organizes terminal sessions by project and Git worktree.
+Run coding agents and shells side by side in one window.
+
+The Skiff daemon keeps sessions running when you close the window.
+Open Skiff GPUI again to reconnect.
 
 %install
 mkdir -p "%{buildroot}/usr"
@@ -25,4 +30,5 @@ cp -a "$SKIFF_PREFIX/." "%{buildroot}/usr/"
 /usr/lib/skiff-gpui
 /usr/share/applications/skiff-gpui.desktop
 /usr/share/icons/hicolor/*/apps/skiff-gpui.png
+/usr/share/metainfo/com.solutionscay.skiff.gpui.metainfo.xml
 /usr/share/doc/skiff-gpui

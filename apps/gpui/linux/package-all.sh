@@ -37,15 +37,25 @@ export SKIFF_PREFIX="$work/deb/usr"
 mv "$stage" "$SKIFF_PREFIX"
 mkdir -p "$SKIFF_PREFIX/share/doc/skiff-gpui"
 mv "$SKIFF_PREFIX/LICENSE" "$SKIFF_PREFIX/share/doc/skiff-gpui/copyright"
+# Debian counts each directory as 1 KiB and rounds each file up separately.
+installed_size=$(find "$SKIFF_PREFIX" -type d -printf '1\n' -o -printf '%s\n' |
+    awk '{ total += int(($1 + 1023) / 1024) } END { print total }')
 cat > "$work/deb/DEBIAN/control" <<CONTROL
 Package: skiff-gpui
 Version: $version
 Architecture: amd64
-Maintainer: Solutions Cay LLC
+Maintainer: Solutions Cay LLC <support@solutionscay.com>
+Homepage: https://skiff.solutionscay.com/
+Installed-Size: $installed_size
 Section: devel
 Priority: optional
 Depends: libc6, libgcc-s1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libvulkan1
-Description: Skiff GPUI terminal session manager
+Description: Manage coding agents and shell sessions across projects
+ Skiff GPUI organizes terminal sessions by project and Git worktree.
+ Run coding agents and shells side by side in one window.
+ .
+ The Skiff daemon keeps sessions running when you close the window.
+ Open Skiff GPUI again to reconnect.
 CONTROL
 dpkg-deb --root-owner-group --build "$work/deb" "$asset.deb"
 

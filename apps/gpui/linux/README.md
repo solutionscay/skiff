@@ -21,7 +21,7 @@ skiff-gpui-X.Y.Z-linux-x86_64.AppImage
 
 ## Runner
 
-Use Bash, GNU coreutils, awk, grep, sed, tar and gzip. On Ubuntu, provide
+Use Bash, GNU coreutils, GNU findutils, awk, grep, sed, tar and gzip. On Ubuntu, provide
 `dpkg-dev` (dpkg-deb with --root-owner-group), `rpm` (rpmbuild),
 `desktop-file-utils`, `squashfs-tools` and `file`. Put the x86_64
 `appimagetool` on PATH. Use a pinned tool and Type 2 runtime.
@@ -36,7 +36,8 @@ baseline. The client needs X11, XCB, xkbcommon and a Vulkan driver.
 
 DEB and RPM use the package name `skiff-gpui`. Only `/usr/bin/skiff-gpui`
 goes on PATH. The launcher finds all four binaries in `/usr/lib/skiff-gpui`.
-The desktop entry and icons use `skiff-gpui`. The packages claim no file
+All four formats link the AppStream ID `com.solutionscay.skiff.gpui` to
+`skiff-gpui.desktop` and the `skiff-gpui` icon. The packages claim no file
 types or URLs. They leave the Tauri files and service settings alone.
 
 AppRun and the tarball use the same launcher. It clears inherited
@@ -70,7 +71,8 @@ daemons and sessions alone.
 
 ## Verify staging without launching Skiff
 
-Run from the repository root with prebuilt binaries and `desktop-file-utils`.
+Run from the repository root with prebuilt binaries, `desktop-file-utils`
+and `appstream`.
 
 ```sh
 (
@@ -86,6 +88,7 @@ done
 test -x "$stage/bin/skiff-gpui"
 test "$(ls -A "$stage/bin")" = skiff-gpui
 desktop-file-validate "$stage/share/applications/skiff-gpui.desktop"
+appstreamcli validate-tree --no-net "$stage"
 find "$stage" -type f -printf '%P\n' | sort
 )
 ```

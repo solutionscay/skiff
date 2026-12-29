@@ -1,6 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Skiff GPUI
+Comment=Manage coding agents and shell sessions across projects
 Exec=skiff-gpui
 TryExec=skiff-gpui
 Icon=skiff-gpui

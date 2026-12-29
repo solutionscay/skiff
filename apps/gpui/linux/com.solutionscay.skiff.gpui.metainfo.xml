@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.solutionscay.skiff.gpui</id>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Skiff GPUI</name>
+  <summary>Manage coding agents and shell sessions across projects</summary>
+  <developer id="com.solutionscay">
+    <name>Solutions Cay LLC</name>
+  </developer>
+  <description>
+    <p>
+      Skiff GPUI organizes terminal sessions by project and Git worktree.
+      Run coding agents and shells side by side in one window.
+    </p>
+    <p>
+      The Skiff daemon keeps sessions running when you close the window.
+      Open Skiff GPUI again to reconnect.
+    </p>
+  </description>
+  <launchable type="desktop-id">skiff-gpui.desktop</launchable>
+  <icon type="stock">skiff-gpui</icon>
+  <provides>
+    <binary>skiff-gpui</binary>
+  </provides>
+  <categories>
+    <category>Development</category>
+  </categories>
+  <url type="homepage">https://skiff.solutionscay.com/</url>
+  <url type="help">https://skiff.solutionscay.com/support/</url>
+  <url type="bugtracker">https://github.com/solutionscay/skiff/issues</url>
+  <url type="vcs-browser">https://github.com/solutionscay/skiff</url>
+</component>
