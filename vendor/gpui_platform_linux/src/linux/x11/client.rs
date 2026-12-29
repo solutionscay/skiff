@@ -1190,6 +1190,27 @@ impl X11Client {
                                 state = self.0.borrow_mut();
                             }
                             xkbc::Status::Cancelled => {
+                                // skiff: Consume plain Esc or Backspace with the pending dead key.
+                                // Esc commits the accent. Backspace clears the marked text.
+                                if !state.composing
+                                    && !modifiers.modified()
+                                    && !event.state.contains(xproto::KeyButMask::MOD5)
+                                    && matches!(
+                                        keysym,
+                                        xkbc::Keysym::Escape | xkbc::Keysym::BackSpace
+                                    )
+                                    && let Some(pre_edit) = state.pre_edit_text.take()
+                                {
+                                    compose_state.reset();
+                                    state.compose_state = Some(compose_state);
+                                    drop(state);
+                                    if keysym == xkbc::Keysym::Escape {
+                                        window.handle_ime_commit(pre_edit);
+                                    } else {
+                                        window.handle_ime_unmark();
+                                    }
+                                    return Some(());
+                                }
                                 let pre_edit = state.pre_edit_text.take();
                                 drop(state);
                                 if let Some(pre_edit) = pre_edit {

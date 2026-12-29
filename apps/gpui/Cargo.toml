@@ -43,6 +43,8 @@ tempfile = "3.27"
 ureq = { version = "2.12", default-features = false, features = ["tls"] }
 
 [patch.crates-io]
+# X11 dead-key cancellation in gpui_platform_linux 0.3.0.
+gpui_platform_linux = { path = "../../vendor/gpui_platform_linux" }
 alacritty_terminal = { path = "../../vendor/alacritty_terminal" }
 vte = { path = "../../vendor/vte" }
 
