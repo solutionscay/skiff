@@ -255,8 +255,12 @@ impl Workspace {
         // The client's own file: no setting of the person.
         self.bg(
             cx,
-            move || store::set(FINISH_KEY, Some(finish.as_str())),
-            |_, (), _| {},
+            move || store::try_set(FINISH_KEY, Some(finish.as_str())),
+            |this, result, _| {
+                if let Err(e) = result {
+                    this.error = Some(format!("{e:#}"));
+                }
+            },
         );
     }
 

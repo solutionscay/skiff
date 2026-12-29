@@ -330,18 +330,7 @@ fn open_file(path: PathBuf) -> anyhow::Result<()> {
     if !path.is_file() {
         anyhow::bail!("{}: {}", i18n::local("The file is gone", "El archivo ya no existe", "文件已不存在"), path.display());
     }
-    let open = config::load().map(|c| c.open).unwrap_or_default();
-    if cache::is_image(&path) {
-        if let Some(cmd) = open
-            .image
-            .as_deref()
-            .map(str::trim)
-            .filter(|c| !c.is_empty())
-        {
-            return open::launch(cmd, &path);
-        }
-        return open::open_default(&path);
-    }
+    let open = config::client::load()?.open;
     match open::plan_file(&path, &open) {
         Plan::Run(script) if !open::previews_file(&path, &open) => {
             let cwd = path

@@ -1,7 +1,7 @@
 use super::{Keys, Workspace};
 use alacritty_terminal::{grid::Scroll, term::TermMode};
 use gpui::{
-    Bounds, ClipboardItem, Context, EntityInputHandler, KeyDownEvent, Keystroke, Pixels, Point,
+    AppContext, Bounds, ClipboardItem, Context, EntityInputHandler, KeyDownEvent, Keystroke, Pixels, Point,
     UTF16Selection, Window,
 };
 use skiff_core::{group::SplitDir, protocol::InputOrigin};
@@ -881,10 +881,10 @@ impl Workspace {
             if step == 0 || size == self.font_px {
                 self.pane_fonts.remove(&key);
             } else {
-                self.pane_fonts.insert(key, (size - self.font_px) as i8);
+                self.pane_fonts.insert(key.clone(), (size - self.font_px) as i8);
             }
-            if let Ok(value) = serde_json::to_string(&self.pane_fonts) {
-                crate::store::set("pane_fonts", Some(&value));
+            if let Err(e) = crate::store::set_pane_font(&key, self.pane_fonts.get(&key).copied()) {
+                self.error = Some(format!("{e:#}"));
             }
         } else {
             self.font_px = if step == 0 {
@@ -921,11 +921,14 @@ impl Workspace {
     fn save_font(&mut self, cx: &mut Context<Self>) {
         self.saving_font = true;
         let px = self.font_px;
-        let size = (px != crate::screen::FONT_SIZE).then_some(px as u8);
-        self.bg(
-            cx,
-            move || skiff_core::config::set_font_size(size).map_err(|e| e.to_string()),
-            move |this, result, cx| {
+        // Tauri restores its cached size when the key is absent, even after a reset.
+        let task = cx.background_spawn(async move {
+            skiff_core::config::set_font_size(Some(px as u8)).map_err(|e| format!("{e:#}"))
+        });
+        // A Host disconnect must not leave the app's next font change unsaved.
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
                 this.saving_font = false;
                 if let Err(e) = result {
                     this.error = Some(e);
@@ -933,8 +936,10 @@ impl Workspace {
                 if this.font_px != px {
                     this.save_font(cx);
                 }
-            },
-        );
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// `landOn`: a row becomes the current one. A session opens and its

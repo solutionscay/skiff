@@ -271,10 +271,15 @@ impl Workspace {
                     .map(str::trim)
                     .filter(|l| !l.is_empty())
                     .collect();
-                store::set(
+                if let Err(e) = store::try_set(
                     &format!("agentNames.{list}"),
                     (!words.is_empty()).then(|| words.join("\n")).as_deref(),
-                );
+                ) {
+                    if let Some(s) = self.settings.as_mut() {
+                        s.error = Some(format!("{e:#}"));
+                    }
+                    return;
+                }
                 self.input_drop(key);
                 self.input_set(key, &name_list(list).join("\n"), true);
             }

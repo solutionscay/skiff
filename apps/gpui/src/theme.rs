@@ -214,16 +214,18 @@ pub fn cell_ink(fg: u32, ground: u32, min: f64, dim: bool, glass: bool) -> u32 {
 /// The app theme: Settings › Appearance in `client.toml`. `None`: no theme
 /// is set, and the app wears Harbor.
 pub fn app_theme(client_toml: Option<std::path::PathBuf>) -> Option<TerminalTheme> {
-    let id = client_toml
-        .filter(|p| p.exists())
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok())
-        .and_then(|doc| {
-            doc.get("appearance")?
-                .get("theme")?
-                .as_str()
-                .map(str::to_owned)
-        })?;
+    let path = client_toml?;
+    let settings = if path == skiff_core::config::client::path() {
+        // Use the same schema checks and projects.toml fallback as the other preferences.
+        skiff_core::config::client::load()
+    } else {
+        // Private mode can borrow a theme from an existing client file only.
+        if !path.is_file() {
+            return None;
+        }
+        skiff_core::config::client::load_from(&path.with_file_name("projects.toml"), &path)
+    };
+    let id = settings.ok()?.appearance.theme?;
     find(&id)
 }
 

@@ -195,10 +195,7 @@ fn in_peek(o: &Open, list: &Found, key: &str) -> bool {
     if key == "image" {
         return false;
     }
-    match o.commands.get(key).and_then(|r| r.opens.as_deref()) {
-        Some(opens) => opens == "peek",
-        None => o.peek.iter().any(|k| k == key),
-    }
+    skiff_core::open::in_peek(o, key)
 }
 
 /// The signs a shell reads. Skiff runs the program with no shell, so a word that is only one of them is a fault.
@@ -319,16 +316,85 @@ fn typed(o: &Open, list: &Found, key: &str, line: &str) -> Result<Write, String>
     }))
 }
 
+/// Compare just this row so another client's edits to other rows can stand.
+#[derive(PartialEq)]
+struct SavedRow<'a> {
+    line: &'a str,
+    run: Option<&'a OpenCommand>,
+    peek: bool,
+}
+
+fn saved_row<'a>(open: &'a Open, key: &str) -> SavedRow<'a> {
+    SavedRow {
+        line: line_of(open, key),
+        run: open.commands.get(key),
+        peek: open.peek.iter().any(|k| k == key),
+    }
+}
+
+fn check_row(key: &str, expected: SavedRow<'_>) -> Result<(), String> {
+    let current = config::client::load().map_err(fail)?;
+    if saved_row(&current.open, key) != expected {
+        return Err(i18n::local(
+            "This setting changed. Reopen Open with.",
+            "Este ajuste cambió. Vuelve a abrir Abrir con.",
+            "此设置已更改。请重新打开“打开方式”。",
+        )
+        .to_owned());
+    }
+    if expected.run.is_none() {
+        return Ok(());
+    }
+
+    // The setters replace the command table. The typed read omits unknown
+    // fields, so check the source before replacing or removing a program.
+    let path = if current.schema == 0 {
+        config::config_path()
+    } else {
+        config::client::path()
+    };
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let doc = text.parse::<toml_edit::DocumentMut>().map_err(|e| e.to_string())?;
+    if let Some(row) = doc
+        .get("open")
+        .and_then(|o| o.get("commands"))
+        .and_then(|c| c.get(key))
+        .and_then(|r| r.as_table_like())
+        && let Some((field, _)) = row.iter().find(|(name, _)| {
+            !matches!(*name, "program" | "args" | "opens" | "git_args" | "input")
+        })
+    {
+        let error = i18n::local("Unknown setting", "Ajuste desconocido", "未知设置");
+        return Err(format!("{error} [open.commands.{key}] {field}"));
+    }
+    Ok(())
+}
+
+/// A line and its peek flag use separate shared setters. Check for a
+/// replacement command before the second write.
+fn save_line(key: &str, command: Option<&str>, peek: bool, expected: &Open) -> Result<(), String> {
+    let before = saved_row(expected, key);
+    let old_peek = before.peek;
+    check_row(key, before)?;
+    config::set_open(key, command).map_err(fail)?;
+    if config::open_has_peek_setting(key) && old_peek != peek {
+        let after = SavedRow {
+            line: command.unwrap_or_default(),
+            run: None,
+            peek: old_peek,
+        };
+        check_row(key, after)?;
+        config::set_open_peek(key, peek).map_err(fail)?;
+    }
+    Ok(())
+}
+
 /// Writes one change of a row, then reads `[open]` again.
-fn apply(key: &str, write: &Write) -> Result<Open, String> {
+fn apply(key: &str, write: &Write, expected: &Open) -> Result<Open, String> {
     match write {
         Write::Line(command, peek) => {
             let command = command.as_deref().map(str::trim).filter(|c| !c.is_empty());
-            config::set_open(key, command).map_err(fail)?;
-            // Diffs and Images have no peek setting.
-            if config::open_has_peek_setting(key) {
-                config::set_open_peek(key, *peek).map_err(fail)?;
-            }
+            save_line(key, command, *peek, expected)?;
         }
         Write::Run(run) => {
             let program = run.program.trim();
@@ -338,6 +404,7 @@ fn apply(key: &str, write: &Write) -> Result<Open, String> {
                     &[("program", program)],
                 ));
             }
+            check_row(key, saved_row(expected, key))?;
             config::set_open_command(key, Some(run)).map_err(fail)?;
         }
         Write::App(path) => {
@@ -346,10 +413,7 @@ fn apply(key: &str, write: &Write) -> Result<Open, String> {
             if key == "diff" {
                 command.push_str(" {target}");
             }
-            config::set_open(key, Some(&command)).map_err(fail)?;
-            if config::open_has_peek_setting(key) {
-                config::set_open_peek(key, false).map_err(fail)?;
-            }
+            save_line(key, Some(&command), false, expected)?;
         }
     }
     read()
@@ -675,8 +739,14 @@ impl Workspace {
         self.bg(cx, read, |this, result, _| {
             if let Some(s) = &mut this.settings {
                 match result {
-                    Ok(open) => s.open_with.open = Some(open),
-                    Err(e) => s.open_with.error = Some(e),
+                    Ok(open) => {
+                        s.open_with.open = Some(open);
+                        s.open_with.error = None;
+                    }
+                    Err(e) => {
+                        s.open_with.open = None;
+                        s.open_with.error = Some(e);
+                    }
                 }
             }
             this.open_fields();
@@ -722,9 +792,12 @@ impl Workspace {
         {
             s.open_with.error = None;
         }
+        let Some(expected) = self.settings.as_ref().and_then(|s| s.open_with.open.clone()) else {
+            return;
+        };
         self.bg(
             cx,
-            move || apply(key, &write),
+            move || apply(key, &write, &expected),
             move |this, result: Result<Open, String>, _| {
                 if let Some(s) = &mut this.settings {
                     let state = &mut s.open_with;
