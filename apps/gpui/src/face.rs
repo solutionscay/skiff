@@ -35,7 +35,11 @@
 
 use std::fmt::Write;
 
+mod layers;
 pub mod motion;
+
+#[cfg(test)]
+mod bake;
 
 /// The side of the viewBox, in face units.
 pub const VIEW_SIDE: f32 = 64.0;
@@ -579,6 +583,27 @@ pub fn face_hash(name: &str, seed: Option<u32>) -> u32 {
     }
 }
 
+/// Art choices shared by the standalone SVG and the animated layers.
+struct Features {
+    shape: usize,
+    style: usize,
+    tilt: i8,
+    gap: usize,
+    look: i8,
+}
+
+impl Features {
+    fn of(h: u32) -> Self {
+        Self {
+            shape: (h % 8) as usize,
+            style: ((h >> 3) % 6) as usize,
+            tilt: (((h >> 6) % 9) as i8 - 4) * 2,
+            gap: ((h >> 10) % 3) as usize,
+            look: ((h >> 12) % 3) as i8 - 1,
+        }
+    }
+}
+
 /// A project or fleet Skipper's face. `name` is the scope the reference
 /// hashes: a project's name or `fleet:<name>`. `seed` picks another face for
 /// the same name; `None` or 0 gives the face of the name. `color` is the body
@@ -607,12 +632,10 @@ pub fn skipper_svg_in(
     finish: Finish,
     pose: Stance,
 ) -> String {
-    let h = face_hash(name, seed);
-    let (shape, y) = BODIES[(h % 8) as usize];
-    let style = ((h >> 3) % 6) as usize;
-    let tilt = (((h >> 6) % 9) as i32 - 4) * 2;
-    let gap = 4.5 + f64::from((h >> 10) % 3);
-    let look = f64::from((h >> 12) % 3) - 1.0;
+    let Features { shape, style, tilt, gap, look } = Features::of(face_hash(name, seed));
+    let (shape, y) = BODIES[shape];
+    let gap = 4.5 + gap as f64;
+    let look = f64::from(look);
     let fill = fill_of(color);
 
     let at = |s: i32| {
@@ -660,6 +683,15 @@ pub fn admiral_svg_posed(seed: Option<u32>, color: &str, finish: Finish, pose: P
 
 /// `admiral_svg` at one moment of its blink and its turn.
 pub fn admiral_svg_in(_seed: Option<u32>, color: &str, finish: Finish, pose: Stance) -> String {
+    let (defs, head, cap, front) = admiral_parts(color, finish, pose);
+    let drawing = format!(
+        "<g{}>{head}<g{}>{cap}</g><g{}>{front}</g></g>",
+        pose.head(), pose.cap(), pose.front(16.0)
+    );
+    document(&defs, &drawing)
+}
+
+fn admiral_parts(color: &str, finish: Finish, pose: Stance) -> (String, String, String, String) {
     const HEAD: &str = r#"<rect x="2.4" y="10.6" width="27.2" height="19.4" rx="8""#;
     const CROWN: &str = r#"<path d="M4.6 9.4C5.4 4.6 10 2 16 2s10.6 2.6 11.4 7.4z""#;
     const BAND_AT: &str = r#"x="4.2" y="8" width="23.6" height="4.4" rx="1.8""#;
@@ -704,13 +736,8 @@ pub fn admiral_svg_in(_seed: Option<u32>, color: &str, finish: Finish, pose: Sta
     // The crown and the band stay back in a turn. The front moves as one: the
     // button, the visor and the eyes. The eyes stand 20.9 units down, and the
     // middle of each group is at 16.
-    let drawing = format!(
-        "<g{}>{}<g{}>{}{band}</g><g{}>{button}{}<g{}>{EYES}</g></g></g>",
-        pose.head(),
-        white(HEAD),
-        pose.cap(),
-        white(CROWN),
-        pose.front(16.0),
+    let front = format!(
+        "{button}{}<g{}>{EYES}</g>",
         visor_rects(VISOR_AT, finish),
         pose.eyes(20.9)
     );
@@ -733,5 +760,5 @@ pub fn admiral_svg_in(_seed: Option<u32>, color: &str, finish: Finish, pose: Sta
             )
         }
     };
-    document(&defs, &drawing)
+    (defs, white(HEAD), format!("{}{band}", white(CROWN)), front)
 }

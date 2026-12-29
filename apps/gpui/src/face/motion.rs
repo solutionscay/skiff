@@ -8,10 +8,8 @@
 //!   time on the app's clock, and the time to its next change.
 //! - `Spec` and `picture(spec, size)`: the element that draws a face.
 //!
-//! How it moves. A face has few stances: each move goes in two steps, as the
-//! reference's `steps()` timing does. `picture` draws the stance of the
-//! moment from a cached picture, one for each stance, made on a background
-//! thread. The stances that come next are made ahead of their time.
+//! The current stance positions cached layers from the same artwork at
+//! every zoom. There is no pending frame or speculative work.
 //!
 //! How it costs nothing at rest. A face that is painted and awake tells the
 //! one timer of this module when its stance changes next. The timer sleeps to
@@ -23,18 +21,13 @@
 use std::{
     cell::RefCell,
     collections::HashMap,
-    sync::{Arc, OnceLock},
+    sync::OnceLock,
     time::{Duration, Instant},
 };
 
-use gpui::{
-    App, Bounds, Corners, EntityId, Image, ImageFormat, IntoElement, Pixels, RenderImage, Styled,
-    Task, Window, canvas, px,
-};
+use gpui::{App, Bounds, EntityId, IntoElement, Pixels, Styled, Task, Window, canvas, px};
 
-use super::{
-    FACE_SIDE, Finish, Stance, VIEW_MARGIN, VIEW_SIDE, admiral_svg_in, face_hash, skipper_svg_in,
-};
+use super::{FACE_SIDE, Finish, Stance, VIEW_MARGIN, VIEW_SIDE, face_hash, layers};
 
 /// What a face does.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -205,7 +198,8 @@ pub struct Spec {
     /// The body color, "#rrggbb".
     pub color: String,
     pub finish: Finish,
-    /// The face size its pictures are made for, in px.
+    /// The caller's raster size hint. The atlas has one resolution at all sizes.
+    #[allow(dead_code)]
     pub drawn: f32,
     pub life: Life,
 }
@@ -218,24 +212,6 @@ impl Spec {
     /// The rhythm's hash. The reference draws one Admiral, so its seed changes nothing.
     fn hash(&self) -> u32 {
         face_hash(self.name(), self.seed.filter(|_| self.scope.is_some()))
-    }
-
-    fn key(&self) -> String {
-        format!(
-            "{}\0{:?}\0{}\0{}\0{}",
-            self.name(),
-            self.seed,
-            self.color,
-            self.drawn,
-            self.finish.as_str()
-        )
-    }
-
-    fn svg(&self, stance: Stance) -> String {
-        match &self.scope {
-            None => admiral_svg_in(self.seed, &self.color, self.finish, stance),
-            Some(scope) => skipper_svg_in(scope, self.seed, &self.color, self.finish, stance),
-        }
     }
 }
 
@@ -259,154 +235,31 @@ fn paint(spec: &Spec, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App)
     if !bounds.intersects(&window.content_mask().bounds) {
         return;
     }
-    let rhythm = Rhythm::of(spec.hash());
-    let still = cx.reduce_motion();
-    let now = clock();
-    let (stance, next) = spec.life.stance(&rhythm, now, still);
-    let key = spec.key();
-    let view = window.current_view();
-
-    let (image, make, old) = STORE.with(|s| s.borrow_mut().frame(&key, stance, view));
-    for image in old {
-        cx.drop_image(image, Some(window));
+    let hash = spec.hash();
+    let now = Instant::now();
+    let (stance, next) = spec
+        .life
+        .stance(&Rhythm::of(hash), clock(), cx.reduce_motion());
+    layers::paint(
+        spec.scope.as_ref().map(|_| hash),
+        &spec.color,
+        spec.finish,
+        stance,
+        bounds,
+        window,
+        cx,
+    );
+    if let Some(next) = next {
+        let due = now + Duration::from_secs_f64(next + EDGE);
+        wake(window.current_view(), due, cx);
     }
-    if make {
-        render(spec, &key, stance, cx);
-    }
-    if let Some(image) = image {
-        let _ = window.paint_image(bounds, bounds, Corners::default(), image, 0, false);
-    }
-    let Some(next) = next else { return };
-    // The stances that come next, ready before their time: a step of a turn
-    // is shorter than a picture can take to make.
-    let mut at = now;
-    let mut step = Some(next);
-    for _ in 0..AHEAD {
-        let Some(secs) = step else { break };
-        at += secs + EDGE;
-        let (after, then) = spec.life.stance(&rhythm, at, still);
-        if STORE.with(|s| s.borrow_mut().claim(&key, after)) {
-            render(spec, &key, after, cx);
-        }
-        step = then;
-    }
-    wake(view, Instant::now() + Duration::from_secs_f64(next + EDGE), cx);
 }
-
-/// The stance changes a face looks ahead to make its pictures.
-const AHEAD: usize = 4;
 
 /// The wake comes this long after a change, so the clock is past it.
 const EDGE: f64 = 0.002;
 
-/// The most faces with pictures in memory, as the reference's `FACE_CACHE_SIZE`.
-const FACES: usize = 64;
-
-enum Slot {
-    /// A background thread makes it.
-    Pending,
-    Ready(Arc<RenderImage>),
-    Failed,
-}
-
-#[derive(Default)]
-struct Entry {
-    frames: HashMap<Stance, Slot>,
-    /// The picture painted last: shown while the one of the moment is made.
-    last: Option<Arc<RenderImage>>,
-    /// The view to draw again when a picture is ready.
-    waits: Option<EntityId>,
-    used: u64,
-}
-
-#[derive(Default)]
-struct Store {
-    faces: HashMap<String, Entry>,
-    tick: u64,
-}
-
-impl Store {
-    /// The picture to paint for `stance`, whether to make its own, and the
-    /// pictures of a face that left the cache.
-    fn frame(
-        &mut self,
-        key: &str,
-        stance: Stance,
-        view: EntityId,
-    ) -> (Option<Arc<RenderImage>>, bool, Vec<Arc<RenderImage>>) {
-        self.tick += 1;
-        let mut old = Vec::new();
-        if !self.faces.contains_key(key) && self.faces.len() >= FACES {
-            let oldest = self.faces.iter().min_by_key(|(_, e)| e.used).map(|(k, _)| k.clone());
-            if let Some(entry) = oldest.and_then(|k| self.faces.remove(&k)) {
-                old.extend(entry.frames.into_values().filter_map(|slot| match slot {
-                    Slot::Ready(image) => Some(image),
-                    _ => None,
-                }));
-            }
-        }
-        let entry = self.faces.entry(key.to_owned()).or_default();
-        entry.used = self.tick;
-        let mut make = false;
-        match entry.frames.get(&stance) {
-            Some(Slot::Ready(image)) => entry.last = Some(image.clone()),
-            Some(Slot::Failed) => {}
-            Some(Slot::Pending) => entry.waits = Some(view),
-            None => {
-                entry.frames.insert(stance, Slot::Pending);
-                entry.waits = Some(view);
-                make = true;
-            }
-        }
-        (entry.last.clone(), make, old)
-    }
-
-    /// Marks `stance` as being made. `false`: it is there or on its way.
-    fn claim(&mut self, key: &str, stance: Stance) -> bool {
-        let Some(entry) = self.faces.get_mut(key) else {
-            return false;
-        };
-        if entry.frames.contains_key(&stance) {
-            return false;
-        }
-        entry.frames.insert(stance, Slot::Pending);
-        true
-    }
-}
-
 thread_local! {
-    static STORE: RefCell<Store> = RefCell::default();
     static WAKE: RefCell<Wake> = RefCell::default();
-}
-
-/// Makes the picture of `stance` on a background thread, then draws the view that waits for it.
-fn render(spec: &Spec, key: &str, stance: Stance, cx: &mut App) {
-    let bytes = crate::side::for_gpui(&spec.svg(stance), spec.drawn).into_bytes();
-    let renderer = cx.svg_renderer();
-    let made = cx.background_executor().spawn(async move {
-        Image::from_bytes(ImageFormat::Svg, bytes)
-            .to_image_data(renderer)
-            .ok()
-    });
-    let key = key.to_owned();
-    cx.spawn(async move |cx| {
-        let image = made.await;
-        let _ = cx.update(|cx| {
-            let waits = STORE.with(|s| {
-                let mut s = s.borrow_mut();
-                // A face that left the cache meanwhile keeps no picture.
-                let entry = s.faces.get_mut(&key)?;
-                entry
-                    .frames
-                    .insert(stance, image.map_or(Slot::Failed, Slot::Ready));
-                entry.waits.take()
-            });
-            if let Some(view) = waits {
-                cx.notify(view);
-            }
-        });
-    })
-    .detach();
 }
 
 /// The one timer: for each view with a face awake, when to draw it again.
