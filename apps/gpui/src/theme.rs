@@ -36,6 +36,9 @@ pub struct Tokens {
     pub ok: u32,
     pub project_default: u32,
     pub light: bool,
+    /// The surfaces under the text while the glass is on: a panel, a row
+    /// under the pointer on it, and a terminal's head.
+    pub glass: Option<[u32; 3]>,
 }
 
 impl Tokens {
@@ -63,7 +66,9 @@ impl Tokens {
     }
     /// The color of a mark (icon, project letters) readable on the surfaces: 3:1.
     pub fn ink(&self, c: u32) -> u32 {
-        readable(c, &[self.bg, self.bg_panel, self.bg_raised, self.head], 3.)
+        let mut on = vec![self.bg, self.bg_panel, self.bg_raised, self.head];
+        on.extend(self.glass.iter().flatten());
+        readable(c, &on, 3.)
     }
 }
 
@@ -122,16 +127,88 @@ fn contrast(a: u32, b: u32) -> f64 {
     (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }
 
-fn is_light(bg: u32) -> bool {
+pub fn is_light(bg: u32) -> bool {
     contrast(0, bg) > contrast(0xffffff, bg)
 }
 
-fn readable(c: u32, on: &[u32], ratio: f64) -> u32 {
+pub fn readable(c: u32, on: &[u32], ratio: f64) -> u32 {
     let end = if is_light(on[0]) { 0 } else { 0xffffff };
     (0..=100)
         .map(|i| mix(c, end, i as f64 / 100.))
         .find(|&candidate| on.iter().all(|&bg| contrast(candidate, bg) >= ratio))
         .unwrap_or(end)
+}
+
+/// The least contrast a terminal gives any color on the glass.
+pub const GLASS_CONTRAST: f64 = 4.5;
+
+thread_local! {
+    /// `cell_text` by text, ground and ratio: a frame asks for the same few colors in every cell.
+    static CELL_TEXT: std::cell::RefCell<std::collections::HashMap<(u32, u32, u32), u32>> =
+        Default::default();
+}
+
+/// xterm's `minimumContrastRatio`: `fg` moved toward black or white in
+/// steps of a tenth until it has `ratio` on `bg`. When the near end does not
+/// reach it, the far end is tried, and the better of the two holds.
+pub fn cell_text(fg: u32, bg: u32, ratio: f64) -> u32 {
+    if ratio <= 1. || contrast(fg, bg) >= ratio {
+        return fg;
+    }
+    let key = (fg, bg, (ratio * 100.) as u32);
+    if let Some(c) = CELL_TEXT.with_borrow(|kept| kept.get(&key).copied()) {
+        return c;
+    }
+    let walk = |up: bool| {
+        let mut c = parts(fg);
+        let pack = |c: [f64; 3]| (c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32;
+        while contrast(pack(c), bg) < ratio && c.iter().any(|&v| if up { v < 255. } else { v > 0. })
+        {
+            c = c.map(|v| {
+                if up {
+                    (v + ((255. - v) * 0.1).ceil()).min(255.)
+                } else {
+                    v - (v * 0.1).ceil()
+                }
+            });
+        }
+        pack(c)
+    };
+    let darker = luminance(fg) < luminance(bg);
+    let near = walk(!darker);
+    let out = if contrast(near, bg) >= ratio {
+        near
+    } else {
+        let far = walk(darker);
+        if contrast(near, bg) > contrast(far, bg) {
+            near
+        } else {
+            far
+        }
+    };
+    CELL_TEXT.with_borrow_mut(|kept| {
+        if kept.len() > 4096 {
+            kept.clear();
+        }
+        kept.insert(key, out);
+    });
+    out
+}
+
+/// The text of one terminal cell. `ground`: the color under it. `min`: the
+/// terminal's least contrast. Dim text takes half of that and is drawn at
+/// half strength, as xterm draws it. `glass`: the cell stands on the pane's
+/// own clear ground, where dim text gets the strength that reads.
+pub fn cell_ink(fg: u32, ground: u32, min: f64, dim: bool, glass: bool) -> u32 {
+    if !dim {
+        return cell_text(fg, ground, min);
+    }
+    let text = cell_text(fg, ground, min / 2.);
+    let mut strength = 0.5;
+    while glass && strength < 1. && contrast(mix(ground, text, strength), ground) < GLASS_CONTRAST {
+        strength += 0.05;
+    }
+    mix(ground, text, strength.min(1.))
 }
 
 /// The app theme: Settings › Appearance in `client.toml`. `None`: no theme
@@ -189,6 +266,7 @@ pub const HARBOR: Tokens = Tokens {
     ok: 0x7ee0cb,
     project_default: 0xb69cff,
     light: false,
+    glass: None,
 };
 
 pub fn find(id: &str) -> Option<TerminalTheme> {
@@ -203,7 +281,12 @@ pub fn term_colors(t: &TerminalTheme) -> TermColors {
         *c = t.palette.get(i).and_then(|s| hex(s)).unwrap_or(fg);
     }
     TermColors {
-        fg,
+        // `xtermTheme`: a light terminal's text has a contrast of 7 at least.
+        fg: if is_light(bg) {
+            readable(fg, &[bg], 7.)
+        } else {
+            fg
+        },
         bg,
         cursor: t.cursor.as_deref().and_then(hex).unwrap_or(fg),
         cursor_fg: t.cursor_foreground.as_deref().and_then(hex).unwrap_or(bg),
@@ -217,9 +300,18 @@ pub fn term_colors(t: &TerminalTheme) -> TermColors {
     }
 }
 
-/// `themeVars` of appTheme.ts, without Glass.
+/// `themeVars` of appTheme.ts, with the glass off.
 pub fn tokens(t: &TerminalTheme) -> Tokens {
-    let term = term_colors(t);
+    tokens_on(t, 0)
+}
+
+/// `themeVars` of appTheme.ts, for a glass of `level`. On glass the text
+/// stands on lighter or darker grounds too, and the dim text is held to the
+/// same contrast as the gray.
+pub fn tokens_on(t: &TerminalTheme, level: u8) -> Tokens {
+    // The app colors come from the theme's own text color, not the terminal's readable one.
+    let mut term = term_colors(t);
+    term.fg = hex(&t.foreground).unwrap_or(term.fg);
     let (bg, fg) = (term.bg, term.fg);
     let p = term.ansi;
     let light = is_light(bg);
@@ -261,12 +353,15 @@ pub fn tokens(t: &TerminalTheme) -> Tokens {
     v.insert("frame", frame);
     v.insert("item", item);
     v.insert("head", mix(frame, item, 0.5));
-    let surfaces = [v["bg"], v["bg_panel"], v["bg_raised"], v["head"]];
+    let mut surfaces = vec![v["bg"], v["bg_panel"], v["bg_raised"], v["head"]];
+    let glass =
+        (level > 0).then(|| crate::glass::surfaces(item, bg, level, is_light(v["bg"])));
+    surfaces.extend(glass.iter().flatten());
     for (k, min) in [
         ("text", 7.),
         ("text_2", 5.5),
         ("text_3", 4.5),
-        ("text_dim", 3.2),
+        ("text_dim", if glass.is_some() { GLASS_CONTRAST } else { 3.2 }),
         ("waiting_text", 4.5),
         ("done", 4.5),
         ("idle", 3.2),
@@ -304,7 +399,7 @@ pub fn tokens(t: &TerminalTheme) -> Tokens {
         error_text: {
             let error_bg = mix(v["bg"], v["error"], if light { 0.1 } else { 0.14 });
             let mut on = vec![error_bg];
-            on.extend(surfaces);
+            on.extend(&surfaces);
             readable(mix(v["error"], v["text"], 0.2), &on, 4.5)
         },
         danger: if light {
@@ -320,6 +415,7 @@ pub fn tokens(t: &TerminalTheme) -> Tokens {
         ok: readable(p[2], &surfaces, 3.),
         project_default: v["project_default"],
         light,
+        glass,
     }
 }
 

@@ -361,6 +361,7 @@ impl Workspace {
         self.app_tokens = theme::tokens(&picked);
         self.app_term = theme::term_colors(&picked);
         self.app_signature = theme::signature(&picked);
+        self.ground.set_app(&picked);
         self.settle_theme();
         if let Some(s) = self.settings.as_mut() {
             s.appearance.active = Some(picked.id.clone());

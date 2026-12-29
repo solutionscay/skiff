@@ -16,6 +16,8 @@ dirs = "6"
 # GPUI Kit pins its own GPUI (gpui =0.3.0) and re-exports it. The code names it gpui.
 # Base layer only: no styled components, no bundled assets.
 gpui-kit = { version = "=1.2.0", default-features = false, features = ["gpui-pre", "x11"] }
+# GPUI's own picture crate and its decoders: the ground under the glass is a picture.
+image = { version = "0.25", default-features = false }
 libc = "0.2"
 serde_json = "1"
 skiff-client = { path = "../../crates/skiff-client" }

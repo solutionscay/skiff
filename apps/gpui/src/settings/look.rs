@@ -19,6 +19,9 @@ pub const ZONE: &str = "set.appearance.zone";
 pub const CLOCK: &str = "set.appearance.clock";
 pub const MENU: &str = "set.appearance.menu";
 
+/// The Glass setting is saved this long after the control's last move.
+const SAVE_AFTER: std::time::Duration = std::time::Duration::from_millis(300);
+
 /// A label, a control, and a cell for what the control adds.
 const COLS: [Col; 3] = [Col::W(200.), Col::Grow, Col::W(380.)];
 
@@ -191,21 +194,29 @@ impl Workspace {
         .into_any_element()
     }
 
-    /// The Glass slider moved: the level, in steps of 5.
+    /// The Glass slider moved: the level, in steps of 5. Each step shows at
+    /// once. The setting is saved when the control stands still.
     pub fn look_slide(&mut self, level: u8, cx: &mut Context<Self>) {
-        if self.live() {
-            return;
-        }
-        if self.glass_set == Some(level) {
+        // The control on the theme's own value is no setting of the person's.
+        if self.live() || level == self.glass_level() {
             return;
         }
         self.glass_set = Some(level);
-        self.ground.borrow_mut().take();
-        self.bg(
-            cx,
-            move || skiff_core::config::set_glass(level).map_err(|e| e.to_string()),
-            |this, result, _| this.look_fault(result.err()),
-        );
+        let turn = self.ground.moved(level);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SAVE_AFTER).await;
+            let _ = this.update(cx, |view, cx| {
+                if !view.ground.still(turn) {
+                    return;
+                }
+                view.bg(
+                    cx,
+                    move || skiff_core::config::set_glass(level).map_err(|e| e.to_string()),
+                    |this, result, _| this.look_fault(result.err()),
+                );
+            });
+        })
+        .detach();
     }
 
     fn look_fault(&mut self, error: Option<String>) {

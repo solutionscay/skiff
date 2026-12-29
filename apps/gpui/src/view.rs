@@ -251,8 +251,9 @@ impl Workspace {
         let s = &self.screens[i];
         let id = s.info.id.clone();
         let active = self.active.as_deref() == Some(id.as_str());
-        let colors = self.term_colors(&s.info).clone();
+        let colors = self.glass_term(self.term_colors(&s.info));
         let pane_bg = colors.bg;
+        let glass = self.pane_ground(pane_bg);
         let place = self.session_place(&s.info);
         let pc = self.project_color(place.map(|p| &self.projects[p.project]));
         let waiting = s.info.state == SessionState::Waiting;
@@ -294,6 +295,7 @@ impl Workspace {
                     }
                     let colors = colors.clone();
                     let screen = &mut this.screens[i];
+                    screen.glass = glass;
                     screen.paint(
                         active && this.keys == Keys::Terminal,
                         &face,
@@ -337,7 +339,6 @@ impl Workspace {
         let kind = icons::agent_kind(&s.info);
         let note = status_note(&s.info);
         let done = s.info.state == SessionState::Done;
-        let head_bg = if waiting { t.waiting_bg } else { pane_bg };
         // `.cell-head .title`: strong on the focused pane, quiet on the others.
         // A head that waits keeps the weight, and its amber words when unfocused.
         let title_color = if active {
@@ -369,7 +370,7 @@ impl Workspace {
             .gap(px(10.))
             .pl(px(16.))
             // On the glass, the terminal's ground shows behind the head.
-            .when(waiting || self.glass_level() == 0, |d| d.bg(rgb(head_bg)))
+            .when_some(self.head_fill(waiting, pane_bg), |d, fill| d.bg(fill))
             .text_size(px(12.))
             .text_color(rgb(t.text_2))
             .child(
@@ -1711,6 +1712,7 @@ impl Render for Workspace {
         self.tips_begin(cx);
         self.settle_modes();
         self.settle_theme();
+        self.glass_settle(window, cx);
         self.sync_preview(cx);
         self.workspace_sync();
         self.window_settle(window);

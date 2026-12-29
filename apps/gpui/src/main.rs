@@ -151,7 +151,7 @@ pub struct Workspace {
     glass_set: Option<u8>,
     /// The Glass slider's track on screen, and a drag on it.
     /// The picture under the glass, for the theme it was drawn for.
-    ground: std::cell::RefCell<Option<(String, std::sync::Arc<Image>)>>,
+    ground: glass::Ground,
     /// How many theme overrides "Apply app theme to workspace" cleared.
     themes_cleared: Option<usize>,
     /// The F1 sheet or About Skiff.
@@ -456,7 +456,7 @@ impl Workspace {
             menu_set: look.menu_layout.clone(),
             menu_now,
             glass_set: look.glass,
-            ground: Default::default(),
+            ground: glass::Ground::new(app.as_ref()),
             themes_cleared: None,
             info: None,
             prompt: None,
@@ -585,8 +585,11 @@ impl Workspace {
                 .and_then(|pi| self.project_themes.get(&self.projects[pi].name).cloned()),
         };
         self.tokens = id
-            .and_then(|id| self.themes.get(&id))
+            .as_ref()
+            .and_then(|id| self.themes.get(id))
             .map_or(self.app_tokens, |t| t.0);
+        // The glass takes the theme the app wears.
+        self.ground.wear = id.filter(|id| self.settings.is_none() && self.themes.contains_key(id));
         // Settings is app scope: while it shows, the app wears the app theme.
         if self.settings.is_some() {
             self.tokens = self.app_tokens;

@@ -55,6 +55,8 @@ pub struct Screen {
     pub px: f32,
     pub cell: Pixels,
     pub timer: Option<std::time::Instant>,
+    /// On the glass: the color this pane's text is measured on. `None`: the pane is solid.
+    pub glass: Option<u32>,
     /// The text the find bar looks for, in lower case. Its matches on screen are lit.
     pub found: Vec<char>,
 }
@@ -75,6 +77,7 @@ impl Screen {
             px: FONT_SIZE,
             cell: px(8.4),
             timer: None,
+            glass: None,
             found: Vec::new(),
         }
     }
@@ -186,6 +189,14 @@ impl Screen {
         let mut found_at = 0;
         let content = self.term.renderable_content();
         let height = px(line_of(text_px));
+        // `minimumContrastRatio` of themes.ts: 7 on a light terminal, 4.5 on the glass.
+        let min = if crate::theme::is_light(colors.bg) {
+            7.
+        } else if self.glass.is_some() {
+            crate::theme::GLASS_CONTRAST
+        } else {
+            1.
+        };
         for item in content.display_iter {
             let flags = item.flags;
             if flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
@@ -202,7 +213,8 @@ impl Screen {
             let rect = Bounds::new(origin, size(w, height));
             let mut fg = color(item.fg, content.colors, colors);
             let mut bg = color(item.bg, content.colors, colors);
-            if flags.contains(Flags::DIM) {
+            let dim = flags.contains(Flags::DIM);
+            if dim && min <= 1. {
                 fg = crate::theme::mix(fg, colors.bg, 0.35);
             }
             if flags.contains(Flags::INVERSE) {
@@ -239,6 +251,12 @@ impl Screen {
                     bg = colors.cursor;
                     fg = colors.cursor_fg;
                 }
+            }
+            // The least contrast, on the cell's own ground. The block cursor keeps its two colors.
+            if min > 1. && !(bg == colors.cursor && fg == colors.cursor_fg) {
+                // A cell with a ground of its own is not glass.
+                let clear = self.glass.filter(|_| bg == colors.bg);
+                fg = crate::theme::cell_ink(fg, clear.unwrap_or(bg), min, dim, clear.is_some());
             }
             if bg != colors.bg {
                 window.paint_quad(fill(rect, rgb(bg)))
