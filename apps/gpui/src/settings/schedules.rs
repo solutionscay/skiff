@@ -485,11 +485,7 @@ fn wall(h: u8, m: u8, clock24: bool) -> String {
     if clock24 {
         return format!("{h:02}:{m:02}");
     }
-    let n = if h % 12 == 0 { 12 } else { h % 12 };
-    if i18n::current() == "zh" {
-        return format!("{}{n}:{m:02}", if h < 12 { "上午" } else { "下午" });
-    }
-    format!("{n}:{m:02} {}", if h < 12 { "AM" } else { "PM" })
+    i18n::clock12(h.into(), m.into())
 }
 
 /// A cron time. Hour 24 is the end of a day's window.

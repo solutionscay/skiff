@@ -9,7 +9,7 @@ use std::{
 
 use crate::{
     Workspace,
-    i18n::{tn, tr},
+    i18n::{local, tn, tr},
     tree::rgba_of,
 };
 use gpui::{
@@ -213,17 +213,23 @@ impl Latency {
             "release"
         };
         let mut text = format!(
-            "Skiff keystroke latency, {:.2} s\nGPUI {}\nBuild: app {build}\n",
+            "{} {:.2} s\nGPUI {}\n{}: app {build}\n",
+            local("Skiff keystroke latency,", "Latencia de teclado de Skiff,", "Skiff 按键延迟"),
             start.elapsed().unwrap_or_default().as_secs_f64(),
-            std::env::consts::OS
+            std::env::consts::OS,
+            local("Build", "Compilación", "构建")
         );
-        for (busy, title) in [(false, "Quiet session"), (true, "Session printing")] {
+        for (busy, title) in [
+            (false, local("Quiet session", "Sesión sin salida", "无输出的会话")),
+            (true, local("Session printing", "Sesión con salida", "有输出的会话")),
+        ] {
             let rows: Vec<_> = self.rows.iter().filter(|r| r.busy == busy).collect();
             let _ = writeln!(
                 text,
-                "\n{title}: {} keys\n  {:10} {:>7} {:>7} {:>7} {:>7} {:>7}",
+                "\n{title}: {} {}\n  {:10} {:>7} {:>7} {:>7} {:>7} {:>7}",
                 rows.len(),
-                "stage",
+                if rows.len() == 1 { local("key", "tecla", "次按键") } else { local("keys", "teclas", "次按键") },
+                local("stage", "etapa", "阶段"),
                 "n",
                 "p50",
                 "p90",
@@ -253,7 +259,7 @@ impl Latency {
             stage("total", |r| r.total);
             let missing = rows.iter().filter(|r| r.echo.is_none()).count();
             if missing > 0 {
-                let _ = writeln!(text, "  no echo within 1 s: {missing}");
+                let _ = writeln!(text, "  {}: {missing}", local("no echo within 1 s", "sin eco en 1 s", "1 秒内无回显"));
             }
         }
         cx.write_to_clipboard(ClipboardItem::new_string(text));

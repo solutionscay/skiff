@@ -162,20 +162,8 @@ pub(super) fn clock_time(ms: u64) -> String {
     if !crate::timeset::hour12() {
         return format!("{:02}:{:02}", l.hour, l.min);
     }
-    let hour = match l.hour % 12 {
-        0 => 12,
-        h => h,
-    };
-    if i18n::current() == "zh" {
-        return format!("{}{hour}:{:02}", if l.hour < 12 { "上午" } else { "下午" }, l.min);
-    }
-    format!(
-        "{hour}:{:02} {}",
-        l.min,
-        if l.hour < 12 { "AM" } else { "PM" }
-    )
+    i18n::clock12(l.hour, l.min)
 }
-
 
 /// `compactWhen`: the time today, else the day: "Oct 29".
 fn compact_when(ms: u64) -> String {

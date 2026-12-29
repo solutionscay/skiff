@@ -411,11 +411,7 @@ pub fn clock_time(ms: u64) -> String {
         tm
     };
     if crate::timeset::hour12() {
-        let h = match tm.tm_hour % 12 {
-            0 => 12,
-            h => h,
-        };
-        format!("{h}:{:02} {}", tm.tm_min, if tm.tm_hour < 12 { "AM" } else { "PM" })
+        i18n::clock12(tm.tm_hour, tm.tm_min)
     } else {
         format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
     }

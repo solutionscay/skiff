@@ -323,18 +323,18 @@ impl Workspace {
         let job = self.rt.spawn(async move {
             let path = skiff_core::config::config_path().with_file_name("local-host-id");
             let selection = skiff_client::host::local::HostSelection::new(socket.clone(), path);
-            let _control = selection.process_control().ok_or_else(|| anyhow::anyhow!("skiffd on this Host is not managed by this app"))?;
-            anyhow::ensure!(!skiff_core::state::is_live(&socket), "refusing the live Skiff socket");
+            let _control = selection.process_control().ok_or_else(|| anyhow::anyhow!(i18n::local("skiffd on this Host is not managed by this app", "Esta aplicación no gestiona skiffd en este Host", "此应用不管理该 Host 上的 skiffd")))?;
+            anyhow::ensure!(!skiff_core::state::is_live(&socket), i18n::local("refusing the live Skiff socket", "Se rechazó el socket de Skiff en uso", "已拒绝使用运行中的 Skiff 套接字"));
             let binary = std::env::current_exe()?.with_file_name("skiffd");
-            anyhow::ensure!(binary.is_file(), "{} not found", binary.display());
+            anyhow::ensure!(binary.is_file(), i18n::arg("peek.notFound", "name", binary.display()));
             if !retry {
                 // A forwarded socket names the forwarding process, not skiffd.
                 // Send shutdown only to the original socket client. Never signal a pid.
-                anyhow::ensure!(!socket.is_symlink(), "refusing a linked socket");
+                anyhow::ensure!(!socket.is_symlink(), i18n::local("refusing a linked socket", "Se rechazó un enlace simbólico a un socket", "已拒绝使用指向套接字的符号链接"));
                 if !hung {
                     let hello = tokio::time::timeout(Duration::from_secs(2), client.daemon_info()).await??;
                     if let (Some(peer), Some(pid)) = (client.daemon_pid, hello.pid) {
-                        anyhow::ensure!(peer > 0 && peer as u32 == pid, "skiffd identity changed");
+                        anyhow::ensure!(peer > 0 && peer as u32 == pid, i18n::local("skiffd identity changed", "La identidad de skiffd cambió", "skiffd 身份已更改"));
                     }
                 }
                 tokio::time::timeout(Duration::from_secs(3), client.shutdown()).await??;
@@ -342,10 +342,10 @@ impl Workspace {
                     if client.is_closed() { break; }
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
-                anyhow::ensure!(client.is_closed(), "skiffd did not stop");
+                anyhow::ensure!(client.is_closed(), i18n::local("skiffd did not stop", "skiffd no se detuvo", "skiffd 未停止"));
             }
             tokio::task::spawn_blocking(move || {
-                let dir = socket.parent().ok_or_else(|| anyhow::anyhow!("the socket has no private state"))?;
+                let dir = socket.parent().ok_or_else(|| anyhow::anyhow!(i18n::local("the socket has no private state", "El socket no tiene estado privado", "此套接字没有私有状态")))?;
                 crate::launch::start_daemon(dir, &socket, false)
             }).await?
         });

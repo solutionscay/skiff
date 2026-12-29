@@ -686,7 +686,7 @@ impl Workspace {
             None => crate::base_name(&s.cwd),
         };
         let own = id.to_owned();
-        let mut entries = vec![Entry::Head(format!("NEW IN {}", place.to_uppercase()))];
+        let mut entries = vec![Entry::Head(i18n::arg("menu.newIn", "where", &place))];
         entries.extend(self.launch_items(0, |n| Act::SplitStart(own.clone(), dir, n), false));
         let title = if dir == SplitDir::Row {
             i18n::tr("menu.addPaneRightTitle")
@@ -742,7 +742,7 @@ impl Workspace {
         let full = crate::first_slot(&g.layout).is_none() && filled >= 4;
         let own = g.id.clone();
         let mut entries = Vec::new();
-        entries.push(Entry::Head(format!("NEW IN {}", place.to_uppercase())));
+        entries.push(Entry::Head(i18n::arg("menu.newIn", "where", &place)));
         entries.extend(self.launch_items(0, |n| Act::GroupStart(own.clone(), n), full));
         entries.push(Entry::Head(i18n::tr("menu.headGroup").into()));
         entries.push(Entry::Item(item(

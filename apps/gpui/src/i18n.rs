@@ -167,6 +167,16 @@ pub fn state_word(state: SessionState) -> &'static str {
     }
 }
 
+pub fn clock12(hour: i32, minute: i32) -> String {
+    let h = if hour % 12 == 0 { 12 } else { hour % 12 };
+    let period = if hour < 12 { local("AM", "a. m.", "上午") } else { local("PM", "p. m.", "下午") };
+    if current() == "zh" {
+        format!("{period}{h}:{minute:02}")
+    } else {
+        format!("{h}:{minute:02} {period}")
+    }
+}
+
 pub fn weekday(day: usize, long: bool) -> &'static str {
     let days = match (current(), long) {
         ("es", true) => ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"],
