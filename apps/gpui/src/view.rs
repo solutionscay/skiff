@@ -1,9 +1,6 @@
 //! The window around the tree: top bar, panes, status bar and menus, as
 //! `styles/shell*.css`, `styles/terminal.css` and `styles/menus.css` draw them.
-use alacritty_terminal::{
-    grid::Scroll,
-    selection::{Selection, SelectionType},
-};
+use alacritty_terminal::selection::{Selection, SelectionType};
 use gpui::{base::Button, prelude::*, *};
 use skiff_core::{
     group::{Layout, SplitDir},
@@ -571,18 +568,6 @@ impl Workspace {
                     cx.notify();
                 }),
             )
-            .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| {
-                let Some(i) = this.find(&wheel_id) else {
-                    return;
-                };
-                let s = &mut this.screens[i];
-                let line = px(s.line());
-                s.wheel += e.delta.pixel_delta(line).y / line;
-                let lines = s.wheel.trunc() as i32;
-                s.wheel -= lines as f32;
-                s.term.scroll_display(Scroll::Delta(lines));
-                cx.notify();
-            }))
             .child(head)
             .child(
                 div()
@@ -592,6 +577,22 @@ impl Workspace {
                     .pb(px(8.))
                     .px(px(16.))
                     .overflow_hidden()
+                    .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| {
+                        let Some(i) = this.find(&wheel_id) else { return };
+                        cx.stop_propagation();
+                        let selecting = this.dragging.as_ref() == Some(&wheel_id);
+                        if let Some(bytes) = this.screens[i].scroll(e, selecting)
+                            && let Err(err) = this.connection.client.input_now(
+                                &wheel_id,
+                                bytes,
+                                false,
+                                skiff_core::protocol::InputOrigin::Terminal,
+                            )
+                        {
+                            this.error = Some(err.to_string());
+                        }
+                        cx.notify();
+                    }))
                     .child(surface),
             )
             .children(self.zoom_badge(Some(&id)))

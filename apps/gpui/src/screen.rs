@@ -1,3 +1,5 @@
+mod scroll;
+
 use alacritty_terminal::{
     Term,
     event::{Event, EventListener, WindowSize},
@@ -71,6 +73,9 @@ pub struct Screen {
     pub requested: Option<GridSize>,
     pub exited: bool,
     pub wheel: f32,
+    pane_wheel: scroll::Wheel,
+    /// Rows hidden by wrapping or clipping beyond the grid's oldest page.
+    extra_back: usize,
     /// First visible column and row of a fixed grid, also used for pointer hits.
     origin: (usize, usize),
     /// The text size and the cell width the pane is drawn with.
@@ -100,12 +105,14 @@ struct Flow {
     bottom: i32,
     /// The last grid line that holds text or the cursor.
     used: i32,
+    /// How far the pane moved back within the oldest page.
+    back: usize,
 }
 
 /// The grid's lines, wrapped again at `size`. A line the program wrapped
 /// is one line here. The window follows the scroll position line by
 /// line, and the empty lines under the text take no room.
-fn flow_of(term: &Term<Replies>, size: GridSize) -> Flow {
+fn flow_of(term: &Term<Replies>, size: GridSize, extra_back: usize) -> Flow {
     let g = term.grid();
     let (cols, room) = (usize::from(size.0.max(2)), usize::from(size.1.max(1)));
     let (wide, screen) = (g.columns(), g.screen_lines() as i32);
@@ -122,7 +129,13 @@ fn flow_of(term: &Term<Replies>, size: GridSize) -> Flow {
         used = l;
     }
     let offset = g.display_offset() as i32;
-    let (top, bottom) = (-offset, used - offset);
+    // While reading history, fill the pane even if the prompt moved to the top.
+    let last = if offset == 0 {
+        used
+    } else {
+        used.max((room as i32).min(screen) - 1)
+    };
+    let (top, bottom) = (-offset, last - offset);
     let (mut rows, mut lines) = (Vec::new(), Vec::new());
     let mut row: Vec<CellPoint> = Vec::new();
     let mut first = top;
@@ -156,21 +169,22 @@ fn flow_of(term: &Term<Replies>, size: GridSize) -> Flow {
             first = l + 1;
         }
     }
-    // More rows than the pane holds: the last ones show. At the top of
-    // the scrollback, the first ones.
+    let mut back = 0;
     if rows.len() > room {
         let last = rows.len() - room;
-        let cut = if offset == 0 {
+        let tail = if offset == 0 {
             // A prompt can move up into earlier lines to edit them.
             rows[..last]
                 .iter()
                 .position(|row| row.contains(&cursor))
                 .unwrap_or(last)
-        } else if offset == g.history_size() as i32 {
-            0
         } else {
             last
         };
+        if g.display_offset() == g.history_size() {
+            back = extra_back.min(tail);
+        }
+        let cut = tail - back;
         rows.truncate(cut + room);
         lines.truncate(cut + room);
         rows.drain(..cut);
@@ -189,6 +203,7 @@ fn flow_of(term: &Term<Replies>, size: GridSize) -> Flow {
         top,
         bottom,
         used,
+        back,
     }
 }
 
@@ -225,6 +240,8 @@ impl Screen {
             requested: None,
             exited: false,
             wheel: 0.,
+            pane_wheel: Default::default(),
+            extra_back: 0,
             origin: (0, 0),
             px: FONT_SIZE,
             cell: px(FONT_SIZE * 0.6),
@@ -311,6 +328,10 @@ impl Screen {
     }
 
     pub fn feed(&mut self, data: &[u8], snapshot: Option<GridSize>) {
+        if snapshot.is_some() {
+            self.pane_wheel = Default::default();
+            self.extra_back = 0;
+        }
         feed(
             &mut self.term,
             &mut self.parser,
@@ -414,7 +435,8 @@ impl Screen {
         let flow = self
             .fit
             .filter(|_| !self.fixed())
-            .map(|size| flow_of(&self.term, size));
+            .map(|size| flow_of(&self.term, size, self.extra_back));
+        self.extra_back = flow.as_ref().map_or(0, |f| f.back);
         if flow.is_some() {
             self.origin = (0, 0);
         }
@@ -721,8 +743,8 @@ impl Screen {
         if let (Some(flow), Some(fit)) = (&self.flow, self.fit) {
             if !(flow.top..=flow.bottom).contains(&start.line.0) {
                 let g = self.term.grid();
-                let want = (flow.used - start.line.0 - i32::from(fit.1) / 2)
-                    .clamp(0, g.history_size() as i32);
+                let want = (flow.used - start.line.0 - i32::from(fit.1) / 2).max(0);
+                self.extra_back = (want as usize).saturating_sub(g.history_size());
                 let now = g.display_offset() as i32;
                 self.term.scroll_display(Scroll::Delta(want - now));
             }
@@ -880,7 +902,7 @@ mod tests {
         let mut parser: Processor = Processor::new();
         let line = "a".repeat(49) + "Z";
         parser.advance(&mut term, format!("top\r\n{line}\r\n$ ").as_bytes());
-        let flow = flow_of(&term, GridSize(20, 10));
+        let flow = flow_of(&term, GridSize(20, 10), 0);
         let text: Vec<String> = flow
             .rows
             .iter()
@@ -892,8 +914,12 @@ mod tests {
         let cursor = term.grid().cursor.point;
         assert!(flow.rows.iter().flatten().any(|p| *p == cursor));
         // A pane with less room than the text: the last rows show.
-        let flow = flow_of(&term, GridSize(20, 2));
+        let flow = flow_of(&term, GridSize(20, 2), 0);
         assert_eq!(flow.rows.len(), 2);
         assert_eq!(flow.rows[1].last(), Some(&cursor));
+        // Even before the grid has history, the pane can scroll to the first row.
+        let flow = flow_of(&term, GridSize(20, 2), 3);
+        assert_eq!(flow.top, 0);
+        assert_eq!(flow.rows[0].len(), 3);
     }
 }
