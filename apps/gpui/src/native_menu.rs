@@ -92,6 +92,8 @@ pub enum Node {
 /// The open menu. The root holds File, Edit, View and Help.
 pub struct Open {
     root: Vec<Node>,
+    /// The Settings field whose selection the Edit menu acts on.
+    field: Option<(String, gpui::FocusHandle)>,
     /// The root shows as a list: the main menu of the header bar. Else it is the menu bar.
     list: bool,
     /// The open submenus from the root: the item's place in each list.
@@ -414,13 +416,21 @@ impl Workspace {
             && self.renaming.is_none()
             && self.info.is_none()
             && self.palette.is_none()
-            && self.input_focus.is_none()
+            && (self.input_focus.is_none()
+                || self.settings.is_some()
+                    && self.input_focus.as_deref().is_some_and(|id| id.starts_with("set.")))
     }
 
     /// Opens the menus. `menu`: that menu of File, Edit, View and Help.
     /// `first`: its first item is lit, as a key opens it. The keys and the
     /// current row stay as they are: the menu gives the keys back when it closes.
-    pub fn bar_open(&mut self, menu: Option<usize>, first: bool) {
+    pub fn bar_open(
+        &mut self,
+        menu: Option<usize>,
+        first: bool,
+        window: &Window,
+        cx: &Context<Self>,
+    ) {
         if cfg!(target_os = "macos") {
             return;
         }
@@ -431,7 +441,20 @@ impl Workspace {
             .collect();
         // With the header bar, the menus are one list.
         let list = self.menu_now != "menu-bar";
+        // A pointer press outside a field clears input_focus before the button
+        // runs. input_real still identifies the field with window focus.
+        let field = self.bar.take().and_then(|menu| menu.field).or_else(|| {
+            let id = self.input_real.as_ref()?;
+            if self.settings.is_none() || !id.starts_with("set.") {
+                return None;
+            }
+            Some((id.clone(), window.focused(cx)?))
+        });
+        if field.is_some() {
+            self.input_focus = None;
+        }
         let mut open = Open {
+            field,
             root,
             list,
             path: Vec::new(),
@@ -456,11 +479,21 @@ impl Workspace {
     }
 
     /// `Act::BarMenu`: a menu of the bar by its name. No name: the main menu.
-    pub fn bar_menu(&mut self, name: &'static str, _at: Point<Pixels>) {
+    pub fn bar_menu(&mut self, name: &'static str, window: &Window, cx: &Context<Self>) {
         let menu = ["File", "Edit", "View", "Help"]
             .iter()
             .position(|m| *m == name);
-        self.bar_open(menu, true);
+        self.bar_open(menu, true, window, cx);
+    }
+
+    fn bar_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((id, handle)) = self.bar.take().and_then(|menu| menu.field)
+            && self.settings.is_some()
+            && self.inputs.contains_key(&id)
+        {
+            self.input_focus = Some(id);
+            handle.focus(window, cx);
+        }
     }
 
     /// A key while a menu is open. The menu takes every key.
@@ -506,10 +539,10 @@ impl Workspace {
             // Esc closes a submenu to its menu, then the menus.
             "escape" => {
                 if !open.leave() {
-                    self.bar = None;
+                    self.bar_close(window, cx);
                 }
             }
-            "f10" => self.bar = None,
+            "f10" => self.bar_close(window, cx),
             _ => {}
         }
     }
@@ -517,7 +550,7 @@ impl Workspace {
     /// Runs a menu item. The menu closes first, so the action finds the keys
     /// and the current row as they were.
     pub fn bar_run(&mut self, run: Run, window: &mut Window, cx: &mut Context<Self>) {
-        self.bar = None;
+        self.bar_close(window, cx);
         match run {
             Run::Act(act) => self.run(act, window, cx),
             Run::Hide => cx.hide(),
@@ -772,8 +805,9 @@ impl Workspace {
             // A press on the bar beside the names closes the open menu.
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    if this.bar.take().is_some() {
+                cx.listener(|this, _, window, cx| {
+                    if this.bar.is_some() {
+                        this.bar_close(window, cx);
                         cx.notify();
                     }
                 }),
@@ -803,16 +837,16 @@ impl Workspace {
                         // A press opens the menu. A press on the open menu's name closes it.
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                            cx.listener(move |this, _: &MouseDownEvent, window, cx| {
                                 cx.stop_propagation();
                                 let same = this
                                     .bar
                                     .as_ref()
                                     .is_some_and(|o| !o.list && o.path.first() == Some(&n));
                                 if same {
-                                    this.bar = None;
+                                    this.bar_close(window, cx);
                                 } else if this.bar.is_some() || this.bar_free() {
-                                    this.bar_open(Some(n), false);
+                                    this.bar_open(Some(n), false, window, cx);
                                 }
                                 cx.notify();
                             }),
@@ -855,10 +889,12 @@ impl Workspace {
             )
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
+                cx.listener(|this, _, window, cx| {
                     cx.stop_propagation();
-                    if this.bar.take().is_none() && this.bar_free() {
-                        this.bar_open(None, false);
+                    if this.bar.is_some() {
+                        this.bar_close(window, cx);
+                    } else if this.bar_free() {
+                        this.bar_open(None, false, window, cx);
                     }
                     cx.notify();
                 }),
@@ -893,8 +929,8 @@ impl Workspace {
                 .right_0()
                 .bottom_0()
                 .occlude()
-                .on_any_mouse_down(cx.listener(|this, _, _, cx| {
-                    this.bar = None;
+                .on_any_mouse_down(cx.listener(|this, _, window, cx| {
+                    this.bar_close(window, cx);
                     cx.notify();
                 }))
                 .when(open.list && !held, |d| {

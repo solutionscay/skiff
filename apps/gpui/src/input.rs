@@ -163,7 +163,7 @@ impl Workspace {
                 self.bar_key(&key, &crate::keys::event_label(e), window, cx);
             } else {
                 // F10 opens the menus, as in the desktop app.
-                self.bar_open(None, true);
+                self.bar_open(None, true, window, cx);
             }
             cx.notify();
             window.prevent_default();
@@ -220,6 +220,13 @@ impl Workspace {
             // The find bar's field has the keys: Enter, Shift+Enter and Esc are its own.
         } else if self.palette.is_some() && shortcut && key == "p" {
             self.toggle_palette();
+        } else if self.settings.is_some()
+            && shortcut
+            && !m.alt
+            && (!cfg!(target_os = "macos") || !m.shift)
+            && matches!(key.as_str(), "c" | "v")
+        {
+            self.app_key(&key, window, cx);
         } else if self.settings_field_key(&key, shortcut, window, cx) {
             // A key of Settings itself, while one of its fields has the keys.
         } else if self.input_focus.is_some() {
@@ -554,7 +561,12 @@ impl Workspace {
             self.rename_key();
             return true;
         }
-        if matches!(key, "delete" | "backspace") && !m.control && !m.alt && !m.platform && listed {
+        if matches!(key, "delete" | "backspace")
+            && !m.control
+            && !m.alt
+            && !m.platform
+            && (listed || row.starts_with("project:"))
+        {
             if !self
                 .hosts
                 .navigation
@@ -663,6 +675,20 @@ fn project_digit(key: &str) -> Option<usize> {
 impl Workspace {
     /// The app keys of the desktop keymap that this client has.
     pub fn app_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // Native Edit commands and app shortcuts belong to Settings while it is open.
+        if self.settings.is_some() {
+            match key {
+                "c" if self.input_focus.is_some() => {
+                    window.dispatch_action(Box::new(gpui::base::input::Copy), cx);
+                }
+                "v" if self.input_focus.is_some() => {
+                    window.dispatch_action(Box::new(gpui::base::input::Paste), cx);
+                }
+                "up" | "down" => self.step_tab(key == "up", window, cx),
+                _ => {}
+            }
+            return cx.notify();
+        }
         // The Ledger takes its own key, the child keys, and the list keys while it has the keys.
         // Mission control gives the action keys its own meaning while it is open.
         if self.mission_app_key(key, window, cx) {

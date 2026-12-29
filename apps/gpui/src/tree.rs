@@ -416,7 +416,17 @@ impl Workspace {
             .pl(px(EDGE))
             .when(has_children, |d| d.cursor_pointer())
             .when(current, |d| {
-                d.bg(t.row_sel())
+                let at = self.tree_selection.project_menu_at.clone();
+                d.relative()
+                    .child(
+                        canvas(
+                            move |b, _, _| at.set(Some(point(b.left() + px(24.), b.bottom()))),
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+                    .bg(t.row_sel())
                     .border_l_2()
                     .border_color(rgb(t.sel_bar))
                     .pl(px(EDGE - 2.))

@@ -18,6 +18,7 @@ impl Workspace {
     /// [`Act::Absent`], and it is off.
     pub fn commands(&self) -> Vec<Cmd> {
         let s = self.key_session().and_then(|id| self.find(&id));
+        let can_edit = self.active_index().is_some() || self.settings.is_some();
         let shown = self
             .active
             .as_ref()
@@ -190,7 +191,7 @@ impl Workspace {
                 "Copy",
                 Some("c"),
                 Act::Key("c"),
-                s.is_some(),
+                can_edit,
             ),
             cmd(
                 "Edit",
@@ -198,7 +199,7 @@ impl Workspace {
                 "Paste",
                 Some("v"),
                 Act::Key("v"),
-                s.is_some(),
+                can_edit,
             ),
             cmd(
                 "Edit",

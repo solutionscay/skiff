@@ -266,32 +266,40 @@ impl Workspace {
         if !locked {
             entries.extend(self.project_workspace_item(&p).map(Entry::Item));
         }
-        entries.push(Entry::Item(Item {
-            disabled: locked,
-            ..item(
-                "indicators-minus",
-                "Close project",
-                None,
-                Act::AskCloseProject(name.clone()),
-            )
-        }));
-        entries.push(Entry::Sep);
-        entries.push(Entry::Item(Item {
-            danger: true,
-            disabled: locked,
-            ..item(
-                "tools-trash-2",
-                "Remove project…",
-                None,
-                Act::AskRemoveProject(name.clone()),
-            )
-        }));
+        entries.extend(self.project_close_entries(&name));
         self.open_ctx(
             p.path.display().to_string(),
             entries,
             at,
             self.project_color(Some(&p)),
         );
+    }
+
+    /// The project menu and the Delete key offer the same actions.
+    pub(crate) fn project_close_entries(&self, name: &str) -> Vec<Entry> {
+        let locked = self.remote();
+        vec![
+            Entry::Item(Item {
+                disabled: locked,
+                ..item(
+                    "indicators-minus",
+                    crate::i18n::tr("cmd.closeProject"),
+                    None,
+                    Act::AskCloseProject(name.to_owned()),
+                )
+            }),
+            Entry::Sep,
+            Entry::Item(Item {
+                danger: true,
+                disabled: locked,
+                ..item(
+                    "tools-trash-2",
+                    crate::i18n::tr("cmd.removeProject"),
+                    None,
+                    Act::AskRemoveProject(name.to_owned()),
+                )
+            }),
+        ]
     }
 
     /// A flyout of the project menu, beside it.
@@ -568,6 +576,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Act> {
+        // projectClose.ts returns to the preview row or the focused terminal
+        // after the dialog. Dismissing the menu alone keeps the row's keys.
+        if matches!(act, Act::AskCloseProject(_) | Act::AskRemoveProject(_)) {
+            if self.peek_on() {
+                self.keys = Keys::Tree;
+            } else if self.active_index().is_some() {
+                self.keys = Keys::Terminal;
+            }
+        }
         let wide = f32::from(window.viewport_size().width);
         match act {
             Act::ProjectMenu(name) => self.project_menu(&name, at),

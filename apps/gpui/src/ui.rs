@@ -760,6 +760,17 @@ impl Workspace {
         let Some(row) = self.current.clone() else {
             return;
         };
+        if let Some(name) = row.strip_prefix("project:") {
+            let Some(p) = self.projects.iter().find(|p| p.name == name) else {
+                return;
+            };
+            return self.open_ctx(
+                p.name.clone(),
+                self.project_close_entries(name),
+                self.tree_selection.project_menu_at.get().unwrap_or(at),
+                self.project_color(Some(p)),
+            );
+        }
         if let Some(gid) = row.strip_prefix("group:") {
             let Some(g) = self.connection.groups.iter().find(|g| g.id == gid).cloned() else {
                 return;
@@ -1009,7 +1020,7 @@ impl Workspace {
             Act::StartCwd(cwd, agent) => self.start(cwd, agent.map(|a| *a), None),
             Act::Shortcuts => self.open_info(crate::menubar::Info::Keys),
             Act::About => self.open_info(crate::menubar::Info::About),
-            Act::BarMenu(name) => self.bar_menu(name, at),
+            Act::BarMenu(name) => self.bar_menu(name, window, cx),
             Act::Pick(key, value) => self.settings_pick(&key, &value, cx),
             Act::RemoveTaskType(name, row) => self.remove_task_type_confirmed(name, row, cx),
             Act::SettingsTab(tab) => {

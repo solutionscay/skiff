@@ -20,6 +20,8 @@ const MAX_PANES: usize = 4;
 pub struct Selection {
     ids: Vec<String>,
     anchor: Option<String>,
+    /// The current project row anchors its keyboard menus.
+    pub project_menu_at: std::rc::Rc<std::cell::Cell<Option<Point<Pixels>>>>,
     reveal: std::cell::Cell<bool>,
 }
 
