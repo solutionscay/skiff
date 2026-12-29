@@ -1,14 +1,17 @@
 //! Help shares the command list with the palette. Only packaged Linux installs
-//! already have a CLI on PATH. GPUI has no bundle installer or updater key.
+//! already have a CLI on PATH. Sparkle owns the macOS update window.
 use crate::i18n;
+#[cfg(target_os = "linux")]
 use super::Info;
 use crate::{
     Workspace,
     i18n::{fill, tr},
     ui::{Act, Cmd, Confirm},
 };
+use gpui::{AnyElement, Context};
+#[cfg(target_os = "linux")]
 use gpui::{
-    Anchor, AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    Anchor, FontWeight, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Styled,
     base::{Button, Popup},
     div, px, rgb,
@@ -77,6 +80,12 @@ impl Workspace {
         }
     }
 
+    #[cfg(not(target_os = "linux"))]
+    pub fn update_badge(&self, _: &Context<Self>) -> Option<AnyElement> {
+        None
+    }
+
+    #[cfg(target_os = "linux")]
     pub fn update_badge(&self, cx: &Context<Self>) -> Option<AnyElement> {
         if self.info != Some(Info::Updates) {
             return None;
@@ -90,7 +99,7 @@ impl Workspace {
             .font_weight(FontWeight::MEDIUM)
             .text_color(rgb(t.text_2))
             .hover(|s| s.bg(t.btn_fill()))
-            .child(tr("update.tagOff"))
+            .child(self.updater.panel().tag)
             .on_click(cx.listener(|this, _, _, cx| {
                 this.close_info();
                 cx.notify();
@@ -105,13 +114,24 @@ impl Workspace {
         )
     }
 
+    #[cfg(target_os = "linux")]
     pub(super) fn update_panel(&self, cx: &Context<Self>) -> AnyElement {
         let t = self.tokens;
-        let reason = if cfg!(debug_assertions) {
-            i18n::tr("gpui.development")
-        } else {
-            i18n::tr("gpui.noUpdateKey")
-        };
+        let panel = self.updater.panel();
+        let action = panel.action.map(|label| {
+            Button::new("update-action")
+                .focusable(false)
+                .cursor_pointer()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(rgb(if self.updater.action_selected { t.text } else { t.rule_strong }))
+                .bg(t.btn_fill())
+                .hover(|s| s.bg(t.hover()))
+                .h(px(32.))
+                .px(px(12.))
+                .child(label)
+                .on_click(cx.listener(|this, _, _, cx| this.update_action(cx)))
+        });
         let close = |id: &'static str| {
             Button::new(id)
                 .accessibility_label(tr("update.close"))
@@ -124,7 +144,7 @@ impl Workspace {
                 }))
         };
         div()
-            .w(px(360.))
+            .w(px(420.))
             .max_w_full()
             .rounded(px(8.))
             .overflow_hidden()
@@ -150,14 +170,14 @@ impl Workspace {
                             .flex_1()
                             .font_weight(FontWeight::BOLD)
                             .text_size(px(16.))
-                            .child(tr("update.offTitle")),
+                            .child(panel.title),
                     )
                     .child(
                         div()
                             .text_color(rgb(t.text_3))
                             .font_family("JetBrains Mono")
                             .text_size(px(12.))
-                            .child(skiff_client::skipper::CLI_VERSION),
+                            .child(env!("CARGO_PKG_VERSION")),
                     )
                     .child(
                         close("update-x")
@@ -172,12 +192,13 @@ impl Workspace {
                     .px(px(20.))
                     .py(px(16.))
                     .text_color(rgb(t.text_2))
-                    .child(reason),
+                    .child(panel.body),
             )
             .child(
                 div()
                     .flex()
                     .justify_end()
+                    .gap(px(8.))
                     .p(px(16.))
                     .border_t_1()
                     .border_color(rgb(t.rule))
@@ -188,7 +209,8 @@ impl Workspace {
                             .h(px(32.))
                             .px(px(16.))
                             .child(tr("update.close")),
-                    ),
+                    )
+                    .children(action),
             )
             .into_any_element()
     }

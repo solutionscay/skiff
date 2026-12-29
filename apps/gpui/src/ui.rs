@@ -1046,7 +1046,12 @@ impl Workspace {
             Act::Font(step, app) => self.font_key(step, app, cx),
             Act::ToggleTrace => self.latency.toggle(),
             Act::CopyReport => self.latency.copy(cx),
-            Act::CheckUpdates => self.open_info(crate::menubar::Info::Updates),
+            #[cfg(target_os = "linux")]
+            Act::CheckUpdates => self.check_for_updates(cx),
+            #[cfg(target_os = "macos")]
+            Act::CheckUpdates => {
+                crate::macos_update::check_for_updates();
+            }
             Act::AskInstallCli => self.ask_install_cli(),
             Act::InstallCli => self.install_cli(),
             Act::ReportIssue | Act::OpenConfig if !cfg!(debug_assertions) => {

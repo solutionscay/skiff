@@ -44,6 +44,8 @@ mod timeset;
 mod tree;
 mod tree_selection;
 mod ui;
+#[cfg(target_os = "linux")]
+mod updater;
 mod view;
 mod window;
 mod workspace;
@@ -172,6 +174,8 @@ pub struct Workspace {
     themes_cleared: Option<usize>,
     /// The F1 sheet or About Skiff.
     info: Option<menubar::Info>,
+    #[cfg(target_os = "linux")]
+    updater: updater::Updater,
     /// File › Files…: the library's gallery in a dialog.
     images: Option<settings::FilesDialog>,
     /// The dialog that asks for a branch or for initials, and the color picker.
@@ -519,6 +523,8 @@ impl Workspace {
             ground: glass::Ground::new(app.as_ref()),
             themes_cleared: None,
             info: None,
+            #[cfg(target_os = "linux")]
+            updater: Default::default(),
             images: None,
             prompt: None,
             theme_pick: None,

@@ -346,6 +346,59 @@ fn gpui_message(key: &str) -> Option<&'static str> {
             "No hay sesiones a las que aplicar el tema",
             "没有可应用主题的会话",
         ),
+        "gpui.unsupportedPackage" => local(
+            "Updates require a Skiff GPUI package for Linux x86_64.",
+            "Las actualizaciones requieren un paquete de Skiff GPUI para Linux x86_64.",
+            "更新需要 Linux x86_64 版 Skiff GPUI 软件包。",
+        ),
+        "gpui.noNewer" => local(
+            "Skiff GPUI {version} has no available updates.",
+            "No hay una versión posterior a Skiff GPUI {version}.",
+            "没有比 Skiff GPUI {version} 更新的版本。",
+        ),
+        "gpui.offer" => local(
+            "Download and verify the Skiff GPUI {package} file? Sessions keep running.",
+            "¿Descargar y verificar el archivo {package} de Skiff GPUI? Las sesiones siguen en ejecución.",
+            "下载并验证 Skiff GPUI 的 {package} 文件？会话将继续运行。",
+        ),
+        "gpui.download" => local("Download", "Descargar", "下载"),
+        "gpui.verifying" => local(
+            "Skiff checks the file before saving it to Downloads.",
+            "Skiff verifica el archivo antes de guardarlo en Descargas.",
+            "Skiff 验证文件后将其保存到下载文件夹。",
+        ),
+        "gpui.openPackage" => local(
+            "Open {path} with the system installer. Confirm the upgrade there. Reopen Skiff GPUI to use the new version.",
+            "Abre {path} con el instalador del sistema. Confirma la actualización allí. Vuelve a abrir Skiff GPUI para usar la nueva versión.",
+            "用系统安装程序打开 {path}，并在其中确认升级。重新打开 Skiff GPUI 以使用新版本。",
+        ),
+        "gpui.runImage" => local(
+            "In file properties, allow {path} to run as a program. Close Skiff GPUI and open the new AppImage.",
+            "En las propiedades de {path}, permite su ejecución como programa. Cierra Skiff GPUI y abre la nueva AppImage.",
+            "在文件属性中允许将 {path} 作为程序运行。关闭 Skiff GPUI，然后打开新的 AppImage。",
+        ),
+        "gpui.extractArchive" => local(
+            "Extract {path} to a new folder. Close Skiff GPUI. Open bin/skiff-gpui in the new folder.",
+            "Extrae {path} en una carpeta nueva. Cierra Skiff GPUI. Abre bin/skiff-gpui en la carpeta nueva.",
+            "将 {path} 解压到新文件夹。关闭 Skiff GPUI，打开新文件夹中的 bin/skiff-gpui。",
+        ),
+        "gpui.openInstaller" => local("Open package…", "Abrir paquete…", "打开软件包…"),
+        "gpui.opening" => local("Opening…", "Abriendo…", "正在打开…"),
+        "gpui.checkFailed" => local(
+            "Skiff could not retrieve or verify the update information.",
+            "Skiff no pudo obtener o verificar la información de actualización.",
+            "Skiff 无法获取或验证更新信息。",
+        ),
+        "gpui.downloadFailed" => local(
+            "Skiff could not download and verify the package.",
+            "Skiff no pudo descargar y verificar el paquete.",
+            "Skiff 无法下载并验证软件包。",
+        ),
+        "gpui.openFailed" => local(
+            "Skiff could not verify or open the download.",
+            "Skiff no pudo verificar o abrir la descarga.",
+            "Skiff 无法验证或打开下载的文件。",
+        ),
         "gpui.noUpdateKey" => local(
             "This build has no update key.",
             "Esta versión no tiene clave de actualización.",

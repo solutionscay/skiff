@@ -36,6 +36,11 @@ toml_edit = "0.25"
 # GPUI X11 omits file lists and chooses an image before text.
 x11rb = "0.13"
 url = "2"
+base64 = "0.22"
+ring = "0.17"
+semver = "1"
+tempfile = "3.27"
+ureq = { version = "2.12", default-features = false, features = ["tls"] }
 
 [patch.crates-io]
 alacritty_terminal = { path = "../../vendor/alacritty_terminal" }

@@ -40,6 +40,7 @@ const WIDTH: f32 = 560.;
 pub enum Info {
     Keys,
     About,
+    #[cfg(target_os = "linux")]
     Updates,
 }
 
@@ -181,6 +182,10 @@ impl Workspace {
 
     pub fn close_info(&mut self) {
         let sheet = self.info_sheet();
+        #[cfg(target_os = "linux")]
+        if self.info == Some(Info::Updates) {
+            self.updater.dismiss();
+        }
         self.info = None;
         self.inputs_clear(KEYS_SEARCH);
         // A Settings field needs its editor back as well as its focus ring.
@@ -342,7 +347,20 @@ impl Workspace {
         let bare = !m.control && !m.alt && !m.platform;
         match key {
             "escape" | "f1" => self.close_info(),
-            "enter" | "space" if self.info == Some(Info::Updates) => self.close_info(),
+            #[cfg(target_os = "linux")]
+            "tab" if bare && self.info == Some(Info::Updates) => {
+                if self.updater.panel().action.is_some() {
+                    self.updater.action_selected = !self.updater.action_selected;
+                }
+            }
+            #[cfg(target_os = "linux")]
+            "enter" | "space" if bare && self.info == Some(Info::Updates) => {
+                if self.updater.action_selected {
+                    self.update_action(cx);
+                } else {
+                    self.close_info();
+                }
+            }
             // Tab stays in the sheet.
             "tab" if sheet && bare => self.dialog_tab(m.shift, window, cx),
             "enter" if sheet && stop_has_keys(CLOSE, window) => self.close_info(),
@@ -357,6 +375,7 @@ impl Workspace {
         let t = self.tokens;
         let what = self.info?;
         // In focus mode there is no top bar to hold the update badge.
+        #[cfg(target_os = "linux")]
         if what == Info::Updates {
             return (self.modes_on() && !self.mission.open).then(|| {
                 div()
@@ -545,6 +564,7 @@ impl Workspace {
                     );
                 }
             }
+            #[cfg(target_os = "linux")]
             Info::Updates => unreachable!(),
             Info::About => {
                 let value = |text: String| {
@@ -561,7 +581,7 @@ impl Workspace {
                 body = body
                     .child(row(
                         i18n::tr("about.app").into(),
-                        value(skiff_client::skipper::CLI_VERSION.to_owned()),
+                        value(env!("CARGO_PKG_VERSION").to_owned()),
                     ))
                     .child(row("skiffd".into(), value(self.connection.version.clone())))
                     .child(row(i18n::tr("about.socket").into(), value(self.socket.clone())));
