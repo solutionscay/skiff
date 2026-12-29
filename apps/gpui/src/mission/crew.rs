@@ -18,7 +18,14 @@ use super::{
     lanes,
     layout::{self, Placed, Rect},
 };
-use crate::{Workspace, face, icons, inputs::Look, theme::mix, tree::rgba_of};
+use crate::{
+    Workspace, face,
+    face::motion::{self, Life},
+    icons,
+    inputs::Look,
+    theme::mix,
+    tree::rgba_of,
+};
 
 /// The panel's body: 12 screen lines of 14px, and 8px above and below.
 pub const PANEL_BODY: f32 = 12. * 14. + 16.;
@@ -344,50 +351,16 @@ impl Workspace {
 
     // ---- Faces ----
 
-    /// A face on the board, `size` px, in its state: waiting, it holds a
-    /// turn toward the task it waits on; done, its eyes are shut.
-    fn mission_face(&self, scope: Option<&str>, size: f32, pose: face::Pose) -> AnyElement {
-        let name = scope.unwrap_or("Admiral");
-        let choice = self.avatars.get(scope.unwrap_or_default());
-        let stored = choice.and_then(|c| c.1.as_deref());
-        let color = face::avatar_color(name, stored, Some(self.face_theme(scope)));
-        let seed = choice.map(|c| c.0);
-        let finish = self.avatar_finish;
+    /// A face on the board, `size` px, in its state. It blinks and turns as
+    /// it does in each other place. Waiting, it holds a turn toward the task
+    /// it waits on; done, its eyes are shut and it does not move.
+    fn mission_face(&self, scope: Option<&str>, size: f32, life: Life) -> AnyElement {
         // One picture for a range of sizes: a zoom does not draw each face again.
         let drawn = (size / 24.).ceil().max(1.) * 24.;
-        let key = format!(
-            "mission\0{name}\0{seed:?}\0{color}\0{drawn}\0{}\0{}\0{}",
-            finish.as_str(),
-            pose.turn,
-            pose.shut
-        );
-        let image = self
-            .faces
-            .borrow_mut()
-            .entry(key)
-            .or_insert_with(|| {
-                let svg = match scope {
-                    None => face::admiral_svg_posed(seed, &color, finish, pose),
-                    Some(scope) => face::skipper_svg_posed(scope, seed, &color, finish, pose),
-                };
-                std::sync::Arc::new(gpui::Image::from_bytes(
-                    gpui::ImageFormat::Svg,
-                    crate::side::for_gpui(&svg, drawn).into_bytes(),
-                ))
-            })
-            .clone();
-        let scale = face::VIEW_SIDE / face::FACE_SIDE;
-        let margin = size * face::VIEW_MARGIN / face::FACE_SIDE;
         div()
             .size(px(size))
             .relative()
-            .child(
-                img(image)
-                    .absolute()
-                    .left(px(-margin))
-                    .top(px(-margin))
-                    .size(px(size * scale)),
-            )
+            .child(motion::picture(self.face_spec(scope, drawn, life), size))
             .into_any_element()
     }
 
@@ -846,14 +819,15 @@ impl Workspace {
         // The faces: over the connectors, under the terminals.
         for (id, fr) in &p.faces {
             let Some(face) = f.faces.get(id) else { continue };
-            let pose = face::Pose {
-                turn: if face.session == SessionState::Waiting { face.look } else { 0 },
-                shut: face.session == SessionState::Done,
+            let life = match face.session {
+                SessionState::Waiting => Life::Holding(face.look),
+                SessionState::Done => Life::Shut,
+                _ => Life::Awake,
             };
             world = world.child(
                 at(*fr)
                     .when(face.dim && lit != Some(id.as_str()), |d| d.opacity(0.35))
-                    .child(self.mission_face(face.scope.as_deref(), fr.w * z, pose)),
+                    .child(self.mission_face(face.scope.as_deref(), fr.w * z, life)),
             );
         }
         for (id, r) in &p.cards {

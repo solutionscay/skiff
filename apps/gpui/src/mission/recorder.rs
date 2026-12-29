@@ -30,7 +30,7 @@ use gpui::{
 use skiff_core::session::{SessionInfo, SessionState};
 
 use super::{Which, layout::BoardCommand, layout::Dir, now_ms};
-use crate::{Workspace, icons, theme::mix};
+use crate::{Workspace, face::motion::Life, icons, theme::mix};
 
 const SEC: f64 = 1000.;
 const MIN: f64 = 60. * SEC;
@@ -1076,9 +1076,10 @@ impl Workspace {
                             .text_color(rgb(icons::agent_color(l.agent.as_deref().unwrap_or_default())))
                             .into_any_element(),
                     ),
-                    LaneKind::Admiral if l.face => Some(self.face(None, 40.)),
-                    LaneKind::Fleet if l.face => Some(self.face(l.scope.as_deref(), 40.)),
-                    LaneKind::Project if l.face => Some(self.face(l.scope.as_deref(), 36.)),
+                    // A face with no running Skipper, or a done one, does not move.
+                    LaneKind::Admiral if l.face => Some(self.face_as(None, 40., Life::of_session(live.map(|s| s.state)))),
+                    LaneKind::Fleet if l.face => Some(self.face_as(l.scope.as_deref(), 40., Life::of_session(live.map(|s| s.state)))),
+                    LaneKind::Project if l.face => Some(self.face_as(l.scope.as_deref(), 36., Life::of_session(live.map(|s| s.state)))),
                     _ => None,
                 })
                 .child(

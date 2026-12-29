@@ -3,10 +3,10 @@
 //! `workspace/skipperRows.ts`, `workspace/skippersView.ts`,
 //! `styles/skippers.css` and `styles/tabs.css` draw them.
 use gpui::{
-    AnyElement, Context, FontWeight, Image, ImageFormat, InteractiveElement, IntoElement,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled,
+    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled,
     base::{Tab, Tabs},
-    div, img, phi,
+    div, phi,
     prelude::FluentBuilder,
     px, rgb, svg,
 };
@@ -15,7 +15,12 @@ use skiff_core::{
     session::{SessionInfo, SessionState},
 };
 
-use crate::{Keys, Workspace, icons, tree::rgba_of};
+use crate::{
+    Keys, Workspace,
+    face::motion::{self, Life},
+    icons,
+    tree::rgba_of,
+};
 
 /// The row key of the Skiff agent while it has no session.
 pub const AGENT_KEY: &str = "skiff-agent";
@@ -131,44 +136,35 @@ impl Workspace {
     /// the project name or `fleet:<name>`. The picture has a margin for fur
     /// and shadows, so it is drawn twice the face's size around it.
     pub fn face(&self, scope: Option<&str>, size: f32) -> AnyElement {
-        use crate::face;
-        let name = scope.unwrap_or("Admiral");
-        let choice = self.avatars.get(scope.unwrap_or_default());
-        let stored = choice.and_then(|c| c.1.as_deref());
-        let color = face::avatar_color(name, stored, Some(self.face_theme(scope)));
-        let seed = choice.map(|c| c.0);
-        // Settings › Appearance › Avatar finish.
-        let finish = self.avatar_finish;
-        let key = format!("{name}\0{seed:?}\0{color}\0{size}\0{}", finish.as_str());
-        let image = self
-            .faces
-            .borrow_mut()
-            .entry(key)
-            .or_insert_with(|| {
-                let svg = match scope {
-                    None => face::admiral_svg(seed, &color, finish),
-                    Some(scope) => face::skipper_svg(scope, seed, &color, finish),
-                };
-                std::sync::Arc::new(Image::from_bytes(
-                    ImageFormat::Svg,
-                    for_gpui(&svg, size).into_bytes(),
-                ))
-            })
-            .clone();
-        let scale = face::VIEW_SIDE / face::FACE_SIDE;
-        let margin = size * face::VIEW_MARGIN / face::FACE_SIDE;
+        self.face_as(scope, size, Life::Awake)
+    }
+
+    /// `face` with what the face does: a face in a row with no session or a
+    /// done one is `Life::Asleep`, and does not move.
+    pub fn face_as(&self, scope: Option<&str>, size: f32, life: Life) -> AnyElement {
         div()
             .size(px(size))
             .flex_none()
             .relative()
-            .child(
-                img(image)
-                    .absolute()
-                    .left(px(-margin))
-                    .top(px(-margin))
-                    .size(px(size * scale)),
-            )
+            .child(motion::picture(self.face_spec(scope, size, life), size))
             .into_any_element()
+    }
+
+    /// What `motion::picture` draws for a Skipper: the avatar of its own
+    /// folder in its color, with pictures made for a face `drawn` px wide.
+    pub(crate) fn face_spec(&self, scope: Option<&str>, drawn: f32, life: Life) -> motion::Spec {
+        let name = scope.unwrap_or("Admiral");
+        let choice = self.avatars.get(scope.unwrap_or_default());
+        let stored = choice.and_then(|c| c.1.as_deref());
+        motion::Spec {
+            scope: scope.map(str::to_owned),
+            seed: choice.map(|c| c.0),
+            color: crate::face::avatar_color(name, stored, Some(self.face_theme(scope))),
+            // Settings › Appearance › Avatar finish.
+            finish: self.avatar_finish,
+            drawn,
+            life,
+        }
     }
 
     /// The title of a Skipper's work: its terminal title without leading marks.
@@ -274,7 +270,8 @@ impl Workspace {
                     .child(n.to_string())
             });
         row.when(ringed, |d| d.border_t_1())
-            .child(self.face(scope, face))
+            // A face with no session, or with a done one, does not move.
+            .child(self.face_as(scope, face, Life::of_session(s.map(|s| s.state))))
             .child(
                 svg()
                     .path(icons::path(kind))
@@ -515,7 +512,7 @@ impl Workspace {
         let id = s.map(|s| s.id.clone());
         let menu_id = id.clone();
         row.when(ringed, |d| d.border_t_1().border_b_1())
-            .child(self.face(scope, 48.))
+            .child(self.face_as(scope, 48., Life::of_session(s.map(|s| s.state))))
             .child(
                 div()
                     .flex_1()

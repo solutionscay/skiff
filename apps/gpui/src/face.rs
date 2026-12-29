@@ -12,6 +12,10 @@
 //! - `admiral_svg(seed, color, finish)`: the Admiral
 //! - `Pose`, `skipper_svg_posed`, `admiral_svg_posed`: a face in a Mission
 //!   control state, as `.mission-face` of `styles/skippers.css` draws it
+//! - `Stance`, `skipper_svg_in`, `admiral_svg_in`: a face at one moment of its
+//!   blink and its head turn
+//! - `face_hash(name, seed)`: the hash that gives a face its shape and rhythm
+//! - `motion`: the rhythm over time, the pictures and the wake timer
 //! - `VIEW_SIDE`, `FACE_SIDE`, `VIEW_MARGIN`: the geometry of the document
 //!
 //! Each document has the viewBox `-16 -16 64 64`. The face is the 32-unit box
@@ -27,10 +31,11 @@
 //!   WebKitGTK blends it (`BLEND_LINEAR`).
 //! - The filters, gradients and colors are inline in each document.
 //!
-//! Not ported: the blink and the head turn over time, the 0.6 opacity of a
-//! finished ledger row, and the raster cache.
+//! Not ported: the 0.6 opacity of a finished ledger row.
 
 use std::fmt::Write;
+
+pub mod motion;
 
 /// The side of the viewBox, in face units.
 pub const VIEW_SIDE: f32 = 64.0;
@@ -475,18 +480,81 @@ pub struct Pose {
     pub shut: bool,
 }
 
-impl Pose {
-    /// The visor and the eyes, moved 1.5 units to the side and 8% narrower
-    /// around `cx`.
-    fn front(self, cx: f64) -> String {
-        if self.turn == 0 {
-            return String::new();
+/// What a face shows at one moment: the keyframes of `sk-lean`,
+/// `sk-capslide`, `sk-slide` and `sk-blink` of `styles/skippers.css`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct Stance {
+    /// The front is turned to a side: -1 left, 1 right. 0: it is not.
+    pub side: i8,
+    /// The front is up. Only with `side` 0.
+    pub up: bool,
+    /// The move is half done: one of the two steps in or out.
+    pub half: bool,
+    /// The head and the Admiral's cap move with the front, as in a turn of
+    /// its own. `false`: only the front moves, as a waiting face on the board
+    /// holds it.
+    pub lean: bool,
+    /// The eyes are shut.
+    pub shut: bool,
+}
+
+impl From<Pose> for Stance {
+    fn from(pose: Pose) -> Stance {
+        Stance {
+            side: pose.turn.signum(),
+            shut: pose.shut,
+            ..Stance::default()
         }
+    }
+}
+
+impl Stance {
+    /// How much of the move is done.
+    fn k(self) -> f64 {
+        if self.half { 0.5 } else { 1.0 }
+    }
+
+    /// A move to a side: `by` units, and `narrow` less wide around `cx`.
+    fn slide(self, by: f64, narrow: f64, cx: f64) -> String {
+        let k = self.k();
         format!(
-            r#" transform="translate({} 0) scale(.92 1) translate({} 0)""#,
-            num(1.5 * f64::from(self.turn) + cx),
+            r#" transform="translate({} 0) scale({} 1) translate({} 0)""#,
+            num(by * f64::from(self.side) * k + cx),
+            num(1.0 - narrow * k),
             num(-cx)
         )
+    }
+
+    /// A move up by `by` units.
+    fn lift(self, by: f64) -> String {
+        format!(r#" transform="translate(0 {})""#, num(-by * self.k()))
+    }
+
+    /// The whole head: 0.45 units to the side and 3% narrower around the middle.
+    fn head(self) -> String {
+        if !self.lean || self.side == 0 {
+            return String::new();
+        }
+        self.slide(0.45, 0.03, 16.0)
+    }
+
+    /// The Admiral's crown and band: 0.5 units to the side and 3% narrower, or 0.5 up.
+    fn cap(self) -> String {
+        match (self.lean, self.side, self.up) {
+            (false, ..) | (true, 0, false) => String::new(),
+            (true, 0, true) => self.lift(0.5),
+            _ => self.slide(0.5, 0.03, 16.0),
+        }
+    }
+
+    /// The visor, the eyes and the Admiral's button: 1.5 units to the side
+    /// and 8% narrower around `cx`, or 1 up.
+    fn front(self, cx: f64) -> String {
+        match (self.side, self.up) {
+            (0, false) => String::new(),
+            (0, true) => self.lift(1.0),
+            _ => self.slide(1.5, 0.08, cx),
+        }
     }
 
     /// The eyes, a tenth as high around `cy`.
@@ -502,15 +570,25 @@ impl Pose {
     }
 }
 
+/// The hash that gives a face its shape and its rhythm. `seed`: another face
+/// for the same name; `None` or 0 gives the face of the name.
+pub fn face_hash(name: &str, seed: Option<u32>) -> u32 {
+    match seed {
+        Some(seed) if seed != 0 => hash(&format!("{name}#{seed}")),
+        _ => hash(name),
+    }
+}
+
 /// A project or fleet Skipper's face. `name` is the scope the reference
 /// hashes: a project's name or `fleet:<name>`. `seed` picks another face for
 /// the same name; `None` or 0 gives the face of the name. `color` is the body
 /// color, "#rrggbb".
 pub fn skipper_svg(name: &str, seed: Option<u32>, color: &str, finish: Finish) -> String {
-    skipper_svg_posed(name, seed, color, finish, Pose::default())
+    skipper_svg_in(name, seed, color, finish, Stance::default())
 }
 
-/// `skipper_svg` in a Mission control state.
+/// `skipper_svg` in a Mission control state. The board draws with `motion` now; this stays for a still picture.
+#[allow(dead_code)]
 pub fn skipper_svg_posed(
     name: &str,
     seed: Option<u32>,
@@ -518,10 +596,18 @@ pub fn skipper_svg_posed(
     finish: Finish,
     pose: Pose,
 ) -> String {
-    let h = match seed {
-        Some(seed) if seed != 0 => hash(&format!("{name}#{seed}")),
-        _ => hash(name),
-    };
+    skipper_svg_in(name, seed, color, finish, pose.into())
+}
+
+/// `skipper_svg` at one moment of its blink and its turn.
+pub fn skipper_svg_in(
+    name: &str,
+    seed: Option<u32>,
+    color: &str,
+    finish: Finish,
+    pose: Stance,
+) -> String {
+    let h = face_hash(name, seed);
     let (shape, y) = BODIES[(h % 8) as usize];
     let style = ((h >> 3) % 6) as usize;
     let tilt = (((h >> 6) % 9) as i32 - 4) * 2;
@@ -538,11 +624,13 @@ pub fn skipper_svg_posed(
         )
     };
     let drawing = format!(
-        r##"<g transform="rotate({tilt} 16 16)">{}<g{}>{}<g fill="#fff"{}>{}{}</g></g></g>"##,
+        r##"<g{}><g transform="rotate({tilt} 16 16)">{}<g{}>{}<g fill="#fff"{}>{}{}</g></g></g></g>"##,
+        pose.head(),
         body(shape, &hex(fill), finish),
         pose.front(16.0 + look),
         visor(16.0 + look, y, gap, EYES[style], finish),
-        pose.eyes(y),
+        // The middle of the eyes' own box.
+        pose.eyes(y + EYES[style].2),
         at(-1),
         at(1)
     );
@@ -561,11 +649,17 @@ pub fn skipper_svg_posed(
 /// tall eyes, and a sailor cap: a white crown, a band in the body color and a
 /// gold button. The reference draws one Admiral, so `seed` changes nothing.
 pub fn admiral_svg(seed: Option<u32>, color: &str, finish: Finish) -> String {
-    admiral_svg_posed(seed, color, finish, Pose::default())
+    admiral_svg_in(seed, color, finish, Stance::default())
 }
 
-/// `admiral_svg` in a Mission control state.
-pub fn admiral_svg_posed(_seed: Option<u32>, color: &str, finish: Finish, pose: Pose) -> String {
+/// `admiral_svg` in a Mission control state. The board draws with `motion` now; this stays for a still picture.
+#[allow(dead_code)]
+pub fn admiral_svg_posed(seed: Option<u32>, color: &str, finish: Finish, pose: Pose) -> String {
+    admiral_svg_in(seed, color, finish, pose.into())
+}
+
+/// `admiral_svg` at one moment of its blink and its turn.
+pub fn admiral_svg_in(_seed: Option<u32>, color: &str, finish: Finish, pose: Stance) -> String {
     const HEAD: &str = r#"<rect x="2.4" y="10.6" width="27.2" height="19.4" rx="8""#;
     const CROWN: &str = r#"<path d="M4.6 9.4C5.4 4.6 10 2 16 2s10.6 2.6 11.4 7.4z""#;
     const BAND_AT: &str = r#"x="4.2" y="8" width="23.6" height="4.4" rx="1.8""#;
@@ -607,10 +701,14 @@ pub fn admiral_svg_posed(_seed: Option<u32>, color: &str, finish: Finish, pose: 
         )
     };
 
-    // The eyes stand 20.9 units down, and the visor's middle is at 16.
+    // The crown and the band stay back in a turn. The front moves as one: the
+    // button, the visor and the eyes. The eyes stand 20.9 units down, and the
+    // middle of each group is at 16.
     let drawing = format!(
-        "{}{}{band}{button}<g{}>{}<g{}>{EYES}</g></g>",
+        "<g{}>{}<g{}>{}{band}</g><g{}>{button}{}<g{}>{EYES}</g></g></g>",
+        pose.head(),
         white(HEAD),
+        pose.cap(),
         white(CROWN),
         pose.front(16.0),
         visor_rects(VISOR_AT, finish),
