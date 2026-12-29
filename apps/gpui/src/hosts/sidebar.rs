@@ -125,6 +125,7 @@ impl Workspace {
         };
         let fold = id.clone();
         let menu = id.clone();
+        let menu_label = i18n::arg("sidebar.menu", "name", &name);
         let open = self.ctx.as_ref().is_some_and(|ctx| {
             matches!(ctx.entries.first(), Some(Entry::Item(item))
                 if matches!(&item.act, Act::Host(target, _, _) if target == id))
@@ -154,9 +155,10 @@ impl Workspace {
                     .text_size(px(13.))
             })
             .child(
-                div()
-                    .id("host-fold")
-                    .flex()
+                gpui::base::Button::new("host-fold")
+                    .focusable(false)
+                    .accessibility_label(name.clone())
+                    .aria_expanded(!folded)
                     .flex_1()
                     .min_w_0()
                     .h_full()
@@ -208,8 +210,9 @@ impl Workspace {
                     })),
             )
             .child(
-                div()
-                    .id("host-more")
+                gpui::base::Button::new("host-more")
+                    .focusable(false)
+                    .accessibility_label(menu_label)
                     .flex_none()
                     .w(px(38.))
                     .h_full()

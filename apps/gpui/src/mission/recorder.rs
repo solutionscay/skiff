@@ -2423,8 +2423,10 @@ impl Workspace {
                 let result_icon = |id: &'static str| {
                     let key = key.clone();
                     self.tip(
-                        div()
-                            .id(id)
+                        gpui::base::Button::new(id)
+                            .focusable(false)
+                            .accessibility_label(i18n::tr("ledger.openResult"))
+                            .cursor_pointer()
                             .size(px(ICON))
                             .flex_none()
                             .opacity(0.75)

@@ -656,22 +656,38 @@ impl Workspace {
             if i > 0 {
                 crumbs = crumbs.child(div().text_color(rgb(t.text_dim)).child("›"));
             }
+            let enabled = !path.is_empty();
+            let group = SharedString::from(format!("pick-crumb-{i}"));
             crumbs = crumbs.child(
-                div()
-                    .id(("pick-crumb", i))
-                    .truncate()
+                gpui::base::Button::new(("pick-crumb", i))
+                    .focusable(false)
+                    .accessibility_label(word.clone())
+                    .disabled(!enabled)
+                    .group(group.clone())
                     .min_w_0()
-                    .px(px(6.))
+                    .px(px(2.))
                     .h(px(24.))
-                    .when(i == last, |d| d.font_weight(FontWeight::SEMIBOLD))
-                    .when(i != last, |d| {
-                        d.cursor_pointer()
-                            .hover(|s| s.bg(t.btn_fill()))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.pick_dir(path.clone(), None, None, cx)
-                            }))
-                    })
-                    .child(word),
+                    .text_size(px(13.))
+                    .when(i == last, |b| b.font_weight(FontWeight::SEMIBOLD).text_color(rgb(t.text)))
+                    .when(i != last, |b| b.cursor_pointer())
+                    .child(
+                        div()
+                            .id("fill")
+                            .min_w_0()
+                            .h_full()
+                            .px(px(4.))
+                            .rounded(px(6.))
+                            .flex()
+                            .items_center()
+                            .when(enabled, |d| {
+                                d.group_hover(group.clone(), |s| s.bg(t.btn_fill()).text_color(rgb(t.text)))
+                                    .group_active(group, |s| s.bg(rgba_of(t.text, 0.14)))
+                            })
+                            .child(div().min_w_0().truncate().child(word)),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.pick_dir(path.clone(), None, None, cx)
+                    })),
             );
         }
         let bar = div()
@@ -723,10 +739,13 @@ impl Workspace {
             .border_color(rgb(t.rule));
         for place in ["Home", "Recent", "Git repos"] {
             places = places.child(
-                div()
-                    .id(place)
-                    .flex()
-                    .items_center()
+                gpui::base::Button::new(place)
+                    .focusable(false)
+                    .accessibility_label(place_label(place))
+                    .justify_start()
+                    .flex_none()
+                    .text_size(px(12.))
+                    .text_color(rgb(t.text_2))
                     .h(px(20.))
                     .px(px(16.))
                     .cursor_pointer()

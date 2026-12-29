@@ -100,22 +100,12 @@ impl Workspace {
         let ringed = self.ringed(&key);
         let label = fleet.unwrap_or(i18n::tr("section.projects")).to_owned();
         let group = SharedString::from(format!("head-{key}"));
-        let button = |id: String, icon: &'static str| {
-            div()
-                .id(SharedString::from(id))
+        let button = |id: String, icon: &'static str, label: String| {
+            self.icon_btn(id, icon, label, 14., (28., 28.))
                 .w(px(32.))
                 .h_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(|s| s.bg(t.hover()))
-                .child(
-                    svg()
-                        .path(icons::path(icon))
-                        .size(px(14.))
-                        .text_color(rgb(t.text_3)),
-                )
+                // A press on a button does not start a fleet drag.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         };
         let (fold_key, menu_name, add_name, show_name) = (
             key.clone(),
@@ -250,13 +240,22 @@ impl Workspace {
             // The ⋯ opens the fleet's menu: the same items as a right-click.
             .when_some(menu_name, |d, name| {
                 let right = name.clone();
+                let anchor = std::rc::Rc::new(std::cell::Cell::new(Point::<Pixels>::default()));
+                let at = anchor.clone();
                 d.child(
-                    button(format!("more:{key}"), "more")
+                    button(format!("more:{key}"), "more", i18n::arg("sidebar.menu", "name", &name))
+                        .child(
+                            gpui::canvas(move |b, _, _| at.set(b.top_right()), |_, _, _, _| {})
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .size_full(),
+                        )
                         .when(!current, |b| {
                             b.invisible().group_hover(group.clone(), |s| s.visible())
                         })
-                        .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
-                            this.fleet_menu(&name, e.position());
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.fleet_menu(&name, anchor.get());
                             cx.notify();
                         })),
                 )
@@ -270,16 +269,12 @@ impl Workspace {
             })
             .map(|d| {
                 let fleet_head = fleet.is_some();
+                let add_label = match fleet {
+                    Some(name) => i18n::arg("sidebar.addProjectTo", "name", name),
+                    None => i18n::tr("sidebar.addProject").to_owned(),
+                };
                 d.child(
-                    button(format!("add:{key}"), "plus")
-                        .when(!fleet_head, |b| {
-                            self.tip(
-                                b.relative()
-                                    .role(gpui::Role::Button)
-                                    .aria_label(i18n::tr("welcome.addProject")),
-                                i18n::tr("welcome.addProject"),
-                            )
-                        })
+                    self.tip(button(format!("add:{key}"), "plus", add_label.clone()), add_label)
                         .when(fleet_head && !current, |b| {
                             b.invisible().group_hover(group.clone(), |s| s.visible())
                         })

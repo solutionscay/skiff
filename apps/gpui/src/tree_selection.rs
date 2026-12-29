@@ -703,29 +703,20 @@ impl Workspace {
         };
         let t = self.tokens;
         let route = batch.route;
-        let open = div()
-            .id("sel-open")
+        let open = self.main_btn("sel-open")
+            .accessibility_label(plan.label.clone())
+            .disabled(!ready)
             .flex_1()
             .min_w_0()
             .h_full()
             .px(px(10.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(6.))
-            .bg(rgb(t.text))
-            .text_color(rgb(t.bg))
             .child(div().truncate().child(plan.label))
-            .when(!ready, |d| d.opacity(0.45))
-            .when(ready, |d| {
-                d.cursor_pointer()
-                    .hover(|s| s.bg(rgb(crate::theme::mix(t.text, t.bg, 0.14))))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.run_selection(Action::Group, batch.clone());
-                        window.focus(&this.focus, cx);
-                        cx.notify();
-                    }))
-            });
+            .when(!ready, |b| b.opacity(0.45).cursor_default())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.run_selection(Action::Group, batch.clone());
+                window.focus(&this.focus, cx);
+                cx.notify();
+            }));
         Some(
             div()
                 .flex_none()
@@ -758,17 +749,28 @@ impl Workspace {
                         .items_center()
                         .child(self.tip(open, tip))
                         .child(
-                            div()
-                                .id("sel-clear")
+                            gpui::base::Button::new("sel-clear")
+                                .focusable(false)
+                                .accessibility_label(i18n::tr("select.clear"))
                                 .w(px(96.))
                                 .flex_none()
                                 .h_full()
-                                .flex()
-                                .items_center()
-                                .justify_center()
                                 .cursor_pointer()
-                                .hover(|s| s.bg(t.hover()))
-                                .child(i18n::tr("select.clear"))
+                                .group("sel-clear")
+                                .px(px(2.))
+                                .child(
+                                    div()
+                                        .id("fill")
+                                        .flex_1()
+                                        .h(px(28.))
+                                        .rounded(px(6.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .group_hover("sel-clear", |s| s.bg(t.btn_fill()))
+                                        .group_active("sel-clear", |s| s.bg(crate::tree::rgba_of(t.text, 0.14)))
+                                        .child(i18n::tr("select.clear")),
+                                )
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     if route != this.hosts.generation {
                                         return;

@@ -11,8 +11,8 @@ use crate::i18n;
 use std::path::PathBuf;
 
 use gpui::{
-    Context, Div, InteractiveElement, ParentElement, Pixels, Point, ScrollHandle, Stateful,
-    StatefulInteractiveElement, Styled, Window, div, point, px, rgb, svg,
+    Context, Div, ParentElement, Pixels, Point, ScrollHandle, Stateful,
+    Styled, Window, base::Button, div, point, px, rgb, svg,
 };
 use skiff_core::{
     group::{Group, SplitDir},
@@ -1221,11 +1221,12 @@ impl Workspace {
     }
 
     /// The search cell of the top bar: one soft field, 32px high, that opens the palette.
-    pub fn search_cell(&self, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
+    pub fn search_cell(&self, window: &Window, cx: &Context<Self>) -> Button {
         let t = self.tokens;
         let width = f32::from(window.viewport_size().width);
-        div()
-            .id("open-switcher")
+        Button::new("open-switcher")
+            .focusable(false)
+            .accessibility_label(i18n::tr("switcher.hint"))
             .h_full()
             // `flex-grow: 1` on its own width: the cell and the spacer after
             // it share the room that is left.
