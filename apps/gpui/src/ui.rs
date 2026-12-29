@@ -41,6 +41,8 @@ pub enum Act {
     KillGroup(String),
     /// The second step of Add pane: the list of what to start.
     SplitMenu(String, SplitDir),
+    /// Show a session as the child of the Skipper split on screen.
+    Child(String),
     /// Start the launch choice `usize` beside the session.
     SplitStart(String, SplitDir, usize),
     /// Start the launch choice in the group: its first empty pane, else a new pane on the right.
@@ -929,6 +931,7 @@ impl Workspace {
                     format!("project:{project}")
                 });
                 self.keys = Keys::Tree;
+            Act::Child(id) => self.show_child(&id, true),
             }
             Act::Settings => self.open_settings(cx),
             Act::Shortcuts => self.open_info(crate::menubar::Info::Keys),

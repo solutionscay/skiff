@@ -368,6 +368,8 @@ impl Workspace {
             .flex()
             .items_center()
             .gap(px(10.))
+            // The child of a Skipper split: its title opens the list of children.
+            .children(self.child_picker(&id, cx))
             .pl(px(16.))
             // On the glass, the terminal's ground shows behind the head.
             .when_some(self.head_fill(waiting, pane_bg), |d, fill| d.bg(fill))
@@ -419,6 +421,8 @@ impl Workspace {
                         .bg(rgb(t.rule))
                         .child(
                             div()
+        // The Skipper split: the split button with its child count, on the Skipper's head.
+        head = head.children(self.split_button(&id, cx));
                                 .h_full()
                                 .w(relative(f32::from(n.min(100)) / 100.))
                                 .bg(rgb(t.working)),
@@ -468,12 +472,18 @@ impl Workspace {
             HeadAct::Focus,
             cx,
         ));
-        if grouped {
+        // The child of a Skipper split has a × too: it closes the split. It shows on every pane.
+        let split_child = self.ledger_split_child().as_deref() == Some(id.as_str());
+        if grouped || split_child {
             head = head.child(self.head_button(
                 &id,
                 "x",
-                "Remove from group. The session keeps running. (Ctrl+Shift+W)",
-                active,
+                if grouped {
+                    "Remove from group. The session keeps running. (Ctrl+Shift+W)"
+                } else {
+                    "Close the split. The session keeps running. (Ctrl+Shift+W)"
+                },
+                active || split_child,
                 HeadAct::Close,
                 cx,
             ));
@@ -484,7 +494,8 @@ impl Workspace {
             .current
             .as_deref()
             .is_some_and(|c| c.starts_with("group:"));
-        let line = if active && !group_picked {
+        // One line on screen: the pane drops its line while the Ledger has the keys.
+        let line = if active && !group_picked && self.keys != Keys::Ledger {
             Some(pc)
         } else if waiting {
             Some(t.waiting)
@@ -642,7 +653,7 @@ impl Workspace {
     /// `toggleFocusMode` of modes.ts. With one pane, focus mode is maximize.
     pub fn toggle_focus_mode(&mut self) {
         let shown = self.shown_ids();
-        if shown.len() == 1 {
+        if shown.len() == 1 && !self.ledger_two_states() {
             return if self.modes_on() {
                 self.leave_modes()
             } else {
@@ -663,7 +674,7 @@ impl Workspace {
     /// `toggleMaximize` of modes.ts: only the focused pane, the chrome hidden.
     pub fn toggle_maximize(&mut self) {
         let shown = self.shown_ids();
-        let one = shown.len() == 1;
+        let one = shown.len() == 1 && !self.ledger_two_states();
         if self.maximized.is_some() {
             if one {
                 self.leave_modes();
@@ -703,6 +714,10 @@ impl Workspace {
             .active
             .as_ref()
             .and_then(|a| ids.iter().position(|x| x == a))
+        // The child of a Skipper split closes the split.
+        if self.ledger_close_pane(id) {
+            return;
+        }
         else {
             return;
         };
@@ -998,6 +1013,10 @@ impl Workspace {
                             })
                             .on_mouse_down(
                                 MouseButton::Left,
+        // The Skipper split keeps its own tree.
+        if self.ledger_drag_divider(&path, at, to) {
+            return;
+        }
                                 cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.divider = Some((own.clone(), at));
@@ -1330,7 +1349,11 @@ impl Workspace {
     /// The room the panes have: the window without the chrome a mode hides.
     fn area_size(&self, window: &Window) -> (f32, f32) {
         let v = window.viewport_size();
-        let (w, h) = (f32::from(v.width), f32::from(v.height));
+        // The Ledger takes its room at the right of the panes.
+        let (w, h) = (
+            f32::from(v.width) - self.ledger_width(),
+            f32::from(v.height),
+        );
         // The window's own title bar stays in every mode.
         let h = h - self.title_h();
         if self.modes_on() {
@@ -1768,8 +1791,15 @@ impl Render for Workspace {
         let area = match self.ledger_split().filter(|_| alone.is_none()) {
             Some(split) => {
                 let (w, h) = self.area_size(window);
-                let room = size(px((w - self.ledger_width()).max(0.)), px(h));
-                self.layout(&split, "", Bounds::new(point(px(0.), px(0.)), room), cx)
+                // Where the panes stand, so a divider drag reads the pointer's place.
+                let origin = if self.modes_on() {
+                    point(px(0.), px(self.title_h()))
+                } else {
+                    let bar = if self.menu_now == "menu-bar" { 76. } else { 48. };
+                    point(px(284.), px(self.title_h() + bar))
+                };
+                let room = size(px(w.max(0.)), px(h));
+                self.layout(&split, "", Bounds::new(origin, room), cx)
             }
             None => area,
         };

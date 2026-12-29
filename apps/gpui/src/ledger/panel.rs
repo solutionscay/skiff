@@ -3,16 +3,40 @@
 //! the fold chevron, then one 28px line for each row. Folded, it is a 28px
 //! rail with the chevron and the amber count.
 use gpui::{
-    AnyElement, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, Transformation,
+    Animation, AnimationExt, AnyElement, Context, Div, FontWeight, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, SharedString, Stateful, StatefulInteractiveElement,
+    Styled, Transformation,
     base::{Tab as KitTab, Tabs},
     div, phi,
     prelude::FluentBuilder,
     px, rgb, svg,
 };
 
-use super::{Item, Line, Mark, Projection, RAIL, Stop, Tab, WIDTH, model::St, model::Target};
-use crate::{Keys, Workspace, icons, theme, tree::rgba_of};
+use super::{
+    FADE, Item, Line, MOVE, Mark, Projection, RAIL, Stop, Tab, WIDTH, model::St, model::Target,
+};
+use crate::{
+    Keys, Workspace, icons, theme,
+    tree::rgba_of,
+    ui::{Act, Entry, Item as MenuItem},
+};
+
+/// `--motion-ease` of the desktop app: cubic-bezier(.2, .6, .2, 1).
+fn ease(t: f32) -> f32 {
+    let curve = |s: f32, p1: f32, p2: f32| {
+        3. * (1. - s) * (1. - s) * s * p1 + 3. * (1. - s) * s * s * p2 + s * s * s
+    };
+    let (mut low, mut high) = (0_f32, 1_f32);
+    for _ in 0..16 {
+        let mid = (low + high) / 2.;
+        if curve(mid, 0.2, 0.2) < t {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    curve((low + high) / 2., 0.6, 1.)
+}
 
 /// A quarter turn, for the chevron.
 const TURN: f32 = std::f32::consts::FRAC_PI_2;
@@ -49,9 +73,6 @@ impl Workspace {
             .cursor_pointer()
             .text_color(rgb(t.text_3))
             .hover(|s| s.bg(t.hover()).text_color(rgb(t.text)))
-            .when(self.stop_on(Stop::Fold), |d| {
-                d.border_1().border_color(rgb(t.text_3))
-            })
             .child(
                 svg()
                     .path(icons::path("chevron"))
@@ -229,9 +250,6 @@ impl Workspace {
                 .text_color(rgb(t.text_2))
                 .bg(t.btn_fill())
                 .hover(|s| s.bg(rgba_of(t.text, 0.14)))
-                .when(self.stop_on(Stop::Scope), |d| {
-                    d.border_1().border_color(rgb(t.text_3))
-                })
                 .child(
                     div()
                         .truncate()
@@ -261,9 +279,6 @@ impl Workspace {
                 .text_size(px(13.))
                 .text_color(rgb(t.waiting_text))
                 .hover(|s| s.underline())
-                .when(self.stop_on(Stop::Need), |d| {
-                    d.border_1().border_color(rgb(t.text_3))
-                })
                 .when(schedules, |d| {
                     d.child(div().size(px(6.)).rounded_full().bg(rgb(t.waiting)))
                         .child(need.to_string())
@@ -361,15 +376,23 @@ impl Workspace {
     }
 
     /// One 28px line: the mark, the title, the pane name, the count, the icon.
-    fn ledger_line(&self, l: &Line, child: Option<&str>, cx: &Context<Self>) -> AnyElement {
+    /// `ghost`: the row left the list. It shows while it fades out, and takes no press.
+    fn ledger_line(
+        &self,
+        l: &Line,
+        child: Option<&str>,
+        ghost: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let t = self.tokens;
         let keys = self.keys == Keys::Ledger && self.ledger.stop.is_none();
-        let lit = keys && self.ledger.lit.as_deref() == Some(l.uid.as_str());
+        let lit = !ghost && keys && self.ledger.lit.as_deref() == Some(l.uid.as_str());
         // The child pane on screen: the 2px bar, no tint.
         let shown = l.pane.as_deref().is_some_and(|p| Some(p) == child);
         let click = l
             .click
             .clone()
+            .filter(|_| !ghost)
             .filter(|c| matches!(c, Target::Result(_)) || self.target_session(c).is_some());
         let indent = 12. + 20. * f32::from(l.depth);
         let strong_amber = theme::mix(t.item, t.waiting, 0.32);
@@ -383,9 +406,14 @@ impl Workspace {
             t.text_2
         };
         let mut row = div()
-            .id(SharedString::from(format!("lg:{}", l.uid)))
+            .id(SharedString::from(format!(
+                "{}:{}",
+                if ghost { "lg-ghost" } else { "lg" },
+                l.uid
+            )))
             .h(px(28.))
             .flex_none()
+            .relative()
             .flex()
             .items_center()
             .gap(px(8.))
@@ -450,6 +478,7 @@ impl Workspace {
         // keeps its room, so the pane names line up. A count takes the room
         // of a missing icon.
         match &l.icon {
+            Some(_) if ghost => row = row.child(div().w(px(20.)).flex_none()),
             Some(icon) => {
                 let (glyph, tip) = match icon {
                     Target::Result(_) => ("documents-file", "Open result"),
@@ -477,6 +506,24 @@ impl Workspace {
             }
             None if l.count.is_none() => row = row.child(div().w(px(20.)).flex_none()),
             None => {}
+        }
+        // The count was pressed: a tint over the row that goes out.
+        if let Some((uid, seq, at)) = &self.ledger.flash
+            && !ghost
+            && *uid == l.uid
+            && at.elapsed() < MOVE * 3
+        {
+            row = row.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .bg(rgba_of(t.project_default, 0.22))
+                    .with_animation(
+                        SharedString::from(format!("lg-flash:{seq}")),
+                        Animation::new(MOVE).with_easing(ease),
+                        |d, delta| d.opacity(1. - delta),
+                    ),
+            );
         }
         match click {
             Some(target) => row
@@ -666,27 +713,101 @@ impl Workspace {
             return Some(self.ledger_rail(view.need, cx));
         }
         let child = self.split_pair().map(|(_, child)| child);
-        let rows: Vec<AnyElement> = if self.ledger.tab == Tab::Schedules {
-            let mut rows: Vec<AnyElement> = self
-                .shown_schedules()
-                .into_iter()
-                .map(|s| self.schedule_line(s, cx))
-                .collect();
-            if let Some(e) = &self.ledger.schedule_error {
-                rows.push(self.ledger_note(e));
+        // Each row with its key, and where its top is in the list.
+        let mut tops: Vec<(String, f32)> = Vec::new();
+        let mut keyed: Vec<(Option<String>, AnyElement)> = Vec::new();
+        if self.ledger.tab == Tab::Schedules {
+            for (i, s) in self.shown_schedules().into_iter().enumerate() {
+                let key = format!("sc:{}", s.schedule.uid);
+                tops.push((key.clone(), 80. * i as f32));
+                keyed.push((Some(key), self.schedule_line(s, cx)));
             }
-            rows
+            if let Some(e) = &self.ledger.schedule_error {
+                keyed.push((None, self.ledger_note(e)));
+            }
         } else {
-            view.items
-                .iter()
-                .enumerate()
-                .map(|(i, item)| match item {
-                    Item::Sec(label) => self.ledger_sec(label, i == 0),
-                    Item::Note(text) => self.ledger_note(text),
-                    Item::Line(l) => self.ledger_line(l, child.as_deref(), cx),
-                })
-                .collect()
-        };
+            let mut y = 0.;
+            for (i, item) in view.items.iter().enumerate() {
+                match item {
+                    Item::Sec(label) => {
+                        y += if i == 0 { 32. } else { 40. };
+                        keyed.push((None, self.ledger_sec(label, i == 0)));
+                    }
+                    Item::Note(text) => {
+                        y += 43.;
+                        keyed.push((None, self.ledger_note(text)));
+                    }
+                    Item::Line(l) => {
+                        tops.push((l.uid.clone(), y));
+                        y += 28.;
+                        let line = self.ledger_line(l, child.as_deref(), false, cx);
+                        keyed.push((Some(l.uid.clone()), line));
+                    }
+                }
+            }
+        }
+        // Rows slide to their new place. A new row fades in, and a row that
+        // left fades out where it stood.
+        let mut motion = self.ledger.motion.borrow_mut();
+        motion.step(tops, view.clone(), self.ledger.loaded);
+        let moving = motion.live();
+        let seq = motion.seq;
+        let mut rows: Vec<AnyElement> = keyed
+            .into_iter()
+            .map(|(key, el)| {
+                let Some(key) = key.filter(|_| moving) else {
+                    return el;
+                };
+                if let Some(&dy) = motion.moved.get(&key) {
+                    div()
+                        .relative()
+                        .flex_none()
+                        .child(el)
+                        .with_animation(
+                            SharedString::from(format!("lg-move:{key}:{seq}")),
+                            Animation::new(MOVE).with_easing(ease),
+                            move |d, delta| d.top(px(dy * (1. - delta))),
+                        )
+                        .into_any_element()
+                } else if motion.fresh.contains(&key) {
+                    div()
+                        .flex_none()
+                        .child(el)
+                        .with_animation(
+                            SharedString::from(format!("lg-in:{key}:{seq}")),
+                            Animation::new(FADE).with_easing(ease),
+                            |d, delta| d.opacity(delta),
+                        )
+                        .into_any_element()
+                } else {
+                    el
+                }
+            })
+            .collect();
+        if moving && let Some(old) = &motion.ghost_view {
+            for (key, top) in &motion.ghosts {
+                let line = old.items.iter().find_map(|i| match i {
+                    Item::Line(l) if l.uid == *key => Some(l),
+                    _ => None,
+                });
+                let Some(line) = line else { continue };
+                rows.push(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px(*top))
+                        .w_full()
+                        .child(self.ledger_line(line, None, true, cx))
+                        .with_animation(
+                            SharedString::from(format!("lg-out:{key}:{seq}")),
+                            Animation::new(FADE).with_easing(ease),
+                            |d, delta| d.opacity(1. - delta),
+                        )
+                        .into_any_element(),
+                );
+            }
+        }
+        drop(motion);
         // The keys are in the Ledger: it takes the 2px line along its top edge.
         let pc = self.project_color(
             self.current_project_of_view()
@@ -715,6 +836,7 @@ impl Workspace {
                             div()
                                 .id("lg-list")
                                 .size_full()
+                                .relative()
                                 .flex()
                                 .flex_col()
                                 .overflow_y_scroll()
@@ -737,6 +859,147 @@ impl Workspace {
                 })
                 .into_any_element(),
         )
+    }
+
+    /// What the Skipper split adds to the head of the Skipper's pane: the
+    /// split button with its child count. With no children it is dim and
+    /// does nothing. `paneHeader.ts` of the desktop app.
+    pub fn split_button(&self, id: &str, cx: &Context<Self>) -> Option<AnyElement> {
+        if !self.ledger_is_split_skipper(id) || self.peek_on() {
+            return None;
+        }
+        let t = self.tokens;
+        let n = self.ledger_children().len();
+        let on = self.ledger_split_child().is_some();
+        let key = crate::keys::label_of("child-next");
+        let tip = if on {
+            "Close the split. The session keeps running.".to_owned()
+        } else if key.is_empty() {
+            "Show the first child".to_owned()
+        } else {
+            format!("Show the first child ({key})")
+        };
+        let ink = if n == 0 {
+            t.text_dim
+        } else if on {
+            t.text
+        } else {
+            t.text_3
+        };
+        let button = div()
+            .id(SharedString::from(format!("head-split:{id}")))
+            .group("head-split")
+            .h_full()
+            .flex_none()
+            .px(px(6.))
+            .flex()
+            .items_center()
+            .when(n > 0, |d| d.cursor_pointer())
+            .child(
+                div()
+                    .h(px(28.))
+                    .px(px(6.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .rounded(px(6.))
+                    .text_size(px(12.))
+                    .text_color(rgb(ink))
+                    .when(on, |d| d.bg(t.btn_fill()))
+                    .when(n > 0, |d| {
+                        d.group_hover("head-split", |s| s.bg(t.hover()).text_color(rgb(t.text)))
+                    })
+                    .child(
+                        svg()
+                            .path(icons::path("layouts-columns"))
+                            .size(px(12.))
+                            .flex_none()
+                            .text_color(rgb(ink)),
+                    )
+                    .child(n.to_string()),
+            )
+            // A press on the button does not select text in the pane.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.toggle_split();
+                cx.notify();
+            }));
+        Some(self.tip(button, tip).into_any_element())
+    }
+
+    /// The chevron beside the child's title: it opens the list of children.
+    pub fn child_picker(&self, id: &str, cx: &Context<Self>) -> Option<AnyElement> {
+        if self.ledger_split_child().as_deref() != Some(id) {
+            return None;
+        }
+        let t = self.tokens;
+        let own = id.to_owned();
+        let button = div()
+            .id(SharedString::from(format!("head-pick:{id}")))
+            .h_full()
+            .flex_none()
+            .ml(px(-6.))
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .group("head-pick")
+            .child(
+                svg()
+                    .path(icons::path("chevron"))
+                    .size(px(14.))
+                    .text_color(rgb(t.text_3))
+                    .group_hover("head-pick", |s| s.text_color(rgb(t.text))),
+            )
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.child_menu(&own, e.position());
+                cx.notify();
+            }));
+        Some(self.tip(button, "Children").into_any_element())
+    }
+
+    /// The split's children in their order: agent, name and newest task.
+    /// Typing filters. A pick shows that child and gives it the keys.
+    fn child_menu(&mut self, id: &str, at: gpui::Point<gpui::Pixels>) {
+        let mut entries = Vec::new();
+        let list = self.ledger_children();
+        if !list.iter().any(|c| c == id)
+            && let Some(i) = self.find(id)
+        {
+            entries.push(Entry::Head(format!("Shown: {}", self.screens[i].name())));
+        }
+        for c in &list {
+            let Some(i) = self.find(c) else { continue };
+            let s = &self.screens[i];
+            entries.push(Entry::Item(MenuItem {
+                icon: Some(icons::agent_kind(&s.info)),
+                glyph: true,
+                flip: false,
+                label: s.name(),
+                hint: self.pane_task(c),
+                key: None,
+                danger: false,
+                disabled: false,
+                act: Act::Child(c.clone()),
+            }));
+        }
+        let pc = self.project_color(
+            self.current_project_of_view()
+                .and_then(|name| self.projects.iter().find(|p| p.name == name)),
+        );
+        self.open_ctx("Children".into(), entries, at, pc);
+        if let Some(menu) = &mut self.ctx {
+            menu.filter = true;
+            if let Some(at) = menu
+                .entries
+                .iter()
+                .position(|e| matches!(e, Entry::Item(i) if matches!(&i.act, Act::Child(c) if c == id)))
+            {
+                menu.lit = at;
+            }
+        }
     }
 
     /// The project of the Skipper whose view is on screen, for the panel's line.

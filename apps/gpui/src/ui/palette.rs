@@ -40,6 +40,7 @@ impl Workspace {
         let admiral = self.admiral().is_some();
         // The Skipper on screen has a pane to show beside it.
         let has_children = !self.ledger_children().is_empty();
+        let split_child = self.active.is_some() && self.ledger_split_child() == self.active;
         let cmd = |section: &'static str,
                    id: &'static str,
                    label: &str,
@@ -275,14 +276,26 @@ impl Workspace {
                 Act::Key("s"),
                 shown && !live,
             ),
-            cmd(
-                "View",
-                "cmd.removeFromGroup",
-                "Remove from group",
-                Some("w"),
-                Act::Key("w"),
-                grouped && !live,
-            ),
+            // With the keys in the child of a Skipper split, the close key closes the split.
+            if split_child {
+                cmd(
+                    "View",
+                    "cmd.closeSplit",
+                    "Close the split",
+                    Some("w"),
+                    Act::Key("w"),
+                    true,
+                )
+            } else {
+                cmd(
+                    "View",
+                    "cmd.removeFromGroup",
+                    "Remove from group",
+                    Some("w"),
+                    Act::Key("w"),
+                    grouped && !live,
+                )
+            },
         ];
         // `groupCloseEntries`: Ungroup and Kill all sessions…, for the group on screen.
         if let Some(g) = self.shown_group() {

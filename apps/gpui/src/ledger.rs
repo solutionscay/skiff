@@ -16,9 +16,10 @@ use std::{
     hash::{Hash, Hasher},
     path::Path,
     rc::Rc,
+    time::{Duration, Instant},
 };
 
-use gpui::{Context, ScrollHandle, Window};
+use gpui::{Bounds, Context, Pixels, Point, ScrollHandle, Window};
 use skiff_client::{
     ledger::{self, Row},
     schedule::{self, Summary},
@@ -41,6 +42,115 @@ pub const RAIL: f32 = 28.;
 const FOLD_KEY: &str = "skiff.ledgerFolded";
 const TAB_KEY: &str = "skiff.ledgerTab";
 const ALL_KEY: &str = "skiff.ledgerAllWork";
+/// The Skipper split on screen, as the desktop app keeps it with its place.
+const SPLIT_KEY: &str = "skiff.skipperSplit";
+
+/// A row goes to its new place, and a row comes or goes: `--motion-move`
+/// and `--motion-fade` of the desktop app.
+pub const MOVE: Duration = Duration::from_millis(120);
+pub const FADE: Duration = Duration::from_millis(100);
+/// After this, a redraw shows the rows with no motion.
+const SETTLED: Duration = Duration::from_millis(400);
+/// The time to a schedule's next run moves with no change of the ledger.
+const CLOCK: Duration = Duration::from_secs(30);
+
+/// A Skipper's split: its child, and the tree of its two panes. Closed, it
+/// keeps its tree: the divider and the child's place come back on the next open.
+struct Split {
+    child: Option<String>,
+    layout: Layout,
+}
+
+/// The Skipper at the left, the child at the right, half each.
+fn pair(sk: &str, child: &str) -> Layout {
+    Layout::Split {
+        dir: SplitDir::Row,
+        ratio: 0.5,
+        a: Box::new(Layout::Pane {
+            session: sk.to_owned(),
+        }),
+        b: Box::new(Layout::Pane {
+            session: child.to_owned(),
+        }),
+    }
+}
+
+/// `layout` with `new` in the pane of `old`.
+fn swapped(layout: &Layout, old: &str, new: &str) -> Layout {
+    match layout {
+        Layout::Pane { session } => Layout::Pane {
+            session: if session == old { new } else { session }.to_owned(),
+        },
+        Layout::Split { dir, ratio, a, b } => Layout::Split {
+            dir: *dir,
+            ratio: *ratio,
+            a: Box::new(swapped(a, old, new)),
+            b: Box::new(swapped(b, old, new)),
+        },
+    }
+}
+
+/// Where the rows stood at the last draw, and what the change to this draw
+/// moves: `ledgerMotion.ts` of the desktop app.
+#[derive(Default)]
+pub struct Motion {
+    /// The list was on screen at the last draw, so a change can move.
+    drawn: bool,
+    tops: HashMap<String, f32>,
+    /// The tasks of the last draw, for the rows that leave.
+    prev: Option<Rc<Projection>>,
+    /// Counts the changes: each one starts its own motion.
+    pub seq: u64,
+    at: Option<Instant>,
+    /// A row that stays: how far it was from its new place.
+    pub moved: HashMap<String, f32>,
+    /// A new row: it fades in.
+    pub fresh: HashSet<String>,
+    /// A row that left: it fades out where it stood.
+    pub ghosts: Vec<(String, f32)>,
+    pub ghost_view: Option<Rc<Projection>>,
+}
+
+impl Motion {
+    /// The rows of this draw, each with its top. A change from the last
+    /// draw starts a motion.
+    pub fn step(&mut self, now: Vec<(String, f32)>, view: Rc<Projection>, loaded: bool) {
+        let next: HashMap<String, f32> = now.into_iter().collect();
+        if next != self.tops {
+            if self.drawn && loaded {
+                self.seq += 1;
+                self.at = Some(Instant::now());
+                self.moved = next
+                    .iter()
+                    .filter_map(|(k, y)| {
+                        let old = self.tops.get(k).filter(|old| *old != y)?;
+                        Some((k.clone(), old - y))
+                    })
+                    .collect();
+                self.fresh = next
+                    .keys()
+                    .filter(|k| !self.tops.contains_key(*k))
+                    .cloned()
+                    .collect();
+                self.ghosts = self
+                    .tops
+                    .iter()
+                    .filter(|(k, _)| !next.contains_key(*k))
+                    .map(|(k, y)| (k.clone(), *y))
+                    .collect();
+                self.ghost_view = self.prev.take();
+            }
+            self.tops = next;
+        }
+        self.prev = Some(view);
+        self.drawn = loaded;
+    }
+
+    /// A motion runs, or ended a moment ago.
+    pub fn live(&self) -> bool {
+        self.at.is_some_and(|at| at.elapsed() < SETTLED)
+    }
+}
 
 /// The owner of the Skiff agent's rows.
 const GRAND: &str = ledger::GRAND;
@@ -60,7 +170,6 @@ pub enum Stop {
     Scope,
     Need,
     Add,
-    Fold,
 }
 
 /// The mark at the start of a row.
@@ -162,8 +271,18 @@ pub struct Ledger {
     stop: Option<Stop>,
     /// The Skipper whose view is on screen, by session.
     view: Option<String>,
-    /// Each Skipper's child pane in its split.
-    child: HashMap<String, String>,
+    /// Each Skipper's split.
+    splits: HashMap<String, Split>,
+    /// The split of the last run is back, or there was none.
+    restored: bool,
+    born: Instant,
+    /// What `SPLIT_KEY` holds.
+    saved: String,
+    /// The last read of the schedules.
+    clock: Instant,
+    /// The row that needs the person, when the count is pressed: it flashes.
+    pub flash: Option<(String, u64, Instant)>,
+    pub motion: RefCell<Motion>,
     /// The preview a row opened: the panel stays beside it.
     ours: Option<u64>,
     scroll: ScrollHandle,
@@ -194,7 +313,13 @@ impl Ledger {
             lit: None,
             stop: None,
             view: None,
-            child: HashMap::new(),
+            splits: HashMap::new(),
+            restored: false,
+            born: Instant::now(),
+            saved: store::get(SPLIT_KEY).unwrap_or_default(),
+            clock: Instant::now(),
+            flash: None,
+            motion: RefCell::new(Motion::default()),
             ours: None,
             scroll: ScrollHandle::new(),
             sig: Cell::new(0),
@@ -294,7 +419,7 @@ impl Workspace {
                     break;
                 }
                 cx.background_executor()
-                    .timer(std::time::Duration::from_secs(2))
+                    .timer(Duration::from_secs(1))
                     .await;
             }
         })
@@ -305,9 +430,12 @@ impl Workspace {
         if self.ledger.reading {
             return;
         }
+        let schedules = self.ledger.tab == Tab::Schedules;
+        if schedules && self.ledger.clock.elapsed() >= CLOCK {
+            self.ledger.stamp.clear();
+        }
         self.ledger.reading = true;
         let old = self.ledger.stamp.clone();
-        let schedules = self.ledger.tab == Tab::Schedules;
         let all: Vec<SessionInfo> = if schedules {
             self.screens.iter().map(|s| s.info.clone()).collect()
         } else {
@@ -326,6 +454,9 @@ impl Workspace {
                 l.error = got.error;
                 l.loaded = true;
                 l.generation += 1;
+                if got.schedules.is_some() {
+                    l.clock = Instant::now();
+                }
                 match got.schedules {
                     Some(Ok(list)) => {
                         l.schedules = list;
@@ -699,66 +830,263 @@ impl Workspace {
     /// and the keys.
     pub fn ledger_settle(&mut self, cx: &mut Context<Self>) {
         self.ledger_start(cx);
-        let active = self.active.clone().filter(|_| self.group.is_none());
+        self.split_restore();
+        // The one pane on screen: the focused session, or the one session of
+        // a group whose other panes are empty.
+        let on_screen = match self.shown_group() {
+            None => self.active.clone(),
+            Some(g) => {
+                let mut real = g
+                    .layout
+                    .sessions()
+                    .into_iter()
+                    .filter(|s| !skiff_core::group::is_slot(s) && self.find(s).is_some());
+                real.next().filter(|_| real.next().is_none())
+            }
+        };
+        let grouped = self.group.is_some();
         let view = self.ledger.view.clone();
-        self.ledger.view = match active {
+        self.ledger.view = match on_screen {
             // The split's child has the keys: the Skipper's view stays.
             Some(a)
-                if view.as_ref().is_some_and(|sk| {
-                    self.ledger.child.get(sk) == Some(&a) && self.coordinator_of(sk).is_some()
-                }) =>
+                if !grouped
+                    && view.as_ref().is_some_and(|sk| {
+                        self.ledger.splits.get(sk).and_then(|sp| sp.child.as_ref()) == Some(&a)
+                            && self.coordinator_of(sk).is_some()
+                    }) =>
             {
-                view
+                view.clone()
             }
             Some(a) if self.coordinator_of(&a).is_some() => Some(a),
             _ => None,
         };
-        // A child that went gives its place to the next one, or the split closes.
-        if let Some(sk) = self.ledger.view.clone()
-            && let Some(child) = self.ledger.child.get(&sk).cloned()
-            && self.find(&child).is_none()
-        {
-            match self.split_children(&sk).into_iter().next() {
-                Some(next) => self.ledger.child.insert(sk, next),
-                None => self.ledger.child.remove(&sk),
-            };
+        if let Some(sk) = self.ledger.view.clone() {
+            // The Skipper comes on screen: its split is checked against its
+            // children now. On screen, only a child that went gives its place.
+            self.split_check(&sk, view.as_ref() != Some(&sk));
         }
         self.ledger
-            .child
+            .splits
             .retain(|sk, _| self.screens.iter().any(|s| s.info.id == *sk));
         if self.peek.is_none() {
             self.ledger.ours = None;
         }
-        if self.keys == Keys::Ledger && (!self.ledger_shown() || self.ledger.folded) {
+        let open = self.ledger_shown() && !self.ledger.folded;
+        if self.keys == Keys::Ledger && !open {
             self.keys = Keys::Terminal;
         }
+        if self.keys != Keys::Ledger {
+            self.ledger.stop = None;
+        }
+        if !open {
+            self.ledger.motion.borrow_mut().drawn = false;
+        }
+        self.split_save();
         self.ledger.sig.set(self.ledger_sig());
     }
 
     // ---- The Skipper split ----
 
+    /// The Skipper whose view can hold a split: its pane is the single view.
+    fn split_skipper(&self) -> Option<String> {
+        self.ledger.view.clone().filter(|_| self.group.is_none())
+    }
+
     /// The Skipper and the child on screen.
     fn split_pair(&self) -> Option<(String, String)> {
-        let sk = self.ledger.view.clone()?;
-        let child = self.ledger.child.get(&sk)?.clone();
-        (self.group.is_none() && self.find(&child).is_some() && !self.peek_on())
-            .then_some((sk, child))
+        let sk = self.split_skipper()?;
+        let child = self.ledger.splits.get(&sk)?.child.clone()?;
+        (self.find(&child).is_some() && !self.peek_on()).then_some((sk, child))
     }
 
     /// The Skipper split's sessions, for the modes and the pane keys.
     pub fn ledger_split_ids(&self) -> Option<Vec<String>> {
-        self.split_pair().map(|(sk, child)| vec![sk, child])
+        let (sk, child) = self.split_pair()?;
+        let ids = self.ledger.splits.get(&sk)?.layout.sessions();
+        Some(if ids.len() == 2 && ids.contains(&sk) && ids.contains(&child) {
+            ids
+        } else {
+            vec![sk, child]
+        })
     }
 
-    /// The Skipper split as a layout: the Skipper at the left, the child at the right.
+    /// The Skipper split as a layout: its saved tree, with the divider where the person left it.
     pub fn ledger_split(&self) -> Option<Layout> {
         let (sk, child) = self.split_pair()?;
-        Some(Layout::Split {
-            dir: SplitDir::Row,
-            ratio: 0.5,
-            a: Box::new(Layout::Pane { session: sk }),
-            b: Box::new(Layout::Pane { session: child }),
+        let layout = &self.ledger.splits.get(&sk)?.layout;
+        let ids = layout.sessions();
+        Some(if ids.len() == 2 && ids.contains(&sk) && ids.contains(&child) {
+            layout.clone()
+        } else {
+            pair(&sk, &child)
         })
+    }
+
+    /// The child pane of the split on screen.
+    pub fn ledger_split_child(&self) -> Option<String> {
+        self.split_pair().map(|(_, child)| child)
+    }
+
+    /// The Skipper's saved tree with `child` in the last child's place: a
+    /// resized split keeps its shape.
+    fn child_in(&self, sk: &str, child: &str) -> Layout {
+        let Some(sp) = self.ledger.splits.get(sk) else {
+            return pair(sk, child);
+        };
+        match sp.layout.sessions().into_iter().find(|x| x != sk) {
+            Some(old) => swapped(&sp.layout, &old, child),
+            None => pair(sk, child),
+        }
+    }
+
+    /// `restoreSplit` and `splitLoses`: the split keeps its child while that
+    /// one is live, and with `strict` while it is still a child. Else the
+    /// first child takes its place. With none, the split closes. A closed
+    /// split stays closed.
+    fn split_check(&mut self, sk: &str, strict: bool) {
+        let Some(child) = self.ledger.splits.get(sk).and_then(|sp| sp.child.clone()) else {
+            return;
+        };
+        let live = self.find(&child).is_some();
+        // Before the first read, the Skiff agent's Ledger panes are not known.
+        if live && !(strict && self.ledger.loaded) {
+            return;
+        }
+        let list = self.split_children(sk);
+        if live && list.contains(&child) {
+            return;
+        }
+        let had_keys = self.active.as_deref() == Some(child.as_str());
+        let next = list.into_iter().find(|x| *x != child);
+        let layout = next.as_ref().map(|n| self.child_in(sk, n));
+        if let Some(sp) = self.ledger.splits.get_mut(sk) {
+            if let Some(layout) = layout {
+                sp.layout = layout;
+            }
+            sp.child = next.clone();
+        }
+        // The keys were in the child that went: the next one takes them, else the Skipper.
+        if had_keys && self.group.is_none() {
+            let to = next.unwrap_or_else(|| sk.to_owned());
+            self.select(&to);
+            self.current = Some(format!("session:{to}"));
+        }
+    }
+
+    /// A divider drag in the split: the split at `path` takes the pointer's
+    /// place in its box as its ratio, kept in 0.1 to 0.9. False with no split on screen.
+    pub fn ledger_drag_divider(
+        &mut self,
+        path: &str,
+        at: Bounds<Pixels>,
+        to: Point<Pixels>,
+    ) -> bool {
+        let Some((sk, _)) = self.split_pair() else {
+            return false;
+        };
+        let Some(sp) = self.ledger.splits.get_mut(&sk) else {
+            return false;
+        };
+        let mut node = &mut sp.layout;
+        for step in path.chars() {
+            let Layout::Split { a, b, .. } = node else {
+                return true;
+            };
+            node = if step == 'a' { a } else { b };
+        }
+        if let Layout::Split { dir, ratio, .. } = node {
+            let part = if *dir == SplitDir::Row {
+                (to.x - at.origin.x) / at.size.width
+            } else {
+                (to.y - at.origin.y) / at.size.height
+            };
+            *ratio = part.clamp(0.1, 0.9).into();
+        }
+        true
+    }
+
+    /// The split on screen as text, for the next run. Empty with none.
+    fn split_text(&self) -> String {
+        let Some((sk, child)) = self.split_pair() else {
+            return String::new();
+        };
+        let Some(layout) = self.ledger_split() else {
+            return String::new();
+        };
+        serde_json::json!({
+            "skipper": sk,
+            "child": child,
+            "layout": layout,
+            "focus": self.active,
+        })
+        .to_string()
+    }
+
+    /// Keeps the split on screen for the next run. A divider drag saves at its end.
+    fn split_save(&mut self) {
+        if !self.ledger.restored || self.divider.is_some() || self.live() {
+            return;
+        }
+        let now = self.split_text();
+        if now != self.ledger.saved {
+            store::set(SPLIT_KEY, (!now.is_empty()).then_some(now.as_str()));
+            self.ledger.saved = now;
+        }
+    }
+
+    /// The Skipper split of the last run comes back with its child and its
+    /// divider, and the keys go to the pane that had them. It waits a moment
+    /// for its Skipper's session.
+    fn split_restore(&mut self) {
+        if self.ledger.restored {
+            return;
+        }
+        let late = self.ledger.born.elapsed() > Duration::from_secs(5);
+        let saved: Option<serde_json::Value> = serde_json::from_str(&self.ledger.saved).ok();
+        let Some(saved) = saved.filter(|_| !self.live()) else {
+            self.ledger.restored = true;
+            return;
+        };
+        let word = |key: &str| saved.get(key).and_then(|v| v.as_str()).map(str::to_owned);
+        let (Some(sk), Some(child)) = (word("skipper"), word("child")) else {
+            self.ledger.restored = true;
+            return;
+        };
+        if self.coordinator_of(&sk).is_none() {
+            // Its Skipper is not here yet. After a moment, it is gone.
+            self.ledger.restored = late;
+            return;
+        }
+        self.ledger.restored = true;
+        let layout = saved
+            .get("layout")
+            .and_then(|v| serde_json::from_value::<Layout>(v.clone()).ok())
+            .map(|mut l| {
+                l.clamp_ratios();
+                l
+            })
+            .filter(|l| {
+                let ids = l.sessions();
+                ids.len() == 2 && ids.contains(&sk) && ids.contains(&child)
+            })
+            .unwrap_or_else(|| pair(&sk, &child));
+        self.ledger.splits.insert(
+            sk.clone(),
+            Split {
+                child: Some(child.clone()),
+                layout,
+            },
+        );
+        self.group = None;
+        self.select(&sk);
+        self.current = Some(format!("session:{sk}"));
+        self.ledger.view = Some(sk.clone());
+        self.split_check(&sk, true);
+        let shown = self.ledger_split_child();
+        if let Some(focus) = word("focus").filter(|f| shown.as_ref() == Some(f)) {
+            self.select(&focus);
+            self.current = Some(format!("session:{focus}"));
+        }
     }
 
     /// The room the panel takes from the panes.
@@ -827,50 +1155,113 @@ impl Workspace {
 
     /// The children of the Skipper on screen.
     pub fn ledger_children(&self) -> Vec<String> {
-        self.ledger
-            .view
-            .as_deref()
-            .map(|sk| self.split_children(sk))
+        self.split_skipper()
+            .map(|sk| self.split_children(&sk))
             .unwrap_or_default()
     }
 
-    /// Shows `id` as the child of the Skipper on screen. It takes the keys.
-    fn show_child(&mut self, id: &str) {
-        let Some(sk) = self.ledger.view.clone() else {
+    /// The Skipper whose view can hold a split, when `id` is its pane.
+    pub fn ledger_is_split_skipper(&self, id: &str) -> bool {
+        self.split_skipper().as_deref() == Some(id)
+    }
+
+    /// The newest Ledger task of a pane, else "".
+    pub fn pane_task(&self, id: &str) -> String {
+        self.ledger
+            .rows
+            .iter()
+            .rev()
+            .find(|r| r.pane_id.as_deref() == Some(id))
+            .map(model::title_of)
+            .unwrap_or_default()
+    }
+
+    /// Shows `id` as the child of the Skipper on screen. `focus`: the child
+    /// takes the keys and its row. Else the keys stay where they are, unless
+    /// the child that leaves had them.
+    pub fn show_child(&mut self, id: &str, focus: bool) {
+        let Some(sk) = self.split_skipper() else {
             return;
         };
         if id == sk || self.find(id).is_none() {
             return;
         }
-        self.ledger.child.insert(sk, id.to_owned());
+        let was = self.ledger_split_child();
+        let layout = self.child_in(&sk, id);
+        self.ledger.splits.insert(
+            sk,
+            Split {
+                child: Some(id.to_owned()),
+                layout,
+            },
+        );
         self.maximized = None;
-        self.select(id);
-        self.current = Some(format!("session:{id}"));
-        self.keys = Keys::Terminal;
+        if focus || was.is_some() && self.active == was {
+            self.select(id);
+            self.current = Some(format!("session:{id}"));
+            self.keys = Keys::Terminal;
+        }
     }
 
-    /// Closes the split. The child session keeps running, and the Skipper's pane takes the keys.
+    /// Closes the split. The child session keeps running. The Skipper's pane
+    /// takes the keys if the child had them.
     fn close_split(&mut self) {
-        let Some(sk) = self.ledger.view.clone() else {
+        let Some((sk, child)) = self.split_pair() else {
             return;
         };
-        self.ledger.child.remove(&sk);
-        self.select(&sk);
-        self.current = Some(format!("session:{sk}"));
-        self.keys = Keys::Terminal;
+        if let Some(sp) = self.ledger.splits.get_mut(&sk) {
+            sp.child = None;
+        }
+        if self.active.as_ref() == Some(&child) {
+            self.select(&sk);
+            self.current = Some(format!("session:{sk}"));
+            self.keys = Keys::Terminal;
+        }
+    }
+
+    /// The pane's × and the close key: the child of the split closes the
+    /// split. False for any other pane.
+    pub fn ledger_close_pane(&mut self, id: &str) -> bool {
+        if self.ledger_split_child().as_deref() != Some(id) {
+            return false;
+        }
+        self.close_split();
+        true
+    }
+
+    /// The split button: opens the split on the first child, or closes it.
+    pub fn toggle_split(&mut self) {
+        if self.split_pair().is_some() {
+            return self.close_split();
+        }
+        if let Some(first) = self.ledger_children().into_iter().next() {
+            self.show_child(&first, false);
+        }
+    }
+
+    /// The Skiff agent's pane alone. Focus mode keeps the Ledger and
+    /// maximize hides it, so the two stay two states, as with many panes.
+    pub fn ledger_two_states(&self) -> bool {
+        self.active
+            .as_deref()
+            .and_then(|a| self.find(a))
+            .is_some_and(|i| {
+                let s = &self.screens[i].info;
+                s.coordinator && s.state != SessionState::Done
+            })
     }
 
     /// The next or previous child, wrapping. With the split closed, the next
     /// key opens it on the first child and the previous key on the last.
     fn step_child(&mut self, next: bool) {
-        let Some(sk) = self.ledger.view.clone() else {
+        let Some(sk) = self.split_skipper() else {
             return;
         };
         let list = self.split_children(&sk);
         if list.is_empty() {
             return;
         }
-        let now = self.ledger.child.get(&sk).cloned();
+        let now = self.ledger_split_child();
         let at = now.as_ref().and_then(|n| list.iter().position(|x| x == n));
         let to = match (at, next) {
             (None, true) => 0,
@@ -880,7 +1271,7 @@ impl Workspace {
         };
         if Some(&list[to]) != now.as_ref() || self.active.as_ref() != Some(&list[to]) {
             let id = list[to].clone();
-            self.show_child(&id);
+            self.show_child(&id, true);
         }
     }
 
@@ -898,14 +1289,15 @@ impl Workspace {
         }
     }
 
-    fn set_tab(&mut self, tab: Tab) {
+    fn set_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         if self.ledger.tab == tab {
             return;
         }
         self.ledger.tab = tab;
         self.ledger.lit = None;
-        // The next read takes the schedules too.
+        // A read now: it takes the schedules too.
         self.ledger.stamp.clear();
+        self.ledger_poll(cx);
         store::set(
             TAB_KEY,
             Some(if tab == Tab::Schedules {
@@ -943,12 +1335,10 @@ impl Workspace {
         match &t {
             Target::Pane(id) => {
                 let split = self
-                    .ledger
-                    .view
-                    .as_ref()
-                    .is_some_and(|sk| sk != id && self.find(id).is_some());
+                    .split_skipper()
+                    .is_some_and(|sk| sk != *id && self.find(id).is_some());
                 if split {
-                    self.show_child(id);
+                    self.show_child(id, true);
                 } else if self.find(id).is_some() {
                     self.show_session(id);
                     self.keys = Keys::Terminal;
@@ -1024,14 +1414,20 @@ impl Workspace {
 
     /// The lit row comes into sight.
     fn ledger_reveal(&self) {
-        let Some(lit) = &self.ledger.lit else { return };
+        if let Some(lit) = &self.ledger.lit {
+            self.reveal_row(lit);
+        }
+    }
+
+    /// The row of `lit` comes into sight.
+    fn reveal_row(&self, lit: &str) {
         let at = if self.ledger.tab == Tab::Schedules {
             self.ledger_keys().iter().position(|k| k == lit)
         } else {
             let view = self.ledger_view_of(self.ledger_filter().as_deref());
             view.items
                 .iter()
-                .position(|i| matches!(i, Item::Line(l) if l.uid == *lit))
+                .position(|i| matches!(i, Item::Line(l) if l.uid == lit))
         };
         if let Some(at) = at {
             self.ledger.scroll.scroll_to_item(at);
@@ -1079,21 +1475,13 @@ impl Workspace {
         }
     }
 
-    /// The head's controls on screen, in Tab order.
+    /// The head's controls that Tab stops at: the two tabs, and "+" on
+    /// Schedules. The scope button, the count and the chevron take a click only.
     fn ledger_stops(&self) -> Vec<Stop> {
-        let schedules = self.ledger.tab == Tab::Schedules;
-        let need = self.ledger_view_of(self.ledger_filter().as_deref()).need > 0;
         let mut out = vec![Stop::Tasks, Stop::Schedules];
-        if self.workspace.is_some() {
-            out.push(Stop::Scope);
-        }
-        if need {
-            out.push(Stop::Need);
-        }
-        if schedules && !self.live() {
+        if self.ledger.tab == Tab::Schedules && !self.live() {
             out.push(Stop::Add);
         }
-        out.push(Stop::Fold);
         out
     }
 
@@ -1117,29 +1505,34 @@ impl Workspace {
     /// A press on a control of the head.
     fn ledger_press(&mut self, stop: Stop, window: &mut Window, cx: &mut Context<Self>) {
         match stop {
-            Stop::Tasks => self.set_tab(Tab::Tasks),
-            Stop::Schedules => self.set_tab(Tab::Schedules),
+            Stop::Tasks => self.set_tab(Tab::Tasks, cx),
+            Stop::Schedules => self.set_tab(Tab::Schedules, cx),
             Stop::Scope => self.toggle_all_work(),
             Stop::Need => {
-                // To the first row that needs the person.
+                // The first row that needs the person comes into sight and
+                // flashes. The rail's count opens the panel first.
                 if self.ledger.folded {
                     self.toggle_ledger();
                 }
-                self.set_tab(Tab::Tasks);
+                if self.ledger.tab != Tab::Tasks {
+                    return;
+                }
                 let view = self.ledger_view_of(self.ledger_filter().as_deref());
-                self.ledger.lit = view.items.iter().find_map(|i| match i {
+                let first = view.items.iter().find_map(|i| match i {
                     Item::Line(l) if l.need => Some(l.uid.clone()),
                     _ => None,
                 });
-                self.ledger.stop = None;
-                self.ledger_reveal();
+                if let Some(uid) = first {
+                    self.reveal_row(&uid);
+                    let seq = self.ledger.flash.as_ref().map_or(0, |f| f.1) + 1;
+                    self.ledger.flash = Some((uid, seq, Instant::now()));
+                }
             }
             Stop::Add => self.run(
                 crate::ui::Act::SettingsTab(crate::settings::Tab::Schedules),
                 window,
                 cx,
             ),
-            Stop::Fold => self.toggle_ledger(),
         }
     }
 
@@ -1225,11 +1618,9 @@ impl Workspace {
         // Close pane in the split's child closes the split.
         if key == "w"
             && !self.peek_on()
-            && self
-                .split_pair()
-                .is_some_and(|(_, child)| self.active.as_ref() == Some(&child))
+            && let Some(active) = self.active.clone()
+            && self.ledger_close_pane(&active)
         {
-            self.close_split();
             return true;
         }
         if key != "right" {
