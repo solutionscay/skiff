@@ -99,6 +99,8 @@ pub struct Tool {
     /// It took the terminal: it closes the peek when it exits.
     pub interactive: bool,
     pub got: bool,
+    /// A desktop app may print diagnostics before handing off the file.
+    desktop_app: bool,
     /// skiffd dropped the session: no exit code comes after this.
     pub gone: bool,
 }
@@ -120,6 +122,7 @@ struct Launch {
     cwd: PathBuf,
     program: String,
     render: bool,
+    desktop_app: bool,
 }
 
 /// Connections, retries and tools must agree even if local.toml is unavailable
@@ -157,6 +160,7 @@ fn shell(script: &str, cwd: &Path, kind: &str) -> Launch {
         cwd: cwd.to_owned(),
         program: script.split_whitespace().next().unwrap_or(kind).to_owned(),
         render: false,
+        desktop_app: false,
     }
 }
 
@@ -339,6 +343,7 @@ impl Workspace {
                                     cwd: dir,
                                     program: label,
                                     render: true,
+                                    desktop_app: false,
                                 })
                             }
                         }
@@ -585,12 +590,18 @@ impl Workspace {
         let file = path.clone();
         self.bg(
             cx,
-            move || -> Result<Option<String>, String> {
+            move || -> Result<Option<Launch>, String> {
                 let open = skiff_core::config::client::load()
                     .map_err(|e| e.to_string())?
                     .open;
                 match skiff_core::open::plan_file(&file, &open) {
-                    skiff_core::open::Plan::Run(script) => Ok(Some(script)),
+                    skiff_core::open::Plan::Run(script) => {
+                        let cwd = file.parent().unwrap_or(Path::new("/"));
+                        let mut launch = shell(&script, cwd, "file");
+                        launch.desktop_app = !skiff_core::open::previews_file(&file, &open)
+                            && Self::opens_window(&script);
+                        Ok(Some(launch))
+                    }
                     skiff_core::open::Plan::Default => skiff_core::open::open_default(&file)
                         .map(|_| None)
                         .map_err(|_| {
@@ -606,10 +617,7 @@ impl Workspace {
                 let shown = path.display().to_string();
                 let (name, dir) = split(&shown);
                 match opened {
-                    Ok(Some(script)) => {
-                        let cwd = path.parent().unwrap_or(Path::new("/")).to_owned();
-                        this.run_tool("file", name, dir, shell(&script, &cwd, "file"), cx);
-                    }
+                    Ok(Some(launch)) => this.run_tool("file", name, dir, launch, cx),
                     Ok(None) => this.settle(),
                     Err(e) => {
                         this.settle();
@@ -692,6 +700,7 @@ impl Workspace {
                         exited: false,
                         interactive: true,
                         got: true,
+                        desktop_app: false,
                         gone: false,
                     });
                 }
@@ -724,6 +733,7 @@ impl Workspace {
                 exited: false,
                 interactive: false,
                 got: false,
+                desktop_app: launch.desktop_app,
                 gone: false,
             });
         }
@@ -856,7 +866,8 @@ impl Workspace {
         let ok = matches!(code, Some(0) | None);
         // A tool that took the terminal is done with it, and it cleared up
         // after itself. Nothing printed and no error: an app took the file.
-        if tool.interactive && code == Some(0) && !printed
+        if tool.desktop_app && !tool.shown && code == Some(0)
+            || tool.interactive && code == Some(0) && !printed
             || !tool.shown && ok && !tool.got && !printed
         {
             return self.close_tool(false);

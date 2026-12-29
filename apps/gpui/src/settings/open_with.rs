@@ -722,7 +722,66 @@ fn desktop_entries(home: &Path) -> Vec<App> {
     out
 }
 
+/// Resolve the directory only. Several app names can link to the same launcher.
+fn same_program(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    if Path::new(a).file_name() != Path::new(b).file_name() {
+        return false;
+    }
+    let directory = |name: &str| {
+        if name.contains('/') {
+            return Path::new(name).parent()?.canonicalize().ok();
+        }
+        std::env::split_paths(&std::env::var_os("PATH")?)
+            .find(|dir| on_path(std::slice::from_ref(dir), name))?
+            .canonicalize()
+            .ok()
+    };
+    directory(a).is_some_and(|dir| directory(b) == Some(dir))
+}
+
 impl Workspace {
+    /// As in the desktop client, only a known windowed program can leave
+    /// successful output hidden. A terminal entry wins over an app entry.
+    pub(crate) fn opens_window(script: &str) -> bool {
+        use skiff_core::open::{is_opener, program_words};
+
+        let Some(words) = program_words(script) else {
+            return false;
+        };
+        if is_opener(&words[0]) {
+            return true;
+        }
+        if cfg!(target_os = "macos") {
+            return false;
+        }
+        let mut found = false;
+        for app in desktop_entries(&dirs::home_dir().unwrap_or_default()) {
+            let Some(entry) = program_words(&app.choice.command) else {
+                continue;
+            };
+            if !same_program(&entry[0], &words[0]) {
+                continue;
+            }
+            // A shared launcher can name the app in its arguments.
+            let mut args = words[1..].iter().filter(|w| !w.starts_with('-'));
+            let matches = entry[1..]
+                .iter()
+                .take_while(|w| w.as_str() != "{path}" && !w.starts_with("@@"))
+                .filter(|w| !w.starts_with('-'))
+                .all(|word| args.next() == Some(word));
+            if matches {
+                if app.terminal {
+                    return false;
+                }
+                found = true;
+            }
+        }
+        found
+    }
+
     /// The page reads `[open]`, and one time what this computer can pick.
     /// On screen, each field shows its saved text again.
     pub fn open_open_with(&mut self, shown: bool, cx: &mut Context<Self>) {
