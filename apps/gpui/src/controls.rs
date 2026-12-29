@@ -140,7 +140,7 @@ fn bar_touch(key: BarKey) -> bool {
         };
         let hidden = bar_alpha(b.at, now) < 1.;
         b.at = now;
-        hidden && b.max > px(0.)
+        hidden && (b.max.x > px(0.) || b.max.y > px(0.))
     })
 }
 
