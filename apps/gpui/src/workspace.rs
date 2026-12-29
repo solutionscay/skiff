@@ -402,6 +402,7 @@ impl Workspace {
                 .map(|p| p.name.clone());
         }
         self.workspace_fresh = false;
+        self.workspace_pick = self.selected_project.clone();
     }
 
     /// Each frame: a fold or a pick made in the workspace goes to its file.
@@ -437,10 +438,13 @@ impl Workspace {
             .map(str::to_owned)
             .collect();
         fleets.sort();
+        // A pick the person made since the file was read is saved. The
+        // project that shows when the workspace opens is not.
+        let picked = self.selected_project != self.workspace_pick;
         let selected = self
             .current_project()
             .map(|i| &self.projects[i])
-            .filter(|p| self.shows(p))
+            .filter(|p| picked && self.shows(p))
             .map(folder)
             .or_else(|| d.profile.selected.clone());
         let same = |a: &[String], b: &[String]| {
@@ -467,6 +471,7 @@ impl Workspace {
             d.profile.folded_fleets = fleets;
             d.profile.selected = selected;
         }
+        self.workspace_pick = self.selected_project.clone();
         self.workspace_save();
     }
 

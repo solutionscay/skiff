@@ -179,6 +179,9 @@ The keys and the mouse follow the desktop app.
   onto a lone project to make a fleet. Drag a fleet's head to move the
   fleet whole. Esc cancels a drag. A new fleet gets a name field under
   its head.
+- The `[keys]` table of `client.toml` sets an action's key, with the
+  desktop app's action names: `palette = "ctrl+alt+p"`. The menus and the
+  F1 sheet show the keys that are set.
 - Ctrl+Shift+B goes back to the last session and Ctrl+Shift+L shows or
   starts the Skiff agent. Ctrl+Shift+= and - change a pane's text size, and
   Ctrl+Shift+0 resets it. With Alt, they change every terminal.

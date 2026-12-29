@@ -164,8 +164,23 @@ impl Workspace {
             ));
             let none_here =
                 !self.projects.is_empty() && !self.projects.iter().any(|p| self.shows(p));
-            if let Some(name) = &fleet {
-                list = list.children(self.fleet_name_box(name, window, cx));
+            // The name field of a new fleet stands over the rows under its head.
+            if let Some(name) = &fleet
+                && let Some(field) = self.fleet_name_box(name, window, cx)
+            {
+                list = list.child(
+                    div().relative().h(px(0.)).flex_none().child(
+                        deferred(
+                            div()
+                                .absolute()
+                                .top(px(-2.))
+                                .left(px(4.))
+                                .w(px(248.))
+                                .child(field),
+                        )
+                        .with_priority(1),
+                    ),
+                );
             }
             if fleet.is_none() && (self.projects.is_empty() || none_here) {
                 // `.note-row`: the one line of an empty tree.
@@ -474,6 +489,7 @@ impl Workspace {
             )
             .when(!self.live() && self.projects.len() > 1, |d| {
                 let (ink, ground, name) = (t.text, t.bg_raised, p.name.clone());
+                let words = self.drop_label.clone();
                 d.on_drag(
                     crate::drag::TreeDrag {
                         projects: vec![p.name.clone()],
@@ -482,6 +498,7 @@ impl Workspace {
                     move |_, _, _, cx| {
                         cx.new(|_| crate::drag::Ghost {
                             name: name.clone(),
+                            label: words.clone(),
                             ink,
                             ground,
                         })
@@ -512,22 +529,11 @@ impl Workspace {
             }))
             .when_some(
                 self.tree_drop.clone().filter(|d| d.key == key),
-                |d, drop| {
-                    let d = match drop.mark {
-                        crate::drag::Mark::Before => d.border_t_2().border_color(rgb(t.working)),
-                        crate::drag::Mark::After => d.border_b_2().border_color(rgb(t.working)),
-                        crate::drag::Mark::Into => d.bg(rgba_of(t.working, 0.18)),
-                    };
-                    d.when(!drop.label.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .flex_none()
-                                .px(px(6.))
-                                .text_size(px(11.))
-                                .text_color(rgb(t.text))
-                                .child(drop.label.clone()),
-                        )
-                    })
+                |d, drop| match drop.mark {
+                    crate::drag::Mark::Before => d.border_t_2().border_color(rgb(t.working)),
+                    crate::drag::Mark::After => d.border_b_2().border_color(rgb(t.working)),
+                    // A frame around the row that takes the drop.
+                    crate::drag::Mark::Into => d.border_2().border_color(rgb(t.text)),
                 },
             )
             .on_mouse_down(MouseButton::Right, {

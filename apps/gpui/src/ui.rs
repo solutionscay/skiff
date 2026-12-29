@@ -296,6 +296,10 @@ pub(crate) fn item(icon: &'static str, label: &str, key: Option<&'static str>, a
 
 /// `keyLabel`: the key of an action as the menus show it.
 pub fn key_label(key: &'static str) -> String {
+    // A key the person set in `[keys]` shows in place of the default.
+    if let Some(set) = crate::keys::set_label(key) {
+        return set;
+    }
     let (mods, key) = if cfg!(target_os = "macos") {
         ("⇧⌘", key)
     } else {

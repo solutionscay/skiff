@@ -9,6 +9,7 @@ mod glass;
 mod icons;
 mod input;
 mod inputs;
+mod keys;
 mod launch;
 mod menubar;
 mod peek;
@@ -199,6 +200,11 @@ pub struct Workspace {
     pending_drop: Option<(Vec<String>, drag::TreeDrop)>,
     /// The fleet a drop just made, whose head shows a name field, and the field's fault.
     naming_fleet: Option<(String, Option<String>)>,
+    /// What a drop here does, for the name at the pointer.
+    drop_label: std::rc::Rc<std::cell::RefCell<String>>,
+    /// The project picked when the workspace's file was last read or
+    /// written: a pick after it is saved, the one at open is not.
+    workspace_pick: Option<String>,
     /// The closed projects, for File › Open closed project.
     closed: Vec<Project>,
     dragging: Option<String>,
@@ -274,6 +280,12 @@ impl Workspace {
             .map(|c| c.appearance)
             .unwrap_or_default();
         timeset::apply(look.time_zone.as_deref(), look.clock.as_deref());
+        // The person's own keys, from `[keys]` of client.toml.
+        keys::init(
+            &skiff_core::config::client::load()
+                .map(|c| c.keys)
+                .unwrap_or_default(),
+        );
         let menu_now = look
             .menu_layout
             .clone()
@@ -418,6 +430,8 @@ impl Workspace {
             tree_drop: None,
             pending_drop: None,
             naming_fleet: None,
+            drop_label: Default::default(),
+            workspace_pick: None,
             workspace: None,
             editing: None,
             workspace_restored: false,

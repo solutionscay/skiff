@@ -1721,6 +1721,11 @@ impl Render for Workspace {
         if !cx.has_active_drag() {
             self.tree_drop = None;
         }
+        *self.drop_label.borrow_mut() = self
+            .tree_drop
+            .as_ref()
+            .map(|d| d.label.clone())
+            .unwrap_or_default();
         self.peek_save();
         let t = self.tokens;
         let chrome = !self.modes_on();

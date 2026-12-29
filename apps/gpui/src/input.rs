@@ -27,6 +27,37 @@ impl Workspace {
     }
 
     pub fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // The keymap: a key the person set is its action's default keydown
+        // from here on. The default key of an action that moved is no app
+        // key: the terminal can have it.
+        let set;
+        let e = match crate::keys::pressed(e) {
+            crate::keys::Pressed::Same => e,
+            crate::keys::Pressed::Action(default) => {
+                set = default;
+                &set
+            }
+            crate::keys::Pressed::Free => {
+                let over = self.confirm.is_some()
+                    || self.ctx.is_some()
+                    || self.info.is_some()
+                    || self.palette.is_some()
+                    || self.input_focus.is_some()
+                    || self.settings.is_some();
+                if !over
+                    && self.keys == Keys::Terminal
+                    && let Some(i) = self.active_index()
+                {
+                    let app_cursor = self.screens[i].term.mode().contains(TermMode::APP_CURSOR);
+                    if let Some(bytes) = encode(&e.keystroke, app_cursor) {
+                        self.type_bytes(bytes, false, cx);
+                    }
+                }
+                window.prevent_default();
+                cx.stop_propagation();
+                return;
+            }
+        };
         let k = &e.keystroke;
         let m = k.modifiers;
         let shortcut = if cfg!(target_os = "macos") {

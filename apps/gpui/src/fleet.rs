@@ -124,9 +124,11 @@ impl Workspace {
             .group(group.clone())
             .when_some(self.head_drag(fleet), |d, drag| {
                 let (ink, ground, name) = (t.text, t.bg_raised, label.clone());
+                let words = self.drop_label.clone();
                 d.on_drag(drag, move |_, _, _, cx| {
                     cx.new(|_| crate::drag::Ghost {
                         name: name.clone(),
+                        label: words.clone(),
                         ink,
                         ground,
                     })
@@ -159,7 +161,7 @@ impl Workspace {
                 |d, drop| match drop.mark {
                     crate::drag::Mark::Before => d.border_t_2().border_color(rgb(t.working)),
                     crate::drag::Mark::After => d.border_b_2().border_color(rgb(t.working)),
-                    crate::drag::Mark::Into => d.bg(crate::tree::rgba_of(t.working, 0.18)),
+                    crate::drag::Mark::Into => d.border_2().border_color(rgb(t.text)),
                 },
             )
             .flex()
@@ -215,19 +217,6 @@ impl Workspace {
                         }))
                     }),
             )
-            // What a drop here does, at the right of the head.
-            .children(
-                self.tree_drop
-                    .as_ref()
-                    .filter(|d| d.key == key && !d.label.is_empty())
-                    .map(|d| {
-                        div()
-                            .flex_none()
-                            .px(px(6.))
-                            .text_color(rgb(t.text))
-                            .child(d.label.clone())
-                    }),
-            )
             // A fleet that hides its projects counts the sessions out of sight. A click shows them.
             .when_some(hidden.zip(show_name), |d, (n, name)| {
                 d.child(
@@ -270,19 +259,24 @@ impl Workspace {
                 )
             })
             .when(!live, |d| {
-                d.child(button(format!("add:{key}"), "plus").on_click(cx.listener(
-                    move |this, e: &ClickEvent, _, cx| {
-                        // From a fleet's +: the project goes into the fleet.
-                        // Over Projects in a workspace: what it does not show yet, then Add project.
-                        this.add_to_fleet = add_name.clone();
-                        if add_name.is_none() {
-                            this.projects_plus(e.position());
-                        } else {
-                            this.open_menu(Menu::AddProject, e.position());
-                        }
-                        cx.notify();
-                    },
-                )))
+                let fleet_head = fleet.is_some();
+                d.child(
+                    button(format!("add:{key}"), "plus")
+                        .when(fleet_head && !current, |b| {
+                            b.invisible().group_hover(group.clone(), |s| s.visible())
+                        })
+                        .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                            // From a fleet's +: the project goes into the fleet.
+                            // Over Projects in a workspace: what it does not show yet, then Add project.
+                            this.add_to_fleet = add_name.clone();
+                            if add_name.is_none() {
+                                this.projects_plus(e.position());
+                            } else {
+                                this.open_menu(Menu::AddProject, e.position());
+                            }
+                            cx.notify();
+                        })),
+                )
             })
             .into_any_element()
     }
@@ -348,8 +342,9 @@ impl Workspace {
         }
         Some(
             div()
-                .mx(px(12.))
-                .mb(px(6.))
+                .id("fleet-name-box")
+                .occlude()
+                .shadow_lg()
                 .p(px(8.))
                 .flex()
                 .flex_col()

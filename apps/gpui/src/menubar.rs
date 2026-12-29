@@ -175,13 +175,6 @@ impl Workspace {
     fn shortcut_lines(&self) -> Vec<Line> {
         let name = self.main_name.clone();
         let k = |key: &'static str| key_label(key);
-        let alt = |key: &str| {
-            if cfg!(target_os = "macos") {
-                format!("⌥⇧⌘{key}")
-            } else {
-                format!("Ctrl+Shift+Alt+{key}")
-            }
-        };
         let mut out: Vec<Line> = vec![
             ("File", "New session in the highlighted worktree, as its + does".into(), k("t")),
             ("File", "New worktree in the highlighted project".into(), k("n")),
@@ -207,28 +200,28 @@ impl Workspace {
             ("View", "Take the session out of its group: the focused pane, or the session row in the list. It stays selected. Sessions keep running".into(), k("w")),
             ("View", "Next waiting session".into(), k("j")),
             ("View", format!("{name}, the Skiff agent: show its pane. With none running, start it in its folder"), k("l")),
-            ("View", format!("Switch the side panel between the tree and the Skippers list. The list shows {name} and every Skipper"), alt("S")),
+            ("View", format!("Switch the side panel between the tree and the Skippers list. The list shows {name} and every Skipper"), crate::keys::label_of("sidebar-view")),
             ("View", "Back to the last session".into(), k("b")),
             ("View", "Next row in the list: worktree, group or session. In Settings, the next section".into(), k("down")),
             ("View", "Previous row in the list. In Settings, the previous section".into(), k("up")),
             ("View", "To the current project's row in the list. The panes stay".into(), "Ctrl+Shift+Left".into()),
             ("View", "From a project row back to the session on screen".into(), "Ctrl+Shift+Right".into()),
             ("View", "To the project's main worktree in the list, from any row".into(), k("home")),
-            ("View", "Focus the pane to the left".into(), alt("Left")),
-            ("View", "Focus the pane to the right".into(), alt("Right")),
-            ("View", "Focus the pane above".into(), alt("Up")),
-            ("View", "Focus the pane below".into(), alt("Down")),
+            ("View", "Focus the pane to the left".into(), crate::keys::label_of("focus-left")),
+            ("View", "Focus the pane to the right".into(), crate::keys::label_of("focus-right")),
+            ("View", "Focus the pane above".into(), crate::keys::label_of("focus-up")),
+            ("View", "Focus the pane below".into(), crate::keys::label_of("focus-down")),
             ("View", "Focus mode: hide the list and bars. On a session or group row. From maximize it shows the view's panes again".into(), k("e")),
             ("View", "Maximize the focused pane, and hide the rest. On a session row only. Press again to go back".into(), k("enter")),
             ("View", "Bigger text. On a session, its pane only".into(), k("=")),
             ("View", "Smaller text. On a session, its pane only".into(), k("-")),
             ("View", "Reset text size. On a session, its pane goes back to the app size".into(), k("0")),
-            ("View", "Bigger app text: every terminal".into(), alt("=")),
-            ("View", "Smaller app text".into(), alt("-")),
-            ("View", "Reset app text size".into(), alt("0")),
-            ("Help", "Next region: session list, terminal".into(), "F6".into()),
+            ("View", "Bigger app text: every terminal".into(), crate::keys::label_of("app-font-bigger")),
+            ("View", "Smaller app text".into(), crate::keys::label_of("app-font-smaller")),
+            ("View", "Reset app text size".into(), crate::keys::label_of("app-font-reset")),
+            ("Help", "Next region: session list, terminal".into(), crate::keys::label_of("region-next")),
             ("Help", "Previous region".into(), "Shift+F6".into()),
-            ("Help", "This sheet".into(), "F1".into()),
+            ("Help", "This sheet".into(), crate::keys::label_of("shortcuts")),
         ];
         let fixed: [(&'static str, &str, &str); 12] = [
             (

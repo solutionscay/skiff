@@ -45,21 +45,33 @@ pub struct TreeDrop {
 /// The name at the pointer while a row is in the air.
 pub struct Ghost {
     pub name: String,
+    /// What a drop here does. The rows set it while the pointer moves.
+    pub label: std::rc::Rc<std::cell::RefCell<String>>,
     pub ink: u32,
     pub ground: u32,
 }
 
 impl Render for Ghost {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let chip = |words: String| {
+            div()
+                .px(px(8.))
+                .py(px(3.))
+                .rounded(px(4.))
+                .border_1()
+                .border_color(rgb(self.ink))
+                .bg(rgb(self.ground))
+                .child(words)
+        };
+        let label = self.label.borrow().clone();
         div()
-            .px(px(10.))
-            .py(px(4.))
-            .rounded(px(6.))
-            .bg(rgb(self.ground))
+            .flex()
+            .gap(px(6.))
             .text_color(rgb(self.ink))
-            .text_size(px(13.))
+            .text_size(px(12.))
             .font_family("Inter")
-            .child(self.name.clone())
+            .child(chip(self.name.clone()))
+            .children((!label.is_empty()).then(|| chip(label)))
     }
 }
 
