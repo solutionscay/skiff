@@ -109,16 +109,13 @@ impl Stops {
 
     /// The page scrolls so the control at `bounds` shows.
     fn reveal(&self, bounds: Bounds<Pixels>) {
-        let view = self.main.bounds();
-        let (top, bottom) = (f32::from(view.origin.y), f32::from(view.bottom()));
-        let (a, z) = (f32::from(bounds.origin.y), f32::from(bounds.bottom()));
-        let offset = self.main.offset();
-        if a < top {
-            self.main
-                .set_offset(point(offset.x, offset.y + px(top - a)));
-        } else if z > bottom {
-            self.main
-                .set_offset(point(offset.x, offset.y - px(z - bottom)));
+        show(&self.main, bounds);
+    }
+
+    /// The list `name` inside a page scrolls so the control `id` shows.
+    pub fn reveal_in(&self, name: &str, id: &str) {
+        if let Some(bounds) = self.place(id) {
+            show(&self.list(name), bounds);
         }
     }
 
@@ -165,6 +162,19 @@ impl Stops {
             .chain(super::APP_TABS)
             .find(|t| tab_name(*t) == *name);
         Some(tab.map_or_else(|| At::Stop(name.clone()), At::Tab))
+    }
+}
+
+/// `list` scrolls so what is at `bounds` shows.
+fn show(list: &ScrollHandle, bounds: Bounds<Pixels>) {
+    let view = list.bounds();
+    let (top, bottom) = (f32::from(view.origin.y), f32::from(view.bottom()));
+    let (a, z) = (f32::from(bounds.origin.y), f32::from(bounds.bottom()));
+    let offset = list.offset();
+    if a < top {
+        list.set_offset(point(offset.x, offset.y + px(top - a)));
+    } else if z > bottom {
+        list.set_offset(point(offset.x, offset.y - px(z - bottom)));
     }
 }
 
@@ -419,6 +429,16 @@ impl Workspace {
         if field {
             self.input_tabbed = tabbed;
             self.input_focus = Some(id);
+        }
+    }
+
+    /// The keys go to the control `id` of the last frame.
+    pub fn stops_go_to(&mut self, id: &str) {
+        let at = self
+            .stops()
+            .and_then(|stops| stops.drawn.borrow().iter().position(|s| s.id == id));
+        if let Some(i) = at {
+            self.stop_go(i, false);
         }
     }
 

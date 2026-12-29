@@ -11,7 +11,7 @@ use std::{
 
 use anyhow::ensure;
 use gpui::{
-    AnyElement, AppContext, ClickEvent, Context, Div, FontWeight, InteractiveElement, IntoElement,
+    AnyElement, ClickEvent, Context, Div, FontWeight, InteractiveElement, IntoElement,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Transformation, Window,
     base::Button, div, prelude::FluentBuilder, px, rgb, svg,
 };
@@ -30,7 +30,7 @@ use skiff_core::{
 use super::{kit::Btn, stops};
 use crate::{
     Workspace, icons,
-    tree::{Tip, rgba_of},
+    tree::rgba_of,
     ui::{Act, Confirm},
 };
 
@@ -1899,32 +1899,34 @@ impl Workspace {
         if n.dir {
             let show = path.clone();
             acts.push(
-                self.stop_btn(
-                    format!("disk-reveal:{path}"),
-                    Some(Self::press(cx, move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        if let Some(s) = this.disk_state_mut() {
-                            s.cur = show.clone();
-                        }
-                        this.disk_reveal(&show, cx);
-                        cx.notify();
-                    })),
-                    (0., 6.),
-                    cx,
+                self.tip(
+                    self.stop_btn(
+                        format!("disk-reveal:{path}"),
+                        Some(Self::press(cx, move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            if let Some(s) = this.disk_state_mut() {
+                                s.cur = show.clone();
+                            }
+                            this.disk_reveal(&show, cx);
+                            cx.notify();
+                        })),
+                        (0., 6.),
+                        cx,
+                    )
+                    .accessibility_label("Show in file manager")
+                    .size(px(28.))
+                    .flex_none()
+                    .rounded(px(6.))
+                    .bg(t.btn_fill())
+                    .hover(|s| s.bg(rgba_of(t.text, 0.14)))
+                    .child(
+                        svg()
+                            .path(icons::path("indicators-square-arrow-out-up-right"))
+                            .size(px(14.))
+                            .text_color(rgb(t.text)),
+                    ),
+                    "Show in file manager",
                 )
-                .accessibility_label("Show in file manager")
-                .size(px(28.))
-                .flex_none()
-                .rounded(px(6.))
-                .bg(t.btn_fill())
-                .hover(|s| s.bg(rgba_of(t.text, 0.14)))
-                .child(
-                    svg()
-                        .path(icons::path("indicators-square-arrow-out-up-right"))
-                        .size(px(14.))
-                        .text_color(rgb(t.text)),
-                )
-                .tooltip(|_, cx| cx.new(|_| Tip("Show in file manager".to_owned())).into())
                 .into_any_element(),
             );
         }

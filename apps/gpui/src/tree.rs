@@ -1078,6 +1078,3 @@ fn layout_glyph(layout: &skiff_core::group::Layout, color: u32) -> AnyElement {
 fn theme_mix(a: u32, b: u32, t: f32) -> u32 {
     crate::theme::mix(a, b, t as f64)
 }
-
-/// The tooltip of the window's controls. `settings` names it from here.
-pub use crate::controls::Tip;

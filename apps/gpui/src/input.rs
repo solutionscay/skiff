@@ -7,7 +7,42 @@ use gpui::{
 use skiff_core::{group::SplitDir, protocol::InputOrigin};
 use std::ops::Range;
 
+/// The key context of the window's own element.
+pub const CONTEXT: &str = "Skiff";
+
+gpui::actions!(skiff, [TabKey, TabBackKey]);
+
+/// GPUI Kit binds Tab at its root, and a binding takes the key before a key
+/// listener has it. These bindings are nearer to the focus than the root, so
+/// the window sees Tab first.
+pub fn bind_keys(cx: &mut gpui::App) {
+    cx.bind_keys([
+        gpui::KeyBinding::new("tab", TabKey, Some(CONTEXT)),
+        gpui::KeyBinding::new("shift-tab", TabBackKey, Some(CONTEXT)),
+    ]);
+}
+
 impl Workspace {
+    /// Tab or Shift+Tab. With the keys on the window itself, Tab is a key as
+    /// any other: the terminal, a menu, the palette or the F1 sheet has it.
+    /// With the keys on a control, the Kit moves them to the next stop.
+    pub fn tab_key(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.is_focused(window) {
+            return cx.propagate();
+        }
+        let mut keystroke = Keystroke {
+            key: "tab".to_owned(),
+            ..Keystroke::default()
+        };
+        keystroke.modifiers.shift = back;
+        let event = KeyDownEvent {
+            keystroke,
+            is_held: false,
+            prefer_character_input: false,
+        };
+        self.key(&event, window, cx);
+    }
+
     fn type_bytes(&mut self, bytes: Vec<u8>, paste: bool, cx: &mut Context<Self>) {
         let Some(i) = self.active_index() else { return };
         let s = &mut self.screens[i];
@@ -44,6 +79,10 @@ impl Workspace {
                     || self.info.is_some()
                     || self.palette.is_some()
                     || self.input_focus.is_some()
+                    || self.prompt.is_some()
+                    || self.color.is_some()
+                    || self.opacity.is_some()
+                    || self.editing.is_some()
                     || self.settings.is_some();
                 if !over
                     && self.keys == Keys::Terminal
@@ -87,7 +126,7 @@ impl Workspace {
         let bare = !m.control && !m.alt && !m.platform && !m.shift;
         if self.bar.is_some() || key == "f10" && bare && self.bar_free() {
             if self.bar.is_some() {
-                self.bar_key(&key, window, cx);
+                self.bar_key(&key, m, window, cx);
             } else {
                 // F10 opens the menus, as in the desktop app.
                 self.bar_open(None, true);
@@ -135,8 +174,12 @@ impl Workspace {
         } else if self.settings.is_some() {
             // Settings holds the keys: Esc and its own key close it, and
             // Ctrl+Shift+Up and Down step its pages.
-            if key == "escape" && self.esc_sessions() {
-                // The selected rows of the Sessions page went.
+            if key == "escape" && (self.esc_sessions() || self.esc_files()) {
+                // The selected rows of the Sessions page or the selected files went.
+            } else if self.mod_sessions(&key, m, cx) {
+                // A list key of the Sessions page with Shift or Ctrl.
+            } else if self.files_key(&key, m, window, cx) {
+                // The gallery of the Files page has its own keys.
             } else if key == "escape"
                 || (shortcut || m.control) && matches!(key.as_str(), "," | "<")
             {
@@ -181,8 +224,11 @@ impl Workspace {
         if self.settings.is_none() || !field.starts_with("set.") {
             return false;
         }
+        let keeps_esc = field.starts_with("set.open.");
         match key {
-            "escape" if !field.starts_with("set.open.") => self.close_settings(window, cx),
+            // Esc clears the selected files first, as from the gallery.
+            "escape" if self.esc_files() => {}
+            "escape" if !keeps_esc => self.close_settings(window, cx),
             "up" | "down" if shortcut => self.step_tab(key == "up", window, cx),
             "left" if shortcut => {
                 self.input_blur(window, cx);

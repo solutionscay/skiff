@@ -19,8 +19,7 @@ use std::{
 use gpui::{
     Action, Anchor, AnyElement, Bounds, Context, Div, FontWeight, InteractiveElement, IntoElement,
     Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point,
-    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Task,
-    Window,
+    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, Task, Window,
     base::{Align, Placement, Popup, Positioner, Scrollbar},
     canvas, deferred, div,
     prelude::FluentBuilder,
@@ -113,11 +112,6 @@ pub struct Open {
     rest: Option<(usize, usize, Task<()>)>,
     /// A key moved the lit item: its list brings it into sight.
     reveal: Cell<bool>,
-    /// The modifiers of the last key down. The window's own record of the
-    /// held modifiers stays empty on some X11 servers.
-    mods: Rc<Cell<Modifiers>>,
-    /// Reads the modifiers of each key down while the menu is open.
-    watch: Rc<RefCell<Option<Subscription>>>,
 }
 
 fn live(list: &[Node]) -> Vec<usize> {
@@ -317,9 +311,11 @@ impl Workspace {
         {
             // The items of a command that opens a submenu.
             let items = match id {
-                "cmd.openClosedProject" if self.closed.is_empty() => {
-                    Some(vec![leaf("No closed projects", Run::Act(Act::Absent), false)])
-                }
+                "cmd.openClosedProject" if self.closed.is_empty() => Some(vec![leaf(
+                    "No closed projects",
+                    Run::Act(Act::Absent),
+                    false,
+                )]),
                 "cmd.openClosedProject" => Some(
                     self.closed
                         .iter()
@@ -394,8 +390,6 @@ impl Workspace {
             pointer: None,
             rest: None,
             reveal: Cell::new(first),
-            mods: Rc::default(),
-            watch: Rc::default(),
         };
         match menu {
             Some(n) => open.path.push(n.min(3)),
@@ -419,7 +413,13 @@ impl Workspace {
     }
 
     /// A key while a menu is open. The menu takes every key.
-    pub fn bar_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn bar_key(
+        &mut self,
+        key: &str,
+        m: Modifiers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(open) = &mut self.bar else { return };
         // The keys have the menu now: a pointer that rests changes nothing.
         open.rest = None;
@@ -472,7 +472,6 @@ impl Workspace {
                     ")" => ("0", true),
                     k => (k, false),
                 };
-                let m = open.mods.get();
                 let app = if cfg!(target_os = "macos") {
                     m.platform
                 } else {
@@ -547,11 +546,7 @@ impl Workspace {
         let t = self.tokens;
         let pc = self.project_color(None);
         // The item the pointer waits on is lit in place of the open submenu's item.
-        let hot = open
-            .rest
-            .as_ref()
-            .filter(|r| r.0 == depth)
-            .map(|r| r.1);
+        let hot = open.rest.as_ref().filter(|r| r.0 == depth).map(|r| r.1);
         let lit = hot.or(if depth < open.path.len() {
             open.path.get(depth).copied()
         } else {
@@ -819,9 +814,15 @@ impl Workspace {
     /// The header bar's menu button, in the top bar: the main menu, with
     /// File, Edit, View and Help as its submenus.
     pub fn menu_button(&self, cx: &Context<Self>) -> Stateful<Div> {
-        let t = self.tokens;
         let open = self.bar.as_ref().filter(|o| o.list);
-        let button = crate::ui::bar_button("open-menu", "menu", t.text_3, t.btn_fill())
+        // The same quiet icon button as the gear beside it.
+        let button = self
+            .tip(
+                self.icon_btn("open-menu", "menu", "Main menu", 14., (28., 28.))
+                    .w(px(40.))
+                    .h_full(),
+                "Main menu",
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -853,7 +854,6 @@ impl Workspace {
         };
         // The button that holds the main menu: in the top bar, or in the window's own title bar.
         let held = self.menu_now != "menu-bar" && (chrome || self.header_in_title());
-        let (mods, watch) = (open.mods.clone(), open.watch.clone());
         Some(
             div()
                 .id("bar-scrim")
@@ -867,22 +867,6 @@ impl Workspace {
                     this.bar = None;
                     cx.notify();
                 }))
-                // The menu reads each key down before the window's handler gives it the key.
-                .child(
-                    canvas(
-                        move |_, _, cx| {
-                            if watch.borrow().is_none() {
-                                let seen = cx.intercept_keystrokes(move |e, _, _| {
-                                    mods.set(e.keystroke.modifiers);
-                                });
-                                *watch.borrow_mut() = Some(seen);
-                            }
-                        },
-                        |_, _, _, _| {},
-                    )
-                    .absolute()
-                    .size_0(),
-                )
                 .when(open.list && !held, |d| {
                     // No button shows: the main menu hangs from the window's top right corner.
                     d.child(

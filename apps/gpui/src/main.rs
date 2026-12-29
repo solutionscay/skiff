@@ -1503,6 +1503,7 @@ fn main() -> anyhow::Result<()> {
             .detach();
             // GPUI Kit's fields, menus and layers need its globals and its root.
             gpui::init(cx);
+            input::bind_keys(cx);
             gpui::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::centered(

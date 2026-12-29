@@ -1157,37 +1157,3 @@ impl Workspace {
             }))
     }
 }
-
-/// A quiet icon button of the top bar, such as the settings gear.
-pub fn bar_button(
-    id: &'static str,
-    icon: &'static str,
-    ink: u32,
-    fill: gpui::Hsla,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .group(id)
-        .w(px(40.))
-        .h_full()
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .child(
-            div()
-                .size(px(28.))
-                .rounded(px(6.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .group_hover(id, move |s| s.bg(fill))
-                .child(
-                    svg()
-                        .path(icons::path(icon))
-                        .size(px(16.))
-                        .text_color(rgb(ink)),
-                ),
-        )
-}

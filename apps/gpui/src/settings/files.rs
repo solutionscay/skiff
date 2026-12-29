@@ -3,6 +3,7 @@
 //! Open, Insert, Pin, Copy path, Delete), then the library as a gallery. A
 //! tile shows a thumbnail for an image and a type icon for another file.
 use std::{
+    cell::Cell,
     collections::HashSet,
     path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
@@ -10,8 +11,8 @@ use std::{
 
 use gpui::{
     AnyElement, ClickEvent, ClipboardItem, Context, FontWeight, InteractiveElement, IntoElement,
-    ObjectFit, ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledImage,
-    Window, base::Button, div, img, prelude::FluentBuilder, px, rgb, svg,
+    Modifiers, ObjectFit, ParentElement, SharedString, StatefulInteractiveElement, Styled,
+    StyledImage, Window, base::Button, div, img, prelude::FluentBuilder, px, rgb, svg,
 };
 use skiff_client::cache::{self, Image, Who};
 use skiff_core::{
@@ -23,8 +24,9 @@ use skiff_core::{
 };
 
 use super::{
+    Tab,
     kit::Col,
-    stops::{Kind, Run},
+    stops::{At, Kind, Run},
 };
 use crate::{
     Workspace, icons,
@@ -37,6 +39,8 @@ use crate::{
 const SEARCH: &str = "set.files.search";
 const LIMIT: &str = "set.files.limit";
 const DELETE: &str = "set.files.delete";
+/// The gallery's one stop: the current tile has the gallery's keys.
+const GRID: &str = "set.files.grid";
 
 /// The size limit's choices, in MB.
 const LIMITS: [u32; 7] = [10, 25, 50, 100, 250, 500, 1024];
@@ -63,6 +67,12 @@ pub struct State {
     sel: HashSet<String>,
     /// Where a Shift+click starts.
     anchor: Option<String>,
+    /// The current tile: the one the gallery's keys start from.
+    now: Option<String>,
+    /// The columns of the gallery in the last frame.
+    cols: Cell<u16>,
+    /// The current tile moved by a key: the gallery scrolls to it.
+    follow: Cell<bool>,
 }
 
 /// A time in the system's zone.
@@ -452,6 +462,146 @@ impl Workspace {
             }
             st.anchor = Some(path.to_owned());
         }
+    }
+
+    /// The tiles in the order the gallery shows them, row by row: the
+    /// pinned files, then the others.
+    fn gallery_rows(&self) -> Vec<Vec<String>> {
+        let shown = self.files_shown();
+        let cols = self
+            .settings
+            .as_ref()
+            .map_or(1, |s| s.files.cols.get().max(1)) as usize;
+        let part = |pinned: bool| -> Vec<String> {
+            shown
+                .iter()
+                .filter(|i| i.entry.pinned == pinned)
+                .map(|i| i.path.clone())
+                .collect()
+        };
+        let mut rows = Vec::new();
+        for list in [part(true), part(false)] {
+            rows.extend(list.chunks(cols).map(<[String]>::to_vec));
+        }
+        rows
+    }
+
+    /// A key moved the current tile to `to`. `extend`: with Shift, the
+    /// selection runs from the anchor to it.
+    fn files_move(&mut self, order: &[String], to: &str, extend: bool) {
+        let Some(s) = &mut self.settings else { return };
+        let st = &mut s.files;
+        st.now = Some(to.to_owned());
+        let at = |p: &str| order.iter().position(|x| x == p);
+        let from = st.anchor.as_deref().and_then(at);
+        match (extend, from, at(to)) {
+            (true, Some(a), Some(b)) => {
+                st.sel = order[a.min(b)..=a.max(b)].iter().cloned().collect();
+            }
+            _ => {
+                st.sel = HashSet::from([to.to_owned()]);
+                st.anchor = Some(to.to_owned());
+            }
+        }
+        st.follow.set(true);
+    }
+
+    /// A key while the gallery has the keys, as the desktop gallery takes
+    /// them. False: the key is not the gallery's.
+    pub fn files_key(
+        &mut self,
+        key: &str,
+        m: Modifiers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(s) = &self.settings else {
+            return false;
+        };
+        if s.tab != Tab::Files || s.stops.at() != At::Stop(GRID.to_owned()) {
+            return false;
+        }
+        let (main, other) = if cfg!(target_os = "macos") {
+            (m.platform, m.control)
+        } else {
+            (m.control, m.platform)
+        };
+        if m.alt || other {
+            return false;
+        }
+        let now = s.files.now.clone();
+        let rows = self.gallery_rows();
+        let order: Vec<String> = rows.iter().flatten().cloned().collect();
+        if main {
+            if key != "a" || m.shift {
+                return false;
+            }
+            if let Some(s) = &mut self.settings {
+                s.files.sel = order.into_iter().collect();
+            }
+            return true;
+        }
+        let now = now.filter(|n| order.contains(n));
+        let Some(now) = now.or_else(|| order.first().cloned()) else {
+            return false;
+        };
+        let at = order.iter().position(|p| *p == now).unwrap_or(0);
+        let row = rows.iter().position(|r| r.contains(&now)).unwrap_or(0);
+        let col = rows[row].iter().position(|p| *p == now).unwrap_or(0);
+        match key {
+            // Left from the first column goes back to the tab.
+            "left" if col == 0 && !m.shift => self.stops_to_tab(),
+            "left" | "right" => {
+                let to = if key == "left" {
+                    at.saturating_sub(1)
+                } else {
+                    (at + 1).min(order.len() - 1)
+                };
+                self.files_move(&order, &order[to], m.shift);
+            }
+            // Up from the top row goes back to the search field.
+            "up" if row == 0 && !m.shift => self.stops_go_to(SEARCH),
+            "up" | "down" => {
+                let to = if key == "up" {
+                    row.checked_sub(1)
+                } else {
+                    Some(row + 1)
+                };
+                if let Some(r) = to.and_then(|r| rows.get(r)) {
+                    let to = r[col.min(r.len() - 1)].clone();
+                    self.files_move(&order, &to, m.shift);
+                }
+            }
+            "space" => {
+                if let Some(s) = &mut self.settings {
+                    let st = &mut s.files;
+                    if !st.sel.remove(&now) {
+                        st.sel.insert(now.clone());
+                    }
+                    st.anchor = Some(now.clone());
+                    st.now = Some(now);
+                }
+            }
+            "enter" => self.files_open(cx),
+            "i" if !m.shift => self.files_insert(window, cx),
+            "p" if !m.shift => self.files_pin(cx),
+            "c" if !m.shift => self.files_copy(cx),
+            "delete" => self.files_delete(cx),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Esc on the Files page with files selected: the selection goes, and Settings stays.
+    pub fn esc_files(&mut self) -> bool {
+        let Some(s) = self.settings.as_mut() else {
+            return false;
+        };
+        let used = s.tab == Tab::Files && !s.files.sel.is_empty();
+        if used {
+            s.files.sel.clear();
+        }
+        used
     }
 
     /// An edit ended: its fault shows, and the library reads again.
@@ -844,7 +994,7 @@ impl Workspace {
     }
 
     /// `.img-tile`: the picture, then the name and time over the session and size.
-    fn files_tile(&self, i: &Image, on: bool, cx: &Context<Self>) -> AnyElement {
+    fn files_tile(&self, i: &Image, on: bool, cur: bool, cx: &Context<Self>) -> AnyElement {
         let t = self.tokens;
         let path = i.path.clone();
         let picture = if is_image(i) {
@@ -998,6 +1148,8 @@ impl Workspace {
                     .child(picture),
             )
             .child(caption)
+            // The current tile is the gallery's one stop: it has the gallery's keys.
+            .when(cur, |d| d.child(self.stop(GRID, Kind::Own, 0., 0., cx)))
             // The selection mark, as in the tree.
             .when(on, |d| {
                 d.child(
@@ -1013,6 +1165,10 @@ impl Workspace {
             .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                 // The scroll area under the tile clears the selection: the press stops here.
                 cx.stop_propagation();
+                this.stop_take(GRID);
+                if let Some(s) = &mut this.settings {
+                    s.files.now = Some(path.clone());
+                }
                 let m = e.modifiers();
                 if e.click_count() >= 2 {
                     // The first click of the two selected the tile.
@@ -1033,16 +1189,16 @@ impl Workspace {
     }
 
     /// `.img-grid`: as many columns of 208px or more as the page holds.
-    fn files_grid(&self, part: &[&Image], cols: u16, cx: &Context<Self>) -> AnyElement {
+    fn files_grid(&self, part: &[&Image], cols: u16, now: &str, cx: &Context<Self>) -> AnyElement {
         let sel = self.settings.as_ref().map(|s| &s.files.sel);
         div()
             .grid()
             .grid_cols(cols)
             .flex_none()
-            .children(
-                part.iter()
-                    .map(|i| self.files_tile(i, sel.is_some_and(|s| s.contains(&i.path)), cx)),
-            )
+            .children(part.iter().map(|i| {
+                let on = sel.is_some_and(|s| s.contains(&i.path));
+                self.files_tile(i, on, i.path == now, cx)
+            }))
             .into_any_element()
     }
 
@@ -1119,15 +1275,36 @@ impl Workspace {
         }
         let pins: Vec<&Image> = shown.iter().copied().filter(|i| i.entry.pinned).collect();
         let rest: Vec<&Image> = shown.iter().copied().filter(|i| !i.entry.pinned).collect();
+        st.cols.set(cols);
+        // The current tile, else the first one, has the gallery's keys.
+        let now = st
+            .now
+            .as_deref()
+            .filter(|n| shown.iter().any(|i| i.path == *n))
+            .or_else(|| pins.first().or(rest.first()).map(|i| i.path.as_str()))
+            .unwrap_or_default()
+            .to_owned();
+        // A key moved the current tile: the gallery shows it after this frame.
+        if st.follow.take() {
+            let view = cx.entity();
+            window.on_next_frame(move |window, cx| {
+                view.update(cx, |this, _| {
+                    if let Some(s) = &this.settings {
+                        s.stops.reveal_in("files", GRID);
+                    }
+                });
+                window.refresh();
+            });
+        }
         if !pins.is_empty() {
             kids.push(self.files_section("Pinned", pins.len()));
-            kids.push(self.files_grid(&pins, cols, cx));
+            kids.push(self.files_grid(&pins, cols, &now, cx));
         }
         if !rest.is_empty() {
             if !pins.is_empty() {
                 kids.push(self.files_section("Recent", rest.len()));
             }
-            kids.push(self.files_grid(&rest, cols, cx));
+            kids.push(self.files_grid(&rest, cols, &now, cx));
         }
         let scroll = div()
             .id("files-scroll")

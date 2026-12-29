@@ -17,7 +17,7 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, ClickEvent, Context, FontWeight, Hsla, InteractiveElement, IntoElement,
+    AnyElement, ClickEvent, Context, FontWeight, Hsla, InteractiveElement, IntoElement, Modifiers,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, TextRun, Window, div, font,
     prelude::FluentBuilder, px, rgb,
 };
@@ -30,7 +30,7 @@ use skiff_core::{
 use super::{
     Tab,
     kit::{Btn, Col},
-    stops::Kind,
+    stops::{At, Kind},
 };
 use crate::{
     Workspace, base_name,
@@ -145,6 +145,58 @@ impl Workspace {
             s.pick(&order, id, false, false);
             s.cur = Some(id.clone());
         }
+        cx.notify();
+        true
+    }
+
+    /// A list key with Shift or Ctrl (Cmd on macOS) on the current row, as
+    /// `daemonActivity.ts` has them: Shift selects a range from the anchor,
+    /// Ctrl moves the current row and keeps the selection, Ctrl+Space turns
+    /// one row, and Ctrl+A selects each row. True: the list used the key.
+    pub fn mod_sessions(&mut self, key: &str, m: Modifiers, cx: &mut Context<Self>) -> bool {
+        let (main, other) = if cfg!(target_os = "macos") {
+            (m.platform, m.control)
+        } else {
+            (m.control, m.platform)
+        };
+        let Some(s) = self.settings.as_mut() else {
+            return false;
+        };
+        let on_rows = s.tab == Tab::Sessions && s.stops.at() == At::Stop(ROWS.to_owned());
+        // Ctrl+Shift with an arrow is the app's list key: Settings steps its pages.
+        if !on_rows || m.alt || other || main == m.shift {
+            return false;
+        }
+        let s = &mut s.sessions;
+        let order = s.order.borrow().clone();
+        if order.is_empty() {
+            return false;
+        }
+        let at = s
+            .cur
+            .as_ref()
+            .and_then(|c| order.iter().position(|x| x == c))
+            .unwrap_or(0);
+        let to = match key {
+            "a" if main => {
+                s.sel = order.iter().cloned().collect();
+                cx.notify();
+                return true;
+            }
+            "down" => (at + 1).min(order.len() - 1),
+            "up" => at.saturating_sub(1),
+            "home" => 0,
+            "end" => order.len() - 1,
+            "space" => at,
+            _ => return false,
+        };
+        let id = order[to].clone();
+        if key == "space" {
+            s.pick(&order, &id, main, m.shift);
+        } else if m.shift {
+            s.pick(&order, &id, false, true);
+        }
+        s.cur = Some(id);
         cx.notify();
         true
     }

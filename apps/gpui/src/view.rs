@@ -1808,6 +1808,15 @@ impl Render for Workspace {
             .text_size(px(13.))
             .font_family("Inter")
             .track_focus(&self.focus)
+            .key_context(crate::input::CONTEXT)
+            .on_action(cx.listener(|this, _: &crate::input::TabKey, window, cx| {
+                this.tab_key(false, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &crate::input::TabBackKey, window, cx| {
+                    this.tab_key(true, window, cx)
+                }),
+            )
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
                 if e.dragging() && this.color_drag > 0 {

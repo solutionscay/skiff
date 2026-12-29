@@ -131,16 +131,12 @@ impl Workspace {
             .find(|p| p.name == name)
     }
 
-    /// The project of the highlighted row, else the selected project.
+    /// The project of the highlighted row, else the selected project, as
+    /// `currentProject` gives it: a session's row has its project selected.
     pub fn key_project(&self) -> Option<String> {
-        let row = self.current.as_deref()?;
-        if let Some(name) = row.strip_prefix("project:") {
-            return Some(name.to_owned());
-        }
-        self.projects
-            .iter()
-            .find(|p| p.worktrees.iter().any(|w| w.path == Path::new(row)))
-            .map(|p| p.name.clone())
+        self.current
+            .as_deref()
+            .and_then(|row| self.row_project(row))
             .or_else(|| self.selected_project.clone())
     }
 
