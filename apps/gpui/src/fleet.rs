@@ -282,9 +282,12 @@ impl Workspace {
         })
     }
 
-    /// Shows the Skipper of a project name or `fleet:<name>`, or starts it as
-    /// `skiff skipper` does. A fleet Skipper takes its project Skippers over.
-    pub fn start_skipper(&mut self, scope: &str) {
+    /// Shows the Skipper of a project name or `fleet:<name>`, or starts it.
+    /// A fleet Skipper takes over the project Skippers of its fleet: the
+    /// person sees which ones, with their open work, and confirms first.
+    /// With nothing to take over, it asks nothing. A preview that fails
+    /// starts nothing.
+    pub fn start_skipper(&mut self, scope: &str, cx: &mut Context<Self>) {
         if let Some(i) = self.skipper_of(scope) {
             let id = self.screens[i].info.id.clone();
             self.show_session(&id);
@@ -294,7 +297,47 @@ impl Workspace {
         if self.live() || self.skipper_wanted.as_deref() == Some(scope) {
             return;
         }
-        let Some(skiff) = std::env::current_exe()
+        let Some(fleet) = scope.strip_prefix("fleet:").map(str::to_owned) else {
+            return self.run_skipper(scope);
+        };
+        if skiff_client::skipper::too_old_for_fleet(&self.connection.version) {
+            self.error = Some(format!(
+                "skiffd {} cannot start a fleet Skipper. Update Skiff first",
+                self.connection.version
+            ));
+            return;
+        }
+        let (scope, name) = (scope.to_owned(), fleet.clone());
+        self.bg_client(
+            cx,
+            move |client| async move {
+                skiff_client::fleet::preview(&client, &fleet, None)
+                    .await
+                    .map(|taken| skiff_client::fleet::summary(&taken))
+                    .map_err(|e| format!("{e:#}"))
+            },
+            move |this, preview: Result<String, String>, _| match preview {
+                Err(e) => this.error = Some(e),
+                Ok(taken) if taken.is_empty() => this.run_skipper(&scope),
+                Ok(taken) => {
+                    this.confirm = Some(Confirm {
+                        title: format!("Start the {name} Skipper?"),
+                        body: taken,
+                        action: "Start fleet Skipper".into(),
+                        act: Act::SkipperRun(scope),
+                    });
+                }
+            },
+        );
+    }
+
+    /// Starts the Skipper as `skiff skipper` does, with the `skiff` command
+    /// beside this program. For a fleet, the person confirmed the takeover.
+    fn run_skipper(&mut self, scope: &str) {
+        if self.live() || self.skipper_of(scope).is_some() {
+            return;
+        }
+        let Some(cli) = std::env::current_exe()
             .ok()
             .and_then(|exe| Some(exe.parent()?.join("skiff")))
             .filter(|p| p.is_file())
@@ -302,30 +345,125 @@ impl Workspace {
             self.error = Some("The skiff command is not beside this program".into());
             return;
         };
-        let args: Vec<String> = match scope.strip_prefix("fleet:") {
-            Some(fleet) => vec![
-                "skipper".into(),
-                "--fleet".into(),
-                fleet.into(),
-                "--yes".into(),
-            ],
-            None => vec!["skipper".into(), "--project".into(), scope.into()],
-        };
         self.skipper_wanted = Some(scope.to_owned());
         let errors = self.errors.clone();
+        let scope = scope.to_owned();
         std::thread::spawn(move || {
-            let out = std::process::Command::new(skiff)
-                .args(args)
-                .arg("--no-attach")
-                .stdin(std::process::Stdio::null())
-                .output();
-            let failed = match out {
-                Ok(o) if o.status.success() => return,
-                Ok(o) => String::from_utf8_lossy(&o.stderr).trim().to_owned(),
-                Err(e) => e.to_string(),
+            let socket = skiff_core::state::socket();
+            let started = match scope.strip_prefix("fleet:") {
+                Some(fleet) => skiff_client::skipper::start_fleet(&socket, &cli, fleet),
+                None => skiff_client::skipper::start_project(&socket, &cli, &scope),
             };
-            let _ = errors.try_send(failed);
+            if let Err(e) = started {
+                let _ = errors.try_send(format!("{e:#}"));
+            }
         });
+    }
+
+    /// Add to fleet… and Move to fleet…: the project goes to `fleet`. When
+    /// the fleet's Skipper runs and the project has one, the fleet Skipper
+    /// takes it over: one confirm names it first. A cancel or a failed
+    /// preview changes nothing.
+    pub fn join_fleet(&mut self, project: String, fleet: String, cx: &mut Context<Self>) {
+        let takes = !fleet.is_empty()
+            && self.skipper_of(&format!("fleet:{fleet}")).is_some()
+            && self.skipper_of(&project).is_some();
+        if !takes {
+            return self.project_edit(cx, move || {
+                skiff_core::config::set_project_fleet(&project, &fleet)
+            });
+        }
+        let (to, join) = (fleet.clone(), project.clone());
+        self.bg_client(
+            cx,
+            move |client| async move {
+                skiff_client::fleet::preview(&client, &to, Some(&join))
+                    .await
+                    .map(|taken| skiff_client::fleet::summary(&taken))
+                    .map_err(|e| format!("{e:#}"))
+            },
+            move |this, preview: Result<String, String>, cx| match preview {
+                Err(e) => this.error = Some(e),
+                Ok(taken) if taken.is_empty() => this.project_edit(cx, move || {
+                    skiff_core::config::set_project_fleet(&project, &fleet)
+                }),
+                Ok(taken) => {
+                    this.confirm = Some(Confirm {
+                        title: format!("Add {project} to {fleet}?"),
+                        body: taken,
+                        action: "Add to fleet".into(),
+                        act: Act::JoinFleet(project, fleet),
+                    });
+                }
+            },
+        );
+    }
+
+    /// The takeover the person confirmed: the fleet Skipper takes the
+    /// project's Skipper over, and the project joins the fleet.
+    fn take_over(&mut self, project: String, fleet: String, cx: &mut Context<Self>) {
+        if self.live() {
+            return;
+        }
+        let scope = format!("fleet:{fleet}");
+        self.bg_client(
+            cx,
+            move |client| async move {
+                let socket = skiff_core::state::socket();
+                skiff_client::fleet::takeover(&client, &socket, &fleet, Some(&project), true)
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| format!("{e:#}"))
+            },
+            move |this, done: Result<(), String>, _| {
+                match done {
+                    Err(e) => this.error = Some(e),
+                    Ok(()) => {
+                        if let Some(i) = this.skipper_of(&scope) {
+                            let id = this.screens[i].info.id.clone();
+                            this.show_session(&id);
+                        }
+                    }
+                }
+                this.send(crate::daemon::Command::Projects);
+            },
+        );
+    }
+
+    /// Rename fleet…: the fleet's ledger rows, its Skipper's folder, mark
+    /// and name, and its projects take the new name in one move. A refusal
+    /// stays in the dialog.
+    pub fn rename_fleet(&mut self, old: String, new: String, cx: &mut Context<Self>) {
+        let (from, to) = (old.clone(), new.trim().to_owned());
+        let name = to.clone();
+        self.bg_client(
+            cx,
+            move |client| async move {
+                skiff_client::fleet::rename(&client, &from, &to)
+                    .await
+                    .map_err(|e| format!("{e:#}"))
+            },
+            move |this, done: Result<(), String>, _| match done {
+                Err(e) => {
+                    if let Some(p) = &mut this.prompt {
+                        p.busy = false;
+                        p.error = Some(e);
+                    }
+                }
+                Ok(()) => {
+                    this.close_prompt();
+                    // A renamed fleet keeps its choices.
+                    if this.fleet_hidden(&old) {
+                        this.set_fleet_hidden(&old, false);
+                        this.set_fleet_hidden(&name, true);
+                    }
+                    if this.folds.remove(&section_key(Some(&old))) {
+                        this.folds.insert(section_key(Some(&name)));
+                    }
+                    this.send(crate::daemon::Command::Projects);
+                }
+            },
+        );
     }
 
     fn ask_stop_skipper(&mut self, scope: &str) {
@@ -444,22 +582,14 @@ impl Workspace {
         });
     }
 
-    /// Every project of `fleet` goes to the fleet `to`. Empty: back under Projects.
-    pub fn move_fleet(&mut self, fleet: &str, to: String, cx: &mut Context<Self>) {
+    /// Remove fleet: every project of `fleet` goes back under Projects.
+    fn dissolve_fleet(&mut self, fleet: &str, cx: &mut Context<Self>) {
         let members = self.fleet_members(fleet);
-        if self.fleet_hidden(fleet) {
-            // A renamed fleet keeps its choice.
-            self.set_fleet_hidden(fleet, false);
-            if !to.is_empty() {
-                self.set_fleet_hidden(&to, true);
-            }
-        }
-        if self.folds.remove(&section_key(Some(fleet))) && !to.is_empty() {
-            self.folds.insert(section_key(Some(&to)));
-        }
+        self.set_fleet_hidden(fleet, false);
+        self.folds.remove(&section_key(Some(fleet)));
         self.project_edit(cx, move || {
             for project in &members {
-                skiff_core::config::set_project_fleet(project, &to)?;
+                skiff_core::config::set_project_fleet(project, "")?;
             }
             Ok(())
         });
@@ -497,9 +627,11 @@ impl Workspace {
                     let id = self.screens[i].info.id.clone();
                     self.send(crate::daemon::Command::Kill(vec![id]));
                 }
-                self.move_fleet(&fleet, String::new(), cx);
+                self.dissolve_fleet(&fleet, cx);
             }
-            Act::SkipperStart(scope) => self.start_skipper(&scope),
+            Act::SkipperStart(scope) => self.start_skipper(&scope, cx),
+            Act::SkipperRun(scope) => self.run_skipper(&scope),
+            Act::JoinFleet(project, fleet) => self.take_over(project, fleet, cx),
             Act::SkipperStopAsk(scope) => self.ask_stop_skipper(&scope),
             other => return Some(other),
         }

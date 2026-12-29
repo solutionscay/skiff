@@ -1203,7 +1203,29 @@ impl Workspace {
             return;
         };
         match menu {
-            Menu::Launch { cwd, split, .. } => {
+            Menu::Launch {
+                cwd,
+                split,
+                project,
+                ..
+            } => {
+                // The Skipper stands first in a project's start choices.
+                let lead = project
+                    .as_deref()
+                    .filter(|_| split.is_none())
+                    .and_then(|p| self.skipper_start_item(p));
+                let index = match (lead, index) {
+                    (Some(item), 0) => {
+                        if !item.disabled
+                            && let crate::ui::Act::SkipperStart(scope) = item.act
+                        {
+                            self.start_skipper(&scope, cx);
+                        }
+                        return;
+                    }
+                    (Some(_), n) => n - 1,
+                    (None, n) => n,
+                };
                 let choice = self.launch_choices().get(index).map(|c| c.cloned());
                 if let Some(agent) = choice {
                     self.start(cwd, agent, split);
@@ -1221,7 +1243,13 @@ impl Workspace {
 
     pub fn menu_len(&self) -> usize {
         match &self.menu {
-            Some((Menu::Launch { .. }, ..)) => self.launch_choices().len(),
+            Some((Menu::Launch { project, split, .. }, ..)) => {
+                let lead = project
+                    .as_deref()
+                    .filter(|_| split.is_none())
+                    .and_then(|p| self.skipper_start_item(p));
+                self.launch_choices().len() + usize::from(lead.is_some())
+            }
             Some((Menu::AddProject, ..)) => self.inventory.len() + 1,
             None => 0,
         }

@@ -218,16 +218,16 @@ impl Workspace {
             Ask::Fleet(project) => {
                 let project = project.clone();
                 self.close_prompt();
-                self.project_edit(cx, move || {
-                    skiff_core::config::set_project_fleet(&project, value.trim())
-                });
+                self.join_fleet(project, value.trim().to_owned(), cx);
             }
             Ask::RenameFleet(old) => {
                 let old = old.clone();
-                self.close_prompt();
-                if value != old {
-                    self.move_fleet(&old, value, cx);
+                if value.trim() == old {
+                    return self.close_prompt();
                 }
+                p.busy = true;
+                p.error = None;
+                self.rename_fleet(old, value, cx);
             }
             Ask::Initials(project) => {
                 let project = project.clone();

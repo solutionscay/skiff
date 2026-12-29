@@ -157,7 +157,14 @@ impl Workspace {
         let mut entries = Vec::new();
         // The project's Skipper leads the menu: open it, or start it.
         let carried = bare && !off;
-        entries.extend(self.skipper_start_item(&name).map(Entry::Item));
+        // With the start choices, the Skipper takes the first digit.
+        let lead = self.skipper_start_item(&name).map(|i| Item {
+            hint: if carried { "1".into() } else { String::new() },
+            key: carried.then_some("1"),
+            ..i
+        });
+        let first = usize::from(carried && lead.is_some());
+        entries.extend(lead.map(Entry::Item));
         if !carried {
             entries.extend(self.skipper_stop_item(&name).map(Entry::Item));
             entries.push(Entry::Sep);
@@ -166,7 +173,7 @@ impl Workspace {
         // More: pick the worktree first.
         if let (true, false, Some(w)) = (bare, off, wts.first()) {
             let cwd = w.path.clone();
-            entries.extend(self.launch_items(|i| Act::StartAt(cwd.clone(), i), false));
+            entries.extend(self.launch_items(first, |i| Act::StartAt(cwd.clone(), i), false));
             entries.push(Entry::Item(item(
                 "code-group",
                 "New group",

@@ -110,6 +110,10 @@ pub enum Act {
     FleetRemove(String),
     /// Show or start the Skipper of a project name or `fleet:<name>`, and stop it after a confirm.
     SkipperStart(String),
+    /// Start it now: the person saw what it takes over, and confirmed.
+    SkipperRun(String),
+    /// Put the project in the fleet with the takeover the person confirmed.
+    JoinFleet(String, String),
     SkipperStopAsk(String),
     /// The project's background image: pick a file, set none, and its opacity.
     BackgroundChoose(String),
@@ -358,8 +362,14 @@ impl Workspace {
         }
     }
 
-    /// Shell, then the enabled agents, with their digits.
-    pub(crate) fn launch_items(&self, act: impl Fn(usize) -> Act, disabled: bool) -> Vec<Entry> {
+    /// Shell, then the enabled agents, with their digits. `first`: the place
+    /// of Shell, 1 when the Skipper stands before it.
+    pub(crate) fn launch_items(
+        &self,
+        first: usize,
+        act: impl Fn(usize) -> Act,
+        disabled: bool,
+    ) -> Vec<Entry> {
         const DIGITS: [&str; 9] = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
         self.launch_choices()
             .into_iter()
@@ -374,8 +384,12 @@ impl Workspace {
                     glyph: true,
                     flip: false,
                     label,
-                    hint: DIGITS.get(i).copied().unwrap_or_default().to_owned(),
-                    key: DIGITS.get(i).copied(),
+                    hint: DIGITS
+                        .get(i + first)
+                        .copied()
+                        .unwrap_or_default()
+                        .to_owned(),
+                    key: DIGITS.get(i + first).copied(),
                     danger: false,
                     disabled,
                     act: act(i),
@@ -554,7 +568,7 @@ impl Workspace {
         };
         let own = id.to_owned();
         let mut entries = vec![Entry::Head(format!("NEW IN {}", place.to_uppercase()))];
-        entries.extend(self.launch_items(|n| Act::SplitStart(own.clone(), dir, n), self.live()));
+        entries.extend(self.launch_items(0, |n| Act::SplitStart(own.clone(), dir, n), self.live()));
         let title = if dir == SplitDir::Row {
             "Add pane right:"
         } else {
@@ -613,7 +627,11 @@ impl Workspace {
         let full = crate::first_slot(&g.layout).is_none() && filled >= 4;
         let own = g.id.clone();
         let mut entries = vec![Entry::Head(format!("NEW IN {}", place.to_uppercase()))];
-        entries.extend(self.launch_items(|n| Act::GroupStart(own.clone(), n), full || self.live()));
+        entries.extend(self.launch_items(
+            0,
+            |n| Act::GroupStart(own.clone(), n),
+            full || self.live(),
+        ));
         entries.push(Entry::Head("GROUP".into()));
         entries.push(Entry::Item(Item {
             disabled: self.live(),
@@ -1292,6 +1310,8 @@ impl Workspace {
     pub fn confirm_view(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let t = self.tokens;
         let c = self.confirm.as_ref()?;
+        // A takeover's confirm starts something: its button is the main one, not the red one.
+        let go = matches!(c.act, Act::SkipperRun(..) | Act::JoinFleet(..));
         let button = |id: &'static str| {
             div()
                 .id(id)
@@ -1385,11 +1405,15 @@ impl Workspace {
                                 )
                                 .child(
                                     button("confirm-act")
-                                        .bg(rgb(t.danger))
-                                        .hover(|s| {
-                                            s.bg(rgb(crate::theme::mix(t.danger, 0xffffff, 0.1)))
+                                        .bg(rgb(if go { t.text } else { t.danger }))
+                                        .hover(move |s| {
+                                            s.bg(rgb(if go {
+                                                crate::theme::mix(t.text, t.bg, 0.14)
+                                            } else {
+                                                crate::theme::mix(t.danger, 0xffffff, 0.1)
+                                            }))
                                         })
-                                        .text_color(rgb(t.danger_text))
+                                        .text_color(rgb(if go { t.bg } else { t.danger_text }))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .child(c.action.clone())
                                         .on_click(cx.listener(|this, _, window, cx| {

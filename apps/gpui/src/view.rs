@@ -1348,8 +1348,27 @@ impl Workspace {
             self.project_color(project.and_then(|n| self.projects.iter().find(|p| p.name == n)));
         let mut rows: Vec<(String, Option<AnyElement>, String, String)> = Vec::new();
         match menu {
-            Menu::Launch { .. } => {
+            Menu::Launch { project, split, .. } => {
+                // The project's Skipper stands first and takes the first digit.
+                let lead = project
+                    .as_deref()
+                    .filter(|_| split.is_none())
+                    .and_then(|p| self.skipper_start_item(p));
+                let first = usize::from(lead.is_some());
+                if let Some(item) = lead {
+                    let icon = svg()
+                        .path(icons::path("tools-sparkles"))
+                        .size(px(14.))
+                        .text_color(rgb(t.text_2));
+                    rows.push((
+                        "1".into(),
+                        Some(icon.into_any_element()),
+                        item.label,
+                        String::new(),
+                    ));
+                }
                 for (i, c) in self.launch_choices().into_iter().enumerate() {
+                    let i = i + first;
                     let (kind, name, hint) = match c {
                         None => ("shell", "Shell".to_owned(), String::new()),
                         Some(a) => (
