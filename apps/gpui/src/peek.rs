@@ -122,21 +122,22 @@ struct Launch {
     render: bool,
 }
 
-/// This client's id on the peek sessions it starts. It is the same in each
-/// run, so the tools of the last run are still its own.
+/// Connections, retries and tools must agree even if local.toml is unavailable
+/// or changes while this process runs.
 pub fn owner_id() -> String {
-    if let Some(id) = crate::store::get("peek_owner") {
-        return id;
-    }
-    let id = format!(
+    static OWNER: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| crate::store::peek_owner(new_owner_id));
+    OWNER.clone()
+}
+
+fn new_owner_id() -> String {
+    format!(
         "gpui-{}-{:x}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos())
-    );
-    crate::store::set("peek_owner", Some(&id));
-    id
+    )
 }
 
 /// The file tools the last run left running: request to session and program.

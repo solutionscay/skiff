@@ -2,13 +2,16 @@
 //! it in its web view's local storage: the agent name lists, the side
 //! panel's view, the avatar finish. One TOML file in the client's own state
 //! folder. It is no Skiff setting: no daemon and no Host reads it.
-use std::{fs, io::ErrorKind, path::PathBuf};
+use std::{fs, io::ErrorKind, os::unix::fs::DirBuilderExt, path::PathBuf};
 
 use anyhow::{Context, Result};
 use toml_edit::DocumentMut;
 
 fn file() -> Result<PathBuf> {
-    let dir = dirs::state_dir().or_else(dirs::data_local_dir).context("no state folder")?;
+    // Match launch::prepare on Linux and use Application Support on macOS.
+    let dir = dirs::state_dir()
+        .or_else(dirs::data_local_dir)
+        .context("no state folder")?;
     Ok(dir.join("skiff-gpui").join("local.toml"))
 }
 
@@ -42,11 +45,34 @@ pub fn try_set(key: &str, value: Option<&str>) -> Result<()> {
     update(key, |_| Ok(value.map(str::to_owned)))
 }
 
+/// A read-only store can still supply an owner. On first use, check again
+/// under the preference lock in case another window saved its ID first.
+pub fn peek_owner(generate: impl FnOnce() -> String) -> String {
+    const KEY: &str = "peek_owner";
+    if let Some(id) = get(KEY).filter(|id| !id.trim().is_empty()) {
+        return id;
+    }
+    let mut id = generate();
+    if let Err(e) = update(KEY, |old| {
+        if let Some(saved) = old.filter(|s| !s.trim().is_empty()) {
+            id = saved.to_owned();
+        }
+        Ok(Some(id.clone()))
+    }) {
+        eprintln!("skiff-gpui: save {KEY}: {e:#}");
+    }
+    id
+}
+
 /// Lock a stable sibling because write_atomic replaces the data file.
 /// Read after taking the lock, including for edits within a stored map.
 fn update(key: &str, change: impl FnOnce(Option<&str>) -> Result<Option<String>>) -> Result<()> {
     let path = file()?;
-    fs::create_dir_all(path.parent().context("no state folder")?)?;
+    // Live mode can create this folder before the private socket starts using it.
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path.parent().context("no state folder")?)?;
     let lock = fs::OpenOptions::new()
         .create(true)
         .truncate(false)
