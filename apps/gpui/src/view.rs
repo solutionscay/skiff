@@ -352,8 +352,6 @@ impl Workspace {
             .flex()
             .items_center()
             .gap(px(10.))
-            // The child of a Skipper split: its title opens the list of children.
-            .children(self.child_picker(&id, cx))
             .pl(px(16.))
             // On the glass, the terminal's ground shows behind the head.
             .when_some(self.head_fill(waiting, pane_bg), |d, fill| d.bg(fill))
@@ -372,6 +370,8 @@ impl Workspace {
                     .text_color(rgba_of(title_color, if done { 0.5 } else { 1. }))
                     .child(s.name()),
             )
+            // The child of a Skipper split: its title opens the list of children.
+            .children(self.child_picker(&id, cx))
             .child(
                 svg()
                     .path(icons::path(kind))
@@ -405,8 +405,6 @@ impl Workspace {
                         .bg(rgb(t.rule))
                         .child(
                             div()
-        // The Skipper split: the split button with its child count, on the Skipper's head.
-        head = head.children(self.split_button(&id, cx));
                                 .h_full()
                                 .w(relative(f32::from(n.min(100)) / 100.))
                                 .bg(rgb(t.working)),
@@ -425,6 +423,8 @@ impl Workspace {
                     cx.notify();
                 }
             }));
+        // The Skipper split: the split button with its child count, on the Skipper's head.
+        head = head.children(self.split_button(&id, cx));
         // The buttons show on the focused pane and on a hovered head. They sit flush.
         if multi {
             head = head.child(self.head_button(
@@ -698,10 +698,6 @@ impl Workspace {
             .active
             .as_ref()
             .and_then(|a| ids.iter().position(|x| x == a))
-        // The child of a Skipper split closes the split.
-        if self.ledger_close_pane(id) {
-            return;
-        }
         else {
             return;
         };
@@ -720,6 +716,10 @@ impl Workspace {
     /// `closePane`: take the session out of the group on screen. It keeps
     /// running and stays selected, alone.
     pub fn close_pane(&mut self, id: &str) {
+        // The child of a Skipper split closes the split.
+        if self.ledger_close_pane(id) {
+            return;
+        }
         if self.live() {
             return;
         }
@@ -997,10 +997,6 @@ impl Workspace {
                             })
                             .on_mouse_down(
                                 MouseButton::Left,
-        // The Skipper split keeps its own tree.
-        if self.ledger_drag_divider(&path, at, to) {
-            return;
-        }
                                 cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.divider = Some((own.clone(), at));
@@ -1019,6 +1015,10 @@ impl Workspace {
         let Some((path, at)) = self.divider.clone() else {
             return;
         };
+        // The Skipper split keeps its own tree.
+        if self.ledger_drag_divider(&path, at, to) {
+            return;
+        }
         let Some(gid) = self.group.clone() else {
             return;
         };

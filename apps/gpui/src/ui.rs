@@ -931,6 +931,7 @@ impl Workspace {
                 self.show_session(&id);
                 self.keys = Keys::Terminal;
             }
+            Act::Child(id) => self.show_child(&id, true),
             Act::Worktree(project, path) => {
                 self.selected_project = Some(project.clone());
                 self.folds.remove(&format!("project:{project}"));
@@ -941,7 +942,6 @@ impl Workspace {
                     format!("project:{project}")
                 });
                 self.keys = Keys::Tree;
-            Act::Child(id) => self.show_child(&id, true),
             }
             Act::Settings => self.open_settings(cx),
             Act::Shortcuts => self.open_info(crate::menubar::Info::Keys),

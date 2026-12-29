@@ -555,13 +555,13 @@ impl Workspace {
             memory: None,
             main_name: "Admiral".into(),
             skipper_word: "Skipper".into(),
+            ledger: ledger::Ledger::new(),
+            mission: mission::Mission::new(),
             hosts: hosts::State::new(launch),
         }
     }
 
     /// The daemon is the running Skiff's: this client only watches it.
-            ledger: ledger::Ledger::new(),
-            mission: mission::Mission::new(),
     pub fn live(&self) -> bool {
         self.mode == launch::Mode::Live
     }
