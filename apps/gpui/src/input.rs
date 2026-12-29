@@ -83,20 +83,7 @@ impl Workspace {
                 &set
             }
             crate::keys::Pressed::Free => {
-                let over = self.confirm.is_some()
-                    || self.bar.is_some()
-                    || self.ctx.is_some()
-                    || self.info.is_some()
-                    || self.images.is_some()
-                    || self.palette.is_some()
-                    || self.input_focus.is_some()
-                    || self.prompt.is_some()
-                    || self.color.is_some()
-                    || self.opacity.is_some()
-                    || self.editing.is_some()
-                    || self.theme_pick.is_some()
-                    || self.avatar.is_some()
-                    || self.settings.is_some();
+                let over = self.terminal_covered();
                 if !over && self.keys == Keys::Terminal {
                     self.terminal_key(&e.keystroke, cx);
                     cx.notify();

@@ -63,10 +63,8 @@ impl Owner {
 }
 
 impl Workspace {
-    fn terminal_target(&self, window: &Window) -> Option<String> {
-        if !self.foreground
-            || !self.focus.is_focused(window)
-            || self.hosts.down
+    pub(crate) fn terminal_covered(&self) -> bool {
+        self.renaming.is_some()
             || self.confirm.is_some()
             || self.ctx.is_some()
             || self.bar.is_some()
@@ -83,11 +81,18 @@ impl Workspace {
             || self.settings.is_some()
             || self.mission.open
             || self.find.is_some()
+    }
+
+    fn terminal_target(&self, window: &Window) -> Option<String> {
+        if !self.foreground
+            || !self.focus.is_focused(window)
+            || self.hosts.down
+            || self.terminal_covered()
         {
             return None;
         }
         match self.keys {
-            Keys::Terminal if self.peek.is_none() => self.active.clone(),
+            Keys::Terminal if !self.peek_on() => self.active.clone(),
             Keys::Peek => self.shown_tool().map(|i| self.tools[i].info.id.clone()),
             _ => None,
         }
@@ -148,18 +153,28 @@ impl Workspace {
             .owners
             .retain(|(r, id), _| *r == route && ids.contains(id));
         let mut retry = false;
+        let host = self
+            .connection
+            .identity
+            .as_ref()
+            .map_or(self.socket.as_str(), |x| x.as_str());
         for id in ids {
-            let host = self
-                .connection
-                .identity
-                .as_ref()
-                .map(|x| x.as_str().to_owned())
-                .unwrap_or_else(|| self.socket.clone());
-            let owner = self
-                .terminals
-                .owners
-                .entry((route, id.clone()))
-                .or_insert_with(|| Owner::new(&host, &id));
+            let entry = self.terminals.owners.entry((route, id.clone()));
+            let owner = entry.or_insert_with(|| {
+                // A pane shown again gets a new fit, even at its previous bounds.
+                if let Some(s) = self
+                    .screens
+                    .iter_mut()
+                    .chain(&mut self.tools)
+                    .find(|s| s.info.id == id)
+                {
+                    s.yielded = None;
+                    s.requested = None;
+                    s.pending_sizes.clear();
+                    s.retry_resize = false;
+                }
+                Owner::new(host, &id)
+            });
             owner.update(self.foreground);
             retry |= self.foreground && owner.front.is_none();
         }

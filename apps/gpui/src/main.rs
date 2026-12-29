@@ -337,6 +337,7 @@ impl Workspace {
             if this.foreground {
                 // Reclaim the visible grids once, even when their bounds did not change.
                 for screen in this.screens.iter_mut().chain(&mut this.tools) {
+                    screen.pending_sizes.clear();
                     screen.yielded = None;
                     screen.requested = None;
                 }
