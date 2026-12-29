@@ -23,7 +23,7 @@ use crate::{
     Workspace,
     inputs::Look,
     keys::label_of,
-    prompt::{HOST, stop},
+    prompt::{HOST, stop, stop_has_keys},
     theme::Tokens,
     tree::rgba_of,
 };
@@ -101,6 +101,7 @@ impl RenderOnce for Sheet {
             }
         };
         let escape = close(&self.view);
+        let enter = close(&self.view);
         let ground = close(&self.view);
         let top = px(self.top);
         Dialog::new(cx)
@@ -115,8 +116,13 @@ impl RenderOnce for Sheet {
                 escape(cx);
                 false
             })
-            // Enter on the panel does nothing. The Esc button takes its own.
-            .on_ok(|_, _, _| false)
+            // Dialog handles Enter before the focused button can take it.
+            .on_ok(move |_, window, cx| {
+                if stop_has_keys(CLOSE, window) {
+                    enter(cx);
+                }
+                false
+            })
             .backdrop(
                 DialogBackdrop::new().absolute().size_full().child(
                     // The scrim covers the page. What is under it takes no
@@ -332,6 +338,7 @@ impl Workspace {
             "enter" | "space" if self.info == Some(Info::Updates) => self.close_info(),
             // Tab stays in the sheet.
             "tab" if sheet && bare => self.dialog_tab(m.shift, window, cx),
+            "enter" if sheet && stop_has_keys(CLOSE, window) => self.close_info(),
             // Enter in the search does nothing.
             "enter" if sheet => {}
             _ => return false,
