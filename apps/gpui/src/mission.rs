@@ -835,15 +835,35 @@ impl Workspace {
         }
     }
 
+    /// A Skipper's watcher failed, as its tree row shows it in red: a
+    /// registered watcher reports a failure, or Admiral has had no watcher
+    /// for the tree's 5 s of grace.
+    fn watch_failed(&self, s: &SessionInfo) -> bool {
+        if s.state == SessionState::Done {
+            return false;
+        }
+        match &s.watch {
+            Some(w) => w.failure.is_some(),
+            None => {
+                s.coordinator
+                    && self.admiral_seen.as_ref().is_some_and(|(id, seen)| {
+                        *id == s.id && seen.elapsed() >= std::time::Duration::from_secs(5)
+                    })
+            }
+        }
+    }
+
     /// A Skipper's state word, as the Skippers list has it. The most urgent
-    /// wins. Waiting on N: its watcher runs, it is idle, and N of its ledger
-    /// tasks are sent or pending. `owner`: `grand`, or its scope.
+    /// wins: Needs you, Watcher failed, Working, Waiting on N, Done, Idle,
+    /// Agent exited. Waiting on N: its watcher runs, it is idle, and N of
+    /// its ledger tasks are sent or pending. `owner`: `grand`, or its scope.
     fn skipper_word(&self, s: &SessionInfo, owner: &str) -> (&'static str, String) {
         let exited = s.state == SessionState::Done || s.agent_exit.is_some();
         let watched = s.watch.as_ref().is_some_and(|w| w.failure.is_none());
         let waits = if exited || !watched { 0 } else { self.mission_waiting(owner) };
         match s.state {
             SessionState::Waiting => ("needs", "Needs you".into()),
+            _ if self.watch_failed(s) => ("watch-failed", "Watcher failed".into()),
             SessionState::Working => ("working", "Working".into()),
             _ if waits > 0 => ("waiting-on", format!("Waiting on {waits}")),
             _ if s.unread => ("done", "Done".into()),

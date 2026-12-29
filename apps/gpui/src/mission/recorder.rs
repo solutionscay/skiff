@@ -26,7 +26,7 @@ use std::{
     path::PathBuf,
     rc::Rc,
 };
-use tasks::{Mark, Tone};
+use tasks::{Mark, Phase, Tone, fit_words, outside};
 
 use gpui::{
     AnyElement, Bounds, Context, FontWeight, MouseButton, Pixels, ScrollEvent, ScrollHandle,
@@ -53,9 +53,157 @@ const NAME_W: f32 = 400.;
 const HEAD_H: f32 = 28.;
 const LANE_HEAD: f32 = 48.;
 const LANE_H: f32 = 22.;
-/// From a lane's foot to its state line, and a turn's height on it.
-const FOOT: f32 = 8.;
-const TURN: f32 = 3.;
+/// Under a Skipper lane's blocks: the room for its turns.
+const FOOT_ROOM: f32 = 11.;
+/// A block's side padding, the gap between its words, the result icon, and
+/// the least room for a cut name.
+const PAD: f32 = 8.;
+const GAP: f32 = 8.;
+const ICON: f32 = 14.;
+const NAME_LEAST: f32 = 60.;
+/// From this height on, a block has a second line.
+const TWO_LINES: f32 = 38.;
+/// The most characters of a wait's message.
+const MSG_MAX: usize = 120;
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/// "Nov 17, 14:05".
+fn date_time(ms: f64) -> String {
+    let (_, tm) = local(ms);
+    format!(
+        "{} {}, {}",
+        MONTHS[(tm.tm_mon as usize).min(11)],
+        tm.tm_mday,
+        super::clock_time(ms as u64)
+    )
+}
+
+/// A block's second line: when it started and ended, and how long it took,
+/// then how long alone for less room. A span over a local midnight takes dates.
+fn times_text(start: f64, end: Option<f64>, now: f64) -> [String; 2] {
+    let stop = end.unwrap_or(now);
+    let (a, b) = (local(start).1, local(stop).1);
+    let stamp = |ms: f64| {
+        if (a.tm_year, a.tm_yday) != (b.tm_year, b.tm_yday) {
+            date_time(ms)
+        } else {
+            super::clock_time(ms as u64)
+        }
+    };
+    let span = duration(stop - start);
+    let full = match end {
+        None => format!("since {} · {span}", stamp(start)),
+        Some(_) => format!("{} to {} · {span}", stamp(start), stamp(stop)),
+    };
+    [full, span]
+}
+
+/// Where row `i` of a lane's `n` rows of blocks stands: its top from the
+/// lane's top, and its height. A Skipper lane keeps its foot for its turns.
+fn row_at(worker: bool, lane_h: f32, n: usize, i: usize) -> (f32, f32) {
+    let n = n.max(1);
+    let pad = if worker { 1. } else { 2. };
+    let top = if worker { 0. } else { 3. };
+    let each = (lane_h - if worker { 0. } else { top + FOOT_ROOM }) / n as f32;
+    (
+        (top + i.min(n - 1) as f32 * each + pad).round(),
+        (each - 2. * pad).round(),
+    )
+}
+
+/// A lane's height: a worker's rows, or a head with a row of blocks and 24px for each more.
+fn lane_height(kind: LaneKind, rows: usize) -> f32 {
+    let rows = rows.max(1) as f32;
+    match kind {
+        LaneKind::Worker => LANE_H * rows,
+        LaneKind::Admiral | LaneKind::Fleet => 56. + 24. * (rows - 1.),
+        _ => LANE_HEAD + 24. * (rows - 1.),
+    }
+}
+
+/// What the timeline paints as quads: a div for each is too many on a dense lane.
+#[derive(Clone, Copy)]
+enum Ink {
+    /// A filled box.
+    Fill,
+    /// A dashed line along the time axis: 4px on, 4px off.
+    Dash,
+    /// A dotted line down: 1px on, 1px off.
+    Dots,
+    /// A hatch at 135°: 2px lines, 3px apart.
+    Hatch,
+}
+
+/// One painted mark, in px from its canvas' top left.
+#[derive(Clone, Copy)]
+struct Paint {
+    ink: Ink,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    color: u32,
+}
+
+/// The marks, on a canvas that fills its parent.
+fn painted(jobs: Vec<Paint>) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let o = bounds.origin;
+            let mut quad = |x: f32, y: f32, w: f32, h: f32, color: u32| {
+                window.paint_quad(gpui::fill(
+                    Bounds::new(
+                        gpui::point(o.x + px(x), o.y + px(y)),
+                        gpui::size(px(w), px(h)),
+                    ),
+                    rgb(color),
+                ));
+            };
+            for p in &jobs {
+                if p.w <= 0. || p.h <= 0. {
+                    continue;
+                }
+                match p.ink {
+                    Ink::Fill => quad(p.x, p.y, p.w, p.h, p.color),
+                    Ink::Dash => {
+                        let mut at = 0.;
+                        while at < p.w {
+                            quad(p.x + at, p.y, (p.w - at).min(4.), p.h, p.color);
+                            at += 8.;
+                        }
+                    }
+                    Ink::Dots => {
+                        let mut at = 0.;
+                        while at < p.h {
+                            quad(p.x, p.y + at, p.w, 1., p.color);
+                            at += 2.;
+                        }
+                    }
+                    Ink::Hatch => {
+                        // Each px row holds 3px of a line in every 7px, one px to the left of the row above.
+                        let mut row = 0.;
+                        while row < p.h {
+                            let mut at = -((row as i32 % 7) as f32);
+                            while at < p.w {
+                                let (a, b) = (at.max(0.), (at + 3.).min(p.w));
+                                if b > a {
+                                    quad(p.x + a, p.y + row, b - a, (p.h - row).min(1.), p.color);
+                                }
+                                at += 7.;
+                            }
+                            row += 1.;
+                        }
+                    }
+                }
+            }
+        },
+    )
+    .absolute()
+    .size_full()
+}
 /// The most transitions one read keeps: the newest stay.
 const READ_MAX: usize = 40_000;
 
@@ -187,9 +335,6 @@ fn local(ms: f64) -> (f64, libc::tm) {
 /// A tick's words: the time, with seconds on a step under a minute, and the date on a day's first tick.
 fn axis_label(at: f64, step: f64, first: bool) -> String {
     let (_, tm) = local(at);
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
     let date = format!("{} {}", MONTHS[(tm.tm_mon as usize).min(11)], tm.tm_mday);
     if step >= DAY || (tm.tm_hour == 0 && tm.tm_min == 0 && tm.tm_sec == 0) {
         return date;
@@ -228,11 +373,14 @@ struct Pt {
     /// `None`: the exit.
     state: Option<St>,
     cause: Option<String>,
+    /// A reported wait's kind: `permission`, `question` or `auth`.
+    kind: Option<String>,
     msg: Option<String>,
 }
 
+/// The same state, cause and kind: a new message alone is no change, as in the log.
 fn same(a: &Pt, b: &Pt) -> bool {
-    a.state == b.state && a.cause == b.cause
+    a.state == b.state && a.cause == b.cause && a.kind == b.kind
 }
 
 /// One session on a lane: from its start to its exit, or to now while it runs.
@@ -296,6 +444,7 @@ struct LogRow {
     at: f64,
     state: String,
     cause: Option<String>,
+    kind: Option<String>,
     msg: Option<String>,
 }
 
@@ -309,12 +458,77 @@ pub struct Log {
     days: f64,
     tasks: Vec<Row>,
     results: HashSet<String>,
+    /// How many times the ledger sent each task's text into a pane, by uid.
+    sends: HashMap<String, u32>,
+    /// Each change of a task's state that the Host's event log keeps,
+    /// oldest first, by uid: the time and the state from then on.
+    changes: HashMap<String, Vec<(f64, String)>>,
+    /// The time from which the event log keeps changes. `None`: no task has its history.
+    changes_from: Option<f64>,
+}
+
+/// How long the read of the event log may take. Without it the tasks come
+/// with no history.
+const CHANGES_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+/// The most pages of events one read takes.
+const CHANGES_PAGES: usize = 40;
+
+/// The state changes of `uids` from this computer's event log, as the
+/// Host's `session_log` gives them for a remote Host, and the time of the
+/// oldest event the log keeps. A task has changes only when the log holds
+/// its first write. `None`: no event log, no answer in time, or more events
+/// than one read takes.
+async fn task_changes(uids: Vec<String>) -> Option<(HashMap<String, Vec<(f64, String)>>, f64)> {
+    if uids.is_empty() {
+        return None;
+    }
+    let read = async {
+        let client = skiff_client::Client::connect(&skiff_core::state::socket())
+            .await
+            .ok()?;
+        if !client.has_events().await.ok()? {
+            return None;
+        }
+        let mut changes: HashMap<String, Vec<(f64, String)>> = HashMap::new();
+        let mut after = 0;
+        for _ in 0..CHANGES_PAGES {
+            let page = client.events_read(after, None, uids.clone()).await.ok()?;
+            for e in &page.events {
+                if e.kind != skiff_core::events::TASK_CHANGED {
+                    continue;
+                }
+                let (Some(uid), Some(state)) = (e.task.as_deref(), e.data["after"]["state"].as_str())
+                else {
+                    continue;
+                };
+                let before = &e.data["before"];
+                if before.is_null() {
+                    changes.insert(uid.to_owned(), vec![(e.at as f64, state.to_owned())]);
+                } else if before["state"].as_str() != Some(state)
+                    && let Some(list) = changes.get_mut(uid)
+                {
+                    list.push((e.at as f64, state.to_owned()));
+                }
+            }
+            match page.events.last() {
+                Some(last) => after = last.seq,
+                None => return (page.oldest_at > 0).then(|| (changes, page.oldest_at as f64)),
+            }
+        }
+        None
+    };
+    tokio::time::timeout(CHANGES_TIMEOUT, read).await.ok().flatten()
 }
 
 /// Reads skiffd's session log for `[from, to]`: the sessions that overlap
 /// it, each transition in it, and each session's last one before it.
 /// `Ok(None)`: this skiffd keeps no log.
-fn read_log(file: PathBuf, from: f64, to: f64) -> Result<Option<Log>, String> {
+fn read_log(
+    file: PathBuf,
+    from: f64,
+    to: f64,
+    rt: tokio::runtime::Handle,
+) -> Result<Option<Log>, String> {
     if !file.is_file() {
         return Ok(None);
     }
@@ -353,12 +567,13 @@ fn read_log(file: PathBuf, from: f64, to: f64) -> Result<Option<Log>, String> {
             state: r.get(2)?,
             cause: r.get(3)?,
             msg: r.get(4)?,
+            kind: r.get(5)?,
         })
     };
     // The newest rows of the window, then oldest first.
     let mut q = db
         .prepare(&format!(
-            "SELECT session, at, state, coalesce(kind,cause), msg FROM transitions \
+            "SELECT session, at, state, cause, msg, kind FROM transitions \
              WHERE at >= ?1 AND at <= ?2 ORDER BY at DESC LIMIT {READ_MAX}"
         ))
         .map_err(fail)?;
@@ -371,7 +586,7 @@ fn read_log(file: PathBuf, from: f64, to: f64) -> Result<Option<Log>, String> {
     // Each session's state at the window's start: its last row before it.
     let mut q = db
         .prepare(
-            "SELECT session, at, state, coalesce(kind,cause), msg FROM transitions \
+            "SELECT session, at, state, cause, msg, kind FROM transitions \
              WHERE session = ?1 AND at < ?2 ORDER BY at DESC LIMIT 1",
         )
         .map_err(fail)?;
@@ -402,6 +617,13 @@ fn read_log(file: PathBuf, from: f64, to: f64) -> Result<Option<Log>, String> {
         })
         .map(|r| r.uid.clone())
         .collect();
+    // The tasks' history: a task with none is one plain block.
+    let sends = ledger::send_counts(&ledger_path).unwrap_or_default();
+    let uids = tasks.iter().map(|r| r.uid.clone()).collect();
+    let (changes, changes_from) = match rt.block_on(task_changes(uids)) {
+        Some((changes, from)) => (changes, Some(from)),
+        None => (HashMap::new(), None),
+    };
     Ok(Some(Log {
         from,
         to,
@@ -410,6 +632,9 @@ fn read_log(file: PathBuf, from: f64, to: f64) -> Result<Option<Log>, String> {
         days,
         tasks,
         results,
+        sends,
+        changes,
+        changes_from,
     }))
 }
 
@@ -632,8 +857,23 @@ impl HostLanes {
     }
 }
 
-/// A remote Host's reply as a read of the log. Its ledger work is not read here.
+/// A remote Host's reply as a read of the log, with the ledger's work in
+/// it where the Host has the ledger. A result opens from the Host's Ledger
+/// rows, so the reply's own results are not kept.
 fn host_log(log: skiff_host_api::HostSessionLog, from: f64, to: f64) -> Log {
+    let rows = log.tasks.unwrap_or_default();
+    let sends = rows
+        .iter()
+        .filter_map(|r| Some((r.uid.clone(), r.sends?)))
+        .collect();
+    let changes = rows
+        .iter()
+        .filter(|r| !r.changes.is_empty())
+        .map(|r| {
+            let list = r.changes.iter().map(|c| (c.at as f64, c.state.clone())).collect();
+            (r.uid.clone(), list)
+        })
+        .collect();
     Log {
         from,
         to,
@@ -657,13 +897,17 @@ fn host_log(log: skiff_host_api::HostSessionLog, from: f64, to: f64) -> Log {
                 session: t.session,
                 at: t.at as f64,
                 state: t.state,
-                cause: t.kind.or(t.cause),
+                cause: t.cause,
+                kind: t.kind,
                 msg: t.msg,
             })
             .collect(),
         days: log.log_days.map_or(LOG_DAYS, f64::from),
-        tasks: Vec::new(),
+        tasks: rows.into_iter().map(crate::side::host_task).collect(),
         results: HashSet::new(),
+        sends,
+        changes,
+        changes_from: log.changes_from.map(|v| v as f64),
     }
 }
 
@@ -702,6 +946,11 @@ fn live_point(s: &SessionInfo, at: f64) -> Pt {
             }
             _ => None,
         },
+        kind: if state == Some(St::Waiting) && report {
+            s.program_status.as_ref().and_then(|p| p.kind.clone())
+        } else {
+            None
+        },
         msg: if state == Some(St::Waiting) && report {
             s.program_status.as_ref().and_then(|p| p.msg.clone())
         } else {
@@ -710,28 +959,80 @@ fn live_point(s: &SessionInfo, at: f64) -> Pt {
     }
 }
 
-/// A state span on a bar, in px from the window's start.
+/// A state span on a bar, in px from the window's start, with its time.
+#[derive(Clone)]
 struct Seg {
     x0: f32,
     x1: f32,
     state: St,
-    wait: Option<String>,
-    stalled: bool,
-    /// It runs to now.
-    now: bool,
+    from: f64,
+    to: f64,
+    cause: Option<String>,
+    kind: Option<String>,
+    msg: Option<String>,
 }
 
-/// A session's bar at the window's scale. `tw`: the timeline's width in px.
-/// The bar starts at the session's start and ends at its exit, else at now.
-/// A span narrower than 1 px merges into its neighbor; a wait keeps 2 px.
-fn bar_of(
-    r: &Run,
-    start: f64,
-    end: f64,
-    now: f64,
-    tw: f32,
-    least: f32,
-) -> Option<(f32, f32, Vec<Seg>)> {
+/// A wait's message on one line, cut.
+fn clean(msg: &str) -> String {
+    let line = msg.split_whitespace().collect::<Vec<_>>().join(" ");
+    line.chars().take(MSG_MAX).collect()
+}
+
+impl Seg {
+    fn stalled(&self) -> bool {
+        self.state == St::Working && self.cause.as_deref() == Some("stalled")
+    }
+
+    /// A wait's words: "permission: Bash …", "question", or the cause of a screen wait.
+    fn wait_text(&self) -> String {
+        if let Some(kind) = &self.kind {
+            let msg = self.msg.as_deref().map(clean).filter(|m| !m.is_empty());
+            return match msg {
+                Some(msg) => format!("{kind}: {msg}"),
+                None => kind.clone(),
+            };
+        }
+        match self.cause.as_deref() {
+            Some(cause @ ("prompt" | "title" | "bell")) => cause.to_owned(),
+            _ => "waiting".into(),
+        }
+    }
+
+    /// What a wait asked, for the words in it.
+    fn wait_what(&self) -> String {
+        match (&self.kind, self.msg.as_deref().filter(|m| !m.is_empty())) {
+            (Some(_), Some(msg)) => clean(msg),
+            _ => self.wait_text(),
+        }
+    }
+
+    /// A wait's tooltip: what it asked, when it began and how long it took.
+    fn wait_title(&self) -> String {
+        format!(
+            "{} · {} · {}",
+            self.wait_text(),
+            super::clock_time(self.from as u64),
+            duration(self.to - self.from)
+        )
+    }
+}
+
+/// Which state wins a merge: waiting over working over idle over shell.
+fn rank(s: St) -> u8 {
+    match s {
+        St::Shell => 0,
+        St::Idle => 1,
+        St::Working => 2,
+        St::Waiting => 3,
+    }
+}
+
+/// A session's bar at the window's scale: where it ends, and its spans.
+/// `tw`: the timeline's width in px. `least`: a bar's least width. The bar
+/// starts at the session's start and ends at its exit, else at now. A span
+/// narrower than 1 px merges into the stronger neighbor; a wait is never
+/// merged away and keeps 2 px. `None`: the session is not in the window.
+fn bar_of(r: &Run, start: f64, end: f64, now: f64, tw: f32, least: f32) -> Option<(f32, Vec<Seg>)> {
     let stop = r.end.unwrap_or(now);
     let k = f64::from(tw) / (end - start).max(1.);
     let x = |ms: f64| ((ms - start) * k) as f32;
@@ -749,17 +1050,11 @@ fn bar_of(
             x0: clip(x(a)),
             x1: clip(x(b)),
             state: p.and_then(|p| p.state).unwrap_or(St::Idle),
-            wait: p.filter(|p| p.state == Some(St::Waiting)).map(|p| {
-                let cause = p.cause.as_deref().unwrap_or("waiting");
-                let word = match (cause, p.msg.as_deref()) {
-                    ("report", msg) => msg.unwrap_or("waiting").to_owned(),
-                    (_, Some(msg)) => format!("{cause}: {msg}"),
-                    _ => cause.to_owned(),
-                };
-                format!("{}  {word}", duration(b - a))
-            }),
-            stalled: p.is_some_and(|p| p.cause.as_deref() == Some("stalled")),
-            now: r.end.is_none() && b >= stop,
+            from: a,
+            to: b,
+            cause: p.and_then(|p| p.cause.clone()),
+            kind: p.and_then(|p| p.kind.clone()),
+            msg: p.and_then(|p| p.msg.clone()),
         });
     };
     let pts = &r.points;
@@ -775,17 +1070,42 @@ fn bar_of(
         push(Some(p), a, pts.get(i + 1).map_or(stop, |n| n.at.min(stop)));
     }
     let mut segs: Vec<Seg> = Vec::new();
-    for s in raw {
+    for i in 0..raw.len() {
+        let s = raw[i].clone();
+        let next = raw.get(i + 1).map(|n| n.state);
+        if s.state != St::Waiting && s.x1 - s.x0 < 1. {
+            match (segs.last_mut(), next) {
+                (Some(prev), None) => prev.x1 = prev.x1.max(s.x1),
+                (Some(prev), Some(n)) if rank(prev.state) >= rank(n) => prev.x1 = prev.x1.max(s.x1),
+                (_, Some(_)) => raw[i + 1].x0 = raw[i + 1].x0.min(s.x0),
+                (None, None) => segs.push(s),
+            }
+            continue;
+        }
         match segs.last_mut() {
-            Some(prev) if s.state != St::Waiting && s.x1 - s.x0 < 1. => prev.x1 = prev.x1.max(s.x1),
             Some(prev)
-                if prev.state == s.state && prev.stalled == s.stalled && s.state != St::Waiting =>
+                if prev.state == s.state
+                    && prev.cause == s.cause
+                    && s.state != St::Waiting
+                    && prev.x1 >= s.x0 - 0.01 =>
             {
                 prev.x1 = s.x1;
-                prev.now = s.now;
+                prev.to = s.to;
             }
             _ => segs.push(s),
         }
+    }
+    if segs.is_empty() {
+        segs.push(Seg {
+            x0: clip(bx0),
+            x1: clip(bx1),
+            state: St::Idle,
+            from: r.start,
+            to: stop,
+            cause: None,
+            kind: None,
+            msg: None,
+        });
     }
     if let Some(last) = segs.last_mut() {
         last.x1 = last.x1.max(clip(bx1));
@@ -795,7 +1115,65 @@ fn bar_of(
             s.x1 = s.x1.max(s.x0 + 2.);
         }
     }
-    Some((clip(bx0), clip(bx1), segs))
+    Some((clip(bx1), segs))
+}
+
+/// A wait's words: how long it took, and what it asked where there is
+/// room. `width`: the wait's width. `tall`: what it asked has its own line.
+fn wait_words(s: &Seg, width: f32, tall: bool, ui_w: &dyn Fn(&str) -> f32) -> Option<gpui::Div> {
+    let room = width - 2. * PAD;
+    if room <= 0. {
+        return None;
+    }
+    let time = duration(s.to - s.from);
+    let tw = ui_w(&time);
+    if tw > room {
+        return None;
+    }
+    let what = s.wait_what();
+    let ww = ui_w(&what);
+    let ask = if tall {
+        room >= NAME_LEAST || ww <= room
+    } else {
+        room - tw - GAP >= ww.min(NAME_LEAST)
+    };
+    Some(
+        div()
+            .absolute()
+            .left(px(PAD))
+            .top_0()
+            .bottom(px(2.))
+            .max_w(px(room))
+            .flex()
+            .flex_col()
+            .justify_center()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_size(px(13.))
+            .font_weight(FontWeight::MEDIUM)
+            .line_height(px(17.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(GAP))
+                    .min_w_0()
+                    .child(div().flex_none().child(time))
+                    .when(ask && !tall, |d| {
+                        d.child(div().min_w_0().truncate().child(what.clone()))
+                    }),
+            )
+            .when(ask && tall, |d| {
+                d.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(FontWeight::NORMAL)
+                        .opacity(0.75)
+                        .child(what.clone()),
+                )
+            }),
+    )
 }
 
 impl Workspace {
@@ -882,6 +1260,7 @@ impl Workspace {
                 at: tr.at,
                 state: Some(state),
                 cause: tr.cause.clone(),
+                kind: tr.kind.clone(),
                 msg: tr.msg.clone(),
             });
         }
@@ -1282,9 +1661,10 @@ impl Workspace {
             match (self.remote(), self.connection.data.clone()) {
                 (false, _) => {
                     let file = skiff_core::state::session_log_path();
+                    let rt = self.rt.clone();
                     self.bg(
                         cx,
-                        move || read_log(file, from, to),
+                        move || read_log(file, from, to, rt),
                         move |this, got, _| this.recorder_got(opened, got),
                     );
                 }
@@ -1299,7 +1679,7 @@ impl Workspace {
                                 from.max(0.) as u64,
                                 to.max(0.) as u64,
                                 least as u64,
-                                false,
+                                true,
                             ))
                             .map(|log| Some(host_log(log, from, to)))
                             .map_err(|e| e.to_string())
@@ -1475,9 +1855,20 @@ impl Workspace {
             .gap(px(10.))
             .px(px(16.))
             .bg(rgb(t.head))
-            .border_t_1()
+            // A strong rule above it, a rule under it.
+            .relative()
+            .pt(px(1.))
             .border_b_1()
             .border_color(rgb(t.rule))
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top_0()
+                    .h(px(1.))
+                    .bg(rgb(t.rule_strong)),
+            )
             .text_color(rgb(t.text))
             .text_size(px(15.))
             .font_weight(FontWeight::SEMIBOLD)
@@ -1523,6 +1914,66 @@ impl Workspace {
             .enumerate()
             .map(|(i, l)| (l.key.as_str(), i))
             .collect();
+        let ui_w = |text: &str| text_w(window, text, 13., FontWeight::MEDIUM, false).ceil() + 1.;
+        // Each lane's rows of blocks, its height and its top among this Host's lanes.
+        let mut dims: Vec<(usize, f32, f32)> = Vec::new();
+        let mut top = 0.;
+        for l in &rec.lanes {
+            let rows = rec.rows(l, start, end, now);
+            let h = lane_height(l.kind, rows);
+            dims.push((rows, h, top));
+            top += h;
+        }
+        // The send ticks: a 1px line at the send, from the sender's turns to
+        // the task's block. Only where both lanes show. Sends closer than
+        // 6 px from one sender merge into one tick.
+        struct Tick {
+            x: f32,
+            from: usize,
+            y0: f32,
+            y1: f32,
+            pending: bool,
+        }
+        let mut ticks: Vec<Tick> = Vec::new();
+        for m in &rec.marks {
+            let Some(&a) = m.from.as_ref().and_then(|k| indices.get(k.as_str())) else {
+                continue;
+            };
+            let Some(&b) = indices.get(m.lane.as_str()) else {
+                continue;
+            };
+            let at = x(m.start);
+            // A send before the window has no tick.
+            if a == b || at < 0. || at > tw {
+                continue;
+            }
+            let to = row_at(rec.lanes[b].kind == LaneKind::Worker, dims[b].1, dims[b].0, m.row);
+            let (y0, y1) = if a < b {
+                (dims[a].2 + dims[a].1 - 4., dims[b].2 + to.0)
+            } else {
+                (dims[b].2 + to.0 + to.1, dims[a].2 + dims[a].1 - 9.)
+            };
+            ticks.push(Tick {
+                x: at,
+                from: a,
+                y0,
+                y1,
+                pending: m.pending,
+            });
+        }
+        ticks.sort_by(|p, q| p.from.cmp(&q.from).then(p.x.total_cmp(&q.x)));
+        let mut sends: Vec<Tick> = Vec::new();
+        for tick in ticks {
+            match sends.last_mut() {
+                Some(cur) if cur.from == tick.from && tick.x - cur.x < 6. => {
+                    cur.x = tick.x;
+                    cur.y0 = cur.y0.min(tick.y0);
+                    cur.y1 = cur.y1.max(tick.y1);
+                    cur.pending &= tick.pending;
+                }
+                _ => sends.push(tick),
+            }
+        }
         let mut out: Vec<AnyElement> = Vec::new();
         for (index, l) in rec.lanes.iter().enumerate() {
             let worker = l.kind == LaneKind::Worker;
@@ -1533,16 +1984,18 @@ impl Workspace {
                 .and_then(|id| self.find(id))
                 .map(|i| &self.screens[i].info);
             let band = live.is_some_and(|s| s.state == SessionState::Waiting);
-            let rows = rec.rows(l, start, end, now) as f32;
-            let h = if worker {
-                LANE_H * rows
-            } else {
-                (if matches!(l.kind, LaneKind::Admiral | LaneKind::Fleet) {
-                    56.
-                } else {
-                    LANE_HEAD
-                }) + 24. * (rows - 1.)
-            };
+            let (rows, h, lane_top) = dims[index];
+            // A head's sum for the window. Its Skipper's watcher that failed
+            // comes first, and a Skipper whose agent exited comes last.
+            let mut sum_words: Vec<(char, String)> =
+                rec.sums.get(&l.key).cloned().unwrap_or_default();
+            if let (Some(scope), Some(s)) = (l.scope.as_deref(), live) {
+                match self.skipper_word(s, scope) {
+                    ("watch-failed", word) => sum_words.insert(0, ('f', word)),
+                    ("exited", word) => sum_words.push((' ', word)),
+                    _ => {}
+                }
+            }
             let ground = if lit { sel } else { t.item };
             let name = div()
                 .w(px(name_w))
@@ -1557,7 +2010,13 @@ impl Workspace {
                 .border_color(rgb(t.rule))
                 .overflow_hidden()
                 .whitespace_nowrap()
-                .when(band, |d| d.bg(rgb(t.waiting_bg)))
+                .when(band, |d| {
+                    d.bg(rgb(if lit {
+                        mix(t.waiting_bg, t.sel_bar, 0.2)
+                    } else {
+                        t.waiting_bg
+                    }))
+                })
                 .children(match l.kind {
                     LaneKind::Worker => Some(
                         svg()
@@ -1576,11 +2035,18 @@ impl Workspace {
                         40.,
                         Life::of_session(live.map(|s| s.state)),
                     )),
-                    LaneKind::Project if l.face => Some(self.face_as(
-                        l.scope.as_deref(),
-                        36.,
-                        Life::of_session(live.map(|s| s.state)),
-                    )),
+                    // The project faces are 36px: they stand in the 40px of the others.
+                    LaneKind::Project if l.face => Some(
+                        div()
+                            .flex_none()
+                            .mx(px(2.))
+                            .child(self.face_as(
+                                l.scope.as_deref(),
+                                36.,
+                                Life::of_session(live.map(|s| s.state)),
+                            ))
+                            .into_any_element(),
+                    ),
                     _ => None,
                 })
                 .when(!narrow, |d| {
@@ -1599,7 +2065,13 @@ impl Workspace {
                                     } else {
                                         FontWeight::SEMIBOLD
                                     })
-                                    .text_color(rgb(if worker { t.text_2 } else { t.text }))
+                                    .text_color(rgb(if band {
+                                        t.waiting_text
+                                    } else if worker {
+                                        t.text_2
+                                    } else {
+                                        t.text
+                                    }))
                                     .child(l.name.clone()),
                             )
                             .when(!worker, |d| {
@@ -1611,9 +2083,7 @@ impl Workspace {
                                     .text_size(px(13.))
                                     .line_height(px(17.))
                                     .text_color(rgb(t.text_3));
-                                for (i, (mark, text)) in
-                                    rec.sums.get(&l.key).into_iter().flatten().enumerate()
-                                {
+                                for (i, (mark, text)) in sum_words.iter().enumerate() {
                                     if i > 0 {
                                         sum = sum.child(div().flex_none().child(" · "));
                                     }
@@ -1637,7 +2107,8 @@ impl Workspace {
                             }),
                     )
                 });
-            // The bars: a 1px line while idle, a low mark for a turn, a block for a wait.
+            // The timeline: the send ticks under all, then the marks outside the
+            // blocks, the waits, and the blocks with their parts and words.
             let mut time = div()
                 .relative()
                 .flex_1()
@@ -1645,155 +2116,404 @@ impl Workspace {
                 .h_full()
                 .overflow_hidden();
             let foot = if worker { 3. } else { 5. };
-            let turn = if worker { 6. } else { TURN };
+            let turn = if worker { 6. } else { 3. };
+            let mut jobs: Vec<Paint> = Vec::new();
+            for tick in &sends {
+                let (y0, y1) = (tick.y0.max(lane_top), tick.y1.min(lane_top + h));
+                if y1 > y0 {
+                    jobs.push(Paint {
+                        ink: if tick.pending { Ink::Dots } else { Ink::Fill },
+                        x: tick.x,
+                        y: y0 - lane_top,
+                        w: 1.,
+                        h: y1 - y0,
+                        color: t.rule,
+                    });
+                }
+            }
+            let mut segs: Vec<Seg> = Vec::new();
             for r in &l.runs {
-                let Some((_, bx1, segs)) = bar_of(r, start, end, now, tw, least) else {
+                let Some((bx1, bar)) = bar_of(r, start, end, now, tw, least) else {
                     continue;
                 };
-                for s in segs {
-                    let w = (s.x1 - s.x0).max(1.);
-                    let seg = div().absolute().left(px(s.x0)).w(px(w));
-                    time = time.child(match s.state {
-                        St::Idle => seg.bottom(px(foot)).h(px(1.)).bg(rgb(t.rule_strong)),
-                        St::Shell => seg
-                            .bottom(px(foot))
-                            .h(px(1.))
-                            .bg(rgb(t.text_3))
-                            .opacity(0.5),
-                        St::Working => seg
-                            .bottom(px(foot))
-                            .h(px(turn))
-                            .bg(rgb(if s.now {
+                segs.extend(bar);
+                // A session lost with the daemon: a 1px dotted end.
+                if r.lost {
+                    jobs.push(Paint {
+                        ink: Ink::Dots,
+                        x: bx1,
+                        y: 4.,
+                        w: 1.,
+                        h: h - 8.,
+                        color: t.text_3,
+                    });
+                }
+            }
+            // The blocks: from the send to the end, at least the least width, up to the next block in the row.
+            struct Blk<'a> {
+                m: &'a Mark,
+                x0: f32,
+                x1: f32,
+                width: f32,
+            }
+            let mut blocks: Vec<Blk> = Vec::new();
+            let mut tasked = false;
+            for m in rec.marks.iter().filter(|m| m.lane == l.key) {
+                tasked = true;
+                let a = x(m.start);
+                let b = x(m.stop.unwrap_or(now)).max(a + least);
+                if b < 0. || a > tw {
+                    continue;
+                }
+                let x0 = a.max(0.);
+                let x1 = (x0 + 1.).max(b.min(tw).min(x(m.next)));
+                // 1px between two blocks that touch.
+                let width = (x1 - x0 - if x1 - x0 > 4. { 1. } else { 0. }).max(2.);
+                blocks.push(Blk { m, x0, x1, width });
+            }
+            // Outside the blocks: idle and an exited agent on the foot line, work as low marks, waits at their full height.
+            // A Skipper's wait belongs to none of the hand-offs above it: with hand-offs on the lane it is a low mark, as its turns are.
+            let low = !worker && tasked;
+            let spans: Vec<(f32, f32)> = blocks.iter().map(|b| (b.x0, b.x1)).collect();
+            let tick_w = if worker { 2. } else { 3. };
+            let working_now = live.is_some_and(|s| s.state == SessionState::Working);
+            let last = segs.len().saturating_sub(1);
+            let lane_row = row_at(worker, h, rows, 0);
+            let wait_ground = mix(t.item, t.waiting, 0.34);
+            // The waits and the tooltips, over the painted marks.
+            let mut over: Vec<AnyElement> = Vec::new();
+            for (i, sg) in segs.iter().enumerate() {
+                let mut loose: Vec<(f32, f32)> = Vec::new();
+                if matches!(sg.state, St::Idle | St::Shell) || !worker {
+                    let wide = sg.state == St::Working || (low && sg.state == St::Waiting);
+                    loose.push((sg.x0, if wide { sg.x1.max(sg.x0 + tick_w) } else { sg.x1 }));
+                } else {
+                    for (a, b) in outside(sg.x0, sg.x1, &spans) {
+                        if b - a >= 2. || (sg.state == St::Waiting && b - a == sg.x1 - sg.x0) {
+                            loose.push((a, b));
+                        }
+                    }
+                }
+                for (a, b) in loose {
+                    let w = (b - a).max(1.);
+                    let id = over.len();
+                    let mark = |ink: Ink, height: f32, color: u32| Paint {
+                        ink,
+                        x: a,
+                        y: h - foot - height,
+                        w,
+                        h: height,
+                        color,
+                    };
+                    match sg.state {
+                        St::Idle => jobs.push(mark(Ink::Fill, 1., t.rule)),
+                        St::Shell => jobs.push(mark(Ink::Dash, 1., t.text_3)),
+                        St::Working => {
+                            // Blue while it runs.
+                            let ink = if i == last && working_now && sg.to >= now {
                                 t.working
                             } else {
                                 mix(t.item, t.text_3, 0.55)
-                            }))
-                            .when(s.stalled, |d| d.opacity(0.5)),
-                        St::Waiting => seg
-                            .top(px(2.))
-                            .bottom(px(2.))
-                            .bg(rgb(mix(t.item, t.waiting, 0.34)))
-                            .border_b_2()
-                            .border_color(rgb(t.waiting))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .flex()
-                            .items_center()
-                            .text_size(px(13.))
-                            .text_color(rgb(t.waiting_text))
-                            .when(w > 32., |d| d.px(px(8.)).children(s.wait)),
-                    });
-                }
-                // An exit: a short mark at the bar's end. Lost with the daemon: quiet.
-                if r.end.is_some() && bx1 > 0. && bx1 < tw {
-                    time = time.child(
-                        div()
-                            .absolute()
-                            .left(px(bx1))
-                            .bottom(px(FOOT - 3.))
-                            .w(px(1.))
-                            .h(px(7.))
-                            .bg(rgb(if r.lost { t.text_dim } else { t.text_3 })),
-                    );
+                            };
+                            if sg.stalled() {
+                                jobs.push(mark(Ink::Hatch, turn, ink));
+                                let title = format!(
+                                    "stalled · {} · {}",
+                                    super::clock_time(sg.from as u64),
+                                    duration(sg.to - sg.from)
+                                );
+                                over.push(
+                                    self.tip(
+                                        div()
+                                            .id(("rec-mark", id))
+                                            .absolute()
+                                            .left(px(a))
+                                            .bottom(px(foot))
+                                            .w(px(w))
+                                            .h(px(turn)),
+                                        title,
+                                    )
+                                    .into_any_element(),
+                                );
+                            } else {
+                                jobs.push(mark(Ink::Fill, turn, ink));
+                            }
+                        }
+                        St::Waiting if low => {
+                            jobs.push(mark(Ink::Fill, turn, t.waiting));
+                            over.push(
+                                self.tip(
+                                    div()
+                                        .id(("rec-mark", id))
+                                        .absolute()
+                                        .left(px(a))
+                                        .bottom(px(foot))
+                                        .w(px(w))
+                                        .h(px(turn)),
+                                    sg.wait_title(),
+                                )
+                                .into_any_element(),
+                            );
+                        }
+                        // A wait for the person: amber, answered or not, with its length.
+                        St::Waiting => {
+                            let part = div()
+                                .id(("rec-mark", id))
+                                .absolute()
+                                .left(px(a))
+                                .top(px(2.))
+                                .bottom(px(2.))
+                                .w(px(w))
+                                .bg(rgb(wait_ground))
+                                .overflow_hidden()
+                                .text_color(rgb(t.waiting_text))
+                                .child(div().absolute().left_0().bottom_0().w_full().h(px(3.)).bg(rgb(t.waiting)))
+                                .children(wait_words(sg, w, lane_row.1 >= TWO_LINES, &ui_w));
+                            over.push(self.tip(part, sg.wait_title()).into_any_element());
+                        }
+                    }
                 }
             }
-            let row_h = if worker { LANE_H } else { (h - 11.) / rows };
-            for m in rec.marks.iter().filter(|m| m.overlaps(start, end, now)) {
-                let left = x(m.start);
-                if let Some(from) = m
-                    .from
-                    .as_ref()
-                    .and_then(|k| indices.get(k.as_str()).copied())
-                    && let Some(&to) = indices.get(m.lane.as_str())
-                    && (from.min(to)..=from.max(to)).contains(&index)
-                    && from != to
-                {
-                    let top = if index == from && from < to {
-                        h - FOOT
-                    } else if index == to && from > to {
-                        h / 2.
-                    } else {
-                        0.
-                    };
-                    let bottom = if index == to && from < to {
-                        h / 2.
-                    } else if index == from && from > to {
-                        FOOT
-                    } else {
-                        0.
-                    };
-                    time = time.child(
-                        div()
-                            .absolute()
-                            .left(px(left))
-                            .top(px(top))
-                            .bottom(px(bottom))
-                            .w(px(1.))
-                            .bg(rgb(t.rule_strong)),
-                    );
-                }
-                if m.lane != l.key {
-                    continue;
-                }
-                let right = x(m.end.unwrap_or(now))
-                    .max(left + least)
-                    .min(x(m.next))
-                    .min(tw);
-                let left = left.max(0.);
-                let width = (right - left).max(1.);
+            time = time.child(painted(jobs)).children(over);
+            for blk in &blocks {
+                let m = blk.m;
+                let (x0, width) = (blk.x0, blk.width);
+                let (row_top, row_h) = row_at(worker, h, rows, m.row);
+                let tall = row_h >= TWO_LINES;
                 // A task is one filled block: its ground says how it stands.
                 // A hand-off is quieter. Not sent: no ground, a dashed edge.
-                let ink = match m.tone {
-                    Tone::Ask => t.waiting,
-                    Tone::Failed => t.error,
-                    Tone::Work => t.working,
-                    _ => t.text_3,
+                let (ink, foot_ink) = match m.tone {
+                    Tone::Work => (t.working, t.working),
+                    Tone::Ask => (t.waiting, mix(t.item, t.waiting, 0.45)),
+                    Tone::Failed => (t.error, mix(t.item, t.error, 0.7)),
+                    _ => (t.text_3, mix(t.item, t.text_3, 0.7)),
                 };
-                let handoff = m.task.is_handoff();
+                let handoff = m.handoff;
                 let selected = rec.lit.as_ref() == Some(&m.key);
+                let quiet = handoff && matches!(m.tone, Tone::Done | Tone::Work);
                 let (bg, text) = if selected {
                     (mix(mix(t.item, t.text, 0.22), ink, 0.4), t.text)
+                } else if quiet {
+                    (mix(t.item, t.text_3, 0.08), t.text_3)
                 } else {
                     match m.tone {
                         Tone::Unsent => (t.item, t.text_3),
-                        Tone::Done | Tone::Work if handoff => (mix(t.item, t.text_3, 0.08), t.text_3),
                         Tone::Ask => (t.waiting_bg, t.waiting_text),
                         Tone::Failed => (mix(t.item, t.error, 0.24), t.error_text),
                         Tone::Work => (mix(t.item, t.working, 0.26), t.text),
                         Tone::Done => (mix(t.item, t.text_3, 0.20), t.text_2),
                     }
                 };
-                let key = card_key(&self.hosts.shown, &m.key);
-                let times = format!(
-                    "{} to {} · {}",
-                    super::clock_time(m.start as u64),
-                    super::clock_time(m.end.unwrap_or(now) as u64),
-                    duration(m.end.unwrap_or(now) - m.start)
-                );
-                let label = match m.tone {
-                    Tone::Failed => format!("{}  failed", m.title),
-                    Tone::Unsent => format!("not sent · {}", m.title),
-                    _ => m.title.clone(),
+                // The parts: each wait, the time before the send, and at the
+                // foot when the agent worked or exited to its shell.
+                let mut foots: Vec<Paint> = Vec::new();
+                let mut waits: Vec<(f32, f32, Seg)> = Vec::new();
+                let mut unsent: Vec<(f32, f32)> = Vec::new();
+                let within = |a: f32, c: f32| {
+                    let (a, c) = (a.max(x0), c.min(x0 + width));
+                    (c > a).then_some((a, c))
                 };
-                // The words show whole, or cut with 60px or more of the
-                // name. In less room the result icon stands alone.
-                let has_result = m.result && m.tone != Tone::Ask;
-                let room = width - 16.;
-                let title_w = text_w(window, &m.title, 13., FontWeight::MEDIUM, false);
-                let beside = if has_result { 22. } else { 0. };
-                let words = title_w <= room || room >= 60.;
-                let whole = text_w(window, &label, 13., FontWeight::MEDIUM, false) + beside <= room;
-                let block = div()
+                for st in &m.stretches {
+                    let to = st.to.or(m.stop).unwrap_or(now);
+                    let Some((a, c)) = within(x(st.from), x(to)) else {
+                        continue;
+                    };
+                    match st.state {
+                        Phase::Blocked => waits.push((
+                            a,
+                            c,
+                            Seg {
+                                x0: a,
+                                x1: c,
+                                state: St::Waiting,
+                                from: st.from,
+                                to,
+                                cause: None,
+                                kind: Some("blocked".into()),
+                                msg: None,
+                            },
+                        )),
+                        Phase::Pending if m.stretches.len() > 1 => unsent.push((a, c)),
+                        _ => {}
+                    }
+                }
+                // The states of the session under it. The Skipper's own turns stay out of a hand-off's block.
+                if worker {
+                    for sg in segs.iter().filter(|sg| sg.x1 > x0 && sg.x0 < blk.x1) {
+                        let Some((a, c)) = within(sg.x0, sg.x1) else {
+                            continue;
+                        };
+                        let part = |ink: Ink, height: f32, color: u32| Paint {
+                            ink,
+                            x: a - x0,
+                            y: row_h - height,
+                            w: c - a,
+                            h: height,
+                            color,
+                        };
+                        match sg.state {
+                            St::Waiting => waits.push((a, c, sg.clone())),
+                            St::Working if sg.stalled() => foots.push(part(Ink::Hatch, 3., foot_ink)),
+                            St::Working => foots.push(part(Ink::Fill, 3., foot_ink)),
+                            St::Shell => foots.push(part(Ink::Dash, 1., t.text_3)),
+                            St::Idle => {}
+                        }
+                    }
+                }
+                // The clear parts of what shows: between the waits, else between the wide ones.
+                let (v0, v1) = (x0, (x0 + width).min(tw).max(x0));
+                waits.sort_by(|p, q| p.0.total_cmp(&q.0));
+                let clear = |least: f32| {
+                    let wide: Vec<(f32, f32)> = waits
+                        .iter()
+                        .filter(|w| w.1 - w.0 >= least)
+                        .map(|w| (w.0, w.1))
+                        .collect();
+                    outside(v0, v1, &wide)
+                };
+                let mut room = clear(0.);
+                if !room.iter().any(|(a, c)| c - a >= NAME_LEAST) {
+                    room = clear(10.);
+                }
+                // The words: in the first clear part that holds the whole
+                // name, else the widest. Where no name fits, the result icon
+                // stands alone.
+                let stalled = m.tone == Tone::Work && segs.last().is_some_and(|sg| sg.stalled());
+                let parts = m.words(stalled);
+                let widths: Vec<(u8, f32)> = parts
+                    .iter()
+                    .map(|w| {
+                        let width = if w.kind == 'c' {
+                            text_w(window, &w.text, 13., FontWeight::NORMAL, true).ceil() + 1.
+                        } else {
+                            ui_w(&w.text)
+                        };
+                        (w.tier, width)
+                    })
+                    .collect();
+                let icon = if m.result { ICON } else { 0. };
+                // In a high block the icon stands in the second line, after the times.
+                let beside = if icon > 0. && !tall { icon + GAP } else { 0. };
+                let need = widths[0].1 + beside + 2. * PAD;
+                let at = room.iter().copied().find(|(a, c)| c - a >= need).or_else(|| {
+                    room.iter().copied().fold(None, |best: Option<(f32, f32)>, c| match best {
+                        Some(b) if c.1 - c.0 <= b.1 - b.0 => Some(b),
+                        _ => Some(c),
+                    })
+                });
+                let key = card_key(&self.hosts.shown, &m.key);
+                let result_icon = |id: &'static str| {
+                    let key = key.clone();
+                    self.tip(
+                        div()
+                            .id(id)
+                            .size(px(ICON))
+                            .flex_none()
+                            .opacity(0.75)
+                            .hover(|s| s.opacity(1.))
+                            .child(
+                                svg()
+                                    .path(icons::path("documents-file"))
+                                    .size(px(ICON))
+                                    .text_color(rgb(text)),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                if this.mission.rec.suppress_click {
+                                    return;
+                                }
+                                this.mission.rec.board_lit = Some(key.clone());
+                                this.recorder_result_lit(cx);
+                                cx.notify();
+                            })),
+                        "Open result",
+                    )
+                };
+                let mut words: Option<gpui::Div> = None;
+                if let Some((a0, a1)) = at {
+                    let span = a1 - a0;
+                    let fit = fit_words(&widths, span - 2. * PAD, GAP, NAME_LEAST, beside);
+                    if fit.is_some() || (icon > 0. && span >= icon + 4.) {
+                        let alone = fit.is_none();
+                        let pad = if alone { ((span - icon) / 2.).floor() } else { PAD };
+                        let (keep, _, icon_fits) = fit.unwrap_or_default();
+                        let times = if tall && !alone {
+                            let left = span - 2. * PAD - if icon > 0. { icon + GAP } else { 0. };
+                            times_text(m.start, m.stop, now)
+                                .into_iter()
+                                .find(|text| ui_w(text) <= left)
+                        } else {
+                            None
+                        };
+                        // The icon: with the name, in the second line of a high block, or nowhere.
+                        let icon_at = if icon == 0. {
+                            0
+                        } else if alone || icon_fits {
+                            1
+                        } else if tall {
+                            2
+                        } else {
+                            0
+                        };
+                        let mut line = div().flex().items_center().gap(px(GAP)).min_w_0();
+                        for &i in &keep {
+                            let w = &parts[i];
+                            line = line.child(match w.kind {
+                                't' => div().min_w_0().truncate().child(w.text.clone()),
+                                'f' => div()
+                                    .flex_none()
+                                    .text_color(rgb(t.error_text))
+                                    .child(w.text.clone()),
+                                'c' => div()
+                                    .flex_none()
+                                    .font_family("JetBrains Mono")
+                                    .font_weight(FontWeight::NORMAL)
+                                    .text_color(rgb(t.text_3))
+                                    .child(w.text.clone()),
+                                _ => div().flex_none().opacity(0.7).child(w.text.clone()),
+                            });
+                        }
+                        if icon_at == 1 {
+                            line = line.child(result_icon("rec-result"));
+                        }
+                        let mut col = div()
+                            .absolute()
+                            .left(px(a0 + pad - x0))
+                            .top_0()
+                            .bottom(px(2.))
+                            .max_w(px((span - 2. * pad).max(0.)))
+                            .flex()
+                            .flex_col()
+                            .justify_center()
+                            .overflow_hidden()
+                            .line_height(px(17.))
+                            .child(line);
+                        if times.is_some() || icon_at == 2 {
+                            col = col.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(GAP))
+                                    .min_w_0()
+                                    .font_weight(FontWeight::NORMAL)
+                                    .children(times.map(|text| {
+                                        div().min_w_0().truncate().opacity(0.525).child(text)
+                                    }))
+                                    .when(icon_at == 2, |d| d.child(result_icon("rec-result-2"))),
+                            );
+                        }
+                        words = Some(col);
+                    }
+                }
+                let mut block = div()
                     .id(SharedString::from(m.key.clone()))
                     .absolute()
-                    .left(px(left))
-                    .top(px(m.row as f32 * row_h + if worker { 1. } else { 5. }))
-                    .h(px(row_h - if worker { 2. } else { 4. }))
+                    .left(px(x0))
+                    .top(px(row_top))
+                    .h(px(row_h))
                     .w(px(width))
                     .bg(rgb(bg))
                     .overflow_hidden()
-                    .flex()
-                    .items_center()
                     .text_color(rgb(text))
                     .text_size(px(13.))
                     .font_weight(FontWeight::MEDIUM)
@@ -1804,58 +2524,52 @@ impl Workspace {
                     .when(m.tone == Tone::Unsent, |d| {
                         d.border_1().border_dashed().border_color(rgb(t.text_3))
                     })
-                    .when(handoff && m.tone == Tone::Work, |d| {
+                    .when(handoff && m.tone == Tone::Work && !selected, |d| {
                         d.border_b_1().border_color(rgb(mix(t.item, t.working, 0.6)))
-                    })
-                    .when(!words && has_result && width >= 18., |d| {
-                        d.justify_center().child(
-                            svg()
-                                .path(icons::path("documents-file"))
-                                .size(px(14.))
-                                .text_color(rgb(text)),
-                        )
-                    })
-                    .when(words, |d| {
-                        d.px(px(8.))
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .child(div().truncate().child(if whole {
-                                        label.clone()
-                                    } else {
-                                        m.title.clone()
-                                    }))
-                                    .when(row_h >= 40., |d| {
-                                        d.child(div().truncate().opacity(0.75).child(times.clone()))
-                                    }),
-                            )
-                            .when(has_result && room - beside >= title_w.min(60.), |d| {
-                                d.child(
-                                    self.tip(
-                                        div().id("rec-result").size(px(14.)).flex_none().child(
-                                            svg()
-                                                .path(icons::path("documents-file"))
-                                                .size(px(14.))
-                                                .text_color(rgb(text)),
-                                        ),
-                                        "Open result",
-                                    ),
-                                )
-                            })
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        if this.mission.rec.suppress_click {
-                            return;
-                        }
-                        this.mission.rec.board_lit = Some(key.clone());
-                        this.recorder_act(false, false, true, cx);
-                        cx.notify();
-                    }));
-                time = time.child(self.tip(block, format!("{label} · {times}")));
+                    });
+                for (a, c) in unsent {
+                    block = block.child(
+                        div()
+                            .absolute()
+                            .left(px(a - x0))
+                            .top_0()
+                            .bottom_0()
+                            .w(px(c - a))
+                            .bg(rgb(t.item))
+                            .border_1()
+                            .border_dashed()
+                            .border_color(rgb(t.text_3)),
+                    );
+                }
+                for (j, (a, c, sg)) in waits.iter().enumerate() {
+                    let part = div()
+                        .id(("rec-part", j))
+                        .absolute()
+                        .left(px(a - x0))
+                        .top_0()
+                        .bottom_0()
+                        .w(px(c - a))
+                        .bg(rgb(wait_ground))
+                        .overflow_hidden()
+                        .text_color(rgb(t.waiting_text))
+                        .child(div().absolute().left_0().bottom_0().w_full().h(px(3.)).bg(rgb(t.waiting)))
+                        .children(wait_words(sg, c - a, tall, &ui_w));
+                    block = block.child(self.tip(part, sg.wait_title()));
+                }
+                if !foots.is_empty() {
+                    block = block.child(painted(foots));
+                }
+                let said = m.said(now, &self.recorder_sender(&m.task.owner));
+                let block = block.children(words).on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    if this.mission.rec.suppress_click {
+                        return;
+                    }
+                    this.mission.rec.board_lit = Some(key.clone());
+                    this.recorder_act(false, false, true, cx);
+                    cx.notify();
+                }));
+                time = time.child(self.tip(block, said));
             }
             // The now line: 1px of the text color, over the rows.
             let nx = x(now);

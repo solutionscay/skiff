@@ -297,7 +297,7 @@ impl Workspace {
             "needs" => t.waiting_text,
             "working" => t.working,
             "done" | "waiting-on" => t.text_2,
-            "failed" => t.error_text,
+            "failed" | "watch-failed" => t.error_text,
             "exited" => t.text_3,
             _ => t.text_dim,
         }
@@ -321,7 +321,7 @@ impl Workspace {
         let (name, color) = match (line.key, line.word.as_str()) {
             ("needs", _) => ("bell", t.waiting),
             ("working", _) => ("working", t.working),
-            ("failed", _) => ("failed", t.error),
+            ("failed" | "watch-failed", _) => ("failed", t.error),
             ("done", "Exited") => ("ok", t.done),
             ("done", _) => ("flag", t.text_3),
             ("exited", _) => ("shell", t.text_3),
