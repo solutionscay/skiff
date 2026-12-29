@@ -108,7 +108,7 @@ fn is_blank(cell: &Cell) -> bool {
 /// `None` means the default attributes.
 #[derive(Default)]
 struct Pen {
-    attrs: Option<(Color, Color, Flags)>,
+    attrs: Option<(Color, Color, Flags, Option<Color>)>,
 }
 
 const SGR_FLAGS: Flags = Flags::BOLD
@@ -126,11 +126,12 @@ impl Pen {
     }
 
     fn set(&mut self, out: &mut String, cell: &Cell) {
-        let want = (cell.fg, cell.bg, cell.flags & SGR_FLAGS);
+        let want = (cell.fg, cell.bg, cell.flags & SGR_FLAGS, cell.underline_color());
         let default = (
             Color::Named(NamedColor::Foreground),
             Color::Named(NamedColor::Background),
             Flags::empty(),
+            None,
         );
         if want == default {
             self.reset(out);
@@ -156,7 +157,7 @@ impl Pen {
         if f.contains(Flags::UNDERCURL) {
             out.push_str(";4:3");
         } else if f.contains(Flags::DOUBLE_UNDERLINE) {
-            out.push_str(";21");
+            out.push_str(";4:2");
         } else if f.contains(Flags::DOTTED_UNDERLINE) {
             out.push_str(";4:4");
         } else if f.contains(Flags::DASHED_UNDERLINE) {
@@ -166,11 +167,14 @@ impl Pen {
         }
         color(out, want.0, 30);
         color(out, want.1, 40);
+        if let Some(ink) = want.3 {
+            color(out, ink, 50);
+        }
         out.push('m');
     }
 }
 
-/// `base` is 30 for foreground, 40 for background.
+/// `base` is 30 for foreground, 40 for background, 50 for underline (SGR 58).
 fn color(out: &mut String, c: Color, base: u8) {
     match c {
         Color::Spec(rgb) => {
