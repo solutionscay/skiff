@@ -146,10 +146,10 @@ impl Workspace {
     fn ledger_tab_el(&self, tab: Tab, count: usize, cx: &Context<Self>) -> KitTab {
         let t = self.tokens;
         let (id, icon, word, stop) = match tab {
-            Tab::Tasks => ("lg-tab-tasks", "indicators-check", "Tasks", Stop::Tasks),
+            Tab::Tasks => ("lg-tab-tasks", "tab-tasks", "Tasks", Stop::Tasks),
             Tab::Schedules => (
                 "lg-tab-schedules",
-                "schedule-refresh-cw",
+                "tab-schedules",
                 "Schedules",
                 Stop::Schedules,
             ),
@@ -184,7 +184,7 @@ impl Workspace {
                     .child(
                         svg()
                             .path(icons::path(icon))
-                            .size(px(14.))
+                            .size(px(16.))
                             .flex_none()
                             .text_color(rgb(if on { t.text } else { t.text_3 })),
                     )
@@ -494,8 +494,8 @@ impl Workspace {
             Some(_) if ghost => row = row.child(div().w(px(20.)).flex_none()),
             Some(icon) => {
                 let (glyph, tip) = match icon {
-                    Target::Result(_) => ("documents-file", "Open result"),
-                    _ => ("shell", "Open pane"),
+                    Target::Result(_) => ("ledger-result", "Open result"),
+                    _ => ("ledger-pane", "Open pane"),
                 };
                 let target = icon.clone();
                 let button = self
@@ -503,7 +503,7 @@ impl Workspace {
                         SharedString::from(format!("lg-ico:{}", l.uid)),
                         glyph,
                         tip,
-                        12.,
+                        9.,
                         (24., 24.),
                     )
                     .w(px(24.))

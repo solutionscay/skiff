@@ -158,6 +158,27 @@ const ICONS: &[(&str, &str, &str)] = &[
         LUCIDE,
         r##"<path d="M5 10v5a5 5 0 0 0 5 5h4a5 5 0 0 0 5-5v-5M3 10h18M6 10a6 6 0 0 1 12 0M9.5 14v1.5M14.5 14v1.5"/>"##,
     ),
+    (
+        "tab-tasks",
+        LUCIDE,
+        r##"<path d="m3 17 2 2 4-4M3 7l2 2 4-4M13 6h8M13 12h8M13 18h8"/>"##,
+    ),
+    (
+        "tab-schedules",
+        LUCIDE,
+        r##"<path d="M21 7.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3.5M16 2v4M8 2v4M3 10h5M17.5 17.5 16 16.3V14"/><circle cx="16" cy="16" r="6"/>"##,
+    ),
+    // Task actions from workspace/ledger.ts.
+    (
+        "ledger-pane",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" fill="none" stroke="#000" stroke-width="1.3">"##,
+        r##"<rect x=".65" y="1.15" width="8.7" height="7.7"/><path d="M2.6 3.8 4.2 5 2.6 6.2M5.2 6.4h2"/>"##,
+    ),
+    (
+        "ledger-result",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" fill="none" stroke="#000" stroke-width="1.3">"##,
+        r##"<path d="M2 .65h4L8.35 3v6.35H2z"/><path d="M5.8.65V3.2h2.55"/>"##,
+    ),
     // Menu icons of `ui/runes.ts` (Rune Icons, Apache License 2.0).
     (
         "tools-pencil",

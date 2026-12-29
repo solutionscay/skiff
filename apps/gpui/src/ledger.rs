@@ -342,11 +342,10 @@ impl Ledger {
 }
 
 /// Reads the ledger when its file changed since `old`. `None`: no change.
-fn read(old: &str, schedules: bool, all: &[SessionInfo]) -> Option<Read> {
+fn read(old: &str, all: &[SessionInfo]) -> Option<Read> {
     let fail = |e: anyhow::Error| format!("{e:#}");
-    let tab = if schedules { "s" } else { "t" };
     let failed = |message: String| {
-        let stamp = format!("error:{message}|{tab}");
+        let stamp = format!("error:{message}");
         (stamp != old).then(|| Read {
             stamp,
             rows: Vec::new(),
@@ -360,9 +359,9 @@ fn read(old: &str, schedules: bool, all: &[SessionInfo]) -> Option<Read> {
         Err(e) => return failed(fail(e)),
     };
     let stamp = if file.exists() {
-        format!("{}|{tab}", ledger::stamp(&file))
+        ledger::stamp(&file)
     } else {
-        format!("none|{tab}")
+        "none".to_owned()
     };
     if stamp == old {
         return None;
@@ -374,10 +373,10 @@ fn read(old: &str, schedules: bool, all: &[SessionInfo]) -> Option<Read> {
     // A result shows only when a read of it would pass: inside the ledger's
     // folder, or under the person's home folder on this computer.
     let home = dirs::home_dir();
-    let schedules = schedules.then(|| crate::settings::schedules::read_list(all));
+    // Both tabs show the scoped count, even before Schedules first opens.
+    let schedules = crate::settings::schedules::read_list(all);
     let runs = schedules
         .as_ref()
-        .and_then(|s| s.as_ref().ok())
         .into_iter()
         .flatten()
         .flat_map(|s| &s.runs)
@@ -397,7 +396,7 @@ fn read(old: &str, schedules: bool, all: &[SessionInfo]) -> Option<Read> {
         rows,
         results,
         error: None,
-        schedules,
+        schedules: Some(schedules),
     })
 }
 
@@ -446,21 +445,16 @@ impl Workspace {
         if self.ledger.reading {
             return;
         }
-        let schedules = self.ledger.tab == Tab::Schedules && !self.remote();
         let asked = self.ledger.editor.asked;
-        if schedules && self.ledger.clock.elapsed() >= CLOCK {
+        if self.ledger.tab == Tab::Schedules && self.ledger.clock.elapsed() >= CLOCK {
             self.ledger.stamp.clear();
         }
         self.ledger.reading = true;
         let old = self.ledger.stamp.clone();
-        let all: Vec<SessionInfo> = if schedules {
-            self.screens.iter().map(|s| s.info.clone()).collect()
-        } else {
-            Vec::new()
-        };
+        let all: Vec<SessionInfo> = self.screens.iter().map(|s| s.info.clone()).collect();
         self.bg(
             cx,
-            move || read(&old, schedules, &all),
+            move || read(&old, &all),
             move |this, got, cx| {
                 let l = &mut this.ledger;
                 l.reading = false;
@@ -1356,7 +1350,7 @@ impl Workspace {
         }
         self.ledger.tab = tab;
         self.ledger.lit = None;
-        // A read now: it takes the schedules too.
+        // Refresh the next run time when switching tabs.
         self.ledger.stamp.clear();
         self.ledger_poll(cx);
         store::set(
