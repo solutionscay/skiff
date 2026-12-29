@@ -358,9 +358,9 @@ impl Workspace {
             .font_weight(FontWeight::MEDIUM)
             .child(x.map_or_else(|| self.local_host_name(), |h| h.name.clone()))
             .into_any_element();
-        // This computer: the version of this app. A server: what the last check read.
+        // This computer: the server version. A server: what the last check read.
         let version = match x {
-            None => skiff_client::skipper::CLI_VERSION.to_owned(),
+            None => skiff_core::VERSION.to_owned(),
             Some(h) => self
                 .hosts
                 .memo(&h.id)

@@ -177,7 +177,7 @@ fn failure(e: &anyhow::Error, destination: &str) -> Failure {
         return plain(if *theirs < skiff_core::PROTOCOL {
             i18n::arg("gpui.olderHost", "destination", &destination)
         } else {
-            i18n::fill(i18n::tr("gpui.newerHost"), &[("destination", &destination.to_string()), ("version", &skiff_client::skipper::CLI_VERSION.to_string())])
+            i18n::fill(i18n::tr("gpui.newerHost"), &[("destination", &destination.to_string()), ("version", &skiff_core::VERSION.to_string())])
         });
     }
     match e.downcast_ref::<skiff_host_api::Error>() {

@@ -3,10 +3,8 @@ use gpui::{
     Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
     div, px, relative, rgb,
 };
-use skiff_client::{
-    host::{check::Fix, keys::Fingerprint},
-    skipper::CLI_VERSION as VERSION,
-};
+use skiff_client::host::{check::Fix, keys::Fingerprint};
+use skiff_core::VERSION;
 use std::{
     sync::{Arc, Mutex},
     time::Duration,

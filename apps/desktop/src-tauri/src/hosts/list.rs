@@ -89,6 +89,7 @@ pub(crate) struct HostList {
     /// This computer's hostname, for the local Host's label. Empty if the
     /// system gives none.
     pub(super) local_name: String,
+    pub(super) server_version: &'static str,
     pub(super) hosts: Vec<HostView>,
     /// The shown remote Host's clipboard permission, for the menu: given to
     /// the identity this window accepted. Each write asks `host_clipboard`.
@@ -113,7 +114,7 @@ pub(super) fn host_list(hosts: Hosts, selected: Option<String>, identity: Option
             HostView { state: state(&h), id: h.id, name: h.name, destination: h.destination, user: h.user, port: h.port, auto_update: h.auto_update, skiff, update }
         })
         .collect();
-    HostList { selected, local_name: local_hostname(), hosts, clipboard, removed: None }
+    HostList { selected, local_name: local_hostname(), server_version: VERSION, hosts, clipboard, removed: None }
 }
 
 /// The short hostname (`thr0w-deb`, not `thr0w-deb.local`), or empty.

@@ -145,7 +145,7 @@ export interface HostsState {
   check: Check | null;
   error: string | null;
   aliases: Alias[];
-  /** This app's version, for this computer's Skiff cell. */
+  /** Server version for this computer's Skiff cell. */
   version: string;
   /** The form's resolve line, and the input it answers. */
   line: { for: string; text: string; bad: boolean };

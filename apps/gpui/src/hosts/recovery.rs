@@ -8,16 +8,14 @@ use std::{
 };
 
 use crate::i18n::{fill, tr};
-use skiff_client::{
-    host::{
-        check::{self, CheckInput, Fix, Report, Row, State},
-        install::{self, Progress, Updated},
-        keys::{self, LocalKey, Scanned, StepError},
-        known::{self, KnownHost},
-        ssh::SshOptions,
-    },
-    skipper::CLI_VERSION as VERSION,
+use skiff_client::host::{
+    check::{self, CheckInput, Fix, Report, Row, State},
+    install::{self, Progress, Updated},
+    keys::{self, LocalKey, Scanned, StepError},
+    known::{self, KnownHost},
+    ssh::SshOptions,
 };
+use skiff_core::VERSION;
 use skiff_host_api::HostId;
 
 #[derive(Default)]
@@ -340,7 +338,7 @@ impl Request {
         {
             install::dev_bundle(VERSION, arch, &dir).await?
         } else {
-            install::download(VERSION, os, arch).await?
+            install::download(os, arch).await?
         };
         unchanged(&file, &h)?;
         if fix == Fix::InstallSkiff {

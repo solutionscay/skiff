@@ -30,6 +30,7 @@ interface HostList {
   selected: string | null;
   /** This computer's hostname; empty if the system gives none. */
   localName: string;
+  serverVersion: string;
   hosts: KnownHost[];
   /** The shown remote Host's clipboard permission, for the menu: given to
    *  the identity this window accepted. Each write asks Rust again. */
@@ -39,12 +40,14 @@ interface HostList {
   removed: string | null;
 }
 
-let list: HostList = { selected: null, localName: "", hosts: [], clipboard: false, removed: null };
+let list: HostList = { selected: null, localName: "", serverVersion: "", hosts: [], clipboard: false, removed: null };
+export let localServerVersion = "";
 let connected = true;
 const changed = new Set<() => void>();
 /** Refresh the endpoint list and permissions for the focused Host. */
 export async function loadHosts(): Promise<void> {
   list = await invoke<HostList>("list_hosts");
+  localServerVersion = list.serverVersion;
   renderHostLabel();
   for (const run of changed) run();
 }

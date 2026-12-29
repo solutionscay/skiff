@@ -287,8 +287,8 @@ async fn ready_key(h: &KnownHost) -> Result<String, String> {
     }
 }
 
-/// The Skiff version this app installs on a server: its own.
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The Skiff version this app installs on a server.
+const VERSION: &str = skiff_core::VERSION;
 
 /// What Install Skiff… did, for the check list's note.
 #[derive(Serialize)]
@@ -302,7 +302,7 @@ pub(crate) struct InstallView {
 
 /// Installs Skiff on a Linux or macOS server in the account's home, and starts its
 /// skiffd. Only where no skiffd runs that Skiff did not install. The bundle
-/// is the signed release bundle for this app's version; a dev build with no
+/// is the signed release bundle for the server version; a dev build with no
 /// such release sends its own binaries.
 #[tauri::command]
 pub(crate) async fn install_skiff(handle: tauri::AppHandle, id: String) -> Result<InstallView, String> {

@@ -92,8 +92,8 @@ impl Probe {
     /// The Skiff version the managed install runs, as this app counts
     /// versions: the bundle its skiffd runs from, else the `current` link.
     /// After an update that stopped before its reload the two differ, and
-    /// what runs is what the next update moves from. Never skiffd's own
-    /// crate version: that one counts apart.
+    /// what runs is what the next update moves from. The probe resolves
+    /// legacy desktop bundle numbers to the corresponding server version.
     pub fn managed_version(&self) -> Option<&str> {
         let m = self.managed.as_ref()?;
         Some(if m.running.is_empty() { &m.version } else { &m.running })
@@ -108,7 +108,7 @@ impl Probe {
 
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq, Default)]
 pub struct Managed {
-    /// The Skiff bundle `current` names. Compared with this app's version.
+    /// The Skiff bundle `current` names. Compared with skiff-core.
     pub version: String,
     pub protocol: u32,
     /// The bundle the managed skiffd runs from, when the server can tell.

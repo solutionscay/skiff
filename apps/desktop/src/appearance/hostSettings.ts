@@ -1,5 +1,4 @@
 import { invoke } from "../platform/invoke";
-import { getVersion } from "@tauri-apps/api/app";
 import { ctxMenu } from "../ui/contextMenu";
 import { runDialog } from "./hostProgress";
 import { copyText } from "../platform/clipboard";
@@ -7,7 +6,7 @@ import { createHostCheck } from "./hostCheck";
 import { createHostForm } from "./hostForm";
 import { createHostList } from "./hostList";
 import { type Alias, type HostsEnv, type HostsState } from "./hostShared";
-import { type HostsPage, knownHosts, loadHosts, localHostName, pick, shownHost, isConnected } from "../app/hosts";
+import { type HostsPage, knownHosts, loadHosts, localHostName, localServerVersion, pick, shownHost, isConnected } from "../app/hosts";
 
 /**
  * Settings › Hosts: the known Hosts, the form that adds or edits one, and
@@ -28,7 +27,7 @@ export function createHostsTab(redraw: () => void) {
     check: null,
     error: null,
     aliases: [],
-    version: "",
+    get version() { return localServerVersion; },
     line: { for: "", text: "", bad: false },
     timer: undefined,
     lastResolved: null,
@@ -55,7 +54,6 @@ export function createHostsTab(redraw: () => void) {
 
   /** Reads ssh config and resolves each Host. Local only. */
   async function load() {
-    st.version = await getVersion().catch(() => "");
     st.aliases = await invoke<Alias[]>("ssh_aliases").catch(() => []);
   }
 

@@ -2,7 +2,8 @@
 # no sudo, no system folder. The app sends this file on stdin, with a mode:
 #   probe                              read only: one JSON line for the check list
 #   install-key <key>, fix-key <key>   this computer's public key into authorized_keys
-#   install <version> <sha256>, update <version> <sha256> <yes|no> [force],
+#   install <version> <sha256> [archive-version]
+#   update <version> <sha256> <yes|no> [force|normal] [archive-version]
 #   start, linger, sessions, uninstall
 # The managed install is ~/.local/share/skiff/server, and its skiffd is the
 # one skiffd of the account, on <runtime dir>/skiff/skiffd.sock. install: $3
@@ -24,6 +25,8 @@
 # the SHA-256 of each bundle and the public key of their signatures.
 set -u
 release=''
+release_tag=''
+server_release=''
 sums=''
 pubkey=''
 mode=${1:-}
@@ -226,6 +229,24 @@ host_fallback() {
   echo $! > "$d/skiff-host.pid"
 }
 
+# Combined releases named the archive after the desktop. Use the daemon
+# version for comparisons, including when the managed server is stopped.
+daemon_version() {
+  "$1/skiffd" --version 2>/dev/null | sed -n 's/^skiffd \([0-9][0-9.]*\)$/\1/p'
+}
+managed_version() {
+  m=$1/manifest.json
+  version=$(sed -n 's/.*"server_version": *"\([^"]*\)".*/\1/p' "$m" 2>/dev/null)
+  if [ -z "$version" ]; then
+    version=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$m" 2>/dev/null | head -n 1)
+    case $version in
+      ''|*[!0-9.]*) ;;
+      *) actual=$(daemon_version "$1"); version=${actual:-$version} ;;
+    esac
+  fi
+  printf '%s' "$version"
+}
+
 # Read only, for the check list: one JSON object on one line.
 esc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\000-\037'; }
 probe() {
@@ -243,15 +264,19 @@ probe() {
   # The install Skiff manages, if any: its manifest names the version.
   managed=null
   if [ -f "$d/current/manifest.json" ] && [ -f "$d/installed-by" ]; then
-    mv_=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$d/current/manifest.json" | head -n 1)
+    mv_=$(managed_version "$d/current")
     mp_=$(sed -n 's/.*"protocol": *\([0-9]*\).*/\1/p' "$d/current/manifest.json" | head -n 1)
     # The bundle the managed skiffd runs from, by its binary's folder
     # (Linux). It differs from `current` after an update that stopped
     # before its reload. Empty: not known here.
     run_=$(bundle_of "$(daemon_field "${s:-}" pid)")
-    rb_=
-    [ -n "$run_" ] && rb_=$(build_of "$d/$run_")
-    managed=$(printf '{"version":"%s","protocol":%s,"running":"%s","build":"%s","running_build":"%s"}' "$(esc "$mv_")" "${mp_:-0}" "$(esc "${run_%%+*}")" "$(esc "$(build_of "$d/current")")" "$(esc "$rb_")")
+    rb_= rv_=
+    if [ -n "$run_" ]; then
+      rb_=$(build_of "$d/$run_")
+      rv_=$(daemon_field "$s" version)
+      [ -n "$rv_" ] || rv_=$(managed_version "$d/$run_")
+    fi
+    managed=$(printf '{"version":"%s","protocol":%s,"running":"%s","build":"%s","running_build":"%s"}' "$(esc "$mv_")" "${mp_:-0}" "$(esc "$rv_")" "$(esc "$(build_of "$d/current")")" "$(esc "$rb_")")
   fi
   # The Skiff app's own skiffd (a .deb, or Skiff.app): it runs while the
   # app runs there, and Skiff never installs a second one beside it.
@@ -325,6 +350,22 @@ build_of() {
   printf '%s' "$b" | tr -cd 'A-Za-z0-9.-' | cut -c 1-64
 }
 
+# Only the exact archive for this platform can become current. An old
+# combined archive must contain the daemon this client expects.
+bundle_dir() {
+  tmp=$1 v=$2 archive=$3
+  platform=$(uname -s)
+  case $platform in Linux) platform=linux ;; Darwin) platform=macos ;; esac
+  machine=$(uname -m)
+  case $machine in amd64) machine=x86_64 ;; arm64) machine=aarch64 ;; esac
+  src=$tmp/skiff-server-$archive-$platform-$machine
+  declared=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$src/manifest.json" 2>/dev/null)
+  server=$(sed -n 's/.*"server_version": *"\([^"]*\)".*/\1/p' "$src/manifest.json" 2>/dev/null)
+  [ "$declared" = "$archive" ] && [ "${server:-$v}" = "$v" ] || return 1
+  [ "$archive" = "$v" ] || [ "$(daemon_version "$src")" = "$v" ] || return 1
+  printf '%s' "$src"
+}
+
 # Unpacks the upload of version $1 with SHA-256 $2 into <version>+<build>
 # ($k) and makes it current. That build there already changes nothing,
 # unless $3 is force. Prints key=<folder>.
@@ -341,8 +382,7 @@ install() {
     printf '%s\n' "$terr" | head -n 5 | while IFS= read -r l; do step "$l"; done
     rm -rf "$tmp" "$in"; step "Removed the unpacked files"; echo "skiff-install=no-room"; return
   fi
-  src=$(find "$tmp" -mindepth 1 -maxdepth 1 -type d -name "skiff-server-$v-*" | head -n 1)
-  if [ -z "$src" ] || ! grep -q "\"version\": *\"$v\"" "$src/manifest.json" 2>/dev/null; then
+  if ! src=$(bundle_dir "$tmp" "$v" "${archive_version:-$v}"); then
     rm -rf "$tmp" "$in"; echo "skiff-install=bad-bundle"; return
   fi
   b=$(build_of "$src")
@@ -505,7 +545,12 @@ runs() {
 update() {
   v=$1 want=$2 sock=$rt/skiff/skiffd.sock agreed=$3 force=${4:-}
   old=$(readlink "$d/current" 2>/dev/null)
-  if [ -n "$old" ] && newer "${old%%+*}" "$v"; then rm -f "$d/.incoming-$want.tar.gz"; echo "from=${old%%+*}"; echo "skiff-update=newer"; return; fi
+  previous=
+  if [ -n "$old" ]; then
+    previous=$(managed_version "$d/$old")
+    previous=${previous:-${old%%+*}}
+    if newer "$previous" "$v"; then rm -f "$d/.incoming-$want.tar.gz"; echo "from=$previous"; echo "skiff-update=newer"; return; fi
+  fi
   out=$(install "$v" "$want" "$force")
   echo "$out"
   case $out in *skiff-install=done*) ;; *) echo "skiff-update=failed"; return ;; esac
@@ -514,8 +559,8 @@ update() {
   pid=$(daemon_field "$s" pid)
   have=$(daemon_field "$s" version)
   from=$old
-  if [ "$old" = "$k" ] && [ -n "$pid" ] && ! runs; then from=$(bundle_of "$pid"); from=${from:-$have}; fi
-  echo "from=${from%%+*}"
+  if [ "$old" = "$k" ] && [ -n "$pid" ] && ! runs; then from=$(bundle_of "$pid"); from=${from:-$have}; previous=$have; fi
+  echo "from=$previous"
   # That build runs, or waits for the start after this step: another
   # computer updated it first. A forced reinstall reloads it all the same.
   if [ "$old" = "$k" ] && [ "$force" != force ] && { [ -z "$pid" ] || runs; }; then echo "skiff-update=same"; return; fi
@@ -631,7 +676,7 @@ headless() {
   fi
   mkdir -p "$d"
   in=$d/.incoming-$want.tar.gz
-  url=https://github.com/solutionscay/skiff/releases/download/v$release/$name
+  url=https://github.com/solutionscay/skiff/releases/download/$release_tag/$name
   say "Downloading Skiff $release for $shown $arch…"
   fetch "$url" "$in" || { rm -f "$in"; stop "Could not download Skiff $release. Check that this server can reach github.com."; }
   [ "$(sha "$in")" = "$want" ] || { rm -f "$in"; stop "The download does not match Skiff $release. Nothing changed."; }
@@ -639,13 +684,15 @@ headless() {
   if command -v minisign >/dev/null 2>&1 && [ -n "$pubkey" ]; then
     t=$(mktemp -d)
     printf 'untrusted comment: skiff\n%s\n' "$pubkey" > "$t/pub"
-    if ! fetch "$url.minisig" "$t/sig" || ! minisign -V -q -p "$t/pub" -m "$in" -x "$t/sig" </dev/null || ! grep -qx "trusted comment: file:$name" "$t/sig"; then
+    if ! fetch "$url.minisig" "$t/sig" || ! minisign -V -q -p "$t/pub" -m "$in" -x "$t/sig" </dev/null || ! grep -Fqx "trusted comment: file:$name" "$t/sig"; then
       rm -rf "$t" "$in"; stop "The download of Skiff $release is not signed by Skiff. Nothing changed."
     fi
     rm -rf "$t"
     checked="its SHA-256 and its signature"
   fi
   lock
+  archive_version=$release
+  release=$server_release
   out=$(by=install.sh; agreed=$yes; { update "$release" "$want" "$agreed"; start; } </dev/null)
   from=$(val "$out" from)
   case $(val "$out" skiff-update) in
@@ -685,8 +732,8 @@ case $mode in
   probe) probe ;;
   install-key) install_key "${2:?}" ;;
   fix-key) fix_key "${2:?}" ;;
-  install) mkdir -p "$d"; lock; install "$2" "$3"; start ;;
-  update) mkdir -p "$d"; lock; update "$2" "$3" "${4:-no}" "${5:-}"; start ;;
+  install) archive_version=${4:-$2}; mkdir -p "$d"; lock; install "$2" "$3"; start ;;
+  update) archive_version=${6:-$2}; mkdir -p "$d"; lock; update "$2" "$3" "${4:-no}" "${5:-}"; start ;;
   start) start ;;
   linger) linger; echo "skiff-linger=done" ;;
   sessions) sessions ;;

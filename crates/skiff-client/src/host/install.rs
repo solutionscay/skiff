@@ -8,7 +8,7 @@
 //! confirms it in Settings › Hosts.
 //!
 //! The bundle is the signed release bundle for the server's OS and arch,
-//! from the release that matches this app's version, checked with the
+//! from the release that matches skiff-core, checked with the
 //! app's key ([`super::bundle`]) before it leaves this computer. A debug
 //! build with no such release uses its own binaries instead
 //! ([`dev_bundle`]); a release build never does.
@@ -44,6 +44,8 @@ const STEP_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// A bundle ready to send, and where it came from.
 pub struct Bundle {
+    /// The signed archive and manifest use the workspace version on legacy releases.
+    archive_version: String,
     pub name: String,
     pub bytes: Vec<u8>,
     /// `release`, or `this build` for a debug build's own binaries.
@@ -79,34 +81,51 @@ fn sha256(bytes: &[u8]) -> String {
     format!("{:x}", sha2::Sha256::digest(bytes))
 }
 
-/// Downloads the signed bundle for `os`/`arch` from the release `v<version>`
-/// and checks it with the app's key. Nothing unchecked comes back.
-pub async fn download(version: &str, os: &str, arch: &str) -> Result<Bundle, String> {
-    let name = bundle::bundle_name(version, os, arch);
+/// Only a missing server archive permits a combined release. Once an
+/// archive exists, its own signature must verify or the download fails.
+pub async fn download(os: &str, arch: &str) -> Result<Bundle, String> {
     let dir = temp_dir("download").map_err(|e| e.to_string())?;
-    let bytes = fetch(&format!("{RELEASES}/v{version}/{name}"), &dir.join("b")).await;
-    let sig = fetch(&format!("{RELEASES}/v{version}/{name}.minisig"), &dir.join("s")).await;
+    let result = download_in(&dir, os, arch).await;
     let _ = std::fs::remove_dir_all(&dir);
-    let (Some(bytes), Some(sig)) = (bytes, sig) else {
-        return Err(format!("Skiff could not download Skiff {version} for {os} {arch}. Check that this computer is online."));
-    };
-    let sig = String::from_utf8(sig).map_err(|_| format!("The downloaded Skiff {version} is not signed by Skiff. Skiff did not install it."))?;
-    bundle::verify(&name, &bytes, &sig).map_err(|_| format!("The downloaded Skiff {version} is not signed by Skiff. Skiff did not install it."))?;
-    Ok(Bundle { name, bytes, source: "release" })
+    result
 }
 
-/// One HTTPS download to `to`, then its bytes. None: it failed.
-async fn fetch(url: &str, to: &Path) -> Option<Vec<u8>> {
-    let ok = Command::new("curl")
-        .args(["-fsSL", "--proto", "=https", "--max-time", "300", "-o"])
+async fn download_in(dir: &Path, os: &str, arch: &str) -> Result<Bundle, String> {
+    let version = skiff_core::VERSION;
+    let unavailable = || format!("Skiff could not download Skiff {version} for {os} {arch}. Check that this computer is online.");
+    let unsigned = || format!("The downloaded Skiff {version} is not signed by Skiff. Skiff did not install it.");
+    // skiff-client inherits the root workspace version even in GPUI.
+    let legacy = env!("CARGO_PKG_VERSION");
+    for (tag, archive_version) in [(format!("server-v{version}"), version), (format!("v{legacy}"), legacy)] {
+        let name = bundle::bundle_name(archive_version, os, arch);
+        let url = format!("{RELEASES}/{tag}/{name}");
+        let Some(bytes) = fetch(&url, &dir.join("b")).await.map_err(|_| unavailable())? else {
+            continue;
+        };
+        let sig = fetch(&format!("{url}.minisig"), &dir.join("s")).await.map_err(|_| unavailable())?.ok_or_else(unsigned)?;
+        let sig = String::from_utf8(sig).map_err(|_| unsigned())?;
+        bundle::verify(&name, &bytes, &sig).map_err(|_| unsigned())?;
+        return Ok(Bundle { archive_version: archive_version.into(), name, bytes, source: "release" });
+    }
+    Err(unavailable())
+}
+
+/// Only an HTTP 404 means absent. Transport and local errors are fatal.
+async fn fetch(url: &str, to: &Path) -> Result<Option<Vec<u8>>, ()> {
+    let response = Command::new("curl")
+        .args(["-q", "-sSL", "--proto", "=https", "--max-time", "300", "-w", "%{http_code}", "-o"])
         .arg(to)
         .arg(url)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .status()
+        .output()
         .await
-        .is_ok_and(|s| s.success());
-    if ok { std::fs::read(to).ok() } else { None }
+        .map_err(|_| ())?;
+    match (response.status.success(), response.stdout.as_slice()) {
+        (true, b"200") => std::fs::read(to).map(Some).map_err(|_| ()),
+        (true, b"404") => Ok(None),
+        _ => Err(()),
+    }
 }
 
 /// The build id of a debug build's own server: `dev-` and the first 16
@@ -201,7 +220,7 @@ pub async fn dev_bundle(version: &str, arch: &str, beside: &Path) -> Result<Bund
     };
     let bytes = build.await;
     let _ = std::fs::remove_dir_all(&stage);
-    Ok(Bundle { name: format!("{name}.tar.gz"), bytes: bytes?, source: "this build" })
+    Ok(Bundle { archive_version: version.into(), name: format!("{name}.tar.gz"), bytes: bytes?, source: "this build" })
 }
 
 /// What an install or update shows as it happens, for a person who waits.
@@ -304,7 +323,7 @@ pub async fn install(target: &SshTarget, options: &SshOptions, b: &Bundle, versi
         return Err("This version has a form Skiff does not send.".into());
     }
     let hash = upload(target, options, b, free_kb, name, step).await?;
-    let command = format!("sh -s -- install {} {}", quote(version), quote(&hash));
+    let command = format!("sh -s -- install {} {} {}", quote(version), quote(&hash), quote(&b.archive_version));
     let out = run(target, options, command, SERVER.as_bytes(), step).await?;
     match value(&out, "skiff-install") {
         "done" => Ok(started(&out)),
@@ -346,8 +365,8 @@ pub async fn update(target: &SshTarget, options: &SshOptions, b: &Bundle, versio
     }
     let hash = upload(target, options, b, free_kb, name, step).await?;
     let agreed = if end_sessions { "yes" } else { "no" };
-    let force = if reinstall { " force" } else { "" };
-    let command = format!("sh -s -- update {} {} {agreed}{force}", quote(version), quote(&hash));
+    let force = if reinstall { "force" } else { "normal" };
+    let command = format!("sh -s -- update {} {} {agreed} {force} {}", quote(version), quote(&hash), quote(&b.archive_version));
     let out = run(target, options, command, SERVER.as_bytes(), step).await?;
     updated(&out, name, version, b)
 }
@@ -440,7 +459,7 @@ mod tests {
 
     #[test]
     fn the_update_lines_read_as_one_result() {
-        let b = Bundle { name: "b".into(), bytes: vec![0; 4096], source: "release" };
+        let b = Bundle { archive_version: "2.1.0".into(), name: "b".into(), bytes: vec![0; 4096], source: "release" };
         let read = |out: &str| updated(out, "devbox", "2.1.0", &b);
         assert_eq!(read("from=2.0.0\nchanged=yes\nreload=kept\nskiff-update=done\n"), Ok(Updated::Done { from: "2.0.0".into(), restarted: false }));
         assert_eq!(read("from=2.0.0\nreload=restarted\nskiff-update=done\n"), Ok(Updated::Done { from: "2.0.0".into(), restarted: true }));

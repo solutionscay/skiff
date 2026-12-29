@@ -11,7 +11,7 @@
 set -eu
 target=$1 os=$2 arch=$3 out=$4
 root=$(cd "$(dirname "$0")/../.." && pwd)
-version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -n 1)
+. "$root/scripts/server-bundle/version.sh"
 protocol=$(sed -n 's/^pub const PROTOCOL: u32 = \([0-9]*\);/\1/p' "$root/crates/skiff-core/src/lib.rs")
 commit=$(git -C "$root" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
 # The build id: the commit, and -dirty when the tree has changes. The
@@ -43,7 +43,7 @@ if [ "$os" = linux ]; then
 fi
 
 {
-  printf '{\n  "name": "skiff-server",\n  "version": "%s",\n  "protocol": %s,\n' "$version" "$protocol"
+  printf '{\n  "name": "skiff-server",\n  "version": "%s",\n  "server_version": "%s",\n  "protocol": %s,\n' "$version" "$server_version" "$protocol"
   printf '  "os": "%s",\n  "arch": "%s",\n  "target": "%s",\n  "commit": "%s",\n  "build": "%s",\n  "files": {\n' "$os" "$arch" "$target" "$commit" "$build"
   sep=
   for f in $files; do

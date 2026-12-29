@@ -101,30 +101,22 @@ pub(super) fn own_build(platform: Option<(&str, &str)>) -> Option<String> {
     skiff_client::host::install::dev_build(&beside_exe().ok()?).ok()
 }
 
-/// The managed install on the server of `p` is this app's version in
-/// another build than the one this app sends.
+/// The managed server has the same version but a different build.
 pub(super) fn other_build(p: &skiff_client::host::check::Probe) -> bool {
     let mine = own_build(p.bundle_os().zip(p.bundle_arch()));
     p.managed_version() == Some(VERSION) && !p.managed_build().is_some_and(|b| skiff_client::host::install::same_build(mine.as_deref(), b))
 }
 
-/// The bundle of this app's build for a server's `os` and `arch`: a dev
-/// build's own binaries for a server with this computer's OS and arch, else
-/// the signed release bundle of this app's version. A dev build with no
-/// such release tries its own binaries on a server with this computer's OS.
+/// A matching local debug build, or the signed server release.
 async fn bundle_for(os: &str, arch: &str) -> Result<skiff_client::host::install::Bundle, String> {
     use skiff_client::host::install;
     if own_build(Some((os, arch))).is_some() {
         return install::dev_bundle(VERSION, arch, &beside_exe()?).await;
     }
-    match install::download(VERSION, os, arch).await {
-        Ok(b) => Ok(b),
-        Err(e) if cfg!(debug_assertions) && os == std::env::consts::OS => install::dev_bundle(VERSION, arch, &beside_exe()?).await.map_err(|dev| format!("{e} {dev}")),
-        Err(e) => Err(e),
-    }
+    install::download(os, arch).await
 }
 
-/// Moves the managed install on a server up to this app's version.
+/// Updates the managed install to this client's server version.
 /// skiffd reloads onto it and keeps its sessions. When it cannot, nothing
 /// changes and the answer names the sessions an update would end, unless
 /// `end_sessions`: the person saw them in the red dialog and agreed. The
@@ -178,9 +170,7 @@ pub(crate) struct Arrival {
     pub(crate) managed: bool,
     /// The version this connect updated from.
     pub(crate) updated_from: Option<String>,
-    /// The Skiff version of the managed install, as this app counts
-    /// versions: what the check list's Skiff row compares. Never skiffd's
-    /// own crate version. None: not managed, or not known.
+    /// The managed server version, if known.
     pub(crate) version: Option<String>,
 }
 
