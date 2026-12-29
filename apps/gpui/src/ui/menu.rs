@@ -531,7 +531,7 @@ impl Workspace {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .when_some(self.avatar_preview(&i.act), |d, face| d.child(face))
+                                    .when_some(self.menu_lead(&i.act), |d, face| d.child(face))
                                     .children(i.icon.map(|name| {
                                         svg()
                                             .path(icons::path(name))

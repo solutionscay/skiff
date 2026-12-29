@@ -7,7 +7,7 @@ use skiff_core::{
     session::SessionState,
 };
 
-use crate::{Keys, Menu, Workspace, daemon::Command, icons, screen::GridSize, tree::rgba_of};
+use crate::{Keys, Workspace, daemon::Command, icons, screen::GridSize, tree::rgba_of};
 
 /// The pane head; the terminal keeps 8px above and below, 16px at the sides.
 const HEAD: f32 = 40.;
@@ -539,7 +539,6 @@ impl Workspace {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, e: &MouseDownEvent, window, cx| {
-                    this.menu = None;
                     this.kbd = false;
                     this.select(&down_id);
                     this.current = Some(format!("session:{down_id}"));
@@ -876,7 +875,7 @@ impl Workspace {
                 .text_size(px(14.))
                 .child("Add project")
                 .on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
-                    this.open_menu(Menu::AddProject, e.position());
+                    this.add_project_menu(e.position(), cx);
                     cx.notify();
                 }));
             bx = bx
@@ -1390,234 +1389,6 @@ impl Workspace {
             ((w - 284.).max(0.), (h - 80. - bar).max(0.))
         }
     }
-
-    fn menu_view(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let t = self.tokens;
-        let (menu, at, lit) = self.menu.as_ref()?;
-        let (title, project): (String, Option<&str>) = match menu {
-            Menu::Launch { title, project, .. } => (title.to_uppercase(), project.as_deref()),
-            Menu::AddProject => ("ADD PROJECT".into(), None),
-        };
-        let pc =
-            self.project_color(project.and_then(|n| self.projects.iter().find(|p| p.name == n)));
-        let mut rows: Vec<(String, Option<AnyElement>, String, String)> = Vec::new();
-        match menu {
-            Menu::Launch { project, split, .. } => {
-                // The project's Skipper stands first and takes the first digit.
-                let lead = project
-                    .as_deref()
-                    .filter(|_| split.is_none())
-                    .and_then(|p| self.skipper_start_item(p));
-                let first = usize::from(lead.is_some());
-                if let Some(item) = lead {
-                    let icon = svg()
-                        .path(icons::path("tools-sparkles"))
-                        .size(px(14.))
-                        .text_color(rgb(t.text_2));
-                    rows.push((
-                        "1".into(),
-                        Some(icon.into_any_element()),
-                        item.label,
-                        String::new(),
-                    ));
-                }
-                for (i, c) in self.launch_choices().into_iter().enumerate() {
-                    let i = i + first;
-                    let (kind, name, hint) = match c {
-                        None => ("shell", "Shell".to_owned(), String::new()),
-                        Some(a) => (
-                            icons::agent_id_kind(&a.id, &a.command),
-                            a.id.clone(),
-                            a.command.clone(),
-                        ),
-                    };
-                    let icon = svg()
-                        .path(icons::path(kind))
-                        .size(px(14.))
-                        .text_color(rgb(t.ink(icons::agent_color(kind))));
-                    let key = if i < 9 {
-                        (i + 1).to_string()
-                    } else {
-                        String::new()
-                    };
-                    rows.push((key, Some(icon.into_any_element()), name, hint));
-                }
-            }
-            Menu::AddProject => {
-                for p in &self.inventory {
-                    let badge = div()
-                        .size(px(20.))
-                        .rounded(px(4.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .font_family("JetBrains Mono")
-                        .text_size(px(10.))
-                        .text_color(rgb(self.project_color(Some(p))))
-                        .bg(rgba_of(self.project_color(Some(p)), 0.1))
-                        .child(p.short.clone());
-                    rows.push((
-                        String::new(),
-                        Some(badge.into_any_element()),
-                        p.name.clone(),
-                        short_path(&p.path),
-                    ));
-                }
-                let folder = svg()
-                    .path(icons::path("folder"))
-                    .size(px(14.))
-                    .text_color(rgb(t.text_2));
-                rows.push((
-                    String::new(),
-                    Some(folder.into_any_element()),
-                    "Choose folder…".into(),
-                    String::new(),
-                ));
-            }
-        }
-        let mut list = div()
-            .id("menu")
-            .w(px(if matches!(menu, Menu::AddProject) {
-                360.
-            } else {
-                280.
-            }))
-            .flex()
-            .flex_col()
-            .rounded(px(8.))
-            .overflow_hidden()
-            .bg(rgb(t.bg_panel))
-            .border_1()
-            .border_color(rgb(t.rule_strong))
-            .shadow_lg()
-            .occlude()
-            .child(
-                div()
-                    .h(px(32.))
-                    .flex()
-                    .items_center()
-                    .px(px(16.))
-                    .border_b_1()
-                    .border_color(rgb(t.rule))
-                    .text_size(px(11.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(t.text_3))
-                    .truncate()
-                    .child(title),
-            );
-        if matches!(menu, Menu::Launch { .. })
-            && self
-                .agents
-                .as_ref()
-                .is_some_and(|a| !a.iter().any(|a| a.enabled))
-        {
-            list = list.child(
-                div()
-                    .h(px(32.))
-                    .flex()
-                    .items_center()
-                    .px(px(16.))
-                    .text_size(px(12.))
-                    .text_color(rgb(t.text_dim))
-                    .child("No agent found on PATH"),
-            );
-        }
-        for (i, (key, icon, name, hint)) in rows.into_iter().enumerate() {
-            let lit = i == *lit;
-            list = list.child(
-                Button::new(("menu-item", i))
-                    .focusable(false)
-                    .accessibility_label(name.clone())
-                    .role(Role::MenuItem)
-                    .flex_none()
-                    .h(px(40.))
-                    .line_height(phi())
-                    .justify_start()
-                    .gap(px(12.))
-                    .px(px(16.))
-                    .cursor_pointer()
-                    .text_color(rgb(t.text))
-                    .when(lit, |d| {
-                        d.bg(rgba_of(pc, 0.22))
-                            .border_l_2()
-                            .border_color(rgb(pc))
-                            .pl(px(14.))
-                    })
-                    .child(
-                        div()
-                            .w(px(10.))
-                            .text_size(px(11.))
-                            .text_color(rgb(t.text_dim))
-                            .child(key),
-                    )
-                    .children(icon)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(14.))
-                            .child(name),
-                    )
-                    .child(
-                        div()
-                            .max_w(px(150.))
-                            .truncate()
-                            .font_family("JetBrains Mono")
-                            .text_size(px(11.))
-                            .text_color(rgb(t.text_dim))
-                            .child(hint),
-                    )
-                    .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                        if let Some((_, _, l)) = &mut this.menu
-                            && *l != i
-                        {
-                            *l = i;
-                            cx.notify();
-                        }
-                    }))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.pick(i, cx);
-                        cx.notify();
-                    })),
-            );
-        }
-        Some(
-            deferred(
-                anchored()
-                    .position(*at)
-                    .snap_to_window_with_margin(px(8.))
-                    .child(list),
-            )
-            .with_priority(1)
-            .into_any_element(),
-        )
-    }
-
-    pub fn menu_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
-        let n = self.menu_len();
-        let Some((_, _, lit)) = &mut self.menu else {
-            return false;
-        };
-        match key {
-            "escape" => self.menu = None,
-            "down" => *lit = (*lit + 1) % n.max(1),
-            "up" => *lit = (*lit + n.max(1) - 1) % n.max(1),
-            "enter" => {
-                let i = *lit;
-                self.pick(i, cx);
-            }
-            k if k.len() == 1 && k.as_bytes()[0].is_ascii_digit() && k != "0" => {
-                let i = (k.as_bytes()[0] - b'1') as usize;
-                if i < n && matches!(self.menu, Some((Menu::Launch { .. }, ..))) {
-                    self.pick(i, cx);
-                }
-            }
-            _ => {}
-        }
-        cx.notify();
-        true
-    }
 }
 
 /// The tile grid of an empty pane.
@@ -1734,7 +1505,7 @@ pub(crate) fn status_note(s: &skiff_core::session::SessionInfo) -> Option<String
 }
 
 /// A folder as the menu shows it: `~` for the home folder, and its tail when long.
-fn short_path(p: &std::path::Path) -> String {
+pub(crate) fn short_path(p: &std::path::Path) -> String {
     let mut s = p.display().to_string();
     if let Some(home) = dirs::home_dir().map(|h| h.display().to_string())
         && let Some(rest) = s.strip_prefix(&home)
@@ -1845,7 +1616,6 @@ impl Render for Workspace {
         let covered = self.settings.is_some() && self.glass_level() > 0;
         let bar = chrome && self.menu_now == "menu-bar";
         let info = self.info_view(window, cx);
-        let menu = self.menu_view(cx);
         let ctx = self.ctx_view(window, cx);
         let bar_menu = self.bar_view(chrome, cx);
         let title_bar = self.title_bar(window, cx);
@@ -1993,26 +1763,8 @@ impl Render for Workspace {
                     .children(mission),
             )
             .when(chrome, |d| d.child(self.status_bar(window)))
-            .when(menu.is_some(), |d| {
-                // A click outside the menu closes it.
-                d.child(
-                    div()
-                        .id("menu-scrim")
-                        .absolute()
-                        .inset_0()
-                        .occlude()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.menu = None;
-                                cx.notify();
-                            }),
-                        ),
-                )
-            })
             .children(prompt)
             .children(theme_pick)
-            .children(menu)
             .children(self.hosts_scrim(cx))
             .when(ctx.is_some(), |d| {
                 d.child(

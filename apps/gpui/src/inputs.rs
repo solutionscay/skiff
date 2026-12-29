@@ -308,7 +308,6 @@ impl Workspace {
     fn focus_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let over = self.ctx.is_some()
             || self.bar.is_some()
-            || self.menu.is_some()
             || self.palette.is_some()
             || self.info.is_some();
         let dialog = self.confirm.is_some()

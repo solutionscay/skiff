@@ -31,7 +31,6 @@ impl Workspace {
         if self.settings.is_some() {
             self.close_settings(window, cx);
         }
-        self.menu = None;
         self.ctx = None;
         self.palette = None;
         // The pane that has the keys now. It loses Insert when it closes.

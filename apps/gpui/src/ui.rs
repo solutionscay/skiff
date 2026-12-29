@@ -163,6 +163,11 @@ pub enum Act {
     ReportIssue,
     /// Help › Open projects.toml: the file, in the system's app for it.
     OpenConfig,
+    /// Add project: a project the daemon knows that this list does not show, or a folder to pick.
+    AddKnown(PathBuf),
+    ChooseFolder,
+    /// Start the launch choice in a folder of no project: the focused session's.
+    StartCwd(PathBuf, Option<Box<AgentInfo>>),
     /// A command of the desktop app with no code in this client. Its item shows, and it is off.
     Absent,
 }
@@ -512,7 +517,6 @@ impl Workspace {
             .iter()
             .position(|e| matches!(e, Entry::Item(i) if !i.disabled))
             .unwrap_or(0);
-        self.menu = None;
         self.ctx = Some(CtxMenu {
             title,
             entries,
@@ -1029,6 +1033,9 @@ impl Workspace {
                 self.keys = Keys::Tree;
             }
             Act::Settings => self.open_settings(cx),
+            Act::AddKnown(path) => self.add_known(&path),
+            Act::ChooseFolder => self.choose_folder(cx),
+            Act::StartCwd(cwd, agent) => self.start(cwd, agent.map(|a| *a), None),
             Act::Shortcuts => self.open_info(crate::menubar::Info::Keys),
             Act::About => self.open_info(crate::menubar::Info::About),
             Act::BarMenu(name) => self.bar_menu(name, at),

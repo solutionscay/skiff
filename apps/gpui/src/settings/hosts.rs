@@ -215,7 +215,6 @@ impl Workspace {
             Entry::Sep,
             item(Some("x"), "Remove…", ASK_REMOVE_PICK, true),
         ];
-        self.menu = None;
         self.ctx = Some(CtxMenu {
             title: h.name.clone(),
             entries,

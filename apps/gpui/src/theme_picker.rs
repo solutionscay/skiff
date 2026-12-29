@@ -264,7 +264,6 @@ impl Workspace {
         scope: Scope,
     ) {
         self.ctx = None;
-        self.menu = None;
         let themes = skiff_core::theme::list();
         // `knownTheme`: a theme that is gone reads as the default one.
         let known = |id: Option<&str>| {

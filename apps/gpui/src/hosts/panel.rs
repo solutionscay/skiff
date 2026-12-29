@@ -28,7 +28,6 @@ impl Workspace {
     pub fn hosts_panel_toggle(&mut self, cx: &mut Context<Self>) {
         self.hosts.panel = !self.hosts.panel;
         if self.hosts.panel {
-            self.menu = None;
             self.ctx = None;
             cx.spawn(async move |this, cx| {
                 loop {

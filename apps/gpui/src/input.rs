@@ -1,4 +1,4 @@
-use super::{Keys, Menu, Workspace};
+use super::{Keys, Workspace};
 use alacritty_terminal::{grid::Scroll, term::TermMode};
 use gpui::{
     Bounds, ClipboardItem, Context, EntityInputHandler, KeyDownEvent, Keystroke, Pixels, Point,
@@ -229,7 +229,6 @@ impl Workspace {
                 };
                 self.settings_key(key, cx);
             }
-        } else if self.menu.is_some() && self.menu_key(&key, cx) {
         } else {
             return self.plain_key(e, &key, shortcut, window, cx);
         }
@@ -622,18 +621,21 @@ impl Workspace {
             // New session: the + menu of the current row's worktree, else the focused pane's.
             "t" => {
                 if let Some((cwd, title, project)) = self.target_worktree() {
-                    self.open_menu(
-                        Menu::Launch {
-                            cwd,
-                            title,
-                            project,
-                            split: None,
-                        },
-                        at,
-                    );
+                    match project {
+                        Some(name) => self.tree_launch(&name, cwd, title, at),
+                        // A folder of no project: its start choices, with no Skipper.
+                        None => {
+                            let entries = self.launch_items(
+                                0,
+                                |a| crate::ui::Act::StartCwd(cwd.clone(), a),
+                                false,
+                            );
+                            self.open_ctx(title, entries, at, self.project_color(None));
+                        }
+                    }
                 }
             }
-            "o" => self.open_menu(Menu::AddProject, at),
+            "o" => self.add_project_menu(at, cx),
             "j" => {
                 self.next_attention(true);
                 self.keys = Keys::Terminal;
@@ -851,7 +853,6 @@ impl Workspace {
         if rows.is_empty() {
             return;
         }
-        self.menu = None;
         let at = self
             .current
             .as_ref()
@@ -867,7 +868,6 @@ impl Workspace {
 
     /// Ctrl+Shift+Left: the keys go to the current project's row. The panes stay.
     fn to_project(&mut self) {
-        self.menu = None;
         // The Skiff agent has no project: its row stays the current one.
         let Some(pi) = self.current_project() else {
             return;
@@ -906,7 +906,6 @@ impl Workspace {
         };
         let key = w.path.display().to_string();
         if self.rows.borrow().contains(&key) {
-            self.menu = None;
             self.land_on(&key);
         }
     }

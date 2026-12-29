@@ -511,7 +511,6 @@ impl Workspace {
 
     pub fn open_prompt(&mut self, mut prompt: Prompt) {
         self.ctx = None;
-        self.menu = None;
         // Opened with a list: the current name is lit and selected, so typing replaces it.
         if prompt.options.is_empty() && prompt.clear.is_none() {
             self.input_open(FIELD, &prompt.value);
@@ -1258,7 +1257,6 @@ impl Workspace {
             return;
         }
         self.ctx = None;
-        self.menu = None;
         self.opacity = Some((
             project.to_owned(),
             p.background_opacity.unwrap_or(OPACITY_DEFAULT),
@@ -1338,7 +1336,6 @@ impl Workspace {
         };
         let start = p.color.as_deref().and_then(hex_of).unwrap_or(DEFAULT_COLOR);
         self.ctx = None;
-        self.menu = None;
         self.input_put(HEX, &format!("#{start:06x}"));
         self.color = Some(ColorPick {
             project: project.to_owned(),

@@ -721,7 +721,6 @@ impl Workspace {
         if self.palette.is_some() {
             return self.close_palette();
         }
-        self.menu = None;
         self.ctx = None;
         self.back = (self.keys.clone(), self.current.clone());
         self.palette = Some(Palette::default());

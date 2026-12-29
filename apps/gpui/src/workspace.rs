@@ -15,7 +15,7 @@ use gpui::{
 use skiff_core::project::Project;
 
 use crate::{
-    Menu, Workspace, icons,
+    Workspace, icons,
     inputs::Look,
     prompt::{stop, stop_with_keys},
     ui::{Act, Entry, Item, item},
@@ -690,9 +690,9 @@ impl Workspace {
 
     /// The + over Projects: in a workspace, the fleets and projects it does
     /// not show yet, then Add project.
-    pub fn projects_plus(&mut self, at: Point<Pixels>) {
+    pub fn projects_plus(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(d) = &self.workspace else {
-            return self.open_menu(Menu::AddProject, at);
+            return self.add_project_menu(at, cx);
         };
         let mut fleets: Vec<String> = self
             .projects
@@ -831,7 +831,6 @@ impl Workspace {
             _ => Profile::default(),
         };
         self.ctx = None;
-        self.menu = None;
         let name = if new {
             String::new()
         } else {

@@ -506,7 +506,6 @@ impl Workspace {
         let generation = self.hosts.generation;
         // What is open belongs to the Host the window leaves.
         self.close_preview();
-        self.menu = None;
         self.ctx = None;
         self.renaming = None;
         self.confirm = None;

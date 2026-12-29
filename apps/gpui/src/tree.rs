@@ -8,7 +8,7 @@ use skiff_core::{
     session::{SessionInfo, SessionState},
 };
 
-use crate::{Keys, Menu, Workspace, icons, side::Crew, worktrees};
+use crate::{Keys, Workspace, icons, side::Crew, worktrees};
 
 /// Child rows (worktree, group, session) are 26px; project rows 40px.
 const ROW: f32 = 26.;
@@ -308,7 +308,7 @@ impl Workspace {
                         .w(px(40.))
                         .h_full()
                         .on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
-                            this.open_menu(Menu::AddProject, e.position());
+                            this.add_project_menu(e.position(), cx);
                             cx.notify();
                         })),
                 )

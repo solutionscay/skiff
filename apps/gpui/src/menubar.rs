@@ -34,7 +34,6 @@ impl Workspace {
     // ---- The F1 sheet and About ----
 
     pub fn open_info(&mut self, what: Info) {
-        self.menu = None;
         self.ctx = None;
         self.palette = None;
         self.info = Some(what);

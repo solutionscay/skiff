@@ -56,17 +56,6 @@ use skiff_core::{
 };
 use theme::{TermColors, Tokens};
 
-/// A menu over the window: the + menu of a worktree, or Add project.
-pub enum Menu {
-    Launch {
-        cwd: PathBuf,
-        title: String,
-        project: Option<String>,
-        split: Option<SplitDir>,
-    },
-    AddProject,
-}
-
 /// Where the keys are: on the tree's current row, in the focused pane's
 /// terminal, or on an empty pane's tiles. F6 steps between tree and terminal.
 #[derive(Clone, PartialEq)]
@@ -95,7 +84,6 @@ pub struct Workspace {
     inventory: Vec<Project>,
     agents: Option<Vec<AgentInfo>>,
     folds: HashSet<String>,
-    menu: Option<(Menu, Point<Pixels>, usize)>,
     /// The right-click menu, the last confirm, the palette and the row in rename.
     settings: Option<settings::Settings>,
     ctx: Option<ui::CtxMenu>,
@@ -478,7 +466,6 @@ impl Workspace {
             inventory: Vec::new(),
             agents: None,
             folds: HashSet::new(),
-            menu: None,
             settings: None,
             ctx: None,
             confirm: None,
@@ -1255,11 +1242,42 @@ impl Workspace {
         })
     }
 
-    fn open_menu(&mut self, menu: Menu, at: Point<Pixels>) {
-        if matches!(menu, Menu::AddProject) && self.local_only("Projects") {
+    /// Add project: the projects the daemon knows that this list does not
+    /// show, then Choose folder…. With none, the folder dialog opens at once.
+    fn add_project_menu(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.local_only("Projects") {
             return;
         }
-        self.menu = Some((menu, at, 0));
+        if self.inventory.is_empty() {
+            return self.choose_folder(cx);
+        }
+        let mut entries: Vec<ui::Entry> = self
+            .inventory
+            .iter()
+            .map(|p| {
+                ui::Entry::Item(ui::Item {
+                    icon: None,
+                    hint: view::short_path(&p.path),
+                    ..ui::item("folder", &p.name, None, ui::Act::AddKnown(p.path.clone()))
+                })
+            })
+            .collect();
+        entries.push(ui::Entry::Sep);
+        entries.push(ui::Entry::Item(ui::item(
+            "folder",
+            "Choose folder…",
+            None,
+            ui::Act::ChooseFolder,
+        )));
+        self.open_ctx("ADD PROJECT".into(), entries, at, self.project_color(None));
+    }
+
+    /// Add a project the daemon knows, from Add project.
+    fn add_known(&mut self, path: &std::path::Path) {
+        if let Some(p) = self.inventory.iter().find(|p| p.path == path) {
+            let (path, from) = (p.path.clone(), Box::new(p.clone()));
+            self.send(Command::AddProject(path, Some(from)));
+        }
     }
 
     /// The + menu's entries: Shell, then the enabled agents.
@@ -1436,70 +1454,6 @@ impl Workspace {
             });
         })
         .detach();
-    }
-
-    /// Run the lit or picked menu entry.
-    fn pick(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some((menu, ..)) = self.menu.take() else {
-            return;
-        };
-        match menu {
-            Menu::Launch {
-                cwd,
-                split,
-                project,
-                ..
-            } => {
-                // The Skipper stands first in a project's start choices.
-                let lead = project
-                    .as_deref()
-                    .filter(|_| split.is_none())
-                    .and_then(|p| self.skipper_start_item(p));
-                let index = match (lead, index) {
-                    (Some(item), 0) => {
-                        if !item.disabled {
-                            match item.act {
-                                crate::ui::Act::SkipperStart(scope) => {
-                                    self.start_skipper(&scope, cx)
-                                }
-                                crate::ui::Act::Show(id) if self.find(&id).is_some() => {
-                                    self.show_session(&id)
-                                }
-                                _ => self.error = Some("Skipper unavailable".into()),
-                            }
-                        }
-                        return;
-                    }
-                    (Some(_), n) => n - 1,
-                    (None, n) => n,
-                };
-                let choice = self.launch_choices().get(index).map(|c| c.cloned());
-                if let Some(agent) = choice {
-                    self.start(cwd, agent, split);
-                }
-            }
-            Menu::AddProject => match self.inventory.get(index) {
-                Some(p) => {
-                    let (path, from) = (p.path.clone(), Box::new(p.clone()));
-                    self.send(Command::AddProject(path, Some(from)));
-                }
-                None => self.choose_folder(cx),
-            },
-        }
-    }
-
-    pub fn menu_len(&self) -> usize {
-        match &self.menu {
-            Some((Menu::Launch { project, split, .. }, ..)) => {
-                let lead = project
-                    .as_deref()
-                    .filter(|_| split.is_none())
-                    .and_then(|p| self.skipper_start_item(p));
-                self.launch_choices().len() + usize::from(lead.is_some())
-            }
-            Some((Menu::AddProject, ..)) => self.inventory.len() + 1,
-            None => 0,
-        }
     }
 
     /// The next session that waits, or the next unread one, after the focused one.

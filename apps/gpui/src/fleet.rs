@@ -11,8 +11,9 @@ use skiff_client::skipper;
 use skiff_core::session::{SessionInfo, SessionState};
 
 use crate::{
-    Keys, Menu, Workspace, icons,
+    Keys, Workspace, icons,
     prompt::{Ask, Prompt},
+    tree::rgba_of,
     ui::{Act, Confirm, Entry, Item, item},
 };
 
@@ -271,9 +272,9 @@ impl Workspace {
                             // Over Projects in a workspace: what it does not show yet, then Add project.
                             this.add_to_fleet = add_name.clone();
                             if add_name.is_none() {
-                                this.projects_plus(e.position());
+                                this.projects_plus(e.position(), cx);
                             } else {
-                                this.open_menu(Menu::AddProject, e.position());
+                                this.add_project_menu(e.position(), cx);
                             }
                             cx.notify();
                         })),
@@ -843,8 +844,29 @@ impl Workspace {
         );
     }
 
-    pub(crate) fn avatar_preview(&self, act: &Act) -> Option<AnyElement> {
+    /// What stands in an item's icon column instead of an icon: an avatar
+    /// to pick, or the badge of a project to add.
+    pub(crate) fn menu_lead(&self, act: &Act) -> Option<AnyElement> {
         use crate::face::motion;
+        if let Act::AddKnown(path) = act {
+            let p = self.inventory.iter().find(|p| &p.path == path)?;
+            let pc = self.project_color(Some(p));
+            return Some(
+                div()
+                    .size(px(20.))
+                    .flex_none()
+                    .rounded(px(4.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .font_family("JetBrains Mono")
+                    .text_size(px(10.))
+                    .text_color(rgb(pc))
+                    .bg(rgba_of(pc, 0.1))
+                    .child(p.short.clone())
+                    .into_any_element(),
+            );
+        }
         let Act::AvatarSet(scope, seed, color) = act else {
             return None;
         };

@@ -399,7 +399,6 @@ impl Workspace {
         if first {
             open.first();
         }
-        self.menu = None;
         self.ctx = None;
         self.bar = Some(open);
     }

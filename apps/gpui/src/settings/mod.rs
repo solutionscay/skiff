@@ -135,7 +135,6 @@ impl Workspace {
 
     pub fn open_settings_at(&mut self, tab: Tab, cx: &mut Context<Self>) {
         if self.settings.is_none() {
-            self.menu = None;
             self.ctx = None;
             self.palette = None;
             self.back = (self.keys.clone(), self.current.clone());

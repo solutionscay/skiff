@@ -1136,7 +1136,6 @@ impl Workspace {
         if self.mission.open {
             return;
         }
-        self.menu = None;
         self.ctx = None;
         self.bar = None;
         if self.palette.is_some() {
