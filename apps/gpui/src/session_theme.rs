@@ -1,12 +1,14 @@
 //! The theme of a session and of a group, as `sessionThemeMenu` and
-//! `groupThemeMenu` of `appearance/themes.ts` do them. A session's own theme
+//! `groupThemeMenu` of `appearance/themes.ts` do them: the theme dialog of
+//! `theme_picker.rs` with the cards of the level above first. A session's own theme
 //! replaces its project's. A group theme sets the theme of each member
 //! session. skiffd keeps a session's theme with the session.
 use gpui::{Context, Pixels, Point, Window};
 
 use crate::{
     Workspace,
-    ui::{Act, CtxMenu, Entry, Item, item},
+    theme_picker::Scope,
+    ui::{Act, Entry, Item, item},
 };
 
 impl Workspace {
@@ -60,28 +62,29 @@ impl Workspace {
     pub(crate) fn theme_act(
         &mut self,
         act: Act,
-        at: Point<Pixels>,
+        _: Point<Pixels>,
         cx: &mut Context<Self>,
     ) -> Option<Act> {
         match act {
-            Act::SessionTheme(id) => self.session_theme_menu(&id, at),
-            Act::GroupTheme(gid) => self.group_theme_menu(&gid, at),
+            Act::SessionTheme(id) => self.session_theme_menu(&id),
+            Act::GroupTheme(gid) => self.group_theme_menu(&gid),
             Act::SetSessionTheme(ids, theme) => self.set_session_theme(ids, theme, cx),
             act => return Some(act),
         }
         None
     }
 
-    /// Session theme: this session only. The first row is the level above.
-    fn session_theme_menu(&mut self, id: &str, at: Point<Pixels>) {
+    /// Session theme: this session only.
+    fn session_theme_menu(&mut self, id: &str) {
         let Some(i) = self.find(id) else { return };
         let now = self.screens[i].info.theme.clone();
         let title = format!("Session theme: {}", self.screens[i].name());
-        self.theme_menu(title, vec![id.to_owned()], now, at);
+        let words = "This session only. It replaces the project theme.";
+        self.theme_dialog(title, words, vec![id.to_owned()], now);
     }
 
-    /// Group theme: every session in the group. The theme they share is lit.
-    fn group_theme_menu(&mut self, gid: &str, at: Point<Pixels>) {
+    /// Group theme: every session in the group. The theme they share is active.
+    fn group_theme_menu(&mut self, gid: &str) {
         let Some(g) = self.connection.groups.iter().find(|g| g.id == gid) else {
             return;
         };
@@ -93,51 +96,34 @@ impl Workspace {
             .map(|i| self.screens[i].info.theme.clone());
         let first = own.next().flatten();
         let shared = if own.all(|t| t == first) { first } else { None };
-        self.theme_menu(title, ids, shared, at);
+        let words = "Every session in this group. It replaces the project theme.";
+        self.theme_dialog(title, words, ids, shared);
     }
 
-    fn theme_menu(
+    /// The theme dialog for sessions. The first card is the level above:
+    /// the theme of the first session's project, else the app's.
+    fn theme_dialog(
         &mut self,
         title: String,
+        words: &'static str,
         ids: Vec<String>,
         now: Option<String>,
-        at: Point<Pixels>,
     ) {
-        let place = ids
+        let above = ids
             .iter()
             .find_map(|id| self.find(id))
-            .and_then(|i| self.session_place(&self.screens[i].info));
-        let pc = self.project_color(place.map(|p| &self.projects[p.project]));
-        let row = |id: Option<&str>, label: &str| {
-            Entry::Item(Item {
-                icon: (id == now.as_deref()).then_some("indicators-check"),
-                glyph: false,
-                flip: false,
-                label: label.to_owned(),
-                hint: String::new(),
-                key: None,
-                danger: false,
-                disabled: false,
-                act: Act::SetSessionTheme(ids.clone(), id.map(str::to_owned)),
-            })
-        };
-        let themes = skiff_core::theme::list();
-        let mut entries = vec![row(None, "Same as project"), Entry::Sep];
-        entries.extend(themes.iter().map(|t| row(Some(&t.id), &t.name)));
-        let lit = themes
-            .iter()
-            .position(|t| Some(&t.id) == now.as_ref())
-            .map_or(0, |i| i + 2);
-        self.menu = None;
-        self.ctx = Some(CtxMenu {
+            .and_then(|i| self.session_place(&self.screens[i].info))
+            .and_then(|p| self.project_themes.get(&self.projects[p.project].name))
+            .cloned()
+            .or_else(|| self.ground.app_id().map(str::to_owned));
+        self.open_theme_pick(
             title,
-            entries,
-            at,
-            lit,
-            pc,
-            filter: true,
-            ..Default::default()
-        });
+            words,
+            "Same as project",
+            above,
+            now,
+            Scope::Sessions(ids),
+        );
     }
 
     /// SessionUpdated applies the theme after skiffd accepts it. `None`:

@@ -315,7 +315,8 @@ impl Workspace {
             || self.prompt.is_some()
             || self.color.is_some()
             || self.opacity.is_some()
-            || self.editing.is_some();
+            || self.editing.is_some()
+            || self.theme_pick.is_some();
         if dialog && !over {
             // A press on the dialog's ground took the keys from its field,
             // and the window's focus is still in it: the field keeps them.
@@ -403,6 +404,12 @@ impl Workspace {
             crate::fleet::NAME => self.name_fleet_done(true, !by_key, cx),
             // The find bar stays open without the keys.
             crate::find::FIELD => {}
+            // Enter in the theme dialog's search does nothing.
+            crate::theme_picker::FIELD => {
+                if by_key {
+                    self.input_focus = Some(key.to_owned());
+                }
+            }
             _ => {
                 let text = self.input_text(key).to_owned();
                 self.settings_commit(key, &text, by_key, cx);
@@ -421,6 +428,7 @@ impl Workspace {
             crate::workspace::NAME => self.close_editing(),
             crate::fleet::NAME => self.name_fleet_done(false, false, cx),
             crate::find::FIELD => self.close_find(),
+            crate::theme_picker::FIELD => self.close_theme_pick(window, cx),
             _ => self.settings_cancel(key, cx),
         }
     }
@@ -447,6 +455,7 @@ impl Workspace {
                 }
             }
             crate::find::FIELD => self.find_step(false),
+            crate::theme_picker::FIELD => self.theme_pick_typed(),
             _ => self.settings_typed(key, cx),
         }
     }

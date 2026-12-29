@@ -30,6 +30,8 @@ mod side;
 mod slider;
 mod store;
 mod theme;
+mod theme_cards;
+mod theme_picker;
 mod timeset;
 mod tree;
 mod ui;
@@ -171,6 +173,8 @@ pub struct Workspace {
     images: Option<settings::FilesDialog>,
     /// The dialog that asks for a branch or for initials, and the color picker.
     prompt: Option<prompt::Prompt>,
+    /// The theme dialog of a project, a group or a session.
+    theme_pick: Option<theme_picker::Pick>,
     color: Option<prompt::ColorPick>,
     /// Where the picker's area and hue bar stand, and the one the pointer drags: 1 or 2.
     color_at: [Option<Bounds<Pixels>>; 2],
@@ -526,6 +530,7 @@ impl Workspace {
             info: None,
             images: None,
             prompt: None,
+            theme_pick: None,
             color: None,
             color_at: [None, None],
             color_drag: 0,

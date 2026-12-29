@@ -688,7 +688,7 @@ impl Workspace {
     /// Tab and Shift+Tab from a field: the next or previous stop of the
     /// dialog, as the Kit goes from a stop that is no field. The keys stay
     /// in the dialog.
-    fn dialog_tab(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn dialog_tab(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
         let host = stop(HOST, cx);
         self.input_tabbed = true;
         let mut seen = Vec::new();
@@ -918,6 +918,7 @@ impl Workspace {
             || self.color.is_some()
             || self.opacity.is_some()
             || self.editing.is_some()
+            || self.theme_pick.is_some()
     }
 
     #[allow(clippy::too_many_arguments)]

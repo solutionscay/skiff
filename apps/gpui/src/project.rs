@@ -637,7 +637,7 @@ impl Workspace {
                 cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
             }
             Act::ProjectColor(name) => self.open_color(&name),
-            Act::ProjectTheme(name) => self.project_theme_menu(&name, at),
+            Act::ProjectTheme(name) => self.project_theme_menu(&name),
             Act::SetProjectTheme(name, theme) => {
                 self.project_edit(cx, move || {
                     skiff_core::config::set_project_theme(&name, theme.as_deref())
@@ -1058,43 +1058,21 @@ impl Workspace {
 
     // ---- Project theme ----
 
-    /// The themes for the project. The first row is the level above: the app's.
-    fn project_theme_menu(&mut self, name: &str, at: Point<Pixels>) {
+    /// The theme dialog for the project. The first card is the level above: the app's theme.
+    fn project_theme_menu(&mut self, name: &str) {
         let Some(p) = self.project_named(name) else {
             return;
         };
         let now = p.theme.clone();
-        let pc = self.project_color(Some(p));
-        let row = |id: Option<&str>, label: &str| {
-            Entry::Item(Item {
-                icon: (id == now.as_deref()).then_some("indicators-check"),
-                glyph: false,
-                flip: false,
-                label: label.to_owned(),
-                hint: String::new(),
-                key: None,
-                danger: false,
-                disabled: false,
-                act: Act::SetProjectTheme(name.to_owned(), id.map(str::to_owned)),
-            })
-        };
-        let themes = skiff_core::theme::list();
-        let mut entries = vec![row(None, "Same as app"), Entry::Sep];
-        entries.extend(themes.iter().map(|t| row(Some(&t.id), &t.name)));
-        let lit = themes
-            .iter()
-            .position(|t| Some(&t.id) == now.as_ref())
-            .map_or(0, |i| i + 2);
-        self.menu = None;
-        self.ctx = Some(CtxMenu {
-            title: format!("Project theme: {name}"),
-            entries,
-            at,
-            lit,
-            pc,
-            filter: true,
-            ..Default::default()
-        });
+        let above = self.ground.app_id().map(str::to_owned);
+        self.open_theme_pick(
+            format!("Project theme: {name}"),
+            "This project and its sessions without a theme of their own. It replaces the app theme.",
+            "Same as app",
+            above,
+            now,
+            crate::theme_picker::Scope::Project(name.to_owned()),
+        );
     }
 
     // ---- Close and remove ----
