@@ -34,7 +34,7 @@ struct Body {
 }
 
 impl Workspace {
-    fn ledger_connection(&self) -> Option<&Arc<HostConnection>> {
+    pub(crate) fn ledger_connection(&self) -> Option<&Arc<HostConnection>> {
         let endpoint = self.hosts.find(self.hosts.shown.as_deref()?)?;
         let id = self.connection.identity.as_ref()?;
         let c = self.connection.data.as_ref()?;
@@ -50,8 +50,6 @@ impl Workspace {
         if !self.remote() {
             return;
         }
-        // The schedule editor currently uses this computer's files.
-        self.ledger.tab = Tab::Tasks;
         let source = self.ledger_connection().cloned();
         match (&self.ledger.source, &source) {
             (None, None) => return,
@@ -67,10 +65,19 @@ impl Workspace {
         // A Host that went away keeps its last rows: Mission control draws
         // its dimmed block from them. A new connection reads them again.
         let lost = source.is_none();
+        if l.source.is_some() {
+            l.editor.disconnected();
+        }
         l.source = source;
         l.reading = false;
         l.stamp.clear();
         l.results.clear();
+        if let Some(c) = &l.source {
+            l.has_schedules = c.hello().require(&Capability::schedules()).is_ok();
+            if !l.has_schedules {
+                l.tab = Tab::Tasks;
+            }
+        }
         if !lost {
             l.rows.clear();
             l.error = None;
@@ -89,6 +96,8 @@ impl Workspace {
         };
         let c = source.clone();
         let old = self.ledger.stamp.clone();
+        let asked = self.ledger.editor.asked;
+        let schedules = self.ledger.has_schedules;
         let rt = self.rt.clone();
         self.ledger.reading = true;
         self.bg(
@@ -99,15 +108,21 @@ impl Workspace {
                     if !stamp.is_empty() && stamp == old {
                         return None;
                     }
-                    Some(
+                    let list = if schedules {
+                        Some(data::schedule_list(&c).await.map_err(|e| e.to_string()))
+                    } else {
+                        None
+                    };
+                    Some((
+                        list,
                         data::ledger_rows(&c)
                             .await
                             .map(|rows| (stamp, rows))
                             .map_err(|e| e.to_string()),
-                    )
+                    ))
                 })
             },
-            move |this, got, _| {
+            move |this, got, cx| {
                 this.sync_ledger_source();
                 let l = &mut this.ledger;
                 if !l
@@ -118,7 +133,7 @@ impl Workspace {
                     return;
                 }
                 l.reading = false;
-                let Some(got) = got else { return };
+                let Some((list, got)) = got else { return };
                 match got {
                     Ok((stamp, rows)) => {
                         l.stamp = stamp;
@@ -137,6 +152,15 @@ impl Workspace {
                         l.error = Some(error);
                     }
                 }
+                if let Some(Ok(list)) = &list {
+                    l.results.extend(
+                        list.iter()
+                            .flat_map(|s| &s.runs)
+                            .flat_map(|r| std::iter::once(&r.row).chain(&r.kids))
+                            .filter(|r| r.result_exists)
+                            .map(|r| r.uid.clone()),
+                    );
+                }
                 l.loaded = true;
                 l.generation += 1;
                 l.cache.replace(None);
@@ -149,6 +173,17 @@ impl Workspace {
                 {
                     l.preview = None;
                     this.end_preview();
+                }
+                if let Some(list) = list {
+                    if asked == this.ledger.editor.asked {
+                        this.ledger.clock = std::time::Instant::now();
+                        this.apply_schedule_list(
+                            list.map(crate::settings::schedules::host_list),
+                            cx,
+                        );
+                    } else {
+                        this.ledger.stamp.clear();
+                    }
                 }
             },
         );

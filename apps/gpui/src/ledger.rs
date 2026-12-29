@@ -281,6 +281,7 @@ pub struct Ledger {
     pub room: Cell<f32>,
     /// The open workspace does not filter the rows.
     all_work: bool,
+    has_schedules: bool,
     tab: Tab,
     /// The lit row's key: a row's uid, or `sc:<uid>` for a schedule.
     pub(crate) lit: Option<String>,
@@ -325,6 +326,7 @@ impl Ledger {
             folded: store::get(FOLD_KEY).as_deref() == Some("1"),
             room: Cell::new(f32::MAX),
             all_work: store::get(ALL_KEY).as_deref() == Some("1"),
+            has_schedules: true,
             tab: if store::get(TAB_KEY).as_deref() == Some("schedules") {
                 Tab::Schedules
             } else {
@@ -454,13 +456,13 @@ impl Workspace {
         if self.hosts.down || self.ledger.reading {
             return;
         }
+        if self.ledger.tab == Tab::Schedules && self.ledger.clock.elapsed() >= CLOCK {
+            self.ledger.stamp.clear();
+        }
         if self.remote() {
             return self.read_remote_ledger(cx);
         }
         let asked = self.ledger.editor.asked;
-        if self.ledger.tab == Tab::Schedules && self.ledger.clock.elapsed() >= CLOCK {
-            self.ledger.stamp.clear();
-        }
         self.ledger.reading = true;
         let old = self.ledger.stamp.clone();
         let all: Vec<SessionInfo> = self.screens.iter().map(|s| s.info.clone()).collect();
@@ -992,6 +994,9 @@ impl Workspace {
             self.ledger.ours = None;
         }
         let open = self.ledger_shown() && !self.ledger_railed();
+        if open && self.ledger.tab == Tab::Schedules && !self.hosts.background {
+            self.schedule_fields();
+        }
         if self.keys == Keys::Ledger && !open {
             self.keys = Keys::Terminal;
         }
@@ -1419,7 +1424,7 @@ impl Workspace {
     }
 
     fn set_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
-        if self.ledger.tab == tab || self.remote() {
+        if self.ledger.tab == tab || (tab == Tab::Schedules && !self.ledger.has_schedules) {
             return;
         }
         self.ledger.tab = tab;
@@ -1427,6 +1432,9 @@ impl Workspace {
         // Refresh the next run time when switching tabs.
         self.ledger.stamp.clear();
         self.ledger_poll(cx);
+        if self.remote() {
+            return;
+        }
         store::set(
             TAB_KEY,
             Some(if tab == Tab::Schedules {
@@ -1628,7 +1636,7 @@ impl Workspace {
     /// Schedules. The scope button, the count and the chevron take a click only.
     fn ledger_stops(&self) -> Vec<Stop> {
         let mut out = vec![Stop::Tasks];
-        if !self.remote() {
+        if self.ledger.has_schedules {
             out.push(Stop::Schedules);
         }
         if self.ledger.tab == Tab::Schedules {

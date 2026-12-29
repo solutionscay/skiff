@@ -215,7 +215,7 @@ impl Workspace {
             .flex()
             .ml(px(-6.))
             .child(self.ledger_tab_el(Tab::Tasks, view.units, cx))
-            .when(!self.remote(), |tabs| {
+            .when(self.ledger.has_schedules, |tabs| {
                 tabs.child(self.ledger_tab_el(Tab::Schedules, self.shown_schedules().len(), cx))
             });
         let mut head = div()

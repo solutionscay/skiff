@@ -6,6 +6,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, VecDeque},
     rc::Rc,
+    sync::Arc,
 };
 
 use gpui::{
@@ -14,6 +15,7 @@ use gpui::{
     prelude::FluentBuilder, px, rgb, svg,
 };
 use skiff_client::{
+    host::{HostConnection, data},
     ledger,
     schedule::{
         self, Summary, When,
@@ -27,6 +29,7 @@ use skiff_core::{
     session::SessionInfo,
     tasks::{self, TaskType},
 };
+use skiff_host_api::{Capability, HostFileScope, HostSchedule};
 
 use super::{
     kit::{Btn, Col},
@@ -156,7 +159,12 @@ impl Form {
 
 type Press = Rc<dyn Fn(&mut Workspace, &mut Context<Workspace>)>;
 
-/// The local Ledger and Settings share one queue. Only one editor is visible.
+enum Source {
+    Local(String),
+    Host(Arc<HostConnection>),
+}
+
+/// Each Host's Ledger and Settings share one queue. Only one editor is visible.
 /// A parked draft keeps receiving the results of its own saves.
 #[derive(Default)]
 pub struct State {
@@ -177,7 +185,7 @@ pub struct State {
     clock24: bool,
     form: Option<Form>,
     // Bind each call to the Host where the person made the edit.
-    queue: VecDeque<(String, Job)>,
+    queue: VecDeque<(Source, Job)>,
     running: bool,
     saving: Option<(String, Fld)>,
     /// The schedules with a call in the queue.
@@ -190,6 +198,20 @@ pub struct State {
 }
 
 impl State {
+    /// Replies from the previous connection cannot complete these jobs.
+    /// Keep the cached list and drafts, but never replay a write.
+    pub(crate) fn disconnected(&mut self) {
+        self.queue.clear();
+        self.running = false;
+        self.saving = None;
+        self.acting.clear();
+        self.asked += 1;
+        self.prompt_read += 1;
+        if let Some(form) = &mut self.form {
+            form.making = false;
+        }
+    }
+
     pub(crate) fn making(&self) -> bool {
         self.form.as_ref().is_some_and(|f| f.making)
     }
@@ -309,6 +331,85 @@ fn menu_of(title: &str, choices: &[Choice], at: Point<Pixels>, pc: u32) -> CtxMe
 }
 
 // ---- Reads, off the window's thread ----
+
+/// The shared editor uses the client's summary. Database-only fields have
+/// no wire value. Every action addresses a schedule by uid.
+pub(crate) fn host_list(list: Vec<HostSchedule>) -> Vec<Summary> {
+    fn status(word: &str) -> Option<&'static str> {
+        ["pending", "running", "failed", "succeeded", "skipped"]
+            .into_iter()
+            .find(|&s| s == word)
+    }
+
+    list.into_iter()
+        .map(|s| Summary {
+            schedule: schedule::Schedule {
+                id: 0,
+                uid: s.uid,
+                name: s.name,
+                cron: s.cron,
+                command: s.command,
+                timeout: s.timeout,
+                gate: s.gate,
+                target: s.target,
+                project: s.project,
+                task_type: s.task_type,
+                pane: s.pane,
+                owner: s.owner,
+                paused_at: s.paused_at,
+                created_at: String::new(),
+                next_at: s.next_at,
+                skipped: 0,
+                last_skip_at: None,
+            },
+            when: s.when,
+            custom: s.custom,
+            next: s.next,
+            last: s.last.as_deref().and_then(status),
+            open: s.open,
+            prompt_file: s.prompt_file,
+            prompt: s.prompt,
+            runs: s
+                .runs
+                .into_iter()
+                .map(|r| schedule::RunView {
+                    row: crate::side::host_task(r.row),
+                    status: status(&r.status).unwrap_or(""),
+                    at: r.at,
+                    kids: r.kids.into_iter().map(crate::side::host_task).collect(),
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+async fn read_host(c: &HostConnection, projects: Vec<String>) -> Read {
+    let list = data::schedule_list(c)
+        .await
+        .map(host_list)
+        .map_err(|e| e.to_string());
+    let tasks = data::skipper_settings(c).await.ok().map(|settings| {
+        settings
+            .tasks
+            .into_iter()
+            .map(|t| TaskType {
+                name: t.name,
+                agent: t.agent,
+                model: t.model,
+                file: t.file.into(),
+                instructions: t.instructions,
+                command: t.command,
+                error: t.error,
+            })
+            .collect()
+    });
+    Read {
+        list,
+        tasks,
+        projects: Some(projects),
+        clock24: !crate::timeset::hour12(),
+    }
+}
 
 /// Every schedule, as `schedule_list` of skiff-host reads them from the ledger.
 pub(crate) fn read_list(all: &[SessionInfo]) -> Result<Vec<Summary>, String> {
@@ -875,17 +976,36 @@ impl Workspace {
         }
     }
 
+    /// Capture the destination before queuing work. A missing remote
+    /// connection must never select the local CLI or filesystem.
+    fn schedule_source(&self) -> Option<Source> {
+        if self.hosts.down {
+            return None;
+        }
+        if !self.remote() {
+            return Some(Source::Local(self.socket.clone()));
+        }
+        let c = self.ledger_connection()?;
+        c.hello().require(&Capability::schedules()).ok()?;
+        Some(Source::Host(c.clone()))
+    }
+
     /// Reads the schedules again. A newer read wins.
     fn load_schedules(&mut self, cx: &mut Context<Self>) {
-        if self.remote() {
+        let Some(source) = self.schedule_source() else {
             return;
-        }
+        };
+        let rt = self.rt.clone();
+        let projects = self.projects.iter().map(|p| p.name.clone()).collect();
         self.ledger.editor.asked += 1;
         let mine = self.ledger.editor.asked;
         let all: Vec<SessionInfo> = self.screens.iter().map(|s| s.info.clone()).collect();
         self.bg(
             cx,
-            move || read_all(&all),
+            move || match source {
+                Source::Local(_) => read_all(&all),
+                Source::Host(c) => rt.block_on(read_host(&c, projects)),
+            },
             move |this, read: Read, cx| {
                 let st = &mut this.ledger.editor;
                 if mine != st.asked {
@@ -919,6 +1039,10 @@ impl Workspace {
             }
         };
         st.read_error = None;
+        // Inputs belong to the window. A parked Host only updates its list.
+        if self.hosts.background {
+            return;
+        }
         if let Some(name) = st.made.take()
             && let Some(s) = st.list.iter().find(|s| s.schedule.name == name)
         {
@@ -970,10 +1094,16 @@ impl Workspace {
     }
 
     /// The fields of the open schedule's page, with the page's values.
-    fn schedule_fields(&mut self) {
+    pub(crate) fn schedule_fields(&mut self) {
         let Some(f) = self.ledger.editor.form.as_ref() else {
             return;
         };
+        if self.input_text(K_NAME) == f.name
+            && self.input_text(K_CRON) == f.cron
+            && self.input_text(K_TEXT) == f.text
+        {
+            return;
+        }
         let (name, line, text) = (f.name.clone(), f.cron.clone(), f.text.clone());
         self.input_set(K_NAME, &name, false);
         self.input_set(K_CRON, &line, false);
@@ -982,7 +1112,7 @@ impl Workspace {
 
     /// Opens a schedule's page, or with `None` the page of a new one.
     pub(crate) fn open_schedule(&mut self, uid: Option<String>, cx: &mut Context<Self>) {
-        if self.remote() || self.ledger.editor.making() {
+        if self.schedule_source().is_none() || self.ledger.editor.making() {
             return;
         }
         self.park_schedule();
@@ -1060,14 +1190,26 @@ impl Workspace {
 
     /// Reads the task of the open schedule. A task the person changed stays.
     fn sched_load_task(&mut self, uid: String, cx: &mut Context<Self>) {
+        let Some(source) = self.schedule_source() else {
+            return;
+        };
+        let rt = self.rt.clone();
         let id = uid.clone();
         self.ledger.editor.prompt_read += 1;
         let read_id = self.ledger.editor.prompt_read;
         self.bg(
             cx,
-            move || read_task(&id),
+            move || match source {
+                Source::Local(_) => read_task(&id),
+                Source::Host(c) => rt
+                    .block_on(data::skipper_file_read(&c, HostFileScope::Schedule(id)))
+                    .map(|f| schedule::prompt_of(&f.text).unwrap_or_default())
+                    .map_err(|e| e.to_string()),
+            },
             move |this, read: Result<String, String>, _| {
-                if this.ledger.editor.prompt_read != read_id || this.input_focused(K_TEXT) {
+                if this.ledger.editor.prompt_read != read_id
+                    || (!this.hosts.background && this.input_focused(K_TEXT))
+                {
                     return;
                 }
                 let Some(f) = this
@@ -1085,7 +1227,9 @@ impl Workspace {
                         if !f.text_typed {
                             f.text = text.clone();
                             f.text_err = None;
-                            this.input_set(K_TEXT, &text, true);
+                            if !this.hosts.background {
+                                this.input_set(K_TEXT, &text, true);
+                            }
                         }
                     }
                     Err(e) => f.text_err = Some(e),
@@ -1098,26 +1242,29 @@ impl Workspace {
 
     /// Adds a call of `skiff schedule` to the queue.
     fn sched_queue(&mut self, job: Job, cx: &mut Context<Self>) {
+        let Some(source) = self.schedule_source() else {
+            return;
+        };
         let st = &mut self.ledger.editor;
-        st.queue.push_back((st.socket.clone(), job));
+        st.queue.push_back((source, job));
         self.pump_schedules(cx);
     }
 
     /// Runs the next call when none runs.
     fn pump_schedules(&mut self, cx: &mut Context<Self>) {
-        let (socket, job) = {
+        let (source, job) = {
             let st = &mut self.ledger.editor;
             if st.running {
                 return;
             }
-            let Some((socket, job)) = st.queue.pop_front() else {
+            let Some((source, job)) = st.queue.pop_front() else {
                 return;
             };
             st.running = true;
             if let Job::Edit { uid, field, .. } = &job {
                 st.saving = Some((uid.clone(), *field));
             }
-            (socket, job)
+            (source, job)
         };
         // A run takes what the person last picked and typed on the schedule's page.
         if let Job::Act { uid, act } = &job
@@ -1150,15 +1297,21 @@ impl Workspace {
         };
         let all: Vec<SessionInfo> = self.screens.iter().map(|s| s.info.clone()).collect();
         let no_folder = self.sched_no_folder();
+        let rt = self.rt.clone();
         self.bg(
             cx,
-            move || {
-                if let Some(uid) = check
-                    && let Some(fault) = run_fault(&uid, &all, &no_folder)
-                {
-                    return Err(fault);
+            move || match source {
+                Source::Host(c) => rt
+                    .block_on(data::schedule_call(&c, args))
+                    .map_err(|e| e.to_string()),
+                Source::Local(socket) => {
+                    if let Some(uid) = check
+                        && let Some(fault) = run_fault(&uid, &all, &no_folder)
+                    {
+                        return Err(fault);
+                    }
+                    call(&socket, &args)
                 }
-                call(&socket, &args)
             },
             move |this, result: Result<(), String>, cx| this.sched_job_done(job, result, cx),
         );
@@ -1235,7 +1388,7 @@ impl Workspace {
 
     /// Run now, Pause, Resume or Delete. One call runs for a schedule at a time.
     fn schedule_act(&mut self, uid: &str, act: Do, cx: &mut Context<Self>) {
-        if self.remote() {
+        if self.schedule_source().is_none() {
             return;
         }
         let st = &mut self.ledger.editor;
@@ -1516,7 +1669,7 @@ impl Workspace {
 
     /// A pick in a picker of the schedule's page, and the answer of the delete dialog.
     pub fn pick_schedules(&mut self, key: &str, value: &str, cx: &mut Context<Self>) {
-        if self.remote() || self.ledger.editor.making() {
+        if self.schedule_source().is_none() || self.ledger.editor.making() {
             return;
         }
         let Some(what) = key.strip_prefix("set.schedules.") else {
@@ -1623,7 +1776,7 @@ impl Workspace {
     /// A field of the schedule's page gave up the keys: its text saves. A new
     /// schedule keeps it until Create.
     pub fn commit_schedules(&mut self, key: &str, text: &str, cx: &mut Context<Self>) {
-        if self.remote() || self.socket != self.ledger.editor.socket {
+        if self.schedule_source().is_none() || self.socket != self.ledger.editor.socket {
             return;
         }
         let st = &mut self.ledger.editor;
@@ -1724,6 +1877,9 @@ impl Workspace {
 
     /// Create: the schedule goes to skiffd with its task in the same call.
     fn make_schedule(&mut self, cx: &mut Context<Self>) {
+        if self.schedule_source().is_none() {
+            return;
+        }
         let Some(f) = self.ledger.editor.form.as_ref() else {
             return;
         };
@@ -1814,7 +1970,12 @@ impl Workspace {
         cx: &Context<Self>,
         run: impl Fn(&mut Self, &mut Context<Self>) + 'static,
     ) -> AnyElement {
-        let run: Press = Rc::new(run);
+        let route = self.hosts.generation;
+        let run: Press = Rc::new(move |this, cx| {
+            if this.hosts.generation == route {
+                run(this, cx);
+            }
+        });
         let lit =
             on && self.settings.is_none() && self.stop_on(self.ledger.editor.control(run.clone()));
         let run = on.then(|| {
@@ -1962,6 +2123,7 @@ impl Workspace {
             }
         };
         let end = {
+            let route = self.hosts.generation;
             let (edit, remove) = (uid.clone(), uid.clone());
             div()
                 .size_full()
@@ -1971,13 +2133,17 @@ impl Workspace {
                 .gap(px(8.))
                 .px(px(12.))
                 .children(self.schedule_acts(s, st, cx))
-                .child(self.schedule_btn(
+                .child(self.set_btn(
                     format!("sched-edit:{uid}"),
                     tr("schedules.edit"),
                     Btn::Std,
-                    true,
+                    Some(Self::press(cx, move |this, _, window, cx| {
+                        if this.hosts.generation == route {
+                            this.edit_series(edit.clone(), window, cx);
+                            cx.notify();
+                        }
+                    })),
                     cx,
-                    move |this, cx| this.open_schedule(Some(edit.clone()), cx),
                 ))
                 .child(
                     // − deletes the schedule. It asks first.
@@ -1986,6 +2152,9 @@ impl Workspace {
                         "−",
                         tr("schedules.delete"),
                         Some(Self::press(cx, move |this, _, _, cx| {
+                            if this.hosts.generation != route {
+                                return;
+                            }
                             this.sched_ask_delete(&remove);
                             cx.notify();
                         })),
