@@ -20,6 +20,7 @@ mod menubar;
 mod mission;
 mod native_menu;
 mod peek;
+mod perf;
 mod project;
 mod prompt;
 mod screen;
@@ -336,7 +337,9 @@ impl Workspace {
         // The open workspace's file: read again when something else changed it.
         cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(2))
+                    .await;
                 let alive = this.update(cx, |view, cx| {
                     if view.workspace.is_some() {
                         view.check_disk();
@@ -350,14 +353,29 @@ impl Workspace {
         })
         .detach();
         cx.spawn(async move |this, cx| {
-            while let Ok(update) = updates.recv().await {
-                // The window moved to another Host: this connection's updates end.
+            while let Ok(first) = updates.recv().await {
+                // The updates that wait go in one pass, with one redraw at most.
+                let mut batch = vec![first];
+                while batch.len() < 512
+                    && let Ok(more) = updates.try_recv()
+                {
+                    batch.push(more);
+                }
                 let current = this.update(cx, |view, cx| {
-                    if view.hosts.generation != 0 {
-                        return false;
+                    let mut redraw = false;
+                    for update in batch {
+                        // The window moved to another Host: this connection's updates end.
+                        if view.hosts.generation != 0 {
+                            return false;
+                        }
+                        perf::add(&perf::UPDATES, 1);
+                        redraw |= view.drawn(&update);
+                        view.apply(update, cx);
                     }
-                    view.apply(update, cx);
-                    cx.notify();
+                    if redraw {
+                        perf::add(&perf::REDRAWS, 1);
+                        cx.notify();
+                    }
                     true
                 });
                 if !matches!(current, Ok(true)) {
@@ -397,7 +415,9 @@ impl Workspace {
                 if ok.is_err() {
                     break;
                 }
-                cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(5))
+                    .await;
             }
         })
         .detach();
@@ -894,6 +914,25 @@ impl Workspace {
         }
     }
 
+    /// The update changes what the window draws. Output of a session with no
+    /// pane on screen only fills its grid: the tree and the bars show none of it.
+    fn drawn(&self, update: &Update) -> bool {
+        let (Update::Event(Event::Output { session, .. })
+        | Update::Event(Event::Snapshot { session, .. })) = update
+        else {
+            return true;
+        };
+        self.painted(session)
+    }
+
+    /// The session's grid is on screen: in a pane of the view, or in the
+    /// peek, which shows a session with no row.
+    fn painted(&self, id: &str) -> bool {
+        self.find(id).is_none()
+            || self.maximized.as_deref() == Some(id)
+            || self.shown_ids().iter().any(|shown| shown == id)
+    }
+
     fn event(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
             Event::SessionCreated { session } if session.peek => return self.upsert(session),
@@ -940,6 +979,9 @@ impl Workspace {
             },
         };
         // A command that ended before the subscribe gives its output in the snapshot.
+        if let Event::Output { data, .. } | Event::Snapshot { data, .. } = &event {
+            perf::add(&perf::BYTES, data.len());
+        }
         let fed = matches!(
             event,
             Event::Output { ref data, .. } | Event::Snapshot { ref data, .. } if !data.is_empty()
@@ -969,7 +1011,9 @@ impl Workspace {
         {
             screen.timer = Some(deadline);
             cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(deadline.saturating_duration_since(std::time::Instant::now())).await;
+                cx.background_executor()
+                    .timer(deadline.saturating_duration_since(std::time::Instant::now()))
+                    .await;
                 let _ = this.update(cx, |view, cx| {
                     let screen = match view.find(&id) {
                         Some(i) => view.screens.get_mut(i),
@@ -978,7 +1022,9 @@ impl Workspace {
                     if let Some(screen) = screen {
                         if screen.sync_deadline() == Some(deadline) {
                             screen.flush();
-                            cx.notify();
+                            if view.painted(&id) {
+                                cx.notify();
+                            }
                         }
                     }
                 });
@@ -1511,6 +1557,7 @@ fn main() -> anyhow::Result<()> {
             launch.socket.display()
         );
     }
+    perf::start();
     let runtime = tokio::runtime::Runtime::new()?;
     let rt = runtime.handle().clone();
     let (connection, updates) = runtime.block_on(daemon::connect(

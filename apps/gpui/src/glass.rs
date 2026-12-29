@@ -230,6 +230,8 @@ impl Workspace {
     /// follow the theme on screen, the window turns clear where the system
     /// blurs, and the ground is drawn again when its picture or theme changed.
     pub fn glass_settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Each frame settles the glass once: the count of frames is taken here.
+        crate::perf::add(&crate::perf::FRAMES, 1);
         let key: Key = (
             self.ground.wear.clone(),
             self.ground.app.as_ref().map(|t| t.id.clone()),
