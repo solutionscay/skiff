@@ -1438,19 +1438,28 @@ impl Workspace {
                     } else {
                         i18n::tr("mission.resultNone")
                     };
+                    let task = div()
+                        .id("mission-task")
+                        .size_full()
+                        .overflow_scroll()
+                        .track_scroll(&mi.task_scroll)
+                        .px(px(12.))
+                        .py(px(6.))
+                        .text_size(px(12.))
+                        .line_height(px(17.))
+                        .text_color(rgb(t.text_2))
+                        .child(r.task.clone());
                     side = side
                         .child(
                             div()
-                                .id("mission-task")
+                                .relative()
                                 .flex_1()
                                 .min_h_0()
-                                .overflow_y_scroll()
-                                .px(px(12.))
-                                .py(px(6.))
-                                .text_size(px(12.))
-                                .line_height(px(17.))
-                                .text_color(rgb(t.text_2))
-                                .child(r.task.clone()),
+                                .child(task)
+                                .child(self.overlay_scrollbar_on(
+                                    &mi.task_scroll,
+                                    gpui::base::ScrollbarAxis::Both,
+                                )),
                         )
                         .child(kv(i18n::tr("mission.owner").into(), owner, t.text, false))
                         .child(kv(

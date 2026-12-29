@@ -14,8 +14,8 @@ use gpui::{
     InteractiveElement, IntoElement, MouseMoveEvent, ParentElement, Pixels, Point, Render,
     ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window,
     base::{
-        Button, Placement, Scrollbar, ScrollbarMode, Tooltip, TooltipDefaults, TooltipOverlay,
-        TooltipRequest,
+        Button, Placement, Scrollbar, ScrollbarAxis, ScrollbarMode, Tooltip, TooltipDefaults,
+        TooltipOverlay, TooltipRequest,
     },
     canvas, deferred, div, phi, px, rgb, svg,
 };
@@ -40,8 +40,8 @@ type BarKey = (&'static Location<'static>, Point<Pixels>);
 /// What an overlay scrollbar last showed, and when its list last had activity.
 struct Bar {
     key: BarKey,
-    offset: Pixels,
-    max: Pixels,
+    offset: Point<Pixels>,
+    max: Point<Pixels>,
     at: Instant,
     /// A timer runs to the end of the hold.
     wake: bool,
@@ -67,7 +67,7 @@ fn bar_alpha(at: Instant, now: Instant) -> f32 {
 fn bar_seen(place: &'static Location<'static>, handle: &ScrollHandle) -> (BarKey, f32) {
     let bounds = handle.bounds();
     let key = (place, bounds.origin);
-    let (offset, max) = (handle.offset().y, handle.max_offset().y);
+    let (offset, max) = (handle.offset(), handle.max_offset());
     // A list that has not shown yet has no size.
     let new = bounds.size.height <= px(0.);
     let now = Instant::now();
@@ -99,14 +99,14 @@ fn bar_seen(place: &'static Location<'static>, handle: &ScrollHandle) -> (BarKey
 /// After the layout of a frame: a scroll since the render asks for a new
 /// render, a fade asks for its next frame, and a hold starts its one timer.
 fn bar_frame(key: BarKey, handle: &ScrollHandle, alpha: f32, window: &mut Window, cx: &mut App) {
-    let (offset, max) = (handle.offset().y, handle.max_offset().y);
+    let (offset, max) = (handle.offset(), handle.max_offset());
     let now = Instant::now();
     let (moved, rest) = BARS.with_borrow_mut(|bars| {
         let Some(b) = bars.iter_mut().find(|b| b.key == key) else {
             return (false, None);
         };
         let moved = b.offset != offset || b.max != max;
-        let hold = !b.wake && max > px(0.) && bar_alpha(b.at, now) >= 1.;
+        let hold = !b.wake && (max.x > px(0.) || max.y > px(0.)) && bar_alpha(b.at, now) >= 1.;
         if hold {
             b.wake = true;
         }
@@ -408,13 +408,22 @@ impl Workspace {
     /// after the hold. Put it in the list's `relative` parent.
     #[track_caller]
     pub fn overlay_scrollbar(&self, handle: &ScrollHandle) -> impl IntoElement + use<> {
+        self.overlay_scrollbar_on(handle, ScrollbarAxis::Vertical)
+    }
+
+    #[track_caller]
+    pub fn overlay_scrollbar_on(
+        &self,
+        handle: &ScrollHandle,
+        axis: ScrollbarAxis,
+    ) -> impl IntoElement + use<> {
         let (key, alpha) = bar_seen(Location::caller(), handle);
         let ink = if self.tokens.light { 0 } else { 0xffffff };
         let seen = handle.clone();
         div()
             .absolute()
             .inset_0()
-            .child(scrollbar(handle, rgba_of(ink, 0.2 * alpha)))
+            .child(scrollbar(handle, rgba_of(ink, 0.2 * alpha)).axis(axis))
             .child(
                 canvas(
                     move |_, window, cx| bar_frame(key, &seen, alpha, window, cx),

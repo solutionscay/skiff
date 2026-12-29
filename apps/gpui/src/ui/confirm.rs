@@ -186,12 +186,21 @@ impl RenderOnce for Panel {
                                     .map(|l| div().min_h(px(21.)).child(l.to_owned())),
                             )
                             .children((!self.warnings.is_empty()).then(|| {
-                                div()
+                                let scroll = crate::prompt::scroll("confirm-skippers");
+                                let list = div()
                                     .id("confirm-skippers")
+                                    .track_scroll(&scroll)
                                     .min_h_0()
                                     .max_h(px(if self.restart { 280. } else { f32::from(room.height) }))
                                     .overflow_y_scroll()
-                                    .children(self.warnings)
+                                    .children(self.warnings);
+                                div()
+                                    .relative()
+                                    .min_h_0()
+                                    .flex()
+                                    .flex_col()
+                                    .child(list)
+                                    .child(self.view.read(cx).overlay_scrollbar(&scroll))
                             })),
                     )
                     .child(

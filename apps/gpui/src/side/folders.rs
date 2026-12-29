@@ -905,7 +905,15 @@ impl Workspace {
             .text_size(px(12.))
             .text_color(rgb(t.text_2))
             .child(places)
-            .child(rows);
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .child(rows)
+                    .child(self.overlay_scrollbar(&p.scroll)),
+            );
         let mut body = vec![bar.into_any_element(), main.into_any_element()];
         if !note.is_empty() {
             body.push(

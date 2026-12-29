@@ -607,7 +607,15 @@ impl Workspace {
                             .bg(rgb(if ui.running { t.working } else { t.error })),
                     ),
                 )
-                .child(lines)
+                .child(
+                    div()
+                        .relative()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .child(lines)
+                        .child(self.overlay_scrollbar(&scroll)),
+                )
                 .into_any_element(),
         );
         ui

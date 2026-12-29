@@ -22,6 +22,7 @@ pub(super) struct ResultPreview {
     uid: String,
     title: String,
     body: Body,
+    scroll: gpui::ScrollHandle,
 }
 
 #[derive(Default)]
@@ -182,6 +183,7 @@ impl Workspace {
             gen_id,
             uid: uid.to_owned(),
             title,
+            scroll: gpui::ScrollHandle::new(),
             body: Body {
                 note: Some(fill(
                     tr("peek.loadingFile"),
@@ -239,9 +241,9 @@ impl Workspace {
                 "ledger-result:{}:{gen_id}",
                 self.hosts.generation
             )))
-            .flex_1()
-            .min_h_0()
+            .size_full()
             .overflow_scroll()
+            .track_scroll(&p.scroll)
             .py(px(8.))
             .px(px(16.))
             .text_color(rgb(t.text));
@@ -272,7 +274,14 @@ impl Workspace {
                     .object_fit(ObjectFit::Contain),
             );
         }
-        Some((p.title.clone(), body.into_any_element()))
+        let frame = div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .child(body)
+            .child(self.overlay_scrollbar_on(&p.scroll, gpui::base::ScrollbarAxis::Both));
+        Some((p.title.clone(), frame.into_any_element()))
     }
 }
 

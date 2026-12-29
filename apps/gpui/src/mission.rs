@@ -339,6 +339,7 @@ pub struct Mission {
     /// The board just opened: the view starts at full size, from the top.
     fresh: bool,
     panel_open: bool,
+    task_scroll: gpui::ScrollHandle,
     /// Where the keys were before the board took them.
     back: (Keys, Option<String>),
     /// When each session came into its state, Unix ms, as this client saw it.
@@ -377,6 +378,7 @@ impl Mission {
             kept: false,
             v: View { x: 0., y: 0., z: 1. },
             fresh: false,
+            task_scroll: gpui::ScrollHandle::new(),
             panel_open: crate::store::get("skiff.mission.panel").as_deref() != Some("0"),
             back: (Keys::Terminal, None),
             since: HashMap::new(),
@@ -1347,6 +1349,7 @@ impl Workspace {
         }
         m.lit = lit;
         if m.screen_for != m.lit {
+            m.task_scroll = gpui::ScrollHandle::new();
             m.screen_for = m.lit.clone();
             m.screen = Ok(Vec::new());
             self.mission_read(cx);
