@@ -214,6 +214,9 @@ fn local() -> anyhow::Result<HostSkipper> {
 /// The page reloads its projects on the event, so the row follows at once.
 #[tauri::command]
 pub async fn set_skiff_agent(app: Routed, handle: AppHandle, edit: SkipperEdit) -> Result<HostSkipper, String> {
+    if matches!(edit, SkipperEdit::RemoveTask(_)) {
+        return Err("Task type removal needs the confirmed row.".into());
+    }
     let _own = OwnEdit::begin(&handle, &app);
     if app.remote() {
         let settings = data_write(&app, |c| async move { data::skipper_edit(&c, edit).await }).await?;
@@ -487,7 +490,8 @@ mod tests {
         assert!(matches!(set, Edit::Task(t) if t.model.is_none()));
         let rename = edit(serde_json::json!({ "key": "rename_task", "value": { "from": "review", "to": "code-review" } }));
         assert!(matches!(rename, Edit::RenameTask { from, to } if from == "review" && to == "code-review"));
-        assert!(matches!(edit(serde_json::json!({ "key": "remove_task", "value": "review" })), Edit::RemoveTask(t) if t == "review"));
+        let remove = edit(serde_json::json!({ "key": "remove_task_checked", "value": { "type": "review", "agent": "claude", "model": "opus" } }));
+        assert!(matches!(remove, Edit::RemoveTaskChecked(t) if t.name == "review" && t.agent == "claude" && t.model.as_deref() == Some("opus")));
         assert!(matches!(edit(serde_json::json!({ "key": "name", "value": null })), Edit::Name(None)));
         assert!(matches!(edit(serde_json::json!({ "key": "model", "value": "opus" })), Edit::Model(Some(m)) if m == "opus"));
         assert!(matches!(edit(serde_json::json!({ "key": "project_model", "value": null })), Edit::ProjectModel(None)));

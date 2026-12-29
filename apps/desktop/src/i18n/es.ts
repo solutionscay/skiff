@@ -1071,6 +1071,9 @@ export const es = {
   "skipper.finish.plush": "Peluche",
 
   // Settings › Task types.
+  "tasks.removeTitle": "¿Quitar el tipo de tarea {name}?",
+  "tasks.removeBody": "Skiff conserva types/{name}.md.",
+  "tasks.changed": "El tipo de tarea {name} cambió. Vuelve a abrir Tipos de tarea.",
   "tasks.colType": "Tipo",
   "tasks.type": "tipo",
   "tasks.agent": "agente",

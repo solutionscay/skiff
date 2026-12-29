@@ -204,6 +204,9 @@ pub struct HostTaskType {
     pub agent: String,
     #[serde(default)]
     pub model: Option<String>,
+    /// Saved value if the preview omits or normalizes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_model: Option<String>,
     /// The type's instruction file on the Host, there or not:
     /// `types/<type>.md` in its Skipper folder. Empty from an older Host.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -336,6 +339,8 @@ pub enum SkipperEdit {
     Task(TaskEdit),
     RenameTask { from: String, to: String },
     RemoveTask(String),
+    /// Remove only the confirmed row. Older Hosts reject this edit.
+    RemoveTaskChecked(TaskEdit),
 }
 
 /// A project or fleet Skipper's own agent and model. Absent model: the

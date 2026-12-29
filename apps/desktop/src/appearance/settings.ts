@@ -524,7 +524,9 @@ export function createSettings(onAgents: (a: AgentInfo[]) => void, onClose: () =
   /** A task type edit. Answers with the error to show; the table redraws. */
   async function saveTask(edit: SkiffAgentEdit): Promise<string | null> {
     try {
-      agentSet = await skiffAgentEdit(edit);
+      const route = pageRoute();
+      const updated = await skiffAgentEdit(edit);
+      if (route === pageRoute() && filesRoute === route) agentSet = updated;
       return null;
     } catch (e) {
       return String(e);
@@ -640,7 +642,10 @@ export function createSettings(onAgents: (a: AgentInfo[]) => void, onClose: () =
       return main;
     }
     if (!agentSet) return main;
-    const acts = { saveTask, render, tasksTable, types: { edit: editTypeFile, errors: fs.typeErrors } };
+    const shown = agentSet;
+    const route = filesRoute;
+    const current = () => !root.hidden && tab === "task-types" && pageRoute() === route && agentSet === shown;
+    const acts = { current, saveTask, render, tasksTable, types: { edit: editTypeFile, errors: fs.typeErrors } };
     const buttons = h("div", "set-head-acts");
     buttons.append(addTaskButton(agentSet, agents, acts));
     intro.append(buttons);

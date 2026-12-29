@@ -16,6 +16,7 @@ use super::{
 use crate::{
     Workspace,
     daemon::Command,
+    i18n::{fill, tr},
     ui::{Act, Confirm},
 };
 
@@ -99,20 +100,7 @@ fn apply(edit: &Edit) -> anyhow::Result<()> {
                 let _ = skiff_core::tasks::rename_file(&dir, to, from);
             })
         }
-        Edit::Remove(name, expected) => {
-            // edit_projects holds the file lock across the check and the nested edit.
-            // Its revision covers projects only, so check the task row under the lock.
-            let revision = config::projects_revision(&config::load()?.projects);
-            config::edit_projects(&revision, || {
-                let cfg = config::load()?;
-                anyhow::ensure!(
-                    cfg.skiff_agent.tasks.get(name) == Some(expected),
-                    "Task type {name} changed. Reopen Task types."
-                );
-                config::remove_task_type(name)
-            })?;
-            Ok(())
-        }
+        Edit::Remove(name, expected) => config::remove_task_type_checked(name, expected),
     }
 }
 
@@ -505,12 +493,12 @@ impl Workspace {
             .child(self.glyph_btn(
                 format!("task-rm:{name}"),
                 "−",
-                "Remove…",
+                tr("skipper.remove"),
                 Some(Self::press(cx, move |this, _, _, cx| {
                     this.confirm = Some(Confirm {
-                        title: format!("Remove task type {name}?"),
-                        body: format!("Skiff keeps types/{name}.md."),
-                        action: "Remove".into(),
+                        title: fill(tr("tasks.removeTitle"), &[("name", &name)]),
+                        body: fill(tr("tasks.removeBody"), &[("name", &name)]),
+                        action: tr("table.remove").into(),
                         act: Act::RemoveTaskType(name.clone(), expected.clone()),
                     });
                     cx.notify();

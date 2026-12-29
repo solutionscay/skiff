@@ -946,6 +946,9 @@ export const en = {
   "skipper.finish.plush": "Plush",
 
   // Settings › Task types.
+  "tasks.removeTitle": "Remove task type {name}?",
+  "tasks.removeBody": "Skiff keeps types/{name}.md.",
+  "tasks.changed": "Task type {name} changed. Reopen Task types.",
   "tasks.colType": "Type",
   "tasks.type": "type",
   "tasks.agent": "agent",

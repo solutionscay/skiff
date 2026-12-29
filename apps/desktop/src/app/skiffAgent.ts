@@ -74,6 +74,8 @@ export interface TaskType {
   agent: string;
   /** Null: the agent's default. Always null for an agent that takes its model in its command. */
   model: string | null;
+  /** The saved model when the command preview omits or normalizes it. */
+  saved_model?: string;
   /** The type's instruction file, there or not: `types/<type>.md` in the agent's folder. */
   file: string;
   /** The file's size in bytes. Null: none (missing, empty, or its `# <type>` line alone). */

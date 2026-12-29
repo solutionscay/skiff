@@ -1023,6 +1023,9 @@ export const zh = {
   "skipper.finish.plush": "毛绒",
 
   // Settings › Task types.
+  "tasks.removeTitle": "移除任务类型“{name}”？",
+  "tasks.removeBody": "Skiff 会保留 types/{name}.md。",
+  "tasks.changed": "任务类型“{name}”已更改。请重新打开“任务类型”。",
   "tasks.colType": "类型",
   "tasks.type": "类型",
   "tasks.agent": "代理",

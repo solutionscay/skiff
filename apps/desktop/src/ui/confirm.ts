@@ -4,9 +4,9 @@ import { t } from "../i18n";
 
 /**
  * One modal for actions that cannot be undone. Resolves true on the action,
- * false on Cancel, Esc, or a click outside. Enter runs the action.
+ * false on Cancel, Esc, or a click outside. Enter presses the focused button.
  */
-export function confirmAction(o: { title: string; body: string; action: string; face?: HTMLElement; content?: HTMLElement[] }): Promise<boolean> {
+export function confirmAction(o: { title: string; body: string; action: string; focus?: "cancel"; face?: HTMLElement; content?: HTMLElement[] }): Promise<boolean> {
   return new Promise((resolve) => {
     let ok = false;
     const back = document.activeElement as HTMLElement | null;

@@ -1,6 +1,6 @@
 import { h } from "../ui/dom";
 import { picker, smallButton, switchButton, textBox, type PickEntry } from "../ui/controls";
-import { promptAction } from "../ui/confirm";
+import { confirmAction, promptAction } from "../ui/confirm";
 import { showError } from "../ui/alerts";
 import type { AgentInfo } from "../platform/types";
 import type { InstructionFile, SkiffAgentSettings, TaskType } from "../app/skiffAgent";
@@ -34,7 +34,7 @@ export type SkiffAgentEdit =
   | { key: "continue_on_restore"; value: boolean }
   | { key: "add_task" | "task"; value: TaskEdit }
   | { key: "rename_task"; value: { from: string; to: string } }
-  | { key: "remove_task"; value: string }
+  | { key: "remove_task_checked"; value: TaskEdit }
   | { key: "cache_days"; value: number }
   | { key: "skippers_order"; value: string[] }
   /** One Skipper's own agent and model, by scope. Null agent: the row goes. */
@@ -69,6 +69,7 @@ interface SkippersPageActs {
 
 /** What the Task types page does with its rows. */
 interface TaskTypesPageActs {
+  current: () => boolean;
   saveTask: (e: SkiffAgentEdit) => Promise<string | null>;
   render: () => void;
   tasksTable: RowTableState;
@@ -710,7 +711,22 @@ export function taskTable(set: SkiffAgentSettings, agents: AgentInfo[], a: TaskT
         // A new agent with no model flag drops the model: skiff-core saves none.
         return a.saveTask({ key: "task", value: row(task, key === "agent" ? { agent: v } : { model: v || null }) });
       },
-      remove: (task) => a.saveTask({ key: "remove_task", value: task.type }),
+      remove: async (task) => {
+        const expected = row(task, { model: task.saved_model ?? task.model });
+        const name = expected.type;
+        if (!await confirmAction({
+          title: t("tasks.removeTitle", { name }),
+          body: t("tasks.removeBody", { name }),
+          action: t("table.remove"),
+          focus: "cancel",
+        })) return;
+        if (!a.current()) return;
+        const now = set.tasks.find((r) => r.type === name);
+        if (!now || now.agent !== expected.agent || (now.saved_model ?? now.model) !== expected.model) {
+          return t("tasks.changed", { name });
+        }
+        return a.saveTask({ key: "remove_task_checked", value: expected });
+      },
     },
     a.tasksTable,
     a.render,

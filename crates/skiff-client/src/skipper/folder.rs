@@ -357,6 +357,10 @@ pub fn apply(edit: &skiff_host_api::SkipperEdit) -> Result<()> {
             })
         }
         E::RemoveTask(name) => config::remove_task_type(name),
+        E::RemoveTaskChecked(t) => config::remove_task_type_checked(&t.name, &config::TaskRow {
+            agent: t.agent.clone(),
+            model: t.model.clone(),
+        }),
     }
 }
 

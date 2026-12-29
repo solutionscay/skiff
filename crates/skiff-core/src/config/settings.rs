@@ -531,6 +531,17 @@ pub fn rename_task_type(name: &str, to: &str) -> Result<()> {
     })
 }
 
+/// Hold the edit lock across the comparison and the nested table edit.
+/// A task preview can omit a saved model, so compare the original row.
+pub fn remove_task_type_checked(name: &str, expected: &super::TaskRow) -> Result<()> {
+    let _lock = super::persistence::edit_lock()?;
+    anyhow::ensure!(
+        super::load()?.skiff_agent.tasks.get(name) == Some(expected),
+        "Task type {name} changed. Reopen Task types."
+    );
+    remove_task_type(name)
+}
+
 /// Takes a task type out. The last one takes the table out too.
 pub fn remove_task_type(name: &str) -> Result<()> {
     edit_table("skiff_agent", |t| {

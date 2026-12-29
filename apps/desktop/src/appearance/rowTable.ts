@@ -11,7 +11,7 @@ import { t } from "../i18n";
  * - A text cell saves on Enter or blur, Esc puts the old value back, and a
  *   picker saves on pick. A rename to an empty or taken name reverts, and the
  *   error line says why.
- * - − removes at once. The keys go to the − now at the same place, else the
+ * - − asks the page to remove a row. Cancel keeps focus and any error. The keys go to the − now at the same place, else the
  *   last one.
  * - The error lives in the caller's {@link RowTableState}, so a redraw for any
  *   other reason keeps it.
@@ -62,7 +62,7 @@ interface RowTableSpec<R> {
   checkEdit?: (row: R, key: string, value: string) => string | null;
   /** Each saves and answers with the error to show, or null. They do not redraw. */
   edit?: (row: R, key: string, value: string) => Promise<string | null>;
-  remove?: (row: R) => Promise<string | null>;
+  remove?: (row: R) => Promise<string | null | undefined>;
 }
 
 /** What survives a redraw. The caller keeps one per table. */
@@ -189,7 +189,9 @@ export function rowTable<R>(spec: RowTableSpec<R>, state: RowTableState, redraw:
   }
 
   async function remove(r: R, at: number) {
-    state.error = (await spec.remove?.(r)) ?? null;
+    const error = await spec.remove?.(r);
+    if (error === undefined) return;
+    state.error = error;
     redraw();
     focusMinus(at);
   }

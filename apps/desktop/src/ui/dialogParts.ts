@@ -67,7 +67,7 @@ export function actionDialog(o: {
   submit: () => void | Promise<void>;
   onClose?: () => void;
   /** Takes the keys when the dialog opens. Default: the action. */
-  focus?: HTMLElement;
+  focus?: HTMLElement | "cancel";
   /** A face before the title: a Skipper's avatar. */
   face?: HTMLElement;
 }) {
@@ -115,7 +115,7 @@ export function actionDialog(o: {
     if (e.key === "Escape") {
       if (!busy) close();
     } else if (e.key === "Enter") {
-      if (document.activeElement === cancel) return;
+      if (document.activeElement === cancel || (o.focus === "cancel" && document.activeElement !== act)) return;
       void run();
     } else if (e.key === "Tab") {
       const stops = [...panel.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled), select:not(:disabled)")];
@@ -124,6 +124,6 @@ export function actionDialog(o: {
     } else return;
     e.preventDefault();
   });
-  (o.focus ?? act).focus();
+  (o.focus === "cancel" ? cancel : o.focus ?? act).focus();
   return { close, error, run, act };
 }

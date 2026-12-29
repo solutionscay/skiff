@@ -1,8 +1,8 @@
 //! The modal for an action that cannot be undone, as `actionDialog` of
 //! `ui/dialogParts.ts` does it. It is a GPUI Kit Base `Dialog`: the Kit owns
 //! the modal layer, the focus trap, Tab, Enter and Escape. Cancel and the
-//! action are the Kit's tab stops. The action has the keys when the dialog
-//! opens. Tab and Shift+Tab go between the two and stay in the dialog. Enter
+//! action are the Kit's tab stops. Task removal starts on Cancel.
+//! Tab and Shift+Tab go between the two and stay in the dialog. Enter
 //! and Space press the button with the keys. Esc, Cancel and a press outside
 //! cancel. No key and no press reaches the app behind it, and the row or the
 //! terminal that had the keys has them again when it closes.
@@ -35,6 +35,7 @@ struct Panel {
     action: String,
     /// The action starts something: the main button, not the red one.
     go: bool,
+    cancel_first: bool,
     host: crate::hosts::recovery::Dialog,
     /// A field behind the dialog has the keys.
     field: bool,
@@ -68,10 +69,9 @@ impl RenderOnce for Panel {
                 });
             }
         };
-        // The dialog opened, or the button with the keys went: the action
-        // has the keys.
+        // Pick the initial button again if the focused button disappears.
         if !self.field && !self.focus.contains_focused(window, cx) {
-            let first = if running || failed {
+            let first = if self.cancel_first || running || failed {
                 CONFIRM_CANCEL
             } else {
                 CONFIRM_ACT
@@ -196,6 +196,8 @@ impl RenderOnce for Panel {
                                     .styles(|s| s.disabled(|s| s.opacity(0.45)))
                                     .child(if failed {
                                         crate::i18n::tr("update.close")
+                                    } else if self.cancel_first {
+                                        crate::i18n::tr("dialog.cancel")
                                     } else {
                                         "Cancel"
                                     })
@@ -252,8 +254,8 @@ impl Workspace {
 
     /// A key of the dialog. The Kit's dialog takes Enter and Escape before
     /// the window has them, and sends them here. Enter presses the button
-    /// with the keys: Cancel cancels, and the action runs from any other
-    /// place. Space is the button's own key.
+    /// with the keys. Task removal requires focus on Remove.
+    /// Space is the button's own key.
     pub fn confirm_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.confirm.is_none() {
             return;
@@ -267,14 +269,22 @@ impl Workspace {
                 }
             }
             "enter" if stop_has_keys(CONFIRM_CANCEL, window) => self.confirm_cancel(),
+            "enter" if self.task_removal_open() && !stop_has_keys(CONFIRM_ACT, window) => {}
             "enter" => self.confirm_accept(window, cx),
             "escape" => self.confirm_cancel(),
             _ => {}
         }
     }
 
+    fn task_removal_open(&self) -> bool {
+        self.confirm
+            .as_ref()
+            .is_some_and(|c| matches!(c.act, Act::RemoveTaskType(..)))
+    }
+
     pub fn confirm_view(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let c = self.confirm.as_ref()?;
+        let cancel_first = self.task_removal_open();
         // Fingerprints and session names must stay readable in a short window.
         let host = matches!(&c.act, Act::Pick(k, _) if k.starts_with("set.hosts."));
         let mut body = c.body.clone();
@@ -304,7 +314,8 @@ impl Workspace {
                 action: c.action.clone(),
                 // A takeover's confirm starts something.
                 go: matches!(c.act, Act::InstallCli | Act::SkipperRun(..) | Act::JoinFleet(..)),
-                field: self.input_focus.is_some(),
+                cancel_first,
+                field: self.input_focus.is_some() && !cancel_first,
             }
             .into_any_element(),
         )

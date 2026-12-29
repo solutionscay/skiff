@@ -32,7 +32,9 @@ pub fn settings(cfg: &Config) -> Result<skiff_host_api::HostSkipper> {
     // The command lines come from this config, so the list builds the same ones skiffd would.
     let tasks = skiff_core::tasks::resolve(&a.tasks, &skiff_core::project::agents(), &configured)
         .into_iter()
-        .map(|t| skiff_host_api::HostTaskType {
+        .zip(&a.tasks.0)
+        .map(|(t, (_, saved))| skiff_host_api::HostTaskType {
+            saved_model: saved.model.clone().filter(|m| Some(m) != t.model.as_ref()),
             name: t.name,
             agent: t.agent,
             model: t.model,
