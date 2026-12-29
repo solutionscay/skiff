@@ -76,8 +76,18 @@ impl Workspace {
         // from here on. The default key of an action that moved is no app
         // key: the terminal can have it.
         let set;
-        let e = match crate::keys::pressed(e) {
+        let pressed = if self.bar.is_some() || self.ctx.is_some() {
+            crate::keys::Pressed::Same
+        } else {
+            crate::keys::pressed(e)
+        };
+        let mut page = None;
+        let e = match pressed {
             crate::keys::Pressed::Same => e,
+            crate::keys::Pressed::Page(tab) => {
+                page = Some(tab);
+                e
+            }
             crate::keys::Pressed::Action(default) => {
                 set = default;
                 &set
@@ -130,7 +140,7 @@ impl Workspace {
         let bare = !m.control && !m.alt && !m.platform && !m.shift;
         if self.bar.is_some() || key == "f10" && bare && self.bar_free() {
             if self.bar.is_some() {
-                self.bar_key(&key, m, window, cx);
+                self.bar_key(&key, &crate::keys::event_label(e), window, cx);
             } else {
                 // F10 opens the menus, as in the desktop app.
                 self.bar_open(None, true);
@@ -149,7 +159,7 @@ impl Workspace {
             if menu.filter && typed {
                 return;
             }
-            self.ctx_key(&key, shortcut, window, cx);
+            self.ctx_key(&key, &crate::keys::event_label(e), window, cx);
         } else if self.prompt.is_some()
             || self.color.is_some()
             || self.opacity.is_some()
@@ -175,6 +185,12 @@ impl Workspace {
             if !self.images_key(&key, m, window, cx) {
                 return;
             }
+        } else if let Some(tab) = page
+            && self.palette.is_none()
+            && (self.input_focus.is_none() || self.settings.is_some() || self.mission.open)
+            && (!self.mission.open || tab == crate::settings::Tab::Usage)
+        {
+            self.run(crate::ui::Act::SettingsTab(tab), window, cx);
         } else if self.mission.open && !crate::mission::passes(&key, m, shortcut) {
             // Mission control holds the keys, on the board and in its search.
             if !self.mission_key(e, &key, shortcut, window, cx) {
@@ -314,6 +330,10 @@ impl Workspace {
             !m.alt && (shortcut || m.control && "!@#$%^&*(".contains(key.as_str()))
         }) {
             self.pick_project(n);
+        } else if cfg!(target_os = "macos") && shortcut && !m.shift && !m.alt
+            && matches!(key.as_str(), "c" | "v" | "q")
+        {
+            self.app_key(&key, window, cx);
         } else if shortcut && m.shift {
             match (m.alt, key.as_str()) {
                 (

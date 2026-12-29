@@ -40,6 +40,12 @@ impl Workspace {
         // The Skipper on screen has a pane to show beside it.
         let has_children = !self.ledger_children().is_empty();
         let split_child = self.active.is_some() && self.ledger_split_child() == self.active;
+        let row = self.current.as_deref().unwrap_or("session:");
+        let session_row = self.modes_on() || row.starts_with("session:");
+        let can_split = shown
+            && !split_child
+            && self.shown_ids().len() < 4
+            && self.active_index().is_some_and(|i| !self.screens[i].info.coordinator);
         let cmd = |section: &'static str,
                    id: &'static str,
                    label: &str,
@@ -198,7 +204,7 @@ impl Workspace {
                 "Edit",
                 "cmd.imagesGallery",
                 "Settings › Files…",
-                None,
+                Some("images-gallery"),
                 Act::SettingsTab(crate::settings::Tab::Files),
                 true,
             ),
@@ -272,7 +278,7 @@ impl Workspace {
                 "Add pane right…",
                 Some("d"),
                 Act::Key("d"),
-                shown,
+                can_split,
             ),
             cmd(
                 "View",
@@ -280,7 +286,7 @@ impl Workspace {
                 "Add pane below…",
                 Some("s"),
                 Act::Key("s"),
-                shown,
+                can_split,
             ),
             // With the keys in the child of a Skipper split, the close key closes the split.
             if split_child {
@@ -315,6 +321,8 @@ impl Workspace {
                     cmds.push(cmd("View", id, &i.label, None, i.act, !i.disabled));
                 }
             }
+        } else {
+            cmds.push(absent("View", "group.ungroup", "Ungroup", None));
         }
         cmds.extend([
             cmd(
@@ -329,7 +337,7 @@ impl Workspace {
                 "View",
                 "cmd.usage",
                 "Usage",
-                None,
+                Some("usage"),
                 Act::SettingsTab(crate::settings::Tab::Usage),
                 true,
             ),
@@ -411,7 +419,7 @@ impl Workspace {
                 },
                 Some("e"),
                 Act::Key("e"),
-                self.focus_mode || shown,
+                self.focus_mode || shown && (session_row || row.starts_with("group:")),
             ),
             cmd(
                 "View",
@@ -423,7 +431,7 @@ impl Workspace {
                 },
                 Some("enter"),
                 Act::Key("enter"),
-                self.maximized.is_some() || shown,
+                self.maximized.is_some() || shown && session_row,
             ),
             cmd(
                 "View",

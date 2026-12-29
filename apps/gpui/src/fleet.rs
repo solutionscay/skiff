@@ -765,8 +765,8 @@ impl Workspace {
         }
         if s.coordinator {
             entries.push(Entry::Item(item(
-                "documents-folder-open",
-                "Open watcher log",
+                "indicators-square-arrow-out-up-right",
+                "Open watch log",
                 None,
                 Act::WatchLog,
             )));

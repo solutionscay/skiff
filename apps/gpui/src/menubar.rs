@@ -6,7 +6,7 @@ use gpui::{
     rgb,
 };
 
-use crate::{Workspace, inputs::Look, tree::rgba_of, ui::key_label};
+use crate::{Workspace, inputs::Look, keys::label_of, tree::rgba_of};
 
 /// The field of the F1 sheet's search.
 pub const KEYS_SEARCH: &str = "keys.search";
@@ -57,127 +57,133 @@ impl Workspace {
 
     /// The keys this client has, in the sheet's order: the keymap's actions, then the fixed keys.
     fn shortcut_lines(&self) -> Vec<Line> {
-        let name = self.main_name.clone();
-        let k = |key: &'static str| key_label(key);
-        let mut out: Vec<Line> = vec![
-            ("File", "New session in the highlighted worktree, as its + does".into(), k("t")),
-            ("File", "New worktree in the highlighted project".into(), k("n")),
-            ("File", "Add project".into(), k("o")),
-            ("File", "Show the files on this Host. Insert puts a path into the focused pane".into(), crate::keys::label_of("images")),
-            ("File", "Settings".into(), k(",")),
-            ("File", "Quit Skiff. Sessions keep running in skiffd".into(), k("q")),
-            ("Edit", "Copy the terminal selection. In Settings, the selected text in the field".into(), k("c")),
-            ("Edit", "Paste into the terminal. In Settings, into the field. A one-line field gets one line".into(), k("v")),
-            ("Edit", "Rename the session, or the group or session row in the list".into(), k("r")),
-            ("Edit", "End the highlighted session, or the focused pane's session. On a group row, kill all its sessions. It asks first".into(), k("k")),
-            ("Project", "Menu for the highlighted row: project, group or session".into(), k("m")),
-            ("Project", "Open the project's folder in the file manager".into(), k("z")),
-            ("Project", "Copy the project's path".into(), k("y")),
-            ("Project", "Set the project's color".into(), k("i")),
-            ("Project", "Show or hide the project's changes in the list".into(), k("g")),
-            ("Project", "Show or hide the project's files in the list".into(), k("h")),
-            ("Project", "On a file or change row: go into its preview".into(), "Enter".into()),
-            ("Project", "On a file or change row: open the file as Settings › Open with says".into(), "Shift+Enter".into()),
-            ("Project", "Close the preview. The row stays highlighted".into(), "Esc".into()),
-            ("View", "Command palette".into(), k("p")),
-            ("View", "Add pane right".into(), k("d")),
-            ("View", "Add pane below".into(), k("s")),
-            ("View", "Take the session out of its group: the focused pane, or the session row in the list. It stays selected. Sessions keep running".into(), k("w")),
-            ("View", "Next waiting session".into(), k("j")),
-            ("View", format!("{name}, the Skiff agent: show its pane. With none running, start it in its folder"), k("l")),
-            ("View", format!("Switch the side panel between the tree and the Skippers list. The list shows {name} and every Skipper"), crate::keys::label_of("sidebar-view")),
-            ("View", format!("Show or hide the Ledger beside {name}'s pane. Only while its pane is the one pane on screen, or the left pane of its split. Maximize hides the Ledger"), crate::keys::label_of("ledger")),
-            ("View", "Mission control: the crew as a picture. Arrows light the nearest card. Enter goes to its session. The focus mode key switches Crew and Recorder".into(), crate::keys::label_of("mission-control")),
-            ("View", "In a Skipper view, show the next child pane at the right of the Skipper's pane. A child is a live session of the Skipper's project or fleet, or a pane of the Skiff agent's own Ledger rows. It wraps. With the split closed, open it on the first child".into(), crate::keys::label_of("child-next")),
-            ("View", "In a Skipper view, show the previous child pane. It wraps. With the split closed, open it on the last child".into(), crate::keys::label_of("child-prev")),
-            ("View", "Back to the last session".into(), k("b")),
-            ("View", "Next row in the list: worktree, group or session. In Settings, the next section".into(), k("down")),
-            ("View", "Previous row in the list. In Settings, the previous section".into(), k("up")),
-            ("View", "To the current project's row in the list. The panes stay".into(), "Ctrl+Shift+Left".into()),
-            ("View", format!("From a project row back to the session on screen. From {name}'s pane, into the Ledger"), "Ctrl+Shift+Right".into()),
-            ("View", "To the project's main worktree in the list, from any row".into(), k("home")),
-            ("View", "Focus the pane to the left".into(), crate::keys::label_of("focus-left")),
-            ("View", "Focus the pane to the right".into(), crate::keys::label_of("focus-right")),
-            ("View", "Focus the pane above".into(), crate::keys::label_of("focus-up")),
-            ("View", "Focus the pane below".into(), crate::keys::label_of("focus-down")),
-            ("View", "Focus mode: hide the list and bars. On a session or group row. From maximize it shows the view's panes again".into(), k("e")),
-            ("View", "Maximize the focused pane, and hide the rest. On a session row only. Press again to go back".into(), k("enter")),
-            ("View", "Bigger text. On a session, its pane only: a terminal with the keys, or a session row".into(), k("=")),
-            ("View", "Smaller text. On a session, its pane only".into(), k("-")),
-            ("View", "Reset text size. On a session, its pane goes back to the app size".into(), k("0")),
-            ("View", "Bigger app text: every terminal".into(), crate::keys::label_of("app-font-bigger")),
-            ("View", "Smaller app text".into(), crate::keys::label_of("app-font-smaller")),
-            ("View", "Reset app text size".into(), crate::keys::label_of("app-font-reset")),
-            ("Help", "Next region: session list, terminal".into(), crate::keys::label_of("region-next")),
-            ("Help", "Previous region".into(), "Shift+F6".into()),
-            ("Help", "This sheet".into(), crate::keys::label_of("shortcuts")),
-        ];
-        let fixed: [(&'static str, &str, &str); 30] = [
-            (
-                "Projects",
-                "Project 1 through 9, counted down the list: its Skipper, else its first pane",
-                "Ctrl+Shift+1…9",
-            ),
-            (
-                "Session list",
-                "Open or fold the focused project",
-                "Enter / Space / ← / →",
-            ),
-            ("Session list", "Open the focused session or group", "Enter"),
-            ("Session list", "Rename the focused session or group", "F2"),
-            (
-                "Session list",
-                "End a session or remove a group",
-                "Delete / Backspace",
-            ),
-            ("Session list", "Open the row menu", "Menu / Shift+F10"),
-            ("Settings", "Change the section", "Ctrl+Shift+↑ / ↓"),
-            (
-                "Settings",
-                "Move between fields in a section",
-                "Tab / Shift+Tab",
-            ),
-            (
-                "Settings",
-                "Cut or select all in a text field",
-                "Ctrl+X / Ctrl+A",
-            ),
-            ("Files", "Search files", "Type"),
-            ("Files", "Go from the search to the files, and back", "↓ / ↑"),
-            ("Files", "Move to the next file", "Arrows / Shift+Arrows"),
-            (
-                "Files",
-                "Insert the selection and close, Pin, Copy path, Delete",
-                "Enter / P / C / Delete",
-            ),
-            ("Files", "Close Files", "Esc"),
-            ("Ledger", "Next or previous row", "↑ / ↓"),
-            ("Ledger", "Open the row's pane or result", "Enter"),
-            ("Ledger", "Next or previous tab or button", "Tab"),
-            ("Ledger", "Back to the Skipper's pane", "Esc"),
-            ("Mission control", "The nearest card that way", "↑ / ↓ / ← / →"),
-            ("Mission control", "Go to the lit session", "Enter"),
-            ("Mission control", "Show the whole board, zoom in, zoom out", "Home / = / -"),
-            ("Mission control", "Scroll the board, or zoom at the pointer", "Drag or wheel / Ctrl+wheel"),
-            ("Mission control", "In the Recorder: move the time window back or forward by its length", "Page Up / Page Down"),
-            ("Mission control", "In the Recorder: go back to now and follow it", "End"),
-            ("Mission control", "In the Recorder: move the time window, or zoom it", "Shift+wheel / Ctrl+wheel"),
-            ("Mission control", "Search the board", "Type"),
-            ("Mission control", "Close. In the search, or with text in it, Esc clears the search and goes back to the board", "Esc"),
-            ("Empty pane", "Start the choice with that number", "1…9"),
-            (
-                "Menus",
-                "Move, pick, close. A key that an item shows picks that item",
-                "↑ / ↓ / Enter / Esc",
-            ),
-            ("Command palette", "Move, run, close", "↑ / ↓ / Enter / Esc"),
-        ];
-        out.extend(
-            fixed
-                .into_iter()
-                .map(|(s, what, key)| (s, what.to_owned(), key.to_owned())),
-        );
-        out
+        let name = &self.main_name;
+        let mac = cfg!(target_os = "macos");
+        // DESCRIBE in app/keys.ts, then FIXED_SHORTCUTS in ui/infoDialogs.ts.
+        vec![
+            ("File", "New session in the highlighted worktree, as its + does. A project with one worktree has its start choices in its ⋯ menu. On a remote Host, in a folder on that Host".into(), label_of("new-session")),
+            ("File", "New worktree".into(), label_of("new-worktree")),
+            ("File", "Add project".into(), label_of("add-project")),
+            ("File", "Show the files on this Host. Insert puts a path into the focused pane".into(), label_of("images")),
+            ("File", "Settings".into(), label_of("settings")),
+            ("File", "Quit Skiff. Sessions keep running in skiffd".into(), label_of("quit")),
+            ("Edit", "Copy the terminal selection. In Settings, the selected text in the field".into(), label_of("copy")),
+            ("Edit", "Paste into the terminal. A file or an image is saved to Files and its path typed. In Settings, into the field. A one-line field gets one line".into(), label_of("paste")),
+            ("Edit", "Show Settings › Files".into(), label_of("images-gallery")),
+            ("Edit", "Find in the terminal".into(), label_of("find")),
+            ("Edit", "Rename the session, or the group or session row in the list".into(), label_of("rename")),
+            ("Edit", "Session theme, or the theme of the group or session row in the list. On a project or another row, the project theme".into(), label_of("theme")),
+            ("Edit", "End the highlighted session, or the focused pane's session. On a group row, kill all its sessions. It asks first".into(), label_of("end-session")),
+            ("Project", "Menu for the highlighted row: project, worktree, group, session, Changes or Files. In mission control, the board menu: Fit. In the Ledger's Schedules tab, the schedule's menu".into(), label_of("project-menu")),
+            ("Project", "Show the project in the file manager. On a file or change row, that file".into(), label_of("project-folder")),
+            ("Project", "Copy the project path. On a file or change row, that file's path".into(), label_of("project-copy-path")),
+            ("Project", "Project color".into(), label_of("project-color")),
+            ("Project", "Show or hide Changes".into(), label_of("project-changes")),
+            ("Project", "Show or hide Files".into(), label_of("project-files")),
+            ("View", "Command palette. In mission control, search the cards on the board".into(), label_of("palette")),
+            ("View", "Add pane right".into(), label_of("split-right")),
+            ("View", "Add pane below".into(), label_of("split-down")),
+            ("View", "Take the session out of its group: the focused pane, or the session row in the list. It stays selected. On a group row, ungroup. Sessions keep running. In the child pane of a Skipper split, close the split. Over a file or diff, close the preview".into(), label_of("close-pane")),
+            ("View", "Next waiting session. In mission control, light the next waiting card".into(), label_of("next-waiting")),
+            ("View", format!("{name}, the Skiff agent: show its pane. With none running, start it in its folder. From its pane, switch the side panel between the tree and the Skippers list"), label_of("skiff-agent")),
+            ("View", format!("Show or hide the Ledger beside {name}'s pane. Only while its pane is the one pane on screen, or the left pane of its split. Focus mode keeps the Ledger, maximize hides it. In mission control, fold or open the panel under the canvas"), label_of("ledger")),
+            ("View", "In a Skipper view, show the next child pane at the right of the Skipper's pane. A child is a live session of the Skipper's project or fleet, or a pane of the Skiff agent's own Ledger rows. It wraps. With the split closed, open it on the first child".into(), label_of("child-next")),
+            ("View", "In a Skipper view, show the previous child pane. It wraps. With the split closed, open it on the last child".into(), label_of("child-prev")),
+            ("View", format!("Switch the side panel between the tree and the Skippers list. The list shows {name} and every Skipper"), label_of("sidebar-view")),
+            ("View", "Back to the last session".into(), label_of("back")),
+            ("View", "Next row in the list: worktree, group, session, Changes or Files. A change or file shows its preview, which takes the keys. Changes, Files and folders keep the keys: Space opens or closes them. In Settings, the next section. In mission control, the nearest card below. In the Ledger, the next row".into(), label_of("session-next")),
+            ("View", "Previous row in the list. In Settings, the previous section. In mission control, the nearest card above. In the Ledger, the previous row".into(), label_of("session-prev")),
+            ("View", format!("To the current project's row in the list. The panes stay. In the sidebar, nothing. In Settings, to the section tabs. In mission control, the nearest card to the left. From the Ledger, back to {name}'s pane"), label_of("list-project")),
+            ("View", format!("From a project or fleet row back to the session on screen. From {name}'s pane, into the Ledger. In Settings, into the section. In mission control, the nearest card to the right"), label_of("list-back")),
+            ("View", "To the project's main worktree in the list, from any row".into(), label_of("list-main")),
+            ("View", "Focus the pane to the left".into(), label_of("focus-left")),
+            ("View", "Focus the pane to the right".into(), label_of("focus-right")),
+            ("View", "Focus the pane above".into(), label_of("focus-up")),
+            ("View", "Focus the pane below".into(), label_of("focus-down")),
+            ("View", format!("Focus mode: hide the list and bars. On a session or group row, not a worktree, Changes or Files. From maximize it shows the view's panes again. Ctrl+Shift+Up/Down step through them. Going to another view ends it. With one pane it is maximize, and either key leaves it. On {name}'s pane it keeps the Ledger, and maximize from it hides the Ledger. In Mission control, Crew or Recorder"), label_of("focus-mode")),
+            ("View", "Maximize the focused pane, and hide the rest. On a session row only. Ctrl+Shift+Up/Down maximize the next pane of the view. Press again to go back, to focus mode if it came from there. In mission control, the lit session; pressed again, back to mission control".into(), label_of("maximize")),
+            ("View", format!("Mission control: the crew as a picture. {name} at the top, a column for each Skipper, its agents under it, lines between them. Arrows or Ctrl+Shift+Arrows light the nearest card that way. Click or Enter goes to a session. Press again or Esc to close. With text in the search, the first Esc clears it"), label_of("mission-control")),
+            ("View", "Settings › Usage: each agent's plan limits, % used and reset times. Press again on the page to close Settings".into(), label_of("usage")),
+            ("View", "Bigger text. On a session, its pane only: a terminal with the keys, or a session row".into(), label_of("font-bigger")),
+            ("View", "Smaller text. On a session, its pane only".into(), label_of("font-smaller")),
+            ("View", "Reset text size. On a session, its pane goes back to the app size".into(), label_of("font-reset")),
+            ("View", "Bigger app text: the app and every terminal".into(), label_of("app-font-bigger")),
+            ("View", "Smaller app text".into(), label_of("app-font-smaller")),
+            ("View", "Reset app text size".into(), label_of("app-font-reset")),
+            ("Help", "Next region: session list, terminal".into(), label_of("region-next")),
+            ("Help", "Previous region".into(), label_of("region-prev")),
+            ("Help", "This sheet".into(), label_of("shortcuts")),
+            ("Projects", "Project 1 through 9, counted down the list: its Skipper, else its first pane. Folded sections do not count. In Mission control and the Skippers list, Skipper 1 through 9, counted down the Skippers list".into(), (if mac { "⌘+Option+1…9" } else { "Ctrl+Shift+1…9" }).into()),
+            ("Session list", "Open or fold the focused project, fleet or Projects head".into(), "Enter / Space / ← / →".into()),
+            ("Session list", "Close or remove the project from the project row".into(), "Delete / Backspace".into()),
+            ("Session list", "Open or close the focused worktree".into(), "Enter / Space".into()),
+            ("Session list", "Open the focused session or group".into(), "Enter".into()),
+            ("Session list", "Collapse or expand the focused worktree, Changes, Files or folder".into(), "← / →".into()),
+            ("Session list", "Go into the preview of the focused change, file, folder, Changes or Files".into(), "Enter".into()),
+            ("Session list", "Open or close the focused Changes, Files or folder".into(), "Space".into()),
+            ("Session list", "Give the keys to the preview".into(), "Tab".into()),
+            ("Session list", "Close the preview. A tool that took the terminal keeps Esc".into(), "Esc".into()),
+            ("Session list", "Open the file of the focused change".into(), "Shift+Enter".into()),
+            ("Session list", "Extend the session selection".into(), "Shift+↑ / ↓".into()),
+            ("Session list", "Make a group from the selected sessions".into(), "Enter".into()),
+            ("Session list", "Clear the session selection".into(), "Esc".into()),
+            ("Session list", "Rename the focused session or group".into(), "F2".into()),
+            ("Session list", "End a session or remove a group".into(), "Delete / Backspace".into()),
+            ("Session list", "Open the row menu".into(), "Menu / Shift+F10".into()),
+            ("Ledger", "Next or previous row".into(), "↑ / ↓".into()),
+            ("Ledger", "Open the row's pane or result".into(), "Enter".into()),
+            ("Ledger", "Next or previous tab, button or field".into(), "Tab".into()),
+            ("Ledger", "Open the schedule's menu".into(), "Menu / Shift+F10".into()),
+            ("Ledger", format!("Back to {name}'s pane"), "Esc".into()),
+            ("Mission control", "The nearest card that way".into(), "↑ / ↓ / ← / →".into()),
+            ("Mission control", "Go to the lit session".into(), "Enter".into()),
+            ("Mission control", "In the Recorder, on a task: do what the icon of its Ledger row does".into(), "Shift+Enter".into()),
+            ("Mission control", "Show the whole board, zoom in, zoom out".into(), "Home / = / -".into()),
+            ("Mission control", "Scroll the board, or zoom at the pointer".into(), (if mac { "Drag / wheel / ⌘+wheel" } else { "Drag / wheel / Ctrl+wheel" }).into()),
+            ("Mission control", "In the Recorder: move the time window back or forward by its length".into(), "Page Up / Page Down".into()),
+            ("Mission control", "In the Recorder: go back to now and follow it".into(), "End".into()),
+            ("Mission control", "In the Recorder: move the time window, or zoom it at the pointer".into(), (if mac { "Drag / Shift+wheel / ⌘+wheel" } else { "Drag / Shift+wheel / Ctrl+wheel" }).into()),
+            ("Mission control", "Search the board".into(), "Type".into()),
+            ("Mission control", "Close. In the search, or with text in it, Esc clears the search and goes back to the board".into(), "Esc".into()),
+            ("Files", "Search files".into(), "Type".into()),
+            ("Files", "Go from the search to the files, and back".into(), "↓ / ↑".into()),
+            ("Files", "Move to the next file".into(), "Arrows / Shift+Arrows".into()),
+            ("Files", "Insert the selection and close, Pin, Copy path, Delete".into(), "Enter / P / C / Delete".into()),
+            ("Files", "Close Files".into(), "Esc".into()),
+            ("Settings › Files", "Select one more file, or a range".into(), (if mac { "⌘+click / Shift+click" } else { "Ctrl+click / Shift+click" }).into()),
+            ("Settings › Files", "Move, or extend the selection".into(), "Arrows / Shift+Arrows".into()),
+            ("Settings › Files", "Add or remove the current file".into(), "Space".into()),
+            ("Settings › Files", "Select all matches".into(), (if mac { "⌘+A" } else { "Ctrl+A" }).into()),
+            ("Settings › Files", "Insert, Pin, Copy path, Delete the selection".into(), "I / P / C / Delete".into()),
+            ("Settings", "Change the section from its tab".into(), "↑ / ↓".into()),
+            ("Settings", "Go into the section from its tab".into(), "→".into()),
+            ("Settings", "Move between controls in a section".into(), "↑ / ↓ / ← / →".into()),
+            ("Settings", "Back to the tab from the start of a row".into(), "←".into()),
+            ("Settings", "Cut or select all in a text field".into(), (if mac { "⌘+X / ⌘+A" } else { "Ctrl+X / Ctrl+A" }).into()),
+            ("Settings", "Open the list of a command field".into(), (if mac { "Option+↓ / F4" } else { "Alt+↓ / F4" }).into()),
+            ("Panes", "Focus mode, or Maximize in a split, and back".into(), "Pane header buttons".into()),
+            ("Panes", "Maximize in a split, focus mode alone, and back".into(), "Double-click the pane header".into()),
+            ("Panes", "Focus mode, Maximize, Add pane, Rename".into(), "Right-click the pane".into()),
+            ("Command palette", "Move through matches".into(), "↑ / ↓".into()),
+            ("Command palette", "Run the selected match".into(), "Enter".into()),
+            ("Command palette", "Close the palette".into(), "Esc".into()),
+            ("Find in terminal", "Find the next or previous match".into(), "Enter / Shift+Enter".into()),
+            ("Find in terminal", "Close the find bar".into(), "Esc".into()),
+            ("Start-session menu", "Move through choices".into(), "↑ / ↓".into()),
+            ("Start-session menu", "Start or open the Skipper".into(), "1".into()),
+            ("Start-session menu", "Start the numbered choice".into(), "2…9".into()),
+            ("Start-session menu", "Close the menu".into(), "Esc".into()),
+            ("Empty pane", "Move through session choices".into(), "↑ / ↓ / ← / →".into()),
+            ("Empty pane", "Start the numbered choice".into(), "1…9".into()),
+            ("Empty pane", "Move to the next empty pane".into(), "Tab / Shift+Tab".into()),
+            ("Empty pane", "Remove the pane".into(), "Delete".into()),
+            ("Menus", "Move through menu items".into(), "↑ / ↓".into()),
+            ("Menus", "Open a submenu".into(), "→ / Enter / Space".into()),
+            ("Menus", "In Add pane and group menus, start the numbered choice".into(), "1…9".into()),
+            ("Menus", "Close a menu or submenu".into(), "Esc / ←".into()),
+            ("Dialogs", "Close the dialog".into(), "Esc".into()),
+            ("Dialogs", "Run the selected dialog action".into(), "Enter".into()),
+        ]
     }
 
     /// A key while a sheet is open. False: the key types a character into the search.
@@ -241,12 +247,12 @@ impl Workspace {
                 .items_center()
                 .gap(px(16.))
                 .px(px(20.))
-                .py(px(6.))
+                .line_height(px(16.))
                 .border_b_1()
                 .border_color(rgb(t.rule))
                 .text_size(px(13.))
                 .text_color(rgb(t.text_2))
-                .child(div().flex_1().min_w(px(64.)).child(what))
+                .child(div().flex_1().min_w_0().child(what))
                 .child(value)
         };
         let kbd = |key: String| {
@@ -260,6 +266,7 @@ impl Workspace {
                 .font_family("JetBrains Mono")
                 .text_size(px(11.))
                 .text_color(rgb(t.text_2))
+                .line_height(px(14.))
                 .child(key)
                 .into_any_element()
         };
@@ -288,6 +295,9 @@ impl Workspace {
                         .px(px(12.))
                         .flex()
                         .items_center()
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(rgb(t.text_3))
                         .bg(rgba_of(t.text, 0.06))
                         .child(self.input_el(
                             KEYS_SEARCH,
@@ -328,7 +338,18 @@ impl Workspace {
                     }
                     body = body.child(row(what, kbd(key)));
                 }
-                if !any {
+                if query.is_empty() {
+                    body = body.child(
+                        div()
+                            .flex_none()
+                            .px(px(20.))
+                            .py(px(14.))
+                            .text_size(px(12.))
+                            .line_height(px(19.2))
+                            .text_color(rgb(t.text_dim))
+                            .child("Change an action key in client.toml, or in projects.toml while there is no client.toml. For example: [keys] palette = \"ctrl+shift+k\"."),
+                    );
+                } else if !any {
                     body = body.child(
                         div()
                             .p(px(20.))
@@ -366,12 +387,16 @@ impl Workspace {
                 ));
             }
         }
-        let room = (f32::from(window.viewport_size().height) - 64.).max(200.);
+        let top = self.title_h() + self.menu_bar_height();
+        let room = (f32::from(window.viewport_size().height) - top - 64.).max(200.);
         Some(
             div()
                 .id("info-overlay")
                 .absolute()
-                .inset_0()
+                .top(px(top))
+                .bottom_0()
+                .left_0()
+                .right_0()
                 .occlude()
                 .flex()
                 .items_center()

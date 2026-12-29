@@ -160,6 +160,9 @@ impl Workspace {
             ..i
         });
         let first = usize::from(carried && lead.is_some());
+        if carried && let Some(w) = wts.first() {
+            entries.push(Entry::Head(crate::start_in(w).to_uppercase()));
+        }
         entries.extend(lead.map(Entry::Item));
         if !carried {
             entries.extend(self.skipper_stop_item(&name).map(Entry::Item));

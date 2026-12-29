@@ -1486,7 +1486,7 @@ impl Workspace {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Add project".into()),
+            prompt: Some("Open".into()),
         });
         let route = self.hosts.generation;
         cx.spawn(async move |this, cx| {

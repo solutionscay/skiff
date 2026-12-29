@@ -357,29 +357,7 @@ pub(crate) fn item(icon: &'static str, label: &str, key: Option<&'static str>, a
 /// `keyLabel`: the key of an action as the menus show it. `key` is the key
 /// after Ctrl+Shift, or the name of an action whose key has more modifiers.
 pub fn key_label(key: &'static str) -> String {
-    let named = crate::keys::label_of(key);
-    if !named.is_empty() {
-        return named;
-    }
-    // A key the person set in `[keys]` shows in place of the default.
-    if let Some(set) = crate::keys::set_label(key) {
-        return set;
-    }
-    let (mods, key) = if cfg!(target_os = "macos") {
-        ("⇧⌘", key)
-    } else {
-        ("Ctrl+Shift+", key)
-    };
-    let word = match key {
-        "enter" => "Enter".to_owned(),
-        "up" => "Up".to_owned(),
-        "down" => "Down".to_owned(),
-        "home" => "Home".to_owned(),
-        "f1" => return "F1".to_owned(),
-        "," => ",".to_owned(),
-        k => k.to_uppercase(),
-    };
-    format!("{mods}{word}")
+    crate::keys::menu_label(key).unwrap_or_else(|| key.to_owned())
 }
 
 impl Workspace {
@@ -563,23 +541,29 @@ impl Workspace {
                 Act::FocusMode(id.clone()),
             )));
             if self.ledger_shown() {
-                entries.push(Entry::Item(item(
-                    "layouts-panel-left",
-                    if self.ledger.folded {
-                        "Show Ledger"
-                    } else {
-                        "Hide Ledger"
-                    },
-                    None,
-                    Act::LedgerToggle,
-                )));
+                entries.push(Entry::Item(Item {
+                    flip: true,
+                    ..item(
+                        "layouts-panel-left",
+                        if self.ledger.folded {
+                            "Show Ledger"
+                        } else {
+                            "Hide Ledger"
+                        },
+                        Some("ledger"),
+                        Act::LedgerToggle,
+                    )
+                }));
             }
             entries.push(self.theme_item(&id));
             entries.push(Entry::Item(self.end_item(i)));
         }
         if !entries.is_empty() {
             self.open_ctx(
-                self.main_name.clone(),
+                i.map_or_else(
+                    || self.main_name.clone(),
+                    |i| format!("{} · {}", Self::agent_name(&self.screens[i].info), self.main_name),
+                ),
                 entries,
                 at,
                 self.project_color(None),
@@ -1008,7 +992,18 @@ impl Workspace {
             Act::About => self.open_info(crate::menubar::Info::About),
             Act::BarMenu(name) => self.bar_menu(name, at),
             Act::Pick(key, value) => self.settings_pick(&key, &value, cx),
-            Act::SettingsTab(tab) => self.open_settings_at(tab, cx),
+            Act::SettingsTab(tab) => {
+                if tab == crate::settings::Tab::Usage {
+                    self.close_mission(None, false);
+                    if self.settings.as_ref().is_some_and(|s| s.tab == tab) {
+                        return self.close_settings(window, cx);
+                    }
+                }
+                if self.settings.is_some() {
+                    self.input_blur(window, cx);
+                }
+                self.open_settings_at(tab, cx);
+            }
             Act::Admiral => match self.admiral() {
                 Some(i) => {
                     let id = self.screens[i].info.id.clone();

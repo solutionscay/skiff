@@ -18,7 +18,7 @@ use std::{
 
 use gpui::{
     Action, Anchor, AnyElement, Bounds, Context, Div, FontWeight, InteractiveElement, IntoElement,
-    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point,
+    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point,
     ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, Task, Window,
     base::{Align, Placement, Popup, Positioner, Scrollbar},
     canvas, deferred, div,
@@ -33,7 +33,7 @@ use crate::{
 };
 
 /// The height of the menu bar.
-pub const BAR_H: f32 = 28.;
+pub const BAR_H: f32 = 24.;
 /// The height of an item, and of the space above and under a list's items.
 const ROW: f32 = 28.;
 const PAD: f32 = 4.;
@@ -75,8 +75,6 @@ pub struct MenuItem {
     label: String,
     /// The key of its action, as the keymap has it now.
     key: String,
-    /// The key that picks the item while the menu is open: "t" for Ctrl+Shift+T.
-    hint: Option<&'static str>,
     on: bool,
     run: Run,
     /// A submenu: its items open beside this one, and the item itself runs nothing.
@@ -131,7 +129,7 @@ fn by_hint(list: &[Node], key: &str) -> Option<Run> {
         })
     };
     items()
-        .find(|i| i.sub.is_none() && i.hint == Some(key))
+        .find(|i| i.sub.is_none() && i.key == key)
         .map(|i| i.run.clone())
         .or_else(|| items().find_map(|i| by_hint(i.sub.as_deref()?, key)))
 }
@@ -246,7 +244,7 @@ impl Open {
         let open = (self.base()..=self.path.len()).rev();
         let shown = |depth: usize| {
             self.list_at(depth).iter().find_map(|n| match n {
-                Node::Item(i) if i.on && i.sub.is_none() && i.hint == Some(key) => {
+                Node::Item(i) if i.on && i.sub.is_none() && i.key == key => {
                     Some(i.run.clone())
                 }
                 _ => None,
@@ -263,7 +261,6 @@ fn leaf(label: &str, run: Run, on: bool) -> Node {
         id: "",
         label: label.to_owned(),
         key: String::new(),
-        hint: None,
         on,
         run,
         sub: None,
@@ -275,7 +272,6 @@ fn sub(label: &str, on: bool, items: Vec<Node>) -> Node {
         id: "",
         label: label.to_owned(),
         key: String::new(),
-        hint: None,
         on,
         run: Run::Act(Act::Absent),
         sub: Some(items),
@@ -295,6 +291,15 @@ fn from_entries(entries: Vec<Entry>) -> Vec<Node> {
 }
 
 impl Workspace {
+    /// The drawn bar shares the window with the panes and dialogs.
+    pub fn menu_bar_height(&self) -> f32 {
+        if !self.modes_on() && self.menu_now == "menu-bar" {
+            BAR_H
+        } else {
+            0.
+        }
+    }
+
     /// File, Edit, View and Help: the command list, one menu for each
     /// section, with a rule where `BREAK_BEFORE` starts a block. An item
     /// takes its words, its key, its action and its state from its command.
@@ -345,7 +350,6 @@ impl Workspace {
                 id,
                 label,
                 key: key.map(key_label).unwrap_or_default(),
-                hint: key,
                 on,
                 run: Run::Act(act),
                 sub: items,
@@ -416,7 +420,7 @@ impl Workspace {
     pub fn bar_key(
         &mut self,
         key: &str,
-        m: Modifiers,
+        hint: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -424,6 +428,11 @@ impl Workspace {
         // The keys have the menu now: a pointer that rests changes nothing.
         open.rest = None;
         open.reveal.set(true);
+        if !matches!(key, "enter" | "space" | "escape")
+            && let Some(run) = open.hint(hint)
+        {
+            return self.bar_run(run, window, cx);
+        }
         match key {
             "down" => open.step(false),
             "up" => open.step(true),
@@ -460,38 +469,7 @@ impl Workspace {
                 }
             }
             "f10" => self.bar = None,
-            // A key that an item shows picks that item.
-            _ => {
-                // Shift changes the character of a key and can leave the Shift
-                // flag off: the keymap names the key itself.
-                let (key, shifted) = match key {
-                    "<" => (",", true),
-                    ">" => (".", true),
-                    "+" => ("=", true),
-                    "_" => ("-", true),
-                    ")" => ("0", true),
-                    k => (k, false),
-                };
-                let app = if cfg!(target_os = "macos") {
-                    m.platform
-                } else {
-                    m.control && (m.shift || shifted)
-                };
-                let held = if key.starts_with('f') && key.len() > 1 {
-                    !m.control && !m.shift && !m.alt && !m.platform
-                } else {
-                    app && !m.alt
-                };
-                let hint = match (app && m.alt, key) {
-                    (true, "=") => Some("app-font-bigger"),
-                    (true, "-") => Some("app-font-smaller"),
-                    (true, "0") => Some("app-font-reset"),
-                    _ => held.then_some(key),
-                };
-                if let Some(run) = hint.and_then(|key| open.hint(key)) {
-                    self.bar_run(run, window, cx);
-                }
-            }
+            _ => {}
         }
     }
 

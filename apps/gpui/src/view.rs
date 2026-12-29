@@ -1490,7 +1490,7 @@ impl Workspace {
         if self.modes_on() {
             (w, h.max(0.))
         } else {
-            let bar = if self.menu_now == "menu-bar" { 28. } else { 0. };
+            let bar = self.menu_bar_height();
             ((w - 284.).max(0.), (h - 80. - bar).max(0.))
         }
     }
@@ -1682,12 +1682,7 @@ impl Render for Workspace {
                 } else {
                     point(
                         px(284.),
-                        px(self.title_h()
-                            + if self.menu_now == "menu-bar" {
-                                76.
-                            } else {
-                                48.
-                            }),
+                        px(self.title_h() + 48. + self.menu_bar_height()),
                     )
                 };
                 let at = Bounds::new(origin, size(px(w), px(h)));
@@ -1705,12 +1700,10 @@ impl Render for Workspace {
                 let origin = if self.modes_on() {
                     point(px(0.), px(self.title_h()))
                 } else {
-                    let bar = if self.menu_now == "menu-bar" {
-                        76.
-                    } else {
-                        48.
-                    };
-                    point(px(284.), px(self.title_h() + bar))
+                    point(
+                        px(284.),
+                        px(self.title_h() + 48. + self.menu_bar_height()),
+                    )
                 };
                 let room = size(px(w.max(0.)), px(h));
                 self.layout(&split, "", Bounds::new(origin, room), cx)

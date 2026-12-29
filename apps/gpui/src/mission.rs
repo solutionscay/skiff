@@ -1012,7 +1012,7 @@ impl Workspace {
     /// The room the canvas has, before it was painted once: the window less the bars and the panel.
     fn canvas_guess(&self, window: &Window) -> (f32, f32) {
         let v = window.viewport_size();
-        let bar = if self.menu_now == "menu-bar" && !self.modes_on() { 28. } else { 0. };
+        let bar = self.menu_bar_height();
         let foot = if self.modes_on() { 0. } else { 32. };
         let panel = if self.mission.panel_open { 20. + crew::PANEL_BODY } else { 20. };
         (

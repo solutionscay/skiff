@@ -134,16 +134,10 @@ impl CtxMenu {
         Some(point(left, top))
     }
 
-    /// The action of the item that shows `key` as its hint. A digit picks
-    /// alone; another key needs the app's modifiers. Enter and Space pick the
-    /// lit item, never a hint.
-    fn hint(&self, key: &str, shortcut: bool) -> Option<Act> {
-        let digit = key.len() == 1 && key.as_bytes()[0].is_ascii_digit();
-        if digit == shortcut || matches!(key, "enter" | "space") {
-            return None;
-        }
+    /// Match the displayed chord, including Alt and any keymap override.
+    fn hint(&self, hint: &str) -> Option<Act> {
         self.entries.iter().find_map(|e| match e {
-            Entry::Item(i) if !i.disabled && self.shows(i) && i.key == Some(key) => {
+            Entry::Item(i) if !i.disabled && self.shows(i) && i.key.is_some() && i.hint == hint => {
                 Some(i.act.clone())
             }
             _ => None,
@@ -284,7 +278,7 @@ impl Workspace {
     pub fn ctx_key(
         &mut self,
         key: &str,
-        shortcut: bool,
+        hint: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -305,9 +299,9 @@ impl Workspace {
                 "left" => return,
                 _ => {
                     // An item of the flyout shows its key there. The key works from here too.
-                    let own = menu.parent.as_ref().and_then(|p| p.hint(key, shortcut));
+                    let own = menu.parent.as_ref().and_then(|p| p.hint(hint));
                     if own.is_none()
-                        && let Some(act) = menu.hint(key, shortcut)
+                        && let Some(act) = menu.hint(hint)
                     {
                         return self.run(act, window, cx);
                     }
@@ -325,7 +319,7 @@ impl Workspace {
             return;
         }
         // A key that an item shows picks that item. Enter always picks the lit one.
-        let by_hint = menu.hint(key, shortcut);
+        let by_hint = menu.hint(hint);
         let lit = menu
             .item(menu.lit)
             .filter(|i| !i.disabled && menu.shows(i))
@@ -551,11 +545,7 @@ impl Workspace {
                                     .truncate()
                                     .font_family("JetBrains Mono")
                                     .text_size(px(11.))
-                                    .text_color(rgb(if i.danger {
-                                        t.error_text
-                                    } else {
-                                        t.text_dim
-                                    }))
+                                    .text_color(rgb(t.text_dim))
                                     .child(i.hint.clone()),
                             )
                             .when(flyout, |d| {

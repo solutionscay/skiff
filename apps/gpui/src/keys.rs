@@ -6,6 +6,8 @@ use std::{collections::BTreeMap, sync::OnceLock};
 
 use gpui::{KeyDownEvent, Modifiers};
 
+use crate::settings::Tab;
+
 /// The actions this client has, each with its default key as `[keys]` spells
 /// it, and its key after Ctrl+Shift as the menus name it.
 const ACTIONS: [(&str, &str, Option<&str>); 52] = [
@@ -20,8 +22,24 @@ const ACTIONS: [(&str, &str, Option<&str>); 52] = [
     ("next-waiting", "ctrl+shift+j", Some("j")),
     ("back", "ctrl+shift+b", Some("b")),
     ("rename", "ctrl+shift+r", Some("r")),
-    ("copy", "ctrl+shift+c", Some("c")),
-    ("paste", "ctrl+shift+v", Some("v")),
+    (
+        "copy",
+        if cfg!(target_os = "macos") {
+            "ctrl+c"
+        } else {
+            "ctrl+shift+c"
+        },
+        Some("c"),
+    ),
+    (
+        "paste",
+        if cfg!(target_os = "macos") {
+            "ctrl+v"
+        } else {
+            "ctrl+shift+v"
+        },
+        Some("v"),
+    ),
     ("font-bigger", "ctrl+shift+=", Some("=")),
     ("font-smaller", "ctrl+shift+-", Some("-")),
     ("font-reset", "ctrl+shift+0", Some("0")),
@@ -29,7 +47,15 @@ const ACTIONS: [(&str, &str, Option<&str>); 52] = [
     ("app-font-smaller", "ctrl+shift+alt+-", None),
     ("app-font-reset", "ctrl+shift+alt+0", None),
     ("settings", "ctrl+shift+,", Some(",")),
-    ("quit", "ctrl+shift+q", Some("q")),
+    (
+        "quit",
+        if cfg!(target_os = "macos") {
+            "ctrl+q"
+        } else {
+            "ctrl+shift+q"
+        },
+        Some("q"),
+    ),
     ("focus-left", "ctrl+shift+alt+left", None),
     ("focus-right", "ctrl+shift+alt+right", None),
     ("focus-up", "ctrl+shift+alt+up", None),
@@ -52,8 +78,6 @@ const ACTIONS: [(&str, &str, Option<&str>); 52] = [
     ("maximize", "ctrl+shift+enter", Some("enter")),
     ("skiff-agent", "ctrl+shift+l", Some("l")),
     ("sidebar-view", "ctrl+shift+alt+s", None),
-    // No key of its own here: the desktop app's Usage page key, kept so an
-    // override of it is no unknown name.
     ("usage", "ctrl+shift+.", None),
     ("theme", "ctrl+shift+x", Some("x")),
     ("find", "ctrl+shift+f", Some("f")),
@@ -61,7 +85,6 @@ const ACTIONS: [(&str, &str, Option<&str>); 52] = [
     ("child-next", "ctrl+shift+pagedown", None),
     ("child-prev", "ctrl+shift+pageup", None),
     ("mission-control", "ctrl+shift+a", Some("a")),
-    // No code of their own here yet: their menu items show these keys.
     ("images", "ctrl+shift+alt+f", None),
     ("images-gallery", "", None),
 ];
@@ -195,13 +218,17 @@ pub fn label_of(action: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The key the person set for the action a menu names by its default key
-/// after Ctrl+Shift. `None`: the action has its default key.
-pub fn set_label(token: &str) -> Option<String> {
+/// Menu items use either the action name or its default Ctrl+Shift key.
+pub fn menu_label(token: &str) -> Option<String> {
     let (action, ..) = ACTIONS
         .iter()
         .find(|(name, _, t)| *name == token || *t == Some(token))?;
-    keymap().set.contains(action).then(|| label_of(action))
+    Some(label_of(action))
+}
+
+/// Menus compare the actual key to the displayed shortcut before remapping.
+pub fn event_label(e: &KeyDownEvent) -> String {
+    label(&combo_of(e))
 }
 
 /// The key a keydown means, with the modifiers held. Shift can change a
@@ -269,15 +296,25 @@ pub enum Pressed {
     /// The default key of an action that has another key now, or none: it is
     /// no app key. The terminal can have it.
     Free,
+    /// Dispatch these by page. Settings › Files has no default key.
+    Page(Tab),
 }
 
 pub fn pressed(e: &KeyDownEvent) -> Pressed {
     let map = keymap();
-    if map.set.is_empty() {
+    if map.set.is_empty()
+        && !matches!(e.keystroke.key.as_str(), "." | ">")
+        && !e.keystroke.modifiers.platform
+    {
         return Pressed::Same;
     }
     let combo = combo_of(e);
     if let Some((action, _)) = map.now.iter().find(|(_, c)| *c == combo) {
+        match *action {
+            "usage" => return Pressed::Page(Tab::Usage),
+            "images-gallery" => return Pressed::Page(Tab::Files),
+            _ => {}
+        }
         if !map.set.contains(action) {
             return Pressed::Same;
         }
