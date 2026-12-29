@@ -13,7 +13,7 @@ use gpui::{
 };
 
 use super::{
-    FADE, Item, Line, MOVE, Mark, Projection, RAIL, Stop, Tab, WIDTH, model::St, model::Target,
+    FADE, Item, Line, MOVE, Mark, Projection, RAIL, Stop, Tab, model::St, model::Target,
 };
 use crate::{
     Keys, Workspace, icons, theme,
@@ -50,7 +50,7 @@ impl Workspace {
     /// The fold chevron: it points right in the open panel and left on the rail.
     fn fold_button(&self, cx: &Context<Self>) -> Stateful<Div> {
         let t = self.tokens;
-        let folded = self.ledger.folded;
+        let folded = self.ledger_railed();
         let what = if folded {
             "Show the Ledger"
         } else {
@@ -709,7 +709,7 @@ impl Workspace {
         }
         let t = self.tokens;
         let view = self.ledger_view_of(self.ledger_filter().as_deref());
-        if self.ledger.folded {
+        if self.ledger_railed() {
             return Some(self.ledger_rail(view.need, cx));
         }
         let child = self.split_pair().map(|(_, child)| child);
@@ -816,7 +816,7 @@ impl Workspace {
         Some(
             div()
                 .id("ledger")
-                .w(px(WIDTH))
+                .w(px(self.ledger_width()))
                 .h_full()
                 .flex_none()
                 .flex()

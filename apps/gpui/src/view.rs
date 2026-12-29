@@ -10,10 +10,18 @@ use skiff_core::{
     session::SessionState,
 };
 
-use crate::{Keys, Menu, Workspace, daemon::Command, icons, screen::GridSize, tree::rgba_of};
+use crate::{
+    Keys, Menu, Workspace,
+    daemon::Command,
+    icons,
+    screen::{GridSize, line_of},
+    tree::rgba_of,
+};
 
 /// The pane head; the terminal keeps 8px above and below, 16px at the sides.
 const HEAD: f32 = 40.;
+/// The least text size of a full-screen program that the pane makes fit.
+const FIT_MIN: f32 = 7.;
 
 impl Workspace {
     /// A count cell of the top bar: Waiting, the one lit cell, or Unread. A
@@ -251,16 +259,32 @@ impl Workspace {
                         return;
                     };
                     // Live mode: the desktop app owns the PTY size. The grid
-                    // keeps the size of the daemon's snapshot, clipped to the pane.
+                    // keeps the size of the daemon's snapshot, and the pane
+                    // shows it at its own size.
                     let live = this.live();
                     // The pane's own text size, else the app's, and its cell width.
                     let face = this.face.clone();
-                    let size = this.screens[i].own_px.unwrap_or(this.font_px);
+                    let mut size = this.screens[i].own_px.unwrap_or(this.font_px);
                     let fonts = window.text_system();
-                    let width = fonts
-                        .ch_advance(fonts.resolve_font(&face), px(size))
-                        .unwrap_or(px(size * 0.6));
+                    let advance = |size: f32| {
+                        fonts
+                            .ch_advance(fonts.resolve_font(&face), px(size))
+                            .unwrap_or(px(size * 0.6))
+                    };
                     let screen = &mut this.screens[i];
+                    // A full-screen program in live mode keeps its grid. Its text
+                    // gets smaller until the grid fits the pane.
+                    let fixed = live && screen.fixed();
+                    if fixed {
+                        let (cols, rows) = screen.term_size();
+                        while size > FIT_MIN
+                            && (advance(size) * f32::from(cols) > bounds.size.width
+                                || px(line_of(size)) * f32::from(rows) > bounds.size.height)
+                        {
+                            size -= 0.5;
+                        }
+                    }
+                    let width = advance(size);
                     screen.bounds = bounds;
                     screen.px = size;
                     screen.cell = width;
@@ -268,6 +292,8 @@ impl Workspace {
                         ((bounds.size.width / width) as u16).max(2),
                         ((bounds.size.height / px(screen.line())) as u16).max(1),
                     );
+                    // The other programs: the pane wraps their lines at its own width.
+                    screen.fit = (live && !fixed).then_some(size);
                     if !live && !screen.exited && screen.requested != Some(size) {
                         screen.term.resize(size);
                         screen.requested = Some(size);
@@ -1720,6 +1746,11 @@ impl Render for Workspace {
         self.inputs_sync(window, cx);
         self.sliders_sync(window, cx);
         self.tips_begin(cx);
+        // The room the panes and the Ledger share: the window without the side panel.
+        let side = if self.modes_on() { 0. } else { 284. };
+        self.ledger
+            .room
+            .set(f32::from(window.viewport_size().width) - side);
         self.ledger_settle(cx);
         self.mission_settle(window, cx);
         self.settle_modes();

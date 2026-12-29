@@ -4,8 +4,13 @@ use alacritty_terminal::{
     grid::{Dimensions, Scroll},
     index::{Column, Line, Point as CellPoint, Side},
     selection::{Selection, SelectionType},
-    term::{cell::Flags, color::Colors, viewport_to_point},
-    vte::ansi::{Color, CursorShape, Processor, Rgb},
+    term::{
+        TermMode,
+        cell::{Cell, Flags},
+        color::Colors,
+        viewport_to_point,
+    },
+    vte::ansi::{Color, CursorShape, NamedColor, Processor, Rgb},
 };
 use gpui::{App, Bounds, Font, Pixels, Point, TextRun, Window, fill, point, px, rgb, size};
 use skiff_core::session::{Role, SessionInfo};
@@ -59,6 +64,113 @@ pub struct Screen {
     pub glass: Option<u32>,
     /// The text the find bar looks for, in lower case. Its matches on screen are lit.
     pub found: Vec<char>,
+    /// Live mode: the columns and lines the pane has room for. The grid keeps
+    /// the daemon's size, and the pane draws its lines at this width.
+    /// `None`: the pane draws the grid as it is.
+    pub fit: Option<GridSize>,
+    /// The lines of the last paint, when the pane wrapped them itself.
+    flow: Option<Flow>,
+}
+
+/// The grid's lines at the pane's own width. Each row holds the grid cell
+/// of each of its columns: the grid itself does not change.
+struct Flow {
+    rows: Vec<Vec<CellPoint>>,
+    /// The grid line each row starts in.
+    lines: Vec<i32>,
+    /// The first and the last grid line on screen.
+    top: i32,
+    bottom: i32,
+    /// The last grid line that holds text or the cursor.
+    used: i32,
+}
+
+/// The grid's lines, wrapped again at `size`. A line the program wrapped
+/// is one line here. The window follows the scroll position line by
+/// line, and the empty lines under the text take no room.
+fn flow_of(term: &Term<VoidListener>, size: GridSize) -> Flow {
+    let g = term.grid();
+    let (cols, room) = (usize::from(size.0.max(2)), usize::from(size.1.max(1)));
+    let (wide, screen) = (g.columns(), g.screen_lines() as i32);
+    let cursor = g.cursor.point;
+    let length = |l: i32| {
+        let row = &g[Line(l)];
+        (0..wide)
+            .rev()
+            .find(|c| !blank(&row[Column(*c)]))
+            .map_or(0, |c| c + 1)
+    };
+    let mut used = cursor.line.0.clamp(0, screen - 1);
+    if let Some(l) = (used + 1..screen).rev().find(|l| length(*l) > 0) {
+        used = l;
+    }
+    let offset = g.display_offset() as i32;
+    let (top, bottom) = (-offset, used - offset);
+    let (mut rows, mut lines) = (Vec::new(), Vec::new());
+    let mut row: Vec<CellPoint> = Vec::new();
+    let mut first = top;
+    for l in top..=bottom {
+        let cells = &g[Line(l)];
+        let wraps = cells[Column(wide - 1)].flags.contains(Flags::WRAPLINE);
+        let mut len = if wraps { wide } else { length(l) };
+        if l == cursor.line.0 {
+            len = len.max(cursor.column.0 + 1).min(wide);
+        }
+        for c in 0..len {
+            let flags = cells[Column(c)].flags;
+            if flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
+                continue;
+            }
+            let need = if flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
+            if row.len() + need > cols && !row.is_empty() {
+                rows.push(std::mem::take(&mut row));
+                lines.push(first);
+                first = l;
+            }
+            row.push(CellPoint::new(Line(l), Column(c)));
+        }
+        if !wraps || l == bottom {
+            rows.push(std::mem::take(&mut row));
+            lines.push(first);
+            first = l + 1;
+        }
+    }
+    // More rows than the pane holds: the last ones show. At the top of
+    // the scrollback, the first ones.
+    if rows.len() > room {
+        let cut = rows.len() - room;
+        if offset > 0 && offset == g.history_size() as i32 {
+            rows.truncate(room);
+            lines.truncate(room);
+        } else {
+            rows.drain(..cut);
+            lines.drain(..cut);
+        }
+    }
+    let top = lines.first().copied().unwrap_or(top);
+    let bottom = rows
+        .last()
+        .and_then(|r| r.last())
+        .map(|p| p.line.0)
+        .or(lines.last().copied())
+        .unwrap_or(bottom);
+    Flow {
+        rows,
+        lines,
+        top,
+        bottom,
+        used,
+    }
+}
+
+/// A cell that shows nothing: a space on the terminal's own ground.
+fn blank(cell: &Cell) -> bool {
+    (cell.c == ' ' || cell.c == '\t')
+        && cell.bg == Color::Named(NamedColor::Background)
+        && !cell
+            .flags
+            .intersects(Flags::INVERSE | Flags::ALL_UNDERLINES | Flags::STRIKEOUT)
+        && cell.zerowidth().is_none()
 }
 
 impl Screen {
@@ -79,7 +191,14 @@ impl Screen {
             timer: None,
             glass: None,
             found: Vec::new(),
+            fit: None,
+            flow: None,
         }
+    }
+
+    /// A full-screen program has the grid: each cell keeps its place.
+    pub fn fixed(&self) -> bool {
+        self.term.mode().contains(TermMode::ALT_SCREEN)
     }
 
     /// Every line the terminal holds, scrollback too.
@@ -160,6 +279,22 @@ impl Screen {
     pub fn hit(&self, pos: Point<Pixels>) -> (CellPoint, Side) {
         let width = self.cell;
         let p = pos - self.bounds.origin;
+        if let Some(flow) = self.flow.as_ref().filter(|f| !f.rows.is_empty()) {
+            let x = (p.x / width).max(0.);
+            let y = (p.y / px(self.line())).max(0.) as usize;
+            let under = y >= flow.rows.len();
+            let y = y.min(flow.rows.len() - 1);
+            let row = &flow.rows[y];
+            return match row.get(x as usize).filter(|_| !under) {
+                Some(cell) if x.fract() < 0.5 => (*cell, Side::Left),
+                Some(cell) => (*cell, Side::Right),
+                // Right of the text, or under it: the end of the row.
+                None => match row.last() {
+                    Some(cell) => (*cell, Side::Right),
+                    None => (CellPoint::new(Line(flow.lines[y]), Column(0)), Side::Left),
+                },
+            };
+        }
         let x = (p.x / width).clamp(0., self.term.columns() as f32 - 0.001);
         let y = ((p.y / px(self.line())) as usize).min(self.term.screen_lines() - 1);
         let side = if x.fract() < 0.5 {
@@ -185,9 +320,34 @@ impl Screen {
         cx: &mut App,
     ) {
         let (width, text_px) = (self.cell, self.px);
-        let found = self.found_on_screen();
+        // Live mode: the pane wraps the lines itself. A full-screen program keeps the grid.
+        let flow = self
+            .fit
+            .filter(|_| !self.fixed())
+            .map(|size| flow_of(&self.term, size));
+        let found = self.found_on_screen(flow.as_ref());
         let mut found_at = 0;
         let content = self.term.renderable_content();
+        let grid = self.term.grid();
+        // Each cell on screen: its place in the grid, then its column and row in the pane.
+        let cells: Vec<(CellPoint, usize, i32)> = match &flow {
+            Some(flow) => flow
+                .rows
+                .iter()
+                .enumerate()
+                .flat_map(|(y, row)| row.iter().enumerate().map(move |(x, p)| (*p, x, y as i32)))
+                .collect(),
+            None => content
+                .display_iter
+                .map(|i| {
+                    (
+                        i.point,
+                        i.point.column.0,
+                        i.point.line.0 + content.display_offset as i32,
+                    )
+                })
+                .collect(),
+        };
         let height = px(line_of(text_px));
         // `minimumContrastRatio` of themes.ts: 7 on a light terminal, 4.5 on the glass.
         let min = if crate::theme::is_light(colors.bg) {
@@ -197,22 +357,24 @@ impl Screen {
         } else {
             1.
         };
-        for item in content.display_iter {
-            let flags = item.flags;
+        for (at, x, y) in cells {
+            let item = Shown {
+                point: at,
+                cell: &grid[at],
+            };
+            let flags = item.cell.flags;
             if flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
                 continue;
             }
-            let y = item.point.line.0 + content.display_offset as i32;
-            let origin =
-                self.bounds.origin + point(width * item.point.column.0 as f32, height * y as f32);
+            let origin = self.bounds.origin + point(width * x as f32, height * y as f32);
             let w = if flags.contains(Flags::WIDE_CHAR) {
                 width * 2.
             } else {
                 width
             };
             let rect = Bounds::new(origin, size(w, height));
-            let mut fg = color(item.fg, content.colors, colors);
-            let mut bg = color(item.bg, content.colors, colors);
+            let mut fg = color(item.cell.fg, content.colors, colors);
+            let mut bg = color(item.cell.bg, content.colors, colors);
             let dim = flags.contains(Flags::DIM);
             if dim && min <= 1. {
                 fg = crate::theme::mix(fg, colors.bg, 0.35);
@@ -291,11 +453,11 @@ impl Screen {
                     rgb(fg),
                 ));
             }
-            if item.c == ' ' || flags.contains(Flags::HIDDEN) {
+            if item.cell.c == ' ' || flags.contains(Flags::HIDDEN) {
                 continue;
             }
-            let mut text = item.c.to_string();
-            if let Some(extra) = item.zerowidth() {
+            let mut text = item.cell.c.to_string();
+            if let Some(extra) = item.cell.zerowidth() {
                 text.extend(extra)
             }
             let mut face = font.clone();
@@ -318,7 +480,14 @@ impl Screen {
                 .shape_line(text.into(), px(text_px), &[run], None);
             let _ = line.paint(origin, height, gpui::TextAlign::Left, None, window, cx);
         }
+        self.flow = flow;
     }
+}
+
+/// A cell on screen, with its place in the grid.
+struct Shown<'a> {
+    point: CellPoint,
+    cell: &'a Cell,
 }
 
 /// The color of found text, as `terminalSearch.ts` sets it: 20% over the
@@ -387,17 +556,21 @@ impl Screen {
     }
 
     /// The matches on screen, each with whether it is the selected one.
-    fn found_on_screen(&self) -> Vec<(CellPoint, CellPoint, bool)> {
+    fn found_on_screen(&self, flow: Option<&Flow>) -> Vec<(CellPoint, CellPoint, bool)> {
         if self.found.is_empty() {
             return Vec::new();
         }
         let top = -(self.term.grid().display_offset() as i32);
+        let (top, bottom) = match flow {
+            Some(f) => (f.top, f.bottom),
+            None => (top, top + self.term.screen_lines() as i32 - 1),
+        };
         let selected = self
             .term
             .selection
             .as_ref()
             .and_then(|s| s.to_range(&self.term));
-        self.matches(&self.found, top, top + self.term.screen_lines() as i32 - 1)
+        self.matches(&self.found, top, bottom)
             .into_iter()
             .map(|(a, b)| {
                 let on = selected.as_ref().is_some_and(|r| r.start == a && r.end == b);
@@ -434,6 +607,17 @@ impl Screen {
         let mut selection = Selection::new(SelectionType::Simple, start, Side::Left);
         selection.update(end, Side::Right);
         self.term.selection = Some(selection);
+        // The pane wraps the lines itself: the match's line comes to its middle.
+        if let (Some(flow), Some(fit)) = (&self.flow, self.fit) {
+            if !(flow.top..=flow.bottom).contains(&start.line.0) {
+                let g = self.term.grid();
+                let want = (flow.used - start.line.0 - i32::from(fit.1) / 2)
+                    .clamp(0, g.history_size() as i32);
+                let now = g.display_offset() as i32;
+                self.term.scroll_display(Scroll::Delta(want - now));
+            }
+            return true;
+        }
         let rows = self.term.screen_lines() as i32;
         let offset = self.term.grid().display_offset() as i32;
         if !(0..rows).contains(&(start.line.0 + offset)) {
@@ -528,5 +712,30 @@ mod tests {
         assert_eq!((term.columns(), term.screen_lines()), (80, 24));
         feed(&mut term, &mut parser, asked, b"\rok\x1b[?2026l", None);
         parser.stop_sync(&mut term);
+    }
+
+    /// Live mode: a line longer than the pane wraps in the pane, to its last
+    /// letter, and the grid keeps its size. The cursor's cell stays on screen.
+    #[test]
+    fn a_narrow_pane_wraps_the_lines_itself() {
+        let mut term = Term::new(Default::default(), &GridSize(40, 10), VoidListener);
+        let mut parser: Processor = Processor::new();
+        let line = "a".repeat(49) + "Z";
+        parser.advance(&mut term, format!("top\r\n{line}\r\n$ ").as_bytes());
+        let flow = flow_of(&term, GridSize(20, 10));
+        let text: Vec<String> = flow
+            .rows
+            .iter()
+            .map(|r| r.iter().map(|p| term.grid()[*p].c).collect())
+            .collect();
+        let full = "a".repeat(20);
+        assert_eq!(text, ["top", &full, &full, "aaaaaaaaaZ", "$  "]);
+        assert_eq!((term.columns(), term.screen_lines()), (40, 10));
+        let cursor = term.grid().cursor.point;
+        assert!(flow.rows.iter().flatten().any(|p| *p == cursor));
+        // A pane with less room than the text: the last rows show.
+        let flow = flow_of(&term, GridSize(20, 2));
+        assert_eq!(flow.rows.len(), 2);
+        assert_eq!(flow.rows[1].last(), Some(&cursor));
     }
 }

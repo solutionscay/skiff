@@ -38,6 +38,11 @@ mod panel;
 /// The panel's width, and the width of its rail when folded.
 pub const WIDTH: f32 = 360.;
 pub const RAIL: f32 = 28.;
+/// In a narrow window the panel gives room to the panes: the width the
+/// panes keep, and the least width that holds the panel's head. With less
+/// room the panel shows as its rail.
+const PANES: f32 = 320.;
+const LEAST: f32 = 260.;
 
 const FOLD_KEY: &str = "skiff.ledgerFolded";
 const TAB_KEY: &str = "skiff.ledgerTab";
@@ -262,6 +267,8 @@ pub struct Ledger {
     schedules: Vec<Summary>,
     schedule_error: Option<String>,
     pub folded: bool,
+    /// The width the panes and the panel share, from the last frame.
+    pub room: Cell<f32>,
     /// The open workspace does not filter the rows.
     all_work: bool,
     tab: Tab,
@@ -304,6 +311,7 @@ impl Ledger {
             schedules: Vec::new(),
             schedule_error: None,
             folded: store::get(FOLD_KEY).as_deref() == Some("1"),
+            room: Cell::new(f32::MAX),
             all_work: store::get(ALL_KEY).as_deref() == Some("1"),
             tab: if store::get(TAB_KEY).as_deref() == Some("schedules") {
                 Tab::Schedules
@@ -905,7 +913,7 @@ impl Workspace {
         if self.peek.is_none() {
             self.ledger.ours = None;
         }
-        let open = self.ledger_shown() && !self.ledger.folded;
+        let open = self.ledger_shown() && !self.ledger_railed();
         if self.keys == Keys::Ledger && !open {
             self.keys = Keys::Terminal;
         }
@@ -1124,12 +1132,17 @@ impl Workspace {
         }
     }
 
+    /// The panel shows as its rail: it is folded, or the window has no room for it.
+    pub fn ledger_railed(&self) -> bool {
+        self.ledger.folded || self.ledger.room.get() - PANES < LEAST
+    }
+
     /// The room the panel takes from the panes.
     pub fn ledger_width(&self) -> f32 {
-        match (self.ledger_shown(), self.ledger.folded) {
+        match (self.ledger_shown(), self.ledger_railed()) {
             (false, _) => 0.,
             (true, true) => RAIL,
-            (true, false) => WIDTH,
+            (true, false) => (self.ledger.room.get() - PANES).clamp(LEAST, WIDTH),
         }
     }
 
