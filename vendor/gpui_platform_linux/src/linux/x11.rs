@@ -3,6 +3,7 @@ mod clipboard;
 mod display;
 mod event;
 mod window;
+mod xim_connection;
 mod xim_handler;
 
 pub(crate) use client::*;

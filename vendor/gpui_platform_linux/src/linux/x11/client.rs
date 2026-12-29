@@ -49,6 +49,7 @@ use super::{
     clipboard::{self, Clipboard},
     get_reply, get_valuator_axis_index, handle_connection_error, modifiers_from_state,
     pressed_button_from_mask, xcb_flush,
+    xim_connection::XimConnection,
 };
 
 use crate::linux::{
@@ -216,7 +217,7 @@ pub struct X11ClientState {
     pub(crate) xkb: xkbc::State,
     keyboard_layout: LinuxKeyboardLayout,
     xim_selection: Option<xproto::Atom>,
-    pub(crate) ximc: Option<X11rbClient<Rc<XCBConnection>>>,
+    pub(crate) ximc: Option<X11rbClient<XimConnection>>,
     pub(crate) xim_handler: Option<XimHandler>,
     pub modifiers: Modifiers,
     pub capslock: Capslock,
@@ -498,7 +499,12 @@ impl X11Connection {
             watch_xim_owner(&xcb_connection, screen.root, name).log_err()
         });
         let xcb_connection = Rc::new(xcb_connection);
-        let ximc = X11rbClient::init(Rc::clone(&xcb_connection), x_root_index, None).ok();
+        let ximc = X11rbClient::init(
+            XimConnection(Rc::clone(&xcb_connection)),
+            x_root_index,
+            None,
+        )
+        .ok();
         let xim_handler = if ximc.is_some() {
             Some(XimHandler::new())
         } else {
@@ -833,7 +839,11 @@ impl X11Client {
 
     fn reconnect_xim(&self) -> Result<(), xim::ClientError> {
         let mut state = self.0.borrow_mut();
-        let client = X11rbClient::init(Rc::clone(&state.xcb_connection), state.x_root_index, None)?;
+        let client = X11rbClient::init(
+            XimConnection(Rc::clone(&state.xcb_connection)),
+            state.x_root_index,
+            None,
+        )?;
         // The window can stay focused across an XIM restart, with no new FocusIn.
         let mut handler = XimHandler::new();
         handler.window = state.keyboard_focused_window.unwrap_or_default();
@@ -2030,7 +2040,7 @@ impl X11ClientState {
         self.ximc.is_some() && self.xim_handler.is_some()
     }
 
-    fn take_xim(&mut self) -> Option<(X11rbClient<Rc<XCBConnection>>, XimHandler)> {
+    fn take_xim(&mut self) -> Option<(X11rbClient<XimConnection>, XimHandler)> {
         let ximc = self
             .ximc
             .take()
@@ -2045,7 +2055,7 @@ impl X11ClientState {
         }
     }
 
-    fn restore_xim(&mut self, ximc: X11rbClient<Rc<XCBConnection>>, xim_handler: XimHandler) {
+    fn restore_xim(&mut self, ximc: X11rbClient<XimConnection>, xim_handler: XimHandler) {
         self.ximc = Some(ximc);
         self.xim_handler = Some(xim_handler);
     }
