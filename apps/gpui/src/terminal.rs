@@ -16,6 +16,7 @@ use crate::{GridSize, Keys, Screen, Workspace, daemon::Command};
 #[derive(Default)]
 pub(crate) struct Terminals {
     focus: Option<(u64, String)>,
+    pub(crate) marked_selection: std::ops::Range<usize>,
     owners: HashMap<(u64, String), Owner>,
     retry: bool,
 }
@@ -64,6 +65,11 @@ impl Owner {
 
 impl Workspace {
     pub(crate) fn terminal_covered(&self) -> bool {
+        self.find.is_some() || self.terminal_input_blocked()
+    }
+
+    // Find can stay open after its field gives the keys back to a pane.
+    fn terminal_input_blocked(&self) -> bool {
         self.renaming.is_some()
             || self.confirm.is_some()
             || self.ctx.is_some()
@@ -80,7 +86,24 @@ impl Workspace {
             || self.avatar.is_some()
             || self.settings.is_some()
             || self.mission.open
-            || self.find.is_some()
+    }
+
+    pub(crate) fn terminal_accepts_text(&self) -> bool {
+        if self.terminal_input_blocked() || self.hosts.down {
+            return false;
+        }
+        match self.keys {
+            Keys::Peek => self.shown_tool().is_some(),
+            Keys::Terminal => !self.peek_on() && self.active.is_some(),
+            Keys::Tree => {
+                let row = self
+                    .current
+                    .as_deref()
+                    .and_then(|r| r.strip_prefix("session:"));
+                !self.peek_on() && row.is_some() && row == self.active.as_deref()
+            }
+            Keys::Slot(_) | Keys::Ledger => false,
+        }
     }
 
     fn terminal_target(&self, window: &Window) -> Option<String> {

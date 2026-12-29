@@ -72,6 +72,11 @@ impl Workspace {
     }
 
     pub fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Windows flags AltGr and dead keys before it delivers the text.
+        // Let the platform finish composition before interpreting Ctrl+Alt.
+        if e.prefer_character_input && self.terminal_accepts_text() {
+            return;
+        }
         // The keymap: a key the person set is its action's default keydown
         // from here on. The default key of an action that moved is no app
         // key: the terminal can have it.
@@ -303,7 +308,8 @@ impl Workspace {
             // X11 calls replace_text_in_range only if keydown propagates.
             // Keep unbound control chords out of the text input handler.
             let m = k.modifiers;
-            return m.control || m.alt || m.platform;
+            // Option types layout characters on macOS (xterm macOptionIsMeta off).
+            return m.control || m.platform || (m.alt && !cfg!(target_os = "macos"));
         };
         self.type_bytes(bytes, false, cx);
         true
@@ -1102,6 +1108,11 @@ pub(crate) fn encode(k: &Keystroke, app_cursor: bool) -> Option<Vec<u8>> {
             return Some(format!("{prefix}{suffix}").into_bytes());
         }
         "space" if m.control => return Some(vec![0]),
+        // xterm also provides control codes on layouts without [ \ ] keys.
+        "3" | "4" | "5" | "6" | "7" if m.control && !m.alt && !m.shift => {
+            return Some(vec![27 + (key.as_bytes()[0] - b'3')]);
+        }
+        "8" if m.control && !m.alt && !m.shift => return Some(vec![127]),
         _ if m.control && key.len() == 1 => {
             let c = key.as_bytes()[0].to_ascii_uppercase();
             return (b'@'..=b'_').contains(&c).then_some(vec![c & 31]);
@@ -1137,9 +1148,12 @@ impl EntityInputHandler for Workspace {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
-        let end = self.marked.encode_utf16().count();
         Some(UTF16Selection {
-            range: end..end,
+            range: if self.marked.is_empty() {
+                0..0
+            } else {
+                self.terminals.marked_selection.clone()
+            },
             reversed: false,
         })
     }
@@ -1154,10 +1168,17 @@ impl EntityInputHandler for Workspace {
         &mut self,
         _: Option<Range<usize>>,
         text: &str,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.marked.clear();
+        // Wayland cancels preedit by replacing the marked range with "".
+        // Redraw even when no bytes go to the PTY. Keep the row's keys.
+        if !self.marked.is_empty() {
+            self.unmark_text(window, cx);
+        }
+        if text.is_empty() {
+            return;
+        }
         // An open menu takes no text, and no text passes it.
         if self.confirm.is_some()
             || self.bar.is_some()
@@ -1171,37 +1192,33 @@ impl EntityInputHandler for Workspace {
             menu.typed(text);
             return cx.notify();
         }
-        // A field has the keys: its text goes to it, not to a terminal.
-        if self.input_focus.is_some() {
+        if !self.terminal_accepts_text() {
             return;
         }
-        // The row keeps the keys until a typed key: the session on screen takes it.
-        // Another row, or an empty pane, takes no text.
-        match &self.keys {
-            Keys::Terminal => {}
-            Keys::Tree => {
-                let on_row = self.active.as_ref().map(|a| format!("session:{a}"));
-                if on_row.is_none() || self.current != on_row {
-                    return;
-                }
-                self.keys = Keys::Terminal;
-            }
-            Keys::Slot(_) | Keys::Ledger => return,
-            Keys::Peek => {
-                self.peek_type(text.as_bytes().to_vec(), false);
-                return cx.notify();
-            }
+        if self.keys == Keys::Peek {
+            self.peek_type(text.as_bytes().to_vec(), false);
+            return cx.notify();
         }
+        // A session row gives the keys to its pane only on commit.
+        self.keys = Keys::Terminal;
         self.type_bytes(text.as_bytes().to_vec(), false, cx);
     }
     fn replace_and_mark_text_in_range(
         &mut self,
         _: Option<Range<usize>>,
         text: &str,
-        _: Option<Range<usize>>,
+        selection: Option<Range<usize>>,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.terminal_accepts_text() {
+            self.marked.clear();
+            return cx.notify();
+        }
+        let end = text.encode_utf16().count();
+        self.terminals.marked_selection = selection
+            .filter(|r| r.start <= r.end && r.end <= end)
+            .unwrap_or(end..end);
         self.marked = text.to_owned();
         cx.notify();
     }
@@ -1212,6 +1229,12 @@ impl EntityInputHandler for Workspace {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
+        if !self.terminal_accepts_text() {
+            return None;
+        }
+        if self.keys == Keys::Peek {
+            return Some(self.tools[self.shown_tool()?].caret);
+        }
         Some(self.screens[self.active_index()?].caret)
     }
     fn character_index_for_point(
