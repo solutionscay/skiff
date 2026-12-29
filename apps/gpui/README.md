@@ -9,15 +9,20 @@ own Cargo workspace and lockfile.
 
 ## Build
 
-Run these commands from the repository root. The client needs Rust 1.100 or
-later: GPUI 0.3.0 does not compile with an older one. Linux needs the
+Run both commands from the repository root with Rust 1.100 or later.
+The debug build at `7477205e` used Rust 1.101.0. Keep both checked-in
+lockfiles. Linux needs the
 [GPUI 0.3.0 build dependencies](https://docs.rs/crate/gpui/0.3.0) and a Vulkan
 driver.
 
 ```sh
-CARGO_BUILD_JOBS=8 cargo build --locked -p skiffd -p skiff-cli --target-dir target
+CARGO_BUILD_JOBS=8 cargo build --locked -p skiffd -p skiff-host -p skiff-cli --target-dir target
 CARGO_BUILD_JOBS=8 cargo build --locked --manifest-path apps/gpui/Cargo.toml --target-dir target
 ```
+
+Keep the binaries together in `target/debug`. In all three modes, after
+`skiffd` answers, the client connects to the local `skiff-host` or starts
+it for Host status and Usage. The CLI binary is `skiff`.
 
 ## Run with your agents
 
@@ -27,7 +32,8 @@ Start the client from a terminal or a launcher:
 target/debug/skiff-gpui
 ```
 
-The client uses its own daemon on a private socket:
+With no `SKIFF_SOCKET` or `--live`, the client uses a private daemon.
+The default Linux socket is
 `~/.local/state/skiff-gpui/skiffd.sock`. When that socket does not answer,
 the client starts `target/debug/skiffd` there. The daemon:
 
@@ -39,8 +45,8 @@ the client starts `target/debug/skiffd` there. The daemon:
 - keeps running when you close the window. Open the client again to see the
   same sessions.
 
-In this mode the client does not connect to the running Skiff daemon (see
-[Live mode](#live-mode)) and does not change your Skiff files. It reads your `~/.config/skiff/projects.toml` for two things:
+Private mode keeps sessions separate from [live mode](#live-mode).
+It reads your `~/.config/skiff/projects.toml` for two things:
 
 - the `[agents]` table, which it copies into its private `projects.toml` at
   each start, so custom and enabled agents are the same;
@@ -61,6 +67,10 @@ SKIFF_SOCKET=~/.local/state/skiff-gpui/skiffd.sock target/debug/skiff daemon sto
 
 The daemon log is `~/.local/state/skiff-gpui/skiffd.log`.
 
+After a daemon restart, saved sessions return as shells. When the pane
+header offers Resume, use it to choose how to resume the former agent.
+Closing and reopening the window alone reconnects to the running sessions.
+
 ## Live mode
 
 ```sh
@@ -71,8 +81,8 @@ The "Skiff live" window connects to the running desktop daemon at
 `$XDG_RUNTIME_DIR/skiff/skiffd.sock` on Linux. If the socket does not
 answer, the client prints the path and exits with status 1. It ignores
 inherited `SKIFF_SOCKET`, `SKIFF_REAL_STATE`, `SKIFF_CONFIG`, `SKIFF_STATE`
-and `SKIFF_LEDGER`. It starts no daemon or watcher and makes no private
-copy of your projects.
+and `SKIFF_LEDGER`. It cannot start or restart the live `skiffd`.
+It starts no watcher and makes no private copy of your projects.
 
 **Changes in this window affect your running Skiff sessions and settings.**
 Use the tree, menus and keyboard to manage projects, groups, sessions and
@@ -87,8 +97,9 @@ Reopen it to reconnect. End session and Kill all sessions ask first.
 
 ## Test mode
 
-With `SKIFF_SOCKET` set, the client attaches to that socket and starts
-nothing. It refuses the default socket and `SKIFF_REAL_STATE=1`. Use a
+With `SKIFF_SOCKET` set and no `--live`, the client attaches to an existing
+private `skiffd`. It can still start `skiff-host`. It refuses the default
+socket and `SKIFF_REAL_STATE=1`. Use a
 temporary HOME and XDG folders, and stand-in agent programs on PATH. A
 temporary home does not sandbox commands.
 
@@ -103,7 +114,7 @@ temporary `XDG_RUNTIME_DIR`, start the run from its own scope:
 
 ## Controls
 
-The keys and the mouse follow the desktop app.
+These are the Linux defaults. F1 shows the current bindings.
 
 - The side panel has two views: Tree and Skippers. Ctrl+Alt+Shift+S
   switches them. The Skiff agent has the first row. A click or Enter on it
@@ -182,6 +193,10 @@ The keys and the mouse follow the desktop app.
   F1 sheet show the keys that are set.
 - Ctrl+Shift+B goes back to the last session and Ctrl+Shift+L shows or
   starts the Skiff agent.
+- Ctrl+Shift+A opens or closes Mission control. Crew shows Skippers and
+  their agents. Recorder shows activity over time. Ctrl+Shift+P searches
+  the open board.
+- Ctrl+Shift+F opens Find in the terminal. Ctrl+Shift+period opens Usage.
 - View › Bigger text (Ctrl+Shift+= or Ctrl+Shift++), Smaller text
   (Ctrl+Shift+-) and Reset text size (Ctrl+Shift+0) act on the terminal
   or session row with the keys. Reset returns that pane to the app size.
@@ -193,7 +208,9 @@ The keys and the mouse follow the desktop app.
   and paste. Tab goes to the next field.
 - Click a pane or use Ctrl+Alt+Shift+Arrow to focus it.
 - Scroll with the wheel. Drag to select, double-click a word or triple-click
-  a line. Ctrl+Shift+C copies and Ctrl+Shift+V pastes. Ctrl+C goes to the PTY.
+  a line. When a program requests mouse reports, hold Shift for local
+  selection or scrolling. Ctrl+Shift+C copies and Ctrl+Shift+V pastes.
+  Ctrl+C goes to the PTY.
 
 ## What it shows
 
@@ -208,15 +225,34 @@ each project's terminals use the project theme.
 
 ## Limits
 
-Only Linux X11 was exercised. The Unix socket client limits platform
-support. Check Wayland, macOS, font fallback, IME composition and non-US
-keys separately. The renderer shapes each cell. It lacks terminal mouse
-reporting, extended keyboard protocols and full cursor and text styles.
+**Hosts and settings.** Mission control can show several Hosts. Earlier
+comparisons used simulated remote Hosts. A remote Ledger shows Tasks
+only. Tauri also shows Schedules. When you select a remote Host, its
+Host settings pages are unavailable. App settings stay local.
+GPUI keeps pane text offsets, agent name lists, the avatar finish and
+remote Skipper avatars in its own state file, `skiff-gpui/local.toml`.
 
-The interface is in English. Glass draws a background picture under the
-app. GPUI stores pane text offsets, agent name lists, the avatar finish and
-the avatars picked for a remote Host's Skippers in its own state file. Settings pages that require local Host data are
-unavailable while a remote Host is selected.
+**Language.** GPUI reads the desktop catalogs for English, Spanish and
+Simplified Chinese. Restart the client after changing the language in
+Settings › Appearance. Missing translations fall back to English.
+Startup errors and messages from other programs can remain in English.
 
-GPUI is pre-1.0. Keep the lockfile when building.
-The archive dependency still needs an older `libc` for `ENOATTR`.
+**Terminal.** GPUI handles xterm mouse tracking, including SGR cell and
+pixel reports. It draws block, beam and underline cursors. The renderer
+shapes text per cell and draws different underline styles as a single
+line. Extended keyboard protocols remain a gap.
+
+**Display and input.** Earlier Linux checks covered X11 and nested
+Wayland. At 1× and 2× on Wayland, pointer positions matched the grid.
+A synthetic input method exercised composition in a session. On a German
+layout, pressing the dead acute key then Esc sent the accent before Esc.
+Recheck this case and composition in both the session and the peek.
+Full IME candidate selection, other layouts, fractional scaling, font
+fallback, physical GPU output and macOS remain unverified.
+
+**Interaction.** Earlier builds showed focus loss after canceling Close
+project and clipped Spanish text in Settings › Files at 760 px. Recheck
+both with the current layout and Kit controls. The Linux menus, dialog
+focus, overlay scrollbars, session drags, file drops and clipboard format
+selection still need checks against the Tauri client. The extra X11
+clipboard reader skips incremental transfers.
