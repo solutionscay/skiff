@@ -121,7 +121,6 @@ impl Workspace {
             fleet.map(str::to_owned),
             fleet.map(str::to_owned),
         );
-        let remote = self.remote();
         div()
             .id(SharedString::from(format!("head:{key}")))
             .group(group.clone())
@@ -263,7 +262,7 @@ impl Workspace {
                     }),
                 )
             })
-            .when(!remote, |d| {
+            .map(|d| {
                 let fleet_head = fleet.is_some();
                 d.child(
                     button(format!("add:{key}"), "plus")
@@ -280,8 +279,12 @@ impl Workspace {
                         })
                         .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                             // From a fleet's +: the project goes into the fleet.
-                            this.add_to_fleet = add_name.clone();
-                            this.add_project_menu(e.position(), cx);
+                            if this.remote() {
+                                this.pick_host_project(add_name.clone(), cx);
+                            } else {
+                                this.add_to_fleet = add_name.clone();
+                                this.add_project_menu(e.position(), cx);
+                            }
                             cx.notify();
                         })),
                 )

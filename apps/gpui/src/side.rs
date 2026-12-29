@@ -25,8 +25,52 @@ use crate::{
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
+pub(crate) mod folders;
+
 const WATCH_GRACE: Duration = Duration::from_secs(5);
 const WATCH: u32 = 0x3fd0b4; // --watch
+
+/// Host rows already carry their bucket and socket classification. No Host path is local.
+pub(super) fn host_task(r: skiff_host_api::HostLedgerRow) -> skiff_client::ledger::Row {
+    use skiff_client::ledger::{self, Row};
+    Row {
+        id: r.id,
+        uid: r.uid,
+        kind: r.kind,
+        parent: r.parent,
+        pane_id: r.pane_id,
+        pane_gen: r.pane_gen,
+        project: r.project,
+        task: r.task,
+        sent_at: r.sent_at,
+        state: r.state,
+        reference: r.reference,
+        updated_at: r.updated_at,
+        task_type: r.task_type,
+        reported_at: r.reported_at,
+        title: r.title,
+        closed_at: r.closed_at,
+        gone_at: r.gone_at,
+        owner: r.owner,
+        flushed_at: r.flushed_at,
+        outcome: r.outcome,
+        commit_ref: r.commit_ref,
+        schedule: r.schedule,
+        elsewhere: r.elsewhere,
+        bucket: match r.bucket.as_str() {
+            ledger::FINISHED => Some(ledger::FINISHED),
+            ledger::WORKING => Some(ledger::WORKING),
+            _ => Some(ledger::OPEN),
+        },
+        socket: None,
+        result_path: None,
+        work_dir: None,
+        expects: None,
+        live: None,
+        interrupted: None,
+        agent_on: false,
+    }
+}
 
 /// Ledger order is oldest first. A nested handoff supplies a title only
 /// when its destination has no open top-level work.
@@ -404,6 +448,27 @@ impl Workspace {
                     }))
                     .child(title),
             )
+            .children(
+                scope
+                    .map(|owner| self.skipper_counts(owner).1)
+                    .filter(|&n| n > 0)
+                    .map(|n| {
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .text_color(rgb(t.working))
+                            .text_size(px(11.))
+                            .child(
+                                svg()
+                                    .path(icons::path("working"))
+                                    .size(px(10.))
+                                    .text_color(rgb(t.working)),
+                            )
+                            .child(n.to_string())
+                    }),
+            )
             .children(needs)
             .children(s.and_then(|s| self.state_mark(s)))
             .on_mouse_down(
@@ -515,7 +580,10 @@ impl Workspace {
                 if !seen.insert(scope) {
                     return None;
                 }
-                if self.workspace.is_some()
+                if let Some(doc) = &self.workspace
+                    && !scope
+                        .strip_prefix("fleet:")
+                        .is_some_and(|f| doc.profile.fleets.iter().any(|n| n == f))
                     && !self.projects.iter().any(|p| {
                         let matches = match scope.strip_prefix("fleet:") {
                             Some(f) => p.fleet.as_deref() == Some(f),
@@ -539,8 +607,32 @@ impl Workspace {
     }
 
     /// Admiral first. Stored scopes precede the remaining scopes in tree order.
-    pub fn skipper_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut rows = vec![self.skipper_row(Crew::Admiral, self.admiral(), None, cx)];
+    pub fn skipper_rows(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        // A roved tree key may have no row in this view. Fall back to the focused session.
+        let listed = |key: &str| {
+            key == AGENT_KEY && self.admiral().is_none()
+                || key.strip_prefix("session:").is_some_and(|id| {
+                    self.admiral()
+                        .is_some_and(|i| self.screens[i].info.id == id)
+                        || self
+                            .visible_skippers()
+                            .any(|(i, _)| self.screens[i].info.id == id)
+                })
+        };
+        if !self.hosts.background
+            && !self.current.as_deref().is_some_and(listed)
+            && let Some(key) = self
+                .active
+                .as_ref()
+                .map(|id| format!("session:{id}"))
+                .filter(|key| listed(key))
+        {
+            self.current = Some(key);
+        }
+        let mut rows = Vec::new();
+        if !self.remote() || self.connection.admiral_folder || self.admiral().is_some() {
+            rows.push(self.skipper_row(Crew::Admiral, self.admiral(), None, cx));
+        }
         let live: Vec<_> = self.visible_skippers().collect();
         let mut remaining: HashMap<_, _> = live.iter().map(|&(i, scope)| (scope, i)).collect();
         let mut append = |scope: &str| {
@@ -574,18 +666,26 @@ impl Workspace {
     fn state_word(
         &self,
         s: Option<&SessionInfo>,
-    ) -> (&'static str, Option<&'static str>, u32, bool) {
+        owner: &str,
+    ) -> (String, Option<&'static str>, u32, bool) {
         let t = self.tokens;
         let Some(s) = s else {
-            return ("Not running", None, t.text_dim, false);
+            return ("Not running".into(), None, t.text_dim, false);
         };
         let exited = s.state == SessionState::Done || s.agent_exit.is_some();
+        let waits = self.skipper_counts(owner).0;
         match s.state {
-            SessionState::Waiting => ("Needs you", Some("bell"), t.waiting_text, true),
-            SessionState::Working => ("Working", Some("working"), t.working, true),
-            _ if s.unread => ("Done", Some("flag"), t.text_2, true),
-            _ if !exited => ("Idle", None, t.text_dim, false),
-            _ => ("Agent exited", Some("shell"), t.text_3, true),
+            SessionState::Waiting => ("Needs you".into(), Some("bell"), t.waiting_text, true),
+            SessionState::Working => ("Working".into(), Some("working"), t.working, true),
+            _ if !exited && s.watch.as_ref().is_some_and(|w| w.failure.is_none()) && waits > 0 => (
+                format!("Waiting on {waits}"),
+                Some("waiting-on"),
+                t.text_2,
+                true,
+            ),
+            _ if s.unread => ("Done".into(), Some("flag"), t.text_2, true),
+            _ if !exited => ("Idle".into(), None, t.text_dim, false),
+            _ => ("Agent exited".into(), Some("shell"), t.text_3, true),
         }
     }
 
@@ -636,17 +736,10 @@ impl Workspace {
                     .filter(|x| !x.is_empty())
                     .or(msg)
                     .or(title)
-                    .unwrap_or_else(|| {
-                        s.command
-                            .rsplit('/')
-                            .next()
-                            .filter(|x| !x.is_empty())
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| format!("{:?}", s.role).to_lowercase())
-                    })
+                    .unwrap_or_else(|| Self::agent_name(s))
             }
         };
-        let (word, mark, word_color, strong) = self.state_word(s);
+        let (word, mark, word_color, strong) = self.state_word(s, scope.unwrap_or("grand"));
         let mut row = div()
             .id(SharedString::from(format!("sk:{key}")))
             .h(px(80.))

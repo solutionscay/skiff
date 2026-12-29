@@ -63,6 +63,11 @@ const ICONS: &[(&str, &str, &str)] = &[
     ),
     // State marks.
     (
+        "waiting-on",
+        LUCIDE,
+        r##"<circle cx="12" cy="12" r="10"/><path d="M12 7v5l3 2"/>"##,
+    ),
+    (
         "working",
         MARK,
         r##"<path d="M2 15h20l-4 5H6z"/><path d="M12 15V3l7 10h-7"/>"##,

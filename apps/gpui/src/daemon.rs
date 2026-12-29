@@ -80,7 +80,7 @@ pub enum Update {
     Agents(Vec<AgentInfo>),
     /// The Skiff agent's name and the word for a Skipper, from `projects.toml`.
     /// Then the agent that Settings names for the Skiff agent.
-    Names(String, String, Option<String>, Vec<String>),
+    Names(String, String, Option<String>, Vec<String>, bool),
     /// The event stream lagged: the whole list again.
     Sessions(Vec<SessionInfo>),
     Added(PathBuf),
@@ -132,6 +132,9 @@ pub struct Connection {
     pub local_host: Option<Arc<crate::local_host::LocalHost>>,
     pub identity: Option<skiff_host_api::HostId>,
     pub data: Option<Arc<skiff_client::host::HostConnection>>,
+    pub picker_fault: Option<String>,
+    pub projects_loaded: bool,
+    pub admiral_folder: bool,
     pub client: Arc<Client>,
     pub commands: Sender<Command>,
     pub sessions: Vec<SessionInfo>,
@@ -246,6 +249,9 @@ pub async fn serve(
             local_host: None,
             identity,
             data: None,
+            picker_fault: None,
+            projects_loaded: false,
+            admiral_folder: false,
             client,
             commands,
             sessions,
@@ -344,6 +350,7 @@ async fn remote_catalog(
                         s.skipper_name.unwrap_or_else(|| "Skipper".into()),
                         s.agent,
                         s.skippers_order,
+                        s.folder.is_some(),
                     ))
                     .await;
             }
@@ -384,7 +391,7 @@ async fn projects(tx: &Sender<Update>, scope: &Scope) {
         let _ = tx.send(Update::Avatars(faces)).await;
     }
     if let Ok((main, word, agent, order)) = names {
-        let _ = tx.send(Update::Names(main, word, agent, order)).await;
+        let _ = tx.send(Update::Names(main, word, agent, order, true)).await;
     }
     let read = tokio::task::spawn_blocking(
         move || -> Result<(Vec<Project>, Vec<Project>, Vec<Project>)> {

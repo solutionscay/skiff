@@ -133,23 +133,26 @@ impl Workspace {
             return list;
         }
         // The Skiff agent: one fixed row above the projects, with or without a session.
-        let admiral = self.admiral();
-        let row = self.crew_row(Crew::Admiral, admiral, None, cx);
-        list = if admiral.is_none() && !self.remote() {
-            list.child(
-                div()
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(|this, e: &MouseDownEvent, _, cx| {
-                            this.admiral_menu(None, e.position);
-                            cx.notify();
-                        }),
-                    )
-                    .child(row),
-            )
-        } else {
-            list.child(row)
-        };
+        let admiral_row = !self.remote() || self.connection.admiral_folder;
+        if admiral_row {
+            let admiral = self.admiral();
+            let row = self.crew_row(Crew::Admiral, admiral, None, cx);
+            list = if admiral.is_none() && !self.remote() {
+                list.child(
+                    div()
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                                this.admiral_menu(None, e.position);
+                                cx.notify();
+                            }),
+                        )
+                        .child(row),
+                )
+            } else {
+                list.child(row)
+            };
+        }
         for (fleet, projects) in self.tree_sections() {
             // A head holds its projects. A fleet that hides its projects keeps
             // its Skipper and the sessions that need a look.
@@ -209,9 +212,15 @@ impl Workspace {
                         .text_size(px(12.))
                         .text_color(rgb(t.text_3))
                         .child(if none_here {
-                            "No projects in this workspace"
+                            "No projects in this workspace".to_owned()
+                        } else if !self.connection.projects_loaded && self.remote() {
+                            format!("Waiting for {}", self.shown_host_name())
+                        } else if !self.connection.projects_loaded {
+                            "Loading projects…".to_owned()
+                        } else if self.remote() {
+                            format!("No projects on {}", self.shown_host_name())
                         } else {
-                            "No projects"
+                            "No projects".to_owned()
                         }),
                 );
             }
@@ -242,11 +251,25 @@ impl Workspace {
             }
         }
 
+        let mut outside = false;
+        for (i, screen) in self.screens.iter().enumerate() {
+            if let Some(place) = self.outside_workspace(&screen.info) {
+                if !outside {
+                    list =
+                        list.child(self.head("outside-head", "Not in this workspace", false, cx));
+                    outside = true;
+                }
+                list = list.child(self.session_at(i, EDGE, Some(place), window, cx));
+            }
+        }
+
         // Sessions in no project: the Other section.
         let mut other: Vec<usize> = (0..self.screens.len())
             .filter(|&i| {
                 let s = &self.screens[i].info;
-                self.session_place(s).is_none() && !grouped.contains(&s.id) && !self.has_own_row(s)
+                self.session_place(s).is_none()
+                    && !grouped.contains(&s.id)
+                    && (!admiral_row && s.coordinator || !self.has_own_row(s))
             })
             .collect();
         self.by_start(&mut other);
@@ -817,6 +840,17 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.session_at(i, indent, None, window, cx)
+    }
+
+    fn session_at(
+        &self,
+        i: usize,
+        indent: f32,
+        place: Option<&str>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = self.tokens;
         let screen = &self.screens[i];
         let s = &screen.info;
@@ -895,8 +929,21 @@ impl Workspace {
                         .when(s.unread || waiting && current, |d| {
                             d.font_weight(FontWeight::MEDIUM)
                         })
-                        .child(screen.name()),
+                        .child(if place.is_some() || s.coordinator {
+                            self.task_title(s)
+                        } else {
+                            screen.name()
+                        }),
                 )
+                .children(place.map(|name| {
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_family("JetBrains Mono")
+                        .text_size(px(11.))
+                        .text_color(rgb(t.text_dim))
+                        .child(name.to_owned())
+                }))
                 .children(self.state_mark(s)),
         })
         .on_mouse_down(

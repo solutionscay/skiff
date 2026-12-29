@@ -234,6 +234,8 @@ pub struct Projection {
 #[derive(Default)]
 struct Summed {
     work_titles: HashMap<String, String>,
+    /// Sent and pending tasks per owner, and the sent subset.
+    waits: HashMap<String, (usize, usize)>,
     need: usize,
     /// By owner: the tasks that need the person.
     owners: HashMap<String, usize>,
@@ -416,17 +418,18 @@ impl Workspace {
     // ---- The rows ----
 
     /// Starts the reads: now, and then when the file changed.
-    fn ledger_start(&mut self, cx: &mut Context<Self>) {
-        if self.remote() {
-            return;
-        }
+    pub(super) fn ledger_start(&mut self, cx: &mut Context<Self>) {
         if self.ledger.started {
             return;
         }
         self.ledger.started = true;
+        let route = self.hosts.generation;
         cx.spawn(async move |this, cx| {
             loop {
-                if this.update(cx, |view, cx| view.ledger_poll(cx)).is_err() {
+                if !matches!(
+                    this.update(cx, |view, cx| view.with_host(route, |v| v.ledger_poll(cx))),
+                    Ok(Some(()))
+                ) {
                     break;
                 }
                 cx.background_executor().timer(Duration::from_secs(1)).await;
@@ -440,11 +443,11 @@ impl Workspace {
     }
 
     fn ledger_poll(&mut self, cx: &mut Context<Self>) {
-        if self.remote() {
+        if self.hosts.down || self.ledger.reading {
             return;
         }
-        if self.ledger.reading {
-            return;
+        if self.remote() {
+            return self.read_sidebar_ledger(cx);
         }
         let asked = self.ledger.editor.asked;
         if self.ledger.tab == Tab::Schedules && self.ledger.clock.elapsed() >= CLOCK {
@@ -585,9 +588,11 @@ impl Workspace {
         let sig = self.ledger.sig.get();
         let mut slot = self.ledger.cache.borrow_mut();
         if slot.as_ref().is_none_or(|c| c.sig != sig) {
-            let all: Vec<SessionInfo> = self.screens.iter().map(|s| s.info.clone()).collect();
             let mut rows = self.ledger.rows.clone();
-            ledger::mark_live(Path::new(&self.socket), Some(&all), &mut rows);
+            if !self.remote() {
+                let all: Vec<SessionInfo> = self.screens.iter().map(|s| s.info.clone()).collect();
+                ledger::mark_live(Path::new(&self.socket), Some(&all), &mut rows);
+            }
             let mut cached = Cached {
                 sig,
                 rows,
@@ -634,6 +639,11 @@ impl Workspace {
                 ..Summed::default()
             };
             for l in model::open_looks(&us) {
+                if matches!(l.st, St::Sent | St::Pending) {
+                    let counts = out.waits.entry(rows[l.row].owner.clone()).or_default();
+                    counts.0 += 1;
+                    counts.1 += usize::from(l.st == St::Sent);
+                }
                 if l.st.need().is_some() {
                     out.need += 1;
                     *out.owners.entry(rows[l.row].owner.clone()).or_default() += 1;
@@ -652,6 +662,57 @@ impl Workspace {
             }
             out
         })
+    }
+
+    pub(super) fn sidebar_ledger(&self) {
+        self.ledger.sig.set(self.ledger_sig());
+    }
+
+    /// A parked Host still has visible rows. Accept replies only from the same service.
+    fn read_sidebar_ledger(&mut self, cx: &mut Context<Self>) {
+        use skiff_client::host::data;
+        let Some(source) = self.connection.data.clone().filter(|c| !c.is_closed()) else {
+            self.ledger.stamp.clear();
+            return;
+        };
+        if source
+            .hello()
+            .require(&skiff_host_api::Capability::ledger_read())
+            .is_err()
+        {
+            return;
+        }
+        let c = source.clone();
+        let old = self.ledger.stamp.clone();
+        let rt = self.rt.clone();
+        self.ledger.reading = true;
+        self.bg(
+            cx,
+            move || {
+                rt.block_on(async {
+                    let stamp = data::ledger_stamp(&c).await.unwrap_or_default();
+                    if !stamp.is_empty() && old == stamp {
+                        return None;
+                    }
+                    data::ledger_rows(&c).await.ok().map(|rows| (stamp, rows))
+                })
+            },
+            move |this, got, _| {
+                this.ledger.reading = false;
+                if !this.connection.same_data(&Some(source)) {
+                    return;
+                }
+                let Some((stamp, rows)) = got else { return };
+                this.ledger.stamp = stamp;
+                this.ledger.rows = rows.into_iter().map(crate::side::host_task).collect();
+                this.ledger.generation += 1;
+                this.ledger.loaded = true;
+            },
+        );
+    }
+
+    pub(super) fn skipper_counts(&self, owner: &str) -> (usize, usize) {
+        self.ledger_with(|_, c| c.summed.waits.get(owner).copied().unwrap_or_default())
     }
 
     pub(super) fn ledger_work_title(&self, owner: &str) -> Option<String> {

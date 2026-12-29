@@ -302,6 +302,33 @@ impl Workspace {
         self.workspace.as_ref().is_none_or(|d| d.profile.shows(p))
     }
 
+    /// A session outside the workspace keeps a plain row with its project or fleet.
+    pub(super) fn outside_workspace<'a>(
+        &'a self,
+        s: &'a skiff_core::session::SessionInfo,
+    ) -> Option<&'a str> {
+        self.workspace.as_ref()?;
+        if s.coordinator && s.state != skiff_core::session::SessionState::Done {
+            return None;
+        }
+        let project = match Self::skipper_scope(s) {
+            Some(scope) => {
+                if let Some(fleet) = scope.strip_prefix("fleet:") {
+                    let mut members = self
+                        .projects
+                        .iter()
+                        .filter(|p| p.fleet.as_deref() == Some(fleet))
+                        .peekable();
+                    return (members.peek().is_some() && !members.any(|p| self.shows(p)))
+                        .then_some(fleet);
+                }
+                self.projects.iter().find(|p| p.name == scope)?
+            }
+            None => &self.projects[self.session_place(s)?.project],
+        };
+        (!self.shows(project)).then_some(&project.name)
+    }
+
     fn listed(&self, p: &Project) -> bool {
         self.workspace
             .as_ref()

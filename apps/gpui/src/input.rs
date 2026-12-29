@@ -958,6 +958,21 @@ impl Workspace {
     /// keys go to the project row.
     fn pick_project(&mut self, n: usize) {
         let rows = self.rows.borrow().clone();
+        if self.skippers_view {
+            // Number the visible project and fleet Skippers in list order.
+            if let Some(id) = rows
+                .iter()
+                .filter_map(|key| key.strip_prefix("session:"))
+                .filter(|id| {
+                    self.find(id)
+                        .is_some_and(|i| Self::skipper_scope(&self.screens[i].info).is_some())
+                })
+                .nth(n - 1)
+            {
+                self.open_crew(Some(id));
+            }
+            return;
+        }
         let Some(at) = rows
             .iter()
             .enumerate()

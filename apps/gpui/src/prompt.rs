@@ -120,6 +120,7 @@ pub(crate) fn foot_button(id: &'static str, name: &str, t: Tokens, cx: &App) -> 
 pub enum Ask {
     #[default]
     Nothing,
+    HostFolder(Box<crate::side::folders::Picker>),
     /// A branch for a new worktree. `head`: the branch the folder has checked
     /// out. `known`: git gave the branches.
     Worktree {
@@ -251,6 +252,8 @@ pub const OPACITY_MIN: u8 = 40;
 /// title, the sections and the two buttons. `over` is drawn over the panel.
 #[derive(IntoElement)]
 struct Frame {
+    extra: Option<AnyElement>,
+    unavailable: bool,
     view: Entity<Workspace>,
     focus: FocusHandle,
     t: Tokens,
@@ -370,6 +373,7 @@ impl RenderOnce for Frame {
                             .items_center()
                             .gap(px(8.))
                             .px(px(20.))
+                            .children(self.extra)
                             .child(
                                 foot_button("prompt-cancel", CANCEL, t, cx)
                                     .bg(t.btn_fill())
@@ -380,7 +384,7 @@ impl RenderOnce for Frame {
                             )
                             .child(
                                 foot_button("prompt-act", ACT, t, cx)
-                                    .disabled(self.busy)
+                                    .disabled(self.busy || self.unavailable)
                                     .bg(rgb(t.text))
                                     .hover(move |s| {
                                         s.bg(rgb(crate::theme::mix(t.text, t.bg, 0.14)))
@@ -600,6 +604,7 @@ impl Workspace {
         }
         match &p.ask {
             Ask::Nothing => self.close_prompt(),
+            Ask::HostFolder(_) => self.pick_submit(cx),
             Ask::Worktree { project, head, .. } => {
                 let checkout = p.listed(&value).is_some();
                 let base = (!checkout && p.from != *head).then(|| p.from.clone());
@@ -639,6 +644,9 @@ impl Workspace {
     /// Escape, Cancel or a press on the ground. An open From list closes
     /// first. A dialog that waits for its action stays.
     pub(crate) fn dialog_cancel(&mut self) {
+        if self.pick_cancel() {
+            return;
+        }
         if let Some(p) = &mut self.prompt {
             if p.from_open {
                 p.from_open = false;
@@ -719,6 +727,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.pick_key(key, m, cx) {
+            return true;
+        }
         let bare = !m.control && !m.alt && !m.platform;
         match key {
             "enter" => {
@@ -931,6 +942,8 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> AnyElement {
         Frame {
+            extra: self.pick_new_button(cx),
+            unavailable: self.pick_unavailable(),
             view: cx.entity(),
             focus: stop(HOST, cx),
             t: self.tokens,
@@ -1021,6 +1034,9 @@ impl Workspace {
             }
             return None;
         };
+        if let Ask::HostFolder(picker) = &p.ask {
+            return Some(self.pick_view(picker, window, cx));
+        }
         let pc = self.project_color(None);
         let look = Look {
             mono: true,

@@ -814,6 +814,8 @@ impl Workspace {
             Update::Data(data) => {
                 self.admiral_wanted = false;
                 self.connection.data = data;
+                self.connection.projects_loaded = false;
+                self.connection.admiral_folder = false;
                 self.changes.clear();
                 self.listings.clear();
                 self.files_reading.borrow_mut().clear();
@@ -837,13 +839,15 @@ impl Workspace {
                 self.avatars = a;
                 self.faces.borrow_mut().clear();
             }
-            Update::Names(main, word, agent, order) => {
+            Update::Names(main, word, agent, order, folder) => {
+                self.connection.admiral_folder = folder;
                 self.skippers_order = order;
                 self.main_name = main;
                 self.skipper_word = word;
                 self.agent_pick = agent;
             }
             Update::Projects(mine, theirs, closed) => {
+                self.connection.projects_loaded = true;
                 self.include_new_projects(&mine);
                 self.closed = closed;
                 if !self.remote() {

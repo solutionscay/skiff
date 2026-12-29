@@ -259,7 +259,11 @@ impl Workspace {
         let Some(message) = &self.error else {
             return 0.;
         };
-        let buttons = if self.recent_fault() { 2. } else { 1. };
+        let buttons = if self.recent_fault() || self.picker_fault() {
+            2.
+        } else {
+            1.
+        };
         let width = f32::from(window.viewport_size().width) - 16. - buttons * (16. + 144.);
         let text = message.split_whitespace().collect::<Vec<_>>().join(" ");
         let mut wrapper = window.text_system().line_wrapper(font("Inter"), px(13.));
@@ -303,7 +307,11 @@ impl Workspace {
                 .hover(move |s| s.bg(rgb(hover)))
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.dismiss_fault(forget);
+                    if forget && this.picker_fault() {
+                        this.check_picker_host(cx);
+                    } else {
+                        this.dismiss_fault(forget);
+                    }
                     cx.notify();
                 }))
         };
@@ -329,6 +337,9 @@ impl Workspace {
                 )
                 .when(self.recent_fault(), |d| {
                     d.child(button("remove-recent", "Remove from recent", true))
+                })
+                .when(self.picker_fault(), |d| {
+                    d.child(button("start-picker-host", "Start", true))
                 })
                 .child(button("dismiss-error", "Dismiss", false)),
         )

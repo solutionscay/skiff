@@ -442,7 +442,10 @@ impl Workspace {
                 }
             }
             RENAME => {}
-            crate::prompt::FIELD => self.prompt_typed(),
+            crate::prompt::FIELD => {
+                self.prompt_typed();
+                self.pick_filter(cx);
+            }
             crate::prompt::HEX => self.color_typed(),
             crate::workspace::NAME => {
                 if let Some(e) = &mut self.editing {

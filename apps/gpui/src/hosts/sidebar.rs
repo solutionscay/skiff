@@ -41,6 +41,10 @@ impl Workspace {
             if !folded {
                 if let Some(route) = route {
                     let tree = self.with_host(route, |view| {
+                        view.ledger_start(cx);
+                        if view.hosts.background {
+                            view.sidebar_ledger();
+                        }
                         // A parked pane keeps its selection but paints no highlight.
                         let saved = view
                             .hosts
@@ -118,6 +122,12 @@ impl Workspace {
         };
         let fold = id.clone();
         let menu = id.clone();
+        let open = self.ctx.as_ref().is_some_and(|ctx| {
+            matches!(ctx.entries.first(), Some(Entry::Item(item))
+                if matches!(&item.act, Act::Host(target, _, _) if target == id))
+        });
+        let bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
+        let anchor = bounds.clone();
         let group = SharedString::from(format!("host-head:{id:?}"));
         div()
             .group(group.clone())
@@ -182,7 +192,7 @@ impl Workspace {
                         div()
                             .flex_none()
                             .w(px(9.))
-                            .when(!folded, |d| {
+                            .when(!folded && !open, |d| {
                                 d.invisible().group_hover(group.clone(), |d| d.visible())
                             })
                             .child(if folded { "▸" } else { "▾" }),
@@ -204,15 +214,34 @@ impl Workspace {
                     .items_center()
                     .px(px(12.))
                     .cursor_pointer()
-                    .invisible()
-                    .group_hover(group, |d| d.visible())
+                    .relative()
+                    .child(
+                        canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {})
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full(),
+                    )
+                    .when(!open, |d| d.invisible().group_hover(group, |d| d.visible()))
                     .child("⋯")
-                    .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
-                        this.section_menu(menu.clone(), e.position());
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.section_menu(menu.clone(), anchor.get().bottom_left());
                         cx.notify();
                     })),
             )
             .into_any_element()
+    }
+
+    pub(crate) fn picker_fault(&self) -> bool {
+        self.remote() && self.error.is_some() && self.connection.picker_fault == self.error
+    }
+
+    pub(crate) fn check_picker_host(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.hosts.shown.clone() {
+            self.connection.picker_fault = None;
+            self.error = None;
+            self.hosts_manage(Page::Check(Check::new(id)), cx);
+        }
     }
 
     pub(super) fn menu_generation(&self, id: &Option<String>) -> Option<u64> {
