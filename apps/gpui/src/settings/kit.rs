@@ -7,8 +7,9 @@ use std::{cell::Cell, rc::Rc};
 
 use gpui::{
     AnyElement, AppContext, Bounds, Context, Div, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, SharedString, Styled, Window,
-    base::{Button, Switch, SwitchThumb, SwitchTrack},
+    ParentElement, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Window,
+    base::{Button, Scrollbar, Switch, SwitchThumb, SwitchTrack},
     div, phi,
     prelude::FluentBuilder,
     px, rgb, svg,
@@ -77,8 +78,8 @@ impl Workspace {
 
     /// A Base Button that is a stop of the page: a press, Enter or Space runs
     /// `run`. With none, the button is off limits and no stop. The ring is
-    /// `inset` px inside the button, with a `radius` px corner. A press leaves
-    /// the window's focus where it is: `stops` has the keys.
+    /// `inset` px inside the button, with a `radius` px corner. The button
+    /// has the window's focus while it has the keys.
     pub fn stop_btn(
         &self,
         id: impl Into<SharedString>,
@@ -87,22 +88,53 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Button {
         let id: SharedString = id.into();
-        let button = Button::new(id.clone())
-            .focusable(false)
-            .relative()
-            .line_height(phi());
+        let button = Button::new(id.clone()).relative().line_height(phi());
         let Some(run) = run else {
-            return button.disabled(true);
+            return button.focusable(false).disabled(true);
         };
-        let mark = self.stop(&id, Kind::Press(run.clone()), inset, radius);
+        let (mark, handle) = self.stop_made(&id, Kind::Press, inset, radius, cx);
         let view = cx.entity();
         button
+            .when_some(handle, |b, h| b.track_focus(&h))
             .cursor_pointer()
             .child(mark)
             .on_click(move |e, window, cx| {
                 view.update(cx, |this, _| this.stop_take(&id));
                 run(e, window, cx);
             })
+    }
+
+    /// The Kit's scrollbar of a list, as `.set-main` shows it: a 6px thumb
+    /// with no track, over the list's right edge.
+    pub fn scroll_bar(&self, handle: &ScrollHandle) -> Scrollbar {
+        let thumb = rgba_of(self.tokens.text, 0.28);
+        Scrollbar::vertical(handle).styles(move |s| {
+            s.track(|s| s.bg(gpui::transparent_black()))
+                .thumb(|s| s.bg(thumb).width(px(6.)).radius(px(3.)))
+                .thumb_hover(|s| s.bg(thumb).width(px(6.)).radius(px(3.)))
+                .thumb_active(|s| s.bg(thumb).width(px(6.)).radius(px(3.)))
+        })
+    }
+
+    /// A list that scrolls inside a page. `frame` has the list's place in
+    /// the page; `list` fills it and scrolls, under the Kit's scrollbar.
+    pub fn set_scroller(&self, name: &str, frame: Div, list: Stateful<Div>) -> Div {
+        let handle = self
+            .settings
+            .as_ref()
+            .map(|s| s.stops.list(name))
+            .unwrap_or_default();
+        frame
+            .relative()
+            .flex()
+            .flex_col()
+            .child(
+                list.flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&handle),
+            )
+            .child(self.scroll_bar(&handle))
     }
 
     /// The Esc keycap at the right of a page head: closes Settings.
@@ -112,9 +144,10 @@ impl Workspace {
             this.close_settings(window, cx);
             cx.notify();
         });
-        let mark = self.stop("set-x", Kind::Quiet(run.clone()), 0., 4.);
+        let (mark, handle) = self.stop_made("set-x", Kind::Quiet, 0., 4., cx);
+        let view = cx.entity();
         Button::new("set-x")
-            .focusable(false)
+            .when_some(handle, |b, h| b.track_focus(&h))
             .accessibility_label("Close settings")
             .relative()
             .ml(px(4.))
@@ -131,7 +164,10 @@ impl Workspace {
             .hover(|s| s.border_color(rgb(t.text_3)).text_color(rgb(t.text)))
             .child(mark)
             .child("Esc")
-            .on_click(move |e, window, cx| run(e, window, cx))
+            .on_click(move |e, window, cx| {
+                view.update(cx, |this, _| this.stop_take("set-x"));
+                run(e, window, cx)
+            })
             .into_any_element()
     }
 
@@ -468,24 +504,20 @@ impl Workspace {
         let enabled = toggle.is_some();
         let view = cx.entity();
         let toggle = toggle.map(Rc::from);
-        // The switch is a stop of the page: Enter and Space turn it.
-        let mark = toggle
-            .clone()
-            .map(|toggle: Rc<dyn Fn(&mut Self, bool, &mut Context<Self>)>| {
-                let view = view.clone();
-                let run: Run = Rc::new(move |_, _, cx| {
-                    view.update(cx, |this, cx| {
-                        toggle(this, !on, cx);
-                        cx.notify();
-                    })
-                });
-                self.stop(&id, Kind::Press(run), 0., 6.)
-            });
+        let toggle: Option<Rc<dyn Fn(&mut Self, bool, &mut Context<Self>)>> = toggle;
+        // The switch is a stop of the page: the Kit turns it on Enter and Space.
+        let (mark, handle) = match enabled {
+            true => {
+                let (mark, handle) = self.stop_made(&id, Kind::Press, 0., 6., cx);
+                (Some(mark), handle)
+            }
+            false => (None, None),
+        };
         let own = id.clone();
         Switch::new(id.clone())
             .checked(on)
             .disabled(!enabled)
-            .tab_stop(false)
+            .when_some(handle, |d, h| d.track_focus(&h))
             .size_full()
             .relative()
             .flex()
@@ -673,7 +705,7 @@ impl Workspace {
                     .rounded(px(6.))
                     .relative()
                     .bg(rgba_of(t.text, 0.06))
-                    .child(self.stop(key, Kind::Field, 0., 6.))
+                    .child(self.stop(key, Kind::Field, 0., 6., cx))
                     .when(focused, |d| {
                         d.border_1().border_color(rgb(t.text_3)).px(px(11.))
                     })
@@ -702,7 +734,7 @@ impl Workspace {
                     .px(px(12.))
                     .rounded(px(6.))
                     .relative()
-                    .child(self.stop(key, Kind::Field, 0., 6.))
+                    .child(self.stop(key, Kind::Field, 0., 6., cx))
                     .when(focused, |d| {
                         d.bg(rgba_of(t.text, 0.06))
                             .border_1()

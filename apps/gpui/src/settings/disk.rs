@@ -1959,7 +1959,9 @@ impl Workspace {
         })
         .when(!cur, |d| d.hover(|s| s.bg(rgb(t.bg_raised))))
         // The current row is the tree's one stop: it has the tree's keys.
-        .when(cur, |d| d.child(self.stop(ROWS, stops::Kind::Own, 0., 0.)))
+        .when(cur, |d| {
+            d.child(self.stop(ROWS, stops::Kind::Own, 0., 0., cx))
+        })
         // A click makes the row current, and opens a file. A double click opens or closes a folder.
         .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
             this.stop_take(ROWS);
@@ -2019,13 +2021,7 @@ impl Workspace {
         rows.push(self.disk_cols(["Name", "Size", "Can flush", "State"], true));
 
         // The tree scrolls under its column heads: the status line stays at the bottom.
-        let mut tree = div()
-            .id("set-disk-tree")
-            .flex_1()
-            .min_h(px(160.))
-            .flex()
-            .flex_col()
-            .overflow_y_scroll();
+        let mut tree = div().id("set-disk-tree").flex().flex_col();
         match u {
             None => tree = tree.child(self.disk_counting_row(s)),
             Some(u) => {
@@ -2040,7 +2036,10 @@ impl Workspace {
                 );
             }
         }
-        rows.push(tree.into_any_element());
+        rows.push(
+            self.set_scroller("disk-tree", div().flex_1().min_h(px(160.)), tree)
+                .into_any_element(),
+        );
 
         let nothing =
             u.is_some_and(|u| s.counting.is_none() && u.info.get("").map_or(0, |i| i.flush) == 0);

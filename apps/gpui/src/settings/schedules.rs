@@ -1888,7 +1888,7 @@ impl Workspace {
                             d.border_1().border_color(rgb(t.text_3)).px(px(9.))
                         })
                         .relative()
-                        .child(self.stop(K_CRON, Kind::Field, 0., 6.))
+                        .child(self.stop(K_CRON, Kind::Field, 0., 6., cx))
                         .child(self.input_el(K_CRON, look, t.text, "", window, cx))
                         .into_any_element(),
                 );
@@ -2218,7 +2218,7 @@ impl Workspace {
                         .py(px(3.))
                 })
                 .relative()
-                .child(self.stop(K_NAME, Kind::Field, 0., 6.))
+                .child(self.stop(K_NAME, Kind::Field, 0., 6., cx))
                 .child(self.input_el(K_NAME, name_look, t.text, "Name", window, cx))
                 .into_any_element(),
         );
@@ -2335,7 +2335,7 @@ impl Workspace {
                                 .py(px(7.))
                         })
                         .relative()
-                        .child(self.stop(K_TEXT, Kind::Field, 0., 6.))
+                        .child(self.stop(K_TEXT, Kind::Field, 0., 6., cx))
                         .child(self.input_el(K_TEXT, text_look, t.text, "", window, cx))
                         .into_any_element(),
                 );

@@ -122,6 +122,8 @@ impl Workspace {
             }
         } else if self.palette.is_some() && shortcut && key == "p" {
             self.toggle_palette();
+        } else if self.settings_field_key(&key, shortcut, window, cx) {
+            // A key of Settings itself, while one of its fields has the keys.
         } else if self.input_focus.is_some() {
             // A field has the keys: the palette's query, a row's name or a Settings field.
             if !self.input_key(&key, m, window, cx) {
@@ -131,12 +133,26 @@ impl Workspace {
         } else if self.settings.is_some() {
             // Settings holds the keys: Esc and its own key close it, and
             // Ctrl+Shift+Up and Down step its pages.
-            if key == "escape" || (shortcut || m.control) && matches!(key.as_str(), "," | "<") {
+            if key == "escape" && self.esc_sessions() {
+                // The selected rows of the Sessions page went.
+            } else if key == "escape"
+                || (shortcut || m.control) && matches!(key.as_str(), "," | "<")
+            {
                 self.close_settings(window, cx);
             } else if shortcut && matches!(key.as_str(), "up" | "down") {
                 self.step_tab(key == "up", window, cx);
+            } else if shortcut && key == "left" {
+                // Back to the page's tab, and into the page, as in the tree.
+                self.stops_to_tab();
+            } else if shortcut && key == "right" {
+                self.stops_enter();
             } else if !m.control && !m.alt && !m.platform {
-                self.settings_key(&key, cx);
+                let key = if key == "tab" && m.shift {
+                    "shift-tab"
+                } else {
+                    key.as_str()
+                };
+                self.settings_key(key, cx);
             }
         } else if self.menu.is_some() && self.menu_key(&key, cx) {
         } else {
@@ -145,6 +161,38 @@ impl Workspace {
         cx.notify();
         window.prevent_default();
         cx.stop_propagation();
+    }
+
+    /// A field of Settings has the keys: Esc closes Settings, and the page
+    /// keys work as on a button. The field saves first. Esc in an Open with
+    /// field puts its text back. False: the key is the field's.
+    fn settings_field_key(
+        &mut self,
+        key: &str,
+        shortcut: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(field) = self.input_focus.as_deref() else {
+            return false;
+        };
+        if self.settings.is_none() || !field.starts_with("set.") {
+            return false;
+        }
+        match key {
+            "escape" if !field.starts_with("set.open.") => self.close_settings(window, cx),
+            "up" | "down" if shortcut => self.step_tab(key == "up", window, cx),
+            "left" if shortcut => {
+                self.input_blur(window, cx);
+                self.stops_to_tab();
+            }
+            "right" if shortcut => {
+                self.input_blur(window, cx);
+                self.stops_enter();
+            }
+            _ => return false,
+        }
+        true
     }
 
     /// A key with nothing open over the window.

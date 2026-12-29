@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, PathPromptOptions,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, rgb,
+    SharedString, Styled, Window, div, prelude::FluentBuilder, px, rgb,
 };
 use skiff_core::project::AgentInfo;
 
@@ -473,18 +473,18 @@ impl Workspace {
             })
             .child(self.set_band(label, &count.to_string(), Vec::new()))
             .child(
-                div()
-                    .id(SharedString::from(format!("names:{list}")))
-                    .flex_1()
-                    .min_h(px(280.))
-                    .overflow_y_scroll()
-                    .bg(rgb(t.bg_deep))
-                    .px(px(12.))
-                    .py(px(8.))
-                    .flex()
-                    .relative()
-                    .child(self.stop(&key, Kind::Field, 0., 6.))
-                    .child(self.input_el(&key, look, t.text, "", window, cx)),
+                self.set_scroller(
+                    &format!("names:{list}"),
+                    div().flex_1().min_h(px(280.)).bg(rgb(t.bg_deep)),
+                    div()
+                        .id(SharedString::from(format!("names:{list}")))
+                        .px(px(12.))
+                        .py(px(8.))
+                        .flex()
+                        .relative()
+                        .child(self.stop(&key, Kind::Field, 0., 6., cx))
+                        .child(self.input_el(&key, look, t.text, "", window, cx)),
+                ),
             )
             .into_any_element()
     }

@@ -968,7 +968,7 @@ impl Workspace {
                         d.border_1().border_color(rgb(t.text_3)).pl(px(11.))
                     })
                     .relative()
-                    .child(self.stop(&field, Kind::Field, 0., 6.))
+                    .child(self.stop(&field, Kind::Field, 0., 6., cx))
                     .child(self.input_el(&field, look, t.text, default_label(key), window, cx))
                     .children(error.map(|e| {
                         div()

@@ -2,6 +2,7 @@
 //! for skiffd (version, up time, session count, memory, Sink), then a table
 //! with one row for each session. The page reads the list again each 5 s.
 use std::{
+    cell::RefCell,
     cmp::Ordering,
     collections::HashSet,
     iter::Peekable,
@@ -29,6 +30,7 @@ use skiff_core::{
 use super::{
     Tab,
     kit::{Btn, Col},
+    stops::Kind,
 };
 use crate::{
     Workspace, base_name,
@@ -39,6 +41,9 @@ use crate::{
 
 /// The key of the pick that the Abandon Ship dialog sends: its value is the session ids, one for each line.
 const SINK: &str = "set.sessions.sink";
+
+/// The stop of the list's current row, which has the list's keys.
+pub const ROWS: &str = "ses-rows";
 
 /// More names than this and the dialog gives the count only.
 const NAMES_SHOWN: usize = 5;
@@ -75,6 +80,10 @@ pub struct State {
     /// The selected session ids, and the start of a range.
     sel: HashSet<String>,
     anchor: Option<String>,
+    /// The current row: the one stop of the list. With none, the first row.
+    cur: Option<String>,
+    /// The ids of the rows of the last frame, top to bottom.
+    order: RefCell<Rc<Vec<String>>>,
 }
 
 impl State {
@@ -106,6 +115,50 @@ impl State {
             }
             self.anchor = Some(id.to_owned());
         }
+    }
+}
+
+impl Workspace {
+    /// A key on the list's current row, as the list keys of
+    /// `daemonActivity.ts`: Up, Down, Home and End select that row, and
+    /// Space selects the current one. True: the list used the key.
+    pub fn key_sessions(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        let Some(s) = self.settings.as_mut().map(|s| &mut s.sessions) else {
+            return false;
+        };
+        let order = s.order.borrow().clone();
+        let at = s
+            .cur
+            .as_ref()
+            .and_then(|c| order.iter().position(|x| x == c))
+            .unwrap_or(0);
+        let to = match key {
+            "down" => at + 1,
+            "up" if at == 0 => return true,
+            "up" => at - 1,
+            "home" => 0,
+            "end" => order.len().saturating_sub(1),
+            "space" => at,
+            _ => return false,
+        };
+        if let Some(id) = order.get(to) {
+            s.pick(&order, id, false, false);
+            s.cur = Some(id.clone());
+        }
+        cx.notify();
+        true
+    }
+
+    /// Esc on the Sessions page with rows selected: the selection goes, and Settings stays.
+    pub fn esc_sessions(&mut self) -> bool {
+        let Some(s) = self.settings.as_mut() else {
+            return false;
+        };
+        let used = s.tab == Tab::Sessions && !s.sessions.sel.is_empty();
+        if used {
+            s.sessions.sel.clear();
+        }
+        used
     }
 }
 
@@ -637,6 +690,12 @@ impl Workspace {
             .collect();
         rows.sort_by(|a, b| compare(a, b, sort, now));
         let order: Rc<Vec<String>> = Rc::new(rows.iter().map(|r| r.s.id.clone()).collect());
+        *state.order.borrow_mut() = order.clone();
+        let cur = state
+            .cur
+            .clone()
+            .filter(|c| order.contains(c))
+            .or_else(|| order.first().cloned());
         let picked: Vec<(String, String)> = rows
             .iter()
             .filter(|r| state.sel.contains(&r.s.id))
@@ -887,32 +946,57 @@ impl Workspace {
             ];
             // Click selects. Shift+click adds the range, Ctrl+click (⌘ on macOS) adds or drops the row.
             let (pick_id, pick_order) = (id.clone(), order.clone());
+            // The current row is the list's one stop: it has the list's keys.
+            // Its focus is before the row's Reveal in the Tab order, and its
+            // ring is over the row.
+            let (mark, focus) = match cur.as_ref() == Some(&id) {
+                true => {
+                    let (mark, handle) = self.stop_made(ROWS, Kind::Press, 0., 0., cx);
+                    (Some(mark), handle)
+                }
+                false => (None, None),
+            };
             page.push(
-                self.set_row(&cols, cells)
-                    .id(SharedString::from(format!("ses-row:{id}")))
+                div()
                     .relative()
-                    .when(sel, |d| d.bg(t.row_sel()))
-                    .when(!sel, |d| d.hover(|s| s.bg(rgb(mix(t.bg, t.text, 0.06)))))
-                    // A selected row has the selection bar. A row out of the workspace has a red bar.
-                    .when(sel || r.out, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .top_0()
-                                .bottom_0()
-                                .w(px(2.))
-                                .bg(rgb(if r.out { t.error } else { t.sel_bar })),
-                        )
-                    })
-                    .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
-                        if let Some(s) = this.settings.as_mut() {
-                            let m = e.modifiers();
-                            s.sessions
-                                .pick(&pick_order, &pick_id, m.secondary(cx), m.shift);
-                        }
-                        cx.notify();
-                    }))
+                    .flex_none()
+                    .children(
+                        focus.map(|h| div().absolute().inset_0().track_focus(&h.tab_stop(true))),
+                    )
+                    .child(
+                        self.set_row(&cols, cells)
+                            .id(SharedString::from(format!("ses-row:{id}")))
+                            .relative()
+                            .when(sel, |d| d.bg(t.row_sel()))
+                            .when(!sel, |d| d.hover(|s| s.bg(rgb(mix(t.bg, t.text, 0.06)))))
+                            // A selected row has the selection bar. A row out of the workspace has a red bar.
+                            .when(sel || r.out, |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .left_0()
+                                        .top_0()
+                                        .bottom_0()
+                                        .w(px(2.))
+                                        .bg(rgb(if r.out { t.error } else { t.sel_bar })),
+                                )
+                            })
+                            .children(mark)
+                            .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                                this.stop_take(ROWS);
+                                if let Some(s) = this.settings.as_mut() {
+                                    let m = e.modifiers();
+                                    s.sessions.pick(
+                                        &pick_order,
+                                        &pick_id,
+                                        m.secondary(cx),
+                                        m.shift,
+                                    );
+                                    s.sessions.cur = Some(pick_id.clone());
+                                }
+                                cx.notify();
+                            })),
+                    )
                     .into_any_element(),
             );
         }

@@ -961,7 +961,7 @@ impl Workspace {
                     .px(px(3.))
             })
             .relative()
-            .child(self.stop(key, Kind::Field, 0., 6.))
+            .child(self.stop(key, Kind::Field, 0., 6., cx))
             .child(self.input_el(key, look, t.text, hint, window, cx))
             .into_any_element()
     }

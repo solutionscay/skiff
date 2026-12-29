@@ -670,7 +670,7 @@ impl Workspace {
                 .px(px(8.))
                 .rounded(px(6.))
                 .relative()
-                .child(self.stop(SEARCH, Kind::Field, 0., 6.))
+                .child(self.stop(SEARCH, Kind::Field, 0., 6., cx))
                 .when(focused, |d| {
                     d.border_1().border_color(rgb(t.text_3)).px(px(7.))
                 })

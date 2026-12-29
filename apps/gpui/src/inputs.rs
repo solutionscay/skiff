@@ -172,8 +172,9 @@ impl Workspace {
     }
 
     /// Before each frame: every field has its Kit state, the text the app
-    /// wrote is in it, and the window's focus is on the field with the keys,
-    /// or on the window when no field has them.
+    /// wrote is in it, and the window's focus is on the field with the keys.
+    /// When no field has them, the window's focus is on a control of the
+    /// open dialog or of Settings, else on the window.
     pub fn inputs_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let stale: Vec<String> = self
             .inputs
@@ -246,12 +247,19 @@ impl Workspace {
             })
             .map(|(k, _)| k.clone());
         let was = std::mem::replace(&mut self.input_real, real.clone());
+        let tabbed = std::mem::take(&mut self.input_tabbed);
         if real != was {
             match &real {
                 Some(key) if self.input_focus.as_ref() != Some(key) => {
                     self.input_blur(window, cx);
                     self.input_focus = real.clone();
-                    if self.input_tabbed
+                    // Tab came to the field: its text is selected. In
+                    // Settings the Kit's own Tab brings the focus.
+                    let tabbed = tabbed || key.starts_with("set.") && self.stops_tabbed();
+                    if tabbed {
+                        self.kbd = true;
+                    }
+                    if tabbed
                         && let Some(Kit::Line(e)) = self.inputs.get(key).and_then(|s| s.kit.clone())
                     {
                         e.update(cx, |state, cx| state.select_all(window, cx));
@@ -268,28 +276,66 @@ impl Workspace {
                 _ => {}
             }
         }
-        self.input_tabbed = false;
         // The app gave or took the keys: the window's focus follows.
         let field = self
             .input_focus
             .as_ref()
             .and_then(|k| self.inputs.get(k))
-            .and_then(|s| s.kit.as_ref())
-            .map(|k| k.handle(cx));
+            .and_then(|s| s.kit.clone());
         match field {
-            Some(handle) => {
+            Some(kit) => {
+                let handle = kit.handle(cx);
                 if !handle.is_focused(window) {
                     handle.focus(window, cx);
                     self.input_real = self.input_focus.clone();
+                    // Tab came to the field: its text is selected when the
+                    // field has the focus, at the next frame.
+                    if tabbed {
+                        self.input_tabbed = true;
+                        window.on_next_frame(|window, _| window.refresh());
+                    }
+                } else if tabbed && let Kit::Line(e) = kit {
+                    e.update(cx, |state, cx| state.select_all(window, cx));
                 }
             }
-            None => {
-                if !self.focus.is_focused(window) {
-                    window.focus(&self.focus, cx);
-                    self.input_real = None;
-                }
-            }
+            None => self.focus_sync(window, cx),
         }
+    }
+
+    /// No field has the keys: the window's focus goes where the top layer
+    /// has it. A menu, the palette and the F1 sheet take their keys from the
+    /// window. A dialog and Settings keep the focus on their own controls.
+    fn focus_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let over = self.ctx.is_some()
+            || self.bar.is_some()
+            || self.menu.is_some()
+            || self.palette.is_some()
+            || self.info.is_some();
+        let dialog = self.confirm.is_some()
+            || self.prompt.is_some()
+            || self.color.is_some()
+            || self.opacity.is_some()
+            || self.editing.is_some();
+        if dialog && !over {
+            // A press on the dialog's ground took the keys from its field,
+            // and the window's focus is still in it: the field keeps them.
+            if let Some(key) = self.input_real.clone() {
+                self.input_focus = Some(key);
+                return;
+            }
+            // The focus stays on a control of the dialog. A control that is
+            // gone, or one of Settings under the dialog, gives it to the window.
+            if self.focus.contains_focused(window, cx) && !self.stops_focused(window) {
+                return;
+            }
+        } else if self.settings.is_some() && !over {
+            self.input_real = None;
+            return self.stops_sync(window, cx);
+        }
+        if !self.focus.is_focused(window) {
+            window.focus(&self.focus, cx);
+        }
+        self.input_real = None;
     }
 
     /// What the Kit reports of a field.
@@ -335,10 +381,11 @@ impl Workspace {
         match key {
             PALETTE => self.palette_key("enter", window, cx),
             RENAME => self.finish_rename(true),
-            // A dialog's field keeps the keys: Enter runs the dialog.
+            // A dialog's field keeps the keys on Enter, which runs the
+            // dialog. A press on another control of the dialog takes them.
             crate::prompt::FIELD => {
-                self.input_focus = Some(key.to_owned());
                 if by_key {
+                    self.input_focus = Some(key.to_owned());
                     self.prompt_submit(cx);
                 }
             }
@@ -348,8 +395,8 @@ impl Workspace {
                 }
             }
             crate::workspace::NAME => {
-                self.input_focus = Some(key.to_owned());
                 if by_key {
+                    self.input_focus = Some(key.to_owned());
                     self.submit_editing();
                 }
             }
@@ -419,9 +466,24 @@ impl Workspace {
             return true;
         }
         let multiline = self.inputs.get(&name).is_some_and(|s| s.multiline);
+        let bare = !m.control && !m.alt && !m.platform;
+        let paged = self.settings.is_some() && name.starts_with("set.");
         match key {
             "enter" if !multiline => self.input_commit(&name, true, window, cx),
             "escape" => self.input_cancel(&name, window, cx),
+            // In Settings, Tab and Shift+Tab go to the next or previous
+            // stop of the page, and Up and Down leave a one-line field for
+            // the control over or under it.
+            "tab" if paged => {
+                self.input_commit(&name, true, window, cx);
+                self.settings_key(if m.shift { "shift-tab" } else { "tab" }, cx);
+            }
+            "up" | "down" if paged && !multiline && bare && !m.shift => {
+                if self.stops_leads(key) {
+                    self.input_commit(&name, false, window, cx);
+                    self.settings_key(key, cx);
+                }
+            }
             // Tab and Shift+Tab: the next or previous field, with its text selected.
             "tab" => {
                 self.input_commit(&name, true, window, cx);
@@ -439,7 +501,13 @@ impl Workspace {
 
     /// A key the Kit binds in a field, which the window has first: Tab in
     /// every field, and Up and Down in a one-line field, for the list under it.
-    fn input_own_key(&mut self, key: &str, shift: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn input_own_key(
+        &mut self,
+        key: &str,
+        shift: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let keystroke = Keystroke {
             modifiers: Modifiers {
                 shift,

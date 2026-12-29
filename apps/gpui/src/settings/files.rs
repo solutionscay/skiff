@@ -711,7 +711,7 @@ impl Workspace {
                 .relative()
                 .flex()
                 .items_center()
-                .child(self.stop(SEARCH, Kind::Field, 4., 6.))
+                .child(self.stop(SEARCH, Kind::Field, 4., 6., cx))
                 .child(self.input_el(SEARCH, look, t.text, "Search", window, cx))
                 .into_any_element()
         };
@@ -1131,11 +1131,8 @@ impl Workspace {
         }
         let scroll = div()
             .id("files-scroll")
-            .flex_1()
-            .min_h_0()
             .flex()
             .flex_col()
-            .overflow_y_scroll()
             .children(kids)
             // A press on the ground of the gallery clears the selection.
             .on_click(cx.listener(|this, _, _, cx| {
@@ -1145,7 +1142,9 @@ impl Workspace {
                     s.files.sel.clear();
                     cx.notify();
                 }
-            }))
+            }));
+        let scroll = self
+            .set_scroller("files", div().flex_1().min_h_0(), scroll)
             .into_any_element();
         vec![
             head,

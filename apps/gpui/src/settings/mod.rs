@@ -18,9 +18,9 @@ mod tasks;
 mod usage;
 
 use gpui::{
-    AnyElement, Axis, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    ScrollHandle, StatefulInteractiveElement, Styled, Window,
-    base::{Scrollbar, Tab as TabButton, Tabs},
+    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, ScrollHandle,
+    StatefulInteractiveElement, Styled, Window,
+    base::{Button, FocusTrapElement},
     div, phi,
     prelude::FluentBuilder,
     px, rgb,
@@ -239,6 +239,9 @@ impl Workspace {
         };
         let own = match (s.tab, s.stops.at()) {
             (Tab::Disk, stops::At::Stop(id)) if id == disk::ROWS => self.key_disk(key, cx),
+            (Tab::Sessions, stops::At::Stop(id)) if id == sessions::ROWS => {
+                self.key_sessions(key, cx)
+            }
             _ => false,
         };
         own || self.stops_key(key, cx)
@@ -344,7 +347,9 @@ impl Workspace {
             let ring = self.stop_ringed(&stops::At::Tab(tab));
             // `.set-tab`: a tab of the page list. The current page has the
             // selection mark, as in the tree.
-            TabButton::new(tab.name())
+            Button::new(tab.name())
+                .role(gpui::Role::Tab)
+                .when_some(self.tab_handle(tab, cx), |b, h| b.track_focus(&h))
                 .selected(on)
                 .h(px(40.))
                 .flex_none()
@@ -393,21 +398,14 @@ impl Workspace {
                     this.stops_to_tab();
                     cx.notify();
                 }))
+                .into_any_element()
         };
-        let thumb = crate::tree::rgba_of(t.text, 0.28);
-        let bar = move |handle: &ScrollHandle| {
-            Scrollbar::vertical(handle).styles(move |s| {
-                s.track(|s| s.bg(gpui::transparent_black()))
-                    .thumb(|s| s.bg(thumb).width(px(6.)).radius(px(3.)))
-                    .thumb_hover(|s| s.bg(thumb).width(px(6.)).radius(px(3.)))
-                    .thumb_active(|s| s.bg(thumb).width(px(6.)).radius(px(3.)))
-            })
-        };
-        // `.set-nav`: one tab list, top to bottom. The window's focus stays
-        // where it is, so the list is no tab stop: `stops` has its keys.
-        let nav = Tabs::new("set-nav")
-            .axis(Axis::Vertical)
-            .tab_stop(false)
+        let bar = |handle: &ScrollHandle| self.scroll_bar(handle);
+        // `.set-nav`: one tab list, top to bottom. Each tab is a stop, as in
+        // the desktop app, and `stops` moves the keys between them.
+        let nav = div()
+            .id("set-nav")
+            .role(gpui::Role::TabList)
             .size_full()
             .flex()
             .flex_col()
@@ -449,7 +447,7 @@ impl Workspace {
             .border_color(rgb(t.rule))
             .child(nav)
             .child(bar(&settings.stops.nav));
-        self.stops_begin(window);
+        self.stops_begin();
         let rows = match now {
             Tab::Agents => self.page_agents(window, cx),
             Tab::Usage => self.page_usage(window, cx),
@@ -464,7 +462,7 @@ impl Workspace {
             Tab::Hosts => self.page_hosts(window, cx),
         };
         let mut rows = rows;
-        self.stops_end();
+        self.stops_end(window, cx);
         // `.set-head` stays at the top as the page scrolls.
         let head = (!rows.is_empty()).then(|| rows.remove(0));
         Some(
@@ -478,6 +476,9 @@ impl Workspace {
                     |this, e: &gpui::MouseDownEvent, window, cx| {
                         // The ring of the control with the keys shows after keyboard use only.
                         this.kbd = false;
+                        if let Some(s) = &this.settings {
+                            s.stops.pressed.set(true);
+                        }
                         this.input_press_away(e.position, window, cx);
                     },
                 ))
@@ -510,6 +511,8 @@ impl Workspace {
                                 .child(bar(&settings.stops.main)),
                         ),
                 )
+                // The Kit's Tab and Shift+Tab stay among the stops of Settings.
+                .focus_trap("settings", &settings.stops.trap(cx))
                 .into_any_element(),
         )
     }
