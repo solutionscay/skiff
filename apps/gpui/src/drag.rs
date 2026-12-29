@@ -10,7 +10,7 @@
 use crate::i18n;
 use gpui::{
     AppContext, Bounds, Context, Div, DragMoveEvent, ExternalPaths, InteractiveElement,
-    IntoElement, ParentElement, Pixels, Point, Render, Stateful, StatefulInteractiveElement,
+    InputEvent, IntoElement, ParentElement, Pixels, Point, Render, Stateful, StatefulInteractiveElement,
     Styled, Window, div, point, px, rgb, size,
 };
 
@@ -447,7 +447,7 @@ impl Workspace {
         let hover = target.clone();
         let exit = target.clone();
         pane.on_drag_move::<ExternalPaths>(cx.listener(
-            move |this, e: &DragMoveEvent<ExternalPaths>, _, cx| {
+            move |this, e: &DragMoveEvent<ExternalPaths>, window, cx| {
                 if this.hosts.generation != route {
                     return;
                 }
@@ -457,6 +457,19 @@ impl Workspace {
                 } else {
                     0
                 };
+                // GPUI 0.3 checks input modality before translating FileDrop
+                // to MouseMove. After a key, on_drop therefore sees no hovered
+                // pane. Replay the move once as pointer input, never the drop.
+                if count > 0 && window.last_input_was_keyboard() {
+                    let event = e.event.clone();
+                    window.defer(cx, move |window, cx| {
+                        if cx.has_active_drag() && window.last_input_was_keyboard()
+                            && window.mouse_position() == event.position
+                        {
+                            window.dispatch_event(event.to_platform_input(), cx);
+                        }
+                    });
+                }
                 if this.screens[i].drop_count != count {
                     this.screens[i].drop_count = count;
                     cx.notify();
