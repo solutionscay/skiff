@@ -22,7 +22,7 @@ use std::{
 use gpui::{Bounds, Context, Pixels, Point, ScrollHandle, Window};
 use skiff_client::{
     ledger::{self, Row},
-    schedule::{self, Summary},
+    schedule::Summary,
 };
 use skiff_core::{
     group::{Layout, SplitDir},
@@ -34,6 +34,7 @@ use crate::{Keys, Workspace, store};
 
 mod model;
 mod panel;
+mod series;
 
 /// The panel's width, and the width of its rail when folded.
 pub const WIDTH: f32 = 360.;
@@ -175,6 +176,10 @@ pub enum Stop {
     Scope,
     Need,
     Add,
+    Back,
+    More,
+    Field(&'static str),
+    Control(usize),
 }
 
 /// The mark at the start of a row.
@@ -264,8 +269,8 @@ pub struct Ledger {
     stamp: String,
     reading: bool,
     started: bool,
-    schedules: Vec<Summary>,
-    schedule_error: Option<String>,
+    pub(crate) editor: crate::settings::schedules::State,
+    list_scroll: Option<ScrollHandle>,
     pub folded: bool,
     /// The width the panes and the panel share, from the last frame.
     pub room: Cell<f32>,
@@ -273,7 +278,7 @@ pub struct Ledger {
     all_work: bool,
     tab: Tab,
     /// The lit row's key: a row's uid, or `sc:<uid>` for a schedule.
-    lit: Option<String>,
+    pub(crate) lit: Option<String>,
     /// The head control with the keys.
     stop: Option<Stop>,
     /// The Skipper whose view is on screen, by session.
@@ -308,8 +313,8 @@ impl Ledger {
             stamp: String::new(),
             reading: false,
             started: false,
-            schedules: Vec::new(),
-            schedule_error: None,
+            editor: Default::default(),
+            list_scroll: None,
             folded: store::get(FOLD_KEY).as_deref() == Some("1"),
             room: Cell::new(f32::MAX),
             all_work: store::get(ALL_KEY).as_deref() == Some("1"),
@@ -369,8 +374,17 @@ fn read(old: &str, schedules: bool, all: &[SessionInfo]) -> Option<Read> {
     // A result shows only when a read of it would pass: inside the ledger's
     // folder, or under the person's home folder on this computer.
     let home = dirs::home_dir();
+    let schedules = schedules.then(|| crate::settings::schedules::read_list(all));
+    let runs = schedules
+        .as_ref()
+        .and_then(|s| s.as_ref().ok())
+        .into_iter()
+        .flatten()
+        .flat_map(|s| &s.runs)
+        .flat_map(|r| std::iter::once(&r.row).chain(&r.kids));
     let results = rows
         .iter()
+        .chain(runs)
         .filter(|r| {
             r.result_path
                 .as_deref()
@@ -378,7 +392,6 @@ fn read(old: &str, schedules: bool, all: &[SessionInfo]) -> Option<Read> {
         })
         .map(|r| r.uid.clone())
         .collect();
-    let schedules = schedules.then(|| read_schedules(&file, all));
     Some(Read {
         stamp,
         rows,
@@ -386,19 +399,6 @@ fn read(old: &str, schedules: bool, all: &[SessionInfo]) -> Option<Read> {
         error: None,
         schedules,
     })
-}
-
-/// Every schedule, as Settings › Schedules reads them.
-fn read_schedules(file: &Path, all: &[SessionInfo]) -> Result<Vec<Summary>, String> {
-    if !file.exists() {
-        return Ok(Vec::new());
-    }
-    let fail = |e: anyhow::Error| format!("{e:#}");
-    let db = ledger::open_read(file).map_err(fail)?;
-    let dir = file
-        .parent()
-        .ok_or_else(|| "the ledger has no folder".to_owned())?;
-    schedule::summaries(&db, dir, Some(all), 0).map_err(fail)
 }
 
 /// "done/all" of a hand-off's or a plan's tasks.
@@ -432,11 +432,16 @@ impl Workspace {
         .detach();
     }
 
+    pub(crate) fn refresh_schedule_runs(&mut self) {
+        self.ledger.stamp.clear();
+    }
+
     fn ledger_poll(&mut self, cx: &mut Context<Self>) {
         if self.ledger.reading {
             return;
         }
-        let schedules = self.ledger.tab == Tab::Schedules;
+        let schedules = self.ledger.tab == Tab::Schedules && !self.remote();
+        let asked = self.ledger.editor.asked;
         if schedules && self.ledger.clock.elapsed() >= CLOCK {
             self.ledger.stamp.clear();
         }
@@ -450,7 +455,7 @@ impl Workspace {
         self.bg(
             cx,
             move || read(&old, schedules, &all),
-            |this, got, _| {
+            move |this, got, cx| {
                 let l = &mut this.ledger;
                 l.reading = false;
                 let Some(got) = got else { return };
@@ -463,13 +468,13 @@ impl Workspace {
                 if got.schedules.is_some() {
                     l.clock = Instant::now();
                 }
-                match got.schedules {
-                    Some(Ok(list)) => {
-                        l.schedules = list;
-                        l.schedule_error = None;
+                if let Some(list) = got.schedules {
+                    if asked == l.editor.asked {
+                        this.apply_schedule_list(list, cx);
+                    } else {
+                        // An edit or a newer read overtook the poll.
+                        l.stamp.clear();
                     }
-                    Some(Err(e)) => l.schedule_error = Some(e),
-                    None => {}
                 }
             },
         );
@@ -849,7 +854,7 @@ impl Workspace {
     }
 
     /// The panel's scope: `None` for the Skiff agent, else the project or fleet.
-    fn ledger_filter(&self) -> Option<String> {
+    pub(crate) fn ledger_filter(&self) -> Option<String> {
         self.ledger_owner().filter(|o| o != GRAND)
     }
 
@@ -1426,6 +1431,9 @@ impl Workspace {
     /// The keys of the rows on screen, in order.
     fn ledger_keys(&self) -> Vec<String> {
         if self.ledger.tab == Tab::Schedules {
+            if self.ledger.editor.page().is_some() {
+                return self.series_lines().into_iter().map(|l| l.uid).collect();
+            }
             return self
                 .shown_schedules()
                 .iter()
@@ -1472,7 +1480,13 @@ impl Workspace {
     /// The row of `lit` comes into sight.
     fn reveal_row(&self, lit: &str) {
         let at = if self.ledger.tab == Tab::Schedules {
-            self.ledger_keys().iter().position(|k| k == lit)
+            self.ledger_keys().iter().position(|k| k == lit).map(|i| {
+                i + if self.ledger.editor.page().is_some() {
+                    2
+                } else {
+                    0
+                }
+            })
         } else {
             let view = self.ledger_view_of(self.ledger_filter().as_deref());
             view.items
@@ -1531,6 +1545,10 @@ impl Workspace {
         let mut out = vec![Stop::Tasks, Stop::Schedules];
         if self.ledger.tab == Tab::Schedules {
             out.push(Stop::Add);
+            if self.ledger.editor.page().is_some() {
+                out.push(Stop::Back);
+                out.extend(self.ledger.editor.stops());
+            }
         }
         out
     }
@@ -1539,17 +1557,38 @@ impl Workspace {
     fn ledger_tab(&mut self, back: bool) {
         let stops = self.ledger_stops();
         // The lit row is the last stop.
-        let n = stops.len() + 1;
+        let n = stops.len()
+            + usize::from(self.ledger.editor.page().is_none() || !self.ledger_keys().is_empty());
         let at = match self.ledger.stop {
             Some(s) => stops.iter().position(|x| *x == s).unwrap_or(0),
+            None if n == stops.len() => {
+                if back {
+                    0
+                } else {
+                    n - 1
+                }
+            }
             None => stops.len(),
         };
         let to = if back { (at + n - 1) % n } else { (at + 1) % n };
         self.ledger.stop = stops.get(to).copied();
+        if let Some(Stop::Field(field)) = self.ledger.stop {
+            self.input_focus = Some(field.to_owned());
+            self.input_tabbed = true;
+        }
         if self.ledger.stop.is_none() {
             self.ledger.lit = self.ledger_lit();
             self.ledger_reveal();
         }
+    }
+
+    pub(crate) fn series_tab_from(&mut self, name: &str, back: bool) {
+        self.keys = Keys::Ledger;
+        self.ledger.stop = self
+            .ledger_stops()
+            .into_iter()
+            .find(|s| matches!(s, Stop::Field(id) if *id == name));
+        self.ledger_tab(back);
     }
 
     /// A press on a control of the head.
@@ -1578,23 +1617,36 @@ impl Workspace {
                     self.ledger.flash = Some((uid, seq, Instant::now()));
                 }
             }
-            Stop::Add => self.run(
-                crate::ui::Act::SettingsTab(crate::settings::Tab::Schedules),
-                window,
-                cx,
-            ),
+            Stop::Add => self.show_series(None, cx),
+            Stop::Back => self.back_series(),
+            Stop::More => self.series_menu_key(window),
+            Stop::Field(field) => self.input_focus = Some(field.to_owned()),
+            Stop::Control(i) => self.press_series_control(i, cx),
         }
     }
 
-    /// Enter on the lit row: its click.
-    fn ledger_open_lit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Enter uses the same target as a click.
+    fn ledger_open_lit(&mut self, cx: &mut Context<Self>) {
+        // A page opens with no run highlighted. Only Enter on a run opens its result.
+        if self.ledger.tab == Tab::Schedules
+            && self.ledger.editor.page().is_some()
+            && self.ledger.lit.is_none()
+        {
+            return;
+        }
         let Some(lit) = self.ledger_lit() else { return };
-        if lit.starts_with("sc:") {
-            return self.run(
-                crate::ui::Act::SettingsTab(crate::settings::Tab::Schedules),
-                window,
-                cx,
-            );
+        if self.ledger.tab == Tab::Schedules {
+            if let Some(uid) = lit.strip_prefix("sc:") {
+                self.show_series(Some(uid.to_owned()), cx);
+            } else if let Some(target) = self
+                .series_lines()
+                .into_iter()
+                .find(|l| l.uid == lit)
+                .and_then(|l| l.click)
+            {
+                self.ledger_open(target, cx);
+            }
+            return;
         }
         let view = self.ledger_view_of(self.ledger_filter().as_deref());
         let click = view.items.iter().find_map(|i| match i {
@@ -1616,7 +1668,18 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         match key {
+            "menu" | "contextmenu" if self.ledger.tab == Tab::Schedules => {
+                self.series_menu_key(window)
+            }
+            "f10" if shift && self.ledger.tab == Tab::Schedules => self.series_menu_key(window),
             "tab" => self.ledger_tab(shift),
+            "left" | "escape"
+                if !shift
+                    && self.ledger.tab == Tab::Schedules
+                    && self.ledger.editor.page().is_some() =>
+            {
+                self.back_series()
+            }
             _ if shift => return false,
             "down" | "up" => self.ledger_step(key == "up"),
             "enter" | "space" if self.ledger.stop.is_some() => {
@@ -1624,7 +1687,7 @@ impl Workspace {
                     self.ledger_press(stop, window, cx);
                 }
             }
-            "enter" => self.ledger_open_lit(window, cx),
+            "enter" => self.ledger_open_lit(cx),
             "escape" => self.ledger_leave(),
             _ => {}
         }
@@ -1657,9 +1720,10 @@ impl Workspace {
         if self.keys == Keys::Ledger {
             match key {
                 "down" | "up" => self.ledger_step(key == "up"),
+                "m" if self.ledger.tab == Tab::Schedules => self.series_menu_key(window),
                 "left" => self.ledger_leave(),
                 // Ctrl+Shift+Enter opens the lit row, as Enter does. No pane to maximize from here.
-                "enter" => self.ledger_open_lit(window, cx),
+                "enter" => self.ledger_open_lit(cx),
                 "right" => {}
                 _ => return false,
             }
@@ -1694,13 +1758,21 @@ impl Workspace {
     fn shown_schedules(&self) -> Vec<&Summary> {
         let filter = self.ledger_filter();
         self.ledger
-            .schedules
+            .editor
+            .list
             .iter()
             .filter(|s| match &filter {
                 None => true,
                 Some(f) => {
                     s.schedule.owner.as_deref() == Some(f.as_str())
                         || s.schedule.project.as_deref() == Some(f.as_str())
+                        || f.strip_prefix("fleet:").is_some_and(|fleet| {
+                            self.projects.iter().any(|p| {
+                                p.fleet.as_deref() == Some(fleet)
+                                    && (s.schedule.project.as_ref() == Some(&p.name)
+                                        || s.schedule.owner.as_ref() == Some(&p.name))
+                            })
+                        })
                 }
             })
             .collect()

@@ -1,13 +1,16 @@
-//! Settings › Schedules, as `appearance/schedulesPage.ts` draws it: one row
-//! for each schedule with Run now, Pause or Resume, Edit and −. Add… and
-//! Edit show the schedule's page (`workspace/schedulePage.ts`) in place of
-//! the list: the name, When, For and the task. The page reads the ledger.
+//! Settings › Schedules and the inline editor shared with the Ledger.
+//! The list and the task file are read-only until the person makes a change.
 //! Each change runs `skiff schedule`, the ledger's only writer.
-use std::{cell::Cell, collections::VecDeque, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::{HashMap, VecDeque},
+    rc::Rc,
+};
 
 use gpui::{
     AnyElement, Bounds, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Pixels, Point, Styled, Window, div, prelude::FluentBuilder, px, rgb, svg,
+    Pixels, Point, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+    rgb, svg,
 };
 use skiff_client::{
     ledger,
@@ -31,6 +34,7 @@ use super::{
 use crate::{
     Workspace, icons,
     inputs::Look,
+    ledger::Stop,
     tree::rgba_of,
     ui::{Act, Confirm, CtxMenu, Entry, Item},
 };
@@ -48,7 +52,7 @@ const COLS: [Col; 7] = [
 
 const K_NAME: &str = "set.schedules.name";
 const K_CRON: &str = "set.schedules.cron";
-const K_TEXT: &str = "set.schedules.text";
+pub(crate) const K_TEXT: &str = "set.schedules.text";
 
 const BAD_NAME: &str =
     "A name is up to 60 letters, digits, ., _ and -. It starts with a letter or a digit.";
@@ -130,6 +134,7 @@ struct Form {
     saved_text: Option<String>,
     /// The person changed the task: a read does not replace it.
     text_typed: bool,
+    target_dirty: bool,
     name_err: Option<String>,
     cron_err: Option<String>,
     target_err: Option<String>,
@@ -150,27 +155,99 @@ impl Form {
     }
 }
 
-/// What the page keeps while Settings is open.
+type Press = Rc<dyn Fn(&mut Workspace, &mut Context<Workspace>)>;
+
+/// The local Ledger and Settings share one queue. Only one editor is visible.
+/// A parked draft keeps receiving the results of its own saves.
 #[derive(Default)]
 pub struct State {
-    list: Vec<Summary>,
+    pub(crate) list: Vec<Summary>,
+    // Controls in display order. Both Enter and a click use the same callback.
+    controls: RefCell<Vec<(Stop, Option<Press>)>>,
+    /// Host socket and schedule uid. None is the Host's New draft.
+    drafts: HashMap<(String, Option<String>), Form>,
+    failed_uid: Option<String>,
+    socket: String,
     /// The line of the last change that failed, and of a list that was not read.
     error: Option<String>,
-    read_error: Option<String>,
+    pub(crate) read_error: Option<String>,
     /// The task types and the project names in the config. `None`: not read.
     tasks: Option<Vec<TaskType>>,
     projects: Option<Vec<String>>,
     /// `[appearance] clock = "24"`. Else times show as "2:05 PM".
     clock24: bool,
     form: Option<Form>,
-    queue: VecDeque<Job>,
+    // Bind each call to the Host where the person made the edit.
+    queue: VecDeque<(String, Job)>,
     running: bool,
+    saving: Option<(String, Fld)>,
     /// The schedules with a call in the queue.
     acting: Vec<String>,
     /// The newest read of the list.
-    asked: u64,
+    pub(crate) asked: u64,
+    prompt_read: u64,
     /// Create is done: the page of the schedule with this name opens.
     made: Option<String>,
+}
+
+impl State {
+    pub(crate) fn making(&self) -> bool {
+        self.form.as_ref().is_some_and(|f| f.making)
+    }
+
+    pub(crate) fn begin_controls(&self) {
+        self.controls.borrow_mut().clear();
+    }
+    pub(crate) fn stops(&self) -> Vec<Stop> {
+        let mut stops: Vec<_> = self.controls.borrow().iter().map(|(s, _)| *s).collect();
+        // Create follows the task on a new schedule.
+        if self.page() == Some(None) && matches!(stops.first(), Some(Stop::Control(_))) {
+            stops.rotate_left(1);
+        }
+        stops
+    }
+    fn control(&self, press: Press) -> Stop {
+        let mut controls = self.controls.borrow_mut();
+        let stop = Stop::Control(controls.len());
+        controls.push((stop, Some(press)));
+        stop
+    }
+    fn stop(&self, stop: Stop) {
+        self.controls.borrow_mut().push((stop, None));
+    }
+
+    /// None is the list. Some(None) is the new schedule.
+    pub(crate) fn page(&self) -> Option<Option<&str>> {
+        self.form.as_ref().map(|f| f.uid.as_deref())
+    }
+    fn pending(&self, uid: &Option<String>, field: Fld) -> bool {
+        self.saving
+            .as_ref()
+            .is_some_and(|(u, f)| Some(u) == uid.as_ref() && *f == field)
+            || self.queue.iter().any(
+                |(_,j)| matches!(j, Job::Edit { uid: u, field: f, .. } if Some(u) == uid.as_ref() && *f == field),
+            )
+    }
+    fn draft(&self, uid: &str) -> Option<&Form> {
+        self.form
+            .as_ref()
+            .filter(|f| f.uid.as_deref() == Some(uid))
+            .or_else(|| {
+                self.drafts
+                    .get(&(self.socket.clone(), Some(uid.to_owned())))
+            })
+    }
+    pub(crate) fn failure(&self, uid: &str) -> Option<&str> {
+        if self.failed_uid.as_deref() == Some(uid) && self.error.is_some() {
+            return self.error.as_deref();
+        }
+        let f = self.draft(uid)?;
+        f.name_err
+            .as_deref()
+            .or(f.cron_err.as_deref())
+            .or(f.target_err.as_deref())
+            .or(f.text_err.as_deref())
+    }
 }
 
 /// One read of the page's data.
@@ -235,7 +312,7 @@ fn menu_of(title: &str, choices: &[Choice], at: Point<Pixels>, pc: u32) -> CtxMe
 // ---- Reads, off the window's thread ----
 
 /// Every schedule, as `schedule_list` of skiff-host reads them from the ledger.
-fn read_list(all: &[SessionInfo]) -> Result<Vec<Summary>, String> {
+pub(crate) fn read_list(all: &[SessionInfo]) -> Result<Vec<Summary>, String> {
     let file = ledger::path().map_err(|e| format!("{e:#}"))?;
     if !file.exists() {
         return Ok(Vec::new());
@@ -244,7 +321,7 @@ fn read_list(all: &[SessionInfo]) -> Result<Vec<Summary>, String> {
     let dir = file
         .parent()
         .ok_or_else(|| "the ledger has no folder".to_owned())?;
-    schedule::summaries(&db, dir, Some(all), 0).map_err(|e| format!("{e:#}"))
+    schedule::summaries(&db, dir, Some(all), 20).map_err(|e| format!("{e:#}"))
 }
 
 /// The task types, the project names and the clock, from the config.
@@ -281,7 +358,9 @@ fn read_task(uid: &str) -> Result<String, String> {
     let dir = file
         .parent()
         .ok_or_else(|| "the ledger has no folder".to_owned())?;
-    Ok(schedule::prompt(dir, uid).unwrap_or_default())
+    let path = schedule::prompt_file(dir, uid).map_err(|e| e.to_string())?;
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    Ok(schedule::prompt_of(&text).unwrap_or_default())
 }
 
 /// `skiff schedule ARGS`, as `schedule_call` of skiff-host runs it. The error is the CLI's line.
@@ -418,7 +497,7 @@ fn hhmm(at: (u8, u8), clock24: bool) -> String {
 }
 
 /// `dateTime` of a UTC stamp, in local time: "Nov 11, 1:30 AM".
-fn date_time(utc: &str, clock24: bool) -> Option<String> {
+pub(crate) fn date_time(utc: &str, clock24: bool) -> Option<String> {
     let short = cron::short_time(cron::parse_utc(utc)?);
     let mut parts = short.split(' ');
     let (month, day, time) = (parts.next()?, parts.next()?, parts.next()?);
@@ -441,7 +520,7 @@ fn list_words(words: &[String]) -> String {
 
 /// `whenWords`: when a cron line runs, in the app's words and clock.
 /// `other`: skiff's own words, for a cron line no words here show.
-fn when_words(line: &str, other: &str, c24: bool) -> String {
+pub(crate) fn when_words(line: &str, other: &str, c24: bool) -> String {
     match When::from_cron(line) {
         When::Day { at } => format!("Every day at {}", hhmm(at, c24)),
         When::Weekday { at } => format!("Weekdays at {}", hhmm(at, c24)),
@@ -740,8 +819,33 @@ fn target_project(s: &Summary) -> Option<&str> {
 }
 
 impl Workspace {
-    fn sched(&self) -> Option<&State> {
-        self.settings.as_ref().map(|s| &s.schedules)
+    pub(crate) fn press_series_control(&mut self, i: usize, cx: &mut Context<Self>) {
+        let run = self
+            .ledger
+            .editor
+            .controls
+            .borrow()
+            .get(i)
+            .and_then(|(_, r)| r.clone());
+        if let Some(run) = run {
+            run(self, cx);
+        }
+    }
+
+    pub(crate) fn park_schedule(&mut self) -> Option<Option<String>> {
+        let mut f = self.ledger.editor.form.take()?;
+        if f.uid.is_some()
+            && f.target_dirty
+            && f.target_err.is_none()
+            && let Some(target) = &f.target
+        {
+            f.target_err = self.sched_faults(target).into_iter().next().map(|x| x.0);
+        }
+        let st = &mut self.ledger.editor;
+        let uid = f.uid.clone();
+        st.drafts.insert((st.socket.clone(), uid.clone()), f);
+        self.inputs_clear("set.schedules.");
+        Some(uid)
     }
 
     /// The page reads the schedules, and makes the fields of an open schedule's page.
@@ -754,55 +858,101 @@ impl Workspace {
 
     /// Reads the schedules again. A newer read wins.
     fn load_schedules(&mut self, cx: &mut Context<Self>) {
-        let Some(s) = &mut self.settings else { return };
-        s.schedules.asked += 1;
-        let mine = s.schedules.asked;
+        if self.remote() {
+            return;
+        }
+        self.ledger.editor.asked += 1;
+        let mine = self.ledger.editor.asked;
         let all: Vec<SessionInfo> = self.screens.iter().map(|s| s.info.clone()).collect();
         self.bg(
             cx,
             move || read_all(&all),
             move |this, read: Read, cx| {
-                let Some(st) = this.settings.as_mut().map(|s| &mut s.schedules) else {
-                    return;
-                };
+                let st = &mut this.ledger.editor;
                 if mine != st.asked {
                     return;
                 }
                 st.tasks = read.tasks;
                 st.projects = read.projects;
                 st.clock24 = read.clock24;
-                match read.list {
-                    Ok(list) => {
-                        st.list = list;
-                        st.read_error = None;
-                        // The schedule of the open page is gone: the list shows.
-                        let gone = st
-                            .form
-                            .as_ref()
-                            .and_then(|f| f.uid.as_ref())
-                            .is_some_and(|u| !st.list.iter().any(|s| &s.schedule.uid == u));
-                        if gone {
-                            st.form = None;
-                        }
-                    }
-                    // A list that could not be read says nothing about the open schedule.
-                    Err(e) => st.read_error = Some(e),
-                }
-                let made = st
-                    .made
-                    .take()
-                    .and_then(|n| st.list.iter().find(|s| s.schedule.name == n))
-                    .map(|s| s.schedule.uid.clone());
-                if let Some(uid) = made {
-                    this.open_schedule(Some(uid), cx);
-                }
+                this.apply_schedule_list(read.list, cx);
             },
         );
     }
 
+    /// Reconcile both the Ledger poll and explicit reads with the open editor.
+    /// An uncommitted field keeps its value until its own save completes.
+    pub(crate) fn apply_schedule_list(
+        &mut self,
+        list: Result<Vec<Summary>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let st = &mut self.ledger.editor;
+        let old_index = st
+            .page()
+            .flatten()
+            .and_then(|id| st.list.iter().position(|s| s.schedule.uid == id));
+        st.list = match list {
+            Ok(list) => list,
+            Err(e) => {
+                st.read_error = Some(e);
+                return;
+            }
+        };
+        st.read_error = None;
+        if let Some(name) = st.made.take()
+            && let Some(s) = st.list.iter().find(|s| s.schedule.name == name)
+        {
+            let uid = s.schedule.uid.clone();
+            self.open_schedule(Some(uid), cx);
+            return;
+        }
+        let Some(uid) = st.page().flatten().map(str::to_owned) else {
+            return;
+        };
+        let Some(s) = st.list.iter().find(|s| s.schedule.uid == uid) else {
+            st.form = None;
+            let next = old_index
+                .and_then(|i| st.list.get(i).or_else(|| st.list.last()))
+                .map(|s| format!("sc:{}", s.schedule.uid));
+            self.inputs_clear("set.schedules.");
+            if self.settings.is_none() && self.ledger_shown() {
+                self.back_series();
+                self.ledger.lit = next;
+            }
+            return;
+        };
+        let id = Some(uid.clone());
+        let name = !st.pending(&id, Fld::Name);
+        let cron = !st.pending(&id, Fld::Cron);
+        let Some(f) = &mut st.form else { return };
+        if name && self.input_focus.as_deref() != Some(K_NAME) && f.name_err.is_none() {
+            f.name = s.schedule.name.clone();
+        }
+        if cron && self.input_focus.as_deref() != Some(K_CRON) && f.cron_err.is_none() {
+            f.cron = s.schedule.cron.clone();
+        }
+        if !f.target_dirty {
+            f.target = saved_target(s);
+        }
+        let refresh = s.schedule.target.is_some()
+            && !f.text_typed
+            && f.saved_text.is_some()
+            && self.input_focus.as_deref() != Some(K_TEXT);
+        if refresh && s.prompt.is_none() {
+            f.saved_text = Some(String::new());
+            f.text.clear();
+        }
+        let read_prompt = refresh && s.prompt.is_some();
+        self.schedule_fields();
+        if read_prompt {
+            self.sched_load_task(uid, cx);
+        }
+    }
+
     /// The fields of the open schedule's page, with the page's values.
     fn schedule_fields(&mut self) {
-        let Some(f) = self.sched().and_then(|s| s.form.as_ref()) else {
+        let Some(f) = self.ledger.editor.form.as_ref() else {
             return;
         };
         let (name, line, text) = (f.name.clone(), f.cron.clone(), f.text.clone());
@@ -812,14 +962,23 @@ impl Workspace {
     }
 
     /// Opens a schedule's page, or with `None` the page of a new one.
-    fn open_schedule(&mut self, uid: Option<String>, cx: &mut Context<Self>) {
-        let Some(st) = self.settings.as_mut().map(|s| &mut s.schedules) else {
+    pub(crate) fn open_schedule(&mut self, uid: Option<String>, cx: &mut Context<Self>) {
+        if self.remote() || self.ledger.editor.making() {
             return;
+        }
+        self.park_schedule();
+        let owner = if self.settings.is_none() {
+            self.ledger_filter()
+        } else {
+            None
         };
-        let form = match &uid {
+        let st = &mut self.ledger.editor;
+        st.socket = self.socket.clone();
+        st.prompt_read += 1;
+        let mut form = match &uid {
             None => Form {
                 cron: "0 9 * * *".to_owned(),
-                target: Some(Target::Skipper("grand".to_owned())),
+                target: Some(Target::Skipper(owner.unwrap_or_else(|| "grand".to_owned()))),
                 saved_text: Some(String::new()),
                 ..Form::default()
             },
@@ -838,6 +997,34 @@ impl Workspace {
                 }
             }
         };
+        if let Some(old) = st.drafts.remove(&(st.socket.clone(), uid.clone())) {
+            if uid.is_none() {
+                form = old;
+            } else {
+                if old.name_err.is_some() || st.pending(&uid, Fld::Name) {
+                    form.name = old.name;
+                    form.name_err = old.name_err;
+                }
+                if old.cron_err.is_some() || st.pending(&uid, Fld::Cron) {
+                    form.cron = old.cron;
+                    form.cron_err = old.cron_err;
+                }
+                if old.target_dirty {
+                    form.target = old.target;
+                    form.target_err = old.target_err;
+                    form.target_dirty = true;
+                }
+                if old.text_typed {
+                    form.text = old.text;
+                    form.text_typed = true;
+                    form.text_err = old.text_err;
+                    form.saved_text = old.saved_text;
+                }
+                form.custom = old.custom;
+                form.kept_type = old.kept_type;
+                form.kept_skipper = old.kept_skipper;
+            }
+        }
         let unread = form.saved_text.is_none();
         st.form = Some(form);
         for key in [K_NAME, K_CRON, K_TEXT] {
@@ -855,14 +1042,20 @@ impl Workspace {
     /// Reads the task of the open schedule. A task the person changed stays.
     fn sched_load_task(&mut self, uid: String, cx: &mut Context<Self>) {
         let id = uid.clone();
+        self.ledger.editor.prompt_read += 1;
+        let read_id = self.ledger.editor.prompt_read;
         self.bg(
             cx,
             move || read_task(&id),
             move |this, read: Result<String, String>, _| {
+                if this.ledger.editor.prompt_read != read_id || this.input_focused(K_TEXT) {
+                    return;
+                }
                 let Some(f) = this
-                    .settings
+                    .ledger
+                    .editor
+                    .form
                     .as_mut()
-                    .and_then(|s| s.schedules.form.as_mut())
                     .filter(|f| f.uid.as_deref() == Some(uid.as_str()))
                 else {
                     return;
@@ -886,36 +1079,40 @@ impl Workspace {
 
     /// Adds a call of `skiff schedule` to the queue.
     fn sched_queue(&mut self, job: Job, cx: &mut Context<Self>) {
-        let Some(st) = self.settings.as_mut().map(|s| &mut s.schedules) else {
-            return;
-        };
-        st.queue.push_back(job);
+        let st = &mut self.ledger.editor;
+        st.queue.push_back((st.socket.clone(), job));
         self.pump_schedules(cx);
     }
 
     /// Runs the next call when none runs.
     fn pump_schedules(&mut self, cx: &mut Context<Self>) {
-        let job = {
-            let Some(st) = self.settings.as_mut().map(|s| &mut s.schedules) else {
-                return;
-            };
+        let (socket, job) = {
+            let st = &mut self.ledger.editor;
             if st.running {
                 return;
             }
-            let Some(job) = st.queue.pop_front() else {
+            let Some((socket, job)) = st.queue.pop_front() else {
                 return;
             };
             st.running = true;
-            job
+            if let Job::Edit { uid, field, .. } = &job {
+                st.saving = Some((uid.clone(), *field));
+            }
+            (socket, job)
         };
         // A run takes what the person last picked and typed on the schedule's page.
         if let Job::Act { uid, act } = &job
             && *act == Do::RunNow
-            && let Some(e) = self
-                .sched()
-                .and_then(|s| s.form.as_ref())
-                .filter(|f| f.uid.as_deref() == Some(uid.as_str()))
-                .and_then(|f| f.text_err.clone().or_else(|| f.target_err.clone()))
+            && let Some(e) = self.ledger.editor.draft(uid).and_then(|f| {
+                f.text_err
+                    .clone()
+                    .or_else(|| f.target_err.clone())
+                    .or_else(|| {
+                        f.target
+                            .as_ref()
+                            .and_then(|x| self.sched_faults(x).into_iter().next().map(|x| x.0))
+                    })
+            })
         {
             self.sched_job_done(job, Err(e), cx);
             return;
@@ -932,7 +1129,6 @@ impl Workspace {
             }
             Job::Add { args, .. } => (args.clone(), None),
         };
-        let socket = self.socket.clone();
         let all: Vec<SessionInfo> = self.screens.iter().map(|s| s.info.clone()).collect();
         let no_folder = self.sched_no_folder();
         self.bg(
@@ -951,71 +1147,92 @@ impl Workspace {
 
     /// A call ended: its line shows where the change was made, and the list is read again.
     fn sched_job_done(&mut self, job: Job, result: Result<(), String>, cx: &mut Context<Self>) {
-        let Some(st) = self.settings.as_mut().map(|s| &mut s.schedules) else {
-            return;
-        };
+        let st = &mut self.ledger.editor;
         st.running = false;
+        st.saving = None;
         match job {
             Job::Act { uid, act } => {
                 st.acting.retain(|u| *u != uid);
-                if act == Do::Rm
-                    && result.is_ok()
-                    && st
-                        .form
-                        .as_ref()
-                        .is_some_and(|f| f.uid.as_deref() == Some(uid.as_str()))
-                {
-                    st.form = None;
+                if act == Do::Rm && result.is_ok() {
+                    st.drafts.remove(&(st.socket.clone(), Some(uid.clone())));
                 }
+                st.failed_uid = Some(uid);
                 st.error = result.err();
             }
             Job::Edit {
                 uid, field, value, ..
             } => {
+                if field == Fld::Target && result.is_ok() && st.failed_uid.as_ref() == Some(&uid) {
+                    st.error = None;
+                }
+                let last = !st.pending(&Some(uid.clone()), field);
                 if let Some(f) = st
                     .form
                     .as_mut()
-                    .filter(|f| f.uid.as_deref() == Some(uid.as_str()))
+                    .filter(|f| f.uid.as_deref() == Some(&uid))
+                    .or_else(|| st.drafts.get_mut(&(st.socket.clone(), Some(uid.clone()))))
                 {
                     if result.is_ok() && field == Fld::Text {
+                        f.text_typed = !last || f.text.trim() != value;
                         f.saved_text = Some(value);
                     }
                     let line = result.err();
                     match field {
                         Fld::Name => f.name_err = line,
                         Fld::Cron => f.cron_err = line,
-                        Fld::Target => f.target_err = line,
+                        Fld::Target => {
+                            f.target_dirty = !last || line.is_some();
+                            f.target_err = line
+                        }
                         Fld::Text => f.text_err = line,
                     }
                 }
             }
             Job::Add { name, .. } => match result {
                 Ok(()) => {
+                    st.drafts.remove(&(st.socket.clone(), None));
                     if st.form.as_ref().is_some_and(|f| f.uid.is_none()) {
                         st.form = None;
                         st.made = Some(name);
                     }
                 }
                 Err(e) => {
-                    if let Some(f) = st.form.as_mut().filter(|f| f.uid.is_none()) {
+                    if let Some(f) = st
+                        .form
+                        .as_mut()
+                        .filter(|f| f.uid.is_none())
+                        .or_else(|| st.drafts.get_mut(&(st.socket.clone(), None)))
+                    {
                         f.making = false;
                         f.name_err = Some(e);
                     }
                 }
             },
         }
+        self.refresh_schedule_runs();
         self.load_schedules(cx);
         self.pump_schedules(cx);
     }
 
     /// Run now, Pause, Resume or Delete. One call runs for a schedule at a time.
     fn schedule_act(&mut self, uid: &str, act: Do, cx: &mut Context<Self>) {
-        let Some(st) = self.settings.as_mut().map(|s| &mut s.schedules) else {
+        if self.remote() {
             return;
-        };
+        }
+        let st = &mut self.ledger.editor;
         if st.acting.iter().any(|u| u == uid) {
             return;
         }
+        if !st
+            .list
+            .iter()
+            .any(|s| s.schedule.uid == uid && (act != Do::RunNow || !s.open))
+        {
+            return;
+        }
+        st.socket = self.socket.clone();
+        st.error = None;
+        st.failed_uid = None;
         st.acting.push(uid.to_owned());
         self.sched_queue(
             Job::Act {
@@ -1029,8 +1246,11 @@ impl Workspace {
     /// −: asks first.
     fn sched_ask_delete(&mut self, uid: &str) {
         let Some(name) = self
-            .sched()
-            .and_then(|st| st.list.iter().find(|s| s.schedule.uid == uid))
+            .ledger
+            .editor
+            .list
+            .iter()
+            .find(|s| s.schedule.uid == uid)
             .map(|s| s.schedule.name.clone())
         else {
             return;
@@ -1061,9 +1281,7 @@ impl Workspace {
 
     /// `targetFaults` with the lists on the page.
     fn sched_faults(&self, x: &Target) -> Vec<(String, bool)> {
-        let Some(st) = self.sched() else {
-            return Vec::new();
-        };
+        let st = &self.ledger.editor;
         target_faults(
             x,
             st.projects.as_deref(),
@@ -1162,7 +1380,7 @@ impl Workspace {
     /// A pick is a change of its own: it shows at once and saves at once. A
     /// target with a pick to go waits for it.
     fn sched_pick_target(&mut self, next: Target, cx: &mut Context<Self>) {
-        let Some(st) = self.sched() else { return };
+        let st = &self.ledger.editor;
         let Some(f) = &st.form else { return };
         let saved = f
             .uid
@@ -1179,7 +1397,7 @@ impl Workspace {
         let fault = self.sched_faults(&next).into_iter().next();
         let job = saved
             .filter(|_| fault.is_none())
-            .filter(|s| saved_target(s).as_ref() != Some(&next))
+            .filter(|s| st.pending(&f.uid, Fld::Target) || saved_target(s).as_ref() != Some(&next))
             .map(|s| {
                 (
                     s.schedule.uid.clone(),
@@ -1190,11 +1408,8 @@ impl Workspace {
                     ),
                 )
             });
-        if let Some(f) = self
-            .settings
-            .as_mut()
-            .and_then(|s| s.schedules.form.as_mut())
-        {
+        if let Some(f) = self.ledger.editor.form.as_mut() {
+            f.target_dirty = fault.is_some() || job.is_some();
             f.target = Some(next);
             f.target_err = None;
         }
@@ -1213,9 +1428,7 @@ impl Workspace {
 
     /// The other kind of target, with its last picks.
     fn sched_change_kind(&mut self, to_type: bool, cx: &mut Context<Self>) {
-        let Some(st) = self.settings.as_mut().map(|s| &mut s.schedules) else {
-            return;
-        };
+        let st = &mut self.ledger.editor;
         let saved = st
             .form
             .as_ref()
@@ -1253,18 +1466,19 @@ impl Workspace {
 
     /// A new When: the cron line shows at once and saves at once.
     fn sched_put_when(&mut self, next: When, cx: &mut Context<Self>) {
-        let Some(st) = self.settings.as_mut().map(|s| &mut s.schedules) else {
-            return;
-        };
+        let st = &mut self.ledger.editor;
         let Some(f) = st.form.as_mut() else { return };
         f.custom = next.is_custom();
         f.cron = next.cron();
         f.cron_err = None;
         let line = f.cron.clone();
-        let job = f.uid.clone().filter(|u| {
-            st.list
-                .iter()
-                .any(|s| &s.schedule.uid == u && s.schedule.cron != line)
+        let uid = f.uid.clone();
+        let job = uid.clone().filter(|u| {
+            st.pending(&uid, Fld::Cron)
+                || st
+                    .list
+                    .iter()
+                    .any(|s| &s.schedule.uid == u && s.schedule.cron != line)
         });
         self.input_drop(K_CRON);
         self.input_set(K_CRON, &line, false);
@@ -1283,17 +1497,27 @@ impl Workspace {
 
     /// A pick in a picker of the schedule's page, and the answer of the delete dialog.
     pub fn pick_schedules(&mut self, key: &str, value: &str, cx: &mut Context<Self>) {
+        if self.remote() || self.ledger.editor.making() {
+            return;
+        }
         let Some(what) = key.strip_prefix("set.schedules.") else {
             return;
         };
         match what {
+            "edit" => return self.show_series(Some(value.to_owned()), cx),
+            "delete" => return self.sched_ask_delete(value),
+            "run-now" => return self.schedule_act(value, Do::RunNow, cx),
+            "pause" => return self.schedule_act(value, Do::Pause, cx),
+            "resume" => return self.schedule_act(value, Do::Resume, cx),
             "rm" => return self.schedule_act(value, Do::Rm, cx),
             "kind" => return self.sched_change_kind(value == "type", cx),
             "owner" => return self.sched_pick_target(Target::Skipper(value.to_owned()), cx),
             "project" | "type" => {
                 let Some(Target::Type { project, kind }) = self
-                    .sched()
-                    .and_then(|s| s.form.as_ref())
+                    .ledger
+                    .editor
+                    .form
+                    .as_ref()
                     .and_then(|f| f.target.clone())
                 else {
                     return;
@@ -1314,9 +1538,7 @@ impl Workspace {
             _ => {}
         }
         let pc = self.project_color(None);
-        let Some(st) = self.settings.as_mut().map(|s| &mut s.schedules) else {
-            return;
-        };
+        let st = &mut self.ledger.editor;
         let c24 = st.clock24;
         let Some(f) = st.form.as_mut() else { return };
         let w = f.when();
@@ -1379,10 +1601,25 @@ impl Workspace {
     /// A field of the schedule's page gave up the keys: its text saves. A new
     /// schedule keeps it until Create.
     pub fn commit_schedules(&mut self, key: &str, text: &str, cx: &mut Context<Self>) {
-        let Some(st) = self.settings.as_mut().map(|s| &mut s.schedules) else {
+        if self.remote() || self.socket != self.ledger.editor.socket {
+            return;
+        }
+        let st = &mut self.ledger.editor;
+        let Some(form) = &st.form else {
             return;
         };
+        let field = match key {
+            K_NAME => Fld::Name,
+            K_CRON => Fld::Cron,
+            K_TEXT => Fld::Text,
+            _ => return,
+        };
+        // A second edit can undo a save that the list has not seen yet.
+        let pending = st.pending(&form.uid, field);
         let Some(f) = st.form.as_mut() else { return };
+        if f.making {
+            return;
+        }
         let saved = f
             .uid
             .as_ref()
@@ -1391,13 +1628,16 @@ impl Workspace {
         // The field shows the text as the page keeps it.
         let mut shows: Option<String> = None;
         match key {
+            K_TEXT if text == f.text && f.text_err.is_none() => return,
+            K_NAME if text == f.name && f.name_err.is_none() => return,
+            K_CRON if text == f.cron && f.cron_err.is_none() => return,
             K_NAME => {
                 // A name has no spaces: one that is typed is a "-".
                 let v = text.split_whitespace().collect::<Vec<_>>().join("-");
                 f.name = v.clone();
                 f.name_err = None;
                 if let Some(s) = saved
-                    && v != s.schedule.name
+                    && (pending || v != s.schedule.name)
                 {
                     if name_ok(&v) {
                         job = Some(Job::Edit {
@@ -1417,7 +1657,7 @@ impl Workspace {
                 f.cron = v.clone();
                 f.cron_err = None;
                 if let Some(s) = saved
-                    && v != s.schedule.cron
+                    && (pending || v != s.schedule.cron)
                 {
                     job = Some(Job::Edit {
                         uid: s.schedule.uid.clone(),
@@ -1429,10 +1669,12 @@ impl Workspace {
                 shows = Some(v);
             }
             K_TEXT => {
+                st.prompt_read += 1;
                 let v = text.trim().to_owned();
                 f.text = text.to_owned();
-                if f.saved_text.as_deref().map(str::trim) == Some(v.as_str()) {
+                if !pending && f.saved_text.as_deref().map(str::trim) == Some(v.as_str()) {
                     f.text_err = None;
+                    f.text_typed = false;
                 } else {
                     f.text_typed = true;
                     if let Some(s) = saved {
@@ -1460,10 +1702,10 @@ impl Workspace {
 
     /// Create: the schedule goes to skiffd with its task in the same call.
     fn make_schedule(&mut self, cx: &mut Context<Self>) {
-        let Some(f) = self.sched().and_then(|s| s.form.as_ref()) else {
+        let Some(f) = self.ledger.editor.form.as_ref() else {
             return;
         };
-        if f.uid.is_some() || f.making {
+        if f.uid.is_some() || f.making || f.text.trim().is_empty() {
             return;
         }
         let Some(target) = f.target.clone() else {
@@ -1479,11 +1721,7 @@ impl Workspace {
         let mut args = vec!["add".to_owned(), name.clone(), "--cron".to_owned(), line];
         args.extend(self.sched_target_flags(&target, false, false));
         args.push(format!("--text={text}\n"));
-        let Some(f) = self
-            .settings
-            .as_mut()
-            .and_then(|s| s.schedules.form.as_mut())
-        else {
+        let Some(f) = self.ledger.editor.form.as_mut() else {
             return;
         };
         if bad_name.is_some() {
@@ -1501,7 +1739,7 @@ impl Workspace {
 
     /// The count on the page's tab.
     pub fn count_schedules(&self) -> String {
-        self.sched().map_or(0, |s| s.list.len()).to_string()
+        self.ledger.editor.list.len().to_string()
     }
 
     // ---- The list ----
@@ -1557,13 +1795,21 @@ impl Workspace {
         cx: &Context<Self>,
         run: impl Fn(&mut Self, &mut Context<Self>) + 'static,
     ) -> AnyElement {
+        let run: Press = Rc::new(run);
+        let lit =
+            on && self.settings.is_none() && self.stop_on(self.ledger.editor.control(run.clone()));
         let run = on.then(|| {
             Self::press(cx, move |this, _, _, cx| {
                 run(this, cx);
                 cx.notify();
             })
         });
-        self.set_btn(id, word, kind, run, cx).into_any_element()
+        self.set_btn(id, word, kind, run, cx)
+            .when(self.settings.is_none() && self.ledger_width() < 310., |d| {
+                d.px(px(6.))
+            })
+            .when(lit, |d| d.border_1().border_color(rgb(self.tokens.text_3)))
+            .into_any_element()
     }
 
     /// Run now, and Pause or Resume, for a schedule.
@@ -1741,23 +1987,27 @@ impl Workspace {
         // The list opens under the picker, from its left edge.
         let place = Rc::new(Cell::new(Bounds::default()));
         let under = place.clone();
-        let run = Self::press(cx, move |this, _, _, cx| {
+        let face = (id == "owner")
+            .then(|| choices.iter().find(|c| c.on))
+            .flatten()
+            .map(|c| self.face((c.value != "grand").then_some(c.value.as_str()), 20.));
+        let pick: Press = Rc::new(move |this, cx| {
             let at = under.get().bottom_left();
-            if let Some(f) = this
-                .settings
-                .as_mut()
-                .and_then(|s| s.schedules.form.as_mut())
-            {
+            if let Some(f) = this.ledger.editor.form.as_mut() {
                 f.menu_at = Some(at);
             }
             let pc = this.project_color(None);
             this.ctx = Some(menu_of(title, &choices, at, pc));
             cx.notify();
         });
+        let lit = self.settings.is_none() && self.stop_on(self.ledger.editor.control(pick.clone()));
+        let run = Self::press(cx, move |this, _, _, cx| pick(this, cx));
         self.stop_btn(format!("sched-pk:{id}"), Some(run), (0., 6.), cx)
+            .when(lit, |d| d.border_1().border_color(rgb(t.text_3)))
             .role(gpui::Role::ComboBox)
             .accessibility_label(title)
             .min_h(px(28.))
+            .max_w_full()
             .flex_none()
             .gap(px(5.))
             .px(px(10.))
@@ -1773,7 +2023,8 @@ impl Workspace {
                     .absolute()
                     .size_full(),
             )
-            .child(shows)
+            .children(face)
+            .child(div().min_w_0().truncate().child(shows))
             .child(
                 svg()
                     .path(icons::path("pick"))
@@ -1845,6 +2096,9 @@ impl Workspace {
         let mut parts = Vec::new();
         match &w {
             When::Custom(_) => {
+                if self.settings.is_none() {
+                    self.ledger.editor.stop(Stop::Field(K_CRON));
+                }
                 let focused = self.input_focused(K_CRON);
                 let look = Look {
                     mono: true,
@@ -2124,32 +2378,73 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The page of one schedule: its head, then the name, When, the command, For and the task.
-    fn schedule_page(
-        &self,
-        f: &Form,
-        st: &State,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> Vec<AnyElement> {
-        let t = self.tokens;
+    /// List menus include Edit and the actions shown in the page bar.
+    pub(crate) fn schedule_menu(&mut self, uid: &str, at: Point<Pixels>, all: bool) {
+        let st = &self.ledger.editor;
+        let Some(s) = st.list.iter().find(|s| s.schedule.uid == uid) else {
+            return;
+        };
+        let busy = st.acting.iter().any(|u| u == uid);
+        let mut choices = Vec::new();
+        if all {
+            let mut run = choice("set.schedules.run-now", uid, "Run now", false);
+            run.off = busy || s.open;
+            choices.push(run);
+            let mut pause = if s.schedule.paused_at.is_some() {
+                choice("set.schedules.resume", uid, "Resume", false)
+            } else {
+                choice("set.schedules.pause", uid, "Pause", false)
+            };
+            pause.off = busy;
+            choices.push(pause);
+        }
+        if st.page().is_none() {
+            choices.push(choice("set.schedules.edit", uid, "Edit…", false));
+            self.ledger.lit = Some(format!("sc:{uid}"));
+        }
+        self.keys = crate::Keys::Ledger;
+        let mut menu = menu_of(&s.schedule.name, &choices, at, self.project_color(None));
+        if !choices.is_empty() {
+            menu.entries.push(Entry::Sep);
+        }
+        menu.entries.push(Entry::Item(Item {
+            icon: None,
+            glyph: false,
+            flip: false,
+            label: "Delete…".to_owned(),
+            hint: String::new(),
+            key: None,
+            danger: true,
+            disabled: busy,
+            act: Act::Pick("set.schedules.delete".to_owned(), uid.to_owned()),
+        }));
+        self.ctx = Some(menu);
+    }
+
+    pub(crate) fn schedule_bar(&self, cx: &Context<Self>) -> AnyElement {
+        let st = &self.ledger.editor;
+        let Some(f) = &st.form else {
+            return div().into_any_element();
+        };
         let s = f
             .uid
             .as_ref()
             .and_then(|u| st.list.iter().find(|s| &s.schedule.uid == u));
+        let panel = self.settings.is_none();
         // The head: the way back, then Create on a new schedule, else its actions.
-        let mut acts = vec![self.schedule_btn(
-            "sched-back".to_owned(),
-            "Back to the schedules",
-            Btn::Std,
-            !f.making,
-            cx,
-            |this, _| {
-                if let Some(s) = &mut this.settings {
-                    s.schedules.form = None;
-                }
-            },
-        )];
+        let mut acts = Vec::new();
+        if !panel {
+            acts.push(self.schedule_btn(
+                "sched-back".to_owned(),
+                "Back to the schedules",
+                Btn::Std,
+                !f.making,
+                cx,
+                |this, _| {
+                    this.park_schedule();
+                },
+            ));
+        }
         match s {
             Some(s) => acts.extend(self.schedule_acts(s, st, cx)),
             None if f.uid.is_none() => {
@@ -2170,9 +2465,66 @@ impl Workspace {
             }
             None => {}
         }
+        if !panel {
+            return self.set_head("Schedules", acts, cx);
+        }
+        if let Some(s) = s {
+            st.stop(Stop::More);
+            acts.push(self.series_more(&s.schedule.uid, false, cx));
+        }
+        let back = div()
+            .id("lg-back")
+            .flex()
+            .items_center()
+            .h(px(28.))
+            .px(px(6.))
+            .rounded(px(6.))
+            .text_size(px(12.))
+            .text_color(rgb(self.tokens.text_3))
+            .child(if self.ledger_width() < 310. {
+                "‹ Back"
+            } else {
+                "‹   Schedules"
+            })
+            .when(self.stop_on(Stop::Back), |d| {
+                d.border_1().border_color(rgb(self.tokens.text_3))
+            })
+            .when(!f.making, |d| {
+                d.cursor_pointer()
+                    .hover(|s| s.bg(self.tokens.hover()))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.back_series();
+                        cx.notify();
+                    }))
+            });
+        div()
+            .h(px(40.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_between()
+            .px(px(8.))
+            .child(back)
+            .child(div().flex().items_center().gap(px(6.)).children(acts))
+            .into_any_element()
+    }
+
+    pub(crate) fn schedule_body(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
+        let st = &self.ledger.editor;
+        let Some(f) = &st.form else {
+            return div().into_any_element();
+        };
+        let t = self.tokens;
+        let s = f
+            .uid
+            .as_ref()
+            .and_then(|u| st.list.iter().find(|s| &s.schedule.uid == u));
         let mut body = Vec::new();
 
         // The name.
+        if self.settings.is_none() {
+            st.stop(Stop::Field(K_NAME));
+        }
         let name_on = self.input_focused(K_NAME);
         let name_look = Look {
             mono: false,
@@ -2187,6 +2539,7 @@ impl Workspace {
                 .px(px(10.))
                 .py(px(4.))
                 .rounded(px(6.))
+                .mx(px(-10.))
                 .when(name_on || self.input_text(K_NAME).is_empty(), |d| {
                     d.bg(rgba_of(t.text, 0.06))
                 })
@@ -2205,6 +2558,30 @@ impl Workspace {
             body.push(self.schedule_err(e));
         }
 
+        if self.settings.is_none() {
+            let face = match &f.target {
+                Some(Target::Skipper(owner)) => {
+                    self.face((owner != "grand").then_some(owner.as_str()), 48.)
+                }
+                Some(Target::Type { project, .. }) => self.series_lead(None, Some(project)),
+                None => self.series_lead(None, s.and_then(target_project)),
+            };
+            if let Some(s) = s {
+                body.push(self.series_state(s));
+                if st.failed_uid.as_ref() == f.uid.as_ref()
+                    && let Some(e) = &st.error
+                {
+                    body.push(self.schedule_err(e));
+                }
+            }
+            let top = div()
+                .flex()
+                .items_center()
+                .gap(px(16.))
+                .child(face)
+                .child(div().flex_1().min_w_0().flex().flex_col().children(body));
+            body = vec![top.into_any_element()];
+        }
         // When.
         body.push(self.schedule_label("When"));
         body.push(self.sched_when_sentence(f, st.clock24, window, cx));
@@ -2291,6 +2668,9 @@ impl Workspace {
             body.push(self.schedule_label("Task"));
             // Never an empty field in place of a task that was not read: a save would replace it.
             if f.saved_text.is_some() || f.text_typed {
+                if self.settings.is_none() {
+                    st.stop(Stop::Field(K_TEXT));
+                }
                 let text_on = self.input_focused(K_TEXT);
                 let empty = self.input_text(K_TEXT).is_empty();
                 let text_look = Look {
@@ -2305,6 +2685,8 @@ impl Workspace {
                         .px(px(10.))
                         .py(px(8.))
                         .rounded(px(6.))
+                        .mx(px(-10.))
+                        .when(!empty, |d| d.mt(px(-8.)))
                         .when(empty, |d| d.min_h(px(132.)))
                         .when(text_on || empty, |d| d.bg(rgba_of(t.text, 0.06)))
                         .when(text_on, |d| {
@@ -2324,31 +2706,26 @@ impl Workspace {
             }
         }
 
-        vec![
-            self.set_head("Schedules", acts, cx),
-            // `.sp`: the page, 720px wide at most.
-            div()
-                .w_full()
-                .max_w(px(720.))
-                .flex_none()
-                .flex()
-                .flex_col()
-                .px(px(16.))
-                .py(px(12.))
-                .text_color(rgb(t.text_2))
-                .when(f.making, |d| d.opacity(0.6))
-                .children(body)
-                .into_any_element(),
-        ]
+        // `.sp`: the page, 720px wide at most.
+        div()
+            .w_full()
+            .max_w(px(720.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .px(px(16.))
+            .py(px(12.))
+            .text_color(rgb(t.text_2))
+            .when(f.making, |d| d.opacity(0.6))
+            .children(body)
+            .into_any_element()
     }
 
     /// The page: its head, then the schedules, or the page of the open schedule.
     pub fn page_schedules(&self, window: &Window, cx: &Context<Self>) -> Vec<AnyElement> {
-        let Some(st) = self.sched() else {
-            return vec![self.set_head("Schedules", Vec::new(), cx)];
-        };
-        if let Some(f) = &st.form {
-            return self.schedule_page(f, st, window, cx);
+        let st = &self.ledger.editor;
+        if st.form.is_some() {
+            return vec![self.schedule_bar(cx), self.schedule_body(window, cx)];
         }
         let mut acts = Vec::new();
         acts.push(self.schedule_btn(

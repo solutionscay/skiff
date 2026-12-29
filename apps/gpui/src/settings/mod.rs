@@ -10,7 +10,7 @@ mod hosts;
 pub mod kit;
 mod look;
 mod open_with;
-mod schedules;
+pub(crate) mod schedules;
 mod sessions;
 mod skippers;
 pub mod stops;
@@ -118,7 +118,7 @@ pub struct Settings {
     pub usage: usage::State,
     pub skippers: skippers::State,
     pub tasks: tasks::State,
-    pub schedules: schedules::State,
+    ledger_page: Option<Option<String>>,
     pub sessions: sessions::State,
     pub disk: disk::State,
     pub files: files::State,
@@ -146,7 +146,7 @@ impl Workspace {
                 usage: Default::default(),
                 skippers: Default::default(),
                 tasks: Default::default(),
-                schedules: Default::default(),
+                ledger_page: self.park_schedule(),
                 sessions: Default::default(),
                 disk: Default::default(),
                 files: Default::default(),
@@ -176,8 +176,12 @@ impl Workspace {
     /// Leaving a field saves it first, as a click on a tab does.
     pub fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.input_blur(window, cx);
-        if self.settings.take().is_some() {
+        if let Some(settings) = self.settings.take() {
+            self.park_schedule();
             self.inputs_clear("set.");
+            if let Some(uid) = settings.ledger_page {
+                self.open_schedule(uid, cx);
+            }
             self.keys = self.back.0.clone();
         }
     }
@@ -257,6 +261,9 @@ impl Workspace {
     /// A field of a page gave up the keys: Enter, Tab or a press elsewhere. `by_key`: by a key.
     pub fn settings_commit(&mut self, key: &str, text: &str, by_key: bool, cx: &mut Context<Self>) {
         if self.settings.is_none() {
+            if self.ledger_shown() && Tab::of_key(key) == Some(Tab::Schedules) {
+                self.commit_schedules(key, text, cx);
+            }
             return;
         }
         let _ = by_key;
@@ -281,7 +288,11 @@ impl Workspace {
 
     /// Escape in a field: the page puts the field's own text back.
     pub fn settings_cancel(&mut self, key: &str, cx: &mut Context<Self>) {
-        if let Some(tab) = Tab::of_key(key) {
+        if self.settings.is_none() && Tab::of_key(key) == Some(Tab::Schedules) {
+            let text = self.input_text(key).to_owned();
+            self.commit_schedules(key, &text, cx);
+            self.back_series();
+        } else if let Some(tab) = Tab::of_key(key) {
             self.open_tab(tab, true, cx);
         }
     }
@@ -300,6 +311,9 @@ impl Workspace {
     pub fn settings_pick(&mut self, key: &str, value: &str, cx: &mut Context<Self>) {
         // The Files dialog has the gallery's picks with Settings closed.
         if self.settings.is_none() && self.images.is_none() {
+            if self.ledger_shown() && Tab::of_key(key) == Some(Tab::Schedules) {
+                self.pick_schedules(key, value, cx);
+            }
             return;
         }
         if Tab::of_key(key).is_some_and(|tab| self.tab_away(tab)) {

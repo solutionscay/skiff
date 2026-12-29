@@ -1841,7 +1841,7 @@ impl Render for Workspace {
             None => area,
         };
         let area = self.peek_view(cx).unwrap_or(area);
-        let ledger = self.ledger_panel(cx);
+        let ledger = self.ledger_panel(window, cx);
         let covered = self.settings.is_some() && self.glass_level() > 0;
         let bar = chrome && self.menu_now == "menu-bar";
         let info = self.info_view(window, cx);

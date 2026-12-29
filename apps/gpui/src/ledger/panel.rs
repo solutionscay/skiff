@@ -41,7 +41,7 @@ const TURN: f32 = std::f32::consts::FRAC_PI_2;
 
 impl Workspace {
     /// The control has the keys: Tab went to it.
-    fn stop_on(&self, stop: Stop) -> bool {
+    pub(crate) fn stop_on(&self, stop: Stop) -> bool {
         self.keys == Keys::Ledger && self.ledger.stop == Some(stop)
     }
 
@@ -345,6 +345,7 @@ impl Workspace {
             }
             Mark::State(name) => {
                 let (icon, color) = match *name {
+                    "failed" => ("failed", t.error_text),
                     "working" => ("working", t.working),
                     "needs" => ("bell", t.waiting),
                     "done" => ("flag", t.text_3),
@@ -458,7 +459,16 @@ impl Workspace {
                     .when(!l.need, |d| d.min_w(px(28.)).max_w(px(140.)))
                     .truncate()
                     .text_size(px(11.))
-                    .text_color(rgb(if l.need { t.waiting_text } else { t.text_dim }))
+                    .when(self.ledger.tab == Tab::Schedules, |d| {
+                        d.font_family("JetBrains Mono")
+                    })
+                    .text_color(rgb(if matches!(l.mark, Mark::State("failed")) {
+                        t.error_text
+                    } else if l.need {
+                        t.waiting_text
+                    } else {
+                        t.text_dim
+                    }))
                     .child(l.label.clone()),
             );
         }
@@ -502,7 +512,9 @@ impl Workspace {
                     },
                 )));
             }
-            None if l.count.is_none() => row = row.child(div().w(px(20.)).flex_none()),
+            None if l.count.is_none() && self.ledger.tab == Tab::Tasks => {
+                row = row.child(div().w(px(20.)).flex_none())
+            }
             None => {}
         }
         // The count was pressed: a tint over the row that goes out.
@@ -535,30 +547,13 @@ impl Workspace {
         }
     }
 
-    /// A schedule in the Schedules tab: 80px, the face of the Skipper that
-    /// gets the task, then the name, when it runs and its state.
-    fn schedule_line(&self, s: &skiff_client::schedule::Summary, cx: &Context<Self>) -> AnyElement {
+    pub(crate) fn series_lead(&self, owner: Option<&str>, project: Option<&str>) -> AnyElement {
         let t = self.tokens;
-        let key = format!("sc:{}", s.schedule.uid);
-        let lit = self.keys == Keys::Ledger
-            && self.ledger.stop.is_none()
-            && self.ledger.lit.as_deref() == Some(key.as_str());
-        let paused = s.schedule.paused_at.is_some();
-        // A Skipper gets the task: its face. Else the project's letters, or a prompt sign.
-        let owner = s
-            .schedule
-            .owner
-            .as_deref()
-            .filter(|_| s.schedule.target.as_deref() == Some("skipper"));
-        let face = match owner {
+        match owner {
             Some(super::GRAND) => self.face(None, 48.),
             Some(scope) => self.face(Some(scope), 48.),
             None => {
-                let p = s
-                    .schedule
-                    .project
-                    .as_deref()
-                    .and_then(|n| self.projects.iter().find(|p| p.name == n));
+                let p = project.and_then(|n| self.projects.iter().find(|p| p.name == n));
                 let pc = self.project_color(p);
                 let tile = div()
                     .size(px(40.))
@@ -589,22 +584,128 @@ impl Workspace {
                     })
                     .into_any_element()
             }
-        };
-        let (state, color) = if paused {
-            ("Paused".to_owned(), t.text_dim)
-        } else if s.open {
-            ("Running".to_owned(), t.working)
+        }
+    }
+
+    pub(crate) fn series_state(&self, s: &skiff_client::schedule::Summary) -> AnyElement {
+        let t = self.tokens;
+        let next = s
+            .schedule
+            .next_at
+            .as_deref()
+            .and_then(super::series::countdown)
+            .or_else(|| s.next.clone());
+        let (state, color, icon) = if s.schedule.paused_at.is_some() {
+            ("Paused".to_owned(), t.text_dim, "pause")
+        } else if s.last == Some("running") {
+            ("Running".to_owned(), t.working, "working")
+        } else if s.last == Some("failed") {
+            (
+                next.map_or_else(|| "Failed".to_owned(), |at| format!("Failed · next {at}")),
+                t.error_text,
+                "failed",
+            )
         } else {
-            match (&s.next, s.last) {
-                (Some(next), Some("failed")) => (format!("Failed · next {next}"), t.error_text),
-                (Some(next), _) => (format!("Next {next}"), t.text_3),
-                (None, Some(last)) => (last.to_owned(), t.text_3),
-                (None, None) => (String::new(), t.text_3),
-            }
+            (
+                next.map(|at| format!("Next {at}")).unwrap_or_default(),
+                t.text_3,
+                if s.last == Some("succeeded") {
+                    "ok"
+                } else {
+                    "none"
+                },
+            )
         };
+        let mark = match icon {
+            "none" => div()
+                .size(px(8.))
+                .mx(px(2.))
+                .rounded_full()
+                .border_1()
+                .border_color(rgb(color))
+                .into_any_element(),
+            "pause" => div()
+                .mx(px(4.))
+                .w(px(5.))
+                .h(px(9.))
+                .border_l_2()
+                .border_r_2()
+                .border_color(rgb(color))
+                .into_any_element(),
+            icon => svg()
+                .path(icons::path(icon))
+                .size(px(12.))
+                .flex_none()
+                .text_color(rgb(color))
+                .into_any_element(),
+        };
+        let line = div()
+            .id(SharedString::from(format!(
+                "schedule-state:{}",
+                s.schedule.uid
+            )))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .text_size(px(if self.ledger.editor.page().is_some() {
+                13.
+            } else {
+                12.
+            }))
+            .line_height(px(18.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(color))
+            .child(mark)
+            .child(div().truncate().child(state));
+        let at = s
+            .schedule
+            .next_at
+            .as_deref()
+            .filter(|_| s.schedule.paused_at.is_none())
+            .and_then(|at| crate::settings::schedules::date_time(at, !crate::timeset::hour12()));
+        line.when_some(at, |d, at| self.tip(d, at))
+            .into_any_element()
+    }
+
+    pub(crate) fn series_more(&self, uid: &str, all: bool, cx: &Context<Self>) -> AnyElement {
+        let id = uid.to_owned();
+        self.icon_btn(
+            format!("lg-more:{id}"),
+            "more",
+            "Schedule menu",
+            16.,
+            (24., 24.),
+        )
+        .when(!all && self.stop_on(Stop::More), |d| {
+            d.border_1().border_color(rgb(self.tokens.text_3))
+        })
+        .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
+            cx.stop_propagation();
+            this.schedule_menu(&id, e.position(), all);
+            cx.notify();
+        }))
+        .into_any_element()
+    }
+
+    /// A schedule in the Schedules tab: 80px, the face of the Skipper that
+    /// gets the task, then the name, when it runs and its state.
+    fn schedule_line(&self, s: &skiff_client::schedule::Summary, cx: &Context<Self>) -> AnyElement {
+        let t = self.tokens;
+        let key = format!("sc:{}", s.schedule.uid);
+        let lit = self.keys == Keys::Ledger
+            && self.ledger.stop.is_none()
+            && self.ledger.lit.as_deref() == Some(key.as_str());
+        let paused = s.schedule.paused_at.is_some();
+        // A Skipper gets the task: its face. Else the project's letters, or a prompt sign.
+        let owner = (s.schedule.target.as_deref() == Some("skipper"))
+            .then(|| s.schedule.owner.as_deref().unwrap_or(super::GRAND));
+        let face = self.series_lead(owner, s.schedule.project.as_deref());
+        let uid = s.schedule.uid.clone();
+        let menu = uid.clone();
         let dim = |c: u32| if paused { t.text_dim } else { c };
         let mut row = div()
             .id(SharedString::from(format!("lg:{key}")))
+            .group("schedule-row")
             .h(px(80.))
             .flex_none()
             .flex()
@@ -649,24 +750,31 @@ impl Workspace {
                         .text_size(px(13.))
                         .line_height(px(18.))
                         .text_color(rgb(dim(if lit { t.text_2 } else { t.text_3 })))
-                        .child(s.when.clone()),
+                        .child(crate::settings::schedules::when_words(
+                            &s.schedule.cron,
+                            &s.when,
+                            !crate::timeset::hour12(),
+                        )),
                 )
-                .child(
-                    div()
-                        .truncate()
-                        .text_size(px(12.))
-                        .line_height(px(18.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(color))
-                        .child(state),
-                ),
+                .child(self.series_state(s)),
         )
-        .on_click(cx.listener(|this, _, window, cx| {
-            this.run(
-                crate::ui::Act::SettingsTab(crate::settings::Tab::Schedules),
-                window,
-                cx,
-            );
+        .child(
+            div()
+                .when(!lit, |d| {
+                    d.invisible().group_hover("schedule-row", |s| s.visible())
+                })
+                .child(self.series_more(&uid, true, cx)),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
+                this.schedule_menu(&menu, e.position, true);
+                cx.stop_propagation();
+                cx.notify();
+            }),
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.show_series(Some(uid.clone()), cx);
             cx.notify();
         }))
         .into_any_element()
@@ -701,7 +809,7 @@ impl Workspace {
 
     /// The panel at the right of the Skipper's pane, or its rail. `None`
     /// while no Skipper's view is on screen.
-    pub fn ledger_panel(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    pub fn ledger_panel(&self, window: &gpui::Window, cx: &Context<Self>) -> Option<AnyElement> {
         if !self.ledger_shown() {
             return None;
         }
@@ -713,15 +821,58 @@ impl Workspace {
         let child = self.split_pair().map(|(_, child)| child);
         // Each row with its key, and where its top is in the list.
         let mut tops: Vec<(String, f32)> = Vec::new();
+        let bar = if self.ledger.tab == Tab::Schedules && self.ledger.editor.page().is_some() {
+            self.ledger.editor.begin_controls();
+            Some(self.schedule_bar(cx))
+        } else {
+            None
+        };
         let mut keyed: Vec<(Option<String>, AnyElement)> = Vec::new();
         if self.ledger.tab == Tab::Schedules {
-            for (i, s) in self.shown_schedules().into_iter().enumerate() {
-                let key = format!("sc:{}", s.schedule.uid);
-                tops.push((key.clone(), 80. * i as f32));
-                keyed.push((Some(key), self.schedule_line(s, cx)));
-            }
-            if let Some(e) = &self.ledger.schedule_error {
+            let st = &self.ledger.editor;
+            if let Some(e) = st.read_error.as_ref().or(self.ledger.error.as_ref()) {
                 keyed.push((None, self.ledger_note(e)));
+            }
+            if let Some(page) = st.page() {
+                keyed.push((None, self.schedule_body(window, cx)));
+                if page.is_some() {
+                    keyed.push((None, self.ledger_sec("Runs", false)));
+                    let lines = self.series_lines();
+                    if lines.is_empty() {
+                        keyed.push((None, self.ledger_note("No runs yet.")));
+                    }
+                    for l in lines {
+                        keyed.push((None, self.ledger_line(&l, child.as_deref(), false, cx)));
+                    }
+                }
+            } else {
+                let list = self.shown_schedules();
+                if list.is_empty() && st.read_error.is_none() {
+                    keyed.push((None, self.ledger_note("No schedules.")));
+                }
+                for (i, s) in list.into_iter().enumerate() {
+                    let key = format!("sc:{}", s.schedule.uid);
+                    tops.push((key.clone(), 80. * i as f32));
+                    let mut row = div()
+                        .flex_none()
+                        .flex()
+                        .flex_col()
+                        .child(self.schedule_line(s, cx));
+                    if let Some(e) = st.failure(&s.schedule.uid) {
+                        row = row.child(
+                            div()
+                                .pl(px(70.))
+                                .pr(px(16.))
+                                .pt(px(6.))
+                                .pb(px(12.))
+                                .text_size(px(12.))
+                                .line_height(px(16.))
+                                .text_color(rgb(t.error_text))
+                                .child(e.to_owned()),
+                        );
+                    }
+                    keyed.push((Some(key), row.into_any_element()));
+                }
             }
         } else {
             let mut y = 0.;
@@ -825,6 +976,7 @@ impl Workspace {
                 .border_l_1()
                 .border_color(rgb(t.rule_strong))
                 .child(self.ledger_head(&view, cx))
+                .children(bar)
                 .child(
                     div()
                         .relative()

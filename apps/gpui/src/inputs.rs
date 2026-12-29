@@ -192,7 +192,7 @@ impl Workspace {
                 let (kit, events) = if slot.multiline {
                     let e = cx.new(|cx| {
                         TextareaState::new(window, cx)
-                            .soft_wrap(false)
+                            .soft_wrap(key == crate::settings::schedules::K_TEXT)
                             .auto_grow(1, 1000)
                             .context_menu(false)
                     });
@@ -484,6 +484,10 @@ impl Workspace {
         match key {
             "enter" if !multiline => self.input_commit(&name, true, window, cx),
             "escape" => self.input_cancel(&name, window, cx),
+            "tab" if !paged && name.starts_with("set.schedules.") => {
+                self.input_commit(&name, true, window, cx);
+                self.series_tab_from(&name, m.shift);
+            }
             // In Settings, Tab and Shift+Tab go to the next or previous
             // stop of the page, and Up and Down leave a one-line field for
             // the control over or under it.
@@ -591,7 +595,7 @@ impl Workspace {
             .id(SharedString::from(format!("input:{key}")))
             .flex_1()
             .min_w_0()
-            .h(px(height))
+            .when(key != crate::settings::schedules::K_TEXT, |d| d.h(px(height)))
             .overflow_hidden()
             .text_size(px(look.size))
             .line_height(px(look.line_height()))
