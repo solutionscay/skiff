@@ -46,7 +46,7 @@ impl Screen {
     /// key per wheel event once the accumulated motion reaches a row.
     pub fn scroll(&mut self, event: &ScrollEvent, selecting: bool) -> Option<Vec<u8>> {
         let mode = *self.term.mode();
-        let mouse = mode.intersects(TermMode::MOUSE_MODE);
+        let mouse = self.protocol.mouse >= 1000;
         let arrows = mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL);
         let local = self.exited || selecting || event.modifiers.shift || !(mouse || arrows);
         let lines = self.pane_wheel.lines(event, self.line(), local);
@@ -89,7 +89,7 @@ impl Screen {
     }
 
     pub fn tracking(&self) -> bool {
-        !self.exited && self.term.mode().intersects(TermMode::MOUSE_MODE)
+        !self.exited && self.protocol.mouse != 0
     }
 
     /// Button codes 32..35 are motion. Suppress repeated moves within a cell.
@@ -100,15 +100,12 @@ impl Screen {
         code: u8,
         release: bool,
     ) -> Option<Vec<u8>> {
-        let mode = *self.term.mode();
-        if !self.tracking() || (mods.shift && !release) {
+        let mode = self.protocol.mouse;
+        if !self.tracking() || (mode == 9 && (release || code >= 32)) {
             return None;
         }
         let motion = (32..=35).contains(&code);
-        if motion
-            && !(mode.contains(TermMode::MOUSE_MOTION)
-                || (code != 35 && mode.contains(TermMode::MOUSE_DRAG)))
-        {
+        if motion && !(mode == 1003 || (mode == 1002 && code != 35)) {
             return None;
         }
         // Reports use viewport coordinates, even over blank cells or history.
@@ -117,13 +114,31 @@ impl Screen {
         let row = ((p.y / px(self.line())) as usize + self.origin.1)
             .min(self.term.screen_lines() - 1)
             + 1;
-        let mut button = code | (u8::from(mods.alt) << 3) | (u8::from(mods.control) << 4);
+        let (col, row) = if self.protocol.encoding == 1016 {
+            let w = f32::from(self.cell);
+            let h = self.line();
+            let pixel = |p: gpui::Pixels, offset: usize, unit: f32, limit: usize| {
+                (f32::from(p).max(0.) + offset as f32 * unit).min(limit as f32 * unit - 1.) as usize
+            };
+            (
+                pixel(p.x, self.origin.0, w, self.term.columns()),
+                pixel(p.y, self.origin.1, h, self.term.screen_lines()),
+            )
+        } else {
+            (col, row)
+        };
+        let mut button = code;
+        if mode != 9 {
+            button |= (u8::from(mods.shift) << 2)
+                | (u8::from(mods.alt) << 3)
+                | (u8::from(mods.control) << 4);
+        }
         let cell = (button, col, row);
         if motion && self.last_motion == Some(cell) {
             return None;
         }
         self.last_motion = motion.then_some(cell);
-        if mode.contains(TermMode::SGR_MOUSE) {
+        if self.protocol.encoding != 0 {
             let end = if release { 'm' } else { 'M' };
             return Some(format!("\x1b[<{button};{col};{row}{end}").into_bytes());
         }
@@ -132,16 +147,7 @@ impl Screen {
         }
         let mut bytes = vec![0x1b, b'[', b'M', button + 32];
         for value in [col + 32, row + 32] {
-            if mode.contains(TermMode::UTF8_MOUSE) && value <= 2047 {
-                let mut buf = [0; 2];
-                bytes.extend_from_slice(
-                    char::from_u32(value as u32)?
-                        .encode_utf8(&mut buf)
-                        .as_bytes(),
-                );
-            } else {
-                bytes.push(u8::try_from(value).ok()?);
-            }
+            bytes.push(u8::try_from(value).ok()?);
         }
         Some(bytes)
     }

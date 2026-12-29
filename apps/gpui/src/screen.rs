@@ -1,3 +1,4 @@
+mod protocol;
 mod scroll;
 
 use alacritty_terminal::{
@@ -71,6 +72,8 @@ pub struct Screen {
     pub info: SessionInfo,
     pub term: Term<Replies>,
     parser: Processor,
+    framing: alacritty_terminal::vte::Parser,
+    protocol: protocol::Protocol,
     pub bounds: Bounds<Pixels>,
     pub caret: Bounds<Pixels>,
     pub requested: Option<GridSize>,
@@ -249,6 +252,8 @@ impl Screen {
             term: Term::new(terminal_config(), &size, replies.clone()),
             replies,
             parser: Processor::new(),
+            framing: Default::default(),
+            protocol: Default::default(),
             bounds: Default::default(),
             caret: Default::default(),
             requested: None,
@@ -314,7 +319,7 @@ impl Screen {
         self.requested = None;
         let size = GridSize(self.info.cols, self.info.rows).usable();
         if !self.exited && self.term_size() != (size.0, size.1) {
-            self.term.resize(size);
+            self.resize_grid(size);
         }
     }
 
@@ -346,20 +351,54 @@ impl Screen {
             .unwrap_or_else(|| crate::icons::agent_kind(i).to_owned())
     }
 
-    pub fn feed(&mut self, data: &[u8], snapshot: Option<GridSize>) {
+    pub(crate) fn resize_grid(&mut self, size: GridSize) {
+        if self.term_size() != (size.0, size.1) {
+            self.protocol.resize(size.1);
+        }
+        self.term.resize(size);
+    }
+
+    pub fn feed(&mut self, mut data: &[u8], snapshot: Option<GridSize>) {
         self.cursor_visible = true;
-        if snapshot.is_some() {
+        if let Some(size) = snapshot {
             self.pane_wheel = Default::default();
             self.extra_back = 0;
+            self.last_motion = None;
+            self.framing = Default::default();
+            self.protocol = Default::default();
+            self.protocol.resize(size.usable().1);
+            self.framing.advance(&mut self.protocol, data);
+            self.protocol.status = None;
+            feed(
+                &mut self.term,
+                &mut self.parser,
+                &self.replies,
+                self.requested,
+                data,
+                snapshot,
+            );
+            self.protocol.resize(self.term_size().1);
+            return;
         }
-        feed(
-            &mut self.term,
-            &mut self.parser,
-            &self.replies,
-            self.requested,
-            data,
-            snapshot,
-        );
+        self.protocol.rows = self.term_size().1;
+        while !data.is_empty() {
+            // Feed through each DECRQSS before reading its cursor and margins.
+            let n = self
+                .framing
+                .advance_until_terminated(&mut self.protocol, data);
+            self.parser.advance(&mut self.term, &data[..n]);
+            data = &data[n..];
+            if let Some(query) = self.protocol.status.take() {
+                let style = self.term.cursor_style();
+                let code = match style.shape {
+                    CursorShape::Beam => 6,
+                    CursorShape::Underline => 4,
+                    _ => 2,
+                } - u8::from(style.blinking);
+                self.replies
+                    .send_event(Event::PtyWrite(self.protocol.response(&query, code)));
+            }
+        }
     }
 
     /// Snapshot replay clears all requests. Never answer a clipboard read.

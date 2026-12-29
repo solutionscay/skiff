@@ -270,7 +270,7 @@ impl Screen {
             .try_send(Command::Resize(self.info.id.clone(), size.0, size.1))
             .is_ok()
         {
-            self.term.resize(size);
+            self.resize_grid(size);
             self.pending_sizes.push_back(size);
             self.requested = Some(size);
         }
