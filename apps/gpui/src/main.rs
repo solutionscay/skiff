@@ -772,24 +772,36 @@ impl Workspace {
             return self.tool_removed(id);
         }
         let Some(i) = self.find(id) else { return };
+        let picked = self.multi_row(id);
         self.tree_selection.remove(id);
         self.screens.remove(i);
         if self.active.as_deref() == Some(id) {
             // Stay in the group when it still has panes, else the next session.
-            let next = self
-                .shown_group()
-                .and_then(|g| {
-                    g.layout
-                        .sessions()
-                        .into_iter()
-                        .find(|s| s != id && self.find(s).is_some())
-                })
-                .or_else(|| {
-                    self.screens
-                        .get(i.min(self.screens.len().saturating_sub(1)))
-                        .map(|s| s.info.id.clone())
-                });
-            self.active = next;
+            let pane = self.shown_group().and_then(|g| {
+                g.layout
+                    .sessions()
+                    .into_iter()
+                    .find(|s| self.find(s).is_some())
+            });
+            // A multi-selection can leave the tree cursor on a different session.
+            // Give the surviving pane the keys and keep the other picks.
+            if picked
+                && self.keys == Keys::Tree
+                && !self.peek_on()
+                && self
+                    .current
+                    .as_deref()
+                    .is_some_and(|row| row.starts_with("session:"))
+                && let Some(next) = &pane
+            {
+                self.current = Some(format!("session:{next}"));
+                self.keys = Keys::Terminal;
+            }
+            self.active = pane.or_else(|| {
+                self.screens
+                    .get(i.min(self.screens.len().saturating_sub(1)))
+                    .map(|s| s.info.id.clone())
+            });
         }
         if self.current.as_deref() == Some(&format!("session:{id}")) {
             self.current = self.active.as_ref().map(|a| format!("session:{a}"));

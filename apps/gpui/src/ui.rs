@@ -768,12 +768,16 @@ impl Workspace {
             let Some(p) = self.projects.iter().find(|p| p.name == name) else {
                 return;
             };
-            return self.open_ctx(
+            self.open_ctx(
                 p.name.clone(),
                 self.project_close_entries(name),
                 self.tree_selection.project_menu_at.get().unwrap_or(at),
                 self.project_color(Some(p)),
             );
+            if let Some(menu) = &mut self.ctx {
+                menu.state.terminal_on_escape = true;
+            }
+            return;
         }
         if let Some(gid) = row.strip_prefix("group:") {
             let Some(g) = self.connection.groups.iter().find(|g| g.id == gid).cloned() else {

@@ -35,6 +35,8 @@ const REST: Duration = Duration::from_millis(120);
 /// What an open menu keeps between frames.
 #[derive(Default)]
 pub(crate) struct State {
+    /// Delete or Backspace on a project returns the keys to the pane on Escape.
+    pub(super) terminal_on_escape: bool,
     scroll: ScrollHandle,
     /// Where the menu shows, after the window's edges moved it.
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -67,6 +69,7 @@ impl CtxMenu {
             query: self.query.clone(),
             parent: self.parent.as_ref().map(|p| Box::new(p.copy())),
             state: State {
+                terminal_on_escape: self.state.terminal_on_escape,
                 scroll: self.state.scroll.clone(),
                 bounds: self.state.bounds.clone(),
                 shown: self.state.shown.clone(),
@@ -343,9 +346,14 @@ impl Workspace {
         let fly = menu.parent.is_some();
         let n = menu.lit;
         match key {
-            // A flyout closes to its menu. A menu closes, and the keys stay where they were.
             "escape" | "left" if fly => self.menu_pop(1),
-            "escape" => self.ctx = None,
+            "escape" => {
+                let terminal = menu.state.terminal_on_escape;
+                self.ctx = None;
+                if terminal && self.active_index().is_some() && !self.peek_on() {
+                    self.keys = crate::Keys::Terminal;
+                }
+            }
             "right" => {
                 if let Some((_, true)) = lit {
                     self.menu_fly(n, true, window, cx);
