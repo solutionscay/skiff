@@ -372,14 +372,7 @@ impl Workspace {
         } else if m.control && !m.alt && key == "<" {
             // Ctrl+Shift+comma, when Shift changes the key's character.
             self.open_settings(cx);
-        } else if let Some(n) = project_digit(&key).filter(|_| {
-            // Shift can change the digit's character and leave the Shift flag off.
-            if cfg!(target_os = "macos") && self.skippers_view {
-                m.platform && m.alt && !m.shift
-            } else {
-                !m.alt && (shortcut || m.control && "!@#$%^&*(".contains(key.as_str()))
-            }
-        }) {
+        } else if let Some(n) = project_digit(&key, m) {
             if self.skippers_view {
                 self.pick_skipper(n, cx);
             } else {
@@ -688,13 +681,20 @@ impl Workspace {
     }
 }
 
-/// The digit of Ctrl+Shift+1 to 9, also when Shift changes the key's character.
-fn project_digit(key: &str) -> Option<usize> {
-    let c = key.chars().next().filter(|_| key.chars().count() == 1)?;
-    "123456789"
-        .find(c)
-        .or_else(|| "!@#$%^&*(".find(c))
-        .map(|i| i + 1)
+/// The tree, Skippers list and Mission control share the same number keys.
+/// GPUI can consume Shift when a digit becomes a symbol on Linux.
+pub(crate) fn project_digit(key: &str, m: gpui::Modifiers) -> Option<usize> {
+    let c = key.chars().next().filter(|_| key.len() == 1)?;
+    let shifted = "!@#$%^&*(".find(c);
+    let pressed = if cfg!(target_os = "macos") {
+        m.platform && m.alt && !m.shift && !m.control
+    } else {
+        m.control && !m.alt && !m.platform && (m.shift || shifted.is_some())
+    };
+    if !pressed {
+        return None;
+    }
+    "123456789".find(c).or(shifted).map(|i| i + 1)
 }
 
 impl Workspace {

@@ -1827,7 +1827,7 @@ impl Workspace {
     }
 
     /// The number keys here: the Skipper card with that number, as a click on it.
-    fn pick_skipper(&mut self, n: usize, cx: &mut Context<Self>) {
+    fn pick_mission_skipper(&mut self, n: usize, cx: &mut Context<Self>) {
         let board = &self.mission.board;
         let Some(key) = n.checked_sub(1).and_then(|i| board.numbered.get(i)).cloned() else {
             return;
@@ -1980,13 +1980,8 @@ impl Workspace {
         let in_search = self.input_focus.as_deref() == Some(FIELD);
         let has_text = !self.input_text(FIELD).is_empty();
         // The number keys: the Skipper card with that number.
-        if shortcut
-            && !m.alt
-            && let Some(n) = key.chars().next().and_then(|c| {
-                "123456789".find(c).or_else(|| "!@#$%^&*(".find(c)).filter(|_| key.chars().count() == 1)
-            })
-        {
-            self.pick_skipper(n + 1, cx);
+        if let Some(n) = crate::input::project_digit(key, m) {
+            self.pick_mission_skipper(n, cx);
             return true;
         }
         let action = if shortcut { Self::mission_action(key, m.alt) } else { None };
