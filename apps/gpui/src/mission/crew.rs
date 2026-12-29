@@ -8,7 +8,8 @@
 use gpui::{
     AnyElement, Bounds, Context, FontWeight, IndentAdjustment, LineFragment, MouseButton,
     MouseDownEvent, MouseMoveEvent, PathBuilder, ScrollEvent, SharedString, TextRun, Window,
-    canvas, div, fill, font, img, point, prelude::*, px, rgb, size, svg,
+    base::{Button, Tab, Tabs},
+    canvas, div, fill, font, img, phi, point, prelude::*, px, rgb, size, svg,
 };
 use skiff_core::session::{SessionInfo, SessionState};
 
@@ -985,8 +986,11 @@ impl Workspace {
                 .map(|&i| self.card_name(&self.screens[i].info))
                 .unwrap_or_default();
             let target = id.clone();
-            let tick = div()
-                .id(SharedString::from(format!("mission-tick:{id}")))
+            let tick = Button::new(SharedString::from(format!("mission-tick:{id}")))
+                .focusable(false)
+                .accessibility_label(format!("{name} waits"))
+                .line_height(phi())
+                .justify_start()
                 .absolute()
                 .left(px(at.x))
                 .top(px(at.y))
@@ -1026,8 +1030,10 @@ impl Workspace {
     fn zoom_bar(&self, cx: &Context<Self>) -> AnyElement {
         let t = self.tokens;
         let button = |id: &'static str, text: &'static str, tip: &'static str, cx: &Context<Self>| {
-            let d = div()
-                .id(id)
+            let d = Button::new(id)
+                .focusable(false)
+                .accessibility_label(tip)
+                .line_height(phi())
                 .w(px(28.))
                 .h(px(24.))
                 .flex()
@@ -1089,8 +1095,9 @@ impl Workspace {
             .as_deref()
             .and_then(|id| m.sess.get(id))
             .map(|&i| &self.screens[i].info);
-        let fold = div()
-            .id("mission-fold")
+        let fold = Button::new("mission-fold")
+            .focusable(false)
+            .accessibility_label("Fold the panel")
             .ml_auto()
             .size(px(20.))
             .flex()
@@ -1404,14 +1411,14 @@ impl Workspace {
             );
             let icon = std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Svg, source.into_bytes()));
             let width = text_w(window, word, 13., FontWeight::SEMIBOLD, false).ceil() + 42.;
-            div()
-                .id(id)
+            Tab::new(id)
+                .selected(on)
+                .accessibility_label(word)
                 .group(id)
                 .h_full()
                 .flex_none()
-                .flex()
-                .items_center()
                 .px(px(2.))
+                .line_height(phi())
                 .cursor_pointer()
                 .child(
                     div()
@@ -1481,7 +1488,8 @@ impl Workspace {
             .gap(px(10.))
             .child(field)
             .child(
-                div()
+                Tabs::new("mission-views")
+                    .tab_stop(false)
                     .flex_none()
                     .flex()
                     .items_center()

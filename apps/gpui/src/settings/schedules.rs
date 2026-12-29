@@ -9,8 +9,8 @@ use std::{
 
 use gpui::{
     AnyElement, Bounds, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Pixels, Point, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
-    rgb, svg,
+    Pixels, Point, Styled, Window, base::Button, div, phi,
+    prelude::FluentBuilder, px, rgb, svg,
 };
 use skiff_client::{
     ledger,
@@ -2472,10 +2472,11 @@ impl Workspace {
             st.stop(Stop::More);
             acts.push(self.series_more(&s.schedule.uid, false, cx));
         }
-        let back = div()
-            .id("lg-back")
-            .flex()
-            .items_center()
+        let back = Button::new("lg-back")
+            .focusable(false)
+            .accessibility_label("Back to Schedules")
+            .disabled(f.making)
+            .line_height(phi())
             .h(px(28.))
             .px(px(6.))
             .rounded(px(6.))
@@ -2489,14 +2490,12 @@ impl Workspace {
             .when(self.stop_on(Stop::Back), |d| {
                 d.border_1().border_color(rgb(self.tokens.text_3))
             })
-            .when(!f.making, |d| {
-                d.cursor_pointer()
-                    .hover(|s| s.bg(self.tokens.hover()))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.back_series();
-                        cx.notify();
-                    }))
-            });
+            .when(!f.making, |d| d.cursor_pointer())
+            .hover(|s| s.bg(self.tokens.hover()))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.back_series();
+                cx.notify();
+            }));
         div()
             .h(px(40.))
             .flex_none()

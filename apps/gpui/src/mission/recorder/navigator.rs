@@ -10,7 +10,8 @@ use crate::{
 use gpui::{
     AnyElement, Bounds, Context, CursorStyle, DispatchPhase, FontWeight, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, SharedString, Window,
-    canvas, div, prelude::*, px, rgb, svg,
+    base::Button,
+    canvas, div, phi, prelude::*, px, rgb, svg,
 };
 
 const SPANS: [f64; 4] = [6. * HOUR, DAY, 7. * DAY, f64::INFINITY];
@@ -396,21 +397,20 @@ impl Workspace {
             } else {
                 t.text_3
             };
-            let d = div()
-                .id(SharedString::from(format!("rec-{name}")))
+            let d = Button::new(SharedString::from(format!("rec-{name}")))
+                .focusable(false)
+                .accessibility_label(name.clone())
+                .disabled(!enabled)
+                .line_height(phi())
                 .flex_none()
                 .h_full()
-                .flex()
-                .items_center()
                 .px(px(2.))
-                .when(enabled, |d| {
-                    d.cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.input_focus = None;
-                            this.mission.rec.act(action);
-                            cx.notify();
-                        }))
-                })
+                .when(enabled, |d| d.cursor_pointer())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.input_focus = None;
+                    this.mission.rec.act(action);
+                    cx.notify();
+                }))
                 .child(
                     div()
                         .id("fill")

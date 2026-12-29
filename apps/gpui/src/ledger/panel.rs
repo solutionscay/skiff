@@ -6,7 +6,7 @@ use gpui::{
     Animation, AnimationExt, AnyElement, Context, Div, FontWeight, InteractiveElement, IntoElement,
     MouseButton, ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled,
     Transformation,
-    base::{Tab as KitTab, Tabs},
+    base::{Button, Tab as KitTab, Tabs},
     div, phi,
     prelude::FluentBuilder,
     px, rgb, svg,
@@ -46,7 +46,7 @@ impl Workspace {
     }
 
     /// The fold chevron: it points right in the open panel and left on the rail.
-    fn fold_button(&self, cx: &Context<Self>) -> Stateful<Div> {
+    fn fold_button(&self, cx: &Context<Self>) -> Button {
         let t = self.tokens;
         let folded = self.ledger_railed();
         let what = if folded {
@@ -60,8 +60,9 @@ impl Workspace {
         } else {
             format!("{what} ({key})")
         };
-        let button = div()
-            .id("lg-fold")
+        let button = Button::new("lg-fold")
+            .focusable(false)
+            .accessibility_label(what)
             .w(px(RAIL))
             .h(px(40.))
             .flex_none()
@@ -97,8 +98,10 @@ impl Workspace {
         } else {
             format!("{need} ledger tasks need you")
         };
-        let count = div()
-            .id("lg-rail-need")
+        let count = Button::new("lg-rail-need")
+            .focusable(false)
+            .accessibility_label(words.clone())
+            .line_height(phi())
             .w_full()
             .mt(px(8.))
             .py(px(4.))
@@ -234,8 +237,9 @@ impl Workspace {
             } else {
                 format!("Only {name} work shows. Show all work.")
             };
-            let button = div()
-                .id("lg-scope")
+            let button = Button::new("lg-scope")
+                .focusable(false)
+                .line_height(phi())
                 .h(px(24.))
                 .px(px(8.))
                 .flex_none()
@@ -266,8 +270,9 @@ impl Workspace {
                 format!("{need} need you")
             };
             // Beside "+" the count stands alone, with its dot.
-            let button = div()
-                .id("lg-need")
+            let button = Button::new("lg-need")
+                .focusable(false)
+                .line_height(phi())
                 .h(px(28.))
                 .flex_none()
                 .flex()
@@ -1036,8 +1041,10 @@ impl Workspace {
         } else {
             t.text_3
         };
-        let button = div()
-            .id(SharedString::from(format!("head-split:{id}")))
+        let button = Button::new(SharedString::from(format!("head-split:{id}")))
+            .focusable(false)
+            .accessibility_label("Children in a split")
+            .line_height(phi())
             .group("head-split")
             .h_full()
             .flex_none()
@@ -1085,8 +1092,9 @@ impl Workspace {
         }
         let t = self.tokens;
         let own = id.to_owned();
-        let button = div()
-            .id(SharedString::from(format!("head-pick:{id}")))
+        let button = Button::new(SharedString::from(format!("head-pick:{id}")))
+            .focusable(false)
+            .accessibility_label("Children")
             .h_full()
             .flex_none()
             .ml(px(-6.))
