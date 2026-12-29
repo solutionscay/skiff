@@ -65,6 +65,7 @@ pub enum Placement {
 }
 
 pub enum Update {
+    ResizeFailed(String, crate::GridSize),
     Admiral(
         Arc<skiff_client::host::HostConnection>,
         Result<String, String>,
@@ -524,7 +525,15 @@ async fn run(
                 });
                 Ok(())
             }
-            Command::Resize(id, cols, rows) => client.resize(&id, cols, rows).await,
+            Command::Resize(id, cols, rows) => {
+                let result = client.resize(&id, cols, rows).await;
+                if result.is_err() {
+                    let _ = tx
+                        .send(Update::ResizeFailed(id, crate::GridSize(cols, rows)))
+                        .await;
+                }
+                result
+            }
             Command::Create(spec, split) => open(&client, &tx, &followed, *spec, split).await,
             Command::Seen(id) => client.seen(&id).await,
             Command::Peek(spec, preview) => {

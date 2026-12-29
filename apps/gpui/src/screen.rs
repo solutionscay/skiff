@@ -48,7 +48,7 @@ impl Dimensions for GridSize {
 }
 
 /// Keep replies with the grid that received the query. Snapshots are replay,
-/// so only fresh output from the foreground client can answer a program.
+/// so only fresh output from the reply owner can answer a program.
 #[derive(Clone, Default)]
 pub struct Replies(std::rc::Rc<std::cell::RefCell<Vec<Event>>>);
 
@@ -74,6 +74,10 @@ pub struct Screen {
     pub bounds: Bounds<Pixels>,
     pub caret: Bounds<Pixels>,
     pub requested: Option<GridSize>,
+    pub pending_sizes: std::collections::VecDeque<GridSize>,
+    pub yielded: Option<GridSize>,
+    pub retry_resize: bool,
+    pub cursor_visible: bool,
     pub exited: bool,
     last_motion: Option<(u8, usize, usize)>,
     pane_wheel: scroll::Wheel,
@@ -229,18 +233,28 @@ fn follow(first: usize, cursor: usize, room: usize, total: usize) -> usize {
         .min(total.saturating_sub(room))
 }
 
+fn terminal_config() -> alacritty_terminal::term::Config {
+    let mut config = alacritty_terminal::term::Config::default();
+    config.default_cursor_style.blinking = true;
+    config
+}
+
 impl Screen {
     pub fn new(info: SessionInfo) -> Self {
         let size = GridSize(info.cols, info.rows).usable();
         let replies = Replies::default();
         Self {
             info,
-            term: Term::new(Default::default(), &size, replies.clone()),
+            term: Term::new(terminal_config(), &size, replies.clone()),
             replies,
             parser: Processor::new(),
             bounds: Default::default(),
             caret: Default::default(),
             requested: None,
+            pending_sizes: Default::default(),
+            yielded: None,
+            retry_resize: false,
+            cursor_visible: true,
             exited: false,
             last_motion: None,
             pane_wheel: Default::default(),
@@ -295,6 +309,7 @@ impl Screen {
 
     /// Follow the daemon while another window owns the PTY.
     pub fn follow_size(&mut self) {
+        self.pending_sizes.clear();
         self.requested = None;
         let size = GridSize(self.info.cols, self.info.rows).usable();
         if !self.exited && self.term_size() != (size.0, size.1) {
@@ -331,6 +346,7 @@ impl Screen {
     }
 
     pub fn feed(&mut self, data: &[u8], snapshot: Option<GridSize>) {
+        self.cursor_visible = true;
         if snapshot.is_some() {
             self.pane_wheel = Default::default();
             self.extra_back = 0;
@@ -448,6 +464,7 @@ impl Screen {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let visible = self.cursor_visible || !self.term.cursor_style().blinking;
         let (width, text_px) = (self.cell, self.px);
         // With a fixed grid the pane wraps the lines itself. A full-screen program keeps the grid.
         let flow = self
@@ -551,9 +568,12 @@ impl Screen {
                 fg = ink;
                 bg = crate::theme::mix(ground, FOUND, if selected { 0.4 } else { 0.2 });
             }
-            let cursor = active && item.point == content.cursor.point;
-            if cursor {
+            let at_cursor = active && item.point == content.cursor.point;
+            if at_cursor {
                 self.caret = rect;
+            }
+            let cursor = at_cursor && visible;
+            if cursor {
                 if matches!(
                     content.cursor.shape,
                     CursorShape::Block | CursorShape::HollowBlock
@@ -593,9 +613,12 @@ impl Screen {
                     rgb(colors.cursor),
                 ));
             }
-            if flags.intersects(Flags::ALL_UNDERLINES)
-                || (cursor && content.cursor.shape == CursorShape::Underline)
-            {
+            if cursor && content.cursor.shape == CursorShape::Underline {
+                window.paint_quad(fill(
+                    Bounds::new(origin + point(px(0.), height - px(2.)), size(w, px(2.))),
+                    rgb(colors.cursor),
+                ));
+            } else if flags.intersects(Flags::ALL_UNDERLINES) {
                 window.paint_quad(fill(
                     Bounds::new(origin + point(px(0.), height - px(2.)), size(w, px(1.))),
                     rgb(fg),
@@ -822,7 +845,7 @@ fn feed(
         let size = size.usable();
         replies.0.borrow_mut().clear();
         *parser = Processor::new();
-        *term = Term::new(Default::default(), &size, replies.clone());
+        *term = Term::new(terminal_config(), &size, replies.clone());
     }
     parser.advance(term, data);
     if snapshot.is_some() {

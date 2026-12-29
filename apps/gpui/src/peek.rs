@@ -1166,17 +1166,9 @@ impl Workspace {
                             ((bounds.size.height / px(screen.line())) as u16).max(1),
                         );
                         this.peek_grid = (grid.0, grid.1);
-                        let screen = &mut this.tools[i];
-                        if !screen.exited && screen.requested != Some(grid) {
-                            screen.term.resize(grid);
-                            screen.requested = Some(grid);
-                            let _ = this.connection.commands.try_send(Command::Resize(
-                                screen.info.id.clone(),
-                                grid.0,
-                                grid.1,
-                            ));
-                        }
-                        let typing = this.keys == Keys::Peek;
+                        let owner = this.owns_grid(&id);
+                        this.tools[i].fit_grid(grid, owner, &this.connection.commands);
+                        let typing = this.focused_terminal(&id);
                         this.tools[i].paint(typing, &face, &colors, window, cx);
                     });
                 },

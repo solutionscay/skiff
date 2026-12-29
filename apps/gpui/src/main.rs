@@ -30,6 +30,7 @@ mod settings;
 mod side;
 mod slider;
 mod store;
+mod terminal;
 mod theme;
 mod theme_cards;
 mod theme_picker;
@@ -71,6 +72,7 @@ pub enum Keys {
 }
 
 pub struct Workspace {
+    terminals: terminal::Terminals,
     foreground: bool,
     connection: Connection,
     screens: Vec<Screen>,
@@ -333,16 +335,29 @@ impl Workspace {
             this.foreground = window.is_window_active();
             if this.foreground {
                 // Reclaim the visible grids once, even when their bounds did not change.
-                for screen in &mut this.screens {
+                for screen in this.screens.iter_mut().chain(&mut this.tools) {
+                    screen.yielded = None;
                     screen.requested = None;
                 }
             } else {
                 this.bar = None;
-                for screen in &mut this.screens {
+                for screen in this.screens.iter_mut().chain(&mut this.tools) {
                     screen.follow_size();
                 }
             }
+            this.sync_terminals(window, cx);
             cx.notify();
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(600))
+                    .await;
+                if this.update(cx, |view, cx| view.blink(cx)).is_err() {
+                    break;
+                }
+            }
         })
         .detach();
         // The open workspace's file: read again when something else changed it.
@@ -418,6 +433,7 @@ impl Workspace {
         orphans.retain(|_, (session, _)| tools.iter().any(|s| s.info.id == *session));
         let active = screens.first().map(|s| s.info.id.clone());
         Self {
+            terminals: Default::default(),
             foreground: window.is_window_active(),
             connection,
             current: active.as_ref().map(|id| format!("session:{id}")),
@@ -678,7 +694,7 @@ impl Workspace {
                 Some(i) => {
                     let s = &mut self.tools[i];
                     s.exited = info.state == SessionState::Done;
-                    s.info = info;
+                    s.observe_size(info);
                 }
                 None => {
                     // Left by an app run that is gone: a tool has no screen, so it ends.
@@ -704,10 +720,7 @@ impl Workspace {
                 let ended = self.screens[i].info.state != info.state;
                 let s = &mut self.screens[i];
                 s.exited = info.state == SessionState::Done;
-                s.info = info;
-                if !self.foreground {
-                    s.follow_size();
-                }
+                s.observe_size(info);
                 if ended {
                     self.changes_reload();
                 }
@@ -746,6 +759,38 @@ impl Workspace {
 
     fn apply(&mut self, update: Update, cx: &mut Context<Self>) {
         match update {
+            Update::ResizeFailed(id, size) => {
+                if let Some(s) = self
+                    .screens
+                    .iter_mut()
+                    .chain(&mut self.tools)
+                    .find(|s| s.info.id == id)
+                    && s.requested == Some(size)
+                {
+                    s.follow_size();
+                    s.retry_resize = true;
+                    let route = self.hosts.generation;
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(500))
+                            .await;
+                        let _ = this.update(cx, |v, cx| {
+                            v.with_host(route, |v| {
+                                if let Some(s) = v
+                                    .screens
+                                    .iter_mut()
+                                    .chain(&mut v.tools)
+                                    .find(|s| s.info.id == id)
+                                {
+                                    s.retry_resize = false;
+                                    cx.notify();
+                                }
+                            });
+                        });
+                    })
+                    .detach();
+                }
+            }
             Update::Admiral(source, result) => {
                 if self.connection.same_data(&Some(source)) {
                     self.admiral_wanted = false;
@@ -1060,6 +1105,7 @@ impl Workspace {
     }
 
     fn answer_terminal(&mut self, id: &str) {
+        let answer = self.owns_reply(id);
         let Some(screen) = self
             .find(id)
             .map(|i| &self.screens[i])
@@ -1067,15 +1113,6 @@ impl Workspace {
         else {
             return;
         };
-        let answer = !self.hosts.background
-            && !self.hosts.down
-            && self.foreground
-            && if screen.info.peek {
-                self.shown_tool()
-                    .is_some_and(|i| self.tools[i].info.id == id)
-            } else {
-                self.painted(id)
-            };
         let data = screen.take_replies(self.term_colors(&screen.info), answer);
         if !data.is_empty()
             && let Err(e) = self.connection.client.input_now(

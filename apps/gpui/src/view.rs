@@ -397,6 +397,8 @@ impl Workspace {
                     let width = fonts
                         .ch_advance(fonts.resolve_font(&face), px(size))
                         .unwrap_or(px(size * 0.6));
+                    let owner = this.owns_grid(&surface_id);
+                    let typing = this.focused_terminal(&surface_id);
                     let screen = &mut this.screens[i];
                     screen.bounds = bounds;
                     screen.px = size;
@@ -421,26 +423,11 @@ impl Workspace {
                         screen.info.unread = false;
                         cx.notify();
                     }
-                    screen.fit = (!foreground || screen.exited).then_some(size);
-                    if foreground && !screen.exited && screen.requested != Some(size) {
-                        screen.term.resize(size);
-                        screen.requested = Some(size);
-                        let _ = this.connection.commands.try_send(Command::Resize(
-                            screen.info.id.clone(),
-                            size.0,
-                            size.1,
-                        ));
-                    }
+                    screen.fit_grid(size, owner, &this.connection.commands);
                     let colors = colors.clone();
                     let screen = &mut this.screens[i];
                     screen.glass = glass;
-                    screen.paint(
-                        active && this.keys == Keys::Terminal,
-                        &face,
-                        &colors,
-                        window,
-                        cx,
-                    );
+                    screen.paint(typing, &face, &colors, window, cx);
                     if active && !this.marked.is_empty() {
                         let text = this.marked.clone();
                         let run = TextRun {
@@ -1639,6 +1626,7 @@ impl Render for Workspace {
         self.settle_theme();
         self.glass_settle(window, cx);
         self.sync_preview(cx);
+        self.sync_terminals(window, cx);
         self.workspace_sync();
         self.window_settle(window);
         self.bar_settle();
