@@ -102,8 +102,17 @@ pub async fn connect(
     socket: PathBuf,
     inventory: PathBuf,
     live: bool,
+    owner: String,
 ) -> Result<(Connection, Receiver<Update>)> {
     let client = Arc::new(Client::connect(&socket).await?);
+    // The connection names this client: its peek tools stay its own, and no
+    // other app ends them as strays. Live mode starts none.
+    if !live {
+        let named = skiff_core::protocol::Request::PeekOwner { owner };
+        if let Err(e) = client.request(named).await {
+            eprintln!("peek owner: {e:#}");
+        }
+    }
     let mut sessions = client.list_sessions().await?;
     sessions.retain(|s| s.state != SessionState::Done);
     let groups = client.list_groups().await?;

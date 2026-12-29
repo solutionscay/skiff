@@ -154,6 +154,11 @@ pub struct Workspace {
     peek_owner: String,
     /// File tools kept running off screen while another row is current, by request.
     parked: HashMap<String, peek::Tool>,
+    /// File tools of this client's last run that still run, by request: the
+    /// session and the program. Their row shows them again.
+    orphans: HashMap<String, (String, String)>,
+    /// What `peek_tools` in the store holds, so it is written only on a change.
+    peek_saved: std::cell::RefCell<String>,
     /// Apps let go from the peek. Their session goes when they exit.
     released: HashSet<String>,
     /// What each row of the tree previews, as the rows last drew.
@@ -313,6 +318,8 @@ impl Workspace {
             .drain(..)
             .map(Screen::new)
             .partition(|s| s.info.peek);
+        let mut orphans = peek::stored_tools();
+        orphans.retain(|_, (session, _)| tools.iter().any(|s| s.info.id == *session));
         let active = screens.first().map(|s| s.info.id.clone());
         Self {
             connection,
@@ -373,13 +380,9 @@ impl Workspace {
             peek_gen: 0,
             peek_row: None,
             peek_grid: (120, 40),
-            peek_owner: format!(
-                "gpui-{}-{:x}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_nanos())
-            ),
+            peek_owner: peek::owner_id(),
+            orphans,
+            peek_saved: Default::default(),
             released: HashSet::new(),
             parked: HashMap::new(),
             previews: Default::default(),
@@ -543,7 +546,8 @@ impl Workspace {
                     // skiffd names the owner only while it lives: with no
                     // name, any app may clean up.
                     let stray = info.peek_owner.is_none()
-                        && (info.interactive || info.state == SessionState::Done);
+                        && (info.interactive || info.state == SessionState::Done)
+                        && !self.orphans.values().any(|(session, _)| *session == id);
                     self.tools.push(Screen::new(info));
                     if stray && !self.live() {
                         self.send(Command::Kill(vec![id.clone()]));
@@ -1316,6 +1320,7 @@ fn main() -> anyhow::Result<()> {
         launch.socket.clone(),
         launch.inventory.clone(),
         live,
+        peek::owner_id(),
     ))?;
     Application::new()
         .with_assets(icons::Assets)

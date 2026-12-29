@@ -1687,6 +1687,7 @@ impl Render for Workspace {
         self.settle_modes();
         self.settle_theme();
         self.sync_preview(cx);
+        self.peek_save();
         let t = self.tokens;
         let chrome = !self.modes_on();
         if !chrome && self.keys == Keys::Tree {

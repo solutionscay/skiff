@@ -125,6 +125,33 @@ struct Launch {
     render: bool,
 }
 
+/// This client's id on the peek sessions it starts. It is the same in each
+/// run, so the tools of the last run are still its own.
+pub fn owner_id() -> String {
+    if let Some(id) = crate::store::get("peek_owner") {
+        return id;
+    }
+    let id = format!(
+        "gpui-{}-{:x}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    );
+    crate::store::set("peek_owner", Some(&id));
+    id
+}
+
+/// The file tools the last run left running: request to session and program.
+pub fn stored_tools() -> std::collections::HashMap<String, (String, String)> {
+    crate::store::get("peek_tools")
+        .and_then(|text| serde_json::from_str::<Vec<[String; 3]>>(&text).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|[session, request, program]| (request, (session, program)))
+        .collect()
+}
+
 fn shell(script: &str, cwd: &Path, kind: &str) -> Launch {
     Launch {
         command: "/bin/sh".into(),
@@ -462,6 +489,29 @@ impl Workspace {
         }
     }
 
+    /// Keeps what the next run needs to show its tools again: the editor on
+    /// screen, the parked ones, and the last run's not shown yet.
+    pub fn peek_save(&self) {
+        let open = self
+            .peek
+            .as_ref()
+            .and_then(|p| p.tool.as_ref())
+            .filter(|t| t.kind == "file" && t.interactive && !t.exited && !t.render);
+        let mut kept: Vec<[String; 3]> = open
+            .into_iter()
+            .chain(self.parked.values())
+            .filter_map(|t| Some([t.session.clone()?, t.request.clone(), t.program.clone()]))
+            .collect();
+        kept.extend(self.orphans.iter().map(|(request, (session, program))| {
+            [session.clone(), request.clone(), program.clone()]
+        }));
+        kept.sort();
+        let text = serde_json::to_string(&kept).unwrap_or_default();
+        if self.peek_saved.replace(text.clone()) != text {
+            crate::store::set("peek_tools", (!kept.is_empty()).then_some(text.as_str()));
+        }
+    }
+
     /// The parked tool of a session, by its request.
     fn parked_of(&self, id: &str) -> Option<String> {
         self.parked
@@ -619,6 +669,31 @@ impl Workspace {
             }
             return;
         }
+        // So does a tool the last run of this client left running.
+        if let Some((session, program)) = self.orphans.remove(&request) {
+            let runs = self
+                .tool_screen(&session)
+                .is_some_and(|i| !self.tools[i].exited);
+            if runs {
+                if let Some(p) = &mut self.peek {
+                    p.tool = Some(Tool {
+                        request,
+                        session: Some(session),
+                        kind,
+                        title,
+                        dir,
+                        program,
+                        render: false,
+                        shown: true,
+                        exited: false,
+                        interactive: true,
+                        got: true,
+                        gone: false,
+                    });
+                }
+                return;
+            }
+        }
         let (cols, rows) = self.peek_grid;
         let spec = SessionSpec {
             label: launch.program.clone(),
@@ -731,8 +806,17 @@ impl Workspace {
         if !ours {
             // A parked tool that ended goes. So does an app let go, and a stray.
             let parked = self.parked_of(id);
+            let orphan = self
+                .orphans
+                .iter()
+                .find(|(_, (session, _))| session == id)
+                .map(|(request, _)| request.clone());
+            if ended && let Some(request) = &orphan {
+                self.orphans.remove(request);
+            }
             if ended
                 && (parked.is_some()
+                    || orphan.is_some()
                     || self.released.remove(id)
                     || self.tools[i].info.peek_owner.is_none())
             {
