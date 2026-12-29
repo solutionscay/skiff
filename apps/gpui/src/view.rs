@@ -30,7 +30,12 @@ impl Workspace {
                         return;
                     }
                     this.mouse_capture = None;
-                    if button == MouseButton::Left {
+                    let paste = cfg!(target_os = "linux")
+                        && button == MouseButton::Middle
+                        && this.pointer_screen(&id).is_some_and(|s| {
+                            s.bounds.contains(&e.position) && (!s.tracking() || e.modifiers.shift)
+                        });
+                    if button == MouseButton::Left || paste {
                         if tool {
                             this.keys = Keys::Peek;
                         } else {
@@ -41,6 +46,10 @@ impl Workspace {
                         }
                         window.focus(&this.focus, cx);
                         cx.notify();
+                        #[cfg(target_os = "linux")]
+                        if paste {
+                            return this.paste_primary(cx);
+                        }
                     }
                     let Some(screen) = this.pointer_screen(&id) else {
                         return;
@@ -67,6 +76,8 @@ impl Workspace {
                             _ => SelectionType::Simple,
                         };
                         screen.term.selection = Some(Selection::new(ty, p, side));
+                        #[cfg(target_os = "linux")]
+                        screen.publish_selection(cx);
                         this.dragging = Some(id.clone());
                     }
                 }),
@@ -1985,24 +1996,19 @@ impl Render for Workspace {
                     }
                     this.mouse_capture = None;
                 }
-                // A drag over the peek's command selects its text.
                 if e.dragging()
-                    && let Some(i) = this.dragging.as_deref().and_then(|id| this.tool_screen(id))
+                    && let Some(id) = this.dragging.clone()
+                    && let Some(s) = this.pointer_screen(&id)
                 {
-                    let s = &mut this.tools[i];
                     let (p, side) = s.hit(e.position);
                     if let Some(selection) = &mut s.term.selection {
-                        selection.update(p, side)
-                    }
-                    return cx.notify();
-                }
-                if e.dragging()
-                    && let Some(i) = this.dragging.as_deref().and_then(|id| this.find(id))
-                {
-                    let s = &mut this.screens[i];
-                    let (p, side) = s.hit(e.position);
-                    if let Some(selection) = &mut s.term.selection {
-                        selection.update(p, side)
+                        let previous = selection.clone();
+                        selection.update(p, side);
+                        if *selection == previous {
+                            return;
+                        }
+                        #[cfg(target_os = "linux")]
+                        s.publish_selection(cx);
                     }
                     cx.notify();
                 }

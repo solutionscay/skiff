@@ -978,7 +978,7 @@ impl Workspace {
 
     /// The text selected in the command on screen.
     pub fn peek_selection(&self) -> Option<String> {
-        self.tools[self.shown_tool()?].term.selection_to_string()
+        self.tools[self.shown_tool()?].selected_text()
     }
 
     /// The wheel over the command, as a terminal takes it: a program that

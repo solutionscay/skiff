@@ -95,7 +95,9 @@ impl Workspace {
             crate::keys::Pressed::Free => {
                 let over = self.terminal_covered();
                 if !over && self.keys == Keys::Terminal {
-                    self.terminal_key(&e.keystroke, cx);
+                    if !self.terminal_key(&e.keystroke, cx) {
+                        return;
+                    }
                     cx.notify();
                 } else if !over && self.keys == Keys::Peek {
                     self.peek_key(&e.keystroke.key, &e.keystroke, cx);
@@ -279,8 +281,10 @@ impl Workspace {
         true
     }
 
-    fn terminal_key(&mut self, k: &Keystroke, cx: &mut Context<Self>) {
-        let Some(i) = self.active_index() else { return };
+    fn terminal_key(&mut self, k: &Keystroke, cx: &mut Context<Self>) -> bool {
+        let Some(i) = self.active_index() else {
+            return true;
+        };
         // terminalRuntime.ts overrides xterm only in panes. Peek keeps ^H.
         if k.key == "backspace"
             && k.modifiers.control
@@ -289,15 +293,20 @@ impl Workspace {
             && !k.modifiers.platform
         {
             self.type_bytes(vec![0x17], false, cx);
-            return;
+            return true;
         }
         if page(&mut self.screens[i], k) {
-            return;
+            return true;
         }
         let app_cursor = self.screens[i].term.mode().contains(TermMode::APP_CURSOR);
-        if let Some(bytes) = encode(k, app_cursor) {
-            self.type_bytes(bytes, false, cx);
-        }
+        let Some(bytes) = encode(k, app_cursor) else {
+            // X11 calls replace_text_in_range only if keydown propagates.
+            // Keep unbound control chords out of the text input handler.
+            let m = k.modifiers;
+            return m.control || m.alt || m.platform;
+        };
+        self.type_bytes(bytes, false, cx);
+        true
     }
 
     /// A key with nothing open over the window.
@@ -352,7 +361,9 @@ impl Workspace {
                 (true, "left" | "right" | "up" | "down") => self.focus_beside(&key),
                 // The side panel's two views: the tree and the Skippers list.
                 (true, "s") => self.skippers_view = !self.skippers_view,
-                _ if self.keys == Keys::Terminal => self.terminal_key(k, cx),
+                _ if self.keys == Keys::Terminal => {
+                    self.terminal_key(k, cx);
+                }
                 _ if self.keys == Keys::Peek => {
                     self.peek_key(&key, k, cx);
                 }
@@ -381,7 +392,11 @@ impl Workspace {
                         return;
                     }
                 }
-                Keys::Terminal => self.terminal_key(k, cx),
+                Keys::Terminal => {
+                    if !self.terminal_key(k, cx) {
+                        return;
+                    }
+                }
             }
         }
         cx.notify();
@@ -692,7 +707,8 @@ impl Workspace {
             "c" => {
                 if let Some(text) = self
                     .active_index()
-                    .and_then(|i| self.screens[i].term.selection_to_string())
+                    .and_then(|i| self.screens[i].selected_text())
+                    .filter(|text| !text.is_empty())
                 {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                 }

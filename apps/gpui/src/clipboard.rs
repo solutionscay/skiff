@@ -1,6 +1,11 @@
-//! A clipboard image follows the same cache and Host upload path as Files.
+//! Terminal selections and paste. Images follow the Files upload path.
+use alacritty_terminal::{
+    index::Column,
+    selection::SelectionType,
+    term::cell::{Flags, LineLength},
+};
 use anyhow::{Result, ensure};
-use gpui::{ClipboardEntry, Context};
+use gpui::{ClipboardEntry, ClipboardItem, Context};
 use skiff_client::{
     cache::{self, Who},
     host::{HostConnection, data},
@@ -11,17 +16,60 @@ use std::{io::Cursor, sync::Arc};
 
 use crate::{Keys, Workspace, input::clean_paste};
 
-impl Workspace {
-    pub(crate) fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
-        if self.hosts.down
-            || self.hosts.background
-            || !self.connection.matches_clipboard_route(self.remote())
-        {
-            return;
+impl crate::Screen {
+    pub(crate) fn selected_text(&self) -> Option<String> {
+        let selection = self.term.selection.as_ref()?;
+        let mut text = self.term.selection_to_string()?;
+        let range = selection.to_range(&self.term)?;
+        let grid = self.term.grid();
+        let cursor = grid.cursor.point;
+        // Alacritty trims all trailing spaces. On the live line the cursor
+        // marks the end of a prompt, including its selected trailing spaces.
+        if range.end.line == cursor.line && !range.is_block {
+            let row = &grid[cursor.line];
+            let mut len = row.line_length().0;
+            if len > 0 && len < cursor.column.0 {
+                if row[Column(len - 1)].flags.contains(Flags::WIDE_CHAR) {
+                    len += 1;
+                }
+                let start = if range.start.line == cursor.line {
+                    len.max(range.start.column.0)
+                } else {
+                    len
+                };
+                let end = cursor.column.0.min(range.end.column.0 + 1);
+                let at = text.len() - usize::from(selection.ty == SelectionType::Lines);
+                text.insert_str(at, &" ".repeat(end.saturating_sub(start)));
+            }
         }
-        let Some(item) = cx.read_from_clipboard() else {
-            return;
-        };
+        Some(text.replace('\u{a0}', " "))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn publish_selection(&self, cx: &mut gpui::App) {
+        if let Some(text) = self.selected_text().filter(|text| !text.is_empty()) {
+            cx.write_to_primary(ClipboardItem::new_string(text));
+        }
+    }
+}
+
+impl Workspace {
+    fn can_paste(&self) -> bool {
+        !self.hosts.down
+            && !self.hosts.background
+            && self.connection.matches_clipboard_route(self.remote())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn paste_primary(&mut self, cx: &mut Context<Self>) {
+        if self.can_paste()
+            && let Some(item) = cx.read_from_primary()
+        {
+            self.paste_text(&item, cx);
+        }
+    }
+
+    fn paste_text(&mut self, item: &ClipboardItem, cx: &mut Context<Self>) -> bool {
         // ClipboardItem::text also flattens local file paths to a string.
         // A local path is not a remote upload.
         let text: String = item
@@ -32,12 +80,26 @@ impl Workspace {
                 _ => None,
             })
             .collect();
-        if !text.is_empty() {
-            if self.keys == Keys::Peek {
-                self.peek_type(clean_paste(&text), true);
-            } else {
-                self.type_bytes(clean_paste(&text), true, cx);
-            }
+        if text.is_empty() {
+            return false;
+        }
+        let bytes = clean_paste(&text);
+        if self.keys == Keys::Peek {
+            self.peek_type(bytes, true);
+        } else {
+            self.type_bytes(bytes, true, cx);
+        }
+        true
+    }
+
+    pub(crate) fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
+        if !self.can_paste() {
+            return;
+        }
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        if self.paste_text(&item, cx) {
             return;
         }
         let Some(bytes) = item.into_entries().find_map(|entry| match entry {
