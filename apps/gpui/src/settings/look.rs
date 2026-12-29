@@ -9,7 +9,7 @@ use gpui::{
 
 use std::{cell::Cell, rc::Rc};
 
-use super::kit::Col;
+use super::{kit::Col, label_end};
 use crate::{
     Workspace,
     i18n::{self, fill, tn, tr},
@@ -25,8 +25,12 @@ pub const MENU: &str = "set.appearance.menu";
 /// The Glass setting is saved this long after the control's last move.
 const SAVE_AFTER: std::time::Duration = std::time::Duration::from_millis(300);
 
-/// A label, a control, and a cell for what the control adds.
-const COLS: [Col; 3] = [Col::W(200.), Col::Grow, Col::W(380.)];
+/// A label, a control, and a cell for what the control adds, in a page
+/// `width` px wide.
+fn cols(width: f32) -> [Col; 3] {
+    let (label, end) = label_end(width);
+    [Col::W(label), Col::Grow, Col::W(end)]
+}
 
 impl Workspace {
     fn look_label(&self, words: &'static str) -> AnyElement {
@@ -38,7 +42,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn look_language_row(&self, cx: &Context<Self>) -> AnyElement {
+    fn look_language_row(&self, width: f32, cx: &Context<Self>) -> AnyElement {
         let chosen = self.language_set.as_deref().map(i18n::catalog_for);
         let system = i18n::system();
         let auto = fill(tr("settings.languageAuto"), &[("name", i18n::name(system))]);
@@ -64,7 +68,7 @@ impl Workspace {
         } else {
             self.cell_none()
         };
-        self.set_row(&COLS, vec![self.look_label(label), control, pending])
+        self.set_row(&cols(width), vec![self.look_label(label), control, pending])
             .into_any_element()
     }
 
@@ -100,7 +104,7 @@ impl Workspace {
     }
 
     /// The Time zone row: Auto (the system's), then each zone with its offset. Type to filter.
-    fn look_zone_row(&self, cx: &Context<Self>) -> AnyElement {
+    fn look_zone_row(&self, width: f32, cx: &Context<Self>) -> AnyElement {
         let auto = fill(
             tr("settings.timeZoneAuto"),
             &[("zone", &timeset::system_zone())],
@@ -126,7 +130,7 @@ impl Workspace {
             cx,
         );
         self.set_row(
-            &COLS,
+            &cols(width),
             vec![
                 self.look_label(tr("settings.timeZone")),
                 control,
@@ -183,7 +187,7 @@ impl Workspace {
     }
 
     /// The Clock row: Auto (the app language's), 24-hour or 12-hour.
-    fn look_clock_row(&self, cx: &Context<Self>) -> AnyElement {
+    fn look_clock_row(&self, width: f32, cx: &Context<Self>) -> AnyElement {
         let clock = if i18n::hour12() {
             tr("settings.clock12")
         } else {
@@ -211,7 +215,7 @@ impl Workspace {
             cx,
         );
         self.set_row(
-            &COLS,
+            &cols(width),
             vec![
                 self.look_label(tr("settings.clock")),
                 control,
@@ -222,7 +226,7 @@ impl Workspace {
     }
 
     /// The Menu row: the header bar or the menu bar. The window takes it when it opens.
-    fn look_menu_row(&self, cx: &Context<Self>) -> AnyElement {
+    fn look_menu_row(&self, width: f32, cx: &Context<Self>) -> AnyElement {
         let auto = crate::menubar::auto_layout();
         let auto_words = if auto == "header-bar" {
             tr("settings.menuAutoHeader")
@@ -256,14 +260,14 @@ impl Workspace {
             self.cell_none()
         };
         self.set_row(
-            &COLS,
+            &cols(width),
             vec![self.look_label(tr("settings.menu")), control, pending],
         )
         .into_any_element()
     }
 
     /// The Glass row: a slider from 0 to 100 in steps of 5, and its value.
-    fn look_glass_row(&self, cx: &Context<Self>) -> AnyElement {
+    fn look_glass_row(&self, width: f32, cx: &Context<Self>) -> AnyElement {
         let level = self.glass_level();
         let slider = div()
             .size_full()
@@ -278,7 +282,7 @@ impl Workspace {
             format!("{level}%")
         };
         self.set_row(
-            &COLS,
+            &cols(width),
             vec![
                 self.look_label(tr("settings.glass")),
                 slider,
@@ -438,17 +442,17 @@ impl Workspace {
     }
 
     /// The rows over the Avatar finish row.
-    pub fn look_rows(&self, cx: &Context<Self>) -> Vec<AnyElement> {
+    pub fn look_rows(&self, width: f32, cx: &Context<Self>) -> Vec<AnyElement> {
         vec![
-            self.look_language_row(cx),
-            self.look_zone_row(cx),
-            self.look_clock_row(cx),
-            self.look_menu_row(cx),
+            self.look_language_row(width, cx),
+            self.look_zone_row(width, cx),
+            self.look_clock_row(width, cx),
+            self.look_menu_row(width, cx),
         ]
     }
 
     /// The Glass row, under the App theme band.
-    pub fn look_glass(&self, cx: &Context<Self>) -> AnyElement {
-        self.look_glass_row(cx)
+    pub fn look_glass(&self, width: f32, cx: &Context<Self>) -> AnyElement {
+        self.look_glass_row(width, cx)
     }
 }

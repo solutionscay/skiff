@@ -31,6 +31,7 @@ use skiff_core::{
 use super::{
     Tab,
     kit::Col,
+    label_end, page_width,
     stops::{At, Kind, Run},
 };
 use crate::{
@@ -52,22 +53,13 @@ const GRID: &str = "set.files.grid";
 /// The size limit's choices, in MB.
 const LIMITS: [u32; 7] = [10, 25, 50, 100, 250, 500, 1024];
 
-/// `--set-label`, the content, `--set-end` of a page `width` px wide. A
-/// narrow page takes smaller columns at each end, as `@container set-main`
-/// in `styles/settings.css`.
+/// `--set-label`, the content, `--set-end` of a page `width` px wide.
 fn limit_cols(width: f32) -> [Col; 3] {
-    let (label, end) = if width <= 600. {
-        (120., 200.)
-    } else if width <= 800. {
-        (160., 300.)
-    } else {
-        (200., 380.)
-    };
+    let (label, end) = label_end(width);
     [Col::W(label), Col::Grow, Col::W(end)]
 }
 
-/// The width of the Settings page list, and the least width of a tile.
-const NAV_W: f32 = 284.;
+/// The least width of a tile.
 const TILE_W: f32 = 208.;
 /// The least width of the search cell: its 12px sides and the word "Search".
 const SEARCH_MIN: f32 = 72.;
@@ -1447,7 +1439,7 @@ impl Workspace {
         if self.settings.is_none() {
             return vec![head];
         }
-        let width = f32::from(window.viewport_size().width) - NAV_W;
+        let width = page_width(window);
         let (tools, scroll) = self.gallery_parts(width, window, cx);
         vec![head, self.files_limit_row(width, cx), tools, scroll]
     }

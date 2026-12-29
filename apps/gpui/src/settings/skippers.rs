@@ -27,6 +27,7 @@ use skiff_core::{
 
 use super::{
     kit::{Btn, Col},
+    page_width,
     stops::Kind,
 };
 use crate::i18n::{fill, tn, tr};
@@ -1304,7 +1305,7 @@ impl Workspace {
         let used = list.is_some() || pending;
         let now = now_ms();
 
-        let heads = columns(f32::from(window.viewport_size().width) - 284., used);
+        let heads = columns(page_width(window), used);
         out.push(self.set_cols(&heads));
         let cols: Vec<Col> = heads.iter().map(|&(col, _)| col).collect();
 

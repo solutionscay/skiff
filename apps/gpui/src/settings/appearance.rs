@@ -14,6 +14,7 @@ use skiff_core::theme::{DEFAULT_THEME, TerminalTheme};
 
 use super::{
     kit::Col,
+    label_end, page_width,
     stops::{At, Kind, Run},
 };
 use crate::i18n::tr;
@@ -34,10 +35,9 @@ const FINISH: &str = "set.appearance.finish";
 /// Where the finish is kept, as the desktop app's local storage names it.
 const FINISH_KEY: &str = "skiff.avatarFinish";
 
-/// The Avatar finish row: the label, the picker, the sample faces.
-const FINISH_COLS: [Col; 3] = [Col::W(200.), Col::W(200.), Col::Grow];
-/// The width of the Settings page list at the left of the page.
-const NAV_WIDTH: f32 = 284.;
+/// `.set-finish`: the width of the picker of the Avatar finish row, between
+/// the label and the sample faces.
+const FINISH_PICK: f32 = 200.;
 /// The side of a sample face.
 const SAMPLE_PX: f32 = 28.;
 
@@ -331,7 +331,8 @@ impl Workspace {
         );
         // As many faces as fit the strip, on one line.
         let (gap, pad) = (8., 12.);
-        let room = width - 400. - 2. * pad;
+        let label_w = label_end(width).0;
+        let room = width - label_w - FINISH_PICK - 2. * pad;
         let crew = (((room + gap) / (SAMPLE_PX + gap)).floor() as usize)
             .saturating_sub(1)
             .min(a.seeds.len());
@@ -363,7 +364,8 @@ impl Workspace {
             .overflow_hidden()
             .children(faces)
             .into_any_element();
-        self.set_row(&FINISH_COLS, vec![label, picker, strip])
+        let cols = [Col::W(label_w), Col::W(FINISH_PICK), Col::Grow];
+        self.set_row(&cols, vec![label, picker, strip])
             .into_any_element()
     }
 
@@ -609,14 +611,14 @@ impl Workspace {
         let Some(a) = self.look_state() else {
             return rows;
         };
-        let width = (f32::from(window.viewport_size().width) - NAV_WIDTH).max(CARD_MIN);
-        rows.extend(self.look_rows(cx));
+        let width = page_width(window);
+        rows.extend(self.look_rows(width, cx));
         rows.push(self.look_finish_row(a, width, cx));
         if let Some(e) = a.error.as_deref() {
             rows.push(self.set_error(e));
         }
         rows.push(self.look_theme_band(cx));
-        rows.push(self.look_glass(cx));
+        rows.push(self.look_glass(width, cx));
         // A color matches by its name; every word of the search must match.
         let query = self.input_text(SEARCH).to_lowercase();
         let words: Vec<&str> = query.split_whitespace().collect();

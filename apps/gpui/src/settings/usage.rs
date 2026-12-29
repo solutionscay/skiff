@@ -16,11 +16,9 @@ use super::{
     Tab,
     files::{clock_time, local, now_ms},
     kit::{Btn, Col},
+    page_width,
 };
 use crate::{Workspace, daemon::Command, icons, local_host::LocalHost};
-
-/// The width of the Settings page list, left of the page.
-const NAV: f32 = 284.;
 
 /// Limit, Used, Resets for a page `width` px wide. From 940px the columns are
 /// the 280px and 380px of `.u-page .set-row`. Under it Limit and Resets give
@@ -513,7 +511,7 @@ impl Workspace {
         {
             rows.push(self.set_error(e));
         }
-        let cols = columns(f32::from(window.viewport_size().width) - NAV);
+        let cols = columns(page_width(window));
         rows.push(self.set_cols(&[(cols[0], i18n::tr("usage.col.limit")), (cols[1], i18n::tr("usage.col.used")), (cols[2], i18n::tr("usage.col.resets"))]));
         let now = now_ms();
         // Not installed: not shown, as Settings › Agents "Not found".

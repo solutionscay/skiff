@@ -60,6 +60,39 @@ const HOST_TABS: [Tab; 8] = [
 ];
 const APP_TABS: [Tab; 3] = [Tab::Appearance, Tab::OpenWith, Tab::Hosts];
 
+/// `.set-nav`: the width of the page list in a window `window` px wide. In a
+/// narrow window the page list gives its width to the page first, as the
+/// `@media` rules of `styles/settings.css`.
+fn nav_width(window: f32) -> f32 {
+    if window <= 760. {
+        152.
+    } else if window <= 1000. {
+        200.
+    } else {
+        284.
+    }
+}
+
+/// `.set-main`: the width of the shown page, right of the page list. Each
+/// page takes its width from here.
+fn page_width(window: &Window) -> f32 {
+    let width = f32::from(window.viewport_size().width);
+    (width - nav_width(width)).max(0.)
+}
+
+/// `--set-label` and `--set-end` of a page `width` px wide. A narrow page
+/// takes smaller columns at each end, as `@container set-main` in
+/// `styles/settings.css`.
+fn label_end(width: f32) -> (f32, f32) {
+    if width <= 600. {
+        (120., 200.)
+    } else if width <= 800. {
+        (160., 300.)
+    } else {
+        (200., 380.)
+    }
+}
+
 /// Where a page's tab is among the parts of the page list: the title and a
 /// band are over the first group, and a band is over the second.
 fn nav_item(tab: Tab) -> usize {
@@ -459,7 +492,7 @@ impl Workspace {
             .child(band(tr("settings.group.app").to_owned()))
             .children(APP_TABS.map(tab));
         let nav = div()
-            .w(px(284.))
+            .w(px(nav_width(f32::from(window.viewport_size().width))))
             .flex_none()
             .h_full()
             .relative()
