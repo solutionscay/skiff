@@ -1194,10 +1194,14 @@ impl Workspace {
         div()
             .id("open-switcher")
             .h_full()
-            .flex_1()
+            // `flex-grow: 1` on its own width: the cell and the spacer after
+            // it share the room that is left.
+            .flex_grow(1.)
             .min_w_0()
             .max_w(px(560.))
             .ml(px((width / 2. - 280. - 356.).max(0.)))
+            // `border-left` and `border-right`: 1px each, with no color.
+            .px(px(1.))
             .flex()
             .items_center()
             .cursor_pointer()
@@ -1219,12 +1223,13 @@ impl Workspace {
                             .flex_none()
                             .text_color(rgb(t.text_3)),
                     )
+                    // `.spacer`: the hint has its own width, and takes the room that is left.
                     .child(
                         div()
-                            .flex_1()
+                            .flex_grow(1.)
                             .min_w_0()
                             .truncate()
-                            .child("Jump to project, worktree, or session"),
+                            .child("Commands, sessions, worktrees"),
                     )
                     .child(
                         div()
@@ -1237,7 +1242,8 @@ impl Workspace {
                             .font_family("JetBrains Mono")
                             .text_size(px(11.))
                             .text_color(rgb(t.text_2))
-                            .child(key_label("p")),
+                            // The key's parts, with a space between them.
+                            .child(key_label("p").replace('+', " ")),
                     ),
             )
             .on_click(cx.listener(|this, _, _, cx| {

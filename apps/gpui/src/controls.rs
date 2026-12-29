@@ -13,7 +13,8 @@ use gpui::{
     ParentElement, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
     Window,
     base::{
-        Button, Placement, Scrollbar, Tooltip, TooltipDefaults, TooltipOverlay, TooltipRequest,
+        Button, Placement, Scrollbar, ScrollbarMode, Tooltip, TooltipDefaults, TooltipOverlay,
+        TooltipRequest,
     },
     canvas, deferred, div, phi, px, rgb, svg,
 };
@@ -269,27 +270,33 @@ impl Workspace {
             .hover(|s| s.bg(rgb(crate::theme::mix(t.text, t.bg, 0.14))))
     }
 
-    /// `scrollbar-width: thin` in the strong rule color, on no track. It
-    /// shows while the list scrolls. Put it in the list's `relative` parent.
+    /// `scrollbar-width: thin` in the strong rule color, on no track. Put it
+    /// in the list's `relative` parent.
     pub fn thin_scrollbar(&self, handle: &ScrollHandle) -> Scrollbar {
         scrollbar(handle, rgb(self.tokens.rule_strong))
     }
 
     /// The overlay scrollbar of a list, as WebKitGTK draws it over a page:
-    /// the text color, faint. Put it in the list's `relative` parent.
+    /// white on a dark theme and black on a light one, at 20%. Put it in the
+    /// list's `relative` parent.
     pub fn overlay_scrollbar(&self, handle: &ScrollHandle) -> Scrollbar {
-        scrollbar(handle, rgba_of(self.tokens.text, 0.28))
+        let ink = if self.tokens.light { 0 } else { 0xffffff };
+        scrollbar(handle, rgba_of(ink, 0.2))
     }
 }
 
-/// The window's one scrollbar: the Kit's, a 6px thumb in `thumb` on no
-/// track. It shows while the list scrolls.
+/// The window's one scrollbar: the Kit's, in `thumb` on no track. It shows
+/// while the list has more than its room, as WebKitGTK's overlay scrollbar
+/// does. The thumb is 3px wide, 3px from the edge, and 6px wide under the
+/// pointer and in a drag.
 pub fn scrollbar(handle: &ScrollHandle, thumb: impl Into<gpui::Hsla>) -> Scrollbar {
     let thumb = thumb.into();
-    Scrollbar::vertical(handle).styles(move |s| {
-        s.track(|s| s.bg(gpui::transparent_black()))
-            .thumb(|s| s.bg(thumb).width(px(6.)).radius(px(3.)))
-            .thumb_hover(|s| s.bg(thumb).width(px(6.)).radius(px(3.)))
-            .thumb_active(|s| s.bg(thumb).width(px(6.)).radius(px(3.)))
-    })
+    Scrollbar::vertical(handle)
+        .mode(ScrollbarMode::Always)
+        .styles(move |s| {
+            s.track(|s| s.bg(gpui::transparent_black()))
+                .thumb(|s| s.bg(thumb).width(px(3.)).inset(px(3.)).radius(px(1.5)))
+                .thumb_hover(|s| s.bg(thumb).width(px(6.)).inset(px(3.)).radius(px(3.)))
+                .thumb_active(|s| s.bg(thumb).width(px(6.)).inset(px(3.)).radius(px(3.)))
+        })
 }

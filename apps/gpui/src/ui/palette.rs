@@ -778,8 +778,12 @@ impl Workspace {
         if p.seen.replace(Some(p.active)) != Some(p.active) {
             p.scroll.scroll_to_item(p.active);
         }
-        // A short window keeps the list inside it.
-        let room = (f32::from(window.viewport_size().height) - 48. - 32. - 16.).clamp(40., 400.);
+        // `position: fixed; inset: 0` covers the page. The page starts under
+        // the window's own title bar and the menu bar.
+        let top = self.title_h() + self.menu_bar_height();
+        // A short window keeps the list inside the page.
+        let page = f32::from(window.viewport_size().height) - top;
+        let room = (page - 48. - 32. - 16.).clamp(40., 400.);
         let mut list = div()
             .id("sw-list")
             .max_h(px(room))
@@ -889,7 +893,10 @@ impl Workspace {
             div()
                 .id("switcher")
                 .absolute()
-                .inset_0()
+                .top(px(top))
+                .left_0()
+                .right_0()
+                .bottom_0()
                 .occlude()
                 .bg(rgba_of(t.bg_deep, 0.7))
                 .on_mouse_down(
@@ -944,7 +951,7 @@ impl Workspace {
                             div()
                                 .relative()
                                 .child(list)
-                                .child(crate::controls::scrollbar(&p.scroll, rgba_of(t.text, 0.28))),
+                                .child(self.overlay_scrollbar(&p.scroll)),
                         )
                         .child(
                             div()

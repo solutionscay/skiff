@@ -175,6 +175,8 @@ struct Panel {
     content: Vec<AnyElement>,
     /// The search has the keys.
     field: bool,
+    /// Where the page starts: under the window's own title bar and the menu bar.
+    top: f32,
 }
 
 impl RenderOnce for Panel {
@@ -197,7 +199,10 @@ impl RenderOnce for Panel {
         let escape = close(&self.view);
         let ground = close(&self.view);
         let enter = self.view.clone();
+        let top = px(self.top);
         Dialog::new(cx)
+            // `position: fixed; inset: 0` centers the dialog in the page.
+            .pt(top)
             .focus_handle(self.focus)
             .accessibility_label(self.title)
             // The app closes the dialog.
@@ -217,7 +222,16 @@ impl RenderOnce for Panel {
                 DialogBackdrop::new()
                     .absolute()
                     .size_full()
-                    .bg(t.scrim())
+                    // The scrim covers the page. The window's own bars stay clear.
+                    .child(
+                        div()
+                            .absolute()
+                            .top(top)
+                            .left_0()
+                            .right_0()
+                            .bottom_0()
+                            .bg(t.scrim()),
+                    )
                     .child(
                         // What is under the dialog takes no pointer. A press here closes.
                         div()
@@ -235,7 +249,7 @@ impl RenderOnce for Panel {
                 DialogPopup::new()
                     .w(px(WIDTH))
                     .max_w(room.width - px(32.))
-                    .max_h(room.height - px(64.))
+                    .max_h(room.height - top - px(64.))
                     .flex()
                     .flex_col()
                     .rounded(px(8.))
@@ -739,6 +753,7 @@ impl Workspace {
                 title: p.title.clone(),
                 content: vec![head, scope, scrolled(BODY, list, t).into_any_element()],
                 field: self.input_focus.is_some(),
+                top: self.title_h() + self.menu_bar_height(),
             }
             .into_any_element(),
         )
