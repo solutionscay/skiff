@@ -45,11 +45,12 @@ In this mode the client does not connect to the running Skiff daemon (see
 - the `[agents]` table, which it copies into its private `projects.toml` at
   each start, so custom and enabled agents are the same;
 - your projects, which **Projects ›** + and Ctrl+Shift+O offer to add.
-  **Choose folder…** opens the system folder picker.
+  **Choose folder…** opens the system folder picker. With no project left
+  to offer, + and Ctrl+Shift+O open the picker at once.
 
 To start an agent, select a project row and push its + (or Ctrl+Shift+T).
-The menu lists Shell and each enabled agent with its command line. Digits
-pick an entry. The session starts in the worktree of the row with the
+The menu lists the project's Skipper, Shell, each enabled agent and New
+group. Digits pick an entry. The session starts in the worktree of the row with the
 configured command line. Nothing starts without a choice in the menu.
 
 To stop the private daemon and end its sessions:
