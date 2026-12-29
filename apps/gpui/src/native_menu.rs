@@ -21,7 +21,7 @@ use gpui::{
     Action, Anchor, AnyElement, Bounds, Context, Div, FontWeight, InteractiveElement, IntoElement,
     MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, ScrollHandle,
     SharedString, Stateful, StatefulInteractiveElement, Styled, Task, Window,
-    base::{Align, Placement, Popup, Positioner, Scrollbar},
+    base::{Align, Placement, Popup, Positioner},
     canvas, deferred, div,
     prelude::FluentBuilder,
     px, rgb, svg,
@@ -29,6 +29,7 @@ use gpui::{
 
 use crate::{
     Workspace,
+    controls::scrollbar,
     i18n::tr,
     icons,
     tree::rgba_of,
@@ -640,17 +641,14 @@ impl Workspace {
             let has_sub = i.sub.is_some();
             let run = (i.on && !has_sub).then(|| i.run.clone());
             let shows = open.path.get(depth) == Some(&n) && has_sub;
+            let id = SharedString::from(format!("bar-item-{depth}-{n}"));
             rows = rows.child(
-                div()
-                    .id(SharedString::from(format!("bar-item-{depth}-{n}")))
+                Self::menu_item_button(id, i.label.clone(), !i.on)
                     .relative()
                     .h(px(ROW))
                     .flex_none()
-                    .flex()
-                    .items_center()
                     .gap(px(24.))
                     .px(px(12.))
-                    .when(!i.on, |d| d.opacity(0.4))
                     .when(is_lit, |d| {
                         d.bg(rgba_of(pc, 0.22))
                             .border_l_2()
@@ -722,7 +720,6 @@ impl Workspace {
                     ),
             );
         }
-        let thumb = rgba_of(t.text, 0.28);
         let high = open.high.clone();
         let panel = div()
             .id(("bar-list", depth))
@@ -741,12 +738,7 @@ impl Workspace {
             // A press on the list's own edge does not close the menu.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(rows)
-            .child(Scrollbar::vertical(handle).styles(move |s| {
-                s.track(|s| s.bg(gpui::transparent_black()))
-                    .thumb(|s| s.bg(thumb).width(px(6.)).radius(px(3.)))
-                    .thumb_hover(|s| s.bg(thumb).width(px(6.)).radius(px(3.)))
-                    .thumb_active(|s| s.bg(thumb).width(px(6.)).radius(px(3.)))
-            }))
+            .child(scrollbar(handle, rgba_of(t.text, 0.28)))
             // The window's height, for the room of the lists.
             .child(
                 canvas(
@@ -825,11 +817,8 @@ impl Workspace {
                 .enumerate()
                 .map(|(n, name)| {
                     let lit = at == Some(n);
-                    let name = div()
-                        .id(("bar-menu", n))
+                    let name = Self::menu_item_button(("bar-menu", n), name, false)
                         .h_full()
-                        .flex()
-                        .items_center()
                         // GTK's menu bar: 8px at each side of a name, from the window's edge.
                         .px(px(8.))
                         .hover(|s| s.bg(t.btn_fill()).text_color(rgb(t.text)))

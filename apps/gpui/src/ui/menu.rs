@@ -7,8 +7,8 @@
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 use gpui::{
-    Anchor, AnyElement, Bounds, BoxShadow, Context, FontWeight, InteractiveElement, IntoElement,
-    MouseMoveEvent, ParentElement, Pixels, Point, Role, ScrollHandle, SharedString,
+    Anchor, AnyElement, Bounds, BoxShadow, Context, ElementId, FontWeight, InteractiveElement,
+    IntoElement, MouseMoveEvent, ParentElement, Pixels, Point, Role, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Task, Window,
     base::{Button, Positioner},
     deferred, div, phi, point,
@@ -146,6 +146,22 @@ impl CtxMenu {
 }
 
 impl Workspace {
+    /// The open menu handles keys and keeps focus with the control that opened it.
+    pub(crate) fn menu_item_button(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        disabled: bool,
+    ) -> Button {
+        Button::new(id)
+            .focusable(false)
+            .accessibility_label(label)
+            .role(Role::MenuItem)
+            .disabled(disabled)
+            .line_height(phi())
+            .justify_start()
+            .when(disabled, |d| d.opacity(0.4))
+    }
+
     /// Closes `levels` flyouts. The menu under them has the keys.
     fn menu_pop(&mut self, levels: usize) {
         for _ in 0..levels {
@@ -496,20 +512,14 @@ impl Workspace {
                         t.text_dim
                     };
                     let flyout = i.act.flyout();
+                    let id = SharedString::from(format!("ctx-item-{level}-{n}"));
                     body = body.child(
-                        Button::new(SharedString::from(format!("ctx-item-{level}-{n}")))
-                            .focusable(false)
-                            .accessibility_label(i.label.clone())
-                            .role(Role::MenuItem)
-                            .disabled(i.disabled)
-                            .line_height(phi())
+                        Self::menu_item_button(id, i.label.clone(), i.disabled)
                             .h(px(ROW))
                             .flex_none()
-                            .justify_start()
                             .gap(px(12.))
                             .px(px(16.))
                             .text_color(rgb(ink))
-                            .when(i.disabled, |d| d.opacity(0.4))
                             .when(!i.disabled, |d| d.cursor_pointer())
                             .when(lit, |d| {
                                 d.bg(rgba_of(bar, if i.danger { 0.12 } else { 0.22 }))
