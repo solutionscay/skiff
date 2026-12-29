@@ -28,6 +28,10 @@ mod palette;
 /// One thing the app does, with its target.
 #[derive(Clone, PartialEq)]
 pub enum Act {
+    Selection(
+        crate::tree_selection::Action,
+        Box<crate::tree_selection::Batch>,
+    ),
     Host(Option<String>, u64, crate::hosts::HostAction),
     /// An action of the keymap, by its key after Ctrl+Shift: "t", "enter", "up".
     Key(&'static str),
@@ -483,6 +487,9 @@ impl Workspace {
         if s.coordinator {
             return self.admiral_menu(Some(i), at);
         }
+        if self.multi_row(id) {
+            return self.selection_menu(at);
+        }
         if s.skipper.is_some() {
             entries.extend(self.watch_items(i));
         }
@@ -758,6 +765,9 @@ impl Workspace {
             return;
         };
         let Some(i) = self.find(id) else { return };
+        if self.multi_row(id) {
+            return self.delete_selection();
+        }
         if self.group_of(id).is_none() {
             return self.ask_end(id);
         }
@@ -848,6 +858,7 @@ impl Workspace {
         };
         match act {
             Act::Host(id, generation, action) => self.host_action(id, generation, action, cx),
+            Act::Selection(action, batch) => self.run_selection(action, *batch),
             Act::Key(key) => self.app_key(key, window, cx),
             Act::Rename(id) => self.start_rename(Renaming::Session(id)),
             Act::RenameGroup(id) => self.start_rename(Renaming::Group(id)),
@@ -898,6 +909,7 @@ impl Workspace {
                 });
             }
             Act::KillGroup(ids) => {
+                self.tree_selection = Default::default();
                 if !ids.is_empty() {
                     self.send(Command::Kill(ids));
                 }

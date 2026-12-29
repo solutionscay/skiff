@@ -42,6 +42,7 @@ host_fields! {
     active: Option<String> = Default::default(),
     group: Option<String> = Default::default(),
     current: Option<String> = Default::default(),
+    tree_selection: crate::tree_selection::Selection = Default::default(),
     projects: Vec<Project> = Default::default(),
     inventory: Vec<Project> = Default::default(),
     agents: Option<Vec<AgentInfo>> = Default::default(),

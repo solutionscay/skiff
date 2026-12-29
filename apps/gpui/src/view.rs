@@ -666,7 +666,8 @@ impl Workspace {
         let done = s.info.state == SessionState::Done;
         // `.cell-head .title`: strong on the focused pane, quiet on the others.
         // A head that waits keeps the weight, and its amber words when unfocused.
-        let title_color = if active {
+        let selected = self.tree_selection.contains(&id);
+        let title_color = if active || selected {
             t.text
         } else if waiting {
             t.waiting_text
@@ -719,6 +720,7 @@ impl Workspace {
             .pl(px(16.))
             // On the glass, the terminal's ground shows behind the head.
             .when_some(self.head_fill(waiting, pane_bg), |d, fill| d.bg(fill))
+            .when(selected, |d| d.bg(rgba_of(t.working, 0.16)))
             .children(face)
             .text_size(px(12.))
             .text_color(rgb(t.text_2))
@@ -899,7 +901,16 @@ impl Workspace {
             )
             .children(self.zoom_badge(Some(&id)))
             // The focused pane: a 2px line in the project color. A pane that waits: amber.
-            .when_some(line, |d, c| {
+            .when(selected, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .border_2()
+                        .border_color(rgb(t.working)),
+                )
+            })
+            .when_some(line.filter(|_| !selected), |d, c| {
                 d.child(
                     div()
                         .absolute()

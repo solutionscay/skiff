@@ -68,6 +68,7 @@ impl Workspace {
             if s.state == SessionState::Waiting
                 || self.active.as_deref() == Some(s.id.as_str())
                 || self.current.as_deref() == Some(row.as_str())
+                || self.tree_selection.contains(&s.id)
             {
                 shown.push(i);
             } else {
@@ -728,10 +729,8 @@ impl Workspace {
         );
     }
 
-    pub(crate) fn skipper_end_body(&self, s: &SessionInfo) -> String {
-        let scope = s.skipper.as_deref().unwrap_or("grand");
-        let count = self
-            .mission_rows()
+    pub(crate) fn skipper_open_tasks(&self, scope: &str) -> usize {
+        self.mission_rows()
             .iter()
             .filter(|r| {
                 r.kind != "plan"
@@ -740,7 +739,11 @@ impl Workspace {
                     && r.closed_at.is_none()
                     && r.bucket != Some("finished")
             })
-            .count();
+            .count()
+    }
+
+    pub(crate) fn skipper_end_body(&self, s: &SessionInfo) -> String {
+        let count = self.skipper_open_tasks(s.skipper.as_deref().unwrap_or("grand"));
         format!(
             "Stops {} and removes its session. Its panes keep running and its Ledger rows stay. Open tasks: {count}.",
             Self::agent_name(s)

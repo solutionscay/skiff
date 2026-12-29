@@ -19,6 +19,7 @@ impl Workspace {
         let t = self.tokens;
         let mut list = div()
             .id("sidebar-scroll")
+            .track_scroll(&self.tree_scroll)
             .flex()
             .flex_col()
             .flex_1()
@@ -99,6 +100,7 @@ impl Workspace {
             .border_color(rgb(t.rule))
             .child(self.view_tabs(cx))
             .child(list)
+            .children(self.selection_bar(cx))
     }
 
     fn host_head(

@@ -8,7 +8,8 @@
 //! terminal that had the keys has them again when it closes.
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, FocusHandle, FontWeight, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, RenderOnce, Styled, Window,
+    IntoElement, MouseButton, ParentElement, RenderOnce, StatefulInteractiveElement, Styled,
+    Window,
     base::{Dialog, DialogBackdrop, DialogDescription, DialogPopup, DialogTitle},
     div, px, rgb,
 };
@@ -30,6 +31,7 @@ struct Panel {
     t: Tokens,
     title: String,
     body: String,
+    warnings: Vec<AnyElement>,
     action: String,
     /// The action starts something: the main button, not the red one.
     go: bool,
@@ -143,7 +145,14 @@ impl RenderOnce for Panel {
                                 self.body
                                     .lines()
                                     .map(|l| div().min_h(px(21.)).child(l.to_owned())),
-                            ),
+                            )
+                            .children((!self.warnings.is_empty()).then(|| {
+                                div()
+                                    .id("confirm-skippers")
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .children(self.warnings)
+                            })),
                     )
                     .child(
                         div()
@@ -184,6 +193,12 @@ impl RenderOnce for Panel {
 impl Workspace {
     /// Cancel changes nothing: a drop that waited for this confirm is dropped.
     fn confirm_cancel(&mut self) {
+        if matches!(
+            self.confirm.as_ref().map(|c| &c.act),
+            Some(Act::Selection(..))
+        ) {
+            self.selection_cancel();
+        }
         self.confirm = None;
         self.pending_drop = None;
     }
@@ -220,6 +235,10 @@ impl Workspace {
                 t: self.tokens,
                 title: c.title.clone(),
                 body: c.body.clone(),
+                warnings: match &c.act {
+                    Act::Selection(_, batch) => self.selection_warnings(batch),
+                    _ => Vec::new(),
+                },
                 action: c.action.clone(),
                 // A takeover's confirm starts something.
                 go: matches!(c.act, Act::SkipperRun(..) | Act::JoinFleet(..)),

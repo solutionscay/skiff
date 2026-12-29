@@ -444,6 +444,7 @@ impl Workspace {
             if self.peek_on() {
                 self.keys = Keys::Peek;
             } else if self.active_index().is_some() {
+                self.resume_session_row();
                 self.keys = Keys::Terminal;
             }
         } else {
@@ -518,6 +519,9 @@ impl Workspace {
         let m = k.modifiers;
         let row = self.current.clone().unwrap_or_default();
         let plain = !m.control && !m.alt && !m.platform && !m.shift;
+        if !m.control && !m.alt && !m.platform && self.selection_key(key, &row, m.shift) {
+            return true;
+        }
         let listed = row.starts_with("session:") || row.starts_with("group:");
         if key == "f2" && plain && listed {
             // F2 renames the row in place, as in a file manager.
@@ -525,6 +529,14 @@ impl Workspace {
             return true;
         }
         if matches!(key, "delete" | "backspace") && !m.control && !m.alt && !m.platform && listed {
+            if !self
+                .hosts
+                .navigation
+                .iter()
+                .any(|(route, key)| *route == self.hosts.generation && key == &row)
+            {
+                return true;
+            }
             self.delete_key(gpui::point(gpui::px(36.), gpui::px(200.)));
             return true;
         }
@@ -577,6 +589,7 @@ impl Workspace {
         } else if let Some(id) = row.strip_prefix("session:") {
             if self.active.as_deref() != Some(id) {
                 if key == "enter" {
+                    self.tree_selection = Default::default();
                     self.show_session(&id.to_owned());
                 }
                 return true;
@@ -911,6 +924,7 @@ impl Workspace {
 
     /// Ctrl+Shift+Left: the keys go to the current project's row. The panes stay.
     fn to_project(&mut self) {
+        self.tree_selection = Default::default();
         // The Skiff agent has no project: its row stays the current one.
         let Some(pi) = self.current_project() else {
             return;

@@ -369,7 +369,12 @@ impl Workspace {
             // Its own line closes the row.
             row = row.border_b_1().border_color(rgb(t.rule));
         }
-        row = if waiting {
+        row = if s.is_some_and(|s| self.tree_selection.contains(&s.id)) {
+            row.bg(crate::tree::rgba_of(t.working, 0.16))
+                .border_l_2()
+                .border_color(rgb(t.working))
+                .pl(px(indent - 2.))
+        } else if waiting {
             let fill = if current {
                 crate::theme::mix(t.waiting, t.item, 0.68)
             } else {
@@ -411,7 +416,8 @@ impl Workspace {
                     .child(div().size(px(6.)).rounded_full().bg(rgb(t.waiting)))
                     .child(n.to_string())
             });
-        row.when(ringed, |d| d.border_t_1())
+        self.selection_cursor(row, current)
+            .when(ringed, |d| d.border_t_1())
             // A face with no session, or with a done one, does not move.
             .child(self.face_as(scope, face, Life::of_session(s.map(|s| s.state))))
             .child(
@@ -481,6 +487,7 @@ impl Workspace {
                 }),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
+                this.tree_selection = Default::default();
                 this.open_crew(id.as_deref());
                 window.focus(&this.focus, cx);
                 cx.notify();
@@ -750,7 +757,12 @@ impl Workspace {
             .pl(px(10.))
             .pr(px(16.))
             .cursor_pointer();
-        row = if waiting {
+        row = if s.is_some_and(|s| self.tree_selection.contains(&s.id)) {
+            row.bg(crate::tree::rgba_of(t.working, 0.16))
+                .border_l_2()
+                .border_color(rgb(t.working))
+                .pl(px(8.))
+        } else if waiting {
             let fill = if current {
                 crate::theme::mix(t.waiting, t.item, 0.68)
             } else {
@@ -775,7 +787,8 @@ impl Workspace {
         };
         let id = s.map(|s| s.id.clone());
         let menu_id = id.clone();
-        row.when(ringed, |d| d.border_t_1().border_b_1())
+        self.selection_cursor(row, current)
+            .when(ringed, |d| d.border_t_1().border_b_1())
             .child(self.face_as(scope, 48., Life::of_session(s.map(|s| s.state))))
             .child(
                 div()
@@ -856,6 +869,7 @@ impl Workspace {
                 }),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
+                this.tree_selection = Default::default();
                 this.open_crew(id.as_deref());
                 window.focus(&this.focus, cx);
                 cx.notify();

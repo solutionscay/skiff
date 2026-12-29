@@ -38,6 +38,7 @@ mod theme_cards;
 mod theme_picker;
 mod timeset;
 mod tree;
+mod tree_selection;
 mod ui;
 mod view;
 mod window;
@@ -84,6 +85,8 @@ pub struct Workspace {
     group: Option<String>,
     /// The current tree row: `project:<name>`, a worktree path, or `session:<id>`.
     current: Option<String>,
+    tree_selection: tree_selection::Selection,
+    tree_scroll: ScrollHandle,
     projects: Vec<Project>,
     /// The person's own projects not added here yet.
     inventory: Vec<Project>,
@@ -443,6 +446,8 @@ impl Workspace {
             terminals: Default::default(),
             foreground: window.is_window_active(),
             connection,
+            tree_selection: Default::default(),
+            tree_scroll: Default::default(),
             current: active.as_ref().map(|id| format!("session:{id}")),
             active,
             screens,
@@ -726,6 +731,9 @@ impl Workspace {
         }
         match self.find(&info.id) {
             Some(i) => {
+                if self.screens[i].info.started_at != info.started_at {
+                    self.tree_selection.remove(&info.id);
+                }
                 // A turn that ends can leave new changes: git reads again.
                 let ended = self.screens[i].info.state != info.state;
                 let s = &mut self.screens[i];
@@ -744,6 +752,7 @@ impl Workspace {
             return self.tool_removed(id);
         }
         let Some(i) = self.find(id) else { return };
+        self.tree_selection.remove(id);
         self.screens.remove(i);
         if self.active.as_deref() == Some(id) {
             // Stay in the group when it still has panes, else the next session.
@@ -911,6 +920,7 @@ impl Workspace {
                     self.keys = Keys::Tree;
                 }
             }
+            Update::SelectionFocus(group, id, cursor) => self.selection_focus(group, id, cursor),
             Update::Groups(groups) => {
                 self.connection.groups = groups;
                 // The group this window made is where we are: it shows, and

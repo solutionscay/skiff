@@ -510,6 +510,7 @@ impl Workspace {
         self.hosts.visits.retain(|v| *v != id);
         self.hosts.visits.push(id.clone());
         self.exchange(id);
+        self.resume_session_row();
         self.menu_sent.clear();
         for s in &mut self.screens {
             s.requested = None;
@@ -768,6 +769,7 @@ impl Workspace {
                 self.connection = connection;
                 self.socket = label;
                 self.hosts.generation = generation;
+                self.tree_selection = Default::default();
                 self.hosts.down = false;
                 self.error = None;
                 self.starting.clear();

@@ -26,6 +26,7 @@ pub enum Command {
     Peek(Box<SessionSpec>, u64),
     /// End sessions: stop each process and drop it from the list.
     Kill(Vec<String>),
+    Selection(Box<crate::tree_selection::Change>),
     /// Give a session a name. An empty name clears it.
     Rename(String, String),
     /// Save a group whose layout this client changed.
@@ -74,6 +75,7 @@ pub enum Update {
     Open(Box<SessionInfo>, Option<Group>),
     Event(Event),
     Groups(Vec<Group>),
+    SelectionFocus(Option<String>, String, Option<String>),
     /// This daemon's projects, then the person's own not added yet.
     /// The open projects, the person's own to add, and the closed ones.
     Projects(Vec<Project>, Vec<Project>, Vec<Project>),
@@ -160,6 +162,14 @@ impl Connection {
             }
             _ => false,
         }
+    }
+
+    pub fn selection_allowed(&self, remote: bool, capability: skiff_host_api::Capability) -> bool {
+        self.matches_clipboard_route(remote)
+            && self
+                .link
+                .as_ref()
+                .is_none_or(|link| link.connection().hello().require(&capability).is_ok())
     }
 
     pub fn same_data(&self, source: &Option<Arc<skiff_client::host::HostConnection>>) -> bool {
@@ -584,6 +594,7 @@ async fn run(
                     .await;
                 Ok(())
             }
+            Command::Selection(change) => change.apply(&client, &tx).await,
             Command::Kill(ids) => end_sessions(&client, ids).await,
             Command::Rename(id, name) => client.rename_session(&id, &name).await.map(|_| ()),
             Command::SaveGroup(group) => client.save_group(group).await.map(|_| ()),

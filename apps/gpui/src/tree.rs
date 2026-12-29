@@ -814,7 +814,13 @@ impl Workspace {
                         cx.notify();
                     }),
                 )
-                .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                    let m = e.modifiers();
+                    if m.control || m.platform {
+                        this.toggle_rows(format!("group:{gid}"));
+                        window.focus(&this.focus, cx);
+                        return cx.notify();
+                    }
                     if e.click_count() >= 2 {
                         this.start_rename(crate::ui::Renaming::Group(gid.clone()));
                         return cx.notify();
@@ -880,7 +886,12 @@ impl Workspace {
             .pl(px(indent))
             .pr(px(16.))
             .cursor_pointer();
-        row = if waiting {
+        row = if self.tree_selection.contains(&id) {
+            row.bg(rgba_of(t.working, 0.16))
+                .border_l_2()
+                .border_color(rgb(t.working))
+                .pl(px(indent - 2.))
+        } else if waiting {
             let bg = if current {
                 theme_mix(t.waiting, t.item, 0.68)
             } else {
@@ -904,7 +915,9 @@ impl Workspace {
         } else {
             row.hover(|st| st.bg(t.hover()))
         };
-        let row = row.when(ringed, |d| d.border_t_1().border_b_1());
+        let row = self
+            .selection_cursor(row, current)
+            .when(ringed, |d| d.border_t_1().border_b_1());
         row.child(
             svg()
                 .path(icons::path(kind))
@@ -954,11 +967,17 @@ impl Workspace {
             }),
         )
         .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
-            if e.click_count() >= 2 {
+            let m = e.modifiers();
+            if m.shift {
+                this.select_range(&id, None);
+            } else if m.control || m.platform {
+                this.toggle_rows(format!("session:{id}"));
+            } else if e.click_count() >= 2 {
                 // A double-click renames the session in place.
                 this.start_rename(crate::ui::Renaming::Session(id.clone()));
             } else {
                 // The keys stay on the row. Typing still reaches the terminal.
+                this.tree_selection = Default::default();
                 this.show_session(&id);
                 this.keys = Keys::Tree;
             }
