@@ -623,7 +623,10 @@ impl Workspace {
                 .into_iter()
                 .filter(|id| self.find(id).is_some())
                 .collect(),
-            None => self.active.iter().cloned().collect(),
+            // The Skipper split shows two panes with no group.
+            None => self
+                .ledger_split_ids()
+                .unwrap_or_else(|| self.active.iter().cloned().collect()),
         }
     }
 
@@ -1710,6 +1713,7 @@ impl Render for Workspace {
         self.inputs_sync(window, cx);
         self.sliders_sync(window, cx);
         self.tips_begin(cx);
+        self.ledger_settle(cx);
         self.settle_modes();
         self.settle_theme();
         self.glass_settle(window, cx);
@@ -1760,7 +1764,17 @@ impl Render for Workspace {
             (None, None, None) => self.welcome(cx),
         };
         // A preview covers the panes.
+        // The Skipper split: the Skipper's pane and one child, with no group.
+        let area = match self.ledger_split().filter(|_| alone.is_none()) {
+            Some(split) => {
+                let (w, h) = self.area_size(window);
+                let room = size(px((w - self.ledger_width()).max(0.)), px(h));
+                self.layout(&split, "", Bounds::new(point(px(0.), px(0.)), room), cx)
+            }
+            None => area,
+        };
         let area = self.peek_view(cx).unwrap_or(area);
+        let ledger = self.ledger_panel(cx);
         let covered = self.settings.is_some() && self.glass_level() > 0;
         let bar = chrome && self.menu_now == "menu-bar";
         let info = self.info_view(window, cx);
@@ -1890,6 +1904,8 @@ impl Render for Workspace {
                                 }))
                                 .child(div().relative().size_full().child(area).children(find)),
                         )
+                        // The Ledger, at the right of a Skipper's pane.
+                        .children(ledger)
                     })
                     // Settings covers the side panel and the terminal.
                     .children(settings),

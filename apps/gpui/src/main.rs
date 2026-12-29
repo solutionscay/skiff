@@ -14,6 +14,7 @@ mod input;
 mod inputs;
 mod keys;
 mod launch;
+mod ledger;
 mod menubar;
 mod native_menu;
 mod peek;
@@ -70,6 +71,8 @@ pub enum Keys {
     Slot(String),
     /// On the preview over the panes: its tool, or its card.
     Peek,
+    /// On the Ledger beside a Skipper's pane: its lit row, or a control of its head.
+    Ledger,
 }
 
 pub struct Workspace {
@@ -275,6 +278,8 @@ pub struct Workspace {
     /// The Skiff agent's name ("Admiral") and the word for a Skipper.
     main_name: String,
     skipper_word: String,
+    /// The Ledger beside a Skipper's pane, and the Skipper split.
+    ledger: ledger::Ledger,
 }
 
 /// Where a session or group lives: a project and one of its worktrees.
@@ -541,6 +546,7 @@ impl Workspace {
     }
 
     /// The daemon is the running Skiff's: this client only watches it.
+            ledger: ledger::Ledger::new(),
     pub fn live(&self) -> bool {
         self.mode == launch::Mode::Live
     }

@@ -57,11 +57,11 @@ const ACTIONS: [(&str, &str, Option<&str>); 52] = [
     ("usage", "ctrl+shift+.", None),
     ("theme", "ctrl+shift+x", Some("x")),
     ("find", "ctrl+shift+f", Some("f")),
-    // No code of their own here yet: their menu items show these keys.
-    ("mission-control", "ctrl+shift+a", None),
     ("ledger", "ctrl+shift+alt+l", None),
     ("child-next", "ctrl+shift+pagedown", None),
     ("child-prev", "ctrl+shift+pageup", None),
+    // No code of their own here yet: their menu items show these keys.
+    ("mission-control", "ctrl+shift+a", None),
     ("images", "ctrl+shift+alt+f", None),
     ("images-gallery", "", None),
 ];

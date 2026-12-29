@@ -289,8 +289,10 @@ impl Workspace {
                     false,
                     "t" | "o" | "j" | "d" | "s" | "e" | "w" | "enter" | "up" | "down" | "left"
                     | "right" | "home" | "c" | "v" | "p" | "r" | "k" | "," | "<" | "q" | "m" | "b"
-                    | "l" | "n" | "z" | "y" | "i" | "g" | "h" | "x" | "f",
+                    | "l" | "n" | "z" | "y" | "i" | "g" | "h" | "x" | "f" | "pageup" | "pagedown",
                 ) => self.app_key(&key, window, cx),
+                // The Ledger's own key: fold the panel, or open it.
+                (true, "l") => self.app_key("ledger", window, cx),
                 // Maximize shows one pane: the pane keys do nothing.
                 (true, "left" | "right" | "up" | "down") if self.maximized.is_some() => {}
                 (true, "left" | "right" | "up" | "down") => self.focus_beside(&key),
@@ -313,6 +315,11 @@ impl Workspace {
                 }
                 Keys::Peek => {
                     if !self.peek_key(&key, k, cx) {
+                        return;
+                    }
+                }
+                Keys::Ledger => {
+                    if !self.ledger_key(&key, m.shift, window, cx) {
                         return;
                     }
                 }
@@ -549,6 +556,10 @@ fn project_digit(key: &str) -> Option<usize> {
 impl Workspace {
     /// The app keys of the desktop keymap that this client has.
     pub fn app_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // The Ledger takes its own key, the child keys, and the list keys while it has the keys.
+        if self.ledger_app_key(key, window, cx) {
+            return cx.notify();
+        }
         let at = gpui::point(gpui::px(300.), gpui::px(56.));
         // Live mode starts nothing and saves no group.
         if self.live() && matches!(key, "t" | "o" | "d" | "s" | "w") {
@@ -992,7 +1003,7 @@ impl EntityInputHandler for Workspace {
                 }
                 self.keys = Keys::Terminal;
             }
-            Keys::Slot(_) => return,
+            Keys::Slot(_) | Keys::Ledger => return,
             Keys::Peek => {
                 self.peek_type(text.as_bytes().to_vec(), false);
                 return cx.notify();

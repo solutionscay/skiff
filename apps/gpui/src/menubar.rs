@@ -78,11 +78,14 @@ impl Workspace {
             ("View", "Next waiting session".into(), k("j")),
             ("View", format!("{name}, the Skiff agent: show its pane. With none running, start it in its folder"), k("l")),
             ("View", format!("Switch the side panel between the tree and the Skippers list. The list shows {name} and every Skipper"), crate::keys::label_of("sidebar-view")),
+            ("View", format!("Show or hide the Ledger beside {name}'s pane. Only while its pane is the one pane on screen, or the left pane of its split. Maximize hides the Ledger"), crate::keys::label_of("ledger")),
+            ("View", "In a Skipper view, show the next child pane at the right of the Skipper's pane. A child is a live session of the Skipper's project or fleet, or a pane of the Skiff agent's own Ledger rows. It wraps. With the split closed, open it on the first child".into(), crate::keys::label_of("child-next")),
+            ("View", "In a Skipper view, show the previous child pane. It wraps. With the split closed, open it on the last child".into(), crate::keys::label_of("child-prev")),
             ("View", "Back to the last session".into(), k("b")),
             ("View", "Next row in the list: worktree, group or session. In Settings, the next section".into(), k("down")),
             ("View", "Previous row in the list. In Settings, the previous section".into(), k("up")),
             ("View", "To the current project's row in the list. The panes stay".into(), "Ctrl+Shift+Left".into()),
-            ("View", "From a project row back to the session on screen".into(), "Ctrl+Shift+Right".into()),
+            ("View", format!("From a project row back to the session on screen. From {name}'s pane, into the Ledger"), "Ctrl+Shift+Right".into()),
             ("View", "To the project's main worktree in the list, from any row".into(), k("home")),
             ("View", "Focus the pane to the left".into(), crate::keys::label_of("focus-left")),
             ("View", "Focus the pane to the right".into(), crate::keys::label_of("focus-right")),
@@ -100,7 +103,7 @@ impl Workspace {
             ("Help", "Previous region".into(), "Shift+F6".into()),
             ("Help", "This sheet".into(), crate::keys::label_of("shortcuts")),
         ];
-        let fixed: [(&'static str, &str, &str); 12] = [
+        let fixed: [(&'static str, &str, &str); 16] = [
             (
                 "Projects",
                 "Project 1 through 9, counted down the list: its Skipper, else its first pane",
@@ -130,6 +133,10 @@ impl Workspace {
                 "Cut or select all in a text field",
                 "Ctrl+X / Ctrl+A",
             ),
+            ("Ledger", "Next or previous row", "↑ / ↓"),
+            ("Ledger", "Open the row's pane or result", "Enter"),
+            ("Ledger", "Next or previous tab or button", "Tab"),
+            ("Ledger", "Back to the Skipper's pane", "Esc"),
             ("Empty pane", "Start the choice with that number", "1…9"),
             (
                 "Menus",

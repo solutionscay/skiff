@@ -256,6 +256,23 @@ impl Workspace {
         };
         let id = s.map(|s| s.id.clone());
         let menu_id = id.clone();
+        // One amber count while Ledger tasks need the person: every row for
+        // the Skiff agent, its own rows for a Skipper.
+        let needs = s
+            .map(|_| self.ledger_needs(if who == Crew::Admiral { None } else { scope }))
+            .filter(|n| *n > 0)
+            .map(|n| {
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .font_family("JetBrains Mono")
+                    .text_size(px(11.))
+                    .text_color(rgb(t.waiting))
+                    .child(div().size(px(6.)).rounded_full().bg(rgb(t.waiting)))
+                    .child(n.to_string())
+            });
         row.when(ringed, |d| d.border_t_1())
             .child(self.face(scope, face))
             .child(
@@ -286,6 +303,7 @@ impl Workspace {
                     .text_color(rgb(t.text_dim))
                     .child(title),
             )
+            .children(needs)
             .children(s.and_then(|s| self.state_mark(s)))
             .on_mouse_down(
                 gpui::MouseButton::Right,

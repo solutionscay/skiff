@@ -38,6 +38,8 @@ impl Workspace {
         let has_project = project.is_some();
         let name = project.map(|p| p.name.clone()).unwrap_or_default();
         let admiral = self.admiral().is_some();
+        // The Skipper on screen has a pane to show beside it.
+        let has_children = !self.ledger_children().is_empty();
         let cmd = |section: &'static str,
                    id: &'static str,
                    label: &str,
@@ -342,13 +344,33 @@ impl Workspace {
                 Act::SidebarView,
                 true,
             ),
-            absent("View", "cmd.showLedger", "Show Ledger", Some("ledger")),
-            absent("View", "cmd.childNext", "Next child", Some("child-next")),
-            absent(
+            cmd(
+                "View",
+                "cmd.showLedger",
+                if self.ledger.folded {
+                    "Show Ledger"
+                } else {
+                    "Hide Ledger"
+                },
+                Some("ledger"),
+                Act::Key("ledger"),
+                self.ledger_shown(),
+            ),
+            cmd(
+                "View",
+                "cmd.childNext",
+                "Next child",
+                Some("child-next"),
+                Act::Key("pagedown"),
+                has_children,
+            ),
+            cmd(
                 "View",
                 "cmd.childPrev",
                 "Previous child",
                 Some("child-prev"),
+                Act::Key("pageup"),
+                has_children,
             ),
             cmd(
                 "View",
