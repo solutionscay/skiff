@@ -1068,19 +1068,32 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
         let t = self.tokens;
-        let who = div()
+        // `button.c-who`: a press opens Avatar… for the row's Skipper.
+        let name = skipper_label(scope, &d.word);
+        let title = format!("Avatar: {name}");
+        let open = {
+            let (scope, name) = (scope.to_owned(), name.clone());
+            Self::press(cx, move |this, _, _, cx| {
+                this.open_avatar(scope.clone(), name.clone());
+                cx.notify();
+            })
+        };
+        let who = self
+            .stop_btn(format!("{KEY}who:{scope}"), Some(open), (0., 0.), cx)
+            .accessibility_label(title.clone())
             .size_full()
             .flex()
             .items_center()
             .gap(px(10.))
             .px(px(12.))
+            .hover(move |s| s.bg(rgb(t.bg_raised)))
             .child(self.face(Some(scope), 28.))
             .child(
                 div()
                     .min_w_0()
                     .truncate()
                     .when(mark.is_some(), |n| n.text_color(rgb(t.text_2)))
-                    .child(skipper_label(scope, &d.word)),
+                    .child(name),
             )
             .child(div().flex_1())
             // The mark of a gone or closed project.
@@ -1092,8 +1105,8 @@ impl Workspace {
                         .text_color(rgb(t.text_3))
                         .child(words.to_owned()),
                 )
-            })
-            .into_any_element();
+            });
+        let who = self.tip(who, title).into_any_element();
         let own = d.set.skippers.get(scope);
         let own_agent = own.and_then(|o| d.choices.iter().copied().find(|a| a.id == o.agent));
         // An agent that is off or gone still shows, so the picker shows the truth.

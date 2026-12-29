@@ -1,5 +1,6 @@
 extern crate gpui_kit as gpui;
 
+mod avatar;
 mod changes;
 mod controls;
 mod daemon;
@@ -163,6 +164,8 @@ pub struct Workspace {
     prompt: Option<prompt::Prompt>,
     /// The theme dialog of a project, a group or a session.
     theme_pick: Option<theme_picker::Pick>,
+    /// Avatar…: the faces and colors of a Skipper.
+    avatar: Option<avatar::Pick>,
     color: Option<prompt::ColorPick>,
     /// Where the picker's area and hue bar stand, and the one the pointer drags: 1 or 2.
     color_at: [Option<Bounds<Pixels>>; 2],
@@ -476,6 +479,7 @@ impl Workspace {
             images: None,
             prompt: None,
             theme_pick: None,
+            avatar: None,
             color: None,
             color_at: [None, None],
             color_drag: 0,

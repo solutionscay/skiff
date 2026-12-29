@@ -315,7 +315,8 @@ impl Workspace {
             || self.color.is_some()
             || self.opacity.is_some()
             || self.editing.is_some()
-            || self.theme_pick.is_some();
+            || self.theme_pick.is_some()
+            || self.avatar.is_some();
         if dialog && !over {
             // A press on the dialog's ground took the keys from its field,
             // and the window's focus is still in it: the field keeps them.

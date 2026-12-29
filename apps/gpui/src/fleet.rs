@@ -810,111 +810,29 @@ impl Workspace {
         );
     }
 
-    fn avatar_menu(&mut self, scope: String, first: u32, at: Point<Pixels>) {
-        let (seed, color) = self.avatars.get(&scope).cloned().unwrap_or_default();
-        let choice = |label: String, seed, color| {
-            Entry::Item(Item {
-                icon: None,
-                ..item("", &label, None, Act::AvatarSet(scope.clone(), seed, color))
-            })
-        };
-        let mut entries = vec![Entry::Item(item(
-            "schedule-refresh-cw",
-            "Shuffle",
-            None,
-            Act::AvatarChoices(scope.clone(), first.wrapping_add(12)),
-        ))];
-        for n in 0..12 {
-            entries.push(choice(
-                format!("Face {}", n + 1),
-                first.wrapping_add(n),
-                color.clone(),
-            ));
-        }
-        entries.push(Entry::Head("COLOR".into()));
-        entries.push(Entry::Item(item(
-            "tools-sparkles",
-            "Custom color…",
-            None,
-            Act::AvatarCustom(scope.clone(), seed),
-        )));
-        entries.push(choice("Reset color".into(), seed, None));
-        for c in crate::face::AVATAR_SWATCHES {
-            entries.push(choice(c.into(), seed, Some(c.into())));
-        }
-        self.open_ctx(
-            format!("Avatar: {scope}"),
-            entries,
-            at,
-            self.project_color(None),
-        );
-    }
-
-    /// What stands in an item's icon column instead of an icon: an avatar
-    /// to pick, or the badge of a project to add.
+    /// What stands in an item's icon column instead of an icon: the badge
+    /// of a project to add.
     pub(crate) fn menu_lead(&self, act: &Act) -> Option<AnyElement> {
-        use crate::face::motion;
-        if let Act::AddKnown(path) = act {
-            let p = self.inventory.iter().find(|p| &p.path == path)?;
-            let pc = self.project_color(Some(p));
-            return Some(
-                div()
-                    .size(px(20.))
-                    .flex_none()
-                    .rounded(px(4.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .font_family("JetBrains Mono")
-                    .text_size(px(10.))
-                    .text_color(rgb(pc))
-                    .bg(rgba_of(pc, 0.1))
-                    .child(p.short.clone())
-                    .into_any_element(),
-            );
-        }
-        let Act::AvatarSet(scope, seed, color) = act else {
+        let Act::AddKnown(path) = act else {
             return None;
         };
-        let mut spec = self.face_spec(Some(scope), 20., motion::Life::Asleep);
-        spec.seed = Some(*seed);
-        spec.color =
-            crate::face::avatar_color(scope, color.as_deref(), Some(self.face_theme(Some(scope))));
+        let p = self.inventory.iter().find(|p| &p.path == path)?;
+        let pc = self.project_color(Some(p));
         Some(
             div()
-                .relative()
                 .size(px(20.))
                 .flex_none()
-                .child(motion::picture(spec, 20.))
+                .rounded(px(4.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .font_family("JetBrains Mono")
+                .text_size(px(10.))
+                .text_color(rgb(pc))
+                .bg(rgba_of(pc, 0.1))
+                .child(p.short.clone())
                 .into_any_element(),
         )
-    }
-
-    fn save_avatar(
-        &mut self,
-        scope: String,
-        seed: u32,
-        color: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.local_only("Skipper avatars") {
-            return;
-        }
-        self.project_edit(cx, move || {
-            let cfg = skiff_core::config::load()?;
-            let dir = match scope.strip_prefix("fleet:") {
-                Some(fleet) => skipper::fleet_folder(&cfg, fleet)?,
-                None => skipper::project_folder(&cfg, &scope)?,
-            };
-            std::fs::create_dir_all(&dir)?;
-            let mut doc = toml_edit::DocumentMut::new();
-            doc["avatar"] = toml_edit::value(format!("gen:{seed}"));
-            if let Some(c) = color {
-                doc["color"] = toml_edit::value(c);
-            }
-            std::fs::write(dir.join(skipper::AVATAR_FILE), doc.to_string())?;
-            Ok(())
-        });
     }
 
     pub(crate) fn ask_stop_skipper(&mut self, scope: &str) {
@@ -1062,27 +980,9 @@ impl Workspace {
     ) -> Option<Act> {
         match act {
             Act::Avatar(scope) => {
-                let seed = self.avatars.get(&scope).map_or(0, |a| a.0);
-                self.avatar_menu(scope, seed, at);
+                let name = self.avatar_name(&scope);
+                self.open_avatar(scope, name);
             }
-            Act::AvatarCustom(scope, seed) => {
-                let apply = Entry::Item(Item {
-                    icon: None,
-                    disabled: true,
-                    ..item("", "Set color #", None, Act::AvatarSet(scope, seed, None))
-                });
-                self.open_ctx(
-                    "Custom color #rrggbb".into(),
-                    vec![apply],
-                    at,
-                    self.project_color(None),
-                );
-                if let Some(menu) = &mut self.ctx {
-                    menu.filter = true;
-                }
-            }
-            Act::AvatarChoices(scope, first) => self.avatar_menu(scope, first, at),
-            Act::AvatarSet(scope, seed, color) => self.save_avatar(scope, seed, color, cx),
             Act::Watch(id, restart) => self.watch_session(id, restart, cx),
             Act::LedgerToggle => self.toggle_ledger(),
             Act::AdmiralFolder if !self.remote() => {

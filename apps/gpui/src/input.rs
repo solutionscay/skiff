@@ -95,6 +95,7 @@ impl Workspace {
                     || self.opacity.is_some()
                     || self.editing.is_some()
                     || self.theme_pick.is_some()
+                    || self.avatar.is_some()
                     || self.settings.is_some();
                 if !over
                     && self.keys == Keys::Terminal
@@ -172,6 +173,8 @@ impl Workspace {
             if !self.prompt_key(&key, m, window, cx) {
                 return;
             }
+        } else if self.avatar.is_some() {
+            self.avatar_key(&key);
         } else if self.theme_pick.is_some() {
             // The theme dialog: its cards have the arrows, and its search takes the rest.
             if !self.theme_pick_key(&key, m, window, cx) {
@@ -1057,7 +1060,11 @@ impl EntityInputHandler for Workspace {
     ) {
         self.marked.clear();
         // An open menu takes no text, and no text passes it.
-        if self.confirm.is_some() || self.bar.is_some() || self.theme_pick.is_some() {
+        if self.confirm.is_some()
+            || self.bar.is_some()
+            || self.theme_pick.is_some()
+            || self.avatar.is_some() && self.color.is_none()
+        {
             return;
         }
         // A list that filters takes typed text.

@@ -1624,6 +1624,7 @@ impl Render for Workspace {
         let confirm = self.confirm_view(cx);
         let prompt = self.prompt_view(window, cx);
         let theme_pick = self.theme_pick_view(window, cx);
+        let avatar = self.avatar_view(window, cx);
         let palette = self.palette_view(window, cx);
         let images = self.images_view(window, cx);
         let find = self.find_view(window, cx);
@@ -1764,6 +1765,8 @@ impl Render for Workspace {
                     .children(mission),
             )
             .when(chrome, |d| d.child(self.status_bar(window)))
+            // The color picker of Custom color… is over Avatar….
+            .children(avatar)
             .children(prompt)
             .children(theme_pick)
             .children(self.hosts_scrim(cx))

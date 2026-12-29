@@ -194,8 +194,12 @@ impl Prompt {
 
 /// The color picker: hue 0..360, saturation and value 0..1.
 pub struct ColorPick {
-    pub project: String,
+    pub title: String,
+    /// The project that takes the color. `None`: the avatar of Avatar….
+    pub project: Option<String>,
     pub hsv: [f32; 3],
+    /// The color was not saved.
+    pub error: Option<String>,
 }
 
 fn to_hsv(c: u32) -> [f32; 3] {
@@ -912,6 +916,7 @@ impl Workspace {
             || self.opacity.is_some()
             || self.editing.is_some()
             || self.theme_pick.is_some()
+            || self.avatar.is_some()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1332,8 +1337,23 @@ impl Workspace {
         self.ctx = None;
         self.input_put(HEX, &format!("#{start:06x}"));
         self.color = Some(ColorPick {
-            project: project.to_owned(),
+            title: format!("Color for {project}"),
+            project: Some(project.to_owned()),
             hsv: to_hsv(start),
+            error: None,
+        });
+    }
+
+    /// Custom color… of Avatar…: the picker over that dialog, at the
+    /// avatar's color. Set color saves it, and Avatar… stays open.
+    pub(crate) fn open_avatar_color(&mut self, title: String, start: &str) {
+        let start = hex_of(start).unwrap_or(DEFAULT_COLOR);
+        self.input_put(HEX, &format!("#{start:06x}"));
+        self.color = Some(ColorPick {
+            title,
+            project: None,
+            hsv: to_hsv(start),
+            error: None,
         });
     }
 
@@ -1393,6 +1413,10 @@ impl Workspace {
     pub fn color_submit(&mut self, cx: &mut Context<Self>) {
         let Some(c) = &self.color else { return };
         let (project, hex) = (c.project.clone(), format!("#{:06x}", to_rgb(c.hsv)));
+        // The avatar's color: the picker closes when the color is saved.
+        let Some(project) = project else {
+            return self.avatar_custom(hex, cx);
+        };
         self.close_color();
         self.project_edit(cx, move || {
             skiff_core::config::set_project_color(&project, &hex)
@@ -1531,14 +1555,17 @@ impl Workspace {
                         cx,
                     )),
             );
-        let title = format!("Color for {}", c.project);
+        let mut content = vec![
+            area.into_any_element(),
+            hue.into_any_element(),
+            readout.into_any_element(),
+        ];
+        if let Some(e) = &c.error {
+            content.push(self.dialog_error(e).into_any_element());
+        }
         Some(self.dialog(
-            title,
-            vec![
-                area.into_any_element(),
-                hue.into_any_element(),
-                readout.into_any_element(),
-            ],
+            c.title.clone(),
+            content,
             "Set color".into(),
             false,
             cx,

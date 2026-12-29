@@ -367,8 +367,8 @@ impl Workspace {
 
     /// The color of a fleet's ground: its Skipper's face color.
     fn ground_color(&self, fleet: &str) -> u32 {
-        let stored = self.avatars.get(fleet).and_then(|c| c.1.as_deref());
-        let color = face::avatar_color(fleet, stored, Some(self.face_theme(Some(fleet))));
+        let stored = self.avatar_choice(fleet).and_then(|c| c.1);
+        let color = face::avatar_color(fleet, stored.as_deref(), Some(self.face_theme(Some(fleet))));
         crate::theme::hex(&color).unwrap_or(self.tokens.text_3)
     }
 

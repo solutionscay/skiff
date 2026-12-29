@@ -214,8 +214,8 @@ keys separately. The renderer shapes each cell. It lacks terminal mouse
 reporting, extended keyboard protocols and full cursor and text styles.
 
 The interface is in English. Glass draws a background picture under the
-app. GPUI stores pane text offsets, agent name lists and the avatar finish
-in its own state file. Settings pages that require local Host data are
+app. GPUI stores pane text offsets, agent name lists, the avatar finish and
+the avatars picked for a remote Host's Skippers in its own state file. Settings pages that require local Host data are
 unavailable while a remote Host is selected.
 
 GPUI is pre-1.0. Keep the lockfile when building.

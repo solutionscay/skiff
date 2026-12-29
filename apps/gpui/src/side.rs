@@ -154,11 +154,11 @@ impl Workspace {
     /// folder in its color, with pictures made for a face `drawn` px wide.
     pub(crate) fn face_spec(&self, scope: Option<&str>, drawn: f32, life: Life) -> motion::Spec {
         let name = scope.unwrap_or("Admiral");
-        let choice = self.avatars.get(scope.unwrap_or_default());
-        let stored = choice.and_then(|c| c.1.as_deref());
+        let choice = self.avatar_choice(scope.unwrap_or_default());
+        let stored = choice.as_ref().and_then(|c| c.1.as_deref());
         motion::Spec {
             scope: scope.map(str::to_owned),
-            seed: choice.map(|c| c.0),
+            seed: choice.as_ref().map(|c| c.0),
             color: crate::face::avatar_color(name, stored, Some(self.face_theme(scope))),
             // Settings › Appearance › Avatar finish.
             finish: self.avatar_finish,

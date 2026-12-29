@@ -313,6 +313,7 @@ impl Workspace {
             && self.input_focus.is_none()
             && self.ctx.is_none()
             && self.confirm.is_none()
+            && self.avatar.is_none()
             && self.stops().is_some_and(|s| *s.at.borrow() == *at)
     }
 

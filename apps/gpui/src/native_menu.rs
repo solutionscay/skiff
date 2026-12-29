@@ -360,6 +360,7 @@ impl Workspace {
             && self.ctx.is_none()
             && self.prompt.is_none()
             && self.color.is_none()
+            && self.avatar.is_none()
             && self.opacity.is_none()
             && self.editing.is_none()
             && self.renaming.is_none()

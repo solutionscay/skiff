@@ -128,10 +128,8 @@ pub enum Act {
     FleetRemove(String, Option<String>),
     /// Show or start the Skipper of a project name or `fleet:<name>`, and stop it after a confirm.
     SkipperStart(String),
+    /// Avatar…: the faces and colors of the Skipper of a project name or `fleet:<name>`.
     Avatar(String),
-    AvatarChoices(String, u32),
-    AvatarCustom(String, u32),
-    AvatarSet(String, u32, Option<String>),
     Watch(String, bool),
     WatchLog,
     AdmiralFolder,
@@ -246,42 +244,13 @@ impl CtxMenu {
             .collect()
     }
 
-    /// The custom swatch stays disabled until the color has six hex digits.
-    pub(super) fn update_query(&mut self) {
-        if let [Entry::Item(i)] = self.entries.as_mut_slice()
-            && let Act::AvatarSet(_, _, color) = &mut i.act
-        {
-            let digits = self.query.strip_prefix('#').unwrap_or(&self.query);
-            i.disabled = digits.len() != 6 || !digits.bytes().all(|c| c.is_ascii_hexdigit());
-            *color = (!i.disabled).then(|| format!("#{digits}"));
-            i.label = format!("Set color #{}", digits);
-        }
-        self.lit = self.live().first().copied().unwrap_or(0);
-    }
-
     /// Typed text for the filter: the first item that is left is lit.
     pub fn typed(&mut self, text: &str) {
         if !self.filter {
             return;
         }
-        if matches!(
-            self.entries.as_slice(),
-            [Entry::Item(Item {
-                act: Act::AvatarSet(..),
-                ..
-            })]
-        ) {
-            for c in text.chars() {
-                if c == '#' && self.query.is_empty()
-                    || c.is_ascii_hexdigit() && self.query.trim_start_matches('#').len() < 6
-                {
-                    self.query.push(c);
-                }
-            }
-        } else {
-            self.query.push_str(text);
-        }
-        self.update_query();
+        self.query.push_str(text);
+        self.lit = self.live().first().copied().unwrap_or(0);
     }
 }
 
@@ -558,15 +527,12 @@ impl Workspace {
         }
         entries.push(self.theme_item(id));
         if let Some(scope) = &s.skipper {
-            entries.push(Entry::Item(Item {
-                disabled: self.remote(),
-                ..item(
-                    "playback-image",
-                    "Avatar…",
-                    None,
-                    Act::Avatar(scope.clone()),
-                )
-            }));
+            entries.push(Entry::Item(item(
+                "playback-image",
+                "Avatar…",
+                None,
+                Act::Avatar(scope.clone()),
+            )));
         }
         entries.push(Entry::Item(self.end_item(i)));
         self.open_ctx(self.session_label(i), entries, at, self.project_color(None));
