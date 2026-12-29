@@ -1832,7 +1832,7 @@ impl Workspace {
     /// A Host block's head, framed as Crew frames a Host: its icon and
     /// name, then how many of its sessions wait or its connection's state,
     /// and how many of its lanes hide as quiet.
-    fn recorder_host_head(&self, b: &Block, hidden: usize) -> AnyElement {
+    fn recorder_host_head(&self, b: &Block, hidden: usize, now_x: Option<f32>) -> AnyElement {
         let t = self.tokens;
         let status = if b.up {
             (b.waits > 0).then(|| (format!("{} wait", b.waits), t.waiting_text))
@@ -1854,7 +1854,8 @@ impl Workspace {
             .items_center()
             .gap(px(10.))
             .px(px(16.))
-            .bg(rgb(t.head))
+            // The head of a Crew Host frame: `--bg-raised`.
+            .bg(rgb(t.bg_raised))
             // A strong rule above it, a rule under it.
             .relative()
             .pt(px(1.))
@@ -1885,6 +1886,16 @@ impl Workspace {
             .child(div().flex_1())
             .children(status.map(|(text, ink)| note(text, ink)))
             .when(hidden > 0, |d| d.child(note(format!("{hidden} quiet"), t.text_3)))
+            // The now line crosses the Host heads too.
+            .children(now_x.map(|x| {
+                div()
+                    .absolute()
+                    .left(px(x))
+                    .top_0()
+                    .h_full()
+                    .w(px(1.))
+                    .bg(rgb(t.text))
+            }))
             .into_any_element()
     }
 
@@ -1907,7 +1918,8 @@ impl Workspace {
         let k = f64::from(tw) / (end - start).max(1.);
         let x = |ms: f64| ((ms - start) * k) as f32;
         let least = min_bar(end - start);
-        let sel = mix(t.bg, t.text, 0.09);
+        // `--sel`: the item with the text at 12%, 10% on a light theme.
+        let sel = mix(t.item, t.text, if t.light { 0.1 } else { 0.12 });
         let indices: HashMap<&str, usize> = rec
             .lanes
             .iter()
@@ -2629,11 +2641,22 @@ impl Workspace {
         // The lines: each Host's head, then its lanes, which that Host draws.
         let blocks = std::mem::take(&mut self.mission.board.blocks);
         let heads = self.mission.rec.heads.clone();
+        // Where the now line stands in a full row: the name column, then the timeline.
+        let now_x = {
+            let rec = &self.mission.rec;
+            let now = now_ms() as f64;
+            let (start, end) = rec.win.range(now);
+            let name_w = if f32::from(window.viewport_size().width) < 600. { 72. } else { NAME_W };
+            let width = rec.time.get().size.width;
+            let tw = if width > px(0.) { f32::from(width) } else { 800. };
+            let nx = ((now - start) * f64::from(tw) / (end - start).max(1.)) as f32;
+            (nx >= 0. && nx <= tw).then_some(name_w + nx)
+        };
         let mut lines: Vec<AnyElement> = Vec::new();
         for (i, b) in blocks.iter().enumerate() {
             let (head, hidden) = heads.get(i).copied().unwrap_or((false, 0));
             if head {
-                lines.push(self.recorder_host_head(b, hidden));
+                lines.push(self.recorder_host_head(b, hidden, now_x));
             }
             if let Some(route) = b.route.filter(|_| b.up) {
                 let shown: &Context<Self> = cx;
@@ -2741,7 +2764,7 @@ impl Workspace {
             .min_h_0()
             .flex()
             .flex_col()
-            .bg(rgb(t.item))
+            .bg(rgb(t.bg))
             .text_size(px(14.))
             .child(self.navigator(window, cx))
             .child(

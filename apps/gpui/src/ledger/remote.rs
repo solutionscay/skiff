@@ -63,13 +63,18 @@ impl Workspace {
             self.end_preview();
         }
         let l = &mut self.ledger;
+        // A Host that went away keeps its last rows: Mission control draws
+        // its dimmed block from them. A new connection reads them again.
+        let lost = source.is_none();
         l.source = source;
         l.reading = false;
         l.stamp.clear();
-        l.rows.clear();
         l.results.clear();
-        l.error = None;
-        l.loaded = false;
+        if !lost {
+            l.rows.clear();
+            l.error = None;
+            l.loaded = false;
+        }
         l.lit = None;
         l.flash = None;
         l.motion.replace(Motion::default());

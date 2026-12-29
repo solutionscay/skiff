@@ -288,7 +288,8 @@ impl Workspace {
 
     /// The fill of the lit card: `--sel`.
     fn sel(&self) -> u32 {
-        Self::blend(self.tokens.text, 9., self.tokens.bg)
+        let t = self.tokens;
+        mix(t.item, t.text, if t.light { 0.1 } else { 0.12 })
     }
 
     fn word_color(&self, key: &str) -> u32 {
@@ -1372,7 +1373,7 @@ impl Workspace {
                         .w(px(64.))
                         .flex_none()
                         .px(px(12.))
-                        .truncate()
+                        .overflow_hidden()
                         .when(mono, |d| d.font_family("JetBrains Mono").text_size(px(10.)))
                         .text_color(rgb(t.text_dim))
                         .child(key),
@@ -1422,7 +1423,7 @@ impl Workspace {
                     row.uid.clone(),
                     format!("{} · {place}", Self::row_title(row)),
                     t.text,
-                    true,
+                    false,
                 ));
             }
         } else {
