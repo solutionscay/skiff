@@ -5,12 +5,16 @@
 set -eu
 
 dir=$1 tag=$2 base=$3
-version=${tag#v}
+if ! printf '%s\n' "$tag" | grep -Eq '^(tauri-)?v[0-9]+\.[0-9]+\.[0-9]+$'; then
+  echo "latest-json: expected tauri-vX.Y.Z or vX.Y.Z" >&2
+  exit 1
+fi
+version=${tag#*v}
 platforms='{}'
 
 add() { # KEY PATTERN
   file=$(find "$dir" -name "$2" -type f | head -n 1)
-  if [ -z "$file" ] || [ ! -f "$file.sig" ]; then
+  if [ -z "$file" ] || [ ! -s "$file.sig" ]; then
     echo "latest-json: no signed $2 for $1" >&2
     return
   fi

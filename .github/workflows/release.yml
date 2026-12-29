@@ -1,31 +1,150 @@
 name: Release
 
-# A tag like v0.2.0 builds the Linux packages, the macOS .dmg and the server
-# bundles, and attaches them to a draft release. Run it by hand to get them
-# as workflow artifacts only.
-#
-# With TAURI_SIGNING_PRIVATE_KEY set, each package also gets a .sig, the Mac
-# gets Skiff.app.tar.gz, and a tag release gets latest.json for the in-app
-# updater. Published, it is releases/latest/download/latest.json.
-#
-# Server bundles (skiff-server-<version>-<os>-<arch>.tar.gz) are signed with
-# minisign. The job reads the secret key from the SKIFF_SERVER_SIGNING_KEY
-# secret: the contents of a key file made with no password (minisign -G -W).
-# The app carries its public half in the repository
-# (crates/skiff-client/src/host/server-bundle.pub) and uses only bundles it
-# signed. Without the secret, the bundles build but are not signed, and the
-# app uses none of them.
+# Push one release tag, or select components at the dispatch commit.
+# Drafts require existing tags. Only an operator publishes a version.
 on:
   push:
-    tags: ["v*"]
+    tags: ["tauri-v*", "gpui-v*", "server-v*", "v*"]
   workflow_dispatch:
+    inputs:
+      target:
+        description: Components (both selects Tauri and GPUI)
+        type: choice
+        options: [tauri, gpui, server, both, all]
+        required: true
+        default: tauri
+      mode:
+        description: Output
+        type: choice
+        options: [test, draft]
+        required: true
+        default: test
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  CARGO_BUILD_JOBS: 8
 
 jobs:
+  route:
+    if: github.event.deleted != true
+    runs-on: ubuntu-24.04
+    outputs:
+      mode: ${{ steps.select.outputs.mode }}
+      tauri: ${{ steps.select.outputs.tauri }}
+      gpui: ${{ steps.select.outputs.gpui }}
+      server: ${{ steps.select.outputs.server }}
+      legacy: ${{ steps.select.outputs.legacy }}
+      installer: ${{ steps.select.outputs.installer }}
+      drafts: ${{ steps.select.outputs.drafts }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: select
+        name: Match selected versions and verify draft tags
+        env:
+          TARGET: ${{ inputs.target }}
+          MODE: ${{ inputs.mode }}
+        shell: python
+        run: |
+          import json, os, re, subprocess, tomllib
+          from pathlib import Path
+
+          def version(path, workspace=False):
+              manifest = tomllib.loads(Path(path).read_text())
+              package = manifest["workspace"] if workspace else manifest
+              value = package["package"]["version"]
+              if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", value):
+                  raise SystemExit(f"Invalid version in {path}")
+              return value
+
+          env = os.environ
+          push = env["GITHUB_EVENT_NAME"] == "push"
+          ref = env["GITHUB_REF_NAME"]
+          if push:
+              mode = "draft"
+              target = "legacy" if ref.startswith("v") else ref.partition("-")[0]
+          else:
+              mode, target = env["MODE"], env["TARGET"]
+              if mode not in ("test", "draft") or target not in ("tauri", "gpui", "server", "both", "all"):
+                  raise SystemExit("Invalid release selection")
+
+          tags = {}
+          legacy = target == "legacy"
+          installer = ""
+          if target in ("tauri", "both", "all", "legacy"):
+              app = version("Cargo.toml", workspace=True)
+              if json.loads(Path("apps/desktop/package.json").read_text())["version"] != app:
+                  raise SystemExit("Tauri package and workspace versions differ")
+              tags["tauri"] = f"v{app}" if legacy else f"tauri-v{app}"
+          if target in ("server", "all", "legacy") or "tauri" in tags:
+              daemon = version("crates/skiffd/Cargo.toml")
+              if daemon != version("crates/skiff-core/Cargo.toml"):
+                  raise SystemExit("skiffd and skiff-core versions differ")
+              installer = f"server-v{daemon}"
+              if target in ("server", "all", "legacy"):
+                  tags["server"] = tags["tauri"] if legacy else installer
+          if target in ("gpui", "both", "all"):
+              tags["gpui"] = "gpui-v" + version("apps/gpui/Cargo.toml")
+
+          selected = set(tags.values())
+          if push and selected != {ref}:
+              raise SystemExit("Tag does not match the component version")
+          if mode == "draft":
+              if env["GITHUB_REPOSITORY"] != "solutionscay/skiff":
+                  raise SystemExit("Drafts require the upstream repository")
+              if env["GITHUB_REF"] != "refs/heads/main" and not (
+                  selected == {ref} and env["GITHUB_REF"] == f"refs/tags/{ref}"
+              ):
+                  raise SystemExit("Run drafts from main or the selected release tag")
+              if subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() != env["GITHUB_SHA"]:
+                  raise SystemExit("Checkout does not match the workflow commit")
+              subprocess.run(["git", "merge-base", "--is-ancestor", "HEAD", "refs/remotes/origin/main"], check=True)
+              for tag in sorted(selected):
+                  sha = subprocess.check_output(["git", "rev-parse", f"refs/tags/{tag}^{{commit}}"], text=True).strip()
+                  if sha != env["GITHUB_SHA"]:
+                      raise SystemExit(f"{tag} does not point to the workflow commit")
+
+          # The reusable workflow handles GPUI. Legacy shares one draft.
+          drafts = sorted({tag for key, tag in tags.items() if key != "gpui"})
+          with open(env["GITHUB_OUTPUT"], "a") as output:
+              for key, tag in tags.items():
+                  print(f"{key}={tag}", file=output)
+              print(f"mode={mode}", file=output)
+              print(f"legacy={int(legacy)}", file=output)
+              print(f"installer={installer}", file=output)
+              print(f"drafts={json.dumps(drafts)}", file=output)
+
+  # The caller must allow the reusable workflow's draft job. Its test jobs
+  # use contents: read and receive no inherited signing secrets.
+  gpui-test:
+    permissions:
+      contents: write
+    needs: route
+    if: needs.route.outputs.gpui != '' && needs.route.outputs.mode == 'test'
+    uses: ./.github/workflows/release-gpui.yml
+    with:
+      mode: test
+      tag: ${{ needs.route.outputs.gpui }}
+
+  gpui:
+    needs: route
+    if: needs.route.outputs.gpui != '' && needs.route.outputs.mode == 'draft'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release-gpui.yml
+    with:
+      mode: draft
+      tag: ${{ needs.route.outputs.gpui }}
+    secrets: inherit
+
   # The secret must be the key whose public half the app carries.
   server-key:
+    needs: route
+    if: needs.route.outputs.server != '' && needs.route.outputs.mode == 'draft'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -38,7 +157,8 @@ jobs:
         run: |
           public=$(sh scripts/server-bundle/public-key.sh)
           if [ -z "$public" ]; then
-            echo "::warning::SKIFF_SERVER_SIGNING_KEY is not set. The server bundles are not signed."
+            echo "::error::Missing server signing key"
+            exit 1
           elif [ "$public" != "$(sed -n 2p crates/skiff-client/src/host/server-bundle.pub)" ]; then
             echo "::error::SKIFF_SERVER_SIGNING_KEY is not the key in crates/skiff-client/src/host/server-bundle.pub."
             exit 1
@@ -46,6 +166,8 @@ jobs:
 
   # Static (musl) Linux server bundles, cross-built with zig.
   server-linux:
+    needs: route
+    if: needs.route.outputs.server != ''
     runs-on: ubuntu-22.04
     strategy:
       matrix:
@@ -64,14 +186,18 @@ jobs:
           cargo install --locked cargo-zigbuild@0.24.0
       - name: Build
         env:
+          SKIFF_SERVER_LEGACY: ${{ needs.route.outputs.legacy }}
           CARGO: cargo zigbuild
         run: sh scripts/server-bundle/build.sh ${{ matrix.arch }}-unknown-linux-musl linux ${{ matrix.arch }} dist
       - uses: actions/upload-artifact@v4
         with:
           name: skiff-server-linux-${{ matrix.arch }}
+          if-no-files-found: error
           path: dist/*.tar.gz
 
   server-macos:
+    needs: route
+    if: needs.route.outputs.server != ''
     runs-on: macos-15
     strategy:
       matrix:
@@ -85,17 +211,22 @@ jobs:
         with:
           key: server-${{ matrix.arch }}
       - name: Build
+        env:
+          SKIFF_SERVER_LEGACY: ${{ needs.route.outputs.legacy }}
         run: sh scripts/server-bundle/build.sh ${{ matrix.arch }}-apple-darwin macos ${{ matrix.arch }} dist
       - uses: actions/upload-artifact@v4
         with:
           name: skiff-server-macos-${{ matrix.arch }}
+          if-no-files-found: error
           path: dist/*.tar.gz
 
   # One job holds the secret key: SHA256SUMS, then a signature for each
   # bundle and for SHA256SUMS.
   server-sign:
     runs-on: ubuntu-22.04
-    needs: [server-key, server-linux, server-macos]
+    needs: [route, server-key, server-linux, server-macos]
+    env:
+      SKIFF_SERVER_LEGACY: ${{ needs.route.outputs.legacy }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -109,22 +240,20 @@ jobs:
         env:
           SKIFF_SERVER_SIGNING_KEY: ${{ secrets.SKIFF_SERVER_SIGNING_KEY }}
           MINISIGN: ${{ runner.temp }}/minisign/minisign
-        run: sh scripts/server-bundle/sign.sh dist
+        run: |
+          test -n "$SKIFF_SERVER_SIGNING_KEY"
+          sh scripts/server-bundle/sign.sh dist
+          test -s dist/SHA256SUMS.minisig
       - name: install.sh
         run: sh scripts/server-bundle/install-sh.sh dist
       - uses: actions/upload-artifact@v4
         with:
           name: skiff-server
           path: dist/*
-      - name: Draft release
-        if: startsWith(github.ref, 'refs/tags/')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --draft --generate-notes
-          gh release upload "$GITHUB_REF_NAME" --clobber dist/*
 
   linux:
+    needs: route
+    if: needs.route.outputs.tauri != ''
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -147,59 +276,44 @@ jobs:
           cache-dependency-path: apps/desktop/pnpm-lock.yaml
 
       # The repack changes the AppImage bytes, so it is signed again after it.
-      - name: Build
+      - run: pnpm install --frozen-lockfile
+        working-directory: apps/desktop
+      - name: Test build
+        if: needs.route.outputs.mode == 'test'
+        working-directory: apps/desktop
+        run: |
+          pnpm bundle
+          sh scripts/appimage-repack.sh ../../target/release/bundle/appimage/*.AppImage
+      - name: Signed build
+        if: needs.route.outputs.mode == 'draft'
         working-directory: apps/desktop
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          pnpm install --frozen-lockfile
-          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
-            pnpm bundle --config src-tauri/tauri.updater.json
-          else
-            echo "::warning::TAURI_SIGNING_PRIVATE_KEY is not set. The packages have no update signatures."
-            pnpm bundle
-          fi
+          test -n "$TAURI_SIGNING_PRIVATE_KEY"
+          pnpm bundle --config src-tauri/tauri.updater.json
           sh scripts/appimage-repack.sh ../../target/release/bundle/appimage/*.AppImage
-          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
-            version=$(node -p "require('./package.json').version")
-            for image in ../../target/release/bundle/appimage/*.AppImage; do
-              rm -f "$image.sig"
-              pnpm tauri signer sign --app-version "$version" "$image"
-            done
-          fi
+          version=$(node -p "require('./package.json').version")
+          for image in ../../target/release/bundle/appimage/*.AppImage; do
+            rm -f "$image.sig"
+            pnpm tauri signer sign --app-version "$version" "$image"
+          done
 
       - uses: actions/upload-artifact@v4
         with:
           name: skiff-linux
+          if-no-files-found: error
           path: |
             target/release/bundle/deb/*.deb
             target/release/bundle/rpm/*.rpm
             target/release/bundle/appimage/*.AppImage
             target/release/bundle/*/*.sig
 
-      - name: Draft release
-        if: startsWith(github.ref, 'refs/tags/')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --draft --generate-notes
-          gh release upload "$GITHUB_REF_NAME" --clobber target/release/bundle/deb/*.deb target/release/bundle/rpm/*.rpm target/release/bundle/appimage/*.AppImage
-          # The updater's signatures, beside the packages that latest.json names.
-          for sig in target/release/bundle/*/*.sig; do
-            if [ -e "$sig" ]; then gh release upload "$GITHUB_REF_NAME" --clobber "$sig"; fi
-          done
-          # Copies without the version, so releases/latest/download/<name> always works.
-          mkdir -p stable
-          cp target/release/bundle/deb/*.deb stable/Skiff_amd64.deb
-          cp target/release/bundle/rpm/*.rpm stable/Skiff_x86_64.rpm
-          cp target/release/bundle/appimage/*.AppImage stable/Skiff_amd64.AppImage
-          gh release upload "$GITHUB_REF_NAME" --clobber stable/*
-
   macos:
+    needs: route
+    if: needs.route.outputs.tauri != ''
     runs-on: macos-15
-    env:
-      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
     steps:
       - uses: actions/checkout@v4
 
@@ -215,17 +329,19 @@ jobs:
           cache: pnpm
           cache-dependency-path: apps/desktop/pnpm-lock.yaml
 
-      - name: Signing
-        run: |
-          if [ -z "$APPLE_CERTIFICATE" ]; then
-            echo "::warning::APPLE_CERTIFICATE is not set. The .dmg is not signed or notarized."
-          fi
-
       # Tauri imports the certificate, signs the app and skiffd, then
       # notarizes and staples when these variables are set.
-      - name: Build
+      - run: pnpm install --frozen-lockfile
+        working-directory: apps/desktop
+      - name: Test build
+        if: needs.route.outputs.mode == 'test'
+        working-directory: apps/desktop
+        run: pnpm bundle
+      - name: Signed build
+        if: needs.route.outputs.mode == 'draft'
         working-directory: apps/desktop
         env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
@@ -234,53 +350,111 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          pnpm install --frozen-lockfile
-          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
-            pnpm bundle --config src-tauri/tauri.updater.json
-          else
-            echo "::warning::TAURI_SIGNING_PRIVATE_KEY is not set. There is no Skiff.app.tar.gz for the updater."
-            pnpm bundle
-          fi
+          test -n "$TAURI_SIGNING_PRIVATE_KEY"
+          test -n "$APPLE_CERTIFICATE"
+          test -n "$APPLE_SIGNING_IDENTITY"
+          pnpm bundle --config src-tauri/tauri.updater.json
 
       - uses: actions/upload-artifact@v4
         with:
           name: skiff-macos
+          if-no-files-found: error
           path: |
             target/release/bundle/dmg/*.dmg
             target/release/bundle/macos/*.app.tar.gz
             target/release/bundle/macos/*.app.tar.gz.sig
 
-      - name: Draft release
-        if: startsWith(github.ref, 'refs/tags/')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --draft --generate-notes
-          gh release upload "$GITHUB_REF_NAME" --clobber target/release/bundle/dmg/*.dmg
-          # The updater's archive and its signature.
-          for f in target/release/bundle/macos/*.app.tar.gz target/release/bundle/macos/*.app.tar.gz.sig; do
-            if [ -e "$f" ]; then gh release upload "$GITHUB_REF_NAME" --clobber "$f"; fi
-          done
-          # A copy without the version, so releases/latest/download/<name> always works.
-          mkdir -p stable
-          cp target/release/bundle/dmg/*.dmg stable/Skiff_aarch64.dmg
-          gh release upload "$GITHUB_REF_NAME" --clobber stable/*
-
-  # The updater's manifest, after both builds. Only a tag release has one.
-  manifest:
-    needs: [linux, macos]
-    if: startsWith(github.ref, 'refs/tags/')
-    runs-on: ubuntu-22.04
+  draft:
+    needs: [route, server-sign, linux, macos]
+    # Unselected builds are skipped. Require success for every selected build.
+    if: >-
+      !cancelled() && needs.route.outputs.mode == 'draft' &&
+      needs.route.outputs.drafts != '[]' &&
+      (needs.route.outputs.server == '' || needs.server-sign.result == 'success') &&
+      (needs.route.outputs.tauri == '' || (needs.linux.result == 'success' && needs.macos.result == 'success'))
+    strategy:
+      fail-fast: false
+      matrix:
+        tag: ${{ fromJSON(needs.route.outputs.drafts) }}
+    concurrency: release-${{ matrix.tag }}
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
     env:
-      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ matrix.tag }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
+        if: needs.route.outputs.server != ''
         with:
-          path: artifacts
-      - name: latest.json
+          name: skiff-server
+          path: server
+      - uses: actions/download-artifact@v4
+        if: matrix.tag == needs.route.outputs.tauri
+        with:
+          name: skiff-linux
+          path: desktop/linux
+      - uses: actions/download-artifact@v4
+        if: matrix.tag == needs.route.outputs.tauri
+        with:
+          name: skiff-macos
+          path: desktop/macos
+
+      - name: Collect server bundles
+        if: matrix.tag == needs.route.outputs.server
         run: |
-          sh apps/desktop/scripts/latest-json.sh artifacts "$GITHUB_REF_NAME" \
-            "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME" > latest.json
-          cat latest.json
-          gh release upload "$GITHUB_REF_NAME" --clobber latest.json
+          mkdir -p dist
+          cp server/* dist/
+
+      - name: Collect updater files and stable downloads
+        if: matrix.tag == needs.route.outputs.tauri
+        run: |
+          mkdir -p dist
+          sh apps/desktop/scripts/latest-json.sh desktop "$TAG" \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG" > dist/latest.json
+          jq -e '.platforms | length == 4' dist/latest.json >/dev/null
+          find desktop -type f -exec cp -t dist {} +
+          cp dist/*.deb dist/Skiff_amd64.deb
+          cp dist/*.rpm dist/Skiff_x86_64.rpm
+          cp dist/*.AppImage dist/Skiff_amd64.AppImage
+          cp dist/*.dmg dist/Skiff_aarch64.dmg
+
+      - name: Copy the installer for the bundled daemon
+        if: matrix.tag == needs.route.outputs.tauri
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILT_SERVER: ${{ needs.route.outputs.server }}
+          SERVER_TAG: ${{ needs.route.outputs.server || needs.route.outputs.installer }}
+        run: |
+          if [[ -n "$BUILT_SERVER" ]]; then
+            cp server/install.sh dist/install.sh
+          else
+            # The tag endpoint only returns published releases, including prereleases.
+            asset=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$SERVER_TAG" |
+              jq -er --arg tag "$SERVER_TAG" 'select(.tag_name == $tag and .draft == false)
+                | .assets[] | select(.name == "install.sh" and .state == "uploaded") | .id')
+            gh api -H 'Accept: application/octet-stream' \
+              "repos/$GITHUB_REPOSITORY/releases/assets/$asset" > dist/install.sh
+          fi
+          grep -Fqx "release_tag='$SERVER_TAG'" dist/install.sh
+
+      - name: Create a new draft at the verified tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          existing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq ".[] | select(.tag_name == \"$TAG\") | .id")
+          if [[ -n "$existing" ]]; then
+            echo "::error::A release already exists for $TAG"
+            exit 1
+          fi
+          flags=()
+          if [[ "$TAG" == server-v* ]]; then
+            flags+=(--prerelease --latest=false)
+          fi
+          git fetch --no-tags origin "refs/tags/$TAG"
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$GITHUB_SHA"
+          gh release create "$TAG" --verify-tag --target "$GITHUB_SHA" --draft \
+            --generate-notes "${flags[@]}" dist/*
