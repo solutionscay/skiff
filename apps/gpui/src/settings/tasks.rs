@@ -4,13 +4,13 @@
 use std::path::PathBuf;
 
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, rgb,
+    AnyElement, Context, FontWeight, IntoElement, ParentElement, Styled, Window, div,
+    prelude::FluentBuilder, px, rgb,
 };
 use skiff_core::{config, open::Plan, project::AgentInfo, tasks::TaskType};
 
 use super::kit::{Btn, Col};
-use crate::{Workspace, daemon::Command, tree::rgba_of};
+use crate::{Workspace, daemon::Command};
 
 /// `.g-tasks`: type, agent, model, instructions, the row's buttons.
 const COLS: [Col; 5] = [
@@ -409,6 +409,7 @@ impl Workspace {
         } else {
             self.set_picker(
                 &format!("{AGENT}{name}"),
+                &format!("{name} agent"),
                 &shown,
                 false,
                 options,
@@ -472,32 +473,29 @@ impl Workspace {
             .px(px(12.))
             .text_size(px(12.))
             .when(!live, |d| {
-                d.child(
-                    self.set_btn(format!("task-edit:{name}"), "Edit", Btn::Std)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.edit_task_file(&edit_name, cx);
-                            cx.notify();
-                        })),
-                )
+                d.child(self.set_btn(
+                    format!("task-edit:{name}"),
+                    "Edit",
+                    Btn::Std,
+                    Some(Self::press(cx, move |this, _, _, cx| {
+                        this.edit_task_file(&edit_name, cx);
+                        cx.notify();
+                    })),
+                    cx,
+                ))
                 .child(
                     // − takes the type away at once.
-                    div()
-                        .id(SharedString::from(format!("task-rm:{name}")))
-                        .size(px(28.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(6.))
-                        .text_size(px(14.))
-                        .text_color(rgb(t.text_3))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgba_of(t.error, 0.14)).text_color(rgb(t.error)))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                    self.glyph_btn(
+                        format!("task-rm:{name}"),
+                        "−",
+                        "Remove",
+                        Some(Self::press(cx, move |this, _, _, cx| {
                             this.edit_tasks(Edit::Remove(remove_name.clone()), cx);
                             cx.notify();
-                        }))
-                        .child("−"),
+                        })),
+                        true,
+                        cx,
+                    ),
                 )
             })
             .into_any_element();
@@ -536,12 +534,17 @@ impl Workspace {
         let mut acts = Vec::new();
         if !live {
             acts.push(
-                self.set_btn("tasks-add", "Add task type…", Btn::Go)
-                    .on_click(cx.listener(|this, _, _, cx| {
+                self.set_btn(
+                    "tasks-add",
+                    "Add task type…",
+                    Btn::Go,
+                    Some(Self::press(cx, |this, _, _, cx| {
                         this.add_task();
                         cx.notify();
-                    }))
-                    .into_any_element(),
+                    })),
+                    cx,
+                )
+                .into_any_element(),
             );
         }
         let mut rows = vec![

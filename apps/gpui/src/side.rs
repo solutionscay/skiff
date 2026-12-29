@@ -4,8 +4,11 @@
 //! `styles/skippers.css` and `styles/tabs.css` draw them.
 use gpui::{
     AnyElement, Context, FontWeight, Image, ImageFormat, InteractiveElement, IntoElement,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, div, img,
-    prelude::FluentBuilder, px, rgb, svg,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled,
+    base::{Tab, Tabs},
+    div, img, phi,
+    prelude::FluentBuilder,
+    px, rgb, svg,
 };
 use skiff_core::{
     project::AgentInfo,
@@ -42,25 +45,23 @@ impl Workspace {
         }
     }
 
-    /// `#sidebar-view`: Tree | Skippers, half the panel each. The tab that
-    /// is on has strong words on one soft rounded fill.
+    /// `#sidebar-view`: Tree | Skippers, half the panel each, as one tab
+    /// list. The tab that is on has strong words on one soft rounded fill.
+    /// The full height of a tab takes a press.
     pub fn view_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.tokens;
         let tab = |id: &'static str, icon: &'static str, word: &'static str, skippers: bool| {
             let on = self.skippers_view == skippers;
-            let mut fill = rgba_of(t.text, 0.14);
-            if !on {
-                fill.a = 0.06;
-            }
-            div()
-                .id(id)
+            // `--btn-fill-2` for the tab that is on, `--field` under the pointer.
+            let fill = rgba_of(t.text, if on { 0.14 } else { 0.06 });
+            Tab::new(id)
+                .selected(on)
                 .group(id)
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .flex()
-                .items_center()
                 .px(px(2.))
+                .line_height(phi())
                 .cursor_pointer()
                 .child(
                     div()
@@ -91,8 +92,10 @@ impl Workspace {
                     cx.notify();
                 }))
         };
-        div()
-            .id("sidebar-view")
+        // The side panel is one region with one stop, the current row: the
+        // tabs are no stop. Ctrl+Alt+Shift+S switches the views.
+        Tabs::new("sidebar-view")
+            .tab_stop(false)
             .h(px(40.))
             .flex_none()
             .flex()

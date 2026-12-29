@@ -12,8 +12,8 @@ use std::{
 use anyhow::Result;
 use gpui::{
     AnyElement, ClickEvent, Context, Div, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement, Styled, Transformation,
-    Window, div, prelude::FluentBuilder, px, rgb, svg,
+    ParentElement, Pixels, Point, Styled, Transformation, Window, div, prelude::FluentBuilder, px,
+    rgb, svg,
 };
 use skiff_client::skipper::{self, FileStatus, Scope, Status};
 use skiff_core::{
@@ -24,11 +24,13 @@ use skiff_core::{
     tasks,
 };
 
-use super::kit::{Btn, Col};
+use super::{
+    kit::{Btn, Col},
+    stops::Kind,
+};
 use crate::{
-    Workspace,
+    Workspace, icons,
     inputs::Look,
-    icons,
     theme::mix,
     tree::rgba_of,
     ui::{Act, Confirm, CtxMenu, Entry, Item},
@@ -958,6 +960,8 @@ impl Workspace {
                     .border_color(rgb(t.text_3))
                     .px(px(3.))
             })
+            .relative()
+            .child(self.stop(key, Kind::Field, 0., 6.))
             .child(self.input_el(key, look, t.text, hint, window, cx))
             .into_any_element()
     }
@@ -1058,22 +1062,32 @@ impl Workspace {
         if let Some(f) = f.filter(|_| editable) {
             let scope = f.scope.clone();
             acts.push(
-                self.set_btn(format!("sk-edit:{}", f.file), "Edit", Btn::Std)
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                self.set_btn(
+                    format!("sk-edit:{}", f.file),
+                    "Edit",
+                    Btn::Std,
+                    Some(Self::press(cx, move |this, _, _, cx| {
                         this.skp_edit(scope.clone(), cx);
                         cx.notify();
-                    }))
-                    .into_any_element(),
+                    })),
+                    cx,
+                )
+                .into_any_element(),
             );
             if matches!(f.status, Status::Edited | Status::EditedTemplateChanged) {
                 let file = f.clone();
                 acts.push(
-                    self.set_btn(format!("sk-reset:{}", f.file), "Reset…", Btn::Std)
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                    self.set_btn(
+                        format!("sk-reset:{}", f.file),
+                        "Reset…",
+                        Btn::Std,
+                        Some(Self::press(cx, move |this, _, _, cx| {
                             this.skp_ask_reset(&file);
                             cx.notify();
-                        }))
-                        .into_any_element(),
+                        })),
+                        cx,
+                    )
+                    .into_any_element(),
                 );
             }
         }
@@ -1157,6 +1171,7 @@ impl Workspace {
         };
         let agent = self.set_picker(
             &format!("{KEY}a.{scope}"),
+            &format!("{}'s agent", skipper_label(scope, &d.word)),
             &shows,
             own.is_none(),
             options,
@@ -1217,73 +1232,76 @@ impl Workspace {
             .border_b_1()
             .border_color(rgb(t.rule))
             .child(
-                div()
-                    .id("sk-fold")
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .px(px(12.))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(mix(t.head, t.text, 0.04))))
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(t.text_3))
-                            .child("Not running"),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(px(12.))
-                            .text_color(rgb(t.text_3))
-                            .child(count.to_string()),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                self.stop_btn(
+                    "sk-fold",
+                    Some(Self::press(cx, move |this, _, _, cx| {
                         toggle(this);
                         cx.notify();
                     })),
+                    (0., 0.),
+                    cx,
+                )
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .justify_start()
+                .gap(px(8.))
+                .px(px(12.))
+                .hover(|s| s.bg(rgb(mix(t.head, t.text, 0.04))))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(t.text_3))
+                        .child("Not running"),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(12.))
+                        .text_color(rgb(t.text_3))
+                        .child(count.to_string()),
+                ),
             )
             .when(remove, |band| {
-                band.child(
-                    div().mx(px(12.)).flex_none().child(
-                        self.set_btn("sk-remove-many", "Remove…", Btn::Danger)
-                            .on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
-                                this.skp_remove_menu(e.position());
-                                cx.notify();
-                            })),
-                    ),
-                )
+                band.child(div().mx(px(12.)).flex_none().child(self.set_btn(
+                    "sk-remove-many",
+                    "Remove…",
+                    Btn::Danger,
+                    Some(Self::press(cx, |this, e: &ClickEvent, _, cx| {
+                        this.skp_remove_menu(e.position());
+                        cx.notify();
+                    })),
+                    cx,
+                )))
             })
             .child(
-                div()
-                    .id("sk-chev")
-                    .h_full()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .px(px(12.))
-                    .cursor_pointer()
-                    .child(
-                        svg()
-                            .path(icons::path("chevron"))
-                            .size(px(12.))
-                            .flex_none()
-                            .text_color(rgb(t.text_3))
-                            .when(!open, |s| {
-                                s.with_transformation(Transformation::rotate(gpui::radians(
-                                    -std::f32::consts::FRAC_PI_2,
-                                )))
-                            }),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                self.stop_btn(
+                    "sk-chev",
+                    Some(Self::press(cx, move |this, _, _, cx| {
                         toggle(this);
                         cx.notify();
                     })),
+                    (0., 6.),
+                    cx,
+                )
+                .accessibility_label("Not running")
+                .h_full()
+                .flex_none()
+                .px(px(12.))
+                .child(
+                    svg()
+                        .path(icons::path("chevron"))
+                        .size(px(12.))
+                        .flex_none()
+                        .text_color(rgb(t.text_3))
+                        .when(!open, |s| {
+                            s.with_transformation(Transformation::rotate(gpui::radians(
+                                -std::f32::consts::FRAC_PI_2,
+                            )))
+                        }),
+                ),
             )
             .into_any_element()
     }
@@ -1369,6 +1387,7 @@ impl Workspace {
                     ),
                     self.set_picker(
                         &format!("{KEY}agent"),
+                        &format!("{}'s agent", self.main_name),
                         &chosen.map_or_else(|| "No agent is on".to_owned(), label),
                         false,
                         if live {
@@ -1434,7 +1453,7 @@ impl Workspace {
                     )
                     .justify_end()
                     .px(px(12.))
-                        .into_any_element(),
+                    .into_any_element(),
                 ],
             )
             .into_any_element(),
@@ -1456,12 +1475,17 @@ impl Workspace {
             free.retain(|scope| !list.iter().any(|r| r.scope == *scope));
             if !free.is_empty() {
                 acts.push(
-                    self.set_btn("sk-add", "Add Skipper…", Btn::Std)
-                        .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                    self.set_btn(
+                        "sk-add",
+                        "Add Skipper…",
+                        Btn::Std,
+                        Some(Self::press(cx, move |this, e: &ClickEvent, _, cx| {
                             this.skp_add_menu(&free, e.position());
                             cx.notify();
-                        }))
-                        .into_any_element(),
+                        })),
+                        cx,
+                    )
+                    .into_any_element(),
                 );
             }
         }
@@ -1503,6 +1527,7 @@ impl Workspace {
                     ),
                     self.set_picker(
                         &format!("{KEY}pagent"),
+                        "Project and fleet Skippers' agent",
                         &own.map_or_else(|| same.clone(), label),
                         false,
                         if live {
@@ -1603,29 +1628,29 @@ impl Workspace {
                         let end = if removable(r) && !live {
                             let (scope, edited, word) =
                                 (r.scope.clone(), r.status == "edited", d.word.clone());
-                            div()
-                                .id(SharedString::from(format!("sk-remove:{}", r.scope)))
-                                .size(px(28.))
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(px(6.))
-                                .cursor_pointer()
-                                .bg(t.btn_fill())
-                                .hover(|s| s.bg(rgba_of(t.text, 0.14)))
-                                .child(
-                                    svg()
-                                        .path(icons::path("tools-trash-2"))
-                                        .size(px(14.))
-                                        .flex_none()
-                                        .text_color(rgb(t.text)),
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                            self.stop_btn(
+                                format!("sk-remove:{}", r.scope),
+                                Some(Self::press(cx, move |this, _, _, cx| {
                                     this.skp_ask_remove(&scope, edited, &word);
                                     cx.notify();
-                                }))
-                                .into_any_element()
+                                })),
+                                (0., 6.),
+                                cx,
+                            )
+                            .accessibility_label("Remove")
+                            .size(px(28.))
+                            .flex_none()
+                            .rounded(px(6.))
+                            .bg(t.btn_fill())
+                            .hover(|s| s.bg(rgba_of(t.text, 0.14)))
+                            .child(
+                                svg()
+                                    .path(icons::path("tools-trash-2"))
+                                    .size(px(14.))
+                                    .flex_none()
+                                    .text_color(rgb(t.text)),
+                            )
+                            .into_any_element()
                         } else {
                             div().w(px(26.)).flex_none().into_any_element()
                         };

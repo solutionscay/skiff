@@ -9,9 +9,9 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, ClickEvent, ClipboardItem, Context, Div, FontWeight, InteractiveElement,
-    IntoElement, ObjectFit, ParentElement, SharedString, Stateful, StatefulInteractiveElement,
-    Styled, StyledImage, Window, div, img, prelude::FluentBuilder, px, rgb, svg,
+    AnyElement, ClickEvent, ClipboardItem, Context, FontWeight, InteractiveElement, IntoElement,
+    ObjectFit, ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledImage,
+    Window, base::Button, div, img, prelude::FluentBuilder, px, rgb, svg,
 };
 use skiff_client::cache::{self, Image, Who};
 use skiff_core::{
@@ -22,11 +22,13 @@ use skiff_core::{
     shell::quote_word,
 };
 
-use super::kit::Col;
+use super::{
+    kit::Col,
+    stops::{Kind, Run},
+};
 use crate::{
-    Workspace,
+    Workspace, icons,
     inputs::Look,
-    icons,
     theme::mix,
     ui::{Act, Confirm},
 };
@@ -626,47 +628,17 @@ impl Workspace {
         );
     }
 
-    /// `.img-btn`: a quiet button of the tool row, as high as the row. The
-    /// caller adds `on_click` when it is enabled.
+    /// `.img-btn`: a quiet button of the tool row, as high as the row.
+    /// With no `run`, it is off limits.
     fn files_btn(
         &self,
         id: &'static str,
         label: AnyElement,
-        enabled: bool,
+        run: Option<Run>,
         danger: bool,
-    ) -> Stateful<Div> {
-        let t = self.tokens;
-        div()
-            .id(id)
-            .h_full()
-            .flex_none()
-            .flex()
-            .items_center()
-            .px(px(2.))
-            .when(!enabled, |d| d.opacity(0.45))
-            .when(enabled, |d| d.cursor_pointer())
-            .child(
-                div()
-                    .h(px(28.))
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .px(px(12.))
-                    .rounded(px(6.))
-                    .text_size(px(12.))
-                    .text_color(rgb(t.text_3))
-                    .whitespace_nowrap()
-                    .when(enabled, |d| {
-                        d.hover(move |s| {
-                            if danger {
-                                s.bg(rgb(mix(t.bg, t.error, 0.14))).text_color(rgb(t.error))
-                            } else {
-                                s.bg(t.btn_fill()).text_color(rgb(t.text))
-                            }
-                        })
-                    })
-                    .child(label),
-            )
+        cx: &Context<Self>,
+    ) -> Button {
+        self.quiet_btn(id, label, run, danger, cx)
     }
 
     /// The words of Insert: with a target, "Insert into", the project
@@ -732,7 +704,15 @@ impl Workspace {
                 .child("Search")
                 .into_any_element()
         } else {
-            self.input_el(SEARCH, look, t.text, "Search", window, cx)
+            div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .relative()
+                .flex()
+                .items_center()
+                .child(self.stop(SEARCH, Kind::Field, 4., 6.))
+                .child(self.input_el(SEARCH, look, t.text, "Search", window, cx))
                 .into_any_element()
         };
         let unpin = !none && picked.iter().all(|i| i.entry.pinned);
@@ -773,57 +753,69 @@ impl Workspace {
                     .whitespace_nowrap()
                     .child(count),
             )
-            .child(
-                self.files_btn("files-open", word("Open"), can_edit, false)
-                    .when(can_edit, |d| {
-                        d.on_click(cx.listener(|this, _, _, cx| {
-                            this.files_open(cx);
-                            cx.notify();
-                        }))
-                    }),
-            )
-            .child(
-                self.files_btn("files-insert", self.files_insert_label(), can_insert, false)
-                    .max_w(px(300.))
-                    .when(can_insert, |d| {
-                        d.on_click(cx.listener(|this, _, window, cx| {
-                            this.files_insert(window, cx);
-                            cx.notify();
-                        }))
-                    }),
-            )
+            .child(self.files_btn(
+                "files-open",
+                word("Open"),
+                (can_edit).then(|| {
+                    Self::press(cx, |this, _, _, cx| {
+                        this.files_open(cx);
+                        cx.notify();
+                    })
+                }),
+                false,
+                cx,
+            ))
             .child(
                 self.files_btn(
-                    "files-pin",
-                    word(if unpin { "Unpin" } else { "Pin" }),
-                    can_edit,
+                    "files-insert",
+                    self.files_insert_label(),
+                    can_insert.then(|| {
+                        Self::press(cx, |this, _, window, cx| {
+                            this.files_insert(window, cx);
+                            cx.notify();
+                        })
+                    }),
                     false,
+                    cx,
                 )
-                .when(can_edit, |d| {
-                    d.on_click(cx.listener(|this, _, _, cx| {
+                .max_w(px(300.)),
+            )
+            .child(self.files_btn(
+                "files-pin",
+                word(if unpin { "Unpin" } else { "Pin" }),
+                (can_edit).then(|| {
+                    Self::press(cx, |this, _, _, cx| {
                         this.files_pin(cx);
                         cx.notify();
-                    }))
+                    })
                 }),
-            )
-            .child(
-                self.files_btn("files-copy", word("Copy path"), !none, false)
-                    .when(!none, |d| {
-                        d.on_click(cx.listener(|this, _, _, cx| {
-                            this.files_copy(cx);
-                            cx.notify();
-                        }))
-                    }),
-            )
-            .child(
-                self.files_btn("files-delete", word("Delete"), can_edit, true)
-                    .when(can_edit, |d| {
-                        d.on_click(cx.listener(|this, _, _, cx| {
-                            this.files_delete(cx);
-                            cx.notify();
-                        }))
-                    }),
-            )
+                false,
+                cx,
+            ))
+            .child(self.files_btn(
+                "files-copy",
+                word("Copy path"),
+                (!none).then(|| {
+                    Self::press(cx, |this, _, _, cx| {
+                        this.files_copy(cx);
+                        cx.notify();
+                    })
+                }),
+                false,
+                cx,
+            ))
+            .child(self.files_btn(
+                "files-delete",
+                word("Delete"),
+                (can_edit).then(|| {
+                    Self::press(cx, |this, _, _, cx| {
+                        this.files_delete(cx);
+                        cx.notify();
+                    })
+                }),
+                true,
+                cx,
+            ))
             .into_any_element()
     }
 
@@ -1081,6 +1073,7 @@ impl Workspace {
             .into_any_element();
         let picker = self.set_picker(
             LIMIT,
+            "Size limit",
             &mb.map(mb_text).unwrap_or_default(),
             false,
             options,

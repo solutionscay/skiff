@@ -1,7 +1,11 @@
 //! The side panel's tree, as `workspace/tree.ts` and the tree styles draw it:
 //! section heads, project rows, worktree rows, groups and sessions. Sizes
 //! follow `styles/tree*.css` and `styles/loudness.css` at normal zoom.
-use gpui::{prelude::*, *};
+use gpui::{
+    base::{Button, Tooltip},
+    prelude::*,
+    *,
+};
 use skiff_core::{
     group::Group,
     project::{Project, ProjectKind, Worktree},
@@ -287,13 +291,12 @@ impl Workspace {
             .child(div().flex_1().min_w_0().truncate().child(label.to_owned()))
             .when(add, |d| {
                 d.child(
-                    div()
-                        .id(SharedString::from(format!("{id}-add")))
+                    // `.tree-head-add`: no stop. Its action is in the Ctrl+Shift+M menu.
+                    Button::new(SharedString::from(format!("{id}-add")))
+                        .focusable(false)
+                        .accessibility_label("Add project")
                         .w(px(40.))
                         .h_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
                         .cursor_pointer()
                         .hover(|s| s.bg(t.hover()))
                         .child(
@@ -430,13 +433,11 @@ impl Workspace {
             .when_some(launch_target, |d, (cwd, title)| {
                 let project = p.name.clone();
                 d.child(
-                    div()
-                        .id(SharedString::from(format!("{key}-plus")))
+                    Button::new(SharedString::from(format!("{key}-plus")))
+                        .focusable(false)
+                        .accessibility_label("New session")
                         .w(px(40.))
                         .h_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
                         .when(!current, |d| {
                             d.invisible()
                                 .group_hover(group_name.clone(), |s| s.visible())
@@ -674,13 +675,11 @@ impl Workspace {
                     .child(name),
             )
             .child(
-                div()
-                    .id(SharedString::from(format!("wt-plus:{key}")))
+                Button::new(SharedString::from(format!("wt-plus:{key}")))
+                    .focusable(false)
+                    .accessibility_label("New session")
                     .w(px(40.))
                     .h_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
                     .when(live, |d| d.invisible())
                     .when(!current && !live, |d| {
                         d.invisible().group_hover(group_name, |s| s.visible())
@@ -1094,13 +1093,16 @@ fn theme_mix(a: u32, b: u32, t: f32) -> u32 {
     crate::theme::mix(a, b, t as f64)
 }
 
-/// A plain tooltip.
+/// A plain tooltip: the Kit's tooltip popup, with the look of a menu.
 pub struct Tip(pub String);
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
+        Tooltip::new("tip")
             .px_2()
             .py_1()
+            .rounded(px(4.))
+            .border_1()
+            .border_color(rgb(0x39424e))
             .bg(rgb(0x1b2129))
             .text_color(rgb(0xe6e8eb))
             .text_size(px(12.))

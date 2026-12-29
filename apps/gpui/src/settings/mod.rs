@@ -13,12 +13,17 @@ mod open_with;
 mod schedules;
 mod sessions;
 mod skippers;
+pub mod stops;
 mod tasks;
 mod usage;
 
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, rgb,
+    AnyElement, Axis, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    ScrollHandle, StatefulInteractiveElement, Styled, Window,
+    base::{Scrollbar, Tab as TabButton, Tabs},
+    div, phi,
+    prelude::FluentBuilder,
+    px, rgb,
 };
 
 pub use agents::name_list;
@@ -52,6 +57,15 @@ const HOST_TABS: [Tab; 8] = [
     Tab::Files,
 ];
 const APP_TABS: [Tab; 3] = [Tab::Appearance, Tab::OpenWith, Tab::Hosts];
+
+/// Where a page's tab is among the parts of the page list: the title and a
+/// band are over the first group, and a band is over the second.
+fn nav_item(tab: Tab) -> usize {
+    match HOST_TABS.iter().position(|t| *t == tab) {
+        Some(i) => 2 + i,
+        None => 3 + HOST_TABS.len() + APP_TABS.iter().position(|t| *t == tab).unwrap_or(0),
+    }
+}
 
 impl Tab {
     fn name(self) -> &'static str {
@@ -109,6 +123,8 @@ pub struct Settings {
     pub files: files::State,
     pub appearance: appearance::State,
     pub open_with: open_with::State,
+    /// The tab or control with the keys, and the scroll of the page.
+    pub stops: stops::Stops,
 }
 
 impl Workspace {
@@ -135,6 +151,12 @@ impl Workspace {
                 files: Default::default(),
                 appearance: Default::default(),
                 open_with: Default::default(),
+                // As the desktop app opens: the keys on the first agent's switch.
+                stops: stops::Stops::new(if tab == Tab::Agents {
+                    stops::At::First("agent-on:")
+                } else {
+                    stops::At::Tab(tab)
+                }),
             });
             // The nav shows each page's count: every page reads what it counts.
             for t in HOST_TABS.into_iter().chain(APP_TABS) {
@@ -142,8 +164,12 @@ impl Workspace {
                     self.open_tab(t, false, cx);
                 }
             }
+            self.show_tab(tab, cx);
+        } else {
+            // Settings is open: the page shows, and the keys go to its tab.
+            self.show_tab(tab, cx);
+            self.stops_to_tab();
         }
-        self.show_tab(tab, cx);
     }
 
     /// Leaving a field saves it first, as a click on a tab does.
@@ -157,6 +183,10 @@ impl Workspace {
 
     fn show_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         if let Some(s) = &mut self.settings {
+            if s.tab != tab {
+                // A new page starts at its top.
+                s.stops.main = ScrollHandle::new();
+            }
             s.tab = tab;
         }
         self.open_tab(tab, true, cx);
@@ -181,22 +211,37 @@ impl Workspace {
 
     /// Ctrl+Shift+Up and Down in Settings: the previous or next page.
     pub fn step_tab(&mut self, up: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.is_none() {
+            return;
+        }
+        self.input_blur(window, cx);
+        self.step_page(up, cx);
+    }
+
+    /// The previous or next page. The keys go to its tab.
+    fn step_page(&mut self, up: bool, cx: &mut Context<Self>) {
         let Some(now) = self.settings.as_ref().map(|s| s.tab) else {
             return;
         };
-        self.input_blur(window, cx);
         let all: Vec<Tab> = HOST_TABS.into_iter().chain(APP_TABS).collect();
         let at = all.iter().position(|t| *t == now).unwrap_or(0);
         let n = all.len();
         self.show_tab(all[(at + if up { n - 1 } else { 1 }) % n], cx);
+        self.kbd = true;
+        self.stops_to_tab();
     }
 
-    /// A key in Settings that no field took. True: a page used it.
+    /// A key in Settings that no field took. True: a page or a stop used it.
+    /// A part of a page with keys of its own has them while it has the keys.
     pub fn settings_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
-        match self.settings.as_ref().map(|s| s.tab) {
-            Some(Tab::Disk) => self.key_disk(key, cx),
+        let Some(s) = &self.settings else {
+            return false;
+        };
+        let own = match (s.tab, s.stops.at()) {
+            (Tab::Disk, stops::At::Stop(id)) if id == disk::ROWS => self.key_disk(key, cx),
             _ => false,
-        }
+        };
+        own || self.stops_key(key, cx)
     }
 
     /// A field of a page gave up the keys: Enter, Tab or a press elsewhere. `by_key`: by a key.
@@ -296,26 +341,44 @@ impl Workspace {
         };
         let tab = |tab: Tab| {
             let on = tab == now;
-            div()
-                .id(tab.name())
+            let ring = self.stop_ringed(&stops::At::Tab(tab));
+            // `.set-tab`: a tab of the page list. The current page has the
+            // selection mark, as in the tree.
+            TabButton::new(tab.name())
+                .selected(on)
                 .h(px(40.))
                 .flex_none()
-                .flex()
-                .items_center()
+                .relative()
+                .justify_start()
+                .line_height(phi())
                 .gap(px(8.))
                 .px(px(16.))
                 .border_b_1()
                 .border_color(rgb(t.rule))
                 .text_size(px(13.))
                 .cursor_pointer()
-                // The current page: the selection mark, as in the tree.
+                .styles(|s| s.selected(|s| s.bg(t.row_sel())))
                 .when(on, |d| {
-                    d.bg(t.row_sel())
-                        .border_l_2()
-                        .border_color(rgb(t.sel_bar))
-                        .pl(px(14.))
+                    d.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top_0()
+                            .bottom_0()
+                            .w(px(2.))
+                            .bg(rgb(t.sel_bar)),
+                    )
                 })
                 .when(!on, |d| d.hover(|s| s.bg(t.hover())))
+                .when(ring, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .border_1()
+                            .border_color(rgb(t.text_3)),
+                    )
+                })
                 .child(div().flex_1().min_w_0().truncate().child(tab.name()))
                 .child(
                     div()
@@ -327,25 +390,29 @@ impl Workspace {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.input_blur(window, cx);
                     this.show_tab(tab, cx);
+                    this.stops_to_tab();
                     cx.notify();
                 }))
         };
-        let nav = div()
-            .id("set-nav")
-            .w(px(284.))
-            .flex_none()
-            .h_full()
+        let thumb = crate::tree::rgba_of(t.text, 0.28);
+        let bar = move |handle: &ScrollHandle| {
+            Scrollbar::vertical(handle).styles(move |s| {
+                s.track(|s| s.bg(gpui::transparent_black()))
+                    .thumb(|s| s.bg(thumb).width(px(6.)).radius(px(3.)))
+                    .thumb_hover(|s| s.bg(thumb).width(px(6.)).radius(px(3.)))
+                    .thumb_active(|s| s.bg(thumb).width(px(6.)).radius(px(3.)))
+            })
+        };
+        // `.set-nav`: one tab list, top to bottom. The window's focus stays
+        // where it is, so the list is no tab stop: `stops` has its keys.
+        let nav = Tabs::new("set-nav")
+            .axis(Axis::Vertical)
+            .tab_stop(false)
+            .size_full()
             .flex()
             .flex_col()
             .overflow_y_scroll()
-            // On the glass a list is a wash over its page, not a ground of its own.
-            .bg(if self.glass_level() > 0 {
-                crate::tree::rgba_of(t.text, 0.03)
-            } else {
-                rgb(t.item).into()
-            })
-            .border_r_1()
-            .border_color(rgb(t.rule))
+            .track_scroll(&settings.stops.nav)
             .child(
                 div()
                     .h(px(40.))
@@ -367,6 +434,22 @@ impl Workspace {
             .children(HOST_TABS.map(tab))
             .child(band("App".to_owned()))
             .children(APP_TABS.map(tab));
+        let nav = div()
+            .w(px(284.))
+            .flex_none()
+            .h_full()
+            .relative()
+            // On the glass a list is a wash over its page, not a ground of its own.
+            .bg(if self.glass_level() > 0 {
+                crate::tree::rgba_of(t.text, 0.03)
+            } else {
+                rgb(t.item).into()
+            })
+            .border_r_1()
+            .border_color(rgb(t.rule))
+            .child(nav)
+            .child(bar(&settings.stops.nav));
+        self.stops_begin(window);
         let rows = match now {
             Tab::Agents => self.page_agents(window, cx),
             Tab::Usage => self.page_usage(window, cx),
@@ -380,6 +463,10 @@ impl Workspace {
             Tab::OpenWith => self.page_open_with(window, cx),
             Tab::Hosts => self.page_hosts(window, cx),
         };
+        let mut rows = rows;
+        self.stops_end();
+        // `.set-head` stays at the top as the page scrolls.
+        let head = (!rows.is_empty()).then(|| rows.remove(0));
         Some(
             div()
                 .id("settings")
@@ -389,6 +476,8 @@ impl Workspace {
                 // A press outside the field with the keys ends its edit.
                 .capture_any_mouse_down(cx.listener(
                     |this, e: &gpui::MouseDownEvent, window, cx| {
+                        // The ring of the control with the keys shows after keyboard use only.
+                        this.kbd = false;
                         this.input_press_away(e.position, window, cx);
                     },
                 ))
@@ -397,14 +486,29 @@ impl Workspace {
                 .child(nav)
                 .child(
                     div()
-                        .id("set-main")
                         .flex_1()
                         .min_w_0()
                         .h_full()
                         .flex()
                         .flex_col()
-                        .overflow_y_scroll()
-                        .children(rows),
+                        .children(head)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .relative()
+                                .child(
+                                    div()
+                                        .id("set-main")
+                                        .size_full()
+                                        .flex()
+                                        .flex_col()
+                                        .overflow_y_scroll()
+                                        .track_scroll(&settings.stops.main)
+                                        .children(rows),
+                                )
+                                .child(bar(&settings.stops.main)),
+                        ),
                 )
                 .into_any_element(),
         )

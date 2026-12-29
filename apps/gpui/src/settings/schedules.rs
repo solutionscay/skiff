@@ -3,12 +3,11 @@
 //! Edit show the schedule's page (`workspace/schedulePage.ts`) in place of
 //! the list: the name, When, For and the task. The page reads the ledger.
 //! Each change runs `skiff schedule`, the ledger's only writer.
-use std::collections::VecDeque;
+use std::{cell::Cell, collections::VecDeque, rc::Rc};
 
 use gpui::{
-    AnyElement, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Pixels, Point, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder, px, rgb, svg,
+    AnyElement, Bounds, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    Pixels, Point, Styled, Window, div, prelude::FluentBuilder, px, rgb, svg,
 };
 use skiff_client::{
     ledger,
@@ -25,11 +24,13 @@ use skiff_core::{
     tasks::{self, TaskType},
 };
 
-use super::kit::{Btn, Col};
+use super::{
+    kit::{Btn, Col},
+    stops::Kind,
+};
 use crate::{
-    Workspace,
+    Workspace, icons,
     inputs::Look,
-    icons,
     tree::rgba_of,
     ui::{Act, Confirm, CtxMenu, Entry, Item},
 };
@@ -1574,15 +1575,13 @@ impl Workspace {
         cx: &Context<Self>,
         run: impl Fn(&mut Self, &mut Context<Self>) + 'static,
     ) -> AnyElement {
-        self.set_btn(id, word, kind)
-            .when(!on, |d| d.opacity(0.45))
-            .when(on, |d| {
-                d.on_click(cx.listener(move |this, _, _, cx| {
-                    run(this, cx);
-                    cx.notify();
-                }))
+        let run = on.then(|| {
+            Self::press(cx, move |this, _, _, cx| {
+                run(this, cx);
+                cx.notify();
             })
-            .into_any_element()
+        });
+        self.set_btn(id, word, kind, run, cx).into_any_element()
     }
 
     /// Run now, and Pause or Resume, for a schedule.
@@ -1727,23 +1726,17 @@ impl Workspace {
                 ))
                 .child(
                     // − deletes the schedule. It asks first.
-                    div()
-                        .id(SharedString::from(format!("sched-rm:{uid}")))
-                        .size(px(28.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(6.))
-                        .text_size(px(14.))
-                        .text_color(rgb(t.text_3))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgba_of(t.error, 0.14)).text_color(rgb(t.error)))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                    self.glyph_btn(
+                        format!("sched-rm:{uid}"),
+                        "−",
+                        "Delete",
+                        Some(Self::press(cx, move |this, _, _, cx| {
                             this.sched_ask_delete(&remove);
                             cx.notify();
-                        }))
-                        .child("−"),
+                        })),
+                        true,
+                        cx,
+                    ),
                 )
                 .into_any_element()
         };
@@ -1766,12 +1759,27 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> AnyElement {
         let t = self.tokens;
-        div()
-            .id(SharedString::from(format!("sched-pk:{id}")))
+        // The list opens under the picker, from its left edge.
+        let place = Rc::new(Cell::new(Bounds::default()));
+        let under = place.clone();
+        let run = Self::press(cx, move |this, _, _, cx| {
+            let at = under.get().bottom_left();
+            if let Some(f) = this
+                .settings
+                .as_mut()
+                .and_then(|s| s.schedules.form.as_mut())
+            {
+                f.menu_at = Some(at);
+            }
+            let pc = this.project_color(None);
+            this.ctx = Some(menu_of(title, &choices, at, pc));
+            cx.notify();
+        });
+        self.stop_btn(format!("sched-pk:{id}"), Some(run), (0., 6.), cx)
+            .role(gpui::Role::ComboBox)
+            .accessibility_label(title)
             .min_h(px(28.))
             .flex_none()
-            .flex()
-            .items_center()
             .gap(px(5.))
             .px(px(10.))
             .rounded(px(6.))
@@ -1780,8 +1788,12 @@ impl Workspace {
             .font_weight(FontWeight::MEDIUM)
             .text_color(rgb(t.text))
             .whitespace_nowrap()
-            .cursor_pointer()
             .hover(|s| s.bg(rgba_of(t.text, 0.14)))
+            .child(
+                gpui::canvas(move |at, _, _| place.set(at), |_, _, _, _| {})
+                    .absolute()
+                    .size_full(),
+            )
             .child(shows)
             .child(
                 svg()
@@ -1791,19 +1803,6 @@ impl Workspace {
                     .flex_none()
                     .text_color(rgb(t.text_dim)),
             )
-            .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
-                let at = e.position();
-                if let Some(f) = this
-                    .settings
-                    .as_mut()
-                    .and_then(|s| s.schedules.form.as_mut())
-                {
-                    f.menu_at = Some(at);
-                }
-                let pc = this.project_color(None);
-                this.ctx = Some(menu_of(title, &choices, at, pc));
-                cx.notify();
-            }))
             .into_any_element()
     }
 
@@ -1888,6 +1887,8 @@ impl Workspace {
                         .when(focused, |d| {
                             d.border_1().border_color(rgb(t.text_3)).px(px(9.))
                         })
+                        .relative()
+                        .child(self.stop(K_CRON, Kind::Field, 0., 6.))
                         .child(self.input_el(K_CRON, look, t.text, "", window, cx))
                         .into_any_element(),
                 );
@@ -2216,6 +2217,8 @@ impl Workspace {
                         .px(px(9.))
                         .py(px(3.))
                 })
+                .relative()
+                .child(self.stop(K_NAME, Kind::Field, 0., 6.))
                 .child(self.input_el(K_NAME, name_look, t.text, "Name", window, cx))
                 .into_any_element(),
         );
@@ -2331,6 +2334,8 @@ impl Workspace {
                                 .px(px(9.))
                                 .py(px(7.))
                         })
+                        .relative()
+                        .child(self.stop(K_TEXT, Kind::Field, 0., 6.))
                         .child(self.input_el(K_TEXT, text_look, t.text, "", window, cx))
                         .into_any_element(),
                 );

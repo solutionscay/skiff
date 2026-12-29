@@ -12,8 +12,8 @@ use std::{
 use anyhow::ensure;
 use gpui::{
     AnyElement, AppContext, ClickEvent, Context, Div, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Transformation,
-    Window, div, prelude::FluentBuilder, px, rgb, svg,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, Transformation, Window,
+    base::Button, div, prelude::FluentBuilder, px, rgb, svg,
 };
 use skiff_client::{
     agent_folder::size,
@@ -27,7 +27,7 @@ use skiff_core::{
     state,
 };
 
-use super::kit::Btn;
+use super::{kit::Btn, stops};
 use crate::{
     Workspace, icons,
     tree::{Tip, rgba_of},
@@ -40,6 +40,8 @@ const K_LEDGER: &str = "set.disk.ledger";
 const K_LOG: &str = "set.disk.log";
 const K_PRUNE_AGE: &str = "set.disk.prune.age";
 const K_FLUSH: &str = "set.disk.flush";
+/// The stop of the tree: its current row.
+pub const ROWS: &str = "set.disk.rows";
 
 /// The day choices of a Kept picker.
 const DAYS: [u32; 7] = [7, 14, 30, 60, 90, 180, 365];
@@ -1397,26 +1399,15 @@ impl Workspace {
             .children(items)
     }
 
-    /// A danger button in a row: quiet, and red under the pointer. The caller adds `on_click` when it is enabled.
-    fn disk_quiet_btn(&self, id: String, word: &str, enabled: bool) -> Stateful<Div> {
-        let t = self.tokens;
-        div()
-            .id(SharedString::from(id))
-            .h(px(28.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .px(px(12.))
-            .rounded(px(6.))
-            .text_size(px(13.))
-            .whitespace_nowrap()
-            .text_color(rgb(t.text_3))
-            .when(enabled, |d| {
-                d.cursor_pointer()
-                    .hover(|s| s.bg(rgba_of(t.error, 0.14)).text_color(rgb(t.error)))
-            })
-            .when(!enabled, |d| d.opacity(0.45))
-            .child(word.to_owned())
+    /// A danger button in a row: quiet, and red under the pointer. With no `run`, it is off limits.
+    fn disk_quiet_btn(
+        &self,
+        id: String,
+        word: &str,
+        run: Option<stops::Run>,
+        cx: &Context<Self>,
+    ) -> Button {
+        self.set_btn(id, word, Btn::RowDanger, run, cx)
     }
 
     /// The square of a row's state: in use is the working color, stale the done
@@ -1445,6 +1436,13 @@ impl Workspace {
         keep_all: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
+        // The picker's name, and the title of its list.
+        let label = match key {
+            K_CACHE => "Auto flush",
+            K_LEDGER => "Ledger: kept",
+            K_LOG => "Session log: kept",
+            _ => "Prune: closed more than",
+        };
         let options = if self.live() {
             Vec::new()
         } else {
@@ -1452,6 +1450,7 @@ impl Workspace {
         };
         self.set_picker(
             key,
+            label,
             &kept_words(value),
             false,
             options,
@@ -1517,38 +1516,43 @@ impl Workspace {
     fn disk_prune_row(&self, d: u32, rows: Option<u64>, cx: &Context<Self>) -> AnyElement {
         let t = self.tokens;
         let mut acts = vec![
-            self.set_btn("disk-prune-cancel", "Cancel", Btn::Std)
-                .on_click(cx.listener(|this, _, _, cx| {
+            self.set_btn(
+                "disk-prune-cancel",
+                "Cancel",
+                Btn::Std,
+                Some(Self::press(cx, |this, _, _, cx| {
                     if let Some(s) = this.disk_state_mut() {
                         s.confirm = None;
                     }
                     cx.notify();
-                }))
-                .into_any_element(),
+                })),
+                cx,
+            )
+            .into_any_element(),
         ];
         if rows.is_some_and(|n| n > 0) {
             acts.push(
-                div()
-                    .id("disk-prune-go")
-                    .h(px(28.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .px(px(12.))
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .text_size(px(13.))
-                    .whitespace_nowrap()
-                    .bg(rgb(t.danger))
-                    .hover(|s| s.bg(rgb(crate::theme::mix(t.danger, 0xffffff, 0.1))))
-                    .text_color(rgb(t.danger_text))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Prune")
-                    .on_click(cx.listener(|this, _, _, cx| {
+                self.stop_btn(
+                    "disk-prune-go",
+                    Some(Self::press(cx, |this, _, _, cx| {
                         this.disk_prune_run(cx);
                         cx.notify();
-                    }))
-                    .into_any_element(),
+                    })),
+                    (0., 6.),
+                    cx,
+                )
+                .h(px(28.))
+                .flex_none()
+                .px(px(12.))
+                .rounded(px(6.))
+                .text_size(px(13.))
+                .whitespace_nowrap()
+                .bg(rgb(t.danger))
+                .hover(|s| s.bg(rgb(crate::theme::mix(t.danger, 0xffffff, 0.1))))
+                .text_color(rgb(t.danger_text))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("Prune")
+                .into_any_element(),
             );
         }
         self.disk_row(vec![
@@ -1577,14 +1581,18 @@ impl Workspace {
         let mut out = Vec::new();
         let root_flush = u.info.get("").map_or(0, |i| i.flush);
         let flush = (root_flush > 0 && !live).then(|| {
-            self.disk_quiet_btn("disk-flush-all".to_owned(), "Flush…", !busy)
-                .when(!busy, |d| {
-                    d.on_click(cx.listener(|this, _, _, cx| {
+            self.disk_quiet_btn(
+                "disk-flush-all".to_owned(),
+                "Flush…",
+                (!busy).then(|| {
+                    Self::press(cx, |this, _, _, cx| {
                         this.disk_ask_flush("");
                         cx.notify();
-                    }))
-                })
-                .into_any_element()
+                    })
+                }),
+                cx,
+            )
+            .into_any_element()
         });
         out.push(self.disk_store_row(
             "Work folders",
@@ -1599,14 +1607,18 @@ impl Workspace {
         if let Some(l) = &u.ledger {
             let can_prune = !busy && s.confirm.is_none();
             let prune = (l.closed > 0 && l.error.is_none() && !live).then(|| {
-                self.disk_quiet_btn("disk-prune".to_owned(), "Prune…", can_prune)
-                    .when(can_prune, |d| {
-                        d.on_click(cx.listener(|this, _, _, cx| {
+                self.disk_quiet_btn(
+                    "disk-prune".to_owned(),
+                    "Prune…",
+                    (can_prune).then(|| {
+                        Self::press(cx, |this, _, _, cx| {
                             this.disk_prune_open(7, cx);
                             cx.notify();
-                        }))
-                    })
-                    .into_any_element()
+                        })
+                    }),
+                    cx,
+                )
+                .into_any_element()
             });
             let counts = if l.error.is_some() {
                 Vec::new()
@@ -1858,15 +1870,19 @@ impl Workspace {
             if !live {
                 let ask = path.clone();
                 acts.push(
-                    self.disk_quiet_btn(format!("disk-flush:{path}"), "Flush…", !busy)
-                        .when(!busy, |d| {
-                            d.on_click(cx.listener(move |this, _, _, cx| {
+                    self.disk_quiet_btn(
+                        format!("disk-flush:{path}"),
+                        "Flush…",
+                        (!busy).then(|| {
+                            Self::press(cx, move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.disk_ask_flush(&ask);
                                 cx.notify();
-                            }))
-                        })
-                        .into_any_element(),
+                            })
+                        }),
+                        cx,
+                    )
+                    .into_any_element(),
                 );
             }
         } else {
@@ -1883,33 +1899,33 @@ impl Workspace {
         if n.dir {
             let show = path.clone();
             acts.push(
-                div()
-                    .id(SharedString::from(format!("disk-reveal:{path}")))
-                    .size(px(28.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .bg(t.btn_fill())
-                    .hover(|s| s.bg(rgba_of(t.text, 0.14)))
-                    .child(
-                        svg()
-                            .path(icons::path("indicators-square-arrow-out-up-right"))
-                            .size(px(14.))
-                            .text_color(rgb(t.text)),
-                    )
-                    .tooltip(|_, cx| cx.new(|_| Tip("Show in file manager".to_owned())).into())
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                self.stop_btn(
+                    format!("disk-reveal:{path}"),
+                    Some(Self::press(cx, move |this, _, _, cx| {
                         cx.stop_propagation();
                         if let Some(s) = this.disk_state_mut() {
                             s.cur = show.clone();
                         }
                         this.disk_reveal(&show, cx);
                         cx.notify();
-                    }))
-                    .into_any_element(),
+                    })),
+                    (0., 6.),
+                    cx,
+                )
+                .accessibility_label("Show in file manager")
+                .size(px(28.))
+                .flex_none()
+                .rounded(px(6.))
+                .bg(t.btn_fill())
+                .hover(|s| s.bg(rgba_of(t.text, 0.14)))
+                .child(
+                    svg()
+                        .path(icons::path("indicators-square-arrow-out-up-right"))
+                        .size(px(14.))
+                        .text_color(rgb(t.text)),
+                )
+                .tooltip(|_, cx| cx.new(|_| Tip("Show in file manager".to_owned())).into())
+                .into_any_element(),
             );
         }
         // Flush shows on the current row, a hovered row and the agent folder's row.
@@ -1942,8 +1958,11 @@ impl Workspace {
             )
         })
         .when(!cur, |d| d.hover(|s| s.bg(rgb(t.bg_raised))))
+        // The current row is the tree's one stop: it has the tree's keys.
+        .when(cur, |d| d.child(self.stop(ROWS, stops::Kind::Own, 0., 0.)))
         // A click makes the row current, and opens a file. A double click opens or closes a folder.
         .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+            this.stop_take(ROWS);
             if let Some(s) = this.disk_state_mut() {
                 s.cur = click.clone();
             }

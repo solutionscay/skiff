@@ -13,19 +13,18 @@ use std::{
 
 use gpui::{
     AnyElement, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    PathPromptOptions, Pixels, Point, SharedString, StatefulInteractiveElement, Styled, Window,
-    div, prelude::FluentBuilder, px, rgb, svg,
+    PathPromptOptions, Pixels, Point, SharedString, Styled, Window, base::Button, div,
+    prelude::FluentBuilder, px, rgb, svg,
 };
 use skiff_core::{
     config::{self, Open, OpenCommand},
     shell::shell_quote,
 };
 
-use super::kit::Col;
+use super::{kit::Col, stops::Kind};
 use crate::{
-    Workspace,
+    Workspace, icons,
     inputs::Look,
-    icons,
     tree::rgba_of,
     ui::{Act, CtxMenu, Entry, Item},
 };
@@ -968,6 +967,8 @@ impl Workspace {
                     .when(focused && !bad, |d| {
                         d.border_1().border_color(rgb(t.text_3)).pl(px(11.))
                     })
+                    .relative()
+                    .child(self.stop(&field, Kind::Field, 0., 6.))
                     .child(self.input_el(&field, look, t.text, default_label(key), window, cx))
                     .children(error.map(|e| {
                         div()
@@ -980,13 +981,14 @@ impl Workspace {
                             .child(e)
                     }))
                     .child(
-                        div()
-                            .id(SharedString::from(format!("open-list:{key}")))
+                        // `.ctl-combo-open`: the ▾ opens the list and is no stop.
+                        // The field's keys open it too.
+                        Button::new(SharedString::from(format!("open-list:{key}")))
+                            .focusable(false)
+                            .accessibility_label("Open the list")
                             .w(px(28.))
                             .h_full()
                             .flex_none()
-                            .flex()
-                            .items_center()
                             .justify_end()
                             .pr(px(11.))
                             .rounded(px(6.))

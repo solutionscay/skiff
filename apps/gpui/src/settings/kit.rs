@@ -3,17 +3,21 @@
 //! column heads, 40px rows of cells, bands, notes, buttons, switches,
 //! pickers and fields. A page lists its columns once, so heads and rows
 //! stand on one grid.
+use std::{cell::Cell, rc::Rc};
+
 use gpui::{
+    AnyElement, AppContext, Bounds, Context, Div, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, SharedString, Styled, Window,
     base::{Button, Switch, SwitchThumb, SwitchTrack},
-    AnyElement, AppContext, ClickEvent, Context, Div, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder, px, rgb, svg,
+    div, phi,
+    prelude::FluentBuilder,
+    px, rgb, svg,
 };
 
+use super::stops::{Kind, Run};
 use crate::{
-    Workspace,
+    Workspace, icons,
     inputs::Look,
-    icons,
     tree::rgba_of,
     ui::{Act, CtxMenu, Entry, Item},
 };
@@ -34,6 +38,8 @@ pub enum Btn {
     Go,
     /// Red words.
     Danger,
+    /// A danger button in a table row: quiet, and red under the pointer.
+    RowDanger,
 }
 
 impl Workspace {
@@ -69,11 +75,48 @@ impl Workspace {
         self.bg(cx, move || rt.block_on(work(client)), done);
     }
 
+    /// A Base Button that is a stop of the page: a press, Enter or Space runs
+    /// `run`. With none, the button is off limits and no stop. The ring is
+    /// `inset` px inside the button, with a `radius` px corner. A press leaves
+    /// the window's focus where it is: `stops` has the keys.
+    pub fn stop_btn(
+        &self,
+        id: impl Into<SharedString>,
+        run: Option<Run>,
+        (inset, radius): (f32, f32),
+        cx: &Context<Self>,
+    ) -> Button {
+        let id: SharedString = id.into();
+        let button = Button::new(id.clone())
+            .focusable(false)
+            .relative()
+            .line_height(phi());
+        let Some(run) = run else {
+            return button.disabled(true);
+        };
+        let mark = self.stop(&id, Kind::Press(run.clone()), inset, radius);
+        let view = cx.entity();
+        button
+            .cursor_pointer()
+            .child(mark)
+            .on_click(move |e, window, cx| {
+                view.update(cx, |this, _| this.stop_take(&id));
+                run(e, window, cx);
+            })
+    }
+
     /// The Esc keycap at the right of a page head: closes Settings.
     fn set_esc(&self, cx: &Context<Self>) -> AnyElement {
         let t = self.tokens;
-        div()
-            .id("set-x")
+        let run = Self::press(cx, |this, _, window, cx| {
+            this.close_settings(window, cx);
+            cx.notify();
+        });
+        let mark = self.stop("set-x", Kind::Quiet(run.clone()), 0., 4.);
+        Button::new("set-x")
+            .focusable(false)
+            .accessibility_label("Close settings")
+            .relative()
             .ml(px(4.))
             .px(px(6.))
             .py(px(2.))
@@ -82,14 +125,13 @@ impl Workspace {
             .border_color(rgb(t.rule_strong))
             .font_family("JetBrains Mono")
             .text_size(px(11.))
+            .line_height(phi())
             .text_color(rgb(t.text_2))
             .cursor_pointer()
             .hover(|s| s.border_color(rgb(t.text_3)).text_color(rgb(t.text)))
+            .child(mark)
             .child("Esc")
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.close_settings(window, cx);
-                cx.notify();
-            }))
+            .on_click(move |e, window, cx| run(e, window, cx))
             .into_any_element()
     }
 
@@ -290,22 +332,27 @@ impl Workspace {
         div().into_any_element()
     }
 
-    /// `.ctl-btn`: a button 28px high. The caller adds `on_click`.
-    pub fn set_btn(&self, id: impl Into<SharedString>, word: &str, kind: Btn) -> Button {
+    /// `.ctl-btn`: a button 28px high, and a stop of the page. `run`: its
+    /// press. With none, it is off limits.
+    pub fn set_btn(
+        &self,
+        id: impl Into<SharedString>,
+        word: &str,
+        kind: Btn,
+        run: Option<Run>,
+        cx: &Context<Self>,
+    ) -> Button {
         let t = self.tokens;
         let hover = match kind {
             Btn::Go => rgb(crate::theme::mix(t.text, t.bg, 0.14)).into(),
-            Btn::Danger => rgba_of(t.error, 0.14),
+            Btn::Danger | Btn::RowDanger => rgba_of(t.error, 0.14),
             Btn::Std => rgba_of(t.text, 0.14),
         };
-        // A press leaves the keys where they are, and Tab goes from field to field.
-        Button::new(id.into())
-            .focusable(false)
+        self.stop_btn(id, run, (0., 6.), cx)
             .h(px(28.))
             .flex_none()
             .px(px(12.))
             .rounded(px(6.))
-            .cursor_pointer()
             .text_size(px(13.))
             .whitespace_nowrap()
             .map(|d| match kind {
@@ -314,10 +361,97 @@ impl Workspace {
                     .text_color(rgb(t.bg))
                     .font_weight(FontWeight::SEMIBOLD),
                 Btn::Danger => d.bg(t.btn_fill()).text_color(rgb(t.error)),
+                Btn::RowDanger => d.text_color(rgb(t.text_3)),
                 Btn::Std => d.bg(t.btn_fill()).text_color(rgb(t.text)),
             })
-            .hover(move |s| s.bg(hover))
+            .hover(move |s| {
+                let s = s.bg(hover);
+                if kind == Btn::RowDanger {
+                    s.text_color(rgb(t.error))
+                } else {
+                    s
+                }
+            })
+            .styles(|s| s.disabled(|s| s.opacity(0.45)))
             .child(word.to_owned())
+    }
+
+    /// A square button 28px a side with one glyph, such as the − that takes
+    /// a row away. `danger`: red under the pointer. `name`: what it does, for
+    /// a screen reader. With no `run`, it is off limits.
+    pub fn glyph_btn(
+        &self,
+        id: impl Into<SharedString>,
+        glyph: &'static str,
+        name: &'static str,
+        run: Option<Run>,
+        danger: bool,
+        cx: &Context<Self>,
+    ) -> Button {
+        let t = self.tokens;
+        self.stop_btn(id, run, (0., 6.), cx)
+            .accessibility_label(name)
+            .size(px(28.))
+            .flex_none()
+            .rounded(px(6.))
+            .text_size(px(14.))
+            .text_color(rgb(t.text_3))
+            .hover(move |s| {
+                if danger {
+                    s.bg(rgba_of(t.error, 0.14)).text_color(rgb(t.error))
+                } else {
+                    s.bg(t.btn_fill()).text_color(rgb(t.text))
+                }
+            })
+            .styles(|s| s.disabled(|s| s.opacity(0.4)))
+            .child(glyph)
+    }
+
+    /// A quiet button as high as its row: words with no fill, and one faint
+    /// rounded fill, 28px high and 2px in from the sides, under the pointer.
+    /// `danger`: red under the pointer. With no `run`, it is off limits.
+    pub fn quiet_btn(
+        &self,
+        id: impl Into<SharedString>,
+        label: AnyElement,
+        run: Option<Run>,
+        danger: bool,
+        cx: &Context<Self>,
+    ) -> Button {
+        let t = self.tokens;
+        let id: SharedString = id.into();
+        let enabled = run.is_some();
+        let group = SharedString::from(format!("{id}:hover"));
+        self.stop_btn(id, run, (0., 6.), cx)
+            .group(group.clone())
+            .h_full()
+            .flex_none()
+            .px(px(2.))
+            .styles(|s| s.disabled(|s| s.opacity(0.45)))
+            .child(
+                div()
+                    .h(px(28.))
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .px(px(12.))
+                    .rounded(px(6.))
+                    .text_size(px(12.))
+                    .text_color(rgb(t.text_3))
+                    .whitespace_nowrap()
+                    .when(enabled, |d| {
+                        d.group_hover(group, move |s| {
+                            if danger {
+                                s.bg(rgba_of(t.error, 0.14)).text_color(rgb(t.error))
+                            } else {
+                                s.bg(t.btn_fill()).text_color(rgb(t.text))
+                            }
+                        })
+                    })
+                    .child(label),
+            )
     }
 
     /// `.ctl-switch`: a switch that fills its cell. `toggle` takes the new
@@ -333,21 +467,39 @@ impl Workspace {
         let id: SharedString = id.into();
         let enabled = toggle.is_some();
         let view = cx.entity();
+        let toggle = toggle.map(Rc::from);
+        // The switch is a stop of the page: Enter and Space turn it.
+        let mark = toggle
+            .clone()
+            .map(|toggle: Rc<dyn Fn(&mut Self, bool, &mut Context<Self>)>| {
+                let view = view.clone();
+                let run: Run = Rc::new(move |_, _, cx| {
+                    view.update(cx, |this, cx| {
+                        toggle(this, !on, cx);
+                        cx.notify();
+                    })
+                });
+                self.stop(&id, Kind::Press(run), 0., 6.)
+            });
+        let own = id.clone();
         Switch::new(id.clone())
             .checked(on)
             .disabled(!enabled)
             .tab_stop(false)
             .size_full()
+            .relative()
             .flex()
             .items_center()
             .justify_center()
             .rounded(px(6.))
+            .children(mark)
             .when(enabled, |d| {
                 d.cursor_pointer().hover(|s| s.bg(t.btn_fill()))
             })
             .when_some(toggle, |d, toggle| {
                 d.on_change(move |next, _, _, cx| {
                     view.update(cx, |this, cx| {
+                        this.stop_take(&own);
                         toggle(this, next, cx);
                         cx.notify();
                     })
@@ -381,24 +533,87 @@ impl Workspace {
     }
 
     /// `.ctl-pick`: a picker that fills its cell. A press opens the list of
-    /// `options` (value, label); a pick goes to the page as `key` and the value.
+    /// `options` (value, label) under it; a pick goes to the page as `key`
+    /// and the value. `label`: the picker's name, and the title of its list.
     /// `quiet`: the shown words are dim, as for a default.
+    #[allow(clippy::too_many_arguments)]
     pub fn set_picker(
         &self,
         key: &str,
+        label: &str,
         shown: &str,
         quiet: bool,
         options: Vec<(String, String)>,
         current: &str,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let t = self.tokens;
         let enabled = !options.is_empty();
-        let (own, title, now) = (key.to_owned(), shown.to_owned(), current.to_owned());
-        div()
-            .id(SharedString::from(format!("pick:{key}")))
+        let (own, title, now) = (key.to_owned(), label.to_owned(), current.to_owned());
+        let place = Rc::new(Cell::new(Bounds::default()));
+        let at = place.clone();
+        let run = enabled.then(|| {
+            Self::press(cx, move |this, _, _, cx| {
+                let entries = options
+                    .iter()
+                    .map(|(value, label)| {
+                        Entry::Item(Item {
+                            icon: (*value == now).then_some("indicators-check"),
+                            glyph: false,
+                            flip: false,
+                            label: label.clone(),
+                            hint: String::new(),
+                            key: None,
+                            danger: false,
+                            disabled: false,
+                            act: Act::Pick(own.clone(), value.clone()),
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                let lit = options.iter().position(|o| o.0 == now).unwrap_or(0);
+                this.ctx = Some(CtxMenu {
+                    title: title.clone(),
+                    entries,
+                    // The list opens under the picker, from its left edge.
+                    at: at.get().bottom_left(),
+                    lit,
+                    pc: this.project_color(None),
+                    ..Default::default()
+                });
+                cx.notify();
+            })
+        });
+        self.pick_trigger(format!("pick:{key}"), label, shown, quiet, run, place, cx)
+    }
+
+    /// The trigger of a picker: a Base Button that fills its cell, with the
+    /// shown value and the mark of a list. `place` gets where the trigger
+    /// is, for the list that `run` opens. With no `run`, it is off limits.
+    #[allow(clippy::too_many_arguments)]
+    pub fn pick_trigger(
+        &self,
+        id: impl Into<SharedString>,
+        label: &str,
+        shown: &str,
+        quiet: bool,
+        run: Option<Run>,
+        place: Rc<Cell<Bounds<gpui::Pixels>>>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let t = self.tokens;
+        let id: SharedString = id.into();
+        let enabled = run.is_some();
+        let group = SharedString::from(format!("{id}:hover"));
+        self.stop_btn(id, run, (4., 6.), cx)
+            .role(gpui::Role::ComboBox)
+            .accessibility_label(label.to_owned())
+            .group(group.clone())
             .size_full()
             .p(px(4.))
+            .child(
+                gpui::canvas(move |at, _, _| place.set(at), |_, _, _, _| {})
+                    .absolute()
+                    .size_full(),
+            )
             .child(
                 div()
                     .size_full()
@@ -410,8 +625,9 @@ impl Workspace {
                     .pr(px(11.))
                     .rounded(px(6.))
                     .text_size(px(13.))
-                    .when(quiet || !enabled, |d| d.text_color(rgb(t.text_3)))
-                    .when(enabled, |d| d.hover(|s| s.bg(t.btn_fill())))
+                    .when(quiet, |d| d.text_color(rgb(t.text_3)))
+                    .when(!enabled, |d| d.text_color(rgb(t.text_dim)))
+                    .when(enabled, |d| d.group_hover(group, |s| s.bg(t.btn_fill())))
                     .child(div().min_w_0().truncate().child(shown.to_owned()))
                     .when(enabled, |d| {
                         d.child(
@@ -424,37 +640,6 @@ impl Workspace {
                         )
                     }),
             )
-            .when(enabled, |d| {
-                d.cursor_pointer()
-                    .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
-                        let entries = options
-                            .iter()
-                            .map(|(value, label)| {
-                                Entry::Item(Item {
-                                    icon: (*value == now).then_some("indicators-check"),
-                                    glyph: false,
-                                    flip: false,
-                                    label: label.clone(),
-                                    hint: String::new(),
-                                    key: None,
-                                    danger: false,
-                                    disabled: false,
-                                    act: Act::Pick(own.clone(), value.clone()),
-                                })
-                            })
-                            .collect::<Vec<_>>();
-                        let lit = options.iter().position(|o| o.0 == now).unwrap_or(0);
-                        this.ctx = Some(CtxMenu {
-                            title: title.clone(),
-                            entries,
-                            at: e.position(),
-                            lit,
-                            pc: this.project_color(None),
-                            ..Default::default()
-                        });
-                        cx.notify();
-                    }))
-            })
             .into_any_element()
     }
 
@@ -486,7 +671,9 @@ impl Workspace {
                     .items_center()
                     .px(px(12.))
                     .rounded(px(6.))
+                    .relative()
                     .bg(rgba_of(t.text, 0.06))
+                    .child(self.stop(key, Kind::Field, 0., 6.))
                     .when(focused, |d| {
                         d.border_1().border_color(rgb(t.text_3)).px(px(11.))
                     })
@@ -514,6 +701,8 @@ impl Workspace {
                     .items_center()
                     .px(px(12.))
                     .rounded(px(6.))
+                    .relative()
+                    .child(self.stop(key, Kind::Field, 0., 6.))
                     .when(focused, |d| {
                         d.bg(rgba_of(t.text, 0.06))
                             .border_1()

@@ -17,8 +17,8 @@ use std::{
 
 use gpui::{
     AnyElement, ClickEvent, Context, FontWeight, Hsla, InteractiveElement, IntoElement,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, TextRun, Window, div,
-    font, prelude::FluentBuilder, px, rgb,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, TextRun, Window, div, font,
+    prelude::FluentBuilder, px, rgb,
 };
 use skiff_core::{
     project::{Project, Worktree},
@@ -660,31 +660,21 @@ impl Workspace {
         let span = |text: String| div().flex_none().ml(px(24.)).child(text);
         let word = if n > 1 { "Sink Selected…" } else { "Sink…" };
         // Sink kills the selected sessions. It asks first.
-        let sink = if n > 0 && !live {
-            self.set_btn("ses-sink", word, Btn::Danger)
-                .ml(px(12.))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.ses_ask_sink(&picked);
-                    cx.notify();
-                }))
-                .into_any_element()
-        } else {
-            div()
-                .h(px(28.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .ml(px(12.))
-                .px(px(12.))
-                .rounded(px(6.))
-                .bg(t.btn_fill())
-                .text_size(px(13.))
-                .text_color(rgb(t.error))
-                .whitespace_nowrap()
-                .opacity(0.45)
-                .child(word)
-                .into_any_element()
-        };
+        let sink = self
+            .set_btn(
+                "ses-sink",
+                word,
+                Btn::Danger,
+                (n > 0 && !live).then(|| {
+                    Self::press(cx, move |this, _, _, cx| {
+                        this.ses_ask_sink(&picked);
+                        cx.notify();
+                    })
+                }),
+                cx,
+            )
+            .ml(px(12.))
+            .into_any_element();
         page.push(
             div()
                 .h(px(40.))
@@ -770,14 +760,22 @@ impl Workspace {
                     return div().px(px(12.)).truncate().child(label).into_any_element();
                 };
                 let on = sort.filter(|s| s.0 == key);
-                div()
-                    .id(SharedString::from(format!("ses-sort:{label}")))
+                // `.set-sort`: a column head that sorts.
+                let run = Self::press(cx, move |_, _, _, cx| {
+                    if let Ok(mut sort) = SORT.lock() {
+                        let up = match *sort {
+                            Some((k, up)) if k == key => !up,
+                            _ => true,
+                        };
+                        *sort = Some((key, up));
+                    }
+                    cx.notify();
+                });
+                self.stop_btn(format!("ses-sort:{label}"), Some(run), (0., 0.), cx)
                     .size_full()
-                    .flex()
-                    .items_center()
+                    .justify_start()
                     .gap(px(4.))
                     .px(px(12.))
-                    .cursor_pointer()
                     .when(num, |d| d.justify_end())
                     .when(on.is_some(), |d| d.text_color(rgb(t.text)))
                     .hover(|s| s.text_color(rgb(t.text)))
@@ -789,16 +787,6 @@ impl Workspace {
                             "↓"
                         }))
                     })
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        if let Ok(mut sort) = SORT.lock() {
-                            let up = match *sort {
-                                Some((k, up)) if k == key => !up,
-                                _ => true,
-                            };
-                            *sort = Some((key, up));
-                        }
-                        cx.notify();
-                    }))
                     .into_any_element()
             })
             .collect();
@@ -867,38 +855,21 @@ impl Workspace {
             let can =
                 self.find(&id).is_some() && !(r.s.skipper.is_some() && !r.s.coordinator && r.out);
             let (reveal_id, shut) = (id.clone(), r.closed.clone());
-            let group = SharedString::from(format!("ses-reveal:{id}"));
-            let reveal = div()
-                .id(group.clone())
-                .group(group.clone())
-                .size_full()
-                .flex()
-                .items_center()
-                .px(px(2.))
-                .text_size(px(12.))
-                .text_color(rgb(t.text_3))
-                .when(!can, |d| d.opacity(0.45))
-                .when(can, |d| {
-                    d.cursor_pointer()
-                        .hover(|s| s.text_color(rgb(t.text)))
-                        .on_click(cx.listener(move |this, _, window, cx| {
+            let reveal = self
+                .quiet_btn(
+                    format!("ses-reveal:{id}"),
+                    div().child("Reveal").into_any_element(),
+                    can.then(|| {
+                        Self::press(cx, move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.ses_reveal(&reveal_id, shut.clone(), window, cx);
                             cx.notify();
-                        }))
-                })
-                .child(
-                    div()
-                        .h(px(28.))
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(6.))
-                        .when(can, |d| d.group_hover(group, |s| s.bg(t.btn_fill())))
-                        .child("Reveal"),
+                        })
+                    }),
+                    false,
+                    cx,
                 )
+                .size_full()
                 .into_any_element();
             let cells = vec![
                 state_cell,

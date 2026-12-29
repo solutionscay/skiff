@@ -3,14 +3,15 @@
 //! Glass. Each pick is saved in `client.toml` and shows at once, but for
 //! Menu, which the window reads when it opens.
 use gpui::{
-    AnyElement, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Pixels, Point, SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
-    px, rgb, svg,
+    AnyElement, Bounds, Context, FontWeight, IntoElement, ParentElement, Pixels, Point,
+    SharedString, Styled, div, px, rgb,
 };
+
+use std::{cell::Cell, rc::Rc};
 
 use super::kit::Col;
 use crate::{
-    Workspace, icons, timeset,
+    Workspace, timeset,
     ui::{Act, CtxMenu, Entry, Item},
 };
 
@@ -42,47 +43,20 @@ impl Workspace {
 
     /// The Time zone row: Auto (the system's), then each zone with its offset. Type to filter.
     fn look_zone_row(&self, cx: &Context<Self>) -> AnyElement {
-        let t = self.tokens;
         let auto = format!("Auto ({})", timeset::system_zone());
         let chosen = self.time_zone.clone().filter(|z| timeset::valid(z));
         let shown = chosen.clone().unwrap_or_else(|| auto.clone());
         let live = self.live();
-        let control = div()
-            .id("pick-zone")
-            .size_full()
-            .p(px(4.))
-            .child(
-                div()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.))
-                    .pl(px(12.))
-                    .pr(px(11.))
-                    .rounded(px(6.))
-                    .text_size(px(13.))
-                    .when(!live, |d| d.hover(|s| s.bg(t.btn_fill())))
-                    .child(div().min_w_0().truncate().child(shown))
-                    .when(!live, |d| {
-                        d.child(
-                            svg()
-                                .path(icons::path("pick"))
-                                .w(px(10.))
-                                .h(px(5.))
-                                .flex_none()
-                                .text_color(rgb(t.text_3)),
-                        )
-                    }),
-            )
-            .when(!live, |d| {
-                d.cursor_pointer()
-                    .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
-                        this.look_zone_menu(e.position());
-                        cx.notify();
-                    }))
+        let place = Rc::new(Cell::new(Bounds::default()));
+        let under = place.clone();
+        let run = (!live).then(|| {
+            Self::press(cx, move |this, _, _, cx| {
+                // The list opens under the picker, from its left edge.
+                this.look_zone_menu(under.get().bottom_left());
+                cx.notify();
             })
-            .into_any_element();
+        });
+        let control = self.pick_trigger("pick-zone", "Time zone", &shown, false, run, place, cx);
         self.set_row(
             &COLS,
             vec![self.look_label("Time zone"), control, self.cell_none()],
@@ -149,7 +123,7 @@ impl Workspace {
         let control = if self.live() {
             self.cell_text(shown)
         } else {
-            self.set_picker(CLOCK, &shown, false, options, &now, cx)
+            self.set_picker(CLOCK, "Clock", &shown, false, options, &now, cx)
         };
         self.set_row(
             &COLS,
@@ -183,7 +157,7 @@ impl Workspace {
         let control = if self.live() {
             self.cell_text(shown)
         } else {
-            self.set_picker(MENU, &shown, false, options, &now, cx)
+            self.set_picker(MENU, "Menu layout", &shown, false, options, &now, cx)
         };
         let wanted = self.menu_set.clone().unwrap_or_else(|| auto.to_owned());
         let pending = if wanted != self.menu_now {
@@ -264,11 +238,12 @@ impl Workspace {
                     SharedString::from("themes-reset"),
                     "Apply app theme to workspace",
                     super::kit::Btn::Std,
+                    Some(Self::press(cx, |this, _, _, cx| {
+                        this.look_reset_themes(cx);
+                        cx.notify();
+                    })),
+                    cx,
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.look_reset_themes(cx);
-                    cx.notify();
-                }))
                 .into_any_element(),
             );
         }

@@ -9,7 +9,10 @@ use gpui::{
 };
 use skiff_core::project::AgentInfo;
 
-use super::kit::{Btn, Col};
+use super::{
+    kit::{Btn, Col},
+    stops::Kind,
+};
 use crate::{
     Workspace,
     daemon::{AgentEdit, Command},
@@ -302,9 +305,11 @@ impl Workspace {
             .set_switch(
                 format!("agent-on:{id}"),
                 a.enabled,
-                (a.installed && !live).then(|| -> Box<dyn Fn(&mut Self, bool, &mut Context<Self>)> {
-                    Box::new(move |this, _, _| this.toggle_agent(&toggle_id))
-                }),
+                (a.installed && !live).then(
+                    || -> Box<dyn Fn(&mut Self, bool, &mut Context<Self>)> {
+                        Box::new(move |this, _, _| this.toggle_agent(&toggle_id))
+                    },
+                ),
                 cx,
             )
             .into_any_element();
@@ -346,21 +351,20 @@ impl Workspace {
                     .child(program),
             )
             .when(!live, |d| {
-                d.child(
-                    self.set_btn(
-                        format!("agent-prog:{id}"),
-                        if a.installed {
-                            "Change…"
-                        } else {
-                            "Choose…"
-                        },
-                        Btn::Std,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                d.child(self.set_btn(
+                    format!("agent-prog:{id}"),
+                    if a.installed {
+                        "Change…"
+                    } else {
+                        "Choose…"
+                    },
+                    Btn::Std,
+                    Some(Self::press(cx, move |this, _, _, cx| {
                         this.pick_program(Some(change_id.clone()), cx);
                         cx.notify();
                     })),
-                )
+                    cx,
+                ))
             })
             .into_any_element();
         let (skip, rest) = split_flags(a);
@@ -376,6 +380,7 @@ impl Workspace {
             };
             self.set_picker(
                 &format!("set.agents.flags.{id}"),
+                &format!("{id} flags"),
                 if skip {
                     "Skip approvals"
                 } else {
@@ -418,26 +423,19 @@ impl Workspace {
             .child(div().flex_1())
             .child(
                 // − takes away an agent that nothing starts.
-                div()
-                    .id(SharedString::from(format!("agent-rm:{id}")))
-                    .size(px(28.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(6.))
-                    .text_size(px(14.))
-                    .text_color(rgb(t.text_3))
-                    .when(kept, |d| d.opacity(0.4))
-                    .when(!kept, |d| {
-                        d.cursor_pointer()
-                            .hover(|s| s.bg(t.btn_fill()).text_color(rgb(t.text)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.edit_agents(AgentEdit::Remove(remove_id.clone()));
-                                cx.notify();
-                            }))
-                    })
-                    .child("−"),
+                self.glyph_btn(
+                    format!("agent-rm:{id}"),
+                    "−",
+                    "Remove",
+                    (!kept).then(|| {
+                        Self::press(cx, move |this, _, _, cx| {
+                            this.edit_agents(AgentEdit::Remove(remove_id.clone()));
+                            cx.notify();
+                        })
+                    }),
+                    false,
+                    cx,
+                ),
             )
             .into_any_element();
         self.set_row(&COLS, vec![switch, name, program, flags, status])
@@ -484,6 +482,8 @@ impl Workspace {
                     .px(px(12.))
                     .py(px(8.))
                     .flex()
+                    .relative()
+                    .child(self.stop(&key, Kind::Field, 0., 6.))
                     .child(self.input_el(&key, look, t.text, "", window, cx)),
             )
             .into_any_element()
@@ -500,22 +500,32 @@ impl Workspace {
                 .any(|d| !agents.iter().any(|a| a.id == *d))
         {
             acts.push(
-                self.set_btn("agents-restore", "Restore defaults", Btn::Std)
-                    .on_click(cx.listener(|this, _, _, cx| {
+                self.set_btn(
+                    "agents-restore",
+                    "Restore defaults",
+                    Btn::Std,
+                    Some(Self::press(cx, |this, _, _, cx| {
                         this.edit_agents(AgentEdit::Restore);
                         cx.notify();
-                    }))
-                    .into_any_element(),
+                    })),
+                    cx,
+                )
+                .into_any_element(),
             );
         }
         if !live {
             acts.push(
-                self.set_btn("agents-add", "Add agent…", Btn::Go)
-                    .on_click(cx.listener(|this, _, _, cx| {
+                self.set_btn(
+                    "agents-add",
+                    "Add agent…",
+                    Btn::Go,
+                    Some(Self::press(cx, |this, _, _, cx| {
                         this.pick_program(None, cx);
                         cx.notify();
-                    }))
-                    .into_any_element(),
+                    })),
+                    cx,
+                )
+                .into_any_element(),
             );
         }
         let mut rows = vec![

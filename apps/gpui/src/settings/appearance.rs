@@ -7,13 +7,16 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, Context, Div, FontWeight, Image, ImageFormat, InteractiveElement, IntoElement,
-    ParentElement, PathPromptOptions, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    Window, div, img, prelude::FluentBuilder, px, rgb,
+    AnyElement, Context, FontWeight, Image, ImageFormat, InteractiveElement, IntoElement,
+    ParentElement, PathPromptOptions, SharedString, Styled, Window, base::Button, div, img,
+    prelude::FluentBuilder, px, rgb,
 };
 use skiff_core::theme::{ColorFamily, DEFAULT_THEME, TerminalTheme};
 
-use super::kit::Col;
+use super::{
+    kit::Col,
+    stops::{At, Kind, Run},
+};
 use crate::{
     Workspace,
     face::{self, Finish},
@@ -516,6 +519,7 @@ impl Workspace {
             .map_or("Plush", |f| f.1);
         let picker = self.set_picker(
             FINISH,
+            "Avatar finish",
             shown,
             false,
             FINISHES
@@ -563,7 +567,8 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// A quiet word button of the filter: Dark, Soft, Light and All. The caller adds `on_click`.
+    /// A quiet word button of the filter: Dark, Soft, Light and All. A press runs `run`.
+    #[allow(clippy::too_many_arguments)]
     fn look_filter_word(
         &self,
         id: &str,
@@ -571,16 +576,17 @@ impl Workspace {
         on: bool,
         pad: f32,
         height: f32,
-    ) -> Stateful<Div> {
+        run: Run,
+        cx: &Context<Self>,
+    ) -> Button {
         let t = self.tokens;
-        div()
-            .id(SharedString::from(format!("tc-word:{id}")))
+        let group = SharedString::from(format!("tc-word:{id}:hover"));
+        self.stop_btn(format!("tc-word:{id}"), Some(run), (0., 6.), cx)
+            .selected(on)
+            .group(group.clone())
             .h_full()
             .flex_none()
-            .flex()
-            .items_center()
             .px(px(2.))
-            .cursor_pointer()
             .child(
                 div()
                     .h(px(height))
@@ -592,13 +598,20 @@ impl Workspace {
                     .whitespace_nowrap()
                     .text_color(rgb(if on { t.text } else { t.text_3 }))
                     .when(on, |d| d.bg(t.btn_fill()))
-                    .hover(|s| s.bg(t.btn_fill()).text_color(rgb(t.text)))
+                    .group_hover(group, |s| s.bg(t.btn_fill()).text_color(rgb(t.text)))
                     .child(word.to_owned()),
             )
     }
 
-    /// An icon button of the filter, a row wide. The caller adds `on_click`.
-    fn look_filter_tool(&self, id: &'static str, paths: &str) -> Stateful<Div> {
+    /// An icon button of the filter, a row wide. `name`: what it does. A press runs `run`.
+    fn look_filter_tool(
+        &self,
+        id: &'static str,
+        name: &'static str,
+        paths: &str,
+        run: Run,
+        cx: &Context<Self>,
+    ) -> Button {
         let t = self.tokens;
         // GPUI reads an SVG picture's red and blue the other way round.
         let c = t.text_3;
@@ -614,15 +627,13 @@ impl Workspace {
                 Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()))
             })
             .clone();
-        div()
-            .id(id)
+        let group = SharedString::from(format!("{id}:hover"));
+        self.stop_btn(id, Some(run), (0., 6.), cx)
+            .accessibility_label(name)
+            .group(group.clone())
             .w(px(40.))
             .h_full()
             .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
             .child(
                 div()
                     .size(px(28.))
@@ -630,7 +641,7 @@ impl Workspace {
                     .items_center()
                     .justify_center()
                     .rounded(px(6.))
-                    .hover(|s| s.bg(t.btn_fill()))
+                    .group_hover(group, |s| s.bg(t.btn_fill()))
                     .child(img(image).size(px(16.))),
             )
     }
@@ -658,6 +669,8 @@ impl Workspace {
                 .items_center()
                 .px(px(8.))
                 .rounded(px(6.))
+                .relative()
+                .child(self.stop(SEARCH, Kind::Field, 0., 6.))
                 .when(focused, |d| {
                     d.border_1().border_color(rgb(t.text_3)).px(px(7.))
                 })
@@ -667,33 +680,45 @@ impl Workspace {
         let mut modes = Vec::new();
         for mode in MODES {
             let on = a.mode == Some(mode);
-            modes.push(
-                self.look_filter_word(mode, mode, on, 8., 28.)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(s) = this.settings.as_mut() {
-                            let a = &mut s.appearance;
-                            a.mode = if a.mode == Some(mode) {
-                                None
-                            } else {
-                                Some(mode)
-                            };
-                            a.status = None;
-                        }
-                        cx.notify();
-                    })),
-            );
+            modes.push(self.look_filter_word(
+                mode,
+                mode,
+                on,
+                8.,
+                28.,
+                Self::press(cx, move |this, _, _, cx| {
+                    if let Some(s) = this.settings.as_mut() {
+                        let a = &mut s.appearance;
+                        a.mode = if a.mode == Some(mode) {
+                            None
+                        } else {
+                            Some(mode)
+                        };
+                        a.status = None;
+                    }
+                    cx.notify();
+                }),
+                cx,
+            ));
         }
         // One swatch for each color family in the list. All clears the filter.
         let mut swatches = vec![
-            self.look_filter_word("all", "All", a.family.is_none(), 4., 20.)
-                .on_click(cx.listener(|this, _, _, cx| {
+            self.look_filter_word(
+                "all",
+                "All",
+                a.family.is_none(),
+                4.,
+                20.,
+                Self::press(cx, |this, _, _, cx| {
                     if let Some(s) = this.settings.as_mut() {
                         s.appearance.family = None;
                         s.appearance.status = None;
                     }
                     cx.notify();
-                }))
-                .into_any_element(),
+                }),
+                cx,
+            )
+            .into_any_element(),
         ];
         for (family, color) in FAMILIES {
             if !a.cards.iter().any(|c| c.family == family) {
@@ -701,52 +726,62 @@ impl Workspace {
             }
             let on = a.family == Some(family);
             swatches.push(
-                div()
-                    .id(SharedString::from(format!("tc-swatch:{family}")))
-                    .size(px(20.))
-                    .flex_none()
-                    .rounded(px(4.))
-                    .bg(rgb(color))
-                    .border_1()
-                    .border_color(rgb(if on { t.text } else { color }))
-                    .cursor_pointer()
-                    .when(!on, |d| d.hover(|s| s.border_color(rgb(t.text_3))))
-                    // Selected: a ring inside the swatch.
-                    .when(on, |d| {
-                        d.child(
-                            div()
-                                .size_full()
-                                .rounded(px(3.))
-                                .border_2()
-                                .border_color(rgb(t.bg_panel)),
-                        )
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                self.stop_btn(
+                    format!("tc-swatch:{family}"),
+                    Some(Self::press(cx, move |this, _, _, cx| {
                         if let Some(s) = this.settings.as_mut() {
                             s.appearance.family = Some(family);
                             s.appearance.status = None;
                         }
                         cx.notify();
-                    }))
-                    .into_any_element(),
+                    })),
+                    (-2., 6.),
+                    cx,
+                )
+                .accessibility_label(family)
+                .selected(on)
+                .size(px(20.))
+                .flex_none()
+                .rounded(px(4.))
+                .bg(rgb(color))
+                .border_1()
+                .border_color(rgb(if on { t.text } else { color }))
+                .when(!on, |d| d.hover(|s| s.border_color(rgb(t.text_3))))
+                // Selected: a ring inside the swatch.
+                .when(on, |d| {
+                    d.child(
+                        div()
+                            .size_full()
+                            .rounded(px(3.))
+                            .border_2()
+                            .border_color(rgb(t.bg_panel)),
+                    )
+                })
+                .into_any_element(),
             );
         }
         let mut tools = Vec::new();
         if !self.live() {
-            tools.push(
-                self.look_filter_tool("tc-import", ICON_IMPORT)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.look_import_themes(cx);
-                        cx.notify();
-                    })),
-            );
-            tools.push(
-                self.look_filter_tool("tc-folder", ICON_FOLDER)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.look_open_folder(cx);
-                        cx.notify();
-                    })),
-            );
+            tools.push(self.look_filter_tool(
+                "tc-import",
+                "Import themes",
+                ICON_IMPORT,
+                Self::press(cx, |this, _, _, cx| {
+                    this.look_import_themes(cx);
+                    cx.notify();
+                }),
+                cx,
+            ));
+            tools.push(self.look_filter_tool(
+                "tc-folder",
+                "Open the themes folder",
+                ICON_FOLDER,
+                Self::press(cx, |this, _, _, cx| {
+                    this.look_open_folder(cx);
+                    cx.notify();
+                }),
+                cx,
+            ));
         }
         let total = a.cards.len();
         let status = a.status.clone().unwrap_or_else(|| {
@@ -941,27 +976,44 @@ impl Workspace {
                 )
             });
         let id = c.id.clone();
-        let can_pick = !self.live();
-        div()
-            .id(SharedString::from(format!("tc-card:{}", c.id)))
+        // `.tc-card`: a card is a button. A press makes its theme the app's.
+        let run = (!self.live()).then(|| {
+            Self::press(cx, move |this, _, _, cx| {
+                this.look_pick_theme(&id, cx);
+                cx.notify();
+            })
+        });
+        // The card's picture is solid: its ring is drawn over it.
+        let card = format!("tc-card:{}", c.id);
+        let ring = self.stop_ringed(&At::Stop(card.clone()));
+        self.stop_btn(card, run, (0., 0.), cx)
+            .accessibility_label(c.name.clone())
+            .selected(on)
             .flex_1()
             .min_w_0()
-            .flex()
-            .flex_col()
             .border_r_1()
             .border_b_1()
             .border_color(rgb(t.rule))
             .text_color(rgb(t.text_2))
-            .child(preview)
-            .child(foot)
-            .when(can_pick, |d| {
-                d.cursor_pointer()
-                    .hover(|s| s.text_color(rgb(t.text)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.look_pick_theme(&id, cx);
-                        cx.notify();
-                    }))
-            })
+            .hover(|s| s.text_color(rgb(t.text)))
+            .child(
+                div()
+                    .w_full()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .child(preview)
+                    .child(foot)
+                    .when(ring, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .border_1()
+                                .border_color(rgb(t.text_3)),
+                        )
+                    }),
+            )
             .into_any_element()
     }
 
