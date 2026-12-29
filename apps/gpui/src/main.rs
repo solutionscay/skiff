@@ -383,7 +383,12 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             loop {
                 let ok = this.update(cx, |view, cx| {
-                    let now = memory_mb(view.connection.client.daemon_pid);
+                    // A remote Host's skiffd is not a process of this computer.
+                    let now = if view.remote() {
+                        None
+                    } else {
+                        memory_mb(view.connection.client.daemon_pid)
+                    };
                     if now != view.memory {
                         view.memory = now;
                         cx.notify();
@@ -1176,6 +1181,10 @@ impl Workspace {
         slot: Option<(String, String)>,
     ) {
         if self.live() {
+            return;
+        }
+        // A folder of this computer is no folder of a remote Host.
+        if !self.folder_of_host(&cwd) && self.local_only("The folders") {
             return;
         }
         let (cols, rows) = self

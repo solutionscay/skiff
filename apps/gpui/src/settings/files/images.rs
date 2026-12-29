@@ -23,6 +23,10 @@ impl Workspace {
         if self.images.is_some() {
             return self.close_images();
         }
+        // The library is this computer's: it has no files of a remote Host.
+        if self.local_only("The files") {
+            return;
+        }
         // The dialog has the gallery to itself.
         if self.settings.is_some() {
             self.close_settings(window, cx);

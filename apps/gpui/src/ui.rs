@@ -608,6 +608,7 @@ impl Workspace {
         entries.push(Entry::Item(Item {
             // The dialog's own key opens it: no letter picks the item.
             key: None,
+            disabled: self.remote(),
             ..item(
                 "documents-file",
                 "Files…",

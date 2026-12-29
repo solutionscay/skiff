@@ -517,6 +517,10 @@ impl Workspace {
         if self.live() || self.skipper_of(scope).is_some() {
             return;
         }
+        // The `skiff` command here starts it on this computer's skiffd.
+        if self.local_only("The Skippers") {
+            return;
+        }
         let Some(cli) = std::env::current_exe()
             .ok()
             .and_then(|exe| Some(exe.parent()?.join("skiff")))

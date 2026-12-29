@@ -851,7 +851,8 @@ impl Workspace {
     /// panel; any other preview hides it.
     fn ledger_wanted(&self) -> bool {
         let foreign = self.peek_on() && self.peek.as_ref().map(|p| p.gen_id) != self.ledger.ours;
-        self.ledger.view.is_some() && !foreign
+        // The ledger is this computer's: it is not a remote Host's work.
+        self.ledger.view.is_some() && !foreign && !self.remote()
     }
 
     /// The panel is on screen: maximize hides it.
@@ -1057,7 +1058,7 @@ impl Workspace {
 
     /// Keeps the split on screen for the next run. A divider drag saves at its end.
     fn split_save(&mut self) {
-        if !self.ledger.restored || self.divider.is_some() || self.live() {
+        if !self.ledger.restored || self.divider.is_some() || self.live() || self.remote() {
             return;
         }
         let now = self.split_text();
@@ -1071,7 +1072,8 @@ impl Workspace {
     /// divider, and the keys go to the pane that had them. It waits a moment
     /// for its Skipper's session.
     fn split_restore(&mut self) {
-        if self.ledger.restored {
+        // The saved split is of this computer's sessions.
+        if self.ledger.restored || self.remote() {
             return;
         }
         let late = self.ledger.born.elapsed() > Duration::from_secs(5);

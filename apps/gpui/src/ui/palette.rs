@@ -168,7 +168,7 @@ impl Workspace {
                 "Files…",
                 Some("images"),
                 Act::Key("images"),
-                true,
+                !self.remote(),
             ),
             cmd(
                 "File",

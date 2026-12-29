@@ -345,6 +345,10 @@ impl Workspace {
         if self.live() || self.admiral_wanted {
             return;
         }
+        // The `skiff` command here starts it on this computer's skiffd.
+        if self.local_only("The Skippers") {
+            return;
+        }
         if self.admiral_choice().is_none() {
             self.error = Some("No agent is on. Turn one on in Settings › Agents.".into());
             return;

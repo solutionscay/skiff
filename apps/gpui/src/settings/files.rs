@@ -719,6 +719,10 @@ impl Workspace {
     /// The pane Insert types into: the focused one, while its program runs.
     /// In the Files dialog: the pane that had the keys when the dialog opened.
     fn files_target(&self) -> Option<usize> {
+        // The library is this computer's: its paths do not go to a remote Host.
+        if self.remote() {
+            return None;
+        }
         let id = match &self.images {
             Some(d) => d.target.as_deref()?,
             None => self.active.as_deref()?,
@@ -730,7 +734,7 @@ impl Workspace {
     /// Insert: Settings closes, the paths go into the pane as a paste, and
     /// the files go to the top of the library with that session.
     fn files_insert(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.live() {
+        if self.live() || self.local_only("The files") {
             return;
         }
         let Some(at) = self.files_target() else {

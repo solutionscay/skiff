@@ -224,6 +224,31 @@ impl Workspace {
         self.hosts.shown.is_some()
     }
 
+    /// The gate of an action that reads or sends this computer's files,
+    /// folders or settings. While a remote Host shows, the action does not
+    /// run and the window says so. True: stop.
+    pub fn local_only(&mut self, what: &str) -> bool {
+        let Some(id) = self.hosts.shown.clone() else {
+            return false;
+        };
+        let name = self.host_label(Some(&id));
+        self.error = Some(format!("{what} of {name} are not available in this app."));
+        true
+    }
+
+    /// A new session on a remote Host starts only in a folder of that Host:
+    /// the folder of one of its sessions or of one of its groups. A path of
+    /// this computer never goes to it.
+    pub fn folder_of_host(&self, cwd: &std::path::Path) -> bool {
+        !self.remote()
+            || self.screens.iter().any(|s| s.info.cwd == cwd)
+            || self
+                .connection
+                .groups
+                .iter()
+                .any(|g| g.cwd.as_ref().is_some_and(|c| std::path::Path::new(c) == cwd))
+    }
+
     /// This computer's label: "This computer (thr0w-deb)".
     pub fn local_host_name(&self) -> String {
         if self.host.is_empty() {
