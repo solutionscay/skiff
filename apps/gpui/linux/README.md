@@ -1,18 +1,69 @@
-# Local Linux package
+# Linux packages for Skiff GPUI
 
-Use native Linux binaries from the same checkout and target directory.
-In the [build instructions](../README.md#build), include `-p skiff-host`
-in the workspace command with `-p skiffd -p skiff-cli`. The client needs X11,
-a Vulkan driver and the system libraries used by the build.
+Run from the repository root on Linux x86_64.
 
-From the repository root, run `apps/gpui/linux/package.sh target/release target/gpui-local`.
-The output directory must be new. It receives a folder and a matching
-`skiff-gpui-<workspace version>-linux-<machine>.tar.gz`. Use `target/debug` for a debug build.
+```sh
+bash apps/gpui/linux/package-all.sh BIN_DIR OUT_DIR VERSION
+```
 
-Keep the folder intact. Only `bin/skiff-gpui` belongs on PATH. The launcher
-uses the private copies in `lib/skiff-gpui` and clears inherited `APPIMAGE`
-and `SKIFF_HOST_BIN`. The desktop entry uses the [default launch mode](../README.md#run-with-your-agents).
-It claims no file types or URLs. Packaging registers nothing.
+Use the [prebuilt binaries](../README.md#build) from one checkout.
+`BIN_DIR` must contain executable files named `skiff-gpui`, `skiffd`, `skiff`
+and `skiff-host`. Use the `[package]` version from `apps/gpui/Cargo.toml`
+without the `gpui-v` tag prefix. Use a new or empty output directory.
+The script writes four files.
+
+```text
+skiff-gpui-X.Y.Z-linux-x86_64.tar.gz
+skiff-gpui-X.Y.Z-linux-x86_64.deb
+skiff-gpui-X.Y.Z-linux-x86_64.rpm
+skiff-gpui-X.Y.Z-linux-x86_64.AppImage
+```
+
+## Runner
+
+Use Bash, GNU coreutils, awk, grep, sed, tar and gzip. On Ubuntu, provide
+`dpkg-dev` (dpkg-deb with --root-owner-group), `rpm` (rpmbuild),
+`desktop-file-utils`, `squashfs-tools` and `file`. Put the x86_64
+`appimagetool` on PATH. Use a pinned tool and Type 2 runtime.
+Set `APPIMAGE_RUNTIME_FILE` to the verified x86_64 runtime for offline runs.
+Without it, appimagetool can download a runtime. The script sets
+`APPIMAGE_EXTRACT_AND_RUN=1` for runners without FUSE.
+
+The packages use the system libraries. Build on the oldest supported glibc
+baseline. The client needs X11, XCB, xkbcommon and a Vulkan driver.
+
+## Install layout
+
+DEB and RPM use the package name `skiff-gpui`. Only `/usr/bin/skiff-gpui`
+goes on PATH. The launcher finds all four binaries in `/usr/lib/skiff-gpui`.
+The desktop entry and icons use `skiff-gpui`. The packages claim no file
+types or URLs. They leave the Tauri files and service settings alone.
+
+AppRun and the tarball use the same launcher. It clears inherited
+`APPIMAGE` and `SKIFF_HOST_BIN` to keep the Host private. The desktop entry
+uses the [default launch mode](../README.md#run-with-your-agents).
+
+For a local folder and tarball only, run
+`apps/gpui/linux/package.sh target/release target/gpui-local`.
+The output directory must be new. Keep the folder intact and put only
+its `bin` directory on PATH.
+
+## Linux updates
+
+Packaging produces unsigned assets only. Keep GPUI drafts as prereleases.
+Only explicit publication updates the [GPUI channel](https://github.com/solutionscay/skiff/releases/download/gpui-channel/latest-gpui.json).
+Keep GitHub latest, stable aliases and `latest.json` separate.
+
+Verify `latest-gpui.json.sig` (base64 Ed25519) against the exact manifest
+bytes with the trusted Sparkle public key. For a newer GPUI version, select
+the matching `linux.x86_64` entry by format (`tar.gz`, `deb`, `rpm` or
+`AppImage`). Check the download from its `url` against its `sha256`.
+
+Use the system package manager for DEB and RPM. Replace the complete
+tarball folder or the original executable AppImage. The AppImage mount is
+temporary. The client cannot use `APPIMAGE` to locate the original file.
+Offer a download if the format or destination is unknown. Leave running
+daemons and sessions alone.
 
 ## Verify staging without launching Skiff
 

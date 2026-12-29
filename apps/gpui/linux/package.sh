@@ -14,8 +14,14 @@ bins=$1 out=$2
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root=$here/../../..
 icons=$root/apps/desktop/src-tauri/icons
-version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -n 1)
-[ -n "$version" ] || { echo "Missing workspace version" >&2; exit 1; }
+version=$(awk -F '"' '
+    /^\[/ { package_section = ($0 == "[package]") }
+    package_section && /^version[[:space:]]*=/ { print $2; exit }
+' "$here/../Cargo.toml")
+if ! printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+    echo "Expected X.Y.Z in apps/gpui/Cargo.toml [package]" >&2
+    exit 1
+fi
 name=skiff-gpui-$version-linux-$(uname -m)
 stage=$out/$name
 lib=$stage/lib/skiff-gpui
