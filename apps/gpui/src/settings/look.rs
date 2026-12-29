@@ -1,7 +1,7 @@
 //! The rows of Settings › Appearance over the theme grid, as
 //! `appearance/settingsLanguage.ts` draws them: Time zone, Clock, Menu and
-//! Glass. Each pick is saved in `client.toml` and shows at once, but for
-//! Menu, which the window reads when it opens.
+//! Glass. Live Glass changes stay in the window. Normal mode saves picks
+//! in `client.toml`. Menu changes take effect at the next start.
 use gpui::{
     AnyElement, Bounds, Context, FontWeight, IntoElement, ParentElement, Pixels, Point,
     SharedString, Styled, div, px, rgb,
@@ -180,7 +180,7 @@ impl Workspace {
             .px(px(12.))
             .flex()
             .items_center()
-            .child(self.slider_el(crate::slider::Which::Glass, !self.live(), cx))
+            .child(self.slider_el(crate::slider::Which::Glass, true, cx))
             .into_any_element();
         let words = if level == 0 {
             "Off".to_owned()
@@ -198,11 +198,14 @@ impl Workspace {
     /// once. The setting is saved when the control stands still.
     pub fn look_slide(&mut self, level: u8, cx: &mut Context<Self>) {
         // The control on the theme's own value is no setting of the person's.
-        if self.live() || level == self.glass_level() {
+        if level == self.glass_level() {
             return;
         }
         self.glass_set = Some(level);
         let turn = self.ground.moved(level);
+        if self.live() {
+            return;
+        }
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_AFTER).await;
             let _ = this.update(cx, |view, cx| {

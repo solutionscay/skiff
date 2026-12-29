@@ -73,8 +73,8 @@ pub fn pane_glass(bg: u32, light: bool, level: u8) -> (f32, u32) {
     ((1. - clear) as f32, theme::mix(bg, under, clear))
 }
 
-/// The glass was settled for this: the theme the app wears, the app theme and the person's setting.
-type Key = (Option<String>, Option<String>, Option<u8>);
+/// The worn override and Glass setting. Picking an app theme invalidates this key.
+type Key = (Option<String>, Option<u8>);
 
 /// The project picture's field: asked for, no picture, or read.
 enum Load {
@@ -117,9 +117,14 @@ impl Ground {
         }
     }
 
+    pub fn app_id(&self) -> Option<&str> {
+        self.app.as_ref().map(|t| t.id.as_str())
+    }
+
     /// The person picked this app theme.
     pub fn set_app(&mut self, app: &TerminalTheme) {
         self.app = Some(app.clone());
+        self.settled = None;
     }
 
     /// The Glass control moved to `level`: it shows at once. Returns the number of this move.
@@ -232,11 +237,17 @@ impl Workspace {
     pub fn glass_settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Each frame settles the glass once: the count of frames is taken here.
         crate::perf::add(&crate::perf::FRAMES, 1);
-        let key: Key = (
-            self.ground.wear.clone(),
-            self.ground.app.as_ref().map(|t| t.id.clone()),
-            self.glass_set,
-        );
+        // With no saved pick, the app uses the same bundled default as its
+        // terminals and the active card. Harbor is only the startup palette.
+        if self.ground.app.is_none() {
+            let default = theme::default_theme();
+            self.app_tokens = theme::tokens(&default);
+            self.ground.app = Some(default);
+            if self.ground.wear.is_none() {
+                self.tokens = self.app_tokens;
+            }
+        }
+        let key: Key = (self.ground.wear.clone(), self.glass_set);
         if self.ground.settled.as_ref() != Some(&key) {
             let worn = match &key.0 {
                 Some(id) => self
@@ -266,6 +277,8 @@ impl Workspace {
         if let Some(tokens) = self.ground.tokens {
             self.tokens = tokens;
         }
+        // A theme can change the level in this frame.
+        self.sync_glass_slider(window, cx);
         let on = self.ground.level > 0;
         if SYSTEM_BLUR {
             // The window changes only when the glass goes on or off: each change builds its pipelines again.

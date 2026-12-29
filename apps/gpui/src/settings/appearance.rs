@@ -86,8 +86,6 @@ struct Card {
 pub struct State {
     themes: Vec<TerminalTheme>,
     cards: Vec<Card>,
-    /// The id of the app theme.
-    active: Option<String>,
     /// The color family and the brightness the grid shows. `None`: all.
     family: Option<&'static str>,
     mode: Option<&'static str>,
@@ -99,15 +97,6 @@ pub struct State {
     status: Option<String>,
     error: Option<String>,
 }
-
-/// What a read gives: the themes, this client's app theme or the fault of
-/// its read, the person's own app theme, and the stored avatar finish.
-type Loaded = (
-    Vec<TerminalTheme>,
-    Result<Option<String>, String>,
-    Option<String>,
-    String,
-);
 
 fn linear(c: u32) -> [f64; 3] {
     [c >> 16 & 255, c >> 8 & 255, c & 255].map(|v| {
@@ -295,45 +284,24 @@ impl Workspace {
         self.look_load(cx);
     }
 
-    /// Reads the themes, the app theme and the avatar finish.
+    /// The active card follows the window, including an unsaved live pick.
     fn look_load(&mut self, cx: &mut Context<Self>) {
-        let live = self.live();
         self.bg(
             cx,
-            move || {
+            || {
                 let themes = skiff_core::theme::list();
-                // The setting this client writes.
-                let own = skiff_core::config::client::load()
-                    .map(|c| c.appearance.theme)
-                    .map_err(|e| format!("{e:#}"));
-                // The person's own setting: the app wears it until this client has one.
-                let theirs = if live {
-                    None
-                } else {
-                    theme::app_theme(Some(
-                        skiff_core::state::real_config_path().with_file_name("client.toml"),
-                    ))
-                    .map(|t| t.id)
-                };
                 let finish = store::get(FINISH_KEY).unwrap_or_default();
-                (themes, own, theirs, finish)
+                let fault = skiff_core::config::client::load().err().map(|e| format!("{e:#}"));
+                (themes, finish, fault)
             },
-            |this, (themes, own, theirs, finish): Loaded, _| {
+            |this, (themes, finish, fault), _| {
                 let Some(s) = this.settings.as_mut() else {
                     return;
                 };
                 let a = &mut s.appearance;
-                let set = match own {
-                    Ok(id) => id.or(theirs),
-                    Err(e) => {
-                        a.error = Some(e);
-                        theirs
-                    }
-                };
-                a.active = Some(
-                    set.filter(|id| themes.iter().any(|t| t.id == *id))
-                        .unwrap_or_else(|| DEFAULT_THEME.to_owned()),
-                );
+                if fault.is_some() {
+                    a.error = fault;
+                }
                 a.cards = themes.iter().map(card_of).collect();
                 a.themes = themes;
                 if let Some(f) = a.family
@@ -348,9 +316,6 @@ impl Workspace {
 
     /// A click on a card: the app wears the theme at once, then the setting is saved.
     fn look_pick_theme(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.live() {
-            return;
-        }
         let Some(picked) = self
             .look_state()
             .and_then(|a| a.themes.iter().find(|t| t.id == id))
@@ -364,9 +329,11 @@ impl Workspace {
         self.ground.set_app(&picked);
         self.settle_theme();
         if let Some(s) = self.settings.as_mut() {
-            s.appearance.active = Some(picked.id.clone());
             s.appearance.error = None;
             s.appearance.status = None;
+        }
+        if self.live() {
+            return;
         }
         let id = picked.id;
         self.bg(
@@ -978,16 +945,14 @@ impl Workspace {
             });
         let id = c.id.clone();
         // `.tc-card`: a card is a button. A press makes its theme the app's.
-        let run = (!self.live()).then(|| {
-            Self::press(cx, move |this, _, _, cx| {
-                this.look_pick_theme(&id, cx);
-                cx.notify();
-            })
+        let run = Self::press(cx, move |this, _, _, cx| {
+            this.look_pick_theme(&id, cx);
+            cx.notify();
         });
         // The card's picture is solid: its ring is drawn over it.
         let card = format!("tc-card:{}", c.id);
         let ring = self.stop_ringed(&At::Stop(card.clone()));
-        self.stop_btn(card, run, (0., 0.), cx)
+        self.stop_btn(card, Some(run), (0., 0.), cx)
             .accessibility_label(c.name.clone())
             .selected(on)
             .flex_1()
@@ -1047,10 +1012,11 @@ impl Workspace {
         rows.push(self.look_filter_row(a, shown.len(), window, cx));
         // As many columns as cards of the least width fit.
         let cols = ((width / CARD_MIN).floor() as usize).max(1);
+        let active = self.ground.app_id().unwrap_or(DEFAULT_THEME);
         for line in shown.chunks(cols) {
             let mut cells: Vec<AnyElement> = line
                 .iter()
-                .map(|c| self.look_theme_card(c, a.active.as_deref() == Some(c.id.as_str()), cx))
+                .map(|c| self.look_theme_card(c, active == c.id, cx))
                 .collect();
             // A short last line keeps the width of its cards.
             for _ in line.len()..cols {
