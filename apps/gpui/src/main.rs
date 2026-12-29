@@ -20,6 +20,8 @@ mod keys;
 mod launch;
 mod ledger;
 mod local_host;
+#[cfg(target_os = "macos")]
+mod macos_update;
 mod menubar;
 mod mission;
 mod native_menu;
@@ -1699,6 +1701,8 @@ fn main() -> anyhow::Result<()> {
             .detach();
             // GPUI Kit's fields, menus and layers need its globals and its root.
             gpui::init(cx);
+            #[cfg(target_os = "macos")]
+            macos_update::start();
             input::bind_keys(cx);
             gpui::open_window(
                 WindowOptions {
