@@ -51,12 +51,25 @@ const GRID: &str = "set.files.grid";
 /// The size limit's choices, in MB.
 const LIMITS: [u32; 7] = [10, 25, 50, 100, 250, 500, 1024];
 
-/// `--set-label`, the content, `--set-end`.
-const LIMIT_COLS: [Col; 3] = [Col::W(200.), Col::Grow, Col::W(380.)];
+/// `--set-label`, the content, `--set-end` of a page `width` px wide. A
+/// narrow page takes smaller columns at each end, as `@container set-main`
+/// in `styles/settings.css`.
+fn limit_cols(width: f32) -> [Col; 3] {
+    let (label, end) = if width <= 600. {
+        (120., 200.)
+    } else if width <= 800. {
+        (160., 300.)
+    } else {
+        (200., 380.)
+    };
+    [Col::W(label), Col::Grow, Col::W(end)]
+}
 
 /// The width of the Settings page list, and the least width of a tile.
 const NAV_W: f32 = 284.;
 const TILE_W: f32 = 208.;
+/// The least width of the search cell: its 12px sides and the word "Search".
+const SEARCH_MIN: f32 = 72.;
 
 /// `.img-pic`: the picture cell is 160px high with its 1px rule. `.img-pic img`
 /// keeps 8px over and under the picture and 12px at its sides.
@@ -950,14 +963,11 @@ impl Workspace {
         let picked = self.files_picked();
         let none = picked.is_empty();
         let words = query_words(self.input_text(search));
-        let mut count = if words.is_empty() {
+        let count = if words.is_empty() {
             st.list.len().to_string()
         } else {
             format!("{shown} of {}", st.list.len())
         };
-        if !none {
-            count.push_str(&format!(" · {} selected", picked.len()));
-        }
         let look = Look {
             mono: false,
             size: 13.,
@@ -1021,25 +1031,41 @@ impl Workspace {
                     .ml(px(16.))
                     .text_color(rgb(t.text_3)),
             )
+            // The field keeps the room of its word. Its text stays on one line.
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(px(SEARCH_MIN))
                     .h_full()
                     .flex()
                     .items_center()
                     .px(px(12.))
+                    .whitespace_nowrap()
                     .child(field),
             )
             .child(
                 div()
                     .flex_none()
-                    .pr(px(16.))
+                    .when(none, |d| d.pr(px(16.)))
                     .text_size(px(12.))
                     .text_color(rgb(t.text_3))
                     .whitespace_nowrap()
                     .child(count),
             )
+            // In a narrow page the selected count truncates, with Insert.
+            .when(!none, |d| {
+                d.child(
+                    div()
+                        .flex_shrink(1.)
+                        .min_w_0()
+                        .pl(px(3.))
+                        .pr(px(16.))
+                        .truncate()
+                        .text_size(px(12.))
+                        .text_color(rgb(t.text_3))
+                        .child(format!("· {} selected", picked.len())),
+                )
+            })
             // The dialog has no Open: Enter and a double-click insert there.
             .when(!pick, |d| {
                 d.child(self.files_btn(
@@ -1068,7 +1094,11 @@ impl Workspace {
                     false,
                     cx,
                 )
-                .max_w(px(300.)),
+                .max_w(px(300.))
+                // In a narrow page the session's title truncates first.
+                .flex_shrink(1.)
+                .min_w_0()
+                .overflow_hidden(),
             )
             .child(self.files_btn(
                 "files-pin",
@@ -1390,7 +1420,7 @@ impl Workspace {
     }
 
     /// Size limit: this computer's limit for one cached file.
-    fn files_limit_row(&self, cx: &Context<Self>) -> AnyElement {
+    fn files_limit_row(&self, width: f32, cx: &Context<Self>) -> AnyElement {
         let t = self.tokens;
         let mb = self.settings.as_ref().and_then(|s| s.files.limit);
         let mut values = LIMITS.to_vec();
@@ -1423,7 +1453,7 @@ impl Workspace {
             &mb.map(|n| n.to_string()).unwrap_or_default(),
             cx,
         );
-        self.set_row(&LIMIT_COLS, vec![label, picker, self.cell_none()])
+        self.set_row(&limit_cols(width), vec![label, picker, self.cell_none()])
             .into_any_element()
     }
 
@@ -1435,7 +1465,7 @@ impl Workspace {
         }
         let width = f32::from(window.viewport_size().width) - NAV_W;
         let (tools, scroll) = self.gallery_parts(width, window, cx);
-        vec![head, self.files_limit_row(cx), tools, scroll]
+        vec![head, self.files_limit_row(width, cx), tools, scroll]
     }
 
     /// The tool row and the gallery, `width` px wide, of Settings or of the Files dialog.
