@@ -1,0 +1,129 @@
+//! A clipboard image follows the same cache and Host upload path as Files.
+use anyhow::{Result, ensure};
+use gpui::{ClipboardEntry, Context};
+use skiff_client::{
+    cache::{self, Who},
+    host::{HostConnection, data},
+};
+use skiff_core::{config, shell::quote_word};
+use skiff_host_api::HostWho;
+use std::{io::Cursor, sync::Arc};
+
+use crate::{Keys, Workspace, input::clean_paste};
+
+impl Workspace {
+    pub(crate) fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
+        if self.hosts.down || self.hosts.background {
+            return;
+        }
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        if let Some(text) = item.text() {
+            if self.keys == Keys::Peek {
+                self.peek_type(clean_paste(&text), true);
+            } else {
+                self.type_bytes(clean_paste(&text), true, cx);
+            }
+            return;
+        }
+        let Some(bytes) = item.into_entries().find_map(|entry| match entry {
+            ClipboardEntry::Image(image) => Some(image.bytes),
+            _ => None,
+        }) else {
+            return;
+        };
+        // Desktop's peek handles text only.
+        if self.keys == Keys::Peek {
+            return;
+        }
+        let Some(i) = self.active_index() else { return };
+        let s = &self.screens[i];
+        if s.exited {
+            return;
+        }
+        let who = Who {
+            session: s.info.id.clone(),
+            title: s.name(),
+            project: self
+                .session_place(&s.info)
+                .map(|p| self.projects[p.project].name.clone()),
+        };
+        let session = who.session.clone();
+        let route = self.hosts.generation;
+        let remote = if self.remote() {
+            let Some(data) = self.image_host() else {
+                self.error = Some("Host connection changed.".into());
+                return;
+            };
+            Some((data, self.shown_host_name()))
+        } else {
+            None
+        };
+        let source = remote.as_ref().map(|(c, _)| c.clone());
+        let task = self.rt.spawn(store_image(bytes, who, remote));
+        cx.spawn(async move |this, cx| {
+            let result = task.await.map_err(anyhow::Error::from).and_then(|r| r);
+            let _ = this.update(cx, |v, cx| {
+                if v.hosts.generation != route
+                    || v.hosts.down
+                    || v.hosts.background
+                    || v.active.as_deref() != Some(&session)
+                    || !v.connection.same_data(&source) && source.is_some()
+                    || v.remote() != source.is_some()
+                    || v.remote() && v.image_host().is_none()
+                {
+                    return;
+                }
+                match result {
+                    Ok(path) => {
+                        v.type_bytes(clean_paste(&format!("{} ", quote_word(&path))), true, cx)
+                    }
+                    Err(e) => {
+                        v.error = Some(e.to_string());
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+}
+
+async fn store_image(
+    bytes: Vec<u8>,
+    who: Who,
+    remote: Option<(Arc<HostConnection>, String)>,
+) -> Result<String> {
+    let png = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
+        let image = image::load_from_memory(&bytes)?;
+        let mut png = Cursor::new(Vec::new());
+        image.write_to(&mut png, image::ImageFormat::Png)?;
+        Ok(png.into_inner())
+    })
+    .await??;
+    let uploaded = if let Some((c, name)) = remote {
+        ensure!(!c.is_closed(), "Host connection closed.");
+        let record = HostWho {
+            session: who.session.clone(),
+            title: who.title.clone(),
+            project: who.project.clone(),
+        };
+        Some(
+            data::drop_send(&c, "clipboard.png", png.clone(), Some(record), Some(&name))
+                .await
+                .map_err(anyhow::Error::msg)?,
+        )
+    } else {
+        None
+    };
+    tokio::task::spawn_blocking(move || {
+        let dir = cache::ensure(&config::load().unwrap_or_default())?;
+        let path = cache::store(&dir, &png, "png")?;
+        if let Err(e) = cache::record(&dir, &path, None, Some(&who)) {
+            eprintln!("skiff: files: {e}");
+        }
+        Ok(uploaded.unwrap_or_else(|| path.to_string_lossy().into_owned()))
+    })
+    .await?
+}

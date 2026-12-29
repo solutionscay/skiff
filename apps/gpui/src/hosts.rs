@@ -342,6 +342,17 @@ impl Workspace {
         change(self.hosts.memo.entry(id.to_owned()).or_default());
     }
 
+    pub(crate) fn image_host(&self) -> Option<std::sync::Arc<skiff_client::host::HostConnection>> {
+        let endpoint = self.hosts.shown.as_deref()?;
+        let live = self.connection.identity.as_ref()?;
+        let file = known::load(&self.hosts.file).ok()?;
+        let c = self.connection.data.as_ref()?;
+        (file.find(endpoint)?.host_id.as_deref() == Some(live.as_str())
+            && &c.hello().host.host_id == live
+            && !c.is_closed())
+        .then(|| c.clone())
+    }
+
     pub fn clipboard_allowed(&self) -> bool {
         if self.hosts.down {
             return false;

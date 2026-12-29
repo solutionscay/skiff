@@ -236,6 +236,7 @@ fn follow(first: usize, cursor: usize, room: usize, total: usize) -> usize {
 fn terminal_config() -> alacritty_terminal::term::Config {
     let mut config = alacritty_terminal::term::Config::default();
     config.default_cursor_style.blinking = true;
+    config.osc52 = alacritty_terminal::term::Osc52::OnlyCopy;
     config
 }
 
@@ -369,7 +370,7 @@ impl Screen {
             .iter()
             .rev()
             .find_map(|event| match event {
-                Event::ClipboardStore(alacritty_terminal::term::ClipboardType::Clipboard, text) => {
+                Event::ClipboardStore(_, text) if !text.is_empty() && text.len() <= (6 << 20) => {
                     Some(text.clone())
                 }
                 _ => None,
@@ -849,6 +850,8 @@ fn feed(
     }
     parser.advance(term, data);
     if snapshot.is_some() {
+        // A synchronized replay must not defer clipboard writes or replies.
+        parser.stop_sync(term);
         replies.0.borrow_mut().clear();
     }
     if snapshot.is_some()

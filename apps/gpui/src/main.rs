@@ -2,6 +2,7 @@ extern crate gpui_kit as gpui;
 
 mod avatar;
 mod changes;
+mod clipboard;
 mod controls;
 mod daemon;
 mod drag;
@@ -1052,7 +1053,6 @@ impl Workspace {
         }
         let own = id.clone();
         let replies = fed && screen.has_replies();
-        let clipboard = replies.then(|| screen.clipboard_write()).flatten();
         // A program can leave synchronized output open. Flush it at the
         // parser deadline even if no more bytes arrive.
         if let Some(deadline) = screen.sync_deadline()
@@ -1073,7 +1073,7 @@ impl Workspace {
                         if let Some(screen) = screen {
                             if screen.sync_deadline() == Some(deadline) {
                                 screen.flush();
-                                view.answer_terminal(&id);
+                                view.answer_terminal(&id, cx);
                                 if view.painted(&id) {
                                     cx.notify();
                                 }
@@ -1084,16 +1084,8 @@ impl Workspace {
             })
             .detach();
         }
-        if let Some(text) = clipboard
-            && self.foreground
-            && !self.hosts.background
-            && self.painted(&own)
-            && self.clipboard_allowed()
-        {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
-        }
         if replies {
-            self.answer_terminal(&own);
+            self.answer_terminal(&own, cx);
         }
         // A peek command's output and its end decide what the peek shows.
         if tool {
@@ -1104,7 +1096,7 @@ impl Workspace {
         }
     }
 
-    fn answer_terminal(&mut self, id: &str) {
+    fn answer_terminal(&mut self, id: &str, cx: &mut Context<Self>) {
         let answer = self.owns_reply(id);
         let Some(screen) = self
             .find(id)
@@ -1113,6 +1105,14 @@ impl Workspace {
         else {
             return;
         };
+        if answer
+            && self.foreground
+            && !screen.exited
+            && let Some(text) = screen.clipboard_write()
+            && self.clipboard_allowed()
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
         let data = screen.take_replies(self.term_colors(&screen.info), answer);
         if !data.is_empty()
             && let Err(e) = self.connection.client.input_now(

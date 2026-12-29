@@ -50,7 +50,7 @@ impl Workspace {
         self.key(&event, window, cx);
     }
 
-    fn type_bytes(&mut self, bytes: Vec<u8>, paste: bool, cx: &mut Context<Self>) {
+    pub(crate) fn type_bytes(&mut self, bytes: Vec<u8>, paste: bool, cx: &mut Context<Self>) {
         if self.hosts.down {
             return;
         }
@@ -680,16 +680,7 @@ impl Workspace {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                 }
             }
-            "v" => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    let text = clean_paste(&text);
-                    if self.keys == Keys::Peek {
-                        self.peek_type(text, true);
-                    } else {
-                        self.type_bytes(text, true, cx);
-                    }
-                }
-            }
+            "v" => self.paste_clipboard(cx),
             "a" => self.toggle_mission(cx),
             "p" => self.toggle_palette(),
             "f" => self.open_find(),
