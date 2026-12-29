@@ -134,6 +134,7 @@ pub enum Ask {
     RenameFleet(String),
     /// A new name for a known Host, by its id.
     Host(String),
+    HostSecret(u64, skiff_client::host::check::Fix),
 }
 
 #[derive(Default)]
@@ -254,6 +255,7 @@ pub const OPACITY_MIN: u8 = 40;
 struct Frame {
     extra: Option<AnyElement>,
     unavailable: bool,
+    danger: bool,
     view: Entity<Workspace>,
     focus: FocusHandle,
     t: Tokens,
@@ -385,11 +387,12 @@ impl RenderOnce for Frame {
                             .child(
                                 foot_button("prompt-act", ACT, t, cx)
                                     .disabled(self.busy || self.unavailable)
-                                    .bg(rgb(t.text))
+                                    .bg(rgb(if self.danger { t.danger } else { t.text }))
                                     .hover(move |s| {
-                                        s.bg(rgb(crate::theme::mix(t.text, t.bg, 0.14)))
+                                        let base = if self.danger { t.danger } else { t.text };
+                                        s.bg(rgb(crate::theme::mix(base, t.bg, 0.14)))
                                     })
-                                    .text_color(rgb(t.bg))
+                                    .text_color(rgb(if self.danger { t.danger_text } else { t.bg }))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .styles(|s| s.disabled(|s| s.opacity(0.45)))
                                     .child(if self.busy {
@@ -513,6 +516,14 @@ impl Workspace {
 
     pub fn open_prompt(&mut self, mut prompt: Prompt) {
         self.ctx = None;
+        if matches!(prompt.ask, Ask::HostSecret(..))
+            || matches!(
+                self.prompt.as_ref().map(|p| &p.ask),
+                Some(Ask::HostSecret(..))
+            )
+        {
+            self.input_drop(FIELD);
+        }
         // Opened with a list: the current name is lit and selected, so typing replaces it.
         if prompt.options.is_empty() && prompt.clear.is_none() {
             self.input_open(FIELD, &prompt.value);
@@ -590,12 +601,23 @@ impl Workspace {
 
     /// Enter or the dialog's button.
     pub fn prompt_submit(&mut self, cx: &mut Context<Self>) {
-        let typed = self.input_text(FIELD).trim().to_owned();
+        let typed = if matches!(
+            self.prompt.as_ref().map(|p| &p.ask),
+            Some(Ask::HostSecret(..))
+        ) {
+            self.host_secret(cx)
+        } else {
+            self.input_text(FIELD).trim().to_owned()
+        };
         let Some(p) = &mut self.prompt else { return };
         if p.busy {
             return;
         }
-        let value = p.listed(&typed).cloned().unwrap_or(typed);
+        let value = if p.options.is_empty() {
+            typed
+        } else {
+            p.listed(&typed).cloned().unwrap_or(typed)
+        };
         if value.is_empty() && !p.allow_empty {
             p.error = Some(format!("Type {}.", p.placeholder));
             // The field takes the keys for the text.
@@ -626,6 +648,11 @@ impl Workspace {
                 p.busy = true;
                 p.error = None;
                 self.rename_fleet(old, value, cx);
+            }
+            Ask::HostSecret(n, fix) => {
+                let (n, fix) = (*n, *fix);
+                self.close_prompt();
+                self.submit_host_secret(n, fix, value, cx);
             }
             Ask::Host(id) => {
                 let id = id.clone();
@@ -944,6 +971,13 @@ impl Workspace {
         Frame {
             extra: self.pick_new_button(cx),
             unavailable: self.pick_unavailable(),
+            danger: matches!(
+                self.prompt.as_ref().map(|p| &p.ask),
+                Some(Ask::HostSecret(
+                    _,
+                    skiff_client::host::check::Fix::FixPermissions
+                ))
+            ),
             view: cx.entity(),
             focus: stop(HOST, cx),
             t: self.tokens,

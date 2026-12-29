@@ -347,7 +347,15 @@ impl Workspace {
                     d.child(button("remove-recent", "Remove from recent", true))
                 })
                 .when(self.picker_fault(), |d| {
-                    d.child(button("start-picker-host", "Start", true))
+                    if self.picker_needs_update() {
+                        d.child(button(
+                            "update-picker-host",
+                            crate::i18n::tr("skiffAgent.updateSkiff"),
+                            true,
+                        ))
+                    } else {
+                        d.child(button("start-picker-host", "Start", true))
+                    }
                 })
                 .child(button("dismiss-error", "Dismiss", false)),
         )

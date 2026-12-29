@@ -35,6 +35,7 @@ struct Panel {
     action: String,
     /// The action starts something: the main button, not the red one.
     go: bool,
+    host: crate::hosts::recovery::Dialog,
     /// A field behind the dialog has the keys.
     field: bool,
 }
@@ -42,7 +43,17 @@ struct Panel {
 impl RenderOnce for Panel {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = self.t;
-        let go = self.go;
+        let go = self.go || self.host.go;
+        let failed = self.host.output.is_some();
+        let running = self.host.running;
+        let copy = self.host.output.map(|output| {
+            foot_button("host-copy-output", "host-copy-output", t, cx)
+                .bg(t.btn_fill())
+                .child(crate::i18n::tr("hosts.copyOutput"))
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(output.clone()))
+                })
+        });
         let room = window.viewport_size();
         let run = |view: &Entity<Workspace>, accept: bool| {
             let view = view.clone();
@@ -60,7 +71,12 @@ impl RenderOnce for Panel {
         // The dialog opened, or the button with the keys went: the action
         // has the keys.
         if !self.field && !self.focus.contains_focused(window, cx) {
-            window.focus(&stop(CONFIRM_ACT, cx), cx);
+            let first = if running || failed {
+                CONFIRM_CANCEL
+            } else {
+                CONFIRM_ACT
+            };
+            window.focus(&stop(first, cx), cx);
         }
         let pressed = rgba_of(t.text, 0.14);
         let escape = run(&self.view, false);
@@ -128,13 +144,22 @@ impl RenderOnce for Panel {
                             .border_color(rgb(t.rule))
                             .text_size(px(16.))
                             .font_weight(FontWeight::BOLD)
-                            .truncate()
-                            .child(self.title),
+                            .text_color(rgb(if failed { t.error_text } else { t.text }))
+                            .child(div().flex_1().min_w_0().truncate().child(self.title))
+                            .children(self.host.count.map(|count| {
+                                div()
+                                    .flex_none()
+                                    .font_family("JetBrains Mono")
+                                    .text_size(px(12.))
+                                    .text_color(rgb(if failed { t.error_text } else { t.text_3 }))
+                                    .child(count)
+                            })),
                     )
+                    .children(self.host.progress)
                     .child(
                         DialogDescription::new()
                             .px(px(20.))
-                            .py(px(16.))
+                            .py(px(if running { 0. } else { 16. }))
                             .border_b_1()
                             .border_color(rgb(t.rule))
                             .line_height(px(21.))
@@ -167,11 +192,19 @@ impl RenderOnce for Panel {
                                     .bg(t.btn_fill())
                                     .hover(move |s| s.bg(pressed))
                                     .text_color(rgb(t.text))
-                                    .child("Cancel")
+                                    .disabled(self.host.locked)
+                                    .styles(|s| s.disabled(|s| s.opacity(0.45)))
+                                    .child(if failed {
+                                        crate::i18n::tr("update.close")
+                                    } else {
+                                        "Cancel"
+                                    })
                                     .on_click(run(&self.view, false)),
                             )
+                            .children(copy)
                             .child(
                                 foot_button("confirm-act", CONFIRM_ACT, t, cx)
+                                    .disabled(running)
                                     .bg(rgb(if go { t.text } else { t.danger }))
                                     .hover(move |s| {
                                         s.bg(rgb(if go {
@@ -193,6 +226,10 @@ impl RenderOnce for Panel {
 impl Workspace {
     /// Cancel changes nothing: a drop that waited for this confirm is dropped.
     fn confirm_cancel(&mut self) {
+        if self.host_running() {
+            self.host_cancel_run();
+            return;
+        }
         if matches!(
             self.confirm.as_ref().map(|c| &c.act),
             Some(Act::Selection(..))
@@ -205,6 +242,9 @@ impl Workspace {
 
     /// Runs the action the person confirmed.
     fn confirm_accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.host_running() {
+            return;
+        }
         if let Some(c) = self.confirm.take() {
             self.run(c.act, window, cx);
         }
@@ -219,6 +259,13 @@ impl Workspace {
             return;
         }
         match key {
+            "enter" if stop_has_keys("host-copy-output", window) => {
+                if let Some(c) = &self.confirm
+                    && let Some(out) = self.host_dialog(&c.act).output
+                {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(out));
+                }
+            }
             "enter" if stop_has_keys(CONFIRM_CANCEL, window) => self.confirm_cancel(),
             "enter" => self.confirm_accept(window, cx),
             "escape" => self.confirm_cancel(),
@@ -228,17 +275,32 @@ impl Workspace {
 
     pub fn confirm_view(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let c = self.confirm.as_ref()?;
+        // Fingerprints and session names must stay readable in a short window.
+        let host = matches!(&c.act, Act::Pick(k, _) if k.starts_with("set.hosts."));
+        let mut body = c.body.clone();
+        let mut warnings = match &c.act {
+            Act::Selection(_, batch) => self.selection_warnings(batch),
+            _ => Vec::new(),
+        };
+        if host && !body.is_empty() {
+            warnings.extend(body.lines().map(|line| {
+                let mut d = div().min_h(px(21.)).child(line.to_owned());
+                if line.contains("  SHA256:") {
+                    d = d.font_family("JetBrains Mono").text_size(px(12.));
+                }
+                d.into_any_element()
+            }));
+            body.clear();
+        }
         Some(
             Panel {
                 view: cx.entity(),
                 focus: stop(CONFIRM, cx),
                 t: self.tokens,
                 title: c.title.clone(),
-                body: c.body.clone(),
-                warnings: match &c.act {
-                    Act::Selection(_, batch) => self.selection_warnings(batch),
-                    _ => Vec::new(),
-                },
+                body,
+                warnings,
+                host: self.host_dialog(&c.act),
                 action: c.action.clone(),
                 // A takeover's confirm starts something.
                 go: matches!(c.act, Act::InstallCli | Act::SkipperRun(..) | Act::JoinFleet(..)),

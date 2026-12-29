@@ -238,11 +238,31 @@ impl Workspace {
         self.remote() && self.error.is_some() && self.connection.picker_fault == self.error
     }
 
+    pub(crate) fn picker_needs_update(&self) -> bool {
+        self.picker_fault()
+            && self.connection.data.as_ref().is_some_and(|c| {
+                !c.is_closed()
+                    && (c
+                        .hello()
+                        .require(&skiff_host_api::Capability::folders())
+                        .is_err()
+                        || c.hello()
+                            .require(&skiff_host_api::Capability::project_config())
+                            .is_err())
+            })
+    }
+
     pub(crate) fn check_picker_host(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.hosts.shown.clone() {
+            let reinstall = self.picker_needs_update();
             self.connection.picker_fault = None;
             self.error = None;
-            self.hosts_manage(Page::Check(Check::new(id)), cx);
+            if reinstall {
+                self.hosts_manage(Page::List, cx);
+                self.host_check_update(id, true, cx);
+            } else {
+                self.hosts_manage(Page::Check(Check::new(id)), cx);
+            }
         }
     }
 

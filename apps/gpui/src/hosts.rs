@@ -5,6 +5,7 @@ mod views;
 pub use sidebar::HostAction;
 mod link;
 mod panel;
+pub(crate) mod recovery;
 pub mod store;
 
 use std::{
@@ -42,6 +43,9 @@ pub struct Memo {
     pub socket: Option<String>,
     /// The Skiff version there, from the last check.
     pub skiff: Option<String>,
+    pub update: bool,
+    pub key: Option<skiff_client::host::keys::Installed>,
+    pub linger_refused: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -66,6 +70,7 @@ pub struct Attempt {
     n: u64,
     /// The Host answered with this identity, which is not its pin.
     pub received: Option<HostId>,
+    tried: Option<KnownHost>,
 }
 
 /// The Add and Edit form of Settings › Hosts. Its texts are the fields'.
@@ -85,6 +90,7 @@ pub struct Form {
 pub struct Check {
     pub id: String,
     pub report: Option<Report>,
+    pub recovery: recovery::Recovery,
     pub error: Option<String>,
     /// The count of this run: the answer of an older one is dropped.
     pub n: u64,
@@ -554,6 +560,7 @@ impl Workspace {
                 task: None,
                 n: self.hosts.tries,
                 received: None,
+                tried: None,
             },
         );
         self.host_try(self.hosts.tries, cx);
@@ -592,6 +599,7 @@ impl Workspace {
         let host = to
             .as_deref()
             .and_then(|id| known::load(&self.hosts.file).ok()?.find(id).cloned());
+        self.hosts.attempts.get_mut(&to).unwrap().tried = host.clone();
         let known_socket = to.as_deref().and_then(|id| self.hosts.memo(id).socket);
         let (options, file) = (self.hosts.options(), self.hosts.file());
         let tried = self.rt.spawn(async move {
@@ -878,16 +886,20 @@ impl Workspace {
 
     /// The person accepts the identity the Host answered with: it becomes the
     /// one this Host must report, and the Host is tried again.
-    pub fn host_accept_identity(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub fn host_accept_identity(&mut self, token: &str, cx: &mut Context<Self>) {
+        let Some((n, id)) = token.split_once('/') else {
+            return;
+        };
         let received = self
             .hosts
             .attempt_to(Some(id))
-            .and_then(|a| a.received.clone());
-        let Some(received) = received else {
+            .filter(|a| a.n.to_string() == n)
+            .and_then(|a| Some((a.tried.clone()?, a.received.clone()?)));
+        let Some((host, received)) = received else {
             self.hosts.error = Some("This Host reported no new identity to accept.".into());
             return;
         };
-        match store::accept_identity(&self.hosts.file, id, &received) {
+        match store::accept_checked_identity(&self.hosts.file, &host, &received) {
             Ok(()) => {
                 self.hosts_reload(cx);
                 if let Some(a) = self.hosts.attempt_to(Some(id)) {

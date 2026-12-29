@@ -403,7 +403,13 @@ impl Workspace {
                     self.hp_btn(SharedString::from(format!("hp-check:{key}")), "Check…")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            this.hosts_manage(Page::Check(super::Check::new(host.clone())), cx);
+                            if this
+                                .hosts
+                                .attempt_to(Some(&host))
+                                .is_some_and(|a| a.n == attempt_id)
+                            {
+                                this.hosts_manage(Page::Check(super::Check::new(host.clone())), cx);
+                            }
                         })),
                 )
             })
@@ -425,7 +431,13 @@ impl Workspace {
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        this.host_ask_identity(&host, cx);
+                        if this
+                            .hosts
+                            .attempt_to(Some(&host))
+                            .is_some_and(|a| a.n == attempt_id)
+                        {
+                            this.host_ask_identity(&host, cx);
+                        }
                     })),
                 )
             })
@@ -460,15 +472,23 @@ impl Workspace {
 
     /// The confirm before a Host's new identity becomes the one it must report.
     pub fn host_ask_identity(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(a) = self.hosts.attempt_to(Some(id)) else {
+            return;
+        };
+        if a.received.is_none() || a.tried.as_ref() != self.hosts.find(id) {
+            return;
+        }
+        let token = format!("{}/{id}", a.n);
         let name = self.host_label(Some(id));
         self.hosts.panel = false;
         // The confirm's action is a pick of Settings › Hosts.
         self.open_settings_at(Tab::Hosts, cx);
+        self.hosts.page = Page::List;
         self.confirm = Some(crate::ui::Confirm {
             title: format!("Accept the new identity of {name}?"),
             body: "Skiff then connects to the Host that answers there now. Accept only if you know why it changed, such as a new install of Skiff on that Host. Clipboard writes from it are blocked again.".into(),
             action: "Accept identity".into(),
-            act: crate::ui::Act::Pick("set.hosts.accept".into(), id.to_owned()),
+            act: crate::ui::Act::Pick("set.hosts.accept".into(), token),
         });
         cx.notify();
     }

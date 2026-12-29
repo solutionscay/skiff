@@ -106,6 +106,7 @@ impl Workspace {
             self.error = Some(format!(
                 "{host} cannot show its folders. Its Skiff is too old."
             ));
+            self.connection.picker_fault = self.error.clone();
             return;
         }
         self.open_prompt(Prompt {

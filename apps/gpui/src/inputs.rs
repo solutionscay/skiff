@@ -154,6 +154,15 @@ impl Workspace {
         self.input_focus.as_deref() == Some(key)
     }
 
+    /// A Host password lives only in the masked editor until submission.
+    pub(crate) fn host_secret(&self, cx: &App) -> String {
+        self.inputs
+            .get(crate::prompt::FIELD)
+            .and_then(|s| s.kit.as_ref())
+            .map(|k| k.value(cx))
+            .unwrap_or_default()
+    }
+
     /// The field goes, with its text.
     pub fn input_drop(&mut self, key: &str) {
         self.inputs.remove(key);
@@ -176,6 +185,9 @@ impl Workspace {
     /// When no field has them, the window's focus is on a control of the
     /// open dialog or of Settings, else on the window.
     pub fn inputs_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.prompt.is_none() && self.inputs.contains_key(crate::prompt::FIELD) {
+            self.inputs_clear(crate::prompt::FIELD);
+        }
         let stale: Vec<String> = self
             .inputs
             .iter()
@@ -205,7 +217,16 @@ impl Workspace {
                     );
                     (Kit::Area(e), sub)
                 } else {
-                    let e = cx.new(|cx| InputState::new(window, cx).context_menu(false));
+                    let secret = key == crate::prompt::FIELD
+                        && matches!(
+                            self.prompt.as_ref().map(|p| &p.ask),
+                            Some(crate::prompt::Ask::HostSecret(..))
+                        );
+                    let e = cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .masked(secret)
+                            .context_menu(false)
+                    });
                     let sub = cx.subscribe_in(
                         &e,
                         window,
@@ -352,6 +373,13 @@ impl Workspace {
                 let Some(slot) = self.inputs.get_mut(key) else {
                     return;
                 };
+                if key == crate::prompt::FIELD
+                    && let Some(p) = &mut self.prompt
+                    && matches!(p.ask, crate::prompt::Ask::HostSecret(..))
+                {
+                    p.error = None;
+                    return cx.notify();
+                }
                 if let Some(kit) = &slot.kit {
                     slot.text = kit.value(cx);
                 }

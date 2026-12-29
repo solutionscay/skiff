@@ -227,9 +227,10 @@ pub fn pin_first(path: &Path, id: &str, host_id: &HostId) -> Result<()> {
 
 /// Makes `host_id` the identity Host `id` must report, as the person
 /// accepted it. The clipboard permission of the old identity goes.
-pub fn accept_identity(path: &Path, id: &str, host_id: &HostId) -> Result<()> {
+pub fn accept_checked_identity(path: &Path, tried: &KnownHost, host_id: &HostId) -> Result<()> {
     update(path, |hosts| {
-        let h = known(hosts, id)?;
+        let h = known(hosts, &tried.id)?;
+        ensure!(&*h == tried, "Host identity changed.");
         h.host_id = Some(host_id.as_str().to_owned());
         h.clipboard_host = None;
         Ok(())
@@ -277,7 +278,7 @@ mod tests {
             Some(skiff_host_api::Error::IdentityChanged { .. })
         ));
         assert_eq!(load(&file).unwrap().hosts[0].host_id.as_deref(), Some("A"));
-        accept_identity(&file, &id, &b).unwrap();
+        accept_checked_identity(&file, &load(&file).unwrap().hosts[0], &b).unwrap();
         assert_eq!(load(&file).unwrap().hosts[0].host_id.as_deref(), Some("B"));
         remove(&file, &id).unwrap();
         assert!(load(&file).unwrap().hosts.is_empty());

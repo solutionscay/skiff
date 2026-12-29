@@ -2,7 +2,15 @@
 //! `hostCheck.ts` draw it: the known Hosts with this computer first, the form
 //! that adds or edits one, and a Host's check list. The list is this
 //! computer's own `hosts.toml`, so the page is the same while any Host shows.
-use std::time::Duration;
+mod recovery;
+use crate::{
+    hosts::recovery::{self as repair, RowResult},
+    i18n::{fill, tr},
+};
+use std::{
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
+};
 
 use gpui::{
     AnyElement, ClickEvent, Context, Div, FontWeight, InteractiveElement, IntoElement,
@@ -10,12 +18,10 @@ use gpui::{
     prelude::FluentBuilder, px, rgb, svg,
 };
 use skiff_client::host::{
-    check::{self, CheckInput, Row, State},
-    known::{KnownHost, forward_dir},
-    ssh::SshTarget,
+    check::{Fix, Row, State},
+    known::KnownHost,
     ssh_config,
 };
-use skiff_host_api::HostId;
 
 use super::kit::{Btn, Col};
 use crate::{
@@ -58,6 +64,7 @@ const NAME: &str = "set.hosts.name";
 const USER: &str = "set.hosts.user";
 const PORT: &str = "set.hosts.port";
 /// The picks of the page: a row's menu and the confirms.
+const UPDATE_PICK: &str = "set.hosts.update";
 const CHECK_PICK: &str = "set.hosts.check";
 const EDIT_PICK: &str = "set.hosts.edit";
 const RENAME_PICK: &str = "set.hosts.rename";
@@ -91,6 +98,7 @@ impl Check {
         Self {
             id,
             report: None,
+            recovery: Default::default(),
             error: None,
             n: 0,
         }
@@ -163,6 +171,7 @@ impl Workspace {
     pub fn pick_hosts(&mut self, key: &str, value: &str, cx: &mut Context<Self>) {
         let id = value.to_owned();
         match key {
+            UPDATE_PICK => self.host_check_update(id, false, cx),
             CHECK_PICK => self.host_check(id, cx),
             EDIT_PICK => self.host_form_open(Some(id), cx),
             RENAME_PICK => self.host_ask_rename(&id),
@@ -170,7 +179,7 @@ impl Workspace {
             ASK_REMOVE_PICK => self.host_ask_remove(&id),
             REMOVE_PICK => self.host_remove(&id, cx),
             ACCEPT_PICK => self.host_accept_identity(&id, cx),
-            _ => {}
+            _ => self.host_confirmed(key, value, cx),
         }
     }
 
@@ -202,8 +211,16 @@ impl Workspace {
                 act: Act::Pick(key.to_owned(), id.to_owned()),
             })
         };
-        let entries = vec![
-            item(Some("indicators-check"), "Check", CHECK_PICK, false),
+        let mut entries = vec![item(Some("indicators-check"), "Check", CHECK_PICK, false)];
+        if self.hosts.memo(id).update {
+            entries.push(item(
+                Some("schedule-refresh-cw"),
+                tr("hosts.updateSkiff"),
+                UPDATE_PICK,
+                false,
+            ));
+        }
+        entries.extend([
             item(
                 h.auto_update.then_some("indicators-check"),
                 "Auto update",
@@ -214,7 +231,7 @@ impl Workspace {
             item(None, "Rename…", RENAME_PICK, false),
             Entry::Sep,
             item(Some("x"), "Remove…", ASK_REMOVE_PICK, true),
-        ];
+        ]);
         self.ctx = Some(CtxMenu {
             title: h.name.clone(),
             entries,
@@ -224,8 +241,7 @@ impl Workspace {
         });
     }
 
-    /// Update Skiff on this Host automatically. The switch is stored: this
-    /// client installs and updates nothing on a server.
+    /// Store the Host's auto update preference.
     fn host_flip_auto(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(on) = self.hosts.find(id).map(|h| !h.auto_update) else {
             return;
@@ -399,12 +415,34 @@ impl Workspace {
                 ))
                 .into_any_element()
         };
+        let version = if self.hosts.memo(&id).update {
+            let update = id.clone();
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .pr(px(8.))
+                .child(div().flex_1().min_w_0().child(self.cell_mono(version)))
+                .child(self.set_btn(
+                    SharedString::from(format!("host-update:{id}")),
+                    tr("hosts.updateShort"),
+                    Btn::Std,
+                    Some(Self::press(cx, move |this, e, _, cx| {
+                        cx.stop_propagation();
+                        this.host_check_update(update.clone(), false, cx);
+                    })),
+                    cx,
+                ))
+                .into_any_element()
+        } else {
+            self.cell_mono(version)
+        };
         let (open, menu) = (id.clone(), id.clone());
         self.hosts_row(vec![
             lead,
             name,
             self.cell_mono(typed(h)),
-            self.cell_mono(version),
+            version,
             auto,
             self.host_state_cell(Some(&id)),
             more,
@@ -605,8 +643,7 @@ impl Workspace {
                     if moved {
                         // Another login: the next connect or check finds its socket.
                         this.host_note(&id, |m| {
-                            m.ok = None;
-                            m.socket = None;
+                            *m = Default::default();
                         });
                     }
                     this.hosts_reload(cx);
@@ -841,59 +878,84 @@ impl Workspace {
     /// the Host. Its outcome is noted for the list, and the socket it found
     /// is kept for this app run.
     pub fn host_check(&mut self, id: String, cx: &mut Context<Self>) {
+        self.host_run_check(id, None, false, None, cx);
+    }
+
+    pub(crate) fn host_check_update(
+        &mut self,
+        id: String,
+        reinstall: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.host_run_check(id, Some(Fix::UpdateSkiff), reinstall, None, cx);
+    }
+
+    fn host_run_check(
+        &mut self,
+        id: String,
+        after: Option<Fix>,
+        reinstall: bool,
+        result: Option<RowResult>,
+        cx: &mut Context<Self>,
+    ) {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let Some(h) = self.hosts.find(&id).cloned() else {
             self.hosts.page = Page::List;
             self.hosts.error = Some("That Host is not in the list any more.".into());
             return;
         };
-        let n = match &self.hosts.page {
-            Page::Check(c) if c.id == id => c.n + 1,
-            _ => 1,
-        };
-        self.hosts.page = Page::Check(Check {
-            n,
-            ..Check::new(id.clone())
-        });
-        let input = CheckInput {
-            target: SshTarget {
-                socket: String::new(),
-                ..h.target_with(None)
-            },
-            name: h.name.clone(),
-            pin: h.host_id.clone().and_then(|p| HostId::try_from(p).ok()),
-            forward_dir: forward_dir(&h.id),
-            home: dirs::home_dir(),
-            agent: true,
-            installed: None,
-            version: skiff_client::skipper::CLI_VERSION.into(),
-            build: None,
-            linger_refused: false,
-            update_failed: None,
-        };
-        let (rt, options) = (self.rt.clone(), self.hosts.options());
-        self.bg(
-            cx,
-            move || rt.block_on(check::check(&input, &options)),
-            move |this, report, _| {
-                let (ok, socket) = (report.ok, report.socket.clone());
-                let skiff = report.platform.is_some().then(|| report.installed.clone());
-                this.host_note(&id, |m| {
-                    m.ok = Some(ok);
-                    if let Some(skiff) = skiff {
-                        m.skiff = skiff;
+        let mut c = Check::new(id.clone());
+        c.n = n;
+        c.recovery.host = Some(h.clone());
+        c.recovery.result = result;
+        c.recovery.reinstall = reinstall;
+        self.hosts.page = Page::Check(c);
+        cx.notify();
+        let input = repair::input(&h, &self.hosts.memo(&id));
+        let options = self.hosts.options();
+        let task = self
+            .rt
+            .spawn(async move { Ok::<_, String>(repair::report(input?, &options).await) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await.map_err(|e| e.to_string()).and_then(|r| r);
+            let _ = this.update(cx, |this, cx| {
+                let Page::Check(c) = &mut this.hosts.page else {
+                    return;
+                };
+                if c.n != n {
+                    return;
+                }
+                cx.notify();
+                let report = match result {
+                    Err(e) => {
+                        c.error = Some(e);
+                        return;
                     }
-                    if socket.is_some() {
-                        m.socket = socket;
+                    Ok(r) => r,
+                };
+                let offer = repair::offered(&h, &report, Fix::UpdateSkiff, false);
+
+                c.report = Some(report.clone());
+                if this.hosts.find(&id) != Some(&h) {
+                    return;
+                }
+                this.host_note(&id, |m| {
+                    m.ok = Some(report.ok);
+                    m.update = offer;
+                    if report.platform.is_some() {
+                        m.skiff = report.installed;
+                    }
+                    if report.socket.is_some() {
+                        m.socket = report.socket;
                     }
                 });
-                if let Page::Check(c) = &mut this.hosts.page
-                    && c.id == id
-                    && c.n == n
-                {
-                    c.report = Some(report);
+                if let Some(f) = after {
+                    this.host_fix(n, f, cx);
                 }
-            },
-        );
+            });
+        })
+        .detach();
     }
 
     /// A Host's check list: one row for each thing a connection needs.
@@ -902,27 +964,59 @@ impl Workspace {
         let x = self.hosts.find(&c.id);
         let name = x.map_or_else(|| "this Host".to_owned(), |h| h.name.clone());
         let mut rows = vec![self.set_head(
-            &format!("Check {name}"),
+            &fill(tr("hosts.checkTitle"), &[("name", &name)]),
             vec![self.hosts_back(cx)],
             cx,
         )];
         // Before an answer: the rows in order, the first one at work.
-        let lines: Vec<(&'static str, Option<State>, String)> = match &c.report {
+        let lines: Vec<(Row, Option<State>, String, Option<Fix>)> = match &c.report {
             Some(r) => r
                 .rows
                 .iter()
-                .map(|l| (l.title, Some(l.state), l.text.clone()))
+                .map(|l| (l.row, Some(l.state), l.text.clone(), l.fix))
                 .collect(),
             None => Row::ALL
                 .iter()
                 .enumerate()
                 .map(|(i, r)| {
-                    let words = if i == 0 { "Checking…" } else { "Waiting" };
-                    (r.title(), None, words.to_owned())
+                    let words = tr(if i == 0 {
+                        "hosts.checking"
+                    } else {
+                        "hosts.waiting"
+                    });
+                    (*r, None, words.to_owned(), None)
                 })
                 .collect(),
         };
-        for (title, state, text) in lines {
+        for (row, mut state, mut text, mut fix) in lines {
+            let title = tr(match row {
+                Row::Reach => "hosts.row.reach",
+                Row::HostKey => "hosts.row.hostKey",
+                Row::Login => "hosts.row.login",
+                Row::Supported => "hosts.row.supported",
+                Row::Skiff => "hosts.row.skiff",
+                Row::Sessions => "hosts.row.sessions",
+                Row::Forwarding => "hosts.row.socket",
+                Row::Identity => "hosts.row.identity",
+                Row::Projects => "hosts.row.projects",
+                Row::KeepRunning => "hosts.row.linger",
+            });
+            let res = c.recovery.result.as_ref().filter(|_| row == Row::Skiff);
+            if let Some(r) = res {
+                text = r.text.clone();
+                state = Some(if r.retry.is_some() {
+                    State::Failed
+                } else {
+                    State::Passed
+                });
+                fix = r.retry;
+            }
+            let n = c.n;
+            let fix = fix.filter(|f| {
+                x.zip(c.report.as_ref()).is_some_and(|(h, r)| {
+                    x == c.recovery.host.as_ref() && repair::offered(h, r, *f, c.recovery.reinstall)
+                })
+            });
             let mark = div()
                 .size_full()
                 .flex()
@@ -934,6 +1028,12 @@ impl Workspace {
                         .size(px(14.))
                         .flex_none()
                         .text_color(rgb(t.ok))
+                        .into_any_element(),
+                    Some(State::Skipped) | None => div()
+                        .size(px(8.))
+                        .flex_none()
+                        .border_1()
+                        .border_color(rgb(t.text_dim))
                         .into_any_element(),
                     other => div()
                         .size(px(8.))
@@ -947,32 +1047,88 @@ impl Workspace {
                 })
                 .into_any_element();
             let words = div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(12.))
                 .px(px(12.))
-                .py(px(10.))
+                .py(px(6.))
                 .text_size(px(12.))
                 .text_color(rgb(match state {
                     Some(State::Failed) => t.error_text,
-                    Some(State::Passed | State::Warning) => t.text_2,
+                    Some(State::Passed) => t.text_2,
+                    Some(State::Warning) => t.waiting_text,
                     _ => t.text_3,
                 }))
-                .child(text)
+                .child(div().min_w_0().flex_1().child(text))
+                .when_some(fix, |d, f| {
+                    d.child(self.set_btn(
+                        SharedString::from(format!("host-fix:{row:?}")),
+                        if res.is_some() {
+                            tr("hosts.tryAgain")
+                        } else {
+                            recovery::label(f)
+                        },
+                        Btn::Go,
+                        c.recovery.busy.is_none().then(|| {
+                            Self::press(cx, move |this, _, _, cx| this.host_fix(n, f, cx))
+                        }),
+                        cx,
+                    ))
+                })
+                .when_some(res.filter(|r| !r.output.is_empty()), |d, r| {
+                    let output = r.output.clone();
+                    d.child(self.set_btn(
+                        "host-copy",
+                        tr("hosts.copyOutput"),
+                        Btn::Go,
+                        Some(Self::press(cx, move |_, _, _, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(output.clone()))
+                        })),
+                        cx,
+                    ))
+                })
                 .into_any_element();
             rows.push(
-                self.set_row(&CHECK, vec![mark, self.cell_text(title), words])
-                    .h_auto()
-                    .min_h(px(40.))
-                    .into_any_element(),
+                self.set_row(
+                    &CHECK,
+                    vec![
+                        mark,
+                        div()
+                            .px(px(12.))
+                            .truncate()
+                            .text_color(rgb(match state {
+                                Some(State::Failed) => t.error_text,
+                                Some(State::Warning) => t.waiting_text,
+                                Some(State::Passed) => t.text,
+                                _ => t.text_3,
+                            }))
+                            .child(title)
+                            .into_any_element(),
+                        words,
+                    ],
+                )
+                .h_auto()
+                .min_h(px(40.))
+                .into_any_element(),
             );
         }
         if let Some(e) = &c.error {
             rows.push(self.set_error(e));
         }
-        let running = c.report.is_none() && c.error.is_none();
+        if c.recovery.busy == Some(Fix::StartSkiff) {
+            rows.push(self.set_note(&fill(tr("hosts.starting"), &[("name", &name)])));
+        }
+        let running = c.recovery.busy.is_some() || c.report.is_none() && c.error.is_none();
         let id = c.id.clone();
         let again = self
             .set_btn(
                 "hosts-again",
-                if running { "Checking…" } else { "Check again" },
+                if running {
+                    "Checking…"
+                } else {
+                    "Check again"
+                },
                 Btn::Std,
                 (!running).then(|| {
                     Self::press(cx, move |this, _, _, cx| {
@@ -986,15 +1142,30 @@ impl Workspace {
         let mut right = Vec::new();
         // Connect only for a Host with no connection.
         let ok = c.report.as_ref().is_some_and(|r| r.ok);
-        if ok && x.is_some() && !self.host_in_use(&c.id) {
+        if ok
+            && !running
+            && x.is_some()
+            && x == c.recovery.host.as_ref()
+            && !self.hosts.up(Some(&c.id))
+            && self
+                .hosts
+                .attempt_to(Some(&c.id))
+                .is_none_or(|a| a.received.is_none() && a.phase == crate::hosts::Phase::Failed)
+        {
             let id = c.id.clone();
             right.push(
                 self.set_btn(
                     "hosts-connect-to",
-                    &format!("Connect to {name}"),
+                    &fill(tr("hosts.connectTo"), &[("name", &name)]),
                     Btn::Go,
                     Some(Self::press(cx, move |this, _, _, cx| {
-                        this.host_pick(Some(id.clone()), cx);
+                        if let Some(a) = this.hosts.attempt_to(Some(&id)) {
+                            if a.received.is_none() {
+                                this.host_retry(a.n, cx);
+                            }
+                        } else {
+                            this.host_pick(Some(id.clone()), cx);
+                        }
                         cx.notify();
                     })),
                     cx,
@@ -1005,7 +1176,7 @@ impl Workspace {
         right.push(
             self.set_btn(
                 "hosts-done",
-                "Done",
+                tr("hosts.done"),
                 Btn::Std,
                 Some(Self::press(cx, |this, _, _, cx| {
                     this.hosts.page = Page::List;
