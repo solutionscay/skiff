@@ -75,7 +75,7 @@ pub struct Screen {
     pub caret: Bounds<Pixels>,
     pub requested: Option<GridSize>,
     pub exited: bool,
-    pub wheel: f32,
+    last_motion: Option<(u8, usize, usize)>,
     pane_wheel: scroll::Wheel,
     /// Rows hidden by wrapping or clipping beyond the grid's oldest page.
     extra_back: usize,
@@ -242,7 +242,7 @@ impl Screen {
             caret: Default::default(),
             requested: None,
             exited: false,
-            wheel: 0.,
+            last_motion: None,
             pane_wheel: Default::default(),
             extra_back: 0,
             origin: (0, 0),

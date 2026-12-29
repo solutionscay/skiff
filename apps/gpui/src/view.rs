@@ -13,6 +13,121 @@ use crate::{Keys, Workspace, daemon::Command, icons, screen::GridSize, tree::rgb
 const HEAD: f32 = 40.;
 
 impl Workspace {
+    pub(crate) fn terminal_mouse(
+        &self,
+        mut body: Div,
+        id: String,
+        tool: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let route = self.hosts.generation;
+        for button in [MouseButton::Left, MouseButton::Middle] {
+            let id = id.clone();
+            body = body.on_mouse_down(
+                button,
+                cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                    if route != this.hosts.generation || this.hosts.down {
+                        return;
+                    }
+                    this.mouse_capture = None;
+                    if button == MouseButton::Left {
+                        if tool {
+                            this.keys = Keys::Peek;
+                        } else {
+                            this.kbd = false;
+                            this.select(&id);
+                            this.current = Some(format!("session:{id}"));
+                            this.keys = Keys::Terminal;
+                        }
+                        window.focus(&this.focus, cx);
+                        cx.notify();
+                    }
+                    let Some(screen) = this.pointer_screen(&id) else {
+                        return;
+                    };
+                    if !screen.bounds.contains(&e.position) {
+                        return;
+                    }
+                    if screen.tracking() && !e.modifiers.shift {
+                        screen.term.selection = None;
+                        this.mouse_capture = Some((route, id.clone(), button));
+                        this.report_mouse(
+                            route,
+                            &id,
+                            e.position,
+                            e.modifiers,
+                            u8::from(button == MouseButton::Middle),
+                            false,
+                        );
+                    } else if button == MouseButton::Left {
+                        let (p, side) = screen.hit(e.position);
+                        let ty = match e.click_count {
+                            2 => SelectionType::Semantic,
+                            3 => SelectionType::Lines,
+                            _ => SelectionType::Simple,
+                        };
+                        screen.term.selection = Some(Selection::new(ty, p, side));
+                        this.dragging = Some(id.clone());
+                    }
+                }),
+            );
+        }
+        body.on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, _| {
+            if e.pressed_button.is_none()
+                && this
+                    .pointer_screen(&id)
+                    .is_some_and(|s| s.bounds.contains(&e.position))
+            {
+                this.report_mouse(route, &id, e.position, e.modifiers, 35, false);
+            }
+        }))
+    }
+
+    fn pointer_screen(&mut self, id: &str) -> Option<&mut crate::Screen> {
+        self.screens
+            .iter_mut()
+            .chain(&mut self.tools)
+            .find(|s| s.info.id == id)
+    }
+
+    fn report_mouse(
+        &mut self,
+        route: u64,
+        id: &str,
+        pos: Point<Pixels>,
+        mods: Modifiers,
+        code: u8,
+        release: bool,
+    ) {
+        if route == self.hosts.generation
+            && !self.hosts.down
+            && let Some(bytes) = self
+                .pointer_screen(id)
+                .and_then(|s| s.mouse(pos, mods, code, release))
+            && let Err(err) = self.connection.client.input_now(
+                id,
+                bytes,
+                false,
+                skiff_core::protocol::InputOrigin::Terminal,
+            )
+        {
+            self.error = Some(err.to_string());
+        }
+    }
+
+    fn release_mouse(&mut self, e: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+        if let Some((route, id, button)) = self.mouse_capture.take() {
+            self.report_mouse(
+                route,
+                &id,
+                e.position,
+                e.modifiers,
+                u8::from(button == MouseButton::Middle),
+                true,
+            );
+        }
+    }
+
     /// A count cell of the top bar: Waiting, the one lit cell, or Unread. A
     /// quiet button with a 28px rounded fill; a click goes to the next one.
     fn count_cell(
@@ -532,29 +647,7 @@ impl Workspace {
             .flex_col()
             .overflow_hidden()
             .bg(self.pane_fill(pane_bg))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, e: &MouseDownEvent, window, cx| {
-                    this.kbd = false;
-                    this.select(&down_id);
-                    this.current = Some(format!("session:{down_id}"));
-                    this.keys = Keys::Terminal;
-                    window.focus(&this.focus, cx);
-                    let Some(i) = this.find(&down_id) else { return };
-                    let screen = &mut this.screens[i];
-                    if screen.bounds.contains(&e.position) {
-                        let (p, side) = screen.hit(e.position);
-                        let ty = match e.click_count {
-                            2 => SelectionType::Semantic,
-                            3 => SelectionType::Lines,
-                            _ => SelectionType::Simple,
-                        };
-                        screen.term.selection = Some(Selection::new(ty, p, side));
-                        this.dragging = Some(down_id.clone());
-                    }
-                    cx.notify();
-                }),
-            )
+            .map(|d| self.terminal_mouse(d, down_id, false, cx))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, e: &MouseDownEvent, window, cx| {
@@ -1683,6 +1776,20 @@ impl Render for Workspace {
                     this.drag_divider(e.position);
                     return cx.notify();
                 }
+                if let Some((route, id, button)) = this.mouse_capture.clone() {
+                    if e.pressed_button == Some(button) {
+                        this.report_mouse(
+                            route,
+                            &id,
+                            e.position,
+                            e.modifiers,
+                            32 + u8::from(button == MouseButton::Middle),
+                            false,
+                        );
+                        return;
+                    }
+                    this.mouse_capture = None;
+                }
                 // A drag over the peek's command selects its text.
                 if e.dragging()
                     && let Some(i) = this.dragging.as_deref().and_then(|id| this.tool_screen(id))
@@ -1705,6 +1812,8 @@ impl Render for Workspace {
                     cx.notify();
                 }
             }))
+            .on_mouse_up(MouseButton::Middle, cx.listener(Self::release_mouse))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::release_mouse))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {

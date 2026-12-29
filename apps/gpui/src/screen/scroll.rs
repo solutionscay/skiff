@@ -2,7 +2,7 @@ use alacritty_terminal::{
     grid::{Dimensions, Scroll},
     term::TermMode,
 };
-use gpui::{ScrollEvent, TouchPhase, px};
+use gpui::{Modifiers, Pixels, Point, ScrollEvent, TouchPhase, px};
 
 use super::Screen;
 
@@ -80,17 +80,55 @@ impl Screen {
             return Some(vec![0x1b, prefix, if up { b'A' } else { b'B' }]);
         }
 
+        self.mouse(
+            event.position,
+            event.modifiers,
+            if up { 64 } else { 65 },
+            false,
+        )
+    }
+
+    pub fn tracking(&self) -> bool {
+        !self.exited && self.term.mode().intersects(TermMode::MOUSE_MODE)
+    }
+
+    /// Button codes 32..35 are motion. Suppress repeated moves within a cell.
+    pub fn mouse(
+        &mut self,
+        position: Point<Pixels>,
+        mods: Modifiers,
+        code: u8,
+        release: bool,
+    ) -> Option<Vec<u8>> {
+        let mode = *self.term.mode();
+        if !self.tracking() || (mods.shift && !release) {
+            return None;
+        }
+        let motion = (32..=35).contains(&code);
+        if motion
+            && !(mode.contains(TermMode::MOUSE_MOTION)
+                || (code != 35 && mode.contains(TermMode::MOUSE_DRAG)))
+        {
+            return None;
+        }
         // Reports use viewport coordinates, even over blank cells or history.
-        let p = event.position - self.bounds.origin;
+        let p = position - self.bounds.origin;
         let col = ((p.x / self.cell) as usize + self.origin.0).min(self.term.columns() - 1) + 1;
         let row = ((p.y / px(self.line())) as usize + self.origin.1)
             .min(self.term.screen_lines() - 1)
             + 1;
-        let button = if up { 64 } else { 65 }
-            | (u8::from(event.modifiers.alt) << 3)
-            | (u8::from(event.modifiers.control) << 4);
+        let mut button = code | (u8::from(mods.alt) << 3) | (u8::from(mods.control) << 4);
+        let cell = (button, col, row);
+        if motion && self.last_motion == Some(cell) {
+            return None;
+        }
+        self.last_motion = motion.then_some(cell);
         if mode.contains(TermMode::SGR_MOUSE) {
-            return Some(format!("\x1b[<{button};{col};{row}M").into_bytes());
+            let end = if release { 'm' } else { 'M' };
+            return Some(format!("\x1b[<{button};{col};{row}{end}").into_bytes());
+        }
+        if release {
+            button |= 3;
         }
         let mut bytes = vec![0x1b, b'[', b'M', button + 32];
         for value in [col + 32, row + 32] {
@@ -112,7 +150,7 @@ impl Screen {
 #[cfg(test)]
 mod tests {
     use super::Wheel;
-    use gpui::{ScrollDelta, ScrollEvent, point, px};
+    use gpui::{Modifiers, Pixels, Point, ScrollDelta, ScrollEvent, point, px};
 
     #[test]
     fn trackpad_motion_accumulates_per_pane_and_input_target() {

@@ -237,6 +237,7 @@ pub struct Workspace {
     workspace_pick: Option<String>,
     /// The closed projects, for File › Open closed project.
     closed: Vec<Project>,
+    mouse_capture: Option<(u64, String, gpui::MouseButton)>,
     dragging: Option<String>,
     /// A pane divider under the pointer's press: the split's path in the
     /// group's layout ("a" and "b" from the root), and its box on screen.
@@ -531,6 +532,7 @@ impl Workspace {
                 .unwrap_or_default()
                 .into_iter()
                 .collect(),
+            mouse_capture: None,
             dragging: None,
             divider: None,
             marked: String::new(),

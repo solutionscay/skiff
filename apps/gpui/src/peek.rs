@@ -10,14 +10,10 @@
 //! never shows.
 use std::path::{Path, PathBuf};
 
-use alacritty_terminal::{
-    grid::Scroll,
-    selection::{Selection, SelectionType},
-    term::TermMode,
-};
+use alacritty_terminal::{grid::Scroll, term::TermMode};
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, Keystroke, ParentElement,
-    ScrollEvent, Styled, base::Button, canvas, div, phi, px, rgb, svg,
+    ScrollEvent, Styled, base::Button, canvas, div, phi, px, rgb, svg, prelude::FluentBuilder,
 };
 use skiff_core::{
     protocol::InputOrigin,
@@ -988,39 +984,9 @@ impl Workspace {
     fn peek_wheel(&mut self, e: &ScrollEvent) {
         let Some(i) = self.shown_tool() else { return };
         let s = &mut self.tools[i];
-        let line = px(s.line());
-        s.wheel += e.delta.pixel_delta(line).y / line;
-        let lines = s.wheel.trunc() as i32;
-        s.wheel -= lines as f32;
-        if lines == 0 {
-            return;
-        }
-        let mode = *s.term.mode();
-        let bytes = if mode.intersects(TermMode::MOUSE_MODE) && mode.contains(TermMode::SGR_MOUSE) {
-            let (at, _) = s.hit(e.position);
-            let button = if lines > 0 { 64 } else { 65 };
-            let one = format!(
-                "\x1b[<{button};{};{}M",
-                at.column.0 + 1,
-                at.line.0.max(0) + 1
-            );
-            one.repeat(lines.unsigned_abs() as usize).into_bytes()
-        } else if mode.contains(TermMode::ALT_SCREEN) {
-            let app = mode.contains(TermMode::APP_CURSOR);
-            let key = match (lines > 0, app) {
-                (true, true) => "\x1bOA",
-                (true, false) => "\x1b[A",
-                (false, true) => "\x1bOB",
-                (false, false) => "\x1b[B",
-            };
-            key.repeat(lines.unsigned_abs() as usize).into_bytes()
-        } else {
-            s.term.scroll_display(Scroll::Delta(lines));
+        let Some(bytes) = s.scroll(e, self.dragging.as_ref() == Some(&s.info.id)) else {
             return;
         };
-        if s.exited {
-            return;
-        }
         if let Err(e) =
             self.connection
                 .client
@@ -1220,34 +1186,14 @@ impl Workspace {
                     .child(self.peek_head(tool.kind, &tool.title, &tool.dir, true, cx))
                     .child(
                         div()
-                            .id("peek-body")
                             .flex_1()
                             .min_h_0()
                             .pt(px(8.))
                             .pb(px(8.))
                             .pl(px(16.))
                             .child(surface)
-                            .on_mouse_down(
-                                gpui::MouseButton::Left,
-                                cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
-                                    this.keys = Keys::Peek;
-                                    let Some(i) = this.tool_screen(&down) else {
-                                        return;
-                                    };
-                                    let screen = &mut this.tools[i];
-                                    if screen.bounds.contains(&e.position) {
-                                        let (p, side) = screen.hit(e.position);
-                                        let ty = match e.click_count {
-                                            2 => SelectionType::Semantic,
-                                            3 => SelectionType::Lines,
-                                            _ => SelectionType::Simple,
-                                        };
-                                        screen.term.selection = Some(Selection::new(ty, p, side));
-                                        this.dragging = Some(down.clone());
-                                    }
-                                    cx.notify();
-                                }),
-                            )
+                            .map(|d| self.terminal_mouse(d, down, true, cx))
+                            .id("peek-body")
                             .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
                                 this.peek_wheel(e);
                                 cx.notify();
