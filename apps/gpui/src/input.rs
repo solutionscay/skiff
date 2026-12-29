@@ -278,6 +278,16 @@ impl Workspace {
 
     fn terminal_key(&mut self, k: &Keystroke, cx: &mut Context<Self>) {
         let Some(i) = self.active_index() else { return };
+        // terminalRuntime.ts overrides xterm only in panes. Peek keeps ^H.
+        if k.key == "backspace"
+            && k.modifiers.control
+            && !k.modifiers.alt
+            && !k.modifiers.shift
+            && !k.modifiers.platform
+        {
+            self.type_bytes(vec![0x17], false, cx);
+            return;
+        }
         if page(&mut self.screens[i], k) {
             return;
         }
@@ -1013,7 +1023,6 @@ pub(crate) fn encode(k: &Keystroke, app_cursor: bool) -> Option<Vec<u8>> {
     let code = match key {
         "enter" => "\r",
         "escape" => "\x1b",
-        "backspace" if m.control && !m.alt && !m.shift => "\x17",
         "backspace" if m.control => "\x08",
         "backspace" => "\x7f",
         "tab" => return Some(if m.shift { b"\x1b[Z".to_vec() } else { vec![9] }),
