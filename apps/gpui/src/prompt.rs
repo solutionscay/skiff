@@ -1,17 +1,21 @@
 //! The dialogs that ask for a value: a text prompt with a list of names
 //! (`promptAction` of the desktop app), and the color picker (`pickColor`).
 //! Each dialog is a GPUI Kit Base `Dialog`: the Kit owns the modal layer, the
-//! focus trap, Enter, Escape and the press on the ground. This module gives
-//! it Skiff's look and says what each dialog means.
+//! focus trap, Tab, Enter, Escape and the press on the ground. The field, the
+//! buttons, the boxes and the slider of a dialog are the Kit's tab stops, and
+//! the window's focus is on one of them while the dialog is open. This module
+//! gives the dialog Skiff's look and says what each dialog means.
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
+
 use gpui::{
-    AnyElement, App, AppContext, Bounds, Context, CursorStyle, DispatchPhase, Entity,
-    FocusHandle, FontWeight, InteractiveElement, IntoElement, Modifiers, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, RenderOnce, Stateful,
+    AnyElement, App, AppContext, Bounds, Context, CursorStyle, DispatchPhase, Entity, FocusHandle,
+    FontWeight, InteractiveElement, IntoElement, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, RenderOnce, ScrollHandle, Stateful,
     StatefulInteractiveElement, Styled, Subscription, Window,
     base::slider::{SliderEvent, SliderState},
     base::{
-        Button, Dialog, DialogBackdrop, DialogPopup, DialogTitle, Slider, SliderIndicator,
-        SliderThumb, SliderTrack,
+        Button, Dialog, DialogBackdrop, DialogPopup, DialogTitle, Scrollbar, ScrollbarAxis, Slider,
+        SliderIndicator, SliderThumb, SliderTrack,
     },
     canvas, div, linear_color_stop, linear_gradient,
     prelude::FluentBuilder,
@@ -23,6 +27,99 @@ use crate::{Workspace, icons, inputs::Look, theme::Tokens, tree::rgba_of};
 /// The prompt's field and the color picker's hex field.
 pub const FIELD: &str = "prompt";
 pub const HEX: &str = "prompt.hex";
+
+/// The stops of a dialog: the dialog itself, its two buttons, the From box
+/// and the opacity slider.
+pub(crate) const HOST: &str = "dialog";
+pub(crate) const CANCEL: &str = "dialog.cancel";
+pub(crate) const ACT: &str = "dialog.act";
+/// The confirm dialog and its two buttons.
+pub(crate) const CONFIRM: &str = "confirm";
+pub(crate) const CONFIRM_CANCEL: &str = "confirm.cancel";
+pub(crate) const CONFIRM_ACT: &str = "confirm.act";
+const FROM: &str = "dialog.from";
+const OPACITY: &str = "dialog.opacity";
+
+thread_local! {
+    /// The focus handle of each stop of the dialog on screen, by name. The
+    /// app names a stop to give it the keys and to ask if it has them.
+    static STOPS: RefCell<HashMap<String, FocusHandle>> = RefCell::default();
+    /// The scroll place of each list of the dialog on screen.
+    static SCROLLS: RefCell<HashMap<&'static str, ScrollHandle>> = RefCell::default();
+}
+
+/// The focus handle of a dialog's stop.
+pub(crate) fn stop(name: &str, cx: &App) -> FocusHandle {
+    STOPS.with_borrow_mut(|stops| {
+        stops
+            .entry(name.to_owned())
+            .or_insert_with(|| cx.focus_handle())
+            .clone()
+    })
+}
+
+/// The stop has the window's focus.
+pub(crate) fn stop_has_keys(name: &str, window: &Window) -> bool {
+    STOPS.with_borrow(|stops| stops.get(name).is_some_and(|h| h.is_focused(window)))
+}
+
+/// The name of the stop with the window's focus.
+pub(crate) fn stop_with_keys(window: &Window) -> Option<String> {
+    STOPS.with_borrow(|stops| {
+        stops
+            .iter()
+            .find(|(_, h)| h.is_focused(window))
+            .map(|(name, _)| name.clone())
+    })
+}
+
+/// No dialog is on screen: its stops and lists go.
+pub(crate) fn stops_forget() {
+    STOPS.with_borrow_mut(HashMap::clear);
+    SCROLLS.with_borrow_mut(HashMap::clear);
+}
+
+/// The scroll place of a dialog's list.
+pub(crate) fn scroll(name: &'static str) -> ScrollHandle {
+    SCROLLS.with_borrow_mut(|all| all.entry(name).or_insert_with(ScrollHandle::new).clone())
+}
+
+/// A list of a dialog with the Kit's scrollbar over its right edge. The Kit
+/// scrolls the list to the stop that takes the keys.
+pub(crate) fn scrolled(name: &'static str, list: Stateful<gpui::Div>, t: Tokens) -> gpui::Div {
+    let handle = scroll(name);
+    let thumb = rgba_of(t.text, 0.28);
+    let bar = Scrollbar::vertical(&handle).styles(move |s| {
+        s.track(|s| s.bg(gpui::transparent_black()))
+            .thumb(|s| s.bg(thumb).width(px(6.)).radius(px(3.)))
+            .thumb_hover(|s| s.bg(thumb).width(px(6.)).radius(px(3.)))
+            .thumb_active(|s| s.bg(thumb).width(px(6.)).radius(px(3.)))
+    });
+    let frame = div().relative().min_h_0().flex().flex_col();
+    Scrollbar::bind_scroll_parent(frame, Rc::new(handle.clone()), ScrollbarAxis::Vertical)
+        .child(list.track_scroll(&handle))
+        .child(bar)
+}
+
+/// `.confirm-cancel` and `.confirm-act`: a button of a dialog's foot. The two
+/// split the foot evenly. The one with the keys shows a 1px line after
+/// keyboard use.
+pub(crate) fn foot_button(id: &'static str, name: &str, t: Tokens, cx: &App) -> Button {
+    Button::new(id)
+        .track_focus(&stop(name, cx))
+        .flex_1()
+        .min_w_0()
+        .h(px(32.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .focus_visible(move |s| s.border_color(rgb(t.text_3)))
+        .cursor_pointer()
+        .text_size(px(13.))
+}
 
 /// What the prompt's text is for.
 #[derive(Default)]
@@ -163,6 +260,10 @@ struct Frame {
     over: Vec<AnyElement>,
     action: String,
     busy: bool,
+    /// The stop that takes the keys when the dialog opens with no field.
+    first: &'static str,
+    /// A field of the dialog has the keys.
+    field: bool,
 }
 
 impl RenderOnce for Frame {
@@ -182,27 +283,18 @@ impl RenderOnce for Frame {
                 });
             }
         };
-        // `.confirm-cancel` and `.confirm-act`: they split the foot evenly. A
-        // press leaves the keys in the dialog's field.
-        let button = |id: &'static str| {
-            Button::new(id)
-                .focusable(false)
-                .flex_1()
-                .min_w_0()
-                .h(px(32.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(6.))
-                .cursor_pointer()
-                .text_size(px(13.))
-        };
+        // The dialog opened with no field, or the stop with the keys went:
+        // the keys go to the dialog's first stop.
+        if !self.field && !self.focus.contains_focused(window, cx) {
+            window.focus(&stop(self.first, cx), cx);
+        }
         let pressed = rgba_of(t.text, 0.14);
-        let (cancel, ok) = (run(&self.view, false), run(&self.view, true));
+        let cancel = run(&self.view, false);
+        let enter = self.view.clone();
         let ground = self.view.clone();
         Dialog::new(cx)
-            // The window's focus handle: the dialog has the keys also when no
-            // field of it has them, and they go back when it closes.
+            // The dialog's own focus handle: the Kit keeps Tab among the
+            // stops under it.
             .focus_handle(self.focus)
             .accessibility_label(self.title.clone())
             // The app closes the dialog: a fault keeps it open.
@@ -210,8 +302,12 @@ impl RenderOnce for Frame {
                 cancel(e, window, cx);
                 false
             })
-            .on_ok(move |e, window, cx| {
-                ok(e, window, cx);
+            // Enter, from a stop that is no field.
+            .on_ok(move |_, window, cx| {
+                enter.update(cx, |this, cx| {
+                    this.dialog_enter(window, cx);
+                    cx.notify();
+                });
                 false
             })
             .backdrop(
@@ -275,7 +371,7 @@ impl RenderOnce for Frame {
                             .gap(px(8.))
                             .px(px(20.))
                             .child(
-                                button("prompt-cancel")
+                                foot_button("prompt-cancel", CANCEL, t, cx)
                                     .bg(t.btn_fill())
                                     .hover(move |s| s.bg(pressed))
                                     .text_color(rgb(t.text))
@@ -283,7 +379,7 @@ impl RenderOnce for Frame {
                                     .on_click(run(&self.view, false)),
                             )
                             .child(
-                                button("prompt-act")
+                                foot_button("prompt-act", ACT, t, cx)
                                     .disabled(self.busy)
                                     .bg(rgb(t.text))
                                     .hover(move |s| {
@@ -377,15 +473,19 @@ impl RenderOnce for Hue {
                     SliderIndicator::new(&slider)
                         .relative()
                         .size_full()
-                        .child(div().absolute().size_full().flex().children(
-                            hues.windows(2).map(|w| {
-                                div().flex_1().h_full().bg(linear_gradient(
-                                    90.,
-                                    linear_color_stop(rgb(w[0]), 0.),
-                                    linear_color_stop(rgb(w[1]), 1.),
-                                ))
-                            }),
-                        ))
+                        .child(
+                            div()
+                                .absolute()
+                                .size_full()
+                                .flex()
+                                .children(hues.windows(2).map(|w| {
+                                    div().flex_1().h_full().bg(linear_gradient(
+                                        90.,
+                                        linear_color_stop(rgb(w[0]), 0.),
+                                        linear_color_stop(rgb(w[1]), 1.),
+                                    ))
+                                })),
+                        )
                         .child(
                             // `.cp-bar`: a white bar with a black line around it.
                             SliderThumb::new(&slider)
@@ -464,8 +564,17 @@ impl Workspace {
             Some(i) if back => (i + n - 1) % n,
             Some(i) => (i + 1) % n,
         };
-        let name = p.shown().get(next).map(|n| (*n).clone()).unwrap_or_default();
+        let named = p.shown().len();
+        let name = p
+            .shown()
+            .get(next)
+            .map(|n| (*n).clone())
+            .unwrap_or_default();
         p.lit = Some(next);
+        // The lit name is in sight. The clear row stays under the names.
+        if next < named {
+            scroll("prompt.list").scroll_to_item(next);
+        }
         self.input_open_selected(FIELD, &name);
     }
 
@@ -486,6 +595,8 @@ impl Workspace {
         let value = p.listed(&typed).cloned().unwrap_or(typed);
         if value.is_empty() && !p.allow_empty {
             p.error = Some(format!("Type {}.", p.placeholder));
+            // The field takes the keys for the text.
+            self.input_focus = Some(FIELD.to_owned());
             return;
         }
         match &p.ask {
@@ -555,9 +666,49 @@ impl Workspace {
         }
     }
 
+    /// Enter: Cancel with the keys cancels. Any other stop runs the action,
+    /// as `actionDialog` does. In the workspace dialog only the name and Done
+    /// run it, and a Remove button takes its own Enter.
+    pub(crate) fn dialog_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if stop_has_keys(CANCEL, window) {
+            return self.dialog_cancel();
+        }
+        if self.editing.is_some() {
+            return self.editing_enter(window, cx);
+        }
+        self.dialog_submit(cx);
+    }
+
+    /// Tab and Shift+Tab from a field: the next or previous stop of the
+    /// dialog, as the Kit goes from a stop that is no field. The keys stay
+    /// in the dialog.
+    fn dialog_tab(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let host = stop(HOST, cx);
+        self.input_tabbed = true;
+        let mut seen = Vec::new();
+        loop {
+            if back {
+                window.focus_prev(cx);
+            } else {
+                window.focus_next(cx);
+            }
+            if host.contains_focused(window, cx) {
+                break;
+            }
+            // No stop of the dialog can take the keys: the dialog has them.
+            let now = window.focused(cx);
+            if seen.contains(&now) {
+                host.focus(window, cx);
+                break;
+            }
+            seen.push(now);
+        }
+    }
+
     /// A key while a dialog of this file is open. False: the key types a
-    /// character. The Kit's dialog takes Enter and Escape before the window
-    /// has them; they are here for a key that comes by the window.
+    /// character in the field with the keys. The Kit takes Tab, Enter and
+    /// Escape from a button, a box or the slider before the window has them.
+    /// They are here from a field, which has its own keys.
     pub fn prompt_key(
         &mut self,
         key: &str,
@@ -565,39 +716,47 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        let bare = !m.control && !m.alt && !m.platform;
         match key {
             "enter" => {
-                self.dialog_submit(cx);
+                self.dialog_enter(window, cx);
                 return true;
             }
             "escape" => {
                 self.dialog_cancel();
                 return true;
             }
+            "tab" if bare => {
+                self.dialog_tab(m.shift, window, cx);
+                return true;
+            }
             _ => {}
         }
         if self.editing.is_some() {
-            if !self.input_focused(crate::workspace::NAME) {
-                self.input_focus = Some(crate::workspace::NAME.to_owned());
+            if bare && matches!(key, "up" | "down") && self.editing_step(key == "up", window, cx) {
+                return true;
             }
-            return match key {
-                "tab" => true,
-                _ => self.input_key(key, m, window, cx),
-            };
+            return !self.input_focused(crate::workspace::NAME)
+                || self.input_key(key, m, window, cx);
         }
         if let Some((_, percent)) = &mut self.opacity {
-            match key {
-                "left" | "down" => *percent = percent.saturating_sub(1).max(OPACITY_MIN),
-                "right" | "up" => *percent = (*percent + 1).min(100),
-                _ => {}
+            // The slider's keys, as a range input has them.
+            if stop_has_keys(OPACITY, window) {
+                *percent = match key {
+                    "left" | "down" => percent.saturating_sub(1),
+                    "right" | "up" => *percent + 1,
+                    "pagedown" => percent.saturating_sub(10),
+                    "pageup" => *percent + 10,
+                    "home" => OPACITY_MIN,
+                    "end" => 100,
+                    _ => *percent,
+                }
+                .clamp(OPACITY_MIN, 100);
             }
             return true;
         }
         if self.color.is_some() {
-            if self.input_focused(HEX) {
-                return self.input_key(key, m, window, cx);
-            }
-            return true;
+            return !self.input_focused(HEX) || self.input_key(key, m, window, cx);
         }
         // The open From list has the keys.
         if let Some(p) = self.prompt.as_mut().filter(|p| p.from_open) {
@@ -609,17 +768,16 @@ impl Workspace {
                 "end" => p.from_lit = n - 1,
                 _ => {}
             }
+            scroll("prompt.from").scroll_to_item(p.from_lit);
+            return true;
+        }
+        // A button has the keys: no key types.
+        if !self.input_focused(FIELD) {
             return true;
         }
         match key {
             "up" | "down" => self.prompt_step(key == "up"),
-            "tab" => {}
-            _ => {
-                if !self.input_focused(FIELD) {
-                    self.input_focus = Some(FIELD.to_owned());
-                }
-                return self.input_key(key, m, window, cx);
-            }
+            _ => return self.input_key(key, m, window, cx),
         }
         true
     }
@@ -629,6 +787,7 @@ impl Workspace {
         let Some(p) = &mut self.prompt else { return };
         p.from_open = !p.from_open && !p.from_list.is_empty() && !p.busy;
         p.from_lit = p.from_list.iter().position(|n| *n == p.from).unwrap_or(0);
+        scroll("prompt.from").scroll_to_item(p.from_lit);
     }
 
     /// A branch of the From list is the From branch: the row `at`, else the lit one.
@@ -653,24 +812,10 @@ impl Workspace {
         let pc = self.project_color(None);
         let mut list = div()
             .id("prompt-from-list")
-            .occlude()
-            .absolute()
-            .left(at.origin.x)
-            .top(at.origin.y + at.size.height + px(4.))
-            .w(at.size.width)
-            .max_h(px(248.))
+            .max_h(px(238.))
             .overflow_y_scroll()
             .flex()
-            .flex_col()
-            .py(px(4.))
-            .rounded(px(8.))
-            .bg(rgb(t.bg_raised))
-            .border_1()
-            .border_color(rgb(t.rule_strong))
-            .shadow_lg()
-            .font_family("JetBrains Mono")
-            .text_size(px(13.))
-            .text_color(rgb(t.text));
+            .flex_col();
         for (i, name) in p.from_list.iter().enumerate() {
             let lit = p.from_lit == i;
             list = list.child(
@@ -703,6 +848,28 @@ impl Workspace {
                     })),
             );
         }
+        // The list's box. A press in it leaves the keys on the From box.
+        let panel = scrolled("prompt.from", list, t)
+            .id("prompt-from-panel")
+            .occlude()
+            .absolute()
+            .left(at.origin.x)
+            .top(at.origin.y + at.size.height + px(4.))
+            .w(at.size.width)
+            .py(px(4.))
+            .rounded(px(8.))
+            .overflow_hidden()
+            .bg(rgb(t.bg_raised))
+            .border_1()
+            .border_color(rgb(t.rule_strong))
+            .shadow_lg()
+            .font_family("JetBrains Mono")
+            .text_size(px(13.))
+            .text_color(rgb(t.text))
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            });
         vec![
             // A press away from the list closes it.
             div()
@@ -712,7 +879,8 @@ impl Workspace {
                 .occlude()
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
+                    cx.listener(|this, _, window, cx| {
+                        window.prevent_default();
                         cx.stop_propagation();
                         if let Some(p) = &mut this.prompt {
                             p.from_open = false;
@@ -721,7 +889,7 @@ impl Workspace {
                     }),
                 )
                 .into_any_element(),
-            list.into_any_element(),
+            panel.into_any_element(),
         ]
     }
 
@@ -737,6 +905,15 @@ impl Workspace {
         self.dialog_of(title, 480., content, Vec::new(), action, busy, cx)
     }
 
+    /// A dialog of this file or the confirm is on screen.
+    pub(crate) fn dialog_open(&self) -> bool {
+        self.confirm.is_some()
+            || self.prompt.is_some()
+            || self.color.is_some()
+            || self.opacity.is_some()
+            || self.editing.is_some()
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn dialog_of(
         &self,
@@ -750,7 +927,7 @@ impl Workspace {
     ) -> AnyElement {
         Frame {
             view: cx.entity(),
-            focus: self.focus.clone(),
+            focus: stop(HOST, cx),
             t: self.tokens,
             title,
             width,
@@ -758,8 +935,31 @@ impl Workspace {
             over,
             action,
             busy,
+            // The slider of the opacity dialog, else the action, as on desktop.
+            first: if self.opacity.is_some() { OPACITY } else { ACT },
+            field: self.input_focus.is_some(),
         }
         .into_any_element()
+    }
+
+    /// `.prompt-input`: the box of a dialog's field. It shows a 1px line
+    /// while the field has the keys.
+    pub(crate) fn field_box(&self, id: &'static str, key: &str) -> Stateful<gpui::Div> {
+        let t = self.tokens;
+        div()
+            .id(id)
+            .h(px(32.))
+            .px(px(11.))
+            .flex()
+            .items_center()
+            .rounded(px(6.))
+            .bg(self.field_fill())
+            .border_1()
+            .border_color(if self.input_focused(key) {
+                rgb(t.text_3).into()
+            } else {
+                gpui::transparent_black()
+            })
     }
 
     /// `--field`: the soft fill of a field.
@@ -810,7 +1010,12 @@ impl Workspace {
             return self.editing_view(window, cx);
         }
         let t = self.tokens;
-        let p = self.prompt.as_ref()?;
+        let Some(p) = self.prompt.as_ref() else {
+            if !self.dialog_open() {
+                stops_forget();
+            }
+            return None;
+        };
         let pc = self.project_color(None);
         let look = Look {
             mono: true,
@@ -823,18 +1028,11 @@ impl Workspace {
         }
         // `.prompt-input`
         content.push(
-            div()
-                .id("prompt-field")
-                .h(px(32.))
+            self.field_box("prompt-field", FIELD)
                 .flex_none()
                 .mx(px(20.))
                 .mt(px(16.))
                 .mb(px(4.))
-                .px(px(12.))
-                .flex()
-                .items_center()
-                .rounded(px(6.))
-                .bg(self.field_fill())
                 .child(self.input_el(FIELD, look, t.text, &p.placeholder, window, cx))
                 .into_any_element(),
         );
@@ -883,6 +1081,7 @@ impl Workspace {
                     .border_t_1()
                     .border_b_1()
                     .border_color(rgb(t.rule))
+                    .min_h_0()
                     .children((named && !p.options_head.is_empty()).then(|| {
                         div()
                             .h(px(20.))
@@ -895,7 +1094,7 @@ impl Workspace {
                             .text_color(rgb(t.text_dim))
                             .child(p.options_head.to_uppercase())
                     }))
-                    .child(list)
+                    .child(scrolled("prompt.list", list, t))
                     // The clear row stays pinned under the names, behind a rule.
                     .children(p.clear.clone().map(|words| {
                         row(shown.len())
@@ -923,18 +1122,37 @@ impl Workspace {
             };
             // Where the box stands, for its list.
             let view = cx.entity();
+            let from_stop = stop(FROM, cx);
+            let keys = from_stop.clone();
             let mark = canvas(
-                move |bounds: Bounds<Pixels>, _, cx| {
-                    view.update(cx, |this, _| {
-                        if let Some(p) = &mut this.prompt {
+                move |bounds: Bounds<Pixels>, window, cx| {
+                    let away = !keys.is_focused(window);
+                    let open = view.update(cx, |this, _| {
+                        this.prompt.as_mut().is_some_and(|p| {
                             p.from_at = Some(bounds);
-                        }
+                            p.from_open
+                        })
                     });
+                    // The keys left the From box: its list closes.
+                    if open && away {
+                        window.defer(cx, move |_, cx| {
+                            view.update(cx, |this, cx| {
+                                if let Some(p) = &mut this.prompt {
+                                    p.from_open = false;
+                                }
+                                cx.notify();
+                            });
+                        });
+                    }
                 },
                 |_, _, _, _| {},
             )
+            // The whole box, with its 1px line.
             .absolute()
-            .size_full();
+            .top(px(-1.))
+            .left(px(-1.))
+            .right(px(-1.))
+            .bottom(px(-1.));
             content.push(
                 div()
                     .h(px(40.))
@@ -954,7 +1172,8 @@ impl Workspace {
                     )
                     .child(
                         Button::new("prompt-from")
-                            .focusable(false)
+                            .track_focus(&from_stop)
+                            .disabled(p.busy)
                             .accessibility_label("The branch the new branch starts from")
                             .relative()
                             .flex_1()
@@ -962,10 +1181,14 @@ impl Workspace {
                             .h(px(28.))
                             .flex()
                             .items_center()
+                            .justify_start()
                             .gap(px(8.))
-                            .pl(px(12.))
-                            .pr(px(11.))
+                            .pl(px(11.))
+                            .pr(px(10.))
                             .rounded(px(6.))
+                            .border_1()
+                            .border_color(gpui::transparent_black())
+                            .focus_visible(move |s| s.border_color(rgb(t.text_3)))
                             .bg(self.field_fill())
                             .cursor_pointer()
                             .hover(|s| s.bg(t.btn_fill()))
@@ -1067,6 +1290,10 @@ impl Workspace {
                     .min_w_0()
                     .flex()
                     .items_center()
+                    // The slider is one stop: the arrows, Page Up, Page Down,
+                    // Home and End move it.
+                    .id("opacity-slider")
+                    .track_focus(&stop(OPACITY, cx).tab_stop(true))
                     .child(self.slider_el(crate::slider::Which::Opacity, true, cx)),
             )
             .child(

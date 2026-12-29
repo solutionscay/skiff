@@ -15,9 +15,9 @@ use gpui::{
 use skiff_core::project::Project;
 
 use crate::{
-    Menu, Workspace,
+    Menu, Workspace, icons,
     inputs::Look,
-    icons,
+    prompt::{stop, stop_with_keys},
     ui::{Act, Entry, Item, item},
 };
 
@@ -57,6 +57,15 @@ pub struct Editing {
     pub fleets: Vec<String>,
     pub projects: Vec<String>,
     pub error: Option<String>,
+}
+
+/// The stop of the Select all box, and the first part of a Remove button's.
+const BOX_ALL: &str = "ws-all";
+const REMOVE: &str = "ws-rm:";
+
+/// The stop of the Remove button of a reference that is not found.
+fn remove_id(fleet: bool, reference: &str) -> String {
+    format!("{REMOVE}{}:{reference}", if fleet { "f" } else { "p" })
 }
 
 /// A box of the dialog: Select all, a fleet by name or a project by folder.
@@ -828,7 +837,8 @@ impl Workspace {
         } else {
             self.workspace_name()
         };
-        self.input_open(NAME, &name);
+        // The name has the keys, selected.
+        self.input_open_selected(NAME, &name);
         self.editing = Some(Editing {
             new,
             fleets: base.fleets,
@@ -854,6 +864,8 @@ impl Workspace {
         let Some(e) = &mut self.editing else { return };
         if name.is_empty() || name.contains(['/', '\\']) {
             e.error = Some("The name is empty.".into());
+            // The name takes the keys for the text.
+            self.input_focus = Some(NAME.to_owned());
             return;
         }
         let dir = match (&self.workspace, e.new) {
@@ -879,6 +891,7 @@ impl Workspace {
             .map(|d| d.path.clone());
         if target.exists() && old.as_ref() != Some(&target) {
             e.error = Some(format!("A workspace named {name} exists."));
+            self.input_focus = Some(NAME.to_owned());
             return;
         }
         let (fleets, projects) = (e.fleets.clone(), e.projects.clone());
@@ -997,8 +1010,15 @@ impl Workspace {
         let loose: Vec<&Project> = self.projects.iter().filter(|p| p.fleet.is_none()).collect();
         let tops = fleets.len() + loose.len();
         let on = fleets.iter().filter(|f| e.fleets.contains(f)).count()
-            + loose.iter().filter(|p| e.projects.contains(&folder(p))).count();
-        let some = on > 0 || self.projects.iter().any(|p| e.projects.contains(&folder(p)));
+            + loose
+                .iter()
+                .filter(|p| e.projects.contains(&folder(p)))
+                .count();
+        let some = on > 0
+            || self
+                .projects
+                .iter()
+                .any(|p| e.projects.contains(&folder(p)));
         if tops > 0 && on == tops {
             CheckboxState::Checked
         } else if some {
@@ -1035,8 +1055,119 @@ impl Workspace {
         }
     }
 
+    /// The boxes that can change, in the dialog's order: Select all, the
+    /// projects in no fleet, then each fleet and its projects that it does
+    /// not cover.
+    fn editing_boxes(&self) -> Vec<String> {
+        let Some(e) = &self.editing else {
+            return Vec::new();
+        };
+        if self.projects.is_empty() {
+            return Vec::new();
+        }
+        let mut ids = vec![BOX_ALL.to_owned()];
+        ids.extend(
+            self.projects
+                .iter()
+                .filter(|p| p.fleet.is_none())
+                .map(|p| format!("ws-p:{}", p.name)),
+        );
+        for f in self.editing_fleets() {
+            ids.push(format!("ws-f:{f}"));
+            if !e.fleets.contains(&f) {
+                ids.extend(
+                    self.projects
+                        .iter()
+                        .filter(|p| p.fleet.as_ref() == Some(&f))
+                        .map(|p| format!("ws-p:{}", p.name)),
+                );
+            }
+        }
+        ids
+    }
+
+    /// Up and Down step through the boxes that can change, from a box.
+    /// False: no box has the keys.
+    pub(crate) fn editing_step(
+        &mut self,
+        back: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let boxes = self.editing_boxes();
+        let Some(now) = stop_with_keys(window).and_then(|n| boxes.iter().position(|b| *b == n))
+        else {
+            return false;
+        };
+        let n = boxes.len();
+        let next = if back {
+            (now + n - 1) % n
+        } else {
+            (now + 1) % n
+        };
+        stop(&boxes[next], cx).focus(window, cx);
+        true
+    }
+
+    /// The references that are not found and that the dialog still holds.
+    fn editing_lost(&self) -> Vec<(bool, String, String)> {
+        let Some(e) = self.editing.as_ref().filter(|e| !e.new) else {
+            return Vec::new();
+        };
+        self.workspace_missing()
+            .into_iter()
+            .filter(|(fleet, reference, _)| {
+                if *fleet {
+                    e.fleets.contains(reference)
+                } else {
+                    e.projects.contains(reference)
+                }
+            })
+            .collect()
+    }
+
+    /// Remove takes a reference out. The keys go to the next row's Remove,
+    /// else to the one before, else to Done.
+    fn editing_remove(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let ids: Vec<(String, bool, String)> = self
+            .editing_lost()
+            .into_iter()
+            .map(|(fleet, reference, _)| (remove_id(fleet, &reference), fleet, reference))
+            .collect();
+        let Some(at) = ids.iter().position(|(x, ..)| x == id) else {
+            return;
+        };
+        let (_, fleet, gone) = &ids[at];
+        if let Some(e) = &mut self.editing {
+            let list = if *fleet {
+                &mut e.fleets
+            } else {
+                &mut e.projects
+            };
+            list.retain(|x| x != gone);
+        }
+        let next = ids
+            .get(at + 1)
+            .or_else(|| at.checked_sub(1).and_then(|i| ids.get(i)))
+            .map_or(crate::prompt::ACT, |(x, ..)| x.as_str());
+        stop(next, cx).focus(window, cx);
+    }
+
+    /// Enter in the dialog: the name and Done run it. A Remove button takes
+    /// its own Enter. A box does nothing with it.
+    pub(crate) fn editing_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match stop_with_keys(window) {
+            Some(id) if id.starts_with(REMOVE) => self.editing_remove(&id, window, cx),
+            Some(id) if id == crate::prompt::ACT => self.submit_editing(),
+            Some(_) => {}
+            None if self.input_focused(NAME) => self.submit_editing(),
+            None => {}
+        }
+    }
+
     /// `.ws-check`: one box and its name, on the Kit's checkbox. A box that
-    /// is `off` shows its state and takes no press.
+    /// is `off` shows its state and takes no press and no keys.
+    #[allow(clippy::too_many_arguments)]
     fn editing_check(
         &self,
         id: String,
@@ -1045,14 +1176,18 @@ impl Workspace {
         off: bool,
         nested: bool,
         target: Check,
+        window: &Window,
         cx: &Context<Self>,
     ) -> Checkbox {
         let t = self.tokens;
         let view = cx.entity();
+        let keys = stop(&id, cx);
+        // The box with the keys shows a line after keyboard use.
+        let ring = keys.is_focused(window) && window.last_input_was_keyboard();
         Checkbox::new(SharedString::from(id))
             .state(state)
             .disabled(off)
-            .tab_stop(false)
+            .track_focus(&keys)
             .accessibility_label(label.clone())
             .h(px(28.))
             .flex_none()
@@ -1063,7 +1198,9 @@ impl Workspace {
             .pr(px(20.))
             .text_size(px(13.))
             .text_color(rgb(t.text_2))
-            .when(!off, |d| d.cursor_pointer().hover(|s| s.bg(rgb(t.bg_raised))))
+            .when(!off, |d| {
+                d.cursor_pointer().hover(|s| s.bg(rgb(t.bg_raised)))
+            })
             .on_change(move |_, _, _, cx| {
                 view.update(cx, |this, cx| {
                     this.check_editing(&target);
@@ -1081,10 +1218,11 @@ impl Workspace {
                     .justify_center()
                     .rounded(px(4.))
                     .border_1()
-                    .border_color(rgb(t.rule_strong))
+                    .border_color(rgb(if ring { t.text } else { t.rule_strong }))
                     .styles(|s| {
-                        s.checked(|s| s.bg(rgb(t.working)).border_color(rgb(t.working)))
-                            .indeterminate(|s| s.bg(rgb(t.working)).border_color(rgb(t.working)))
+                        let edge = if ring { t.text } else { t.working };
+                        s.checked(|s| s.bg(rgb(t.working)).border_color(rgb(edge)))
+                            .indeterminate(|s| s.bg(rgb(t.working)).border_color(rgb(edge)))
                             .disabled(|s| s.opacity(0.5))
                     })
                     .when(state == CheckboxState::Checked, |d| {
@@ -1142,6 +1280,7 @@ impl Workspace {
                     false,
                     false,
                     Check::Project(folder(p)),
+                    window,
                     cx,
                 )
                 .into_any_element(),
@@ -1170,6 +1309,7 @@ impl Workspace {
                     false,
                     false,
                     Check::Fleet(f.clone()),
+                    window,
                     cx,
                 )
                 .into_any_element(),
@@ -1184,6 +1324,7 @@ impl Workspace {
                         whole,
                         true,
                         Check::Project(folder(p)),
+                        window,
                         cx,
                     )
                     .into_any_element(),
@@ -1221,18 +1362,11 @@ impl Workspace {
                             .child("Name"),
                     )
                     .child(
-                        div()
-                            .id("ws-name")
-                            .h(px(32.))
+                        self.field_box("ws-name", NAME)
                             .flex_1()
                             .min_w_0()
                             .my(px(12.))
                             .mr(px(20.))
-                            .px(px(12.))
-                            .flex()
-                            .items_center()
-                            .rounded(px(6.))
-                            .bg(self.field_fill())
                             .child(self.input_el(NAME, look, t.text, "", window, cx)),
                     ),
             );
@@ -1253,12 +1387,13 @@ impl Workspace {
         } else {
             body = body.child(
                 self.editing_check(
-                    "ws-all".into(),
+                    BOX_ALL.into(),
                     "SELECT ALL".into(),
                     self.editing_all(),
                     false,
                     false,
                     Check::All,
+                    window,
                     cx,
                 )
                 .items_end()
@@ -1272,25 +1407,13 @@ impl Workspace {
         }
         body = body.children(rows);
         // The references that are not found. Remove takes one out; the others stay in the file.
-        let lost: Vec<(bool, String, String)> = if e.new {
-            Vec::new()
-        } else {
-            self.workspace_missing()
-                .into_iter()
-                .filter(|(fleet, reference, _)| {
-                    if *fleet {
-                        e.fleets.contains(reference)
-                    } else {
-                        e.projects.contains(reference)
-                    }
-                })
-                .collect()
-        };
+        let lost = self.editing_lost();
         if !lost.is_empty() {
             body = body.child(self.editing_sec().child("NOT FOUND"));
             let pressed = crate::tree::rgba_of(t.text, 0.14);
             for (i, (fleet, reference, why)) in lost.into_iter().enumerate() {
-                let gone = reference.clone();
+                let id = remove_id(fleet, &reference);
+                let keys = stop(&id, cx);
                 let view = cx.entity();
                 // `.ws-missing`
                 body = body.child(
@@ -1322,29 +1445,25 @@ impl Workspace {
                         )
                         .child(
                             Button::new(("ws-remove", i))
-                                .focusable(false)
+                                .track_focus(&keys)
                                 .accessibility_label(format!("Remove {reference}"))
                                 .flex_none()
                                 .h(px(24.))
-                                .px(px(10.))
+                                .px(px(9.))
                                 .flex()
                                 .items_center()
                                 .rounded(px(4.))
+                                .border_1()
+                                .border_color(gpui::transparent_black())
+                                .focus_visible(move |s| s.border_color(rgb(t.text_3)))
                                 .bg(t.btn_fill())
                                 .cursor_pointer()
                                 .text_color(rgb(t.text))
                                 .hover(move |s| s.bg(pressed))
                                 .child("Remove")
-                                .on_click(move |_, _, cx| {
+                                .on_click(move |_, window, cx| {
                                     view.update(cx, |this, cx| {
-                                        if let Some(e) = &mut this.editing {
-                                            let list = if fleet {
-                                                &mut e.fleets
-                                            } else {
-                                                &mut e.projects
-                                            };
-                                            list.retain(|x| *x != gone);
-                                        }
+                                        this.editing_remove(&id, window, cx);
                                         cx.notify();
                                     })
                                 }),
@@ -1359,7 +1478,7 @@ impl Workspace {
                 "Edit workspace".into()
             },
             560.,
-            vec![body.into_any_element()],
+            vec![crate::prompt::scrolled("ws.body", body, t).into_any_element()],
             Vec::new(),
             "Done".into(),
             false,
