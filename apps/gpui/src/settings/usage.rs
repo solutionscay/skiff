@@ -1,72 +1,70 @@
 //! Settings › Usage, as `appearance/usagePage.ts` draws it: one band for
 //! each installed agent, in Settings › Agents order, and one row for each
 //! limit its last read returned. Every number is percent used.
-//!
-//! The reads come from the Host service (`agent_usage@1`). This client has
-//! no link to that service: `usage_answer` takes an answer when it has one.
-//! Until then the page shows each agent, and which agents have no usage command.
+use std::time::Duration;
+
 use gpui::{
     AnyElement, Context, FontWeight, IntoElement, ParentElement, Styled, Window, div,
     prelude::FluentBuilder, px, relative, rgb, svg,
 };
+use skiff_client::host::{data, local::HostSelection};
 use skiff_core::project::AgentInfo;
+use skiff_host_api::{AgentUsage, Capability, HostId, UsageRefresh, UsageWindow};
 
 use super::{
+    Tab,
     files::{clock_time, local, now_ms},
-    kit::Col,
+    kit::{Btn, Col},
 };
 use crate::{Workspace, daemon::Command, icons};
-
-/// The agents with a usage reader on a Host, by Settings › Agents id.
-const READERS: [&str; 4] = ["claude", "codex", "gemini", "grok"];
 
 /// Limit, Used, Resets.
 const COLS: [Col; 3] = [Col::W(280.), Col::Grow, Col::W(380.)];
 
 const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
-/// One limit window of a read.
-#[allow(dead_code)]
-pub struct Limit {
-    /// The vendor's group or model name. `None`: the agent's main limit.
-    pub group: Option<String>,
-    /// The window's length: 300 is 5 hours, 10080 a week.
-    pub minutes: u32,
-    /// A credit window, not a request limit.
-    pub credits: bool,
-    /// Percent used, 0 to 100.
-    pub used: u8,
-    /// Unix ms. `None`: the source gives no reset time.
-    pub resets_at: Option<u64>,
-    /// The percent used from which the window is near its limit.
-    pub threshold: u8,
-}
+/// The Host has no agent_usage capability.
+const UNAVAILABLE: &str = "This Host does not offer agent usage. Its Skiff is older than this app, or its skiff-host does not run: use Update Skiff… on that Host in Settings › Hosts.";
 
-/// One agent with a usage reader, as its last read left it.
-#[allow(dead_code)]
-pub struct Read {
-    pub agent: String,
-    pub plan: Option<String>,
-    /// Unix ms of the last read that worked.
-    pub read_at: Option<u64>,
-    pub windows: Vec<Limit>,
-    /// The credit balance, and whether it is unlimited.
-    pub credits: Option<(Option<f64>, bool)>,
-    /// The last read failed: when, and why.
-    pub error: Option<(u64, String)>,
-    /// A read runs now.
-    pub reading: bool,
-}
-
-/// What the page keeps while Settings is open.
 #[derive(Default)]
 pub struct State {
-    /// Each agent with a reader. Empty until the first answer.
-    reads: Vec<Read>,
-    /// The Host answered: an agent that `reads` does not list has no reader there.
-    answered: bool,
-    /// The last ask failed: its error.
+    /// Only an answered snapshot can tell us which agents have no reader.
+    reads: Option<Vec<AgentUsage>>,
+    unavailable: bool,
     error: Option<String>,
+    /// Closing Settings or asking again cancels the previous poll.
+    poll: Option<gpui::Task<()>>,
+}
+
+/// Keep the identity-checked connection for the next snapshot. A missing
+/// service or capability gives the same refusal as the desktop Usage page.
+async fn snapshot(
+    selection: &HostSelection,
+    host: &HostId,
+    plane: &mut Option<data::DataPlane>,
+    refresh: UsageRefresh,
+) -> Result<Option<Vec<AgentUsage>>, String> {
+    if plane.as_ref().is_none_or(|p| p.connection().is_closed()) {
+        *plane = match selection.connect_data(host).await {
+            Ok(link) => Some(link),
+            Err(e) if e.is::<data::DataError>() => return Ok(None),
+            Err(e) => {
+                return Err(match e.downcast::<skiff_host_api::Error>() {
+                    Ok(e) => data::message(e),
+                    Err(e) => e.to_string(),
+                });
+            }
+        };
+    }
+    let Some(link) = plane else { return Ok(None) };
+    let c = link.connection();
+    if c.hello().require(&Capability::agent_usage()).is_err() {
+        return Ok(None);
+    }
+    data::usage_read(&c, refresh)
+        .await
+        .map(Some)
+        .map_err(data::message)
 }
 
 /// The product names. A custom agent keeps its Settings › Agents name.
@@ -106,7 +104,7 @@ fn span_name(minutes: u32) -> String {
 }
 
 /// The Limit column's name, without the group: "Weekly", "Weekly credits".
-fn window_name(w: &Limit) -> String {
+fn window_name(w: &UsageWindow) -> String {
     if w.credits {
         format!("{} credits", span_name(w.minutes))
     } else {
@@ -115,7 +113,7 @@ fn window_name(w: &Limit) -> String {
 }
 
 /// The share of the window that has gone, 0 to 1. `None`: no reset time.
-fn pace(w: &Limit, now: u64) -> Option<f32> {
+fn pace(w: &UsageWindow, now: u64) -> Option<f32> {
     let resets = w.resets_at?;
     if w.minutes == 0 {
         return None;
@@ -160,25 +158,85 @@ fn whole(n: f64) -> String {
 }
 
 impl Workspace {
-    /// The page reads the agents as skiffd lists them now.
-    pub fn open_usage(&mut self, shown: bool, _: &mut Context<Self>) {
+    pub fn open_usage(&mut self, shown: bool, cx: &mut Context<Self>) {
         if shown {
             self.send(Command::Agents(None));
+            self.read_usage(UsageRefresh::Stale, cx);
+        } else {
+            // The navigation count needs only the Host's existing snapshot.
+            self.read_usage(UsageRefresh::None, cx);
         }
     }
 
-    /// An answer of the Host service to a usage read, or why the ask failed.
-    #[allow(dead_code)]
-    pub fn usage_answer(&mut self, answer: Result<Vec<Read>, String>) {
-        let Some(s) = &mut self.settings else { return };
-        match answer {
-            Ok(reads) => {
-                s.usage.reads = reads;
-                s.usage.answered = true;
-                s.usage.error = None;
-            }
-            Err(e) => s.usage.error = Some(e),
+    fn read_usage(&mut self, mut refresh: UsageRefresh, cx: &mut Context<Self>) {
+        if self.remote() {
+            return;
         }
+        let Some(s) = &mut self.settings else { return };
+        let Some(host) = self.connection.identity.clone() else {
+            s.usage = State {
+                unavailable: true,
+                ..Default::default()
+            };
+            return;
+        };
+        let route = self.hosts.generation;
+        let rt = self.rt.clone();
+        let selection = HostSelection::new(
+            skiff_core::state::socket(),
+            skiff_core::config::config_path().with_file_name("local-host-id"),
+        );
+        s.usage.poll = Some(cx.spawn(async move |this, cx| {
+            let mut plane = None;
+            loop {
+                let next = selection.clone();
+                let id = host.clone();
+                let ask = rt.spawn(async move {
+                    let result = snapshot(&next, &id, &mut plane, refresh).await;
+                    (plane, result)
+                });
+                let answer;
+                (plane, answer) = ask.await.unwrap_or_else(|e| (None, Err(e.to_string())));
+                let Ok(Some(delay)) = this.update(cx, |view, cx| {
+                    if view.hosts.generation != route || view.hosts.down || view.remote() {
+                        return None;
+                    }
+                    let s = view.settings.as_mut()?;
+                    let st = &mut s.usage;
+                    match answer {
+                        Ok(reads) => {
+                            st.unavailable = reads.is_none();
+                            st.reads = reads;
+                            st.error = None;
+                        }
+                        Err(e) => {
+                            st.unavailable = false;
+                            st.error = Some(e);
+                        }
+                    }
+                    cx.notify();
+                    let busy = st.reads.iter().flatten().any(|a| a.reading);
+                    (s.tab == Tab::Usage).then_some(if busy { 1 } else { 10 })
+                }) else {
+                    break;
+                };
+                cx.background_executor()
+                    .timer(Duration::from_secs(delay))
+                    .await;
+                if !matches!(
+                    this.update(cx, |v, _| {
+                        v.hosts.generation == route
+                            && !v.hosts.down
+                            && !v.remote()
+                            && v.settings.as_ref().is_some_and(|s| s.tab == Tab::Usage)
+                    }),
+                    Ok(true)
+                ) {
+                    break;
+                }
+                refresh = UsageRefresh::None;
+            }
+        }));
     }
 
     /// The page has no field.
@@ -187,16 +245,14 @@ impl Workspace {
     /// The page has no picker.
     pub fn pick_usage(&mut self, _key: &str, _value: &str, _cx: &mut Context<Self>) {}
 
-    /// The agent has a usage reader: the Host's answer says so, else the list of readers.
-    fn usage_reader(&self, id: &str) -> bool {
-        match self.settings.as_ref().map(|s| &s.usage) {
-            Some(st) if st.answered => st.reads.iter().any(|r| r.agent == id),
-            _ => READERS.contains(&id),
-        }
-    }
-
     /// The count on the page's tab: "4 of 6", agents with a reader of installed agents.
     pub fn count_usage(&self) -> String {
+        if self.remote() {
+            return String::new();
+        }
+        let Some(reads) = self.settings.as_ref().and_then(|s| s.usage.reads.as_ref()) else {
+            return String::new();
+        };
         let agents = self.agents.as_deref().unwrap_or_default();
         let shown = agents.iter().filter(|a| a.installed).count();
         if shown == 0 {
@@ -204,7 +260,7 @@ impl Workspace {
         }
         let on = agents
             .iter()
-            .filter(|a| a.installed && self.usage_reader(&a.id))
+            .filter(|a| a.installed && reads.iter().any(|r| r.agent == a.id))
             .count();
         format!("{on} of {shown}")
     }
@@ -279,7 +335,7 @@ impl Workspace {
     }
 
     /// Limit · Used · Resets. A window whose reset time has passed shows no number.
-    fn usage_window(&self, w: &Limit, now: u64) -> AnyElement {
+    fn usage_window(&self, w: &UsageWindow, now: u64) -> AnyElement {
         let t = self.tokens;
         let name = div()
             .min_w_0()
@@ -393,11 +449,11 @@ impl Workspace {
         } else {
             product_name(&a.id)
         };
-        let st = self.settings.as_ref().map(|s| &s.usage);
-        let Some(u) = st.and_then(|st| st.reads.iter().find(|r| r.agent == a.id)) else {
+        let reads = self.settings.as_ref().and_then(|s| s.usage.reads.as_ref());
+        let Some(u) = reads.and_then(|list| list.iter().find(|r| r.agent == a.id)) else {
             // No reader: the note. A reader with no answer yet: the band alone.
             let band = self.usage_band(a, name, String::new());
-            return if self.usage_reader(&a.id) {
+            return if reads.is_none() {
                 vec![band]
             } else {
                 vec![
@@ -415,8 +471,12 @@ impl Workspace {
             .collect::<Vec<_>>()
             .join(" · ");
         let mut rows = vec![self.usage_band(a, name, right)];
-        if let Some((at, message)) = &u.error {
-            rows.push(self.set_error(&format!("Read failed at {}: {message}", clock_time(*at))));
+        if let Some(error) = &u.error {
+            rows.push(self.set_error(&format!(
+                "Read failed at {}: {}",
+                clock_time(error.at),
+                error.message
+            )));
         }
         if u.read_at.is_none() {
             if u.reading {
@@ -426,11 +486,11 @@ impl Workspace {
             rows.push(self.usage_note("No limits in the last read.".to_owned()));
         }
         rows.extend(u.windows.iter().map(|w| self.usage_window(w, now)));
-        if let Some((balance, unlimited)) = &u.credits {
-            let value = if *unlimited {
+        if let Some(credits) = &u.credits {
+            let value = if credits.unlimited {
                 "Unlimited".to_owned()
             } else {
-                whole(balance.unwrap_or(0.))
+                whole(credits.balance.unwrap_or(0.))
             };
             rows.push(
                 self.set_row(
@@ -456,7 +516,20 @@ impl Workspace {
 
     /// The page: its head, the column heads, then each installed agent.
     pub fn page_usage(&self, _window: &Window, cx: &Context<Self>) -> Vec<AnyElement> {
-        let mut rows = vec![self.set_head("Usage", Vec::new(), cx)];
+        let read = self.set_btn(
+            "usage-read",
+            "Read now",
+            Btn::Std,
+            Some(Self::press(cx, |this, _, _, cx| {
+                this.read_usage(UsageRefresh::All, cx);
+            })),
+            cx,
+        );
+        let mut rows = vec![self.set_head("Usage", vec![read.into_any_element()], cx)];
+        if self.settings.as_ref().is_some_and(|s| s.usage.unavailable) {
+            rows.push(self.set_note(UNAVAILABLE));
+            return rows;
+        }
         if let Some(e) = self
             .settings
             .as_ref()
