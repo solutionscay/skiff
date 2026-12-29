@@ -14,7 +14,7 @@ use crate::{
 };
 use gpui::{
     AnyElement, ClipboardItem, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, base::Button, div, px, rgb,
+    Styled, base::Button, div, px, rgb,
 };
 use skiff_core::protocol::EchoTimes;
 

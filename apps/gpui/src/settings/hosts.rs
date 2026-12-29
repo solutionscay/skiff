@@ -427,7 +427,7 @@ impl Workspace {
                     SharedString::from(format!("host-update:{id}")),
                     tr("hosts.updateShort"),
                     Btn::Std,
-                    Some(Self::press(cx, move |this, e, _, cx| {
+                    Some(Self::press(cx, move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.host_check_update(update.clone(), false, cx);
                     })),

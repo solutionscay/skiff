@@ -67,7 +67,7 @@ pub struct Attempt {
     wait: Duration,
     task: Option<tokio::task::AbortHandle>,
     /// The count of this try: the answer of an older one is dropped.
-    n: u64,
+    pub(crate) n: u64,
     /// The Host answered with this identity, which is not its pin.
     pub received: Option<HostId>,
     tried: Option<KnownHost>,

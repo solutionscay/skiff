@@ -8,7 +8,7 @@ use crate::{
 };
 use gpui::{
     Anchor, AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, StatefulInteractiveElement, Styled,
+    ParentElement, Styled,
     base::{Button, Popup},
     div, px, rgb,
 };
