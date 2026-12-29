@@ -13,10 +13,10 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, Bounds, ClickEvent, ClipboardItem, Context, FontWeight, InteractiveElement,
-    IntoElement, Modifiers, ObjectFit, ParentElement, Pixels, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, Window, base::Button, canvas, div, img, point,
-    prelude::FluentBuilder, px, rgb, svg,
+    AnyElement, Bounds, ClickEvent, ClipboardItem, Context, FontWeight, HighlightStyle, Hsla,
+    InteractiveElement, IntoElement, Modifiers, ObjectFit, ParentElement, Pixels, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, StyledImage, StyledText, Window,
+    base::Button, canvas, div, img, point, prelude::FluentBuilder, px, rgb, svg,
 };
 use skiff_client::cache::{self, Image, Who};
 use skiff_core::{
@@ -57,6 +57,14 @@ const LIMIT_COLS: [Col; 3] = [Col::W(200.), Col::Grow, Col::W(380.)];
 /// The width of the Settings page list, and the least width of a tile.
 const NAV_W: f32 = 284.;
 const TILE_W: f32 = 208.;
+
+/// `.img-pic`: the picture cell is 160px high with its 1px rule. `.img-pic img`
+/// keeps 8px over and under the picture and 12px at its sides.
+const PIC_H: f32 = 160.;
+const PIC_GAP_Y: f32 = 8.;
+const PIC_GAP_X: f32 = 12.;
+/// The height the picture has: the cell less its rule and the room over and under.
+const PIC_ROOM: f32 = PIC_H - 1. - 2. * PIC_GAP_Y;
 
 /// What the page keeps while Settings is open.
 #[derive(Default)]
@@ -211,6 +219,47 @@ fn fold(text: &str) -> String {
 /// The query's words, folded.
 fn query_words(query: &str) -> Vec<String> {
     fold(query).split_whitespace().map(str::to_owned).collect()
+}
+
+/// `marked`: the text, with each part that matches a word of the query in
+/// weight 600 and `color`.
+fn marked(text: &str, words: &[String], color: Hsla) -> StyledText {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let folded: Vec<char> = chars.iter().map(|&(_, c)| fold_char(c)).collect();
+    let mut on = vec![false; chars.len()];
+    for word in words {
+        let word: Vec<char> = word.chars().collect();
+        if word.is_empty() || word.len() > folded.len() {
+            continue;
+        }
+        for at in 0..=folded.len() - word.len() {
+            if folded[at..at + word.len()] == word[..] {
+                on[at..at + word.len()].fill(true);
+            }
+        }
+    }
+    // The byte where character `n` starts.
+    let byte = |n: usize| chars.get(n).map_or(text.len(), |&(b, _)| b);
+    let mut runs = Vec::new();
+    let mut n = 0;
+    while n < on.len() {
+        let mut end = n;
+        while end < on.len() && on[end] == on[n] {
+            end += 1;
+        }
+        if on[n] {
+            runs.push((
+                byte(n)..byte(end),
+                HighlightStyle {
+                    color: Some(color),
+                    font_weight: Some(FontWeight::SEMIBOLD),
+                    ..Default::default()
+                },
+            ));
+        }
+        n = end;
+    }
+    StyledText::new(text.to_owned()).with_highlights(runs)
 }
 
 /// An image, as the cache keeps it: not in `files/`.
@@ -1085,21 +1134,33 @@ impl Workspace {
     }
 
     /// `.img-tile`: the picture, then the name and time over the session and size.
-    fn files_tile(&self, i: &Image, on: bool, cur: bool, cx: &Context<Self>) -> AnyElement {
+    fn files_tile(
+        &self,
+        i: &Image,
+        words: &[String],
+        on: bool,
+        cur: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let t = self.tokens;
+        let lit = Hsla::from(rgb(t.text));
         let path = i.path.clone();
         let pick = self.images.is_some();
         let spot = self.images.as_ref().map(|d| d.files.spot.clone());
         let picture = if is_image(i) {
+            // The picture has a fixed height: a percent height does not hold a
+            // tall picture, which then takes the height of its own shape.
             div()
                 .absolute()
-                .top(px(8.))
-                .bottom(px(8.))
-                .left(px(12.))
-                .right(px(12.))
+                .top(px(PIC_GAP_Y))
+                .left(px(PIC_GAP_X))
+                .right(px(PIC_GAP_X))
+                .h(px(PIC_ROOM))
+                .overflow_hidden()
                 .child(
                     img(PathBuf::from(&i.path))
-                        .size_full()
+                        .w_full()
+                        .h(px(PIC_ROOM))
                         .object_fit(ObjectFit::Contain),
                 )
         } else {
@@ -1142,7 +1203,6 @@ impl Workspace {
             .as_deref()
             .and_then(|name| self.projects.iter().find(|p| p.name == name));
         let who = div()
-            .flex_1()
             .min_w_0()
             .flex()
             .items_center()
@@ -1158,56 +1218,61 @@ impl Workspace {
                             .font_weight(FontWeight::BOLD)
                             .text_color(rgb(self.project_color(Some(p))))
                             .when(ended, |d| d.opacity(0.6))
-                            .child(p.short.clone()),
+                            .child(marked(&p.short, words, lit)),
                     )
                 })
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .child(i.entry.title.clone().unwrap_or_default()),
-                )
+                .child(div().min_w_0().truncate().child(marked(
+                    i.entry.title.as_deref().unwrap_or_default(),
+                    words,
+                    lit,
+                )))
             });
-        let small = |text: String| {
+        let small = |text: String, line: f32| {
             div()
-                .flex_none()
+                .h(px(line))
+                .flex()
+                .items_center()
                 .font_family("JetBrains Mono")
                 .text_size(px(11.))
+                .line_height(px(line))
                 .text_color(rgb(t.text_dim))
+                .whitespace_nowrap()
                 .child(text)
         };
+        // `.img-cap`: two columns. The name and the session have the room
+        // that the time and the size leave. The size ends at the right edge.
         let caption = div()
             .h(px(40.))
             .flex_none()
             .flex()
-            .flex_col()
-            .justify_center()
+            .items_center()
+            .gap(px(8.))
             .px(px(12.))
+            .overflow_hidden()
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .line_height(px(17.))
+                    .flex_col()
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
+                            .h(px(17.))
                             .truncate()
                             .text_size(px(13.))
+                            .line_height(px(17.))
                             .text_color(rgb(t.text))
-                            .child(shown_name(i)),
+                            .child(marked(&shown_name(i), words, lit)),
                     )
-                    .child(small(compact_when(i.entry.at))),
+                    .child(who.h(px(14.)).line_height(px(14.))),
             )
             .child(
                 div()
+                    .flex_none()
                     .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .line_height(px(14.))
-                    .child(who)
-                    .child(small(size_text(i.size))),
+                    .flex_col()
+                    .child(small(compact_when(i.entry.at), 17.))
+                    .child(small(size_text(i.size), 14.).justify_end()),
             );
         div()
             .id(SharedString::from(format!("file:{}", i.path)))
@@ -1215,6 +1280,7 @@ impl Workspace {
             .min_w_0()
             .flex()
             .flex_col()
+            .overflow_hidden()
             .border_r_1()
             .border_b_1()
             .border_color(rgb(t.rule))
@@ -1229,8 +1295,9 @@ impl Workspace {
             .child(
                 div()
                     .relative()
-                    .h(px(160.))
+                    .h(px(PIC_H))
                     .flex_none()
+                    .overflow_hidden()
                     .bg(rgb(if on {
                         mix(t.bg_deep, t.sel_bar, 0.08)
                     } else {
@@ -1306,13 +1373,14 @@ impl Workspace {
     /// `.img-grid`: as many columns of 208px or more as the page holds.
     fn files_grid(&self, part: &[&Image], cols: u16, now: &str, cx: &Context<Self>) -> AnyElement {
         let sel = self.gallery().map(|st| &st.sel);
+        let words = query_words(self.input_text(self.gallery_search()));
         div()
             .grid()
             .grid_cols(cols)
             .flex_none()
             .children(part.iter().map(|i| {
                 let on = sel.is_some_and(|s| s.contains(&i.path));
-                self.files_tile(i, on, i.path == now, cx)
+                self.files_tile(i, &words, on, i.path == now, cx)
             }))
             .into_any_element()
     }
