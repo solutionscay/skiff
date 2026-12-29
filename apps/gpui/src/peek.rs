@@ -1159,6 +1159,9 @@ impl Workspace {
                         this.tools[i].fit_grid(grid, owner, &this.connection.commands);
                         let typing = this.focused_terminal(&id);
                         this.tools[i].paint(typing, &face, &colors, window, cx);
+                        if this.keys == Keys::Peek && !this.marked.is_empty() {
+                            this.tools[i].paint_preedit(this.marked.clone(), face, &colors, window, cx);
+                        }
                     });
                 },
             )

@@ -648,33 +648,8 @@ impl Workspace {
                     screen.glass = glass;
                     screen.paint(typing, &face, &colors, window, cx);
                     this.latency.drawn(route, &surface_id);
-                    if active && !this.marked.is_empty() {
-                        let text = this.marked.clone();
-                        let run = TextRun {
-                            len: text.len(),
-                            font: face,
-                            color: rgb(colors.bg).into(),
-                            background_color: Some(rgb(colors.fg).into()),
-                            underline: None,
-                            strikethrough: None,
-                        };
-                        let line = window.text_system().shape_line(
-                            text.into(),
-                            px(this.screens[i].px),
-                            &[run],
-                            None,
-                        );
-                        let origin = this.screens[i].caret.origin;
-                        let height = px(this.screens[i].line());
-                        let _ = line.paint_background(
-                            origin,
-                            height,
-                            gpui::TextAlign::Left,
-                            None,
-                            window,
-                            cx,
-                        );
-                        let _ = line.paint(origin, height, gpui::TextAlign::Left, None, window, cx);
+                    if active && !this.marked.is_empty() && this.keys != Keys::Peek {
+                        this.screens[i].paint_preedit(this.marked.clone(), face, &colors, window, cx);
                     }
                 });
             },

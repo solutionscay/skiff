@@ -506,6 +506,36 @@ impl Screen {
         self.line_height
     }
 
+    pub(crate) fn paint_preedit(
+        &self,
+        text: String,
+        face: Font,
+        colors: &TermColors,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let run = TextRun {
+            len: text.len(),
+            font: face,
+            color: rgb(colors.bg).into(),
+            background_color: Some(rgb(colors.fg).into()),
+            underline: None,
+            strikethrough: None,
+        };
+        let line = window.text_system().shape_line(text.into(), px(self.px), &[run], None);
+        let origin = self.caret.origin;
+        let height = px(self.line());
+        let _ = line.paint_background(
+            origin,
+            height,
+            gpui::TextAlign::Left,
+            None,
+            window,
+            cx,
+        );
+        let _ = line.paint(origin, height, gpui::TextAlign::Left, None, window, cx);
+    }
+
     pub fn hit(&self, pos: Point<Pixels>) -> (CellPoint, Side) {
         let width = self.cell;
         let p = pos - self.bounds.origin;
