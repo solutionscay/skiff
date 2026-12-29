@@ -394,6 +394,45 @@ struct Run {
     points: Vec<Pt>,
 }
 
+impl Run {
+    /// Match observations to logged spans within skiffd's write delay. A
+    /// late observation of a closed wait must not start another wait.
+    fn merge_seen(&mut self, obs: &[Pt]) {
+        const WINDOW: f64 = 5. * SEC;
+        let log = &self.points;
+        let mut extra = Vec::new();
+        let mut keep_end = false;
+        for (i, p) in obs.iter().enumerate() {
+            if p.state.is_none() {
+                self.end.get_or_insert(p.at);
+                break;
+            }
+            let lo = p.at - WINDOW;
+            let first = log.partition_point(|q| q.at <= lo).saturating_sub(1);
+            let current = log.last().filter(|q| i + 1 == obs.len() && !same(q, p));
+            let known = current.is_none()
+                && (first..log.len())
+                    .take_while(|&j| log[j].at <= p.at + WINDOW)
+                    .any(|j| log.get(j + 1).unwrap_or(&log[j]).at >= lo && same(&log[j], p));
+            // Keep the transition that ends an unlogged span, even if
+            // the log already has the same state on either side of it.
+            if !known || keep_end {
+                let mut point = p.clone();
+                if let Some(last) = current {
+                    point.at = point.at.max(last.at);
+                }
+                extra.push(point);
+            }
+            keep_end = !known;
+        }
+        if !extra.is_empty() {
+            self.points.extend(extra);
+            self.points.sort_by(|a, b| a.at.total_cmp(&b.at));
+            self.points.dedup_by(|a, b| same(a, b));
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum LaneKind {
     Admiral,
@@ -419,10 +458,31 @@ pub struct Lane {
     icon: &'static str,
     runs: Vec<Run>,
     /// The session that runs on the lane now.
-    live: Option<String>,
+    live: Option<(String, SessionState)>,
     /// The scope has a Skipper in the data, so the head shows a face.
     face: bool,
     tasked: bool,
+}
+
+impl Lane {
+    /// A restart bounds an earlier run whose exit has not reached the log.
+    /// Keep explicit exit times and any run still in the live inventory.
+    fn add_skipper_run(&mut self, run: Run, live: Option<&SessionInfo>) {
+        if self.live.is_none()
+            && let Some(previous) = self.runs.last_mut()
+            && previous.points.last().is_none_or(|p| p.at <= run.start)
+        {
+            previous.end.get_or_insert(run.start);
+        }
+        if let Some(s) = live.filter(|s| s.state != SessionState::Done) {
+            self.live = Some((s.id.clone(), s.state));
+        }
+        self.runs.push(run);
+    }
+
+    fn live_id(&self) -> Option<&str> {
+        self.live.as_ref().map(|(id, _)| id.as_str())
+    }
 }
 
 /// One session of the log.
@@ -1314,33 +1374,7 @@ impl Workspace {
             let Some(obs) = rec.seen.get(&info.run.key) else {
                 continue;
             };
-            let last_log = info
-                .run
-                .points
-                .last()
-                .map(|p| p.at)
-                .unwrap_or(f64::NEG_INFINITY);
-            for p in obs {
-                if p.state.is_none() {
-                    info.run.end.get_or_insert(p.at);
-                    break;
-                }
-                if p.at > last_log + 5. * SEC || !has_log {
-                    if info.run.points.last().is_none_or(|l| !same(l, p)) {
-                        info.run.points.push(p.clone());
-                    }
-                }
-            }
-            // The latest state the view saw is the session's now.
-            if let Some(p) = obs.last().filter(|p| p.state.is_some())
-                && info.run.points.last().is_none_or(|l| !same(l, p))
-            {
-                info.run.points.push(Pt {
-                    at: p.at.max(last_log),
-                    ..p.clone()
-                });
-            }
-            info.run.points.sort_by(|a, b| a.at.total_cmp(&b.at));
+            info.run.merge_seen(obs);
         }
 
         let groups = self.recorder_groups();
@@ -1401,10 +1435,7 @@ impl Workspace {
                 }
                 let l = &mut lanes[i];
                 l.face = true;
-                if let Some(s) = live.filter(|s| s.state != SessionState::Done) {
-                    l.live = Some(s.id.clone());
-                }
-                l.runs.push(info.run);
+                l.add_skipper_run(info.run, live);
                 continue;
             }
             let task = rows
@@ -1482,7 +1513,7 @@ impl Workspace {
                 agent: live.map(|s| icons::agent_kind(s).to_owned()).or(info.agent),
                 live: live
                     .filter(|s| s.state != SessionState::Done)
-                    .map(|s| s.id.clone()),
+                    .map(|s| (s.id.clone(), s.state)),
                 runs: vec![info.run],
                 tasked: task.is_some(),
                 face: false,
@@ -1720,8 +1751,7 @@ impl Workspace {
             .lanes
             .iter()
             .filter(|l| {
-                l.live
-                    .as_deref()
+                l.live_id()
                     .and_then(|id| self.find(id))
                     .is_some_and(|i| self.screens[i].info.state == SessionState::Waiting)
             })
@@ -1737,7 +1767,7 @@ impl Workspace {
             stops: rec.stops.iter().map(|(k, lane)| (k.clone(), place(lane))).collect(),
             lit: rec.lit.clone(),
             focus: focus.and_then(|id| {
-                rec.lanes.iter().find(|l| l.live.as_deref() == Some(id.as_str())).map(|l| l.key.clone())
+                rec.lanes.iter().find(|l| l.live_id() == Some(id.as_str())).map(|l| l.key.clone())
             }),
             waits,
             columns: rec.columns.clone(),
@@ -1758,7 +1788,7 @@ impl Workspace {
                 l.name,
                 l.agent.as_deref().unwrap_or_default(),
                 id,
-                l.live.as_deref().unwrap_or_default()
+                l.live_id().unwrap_or_default()
             ),
         )
     }
@@ -1996,8 +2026,7 @@ impl Workspace {
             let worker = l.kind == LaneKind::Worker;
             let lit = rec.lit.as_deref() == Some(l.key.as_str());
             let live = l
-                .live
-                .as_deref()
+                .live_id()
                 .and_then(|id| self.find(id))
                 .map(|i| &self.screens[i].info);
             let band = live.is_some_and(|s| s.state == SessionState::Waiting);
@@ -2807,4 +2836,33 @@ impl Workspace {
             )
             .into_any_element()
     }
+}
+
+#[test]
+fn observed_idle_ends_a_wait_before_the_log_catches_up() {
+    let point = |at, state| Pt {
+        at,
+        state: Some(state),
+        cause: None,
+        kind: None,
+        msg: None,
+    };
+    let mut run = Run {
+        key: "agent@0".into(),
+        generation: 0.,
+        id: "agent".into(),
+        start: 0.,
+        end: None,
+        lost: false,
+        points: vec![point(0., St::Waiting)],
+    };
+    let seen = [point(SEC, St::Idle), point(3. * MIN, St::Working)];
+    run.merge_seen(&seen);
+    assert_eq!(run.points, [point(0., St::Waiting), seen[0].clone(), seen[1].clone()]);
+
+    // The log now holds the exact end. A late look must not reopen the wait.
+    let logged = vec![point(0., St::Waiting), point(3. * MIN, St::Idle)];
+    run.points = logged.clone();
+    run.merge_seen(&[point(3. * MIN + SEC, St::Waiting), point(3. * MIN + 2. * SEC, St::Idle)]);
+    assert_eq!(run.points, logged);
 }

@@ -677,7 +677,8 @@ impl Workspace {
                 .lanes
                 .iter()
                 .find(|l| l.key == key)
-                .and_then(|l| l.live.clone())
+                .and_then(Lane::live_id)
+                .map(str::to_owned)
                 .filter(|id| {
                     self.find(id)
                         .is_some_and(|i| self.screens[i].info.state != SessionState::Done)
@@ -825,9 +826,12 @@ impl Recorder {
         let least = (b - a) / f64::from(f32::from(self.time.get().size.width)).max(1.);
         for l in &all {
             let sum = sums.entry(l.group.clone()).or_default();
-            let mut busy = sends.contains(l.key.as_str());
-            let mut needs = false;
-            let mut work = false;
+            // A Skipper lane can contain several runs. Only its live
+            // session and open tasks contribute to the current counts.
+            let state = l.live.as_ref().map(|(_, state)| *state);
+            let mut needs = state == Some(SessionState::Waiting);
+            let mut work = state == Some(SessionState::Working);
+            let mut busy = needs || work || sends.contains(l.key.as_str());
             // The waits of the session and the blocked time of its tasks, as one set of spans.
             let mut waits: Vec<(f64, f64)> = Vec::new();
             level.fill(0);
@@ -848,11 +852,6 @@ impl Recorder {
                         if wait {
                             waits.push((p.at.max(r.start).max(a), end.min(b)))
                         }
-                    }
-                    if r.end.is_none() && i + 1 == r.points.len() && l.live.is_some() {
-                        busy = true;
-                        needs |= wait;
-                        work |= !wait;
                     }
                     let lo = ((p.at - first) / self.slice).floor() as usize;
                     let hi = ((end - first) / self.slice).ceil() as usize;

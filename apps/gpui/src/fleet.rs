@@ -756,7 +756,7 @@ impl Workspace {
 
     pub(crate) fn watch_items(&self, i: usize) -> Vec<Entry> {
         let s = &self.screens[i].info;
-        let restart = s.watch.as_ref().is_some_and(|w| w.failure.is_some());
+        let restart = s.watch.as_ref().is_some_and(crate::side::watcher_error);
         if self.remote() || !(restart || s.coordinator && s.watch.is_none()) {
             return vec![];
         }
@@ -793,7 +793,7 @@ impl Workspace {
             return;
         };
         let s = &self.screens[i].info;
-        if restart && !s.watch.as_ref().is_some_and(|w| w.failure.is_some()) {
+        if restart && !s.watch.as_ref().is_some_and(crate::side::watcher_error) {
             self.error = Some(i18n::tr("gpui.watcherRecovered").into());
             return;
         }

@@ -831,14 +831,14 @@ impl Workspace {
     }
 
     /// A Skipper's watcher failed, as its tree row shows it in red: a
-    /// registered watcher reports a failure, or Admiral has had no watcher
+    /// registered watcher failed to deliver or read, or Admiral has had no watcher
     /// for the tree's 5 s of grace.
     fn watch_failed(&self, s: &SessionInfo) -> bool {
         if s.state == SessionState::Done {
             return false;
         }
         match &s.watch {
-            Some(w) => w.failure.is_some(),
+            Some(w) => crate::side::watcher_error(w),
             None => {
                 s.coordinator
                     && self.admiral_seen.as_ref().is_some_and(|(id, seen)| {

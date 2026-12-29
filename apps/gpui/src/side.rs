@@ -13,7 +13,7 @@ use gpui::{
 };
 use skiff_core::{
     project::AgentInfo,
-    session::{SessionInfo, SessionState},
+    session::{SessionInfo, SessionState, WatchInfo},
 };
 
 use crate::{
@@ -31,6 +31,11 @@ pub(crate) mod skippers;
 
 const WATCH_GRACE: Duration = Duration::from_secs(5);
 const WATCH: u32 = 0x3fd0b4; // --watch
+
+/// A held line waits for the pane to accept input. Restarting the watcher cannot clear it.
+pub(crate) fn watcher_error(w: &WatchInfo) -> bool {
+    w.failure.as_ref().is_some_and(|f| f.kind != "held")
+}
 
 /// Host rows already carry their bucket and socket classification. No Host path is local.
 pub(super) fn host_task(r: skiff_host_api::HostLedgerRow) -> skiff_client::ledger::Row {
@@ -344,7 +349,7 @@ impl Workspace {
             None => self.start_line(),
         };
         let icon_color = match s.and_then(|s| s.watch.as_ref()) {
-            Some(w) if w.failure.is_some() => t.error,
+            Some(w) if watcher_error(w) => t.error,
             Some(_) => WATCH,
             None if who == Crew::Admiral
                 && s.is_some()
