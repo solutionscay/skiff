@@ -443,7 +443,16 @@ impl Workspace {
                     .child(n.to_string())
             });
         self.selection_cursor(row, current)
-            .when(ringed, |d| d.border_t_1())
+            .when(ringed && !self.hosts.down, |d| d.border_t_1())
+            .when(ringed && self.hosts.down, |d| {
+                d.relative().child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .border_1()
+                        .border_color(rgb(t.text_3)),
+                )
+            })
             // A face with no session, or with a done one, does not move.
             .child(self.face_as(scope, face, Life::of_session(s.map(|s| s.state))))
             .child(

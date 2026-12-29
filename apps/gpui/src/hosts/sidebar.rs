@@ -63,7 +63,8 @@ impl Workspace {
                             view.current = current;
                             view.active = active;
                         }
-                        if !view.hosts.down {
+                        // The tree keeps its visible rows in order through a disconnect.
+                        if !view.hosts.down || !view.skippers_view {
                             view.hosts
                                 .navigation
                                 .extend(view.rows.borrow().iter().cloned().map(|key| (route, key)));

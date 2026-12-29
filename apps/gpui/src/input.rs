@@ -559,6 +559,10 @@ impl Workspace {
     /// the keys until a key the list does not use: that key moves them to
     /// the terminal, which gets the key too.
     fn tree_key(&mut self, key: &str, k: &Keystroke, cx: &mut Context<Self>) -> bool {
+        // Offline rows can hold focus. Enter must not start Admiral or open a row.
+        if self.hosts.down {
+            return true;
+        }
         let m = k.modifiers;
         let row = self.current.clone().unwrap_or_default();
         let plain = !m.control && !m.alt && !m.platform && !m.shift;
@@ -999,8 +1003,14 @@ impl Workspace {
             (Some(i), false) => (i + 1) % rows.len(),
         };
         let (route, key) = &rows[next];
-        if self.focus_route(*route) {
+        // focus_route also switches to a disconnected Host, but returns false
+        // there. Only rove if the rendered route still owns the window.
+        let online = self.focus_route(*route);
+        if online || (!self.skippers_view && self.hosts.generation == *route) {
             self.land_on(key);
+            if !online {
+                self.tree_selection.reveal.set(true);
+            }
             if self.skippers_view {
                 if let Some(&i) = self.hosts.skippers.navigation.get(next) {
                     self.hosts.skippers.scroll.scroll_to_item(i);
