@@ -123,6 +123,12 @@ impl Workspace {
         ) {
             self.kbd = true;
         }
+        // Escape closes the open Hosts panel.
+        if self.hosts_key(&key, cx) {
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
         // An open menu of the menu bar takes every key.
         let bare = !m.control && !m.alt && !m.platform && !m.shift;
         if self.bar.is_some() || key == "f10" && bare && self.bar_free() {

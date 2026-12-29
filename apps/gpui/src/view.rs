@@ -115,26 +115,8 @@ impl Workspace {
             .when(unread > 0, |d| {
                 d.child(self.count_cell("next-unread", "flag", "Unread", unread, false, cx))
             })
-            .child(
-                // The Host this window shows: `hosts.thisComputerName`.
-                // `.host-cell`: in a narrow window the name gives way.
-                cell()
-                    .min_w_0()
-                    .text_size(px(12.))
-                    .text_color(rgb(t.text_3))
-                    .child(
-                        svg()
-                            .path(icons::path("host"))
-                            .size(px(14.))
-                            .flex_none()
-                            .text_color(rgb(t.text_3)),
-                    )
-                    .child(div().min_w_0().truncate().child(if self.host.is_empty() {
-                        "This computer".to_owned()
-                    } else {
-                        format!("This computer ({})", self.host)
-                    })),
-            )
+            // The Host this window shows. A press opens the Hosts panel.
+            .child(self.host_cell(cx))
             .when(
                 self.menu_now != "menu-bar" && !self.header_in_title(),
                 |d| d.child(self.menu_button(cx)),
@@ -1961,6 +1943,7 @@ impl Render for Workspace {
             })
             .children(prompt)
             .children(menu)
+            .children(self.hosts_scrim(cx))
             .when(ctx.is_some(), |d| {
                 d.child(
                     div()

@@ -141,6 +141,12 @@ const ICONS: &[(&str, &str, &str)] = &[
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.6">"##,
         r##"<rect x="3" y="4" width="18" height="12"/><path d="M8 20h8M12 16v4"/>"##,
     ),
+    // `hostIcon` of hostsPanel.ts: a remote Host.
+    (
+        "host-remote",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.6">"##,
+        r##"<rect x="3" y="4" width="18" height="7"/><rect x="3" y="13" width="18" height="7"/><path d="M7 7.5h1M7 16.5h1"/>"##,
+    ),
     // The view tabs of `ui/tabIcons.ts`.
     (
         "tab-tree",

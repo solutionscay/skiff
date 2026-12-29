@@ -137,6 +137,8 @@ pub enum Ask {
     /// The fleet of a project, and a new name for a fleet.
     Fleet(String),
     RenameFleet(String),
+    /// A new name for a known Host, by its id.
+    Host(String),
 }
 
 #[derive(Default)]
@@ -622,6 +624,10 @@ impl Workspace {
                 p.busy = true;
                 p.error = None;
                 self.rename_fleet(old, value, cx);
+            }
+            Ask::Host(id) => {
+                let id = id.clone();
+                self.host_rename(&id, &value, cx);
             }
             Ask::Initials(project) => {
                 let project = project.clone();

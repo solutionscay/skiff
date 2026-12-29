@@ -1,0 +1,441 @@
+//! The Host cell of the top bar and the Hosts panel under it, as
+//! `app/hostsPanel.ts` and `styles/connect.css` draw them: one row for this
+//! computer and one for each known Host, with its state and one action, the
+//! lines of a try while it connects or after it failed, then Add SSH Host…
+//! and Manage Hosts….
+use std::time::{Duration, Instant};
+
+use gpui::{
+    AnyElement, ClipboardItem, Context, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, base::Button, deferred, div,
+    phi, prelude::FluentBuilder, px, rgb, svg,
+};
+
+use super::{Page, Phase};
+use crate::{Workspace, icons, launch::Mode, settings::Tab};
+
+/// What a Host's row offers.
+#[derive(Clone, Copy, PartialEq)]
+enum RowAct {
+    Connect,
+    Cancel,
+    Disconnect,
+}
+
+impl Workspace {
+    /// Opens or closes the panel. While it is open with a try in it, the
+    /// times in it follow the clock.
+    pub fn hosts_panel_toggle(&mut self, cx: &mut Context<Self>) {
+        self.hosts.panel = !self.hosts.panel;
+        if self.hosts.panel {
+            self.menu = None;
+            self.ctx = None;
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    let open = this.update(cx, |view, cx| {
+                        if view.hosts.attempt.is_some() {
+                            cx.notify();
+                        }
+                        view.hosts.panel
+                    });
+                    if !matches!(open, Ok(true)) {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    /// Escape closes the open panel. True: the key was the panel's.
+    pub fn hosts_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        if !self.hosts.panel || key != "escape" {
+            return false;
+        }
+        self.hosts.panel = false;
+        cx.notify();
+        true
+    }
+
+    /// Settings › Hosts from the panel: the list, the Add form, or a Host's check list.
+    fn hosts_manage(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.hosts.panel = false;
+        self.open_settings_at(Tab::Hosts, cx);
+        match page {
+            Page::List => self.hosts.page = Page::List,
+            Page::Form(_) => self.host_form_open(None, cx),
+            Page::Check(c) => self.host_check(c.id, cx),
+        }
+        cx.notify();
+    }
+
+    /// `.host-cell`: the Host this window shows. A dot shows only while its
+    /// link is down. A press opens the Hosts panel under it.
+    pub fn host_cell(&self, cx: &Context<Self>) -> AnyElement {
+        let t = self.tokens;
+        let remote = self.remote();
+        let down = self.hosts.down;
+        let name = self.shown_host_name();
+        Button::new("host-cell")
+            .focusable(false)
+            .accessibility_label(SharedString::from(format!("Hosts · {name}")))
+            .h_full()
+            .min_w_0()
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(16.))
+            .line_height(phi())
+            .text_size(px(12.))
+            .text_color(rgb(t.text_3))
+            .cursor_pointer()
+            .hover(|s| s.bg(t.hover()))
+            .when(self.hosts.panel, |d| d.bg(t.hover()))
+            .when(down, |d| {
+                d.child(div().size(px(8.)).flex_none().bg(rgb(t.error)))
+            })
+            .child(
+                svg()
+                    .path(icons::path(if remote { "host-remote" } else { "host" }))
+                    .size(px(14.))
+                    .flex_none()
+                    .text_color(rgb(t.text_3)),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .max_w(px(200.))
+                    .truncate()
+                    .when(remote && !down, |d| {
+                        d.text_color(rgb(t.text)).font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .when(down, |d| d.text_color(rgb(t.text_dim)))
+                    .child(name),
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.hosts_panel_toggle(cx)))
+            .when(self.hosts.panel, |d| {
+                d.child(deferred(self.hosts_panel(cx)).with_priority(2))
+            })
+            .into_any_element()
+    }
+
+    /// A press outside the open panel closes it.
+    pub fn hosts_scrim(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        self.hosts.panel.then(|| {
+            div()
+                .id("hosts-scrim")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .on_any_mouse_down(cx.listener(|this, _, _, cx| {
+                    this.hosts.panel = false;
+                    cx.notify();
+                }))
+                .into_any_element()
+        })
+    }
+
+    /// `.hp-foot` and the buttons of a failed try: words on the panel, a faint fill under the pointer.
+    fn hp_btn(&self, id: impl Into<SharedString>, words: &str) -> Button {
+        let t = self.tokens;
+        let id: SharedString = id.into();
+        Button::new(id)
+            .h(px(40.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .px(px(16.))
+            .line_height(phi())
+            .text_size(px(13.))
+            .text_color(rgb(t.text))
+            .cursor_pointer()
+            .hover(|s| s.bg(t.hover()))
+            .styles(|s| s.disabled(|s| s.opacity(0.45)))
+            .child(words.to_owned())
+    }
+
+    /// `.hosts-panel`.
+    fn hosts_panel(&self, cx: &Context<Self>) -> AnyElement {
+        let t = self.tokens;
+        let ids = std::iter::once(None).chain(self.hosts.known.iter().map(|h| Some(h.id.clone())));
+        let rows: Vec<AnyElement> = ids.map(|id| self.hp_host(id, cx)).collect();
+        div()
+            .id("hosts-panel")
+            .absolute()
+            .top_full()
+            .right_0()
+            .mt(px(4.))
+            .w(px(420.))
+            .max_h(px(560.))
+            .occlude()
+            .cursor_default()
+            .flex()
+            .flex_col()
+            .overflow_y_scroll()
+            .rounded(px(8.))
+            .bg(rgb(t.bg_raised))
+            .border_1()
+            .border_color(rgb(t.rule))
+            .shadow_lg()
+            .text_size(px(13.))
+            .text_color(rgb(t.text))
+            .font_weight(FontWeight::NORMAL)
+            // A press in the panel is the panel's: the cell under it stays as it is.
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .h(px(40.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .pl(px(16.))
+                    .border_b_1()
+                    .border_color(rgb(t.rule))
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(t.text_3))
+                    .child("Hosts"),
+            )
+            .children(rows)
+            .child(
+                self.hp_btn("hp-add", "Add SSH Host…")
+                    .w_full()
+                    .justify_start()
+                    .border_b_1()
+                    .border_color(rgb(t.rule))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.hosts_manage(Page::Form(super::Form::new(None)), cx);
+                    })),
+            )
+            .child(
+                self.hp_btn("hp-manage", "Manage Hosts…")
+                    .w_full()
+                    .justify_start()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.hosts_manage(Page::List, cx);
+                    })),
+            )
+            .into_any_element()
+    }
+
+    /// `.hp-host`: one Host's row, then the lines of its try.
+    fn hp_host(&self, id: Option<String>, cx: &Context<Self>) -> AnyElement {
+        let t = self.tokens;
+        let key = id.clone().unwrap_or_default();
+        let label = self.host_label(id.as_deref());
+        let attempt = self.hosts.attempt_to(id.as_deref());
+        let up = self.hosts.up(id.as_deref());
+        let lost = self.hosts.shown == id && self.hosts.down;
+        let (square, state, bad) = match attempt.map(|a| a.phase) {
+            Some(Phase::Connecting) => (t.text_3, format!("Connecting to {label}"), false),
+            Some(Phase::Failed) => (t.error, "Needs attention".to_owned(), true),
+            None if up => (t.working, "Connected".to_owned(), false),
+            None if lost => (t.error, "Needs attention".to_owned(), true),
+            None => (t.text_3, "Disconnected".to_owned(), false),
+        };
+        let act = match (attempt.is_some(), up) {
+            (true, _) => RowAct::Cancel,
+            (false, true) => RowAct::Disconnect,
+            (false, false) => RowAct::Connect,
+        };
+        // This computer is where a Host that disconnects gives way to: it
+        // has no Disconnect of its own. Live mode shows one daemon only.
+        let off = match act {
+            RowAct::Disconnect => id.is_none(),
+            RowAct::Connect => self.hosts.local.2 == Mode::Live,
+            RowAct::Cancel => false,
+        };
+        let words = match act {
+            RowAct::Connect => "Connect",
+            RowAct::Cancel => "Cancel",
+            RowAct::Disconnect => "Disconnect",
+        };
+        let pick = id.clone();
+        let row = div()
+            .h(px(40.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .pl(px(16.))
+            .border_b_1()
+            .border_color(rgb(t.rule))
+            .child(div().size(px(6.)).flex_none().bg(rgb(square)))
+            .child(
+                svg()
+                    .path(icons::path(if id.is_some() { "host-remote" } else { "host" }))
+                    .size(px(14.))
+                    .flex_none()
+                    .text_color(rgb(t.text_3)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .when(!up && attempt.is_none(), |d| d.text_color(rgb(t.text_3)))
+                    .child(label.clone()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .max_w(px(180.))
+                    .truncate()
+                    .text_size(px(12.))
+                    .text_color(rgb(if bad { t.error_text } else { t.text_3 }))
+                    .child(state),
+            )
+            .child(
+                self.hp_btn(SharedString::from(format!("hp-act:{key}")), words)
+                    .w(px(108.))
+                    .h_full()
+                    .justify_center()
+                    .px(px(12.))
+                    .disabled(off)
+                    .when(!off, |b| {
+                        b.on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            match act {
+                                RowAct::Connect => this.host_pick(pick.clone(), cx),
+                                RowAct::Cancel => this.host_cancel(cx),
+                                // The window goes back to this computer.
+                                RowAct::Disconnect => this.host_pick(None, cx),
+                            }
+                        }))
+                    }),
+            );
+        let Some(a) = attempt else {
+            return div().flex_none().child(row).into_any_element();
+        };
+        let failed = a.phase == Phase::Failed;
+        // While it connects, the last lines. After it failed, all of them.
+        let from = if failed {
+            0
+        } else {
+            a.lines.len().saturating_sub(8)
+        };
+        let lines = div()
+            .flex_none()
+            .py(px(4.))
+            .pl(px(50.))
+            .pr(px(12.))
+            .bg(rgb(t.bg_deep))
+            .font_family("JetBrains Mono")
+            .text_size(px(12.))
+            .line_height(px(20.))
+            .children(
+                a.lines[from..]
+                    .iter()
+                    .map(|line| div().w_full().child(line.clone())),
+            );
+        let now = Instant::now();
+        let time = match (failed, a.next) {
+            (true, Some(next)) => format!(
+                "Next try in {} s",
+                next.saturating_duration_since(now).as_secs_f32().ceil() as u64
+            ),
+            (true, None) => String::new(),
+            (false, _) => format!("{} s", a.since.elapsed().as_secs()),
+        };
+        let quiet = || {
+            div()
+                .flex_none()
+                .min_h(px(28.))
+                .flex()
+                .items_center()
+                .pl(px(50.))
+                .pr(px(12.))
+                .bg(rgb(t.bg_panel))
+                .text_size(px(12.))
+        };
+        let copy = a.lines.join("\n");
+        let check = id.clone();
+        let accept = id.clone().filter(|_| a.received.is_some());
+        let changed = accept.is_some();
+        let acts = div()
+            .flex_none()
+            .flex()
+            .pl(px(34.))
+            .bg(rgb(t.bg_panel))
+            .border_t_1()
+            .border_color(rgb(t.rule))
+            .when_some(check, |d, host| {
+                d.child(
+                    self.hp_btn(SharedString::from(format!("hp-check:{key}")), "Check…")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.hosts_manage(Page::Check(super::Check::new(host.clone())), cx);
+                        })),
+                )
+            })
+            // A Host with another identity is tried again once the person accepts it.
+            .when(!changed, |d| {
+                d.child(
+                    self.hp_btn(SharedString::from(format!("hp-again:{key}")), "Try again")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.host_retry(cx);
+                        })),
+                )
+            })
+            .when_some(accept, |d, host| {
+                d.child(
+                    self.hp_btn(
+                        SharedString::from(format!("hp-accept:{key}")),
+                        "Accept identity…",
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.host_ask_identity(&host, cx);
+                    })),
+                )
+            })
+            .child(
+                self.hp_btn(SharedString::from(format!("hp-copy:{key}")), "Copy output")
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                    })),
+            );
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .border_b_1()
+            .border_color(rgb(t.rule))
+            .child(row)
+            .child(lines)
+            .when(failed, |d| {
+                d.child(
+                    quiet()
+                        .text_color(rgb(t.error))
+                        .child(format!("Cannot connect to {label}")),
+                )
+            })
+            .when(!time.is_empty(), |d| {
+                d.child(quiet().text_color(rgb(t.text_3)).child(time))
+            })
+            .when(failed, |d| d.child(acts))
+            .into_any_element()
+    }
+
+    /// The confirm before a Host's new identity becomes the one it must report.
+    pub fn host_ask_identity(&mut self, id: &str, cx: &mut Context<Self>) {
+        let name = self.host_label(Some(id));
+        self.hosts.panel = false;
+        // The confirm's action is a pick of Settings › Hosts.
+        self.open_settings_at(Tab::Hosts, cx);
+        self.confirm = Some(crate::ui::Confirm {
+            title: format!("Accept the new identity of {name}?"),
+            body: "Skiff then connects to the Host that answers there now. Accept only if you know why it changed, such as a new install of Skiff on that Host. Clipboard writes from it are blocked again.".into(),
+            action: "Accept identity".into(),
+            act: crate::ui::Act::Pick("set.hosts.accept".into(), id.to_owned()),
+        });
+        cx.notify();
+    }
+}

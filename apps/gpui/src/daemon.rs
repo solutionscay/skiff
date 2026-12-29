@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::{Result, ensure};
 use async_channel::{Receiver, Sender};
-use skiff_client::Client;
+use skiff_client::{Client, host::local::SelectedHost};
 use skiff_core::{
     group::{Group, Layout, SplitDir},
     project::{AgentInfo, Project},
@@ -82,6 +82,45 @@ pub enum Update {
     /// Each Skipper's face from its own folder, by scope: the seed and the picked color.
     Avatars(std::collections::HashMap<String, (u32, Option<String>)>),
     Error(String),
+    /// The link to a remote Host ended. Nothing more comes from this connection.
+    Lost,
+}
+
+/// Whose daemon a connection serves, and so whose files its commands may read.
+#[derive(Clone)]
+pub enum Scope {
+    /// This computer's skiffd. `live`: the running Skiff's, read only.
+    Local { inventory: PathBuf, live: bool },
+    /// A remote Host's skiffd, by its shown name. Its projects, its agent
+    /// settings and its files are on that Host: no command reads or writes
+    /// this computer's files for it.
+    Remote { name: String },
+}
+
+impl Scope {
+    fn live(&self) -> bool {
+        matches!(self, Scope::Local { live: true, .. })
+    }
+}
+
+/// The tasks of one connection. They end with it, so nothing of a Host the
+/// window left reads its socket or sends an update.
+#[derive(Clone, Default)]
+struct Tasks(Arc<Mutex<Vec<tokio::task::AbortHandle>>>);
+
+impl Tasks {
+    fn spawn(&self, work: impl Future<Output = ()> + Send + 'static) {
+        let handle = tokio::spawn(work).abort_handle();
+        let mut list = self.0.lock().unwrap();
+        list.retain(|h| !h.is_finished());
+        list.push(handle);
+    }
+
+    fn end(&self) {
+        for handle in self.0.lock().unwrap().drain(..) {
+            handle.abort();
+        }
+    }
 }
 
 pub struct Connection {
@@ -91,11 +130,20 @@ pub struct Connection {
     pub groups: Vec<Group>,
     /// The daemon's version, for the status bar.
     pub version: String,
+    tasks: Tasks,
+    /// A remote Host's selection: it holds the SSH forward open.
+    _link: Option<Arc<SelectedHost>>,
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.tasks.end();
+    }
 }
 
 /// The sessions whose output this client follows, so a session it starts
 /// and the event that announces it share one stream.
-type Followed = Arc<Mutex<HashSet<String>>>;
+type Followed = (Arc<Mutex<HashSet<String>>>, Tasks);
 
 /// `live`: the daemon is the running Skiff's. The client only reads it.
 pub async fn connect(
@@ -105,9 +153,20 @@ pub async fn connect(
     owner: String,
 ) -> Result<(Connection, Receiver<Update>)> {
     let client = Arc::new(Client::connect(&socket).await?);
+    serve(client, Scope::Local { inventory, live }, owner, None).await
+}
+
+/// The connection on a client that reached its skiffd. `link`: what holds a
+/// remote Host's forward open, for as long as the connection lives.
+pub async fn serve(
+    client: Arc<Client>,
+    scope: Scope,
+    owner: String,
+    link: Option<Arc<SelectedHost>>,
+) -> Result<(Connection, Receiver<Update>)> {
     // The connection names this client: its peek tools stay its own, and no
     // other app ends them as strays. Live mode starts none.
-    if !live {
+    if !scope.live() {
         let named = skiff_core::protocol::Request::PeekOwner { owner };
         if let Err(e) = client.request(named).await {
             eprintln!("peek owner: {e:#}");
@@ -119,22 +178,25 @@ pub async fn connect(
     let version = client.hello().await.map(|h| h.0).unwrap_or_default();
     let (tx, updates) = async_channel::bounded(1024);
     let (commands, rx) = async_channel::unbounded();
-    let followed: Followed = Default::default();
+    let followed: Followed = (Default::default(), Tasks::default());
+    let tasks = followed.1.clone();
     for session in &sessions {
         follow(&client, &followed, session.id.clone(), &tx);
     }
     // Subscribe before anything else can start a session.
     let events = client.events();
-    tokio::spawn(listen(client.clone(), events, followed.clone(), tx.clone()));
-    tokio::spawn(run(
+    tasks.spawn(listen(client.clone(), events, followed.clone(), tx.clone()));
+    tasks.spawn(run(
         client.clone(),
         rx,
         tx.clone(),
         followed,
-        inventory.clone(),
-        live,
+        scope.clone(),
     ));
-    tokio::spawn(catalog(client.clone(), tx.clone(), inventory, live));
+    if matches!(scope, Scope::Remote { .. }) {
+        tasks.spawn(watch_link(client.clone(), tx.clone()));
+    }
+    tasks.spawn(catalog(client.clone(), tx.clone(), scope));
     Ok((
         Connection {
             client,
@@ -142,17 +204,31 @@ pub async fn connect(
             sessions,
             groups,
             version,
+            tasks,
+            _link: link,
         },
         updates,
     ))
 }
 
+/// Tells the window when a remote Host's link ends: ssh stopped, the network
+/// went, or skiffd there closed the connection.
+async fn watch_link(client: Arc<Client>, tx: Sender<Update>) {
+    loop {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        if client.is_closed() {
+            let _ = tx.send(Update::Lost).await;
+            return;
+        }
+    }
+}
+
 /// The agent list and the projects: both read config and run git, so they
 /// load after the window opens. Live mode starts nothing, so it needs no
 /// agent list.
-async fn catalog(client: Arc<Client>, tx: Sender<Update>, inventory: PathBuf, live: bool) {
-    if live {
-        return projects(&tx, inventory, live).await;
+async fn catalog(client: Arc<Client>, tx: Sender<Update>, scope: Scope) {
+    if scope.live() {
+        return projects(&tx, &scope).await;
     }
     match client.list_agents().await {
         Ok(a) => {
@@ -162,11 +238,23 @@ async fn catalog(client: Arc<Client>, tx: Sender<Update>, inventory: PathBuf, li
             let _ = tx.send(Update::Error(format!("Agents: {e}"))).await;
         }
     }
-    projects(&tx, inventory, live).await;
+    projects(&tx, &scope).await;
 }
 
 /// Reads `projects.toml` and runs git with optional locks off: no file changes.
-async fn projects(tx: &Sender<Update>, inventory: PathBuf, live: bool) {
+async fn projects(tx: &Sender<Update>, scope: &Scope) {
+    let (inventory, live) = match scope {
+        Scope::Local { inventory, live } => (inventory.clone(), *live),
+        // A remote Host's projects are in its own files. This client reads
+        // none of them, and it shows none of this computer's in their place.
+        Scope::Remote { .. } => {
+            let _ = tx.send(Update::Avatars(Default::default())).await;
+            let _ = tx
+                .send(Update::Projects(Vec::new(), Vec::new(), Vec::new()))
+                .await;
+            return;
+        }
+    };
     let names = tokio::task::spawn_blocking(|| {
         let cfg = skiff_core::config::load().unwrap_or_default();
         (
@@ -298,7 +386,7 @@ async fn listen(
                 follow(&client, &followed, session.id.clone(), &tx)
             }
             Event::SessionRemoved { session } => {
-                followed.lock().unwrap().remove(session);
+                followed.0.lock().unwrap().remove(session);
             }
             Event::GroupsChanged {} => {
                 if let Ok(g) = client.list_groups().await {
@@ -319,15 +407,31 @@ async fn run(
     rx: Receiver<Command>,
     tx: Sender<Update>,
     followed: Followed,
-    inventory: PathBuf,
-    live: bool,
+    scope: Scope,
 ) {
     while let Ok(cmd) = rx.recv().await {
         // The workspace sends none of these in live mode. Refuse them here too.
-        if live && !matches!(cmd, Command::Projects | Command::Agents(None)) {
+        if scope.live() && !matches!(cmd, Command::Projects | Command::Agents(None)) {
             let _ = tx
                 .send(Update::Error("View only: live skiffd".into()))
                 .await;
+            continue;
+        }
+        // A command that reads or writes this computer's files is not for a
+        // remote Host: it is refused, and nothing runs here in its place.
+        if let Scope::Remote { name } = &scope
+            && let Some(what) = local_only(&cmd)
+        {
+            if let Command::Peek(_, preview) = cmd {
+                let why = format!("{what} of {name} are not available in this app.");
+                let _ = tx.send(Update::Peeked(preview, Err(why))).await;
+            } else {
+                let _ = tx
+                    .send(Update::Error(format!(
+                        "{what} of {name} are not available in this app."
+                    )))
+                    .await;
+            }
             continue;
         }
         let result = match cmd {
@@ -390,7 +494,7 @@ async fn run(
                 .await
                 {
                     Ok(Ok(p)) => {
-                        projects(&tx, inventory.clone(), live).await;
+                        projects(&tx, &scope).await;
                         let _ = tx.send(Update::Added(p.path)).await;
                         Ok(())
                     }
@@ -399,7 +503,7 @@ async fn run(
                 }
             }
             Command::Projects => {
-                projects(&tx, inventory.clone(), live).await;
+                projects(&tx, &scope).await;
                 Ok(())
             }
             Command::Agents(edit) => {
@@ -433,6 +537,18 @@ async fn run(
         if let Err(e) = result {
             let _ = tx.send(Update::Error(e.to_string())).await;
         }
+    }
+}
+
+/// What a command needs of this computer's files, if anything: a remote Host
+/// has its own, and this client cannot reach them.
+fn local_only(cmd: &Command) -> Option<&'static str> {
+    match cmd {
+        Command::AddProject(..) => Some("The projects"),
+        Command::Agents(Some(_)) => Some("The agent settings"),
+        // A preview runs a tool on a file of this computer.
+        Command::Peek(..) => Some("File previews"),
+        _ => None,
     }
 }
 
@@ -540,11 +656,12 @@ async fn open(
 }
 
 fn follow(client: &Arc<Client>, followed: &Followed, id: String, tx: &Sender<Update>) {
-    if !followed.lock().unwrap().insert(id.clone()) {
+    if !followed.0.lock().unwrap().insert(id.clone()) {
         return;
     }
-    let (client, followed, tx) = (client.clone(), followed.clone(), tx.clone());
-    tokio::spawn(async move {
+    let tasks = followed.1.clone();
+    let (client, followed, tx) = (client.clone(), followed.0.clone(), tx.clone());
+    tasks.spawn(async move {
         let mut output = client.output(&id);
         loop {
             if let Err(e) = client.subscribe(&id).await {

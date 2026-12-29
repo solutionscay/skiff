@@ -195,6 +195,9 @@ impl Workspace {
 
     /// A page reads its data. `shown`: it is the page on screen.
     fn open_tab(&mut self, tab: Tab, shown: bool, cx: &mut Context<Self>) {
+        if self.tab_away(tab) {
+            return;
+        }
         match tab {
             Tab::Agents => self.open_agents(shown, cx),
             Tab::Usage => self.open_usage(shown, cx),
@@ -238,6 +241,9 @@ impl Workspace {
         let Some(s) = &self.settings else {
             return false;
         };
+        if self.tab_away(s.tab) {
+            return self.stops_key(key, cx);
+        }
         let own = match (s.tab, s.stops.at()) {
             (Tab::Disk, stops::At::Stop(id)) if id == disk::ROWS => self.key_disk(key, cx),
             (Tab::Sessions, stops::At::Stop(id)) if id == sessions::ROWS => {
@@ -254,6 +260,9 @@ impl Workspace {
             return;
         }
         let _ = by_key;
+        if Tab::of_key(key).is_some_and(|tab| self.tab_away(tab)) {
+            return;
+        }
         match Tab::of_key(key) {
             Some(Tab::Agents) => self.commit_agents(key, text, cx),
             Some(Tab::Usage) => self.commit_usage(key, text, cx),
@@ -282,6 +291,7 @@ impl Workspace {
         match Tab::of_key(key) {
             Some(Tab::Appearance) => self.typed_appearance(key, cx),
             Some(Tab::Files) => self.typed_files(key, cx),
+            Some(Tab::Hosts) => self.typed_hosts(key, cx),
             _ => {}
         }
     }
@@ -290,6 +300,9 @@ impl Workspace {
     pub fn settings_pick(&mut self, key: &str, value: &str, cx: &mut Context<Self>) {
         // The Files dialog has the gallery's picks with Settings closed.
         if self.settings.is_none() && self.images.is_none() {
+            return;
+        }
+        if Tab::of_key(key).is_some_and(|tab| self.tab_away(tab)) {
             return;
         }
         match Tab::of_key(key) {
@@ -426,11 +439,7 @@ impl Workspace {
                     .font_weight(FontWeight::BOLD)
                     .child("Settings"),
             )
-            .child(band(if self.host.is_empty() {
-                "This computer".to_owned()
-            } else {
-                format!("This computer ({})", self.host)
-            }))
+            .child(band(self.shown_host_name()))
             .children(HOST_TABS.map(tab))
             .child(band("App".to_owned()))
             .children(APP_TABS.map(tab));
@@ -451,6 +460,7 @@ impl Workspace {
             .child(bar(&settings.stops.nav));
         self.stops_begin();
         let rows = match now {
+            tab if self.tab_away(tab) => self.page_away(tab, cx),
             Tab::Agents => self.page_agents(window, cx),
             Tab::Usage => self.page_usage(window, cx),
             Tab::Skippers => self.page_skippers(window, cx),

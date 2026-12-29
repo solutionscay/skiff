@@ -22,7 +22,11 @@ libc = "0.2"
 serde_json = "1"
 skiff-client = { path = "../../crates/skiff-client" }
 skiff-core = { path = "../../crates/skiff-core" }
-tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
+# The Host contract's identity and errors, for a remote Host's pin.
+skiff-host-api = { path = "../../crates/skiff-host-api" }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+# hosts.toml is written as skiff-client reads it.
+toml = "1"
 toml_edit = "0.25"
 
 [patch.crates-io]

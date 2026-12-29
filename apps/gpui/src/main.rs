@@ -9,6 +9,7 @@ mod files;
 mod find;
 mod fleet;
 mod glass;
+mod hosts;
 mod icons;
 mod input;
 mod inputs;
@@ -282,6 +283,8 @@ pub struct Workspace {
     skipper_word: String,
     /// The Ledger beside a Skipper's pane, and the Skipper split.
     ledger: ledger::Ledger,
+    /// The known Hosts, the one this window shows, and the link to it.
+    hosts: hosts::State,
 }
 
 /// Where a session or group lives: a project and one of its worktrees.
@@ -345,13 +348,16 @@ impl Workspace {
         .detach();
         cx.spawn(async move |this, cx| {
             while let Ok(update) = updates.recv().await {
-                if this
-                    .update(cx, |view, cx| {
-                        view.apply(update, cx);
-                        cx.notify();
-                    })
-                    .is_err()
-                {
+                // The window moved to another Host: this connection's updates end.
+                let current = this.update(cx, |view, cx| {
+                    if view.hosts.generation != 0 {
+                        return false;
+                    }
+                    view.apply(update, cx);
+                    cx.notify();
+                    true
+                });
+                if !matches!(current, Ok(true)) {
                     break;
                 }
             }
@@ -387,6 +393,7 @@ impl Workspace {
             }
         })
         .detach();
+        hosts::watch(cx);
         let (errors, failed) = async_channel::unbounded::<String>();
         cx.spawn(async move |this, cx| {
             while let Ok(message) = failed.recv().await {
@@ -545,6 +552,7 @@ impl Workspace {
             memory: None,
             main_name: "Admiral".into(),
             skipper_word: "Skipper".into(),
+            hosts: hosts::State::new(launch),
         }
     }
 
@@ -873,6 +881,7 @@ impl Workspace {
                 };
             }
             Update::Event(event) => self.event(event, cx),
+            Update::Lost => self.host_lost(cx),
         }
     }
 
