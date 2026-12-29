@@ -1046,7 +1046,13 @@ impl Workspace {
                 }
                 return;
             }
-            Event::SessionUpdated { session } => return self.upsert(session),
+            Event::SessionUpdated { session } => {
+                // Reaping a killed program can end its status report after SessionRemoved.
+                if self.find(&session.id).is_some() || self.tool_screen(&session.id).is_some() {
+                    self.upsert(session);
+                }
+                return;
+            }
             Event::SessionRemoved { session } => return self.remove(&session),
             _ => {}
         }
