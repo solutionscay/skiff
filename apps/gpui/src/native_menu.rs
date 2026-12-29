@@ -742,7 +742,7 @@ impl Workspace {
                 d.child(
                     div()
                         .absolute()
-                        .top(px(44.))
+                        .top(relative(1.))
                         .right(px(4.))
                         .child(self.bar_float(o, 0, gpui::Anchor::TopRight, cx)),
                 )
@@ -754,8 +754,13 @@ impl Workspace {
     pub fn bar_view(&self, chrome: bool, cx: &Context<Self>) -> Option<AnyElement> {
         let open = self.bar.as_ref()?;
         // The menu bar stays over the layer: its names take the pointer.
-        let top = if open.list { 0. } else { BAR_H };
-        let held = chrome && self.menu_now != "menu-bar";
+        let top = if open.list {
+            0.
+        } else {
+            self.title_h() + BAR_H
+        };
+        // The button that holds the main menu: in the top bar, or in the window's own title bar.
+        let held = self.menu_now != "menu-bar" && (chrome || self.header_in_title());
         Some(
             div()
                 .id("bar-scrim")
@@ -773,7 +778,7 @@ impl Workspace {
                     d.child(
                         div()
                             .absolute()
-                            .top(px(8.))
+                            .top(px(self.title_h() + 8.))
                             .right(px(8.))
                             .child(self.bar_float(open, 0, gpui::Anchor::TopRight, cx)),
                     )

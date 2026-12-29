@@ -103,7 +103,10 @@ impl Workspace {
                     .text_color(rgb(t.text))
                     .child("SKIFF"),
             )
-            .child(self.search_cell(window, cx))
+            // With the window's own title bar, search and the main menu are in it.
+            .when(!self.header_in_title(), |d| {
+                d.child(self.search_cell(window, cx))
+            })
             .child(div().flex_1())
             .when(waiting > 0, |d| {
                 d.child(self.count_cell("next-waiting", "bell", "Waiting", waiting, true, cx))
@@ -128,7 +131,7 @@ impl Workspace {
                         format!("This computer ({})", self.host)
                     }),
             )
-            .when(self.menu_now != "menu-bar", |d| {
+            .when(self.menu_now != "menu-bar" && !self.header_in_title(), |d| {
                 d.child(self.menu_button(cx))
             })
             .child(
@@ -1339,8 +1342,10 @@ impl Workspace {
     fn area_size(&self, window: &Window) -> (f32, f32) {
         let v = window.viewport_size();
         let (w, h) = (f32::from(v.width), f32::from(v.height));
+        // The window's own title bar stays in every mode.
+        let h = h - self.title_h();
         if self.modes_on() {
-            (w, h)
+            (w, h.max(0.))
         } else {
             let bar = if self.menu_now == "menu-bar" { 28. } else { 0. };
             ((w - 284.).max(0.), (h - 80. - bar).max(0.))
@@ -1719,6 +1724,7 @@ impl Render for Workspace {
         self.settle_theme();
         self.sync_preview(cx);
         self.workspace_sync();
+        self.window_settle(window);
         self.bar_settle();
         self.system_menu_sync(cx);
         // With nothing in the air, no row shows a drop.
@@ -1744,15 +1750,16 @@ impl Render for Workspace {
                 let (w, h) = self.area_size(window);
                 // Where the panes stand: right of the side panel, under the top bar.
                 let origin = if self.modes_on() {
-                    point(px(0.), px(0.))
+                    point(px(0.), px(self.title_h()))
                 } else {
                     point(
                         px(284.),
-                        px(if self.menu_now == "menu-bar" {
-                            76.
-                        } else {
-                            48.
-                        }),
+                        px(self.title_h()
+                            + if self.menu_now == "menu-bar" {
+                                76.
+                            } else {
+                                48.
+                            }),
                     )
                 };
                 let at = Bounds::new(origin, size(px(w), px(h)));
@@ -1769,6 +1776,8 @@ impl Render for Workspace {
         let menu = self.menu_view(cx);
         let ctx = self.ctx_view(window, cx);
         let bar_menu = self.bar_view(chrome, cx);
+        let title_bar = self.title_bar(window, cx);
+        let edges = self.resize_edges(window, cx);
         let confirm = self.confirm_view(cx);
         let prompt = self.prompt_view(window, cx);
         let palette = self.palette_view(window, cx);
@@ -1847,6 +1856,7 @@ impl Render for Workspace {
                     }
                 }),
             )
+            .children(title_bar)
             .when(bar, |d| d.child(self.menu_bar(cx)))
             .when(chrome, |d| d.child(self.top_bar(window, cx)))
             .child(
@@ -1918,5 +1928,6 @@ impl Render for Workspace {
             .children(palette)
             .children(info)
             .children(confirm)
+            .children(edges)
     }
 }

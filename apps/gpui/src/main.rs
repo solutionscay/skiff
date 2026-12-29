@@ -27,6 +27,7 @@ mod timeset;
 mod tree;
 mod ui;
 mod view;
+mod window;
 mod workspace;
 
 use std::{
@@ -88,6 +89,11 @@ pub struct Workspace {
     ctx: Option<ui::CtxMenu>,
     /// The open menu of File, Edit, View and Help.
     bar: Option<native_menu::Open>,
+    /// The system draws no frame for the window: this client draws the title
+    /// bar and the edges. It holds which edges are at the screen's side.
+    csd: Option<Tiling>,
+    /// A press on the title bar: a move of the pointer moves the window.
+    title_move: bool,
     /// What each item of the system menu bar runs, by its slot, and the menus as sent last.
     menu_runs: Vec<native_menu::Run>,
     menu_sent: String,
@@ -411,6 +417,8 @@ impl Workspace {
             inputs: HashMap::new(),
             input_focus: None,
             bar: None,
+            csd: None,
+            title_move: false,
             menu_runs: Vec::new(),
             menu_sent: String::new(),
             input_tabbed: false,
@@ -1491,6 +1499,10 @@ fn main() -> anyhow::Result<()> {
                         title: Some(if live { "Skiff live" } else { "Skiff" }.into()),
                         ..Default::default()
                     }),
+                    // The system's own title bar and edges where it has them. Where
+                    // it has none, `window.rs` draws them.
+                    window_decorations: Some(WindowDecorations::Server),
+                    window_min_size: Some(size(px(640.), px(400.))),
                     app_id: Some(
                         if live {
                             "skiff-gpui-live"
