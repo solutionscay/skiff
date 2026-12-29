@@ -56,6 +56,7 @@ impl Workspace {
             ("File", "New session in the highlighted worktree, as its + does".into(), k("t")),
             ("File", "New worktree in the highlighted project".into(), k("n")),
             ("File", "Add project".into(), k("o")),
+            ("File", "Show the files on this Host. Insert puts a path into the focused pane".into(), crate::keys::label_of("images")),
             ("File", "Settings".into(), k(",")),
             ("File", "Quit Skiff. Sessions keep running in skiffd".into(), k("q")),
             ("Edit", "Copy the terminal selection. In Settings, the selected text in the field".into(), k("c")),
@@ -103,7 +104,7 @@ impl Workspace {
             ("Help", "Previous region".into(), "Shift+F6".into()),
             ("Help", "This sheet".into(), crate::keys::label_of("shortcuts")),
         ];
-        let fixed: [(&'static str, &str, &str); 16] = [
+        let fixed: [(&'static str, &str, &str); 21] = [
             (
                 "Projects",
                 "Project 1 through 9, counted down the list: its Skipper, else its first pane",
@@ -133,6 +134,15 @@ impl Workspace {
                 "Cut or select all in a text field",
                 "Ctrl+X / Ctrl+A",
             ),
+            ("Files", "Search files", "Type"),
+            ("Files", "Go from the search to the files, and back", "↓ / ↑"),
+            ("Files", "Move to the next file", "Arrows / Shift+Arrows"),
+            (
+                "Files",
+                "Insert the selection and close, Pin, Copy path, Delete",
+                "Enter / P / C / Delete",
+            ),
+            ("Files", "Close Files", "Esc"),
             ("Ledger", "Next or previous row", "↑ / ↓"),
             ("Ledger", "Open the row's pane or result", "Enter"),
             ("Ledger", "Next or previous tab or button", "Tab"),
