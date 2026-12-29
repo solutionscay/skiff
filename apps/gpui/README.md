@@ -20,11 +20,22 @@ CARGO_BUILD_JOBS=8 cargo build --locked -p skiffd -p skiff-host -p skiff-cli --t
 CARGO_BUILD_JOBS=8 cargo build --locked --manifest-path apps/gpui/Cargo.toml --target-dir target
 ```
 
-Keep the binaries together in `target/debug`. In all three modes, after
+Keep the binaries together in `target/debug`. In all modes, after
 `skiffd` answers, the client connects to the local `skiff-host` or starts
 it for Host status and Usage. The CLI binary is `skiff`.
 
-## Run with your agents
+## Installed packages
+
+The Linux packages and macOS app share the default Skiff daemon, sessions
+and settings with Tauri. If no daemon listens, GPUI starts the bundled
+`skiffd` on the default socket. If startup fails, GPUI exits with an error.
+Closing the window leaves the daemon running.
+
+[Live mode](#live-mode) uses the same settings but only attaches.
+An explicit [test socket](#test-mode) takes precedence over the package
+default. These rules also apply when you run the packaged binary directly.
+
+## Run an unpackaged build
 
 Start the client from a terminal or a launcher:
 
@@ -32,7 +43,7 @@ Start the client from a terminal or a launcher:
 target/debug/skiff-gpui
 ```
 
-With no `SKIFF_SOCKET` or `--live`, the client uses a private daemon.
+Without `SKIFF_SOCKET` or `--live`, unpackaged debug and release builds use a private daemon.
 The default Linux socket is
 `~/.local/state/skiff-gpui/skiffd.sock`. When that socket does not answer,
 the client starts `target/debug/skiffd` there. The daemon:
@@ -77,7 +88,7 @@ Closing and reopening the window alone reconnects to the running sessions.
 target/debug/skiff-gpui --live
 ```
 
-In live mode, the client connects to the running desktop daemon at
+With `--live`, the client connects to the running desktop daemon at
 `$XDG_RUNTIME_DIR/skiff/skiffd.sock` on Linux. If the socket does not
 answer, the client prints the path and exits with status 1. It ignores
 inherited `SKIFF_SOCKET`, `SKIFF_REAL_STATE`, `SKIFF_CONFIG`, `SKIFF_STATE`

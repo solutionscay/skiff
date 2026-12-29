@@ -40,8 +40,10 @@ The desktop entry and icons use `skiff-gpui`. The packages claim no file
 types or URLs. They leave the Tauri files and service settings alone.
 
 AppRun and the tarball use the same launcher. It clears inherited
-`APPIMAGE` and `SKIFF_HOST_BIN` to keep the Host private. The desktop entry
-uses the [default launch mode](../README.md#run-with-your-agents).
+`APPIMAGE` and `SKIFF_HOST_BIN` to select the bundled Host. All four formats
+[share the Tauri daemon by default](../README.md#installed-packages).
+On cold start, the AppImage copies `skiffd` and its watcher CLI to
+`skiff-gpui/bin` in the user data directory so they survive unmount.
 
 For a local folder and tarball only, run
 `apps/gpui/linux/package.sh target/release target/gpui-local`.

@@ -74,13 +74,7 @@ impl Package {
             }
             anyhow::bail!("unknown system package");
         }
-        // The launcher clears APPIMAGE to isolate the bundled Host.
-        if prefix.ends_with("usr")
-            && prefix.parent().is_some_and(|root| {
-                fs::read_link(root.join("AppRun"))
-                    .is_ok_and(|link| link == Path::new("usr/bin/skiff-gpui"))
-            })
-        {
+        if crate::launch::is_appimage(&exe) {
             return Ok(Self::AppImage);
         }
         Ok(Self::Archive)

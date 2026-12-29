@@ -143,7 +143,8 @@ Without `SKIFF_SOCKET`, the dev app connects to the running daemon and uses its
 second dev app needs another port:
 `--config '{"build":{"devUrl":"http://127.0.0.1:1431","beforeDevCommand":"cargo build -p skiffd -p skiff-cli -p skiff-host && pnpm dev --port 1431"}}'`.
 
-The native GPUI client in `apps/gpui` runs your agents on its own private daemon. See
+Installed GPUI packages share the Tauri daemon, sessions and settings.
+Unpackaged GPUI builds use a private daemon by default. See
 [apps/gpui/README.md](apps/gpui/README.md) for its build and launch steps.
 
 CI builds separate drafts for `tauri-v*`, `gpui-v*` and `server-v*` tags.

@@ -4,6 +4,8 @@ Run `bash apps/gpui/macos/package.sh BIN_DIR OUT_DIR VERSION MODE` on an
 Apple Silicon macOS runner with Xcode. Use the version in `apps/gpui/Cargo.toml`.
 Supply arm64 executables named `skiff-gpui`, `skiff`, `skiffd` and `skiff-host`.
 They share `Skiff GPUI.app/Contents/MacOS` so helper lookup works from Finder.
+Both bundles [share the Tauri daemon by default](../README.md#installed-packages).
+Finder launches start the bundled `skiffd` if the default socket has no listener.
 
 Both modes require a Developer ID Application identity and hardened runtime.
 The job signs the app and its helpers. It submits the app to Apple and staples
@@ -38,10 +40,10 @@ explicit publication.
 ## Mac verification pending
 
 1. Run the test job on Apple Silicon. Check both archives, the icon and helper
-   lookup in an isolated account with a private daemon.
+   lookup in an isolated account. Check cold start and reuse of the same daemon.
 2. In both modes, verify the upstream SDK layout, nested signatures,
    notarization results and tickets. Check Gatekeeper on each extracted app.
 3. In draft mode, verify the ZIP and manifest signatures against the configured public key.
    Check rejection after a byte change on disposable copies.
 4. On an isolated Mac, check a manual update and a scheduled update from a
-   previous signed build. Confirm relaunch and that Tauri remains separate.
+   previous signed build. Confirm relaunch and that the Tauri app bundle stays unchanged.

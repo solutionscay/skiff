@@ -180,15 +180,16 @@ fn binary() -> PathBuf {
     "skiff-host".into()
 }
 
-fn copy_out(src: &Path, dir: &Path) -> anyhow::Result<PathBuf> {
+pub(crate) fn copy_out(src: &Path, dir: &Path) -> anyhow::Result<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
-    let dest = dir.join("skiff-host");
+    let name = src.file_name().unwrap().to_string_lossy();
+    let dest = dir.join(&*name);
     let new = std::fs::read(src)?;
     if std::fs::read(&dest).is_ok_and(|old| old == new) {
         return Ok(dest);
     }
     std::fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!(".skiff-host.{}.new", std::process::id()));
+    let tmp = dir.join(format!(".{name}.{}.new", std::process::id()));
     std::fs::write(&tmp, new)?;
     std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
     std::fs::rename(tmp, &dest)?;

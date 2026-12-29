@@ -5,7 +5,9 @@
 //!   shares its settings and sessions without starting a daemon.
 //! - `SKIFF_SOCKET` set: test mode. The client attaches to that private
 //!   socket without starting skiffd.
-//! - No `SKIFF_SOCKET`: user mode. The client uses a private socket in
+//! - Installed Linux and macOS packages share the desktop daemon and start
+//!   the bundled skiffd if the default socket has no listener.
+//! - Unpackaged builds: The client uses a private socket in
 //!   `<state dir>/skiff-gpui/` and starts `skiffd` from its own folder when
 //!   that socket does not answer. The daemon runs with the person's HOME and
 //!   login PATH, so agents find their own programs and sign-in. Its state,
@@ -59,14 +61,22 @@ pub struct Launch {
     pub mode: Mode,
 }
 
-/// Call first in `main`, before any thread starts: it sets `SKIFF_SOCKET`.
+/// Call first in `main`, before any thread starts. This can change the environment.
 pub fn prepare() -> Result<Launch> {
     if std::env::args().skip(1).any(|a| a == "--live") {
-        return live();
+        return live(false);
+    }
+    let test_socket = std::env::var_os("SKIFF_SOCKET").is_some();
+    if !test_socket {
+        let exe = std::env::current_exe()?;
+        if exe.ends_with("lib/skiff-gpui/skiff-gpui") || exe.ends_with("Contents/MacOS/skiff-gpui")
+        {
+            return live(true);
+        }
     }
     let real = state::real_config_path();
     let client_toml = real.with_file_name("client.toml");
-    if std::env::var_os("SKIFF_SOCKET").is_some() {
+    if test_socket {
         let socket = skiff_core::socket::socket_path();
         ensure!(
             state::private_dir().is_some() && !state::is_live(&socket),
@@ -120,9 +130,8 @@ pub fn prepare() -> Result<Launch> {
     })
 }
 
-/// Live mode: the default socket, with no override. Nothing starts when it
-/// does not answer.
-fn live() -> Result<Launch> {
+/// Only the package default may start skiffd. Explicit --live only attaches.
+fn live(bootstrap: bool) -> Result<Launch> {
     for name in OVERRIDES {
         // SAFETY: no other thread runs yet.
         unsafe { std::env::remove_var(name) };
@@ -133,20 +142,63 @@ fn live() -> Result<Launch> {
         "{} is not the default Skiff socket",
         socket.display()
     );
-    if let Err(e) = UnixStream::connect(&socket) {
-        bail!(
+    use std::io::ErrorKind::{ConnectionRefused, NotFound};
+    let started = match UnixStream::connect(&socket) {
+        Ok(_) => None,
+        Err(e) if bootstrap && matches!(e.kind(), NotFound | ConnectionRefused) => {
+            Some(start_shared(&socket)?)
+        }
+        Err(e) => bail!(
             "No Skiff daemon answers at {} ({e}). Open Skiff, then try again",
             socket.display()
-        );
-    }
+        ),
+    };
     let real = state::real_config_path();
     Ok(Launch {
         socket,
         client_toml: real.with_file_name("client.toml"),
         inventory: real,
-        started: None,
+        started,
         mode: Mode::Live,
     })
+}
+
+// The launcher clears APPIMAGE. Identify the mounted layout by AppRun.
+#[cfg(target_os = "linux")]
+pub(crate) fn is_appimage(exe: &Path) -> bool {
+    exe.ancestors().nth(3).is_some_and(|prefix| {
+        prefix.ends_with("usr")
+            && prefix.parent().is_some_and(|root| {
+                std::fs::read_link(root.join("AppRun"))
+                    .is_ok_and(|link| link == Path::new("usr/bin/skiff-gpui"))
+            })
+    })
+}
+
+/// Match the desktop launch environment. Only skiffd may reclaim a stale socket.
+fn start_shared(socket: &Path) -> Result<u32> {
+    let exe = std::env::current_exe()?;
+    let daemon = exe.with_file_name("skiffd");
+    #[cfg(target_os = "linux")]
+    let daemon = if is_appimage(&exe) {
+        // The mount disappears on quit. skiffd starts its sibling CLI for the watcher.
+        let bin = dirs::data_dir()
+            .context("no data folder")?
+            .join("skiff-gpui/bin");
+        crate::local_host::copy_out(&exe.with_file_name("skiff"), &bin)?;
+        crate::local_host::copy_out(&daemon, &bin)?
+    } else {
+        daemon
+    };
+    skiff_core::socket::prepare_socket_dir(socket)?;
+    let log = socket.with_extension("log");
+    let _ = std::fs::rename(&log, log.with_extension("log.1"));
+    let mut cmd = Command::new(&daemon);
+    cmd.process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(std::fs::File::create(&log)?);
+    spawn_and_wait(cmd, socket)
 }
 
 /// Starts `skiffd` beside this executable, in its own session, so closing
@@ -183,9 +235,13 @@ pub(crate) fn start_daemon(dir: &Path, socket: &Path, clear_stale: bool) -> Resu
             Ok(())
         });
     }
+    spawn_and_wait(cmd, socket)
+}
+
+fn spawn_and_wait(mut cmd: Command, socket: &Path) -> Result<u32> {
     let mut child = cmd
         .spawn()
-        .with_context(|| format!("start {}", daemon.display()))?;
+        .with_context(|| format!("start {}", Path::new(cmd.get_program()).display()))?;
     let pid = child.id();
     let until = Instant::now() + Duration::from_secs(15);
     while Instant::now() < until {
@@ -197,7 +253,7 @@ pub(crate) fn start_daemon(dir: &Path, socket: &Path, clear_stale: bool) -> Resu
         if let Some(status) = child.try_wait()? {
             bail!(
                 "skiffd exited with {status}. See {}",
-                dir.join("skiffd.log").display()
+                socket.with_extension("log").display()
             );
         }
         std::thread::sleep(Duration::from_millis(50));
