@@ -97,14 +97,12 @@ impl Workspace {
                     || self.theme_pick.is_some()
                     || self.avatar.is_some()
                     || self.settings.is_some();
-                if !over
-                    && self.keys == Keys::Terminal
-                    && let Some(i) = self.active_index()
-                {
-                    let app_cursor = self.screens[i].term.mode().contains(TermMode::APP_CURSOR);
-                    if let Some(bytes) = encode(&e.keystroke, app_cursor) {
-                        self.type_bytes(bytes, false, cx);
-                    }
+                if !over && self.keys == Keys::Terminal {
+                    self.terminal_key(&e.keystroke, cx);
+                    cx.notify();
+                } else if !over && self.keys == Keys::Peek {
+                    self.peek_key(&e.keystroke.key, &e.keystroke, cx);
+                    cx.notify();
                 }
                 window.prevent_default();
                 cx.stop_propagation();
@@ -278,6 +276,17 @@ impl Workspace {
         true
     }
 
+    fn terminal_key(&mut self, k: &Keystroke, cx: &mut Context<Self>) {
+        let Some(i) = self.active_index() else { return };
+        if page(&mut self.screens[i], k) {
+            return;
+        }
+        let app_cursor = self.screens[i].term.mode().contains(TermMode::APP_CURSOR);
+        if let Some(bytes) = encode(k, app_cursor) {
+            self.type_bytes(bytes, false, cx);
+        }
+    }
+
     /// A key with nothing open over the window.
     fn plain_key(
         &mut self,
@@ -291,7 +300,7 @@ impl Workspace {
         let m = k.modifiers;
         let key = key.to_owned();
         let plain = !m.control && !m.alt && !m.platform;
-        if key == "f1" && plain {
+        if key == "f1" && plain && !m.shift {
             self.open_info(crate::menubar::Info::Keys);
         } else if key == "menu" && plain || key == "f10" && m.shift && !m.control {
             // The Menu key and Shift+F10: the menu of the highlighted row.
@@ -314,7 +323,8 @@ impl Workspace {
                     false,
                     "t" | "o" | "j" | "d" | "s" | "e" | "w" | "enter" | "up" | "down" | "left"
                     | "right" | "home" | "c" | "v" | "p" | "r" | "k" | "," | "<" | "q" | "m" | "b"
-                    | "l" | "n" | "z" | "y" | "i" | "g" | "h" | "x" | "f" | "pageup" | "pagedown" | "a",
+                    | "l" | "n" | "z" | "y" | "i" | "g" | "h" | "x" | "f" | "pageup" | "pagedown"
+                    | "a",
                 ) => self.app_key(&key, window, cx),
                 // The Ledger's own key: fold the panel, or open it.
                 (true, "l") => self.app_key("ledger", window, cx),
@@ -325,6 +335,10 @@ impl Workspace {
                 (true, "left" | "right" | "up" | "down") => self.focus_beside(&key),
                 // The side panel's two views: the tree and the Skippers list.
                 (true, "s") => self.skippers_view = !self.skippers_view,
+                _ if self.keys == Keys::Terminal => self.terminal_key(k, cx),
+                _ if self.keys == Keys::Peek => {
+                    self.peek_key(&key, k, cx);
+                }
                 _ => return,
             }
         } else {
@@ -350,19 +364,7 @@ impl Workspace {
                         return;
                     }
                 }
-                Keys::Terminal => {
-                    let Some(active) = self.active_index() else {
-                        return;
-                    };
-                    let app_cursor = self.screens[active]
-                        .term
-                        .mode()
-                        .contains(TermMode::APP_CURSOR);
-                    let Some(bytes) = encode(k, app_cursor) else {
-                        return;
-                    };
-                    self.type_bytes(bytes, false, cx);
-                }
+                Keys::Terminal => self.terminal_key(k, cx),
             }
         }
         cx.notify();
@@ -969,6 +971,20 @@ pub(crate) fn clean_paste(text: &str) -> Vec<u8> {
     clean.replace("\r\n", "\r").replace('\n', "\r").into_bytes()
 }
 
+pub(crate) fn page(screen: &mut crate::Screen, k: &Keystroke) -> bool {
+    if !k.modifiers.shift {
+        return false;
+    }
+    let lines = i32::from(screen.term_size().1) - 1;
+    let delta = match k.key.as_str() {
+        "pageup" => lines,
+        "pagedown" => -lines,
+        _ => return false,
+    };
+    screen.term.scroll_display(Scroll::Delta(delta));
+    true
+}
+
 // Printable text goes through the platform input handler exactly once.
 pub(crate) fn encode(k: &Keystroke, app_cursor: bool) -> Option<Vec<u8>> {
     let m = k.modifiers;
@@ -976,16 +992,44 @@ pub(crate) fn encode(k: &Keystroke, app_cursor: bool) -> Option<Vec<u8>> {
         return None;
     }
     let key = k.key.as_str();
+    let modifier = 1 + m.shift as u8 + 2 * m.alt as u8 + 4 * m.control as u8;
+    let tilde = |n: u8, modified: bool| {
+        Some(
+            if modified {
+                format!("\x1b[{n};{modifier}~")
+            } else {
+                format!("\x1b[{n}~")
+            }
+            .into_bytes(),
+        )
+    };
+    if let Some(n) = key.strip_prefix('f').and_then(|v| v.parse::<usize>().ok()) {
+        if (1..=4).contains(&n) {
+            let end = char::from(b'P' + n as u8 - 1);
+            return Some(
+                if modifier > 1 {
+                    format!("\x1b[1;{modifier}{end}")
+                } else {
+                    format!("\x1bO{end}")
+                }
+                .into_bytes(),
+            );
+        }
+        if (5..=12).contains(&n) {
+            return tilde([15, 17, 18, 19, 20, 21, 23, 24][n - 5], modifier > 1);
+        }
+    }
     let code = match key {
         "enter" => "\r",
         "escape" => "\x1b",
+        "backspace" if m.control && !m.alt && !m.shift => "\x17",
+        "backspace" if m.control => "\x08",
         "backspace" => "\x7f",
-        "tab" if m.shift => "\x1b[Z",
-        "tab" => "\t",
-        "insert" => "\x1b[2~",
-        "delete" => "\x1b[3~",
-        "pageup" => "\x1b[5~",
-        "pagedown" => "\x1b[6~",
+        "tab" => return Some(if m.shift { b"\x1b[Z".to_vec() } else { vec![9] }),
+        "insert" => return (!m.shift && !m.control).then(|| b"\x1b[2~".to_vec()),
+        "delete" => return tilde(3, modifier > 1),
+        "pageup" => return tilde(5, m.control),
+        "pagedown" => return tilde(6, m.control),
         "up" | "down" | "left" | "right" | "home" | "end" => {
             let suffix = match key {
                 "up" => "A",
@@ -995,7 +1039,7 @@ pub(crate) fn encode(k: &Keystroke, app_cursor: bool) -> Option<Vec<u8>> {
                 "home" => "H",
                 _ => "F",
             };
-            let modifier = 1 + m.shift as u8 + 2 * m.alt as u8 + 4 * m.control as u8;
+
             let prefix = if modifier > 1 {
                 format!("\x1b[1;{modifier}")
             } else if app_cursor {
@@ -1005,18 +1049,6 @@ pub(crate) fn encode(k: &Keystroke, app_cursor: bool) -> Option<Vec<u8>> {
             };
             return Some(format!("{prefix}{suffix}").into_bytes());
         }
-        "f1" => "\x1bOP",
-        "f2" => "\x1bOQ",
-        "f3" => "\x1bOR",
-        "f4" => "\x1bOS",
-        "f5" => "\x1b[15~",
-        "f6" => "\x1b[17~",
-        "f7" => "\x1b[18~",
-        "f8" => "\x1b[19~",
-        "f9" => "\x1b[20~",
-        "f10" => "\x1b[21~",
-        "f11" => "\x1b[23~",
-        "f12" => "\x1b[24~",
         "space" if m.control => return Some(vec![0]),
         _ if m.control && key.len() == 1 => {
             let c = key.as_bytes()[0].to_ascii_uppercase();

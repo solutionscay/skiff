@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use alacritty_terminal::{grid::Scroll, term::TermMode};
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, Keystroke, ParentElement,
-    ScrollEvent, Styled, base::Button, canvas, div, phi, px, rgb, svg, prelude::FluentBuilder,
+    ScrollEvent, Styled, base::Button, canvas, div, phi, prelude::FluentBuilder, px, rgb, svg,
 };
 use skiff_core::{
     protocol::InputOrigin,
@@ -961,6 +961,9 @@ impl Workspace {
         // Esc closes a diff or printed output. A tool that took the terminal keeps Esc.
         if key == "escape" && plain && !interactive {
             self.close_preview();
+            return true;
+        }
+        if crate::input::page(&mut self.tools[i], k) {
             return true;
         }
         let app_cursor = self.tools[i].term.mode().contains(TermMode::APP_CURSOR);
