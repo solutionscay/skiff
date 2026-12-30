@@ -26,7 +26,7 @@ const TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 pub struct Latency {
-    start: Option<SystemTime>,
+    start: Option<Instant>,
     running: bool,
     // Session IDs are local to a Host connection. A reconnect gets a new generation.
     streams: HashMap<u64, HashMap<String, Stream>>,
@@ -74,6 +74,7 @@ struct Pending {
 struct Row {
     route: u64,
     id: String,
+    sent_ms: f64,
     busy: bool,
     echo: Option<f64>,
     split: Option<[f64; 3]>,
@@ -120,7 +121,7 @@ impl Latency {
             self.pending_count = 0;
         } else {
             *self = Self {
-                start: Some(SystemTime::now()),
+                start: Some(Instant::now()),
                 running: true,
                 ..Self::default()
             };
@@ -201,6 +202,7 @@ impl Latency {
     }
 
     pub fn sent(&mut self, route: u64, id: &str, at: Instant) {
+        let Some(start) = self.start else { return };
         if self.pending_count >= LIMIT {
             return;
         }
@@ -218,6 +220,7 @@ impl Latency {
             row: Row {
                 route,
                 id: id.to_owned(),
+                sent_ms: ms(at.duration_since(start)),
                 busy,
                 ..Row::default()
             },
@@ -331,7 +334,7 @@ impl Latency {
             } else {
                 local("Skiff latency,", "Latencia de Skiff,", "Skiff 延迟")
             },
-            start.elapsed().unwrap_or_default().as_secs_f64(),
+            start.elapsed().as_secs_f64(),
             std::env::consts::OS,
             local("Build", "Compilación", "构建")
         );
@@ -408,7 +411,86 @@ impl Latency {
                 stage("paint", |s| s.paint.get());
             }
         }
+        self.write_samples(&mut text);
         cx.write_to_clipboard(ClipboardItem::new_string(text));
+    }
+
+    fn write_samples(&self, text: &mut String) {
+        if self.rows.is_empty() {
+            return;
+        }
+        let _ = writeln!(
+            text,
+            "\n{}",
+            local(
+                "Echo measures time to the next output. This output may be unrelated to the key. Total ends when GPUI draws. Skiff does not measure when the frame appears on screen.",
+                "El eco mide el tiempo hasta la siguiente salida. No confirma qué tecla la produjo. El total termina cuando GPUI dibuja. No se mide la presentación en pantalla.",
+                "回显计时截至下一次输出，无法确认是哪次按键产生了该输出。总耗时截至 GPUI 绘制时，未测量屏幕显示时间。",
+            )
+        );
+        let state = |row: &Row| {
+            if row.busy {
+                local("printing", "con salida", "有输出")
+            } else {
+                local("quiet", "sin salida", "静默")
+            }
+        };
+        let mut slow = self
+            .rows
+            .iter()
+            .filter_map(|row| {
+                let total = row.total?;
+                (total > 50.).then_some((row, total))
+            })
+            .peekable();
+        if slow.peek().is_some() {
+            let _ = writeln!(
+                text,
+                "{}",
+                local(
+                    "Total > 50 ms. All times in ms. Send is relative to trace start. - = missing.",
+                    "Total > 50 ms. Tiempos en ms. Envío desde el inicio de la traza. - = sin datos.",
+                    "总耗时 > 50 ms（发送时间从跟踪开始算起，单位为 ms，- 表示缺失）",
+                )
+            );
+            let _ = writeln!(
+                text,
+                "{}",
+                local(
+                    "send\tstate\tdaemon-in\tprogram\tdaemon-out\techo\tparse\trender\ttotal",
+                    "envío\testado\tentrada al daemon\tprograma\tsalida del daemon\teco\tanálisis\trenderizado\ttotal",
+                    "发送\t状态\t守护进程输入\t程序\t守护进程输出\t回显\t解析\t渲染\t总耗时",
+                )
+            );
+            for (row, total) in slow {
+                let _ = write!(text, "{:.3}\t{}", row.sent_ms, state(row));
+                let [input, program, output] = row.split.map(|s| s.map(Some)).unwrap_or([None; 3]);
+                for value in [input, program, output, row.echo, row.parse, row.render] {
+                    if let Some(ms) = value {
+                        let _ = write!(text, "\t{ms:.3}");
+                    } else {
+                        text.push_str("\t-");
+                    }
+                }
+                // Preserve nanoseconds so a total above the cutoff never reads as 50 ms.
+                let _ = writeln!(text, "\t{total:.6}");
+            }
+        }
+        let mut timeouts = self.rows.iter().filter(|r| r.echo.is_none()).peekable();
+        if timeouts.peek().is_some() {
+            let _ = writeln!(
+                text,
+                "{}",
+                local(
+                    "No output within 1 s (send in ms from trace start, state)",
+                    "Sin salida en 1 s (envío en ms desde el inicio de la traza, estado)",
+                    "1 秒内无输出（跟踪开始后发送的时间，单位为 ms，状态）",
+                )
+            );
+            for row in timeouts {
+                let _ = writeln!(text, "{:.3}\t{}", row.sent_ms, state(row));
+            }
+        }
     }
 }
 
@@ -511,5 +593,59 @@ impl Workspace {
                 .child(hud.detail.clone())
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slow_samples() {
+        let mut trace = Latency::default();
+        trace.toggle();
+        let start = trace.start.unwrap();
+        let id = "/private/session-secret";
+        let route = 987654321;
+        let mut sample = |offset, echo, total| {
+            trace.sent(route, id, start + Duration::from_millis(offset));
+            let stream = trace.streams.get_mut(&route).unwrap().get_mut(id).unwrap();
+            let mut row = stream.pending.pop_front().unwrap().row;
+            row.echo = echo;
+            row.total = total;
+            row
+        };
+        let mut printing = sample(4, Some(63.), Some(79.));
+        printing.busy = true;
+        printing.split = Some([1., 60., 2.]);
+        printing.parse = Some(7.);
+        printing.render = Some(9.);
+        let rows = [
+            sample(1, Some(42.), Some(49.999)),
+            sample(2, Some(42.), Some(50.)),
+            sample(3, Some(42.), Some(50.0001)),
+            printing,
+            sample(5, Some(42.), None), // Output without a draw.
+            sample(6, None, None),
+        ];
+        trace.rows.extend(rows);
+
+        let mut text = String::new();
+        trace.write_samples(&mut text);
+        let rows: Vec<_> = text
+            .lines()
+            .filter(|line| line.starts_with(|c: char| c.is_ascii_digit()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                "3.000\tquiet\t-\t-\t-\t42.000\t-\t-\t50.000100",
+                "4.000\tprinting\t1.000\t60.000\t2.000\t63.000\t7.000\t9.000\t79.000000",
+                "6.000\tquiet",
+            ]
+        );
+        assert!(text.contains("No output within 1 s"));
+        assert!(!text.contains("session-secret"));
+        assert!(!text.contains(&route.to_string()));
     }
 }
