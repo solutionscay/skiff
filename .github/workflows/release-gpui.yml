@@ -91,8 +91,15 @@ jobs:
             libvulkan-dev libssl-dev libasound2-dev libwayland-dev desktop-file-utils \
             dpkg-dev file rpm squashfs-tools
       - run: rustup toolchain install 1.101.0 --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: gpui-x86_64-unknown-linux-gnu-${{ hashFiles('Cargo.lock', 'apps/gpui/Cargo.lock') }}
+          workspaces: ". -> target"
+          cache-bin: false
       - run: bash scripts/gpui/build.sh x86_64-unknown-linux-gnu
       - run: bash scripts/gpui/appimage.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
       - name: Package and hash Linux assets
         shell: bash
         run: |
@@ -115,7 +122,7 @@ jobs:
   macos:
     permissions:
       contents: read
-    needs: [check, linux]
+    needs: check
     runs-on: macos-15
     env:
       VERSION: ${{ needs.check.outputs.version }}
@@ -125,15 +132,15 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       - run: rustup toolchain install 1.101.0 --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: gpui-aarch64-apple-darwin-${{ hashFiles('Cargo.lock', 'apps/gpui/Cargo.lock') }}
+          workspaces: ". -> target"
+          cache-bin: false
       - run: bash scripts/gpui/build.sh aarch64-apple-darwin
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - uses: actions/download-artifact@v4
-        with:
-          name: gpui-linux-x86_64
-          path: linux
-      - run: python3 scripts/gpui/release.py check-linux linux
       - name: Sign with Developer ID and notarize the app and disk image
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -147,27 +154,57 @@ jobs:
           : "${APPLE_CERTIFICATE:?}" "${APPLE_CERTIFICATE_PASSWORD:?}" "${APPLE_SIGNING_IDENTITY:?}"
           : "${APPLE_ID:?}" "${APPLE_PASSWORD:?}" "${APPLE_TEAM_ID:?}"
           bash apps/gpui/macos/package.sh "$PWD/target/release" "$PWD/mac" "$VERSION" "$MODE"
-      - name: Sign the Linux manifest
-        if: inputs.mode == 'draft'
-        env:
-          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
-        run: |
-          bash apps/gpui/macos/sign-manifest.sh "$PWD/linux/latest-gpui.json"
-          mv linux/latest-gpui.json.sig mac/
+      # Keep draft staging files out of the gpui-* downloads.
       - uses: actions/upload-artifact@v4
         with:
-          name: gpui-macos-aarch64
+          name: ${{ inputs.mode == 'draft' && 'staged-gpui-macos-aarch64' || 'gpui-macos-aarch64' }}
           path: |
             mac/skiff-gpui-${{ env.VERSION }}-macos-aarch64.dmg
             mac/skiff-gpui-${{ env.VERSION }}-macos-aarch64.zip
             mac/appcast.xml
-            mac/latest-gpui.json.sig
+          if-no-files-found: error
+
+  sign-manifest:
+    if: inputs.mode == 'draft'
+    needs: [linux, macos]
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: gpui-linux-x86_64
+          path: linux
+      - run: python3 scripts/gpui/release.py check-linux linux
+      - name: Sign the Linux manifest
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: bash apps/gpui/macos/sign-manifest.sh "$PWD/linux/latest-gpui.json"
+      - uses: actions/download-artifact@v4
+        with:
+          name: staged-gpui-macos-aarch64
+          path: mac
+      - run: mv linux/latest-gpui.json.sig mac/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gpui-macos-aarch64
+          path: mac/*
           if-no-files-found: error
 
   validate:
     permissions:
       contents: read
-    needs: macos
+    needs: [linux, macos, sign-manifest]
+    if: >-
+      ${{ !cancelled() && !failure() &&
+      needs.linux.result == 'success' && needs.macos.result == 'success' &&
+      ((inputs.mode == 'test' && needs.sign-manifest.result == 'skipped') ||
+       (inputs.mode == 'draft' && needs.sign-manifest.result == 'success')) }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4

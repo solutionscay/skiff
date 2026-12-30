@@ -4,10 +4,10 @@ set -euo pipefail
 
 download_asset() {
     local project=$1 name=$2 file=$3 digest
-    digest=$(curl -fsSL --retry 3 "https://api.github.com/repos/AppImage/$project/releases/tags/continuous" |
+    digest=$(gh api "repos/AppImage/$project/releases/tags/continuous" |
         jq -er --arg name "$name" '.assets[] | select(.name == $name) | .digest')
     [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-    curl -fsSL --retry 3 "https://github.com/AppImage/$project/releases/download/continuous/$name" -o "$file"
+    env -u GH_TOKEN curl -q -fsSL --retry 3 "https://github.com/AppImage/$project/releases/download/continuous/$name" -o "$file"
     printf '%s  %s\n' "${digest#sha256:}" "$file" | sha256sum --check
 }
 
