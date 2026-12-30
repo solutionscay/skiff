@@ -96,11 +96,39 @@ pub(crate) fn scrolled(name: &'static str, list: Stateful<gpui::Div>, t: Tokens)
         .child(bar)
 }
 
+impl Workspace {
+    pub(crate) fn dialog_top(&self) -> Pixels {
+        px(self.title_h() + self.menu_bar_height())
+    }
+}
+
+/// Dim the page below the window bars. The full backdrop still blocks input.
+pub(crate) fn dialog_backdrop(top: Pixels, t: Tokens) -> DialogBackdrop {
+    DialogBackdrop::new().absolute().size_full().child(
+        div()
+            .absolute()
+            .top(top)
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .bg(t.scrim()),
+    )
+}
+
 /// `.confirm-cancel` and `.confirm-act`: a button of a dialog's foot. The two
 /// split the foot evenly. The one with the keys shows a 1px line after
 /// keyboard use.
-pub(crate) fn foot_button(id: &'static str, name: &str, t: Tokens, cx: &App) -> Button {
+pub(crate) fn foot_button(
+    id: &'static str,
+    name: &str,
+    label: impl Into<gpui::SharedString>,
+    t: Tokens,
+    cx: &App,
+) -> Button {
+    let label = label.into();
     Button::new(id)
+        .accessibility_label(label.clone())
+        .child(label)
         .track_focus(&stop(name, cx))
         .flex_1()
         .min_w_0()
@@ -276,6 +304,7 @@ impl RenderOnce for Frame {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = self.t;
         let room = window.viewport_size();
+        let top = self.view.read(cx).dialog_top();
         let run = |view: &Entity<Workspace>, submit: bool| {
             let view = view.clone();
             move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
@@ -296,9 +325,12 @@ impl RenderOnce for Frame {
         }
         let pressed = rgba_of(t.text, 0.14);
         let cancel = run(&self.view, false);
+        let cancel_label = i18n::tr("dialog.cancel");
+        let action = if self.busy { "…".to_owned() } else { self.action };
         let enter = self.view.clone();
         let ground = self.view.clone();
         Dialog::new(cx)
+            .pt(top)
             // The dialog's own focus handle: the Kit keeps Tab among the
             // stops under it.
             .focus_handle(self.focus)
@@ -317,10 +349,7 @@ impl RenderOnce for Frame {
                 false
             })
             .backdrop(
-                DialogBackdrop::new()
-                    .absolute()
-                    .size_full()
-                    .bg(t.scrim())
+                dialog_backdrop(top, t)
                     .child(
                         // What is under the dialog takes no pointer. A press here closes.
                         div()
@@ -341,7 +370,7 @@ impl RenderOnce for Frame {
                 DialogPopup::new()
                     .w(px(self.width))
                     .max_w(room.width - px(32.))
-                    .max_h(room.height - px(64.))
+                    .max_h(room.height - top - px(64.))
                     .flex()
                     .flex_col()
                     .rounded(px(8.))
@@ -378,15 +407,14 @@ impl RenderOnce for Frame {
                             .px(px(20.))
                             .children(self.extra)
                             .child(
-                                foot_button("prompt-cancel", CANCEL, t, cx)
+                                foot_button("prompt-cancel", CANCEL, cancel_label, t, cx)
                                     .bg(t.btn_fill())
                                     .hover(move |s| s.bg(pressed))
                                     .text_color(rgb(t.text))
-                                    .child(i18n::tr("dialog.cancel"))
                                     .on_click(run(&self.view, false)),
                             )
                             .child(
-                                foot_button("prompt-act", ACT, t, cx)
+                                foot_button("prompt-act", ACT, action, t, cx)
                                     .disabled(self.busy || self.unavailable)
                                     .bg(rgb(if self.danger { t.danger } else { t.text }))
                                     .hover(move |s| {
@@ -396,11 +424,6 @@ impl RenderOnce for Frame {
                                     .text_color(rgb(if self.danger { t.danger_text } else { t.bg }))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .styles(|s| s.disabled(|s| s.opacity(0.45)))
-                                    .child(if self.busy {
-                                        "…".to_owned()
-                                    } else {
-                                        self.action
-                                    })
                                     .on_click(run(&self.view, true)),
                             ),
                     ),

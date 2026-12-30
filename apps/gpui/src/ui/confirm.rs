@@ -1,5 +1,5 @@
 //! The modal for an action that cannot be undone, as `actionDialog` of
-//! `ui/dialogParts.ts` does it. It is a GPUI Kit Base `Dialog`: the Kit owns
+//! `ui/dialogParts.ts` does it. It is a GPUI Kit Base `AlertDialog`: the Kit owns
 //! the modal layer, the focus trap, Tab, Enter and Escape. Cancel and the
 //! action are the Kit's tab stops. Task removal starts on Cancel.
 //! Tab and Shift+Tab go between the two and stay in the dialog. Enter
@@ -11,19 +11,23 @@ use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, FocusHandle, FontWeight, InteractiveElement,
     IntoElement, MouseButton, ParentElement, RenderOnce, StatefulInteractiveElement, Styled,
     Window,
-    base::{Dialog, DialogBackdrop, DialogDescription, DialogPopup, DialogTitle},
-    div, px, rgb,
+    base::{AlertDialog, DialogDescription, DialogPopup, DialogTitle},
+    div,
+    prelude::FluentBuilder,
+    px, rgb,
 };
 
 use super::Act;
 use crate::{
     Workspace,
-    prompt::{CONFIRM, CONFIRM_ACT, CONFIRM_CANCEL, foot_button, stop, stop_has_keys},
+    prompt::{
+        CONFIRM, CONFIRM_ACT, CONFIRM_CANCEL, dialog_backdrop, foot_button, stop, stop_has_keys,
+    },
     theme::Tokens,
     tree::rgba_of,
 };
 
-/// The dialog over the Kit's `Dialog`: the ground, the panel with its title,
+/// The dialog over the Kit's `AlertDialog`: the ground, the panel with its title,
 /// the words and the two buttons.
 #[derive(IntoElement)]
 struct Panel {
@@ -51,14 +55,15 @@ impl RenderOnce for Panel {
         let failed = self.host.output.is_some();
         let running = self.host.running;
         let copy = self.host.output.map(|output| {
-            foot_button("host-copy-output", "host-copy-output", t, cx)
+            let label = i18n::tr("hosts.copyOutput");
+            foot_button("host-copy-output", "host-copy-output", label, t, cx)
                 .bg(t.btn_fill())
-                .child(crate::i18n::tr("hosts.copyOutput"))
                 .on_click(move |_, _, cx| {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(output.clone()))
                 })
         });
         let room = window.viewport_size();
+        let top = self.view.read(cx).dialog_top();
         let run = |view: &Entity<Workspace>, accept: bool| {
             let view = view.clone();
             move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
@@ -81,22 +86,37 @@ impl RenderOnce for Panel {
             };
             window.focus(&stop(first, cx), cx);
         }
+        // An opening shortcut gives the action focus without a navigation ring.
+        // Once Tab leaves it, keep the ring on the return trip as well.
+        let initial = window.use_state(cx, |_, _| std::cell::Cell::new(true));
+        if !stop_has_keys(CONFIRM_ACT, window) || self.view.read(cx).kbd {
+            initial.read(cx).set(false);
+        }
+        let solid = !go && initial.read(cx).get();
+        let cancel_label = if failed {
+            i18n::tr("update.close")
+        } else if self.restart {
+            i18n::tr("daemon.cancel")
+        } else {
+            i18n::tr("dialog.cancel")
+        };
         let pressed = rgba_of(t.text, 0.14);
         let escape = run(&self.view, false);
         let enter = self.view.clone();
         let ground = run(&self.view, false);
         let idle = self.when_idle.then(|| {
             let view = self.view.clone();
-            let button = foot_button("daemon-idle", "daemon-idle", t, cx)
+            let label = i18n::tr("daemon.whenIdle");
+            let button = foot_button("daemon-idle", "daemon-idle", label, t, cx)
                 .bg(t.btn_fill())
                 .hover(move |s| s.bg(pressed))
-                .child(crate::i18n::tr("daemon.whenIdle"))
                 .on_click(move |_, _, cx| {
                     view.update(cx, |this, cx| this.restart_when_idle(cx));
                 });
             self.view.read(cx).tip(button, crate::i18n::tr("daemon.whenIdleTitle"))
         });
-        Dialog::new(cx)
+        AlertDialog::new(cx)
+            .pt(top)
             // The dialog's own focus handle: the Kit keeps Tab between the
             // two buttons under it.
             .focus_handle(self.focus)
@@ -115,10 +135,7 @@ impl RenderOnce for Panel {
                 false
             })
             .backdrop(
-                DialogBackdrop::new()
-                    .absolute()
-                    .size_full()
-                    .bg(t.scrim())
+                dialog_backdrop(top, t)
                     .child(
                         // What is under the dialog takes no pointer. A press here cancels.
                         div()
@@ -136,7 +153,7 @@ impl RenderOnce for Panel {
                 DialogPopup::new()
                     .w(px(480.))
                     .max_w(room.width - px(32.))
-                    .max_h(room.height - px(32.))
+                    .max_h(room.height - top - px(32.))
                     .flex()
                     .flex_col()
                     .rounded(px(8.))
@@ -212,39 +229,34 @@ impl RenderOnce for Panel {
                             .gap(px(8.))
                             .px(px(20.))
                             .child(
-                                foot_button("confirm-cancel", CONFIRM_CANCEL, t, cx)
+                                foot_button("confirm-cancel", CONFIRM_CANCEL, cancel_label, t, cx)
                                     .bg(t.btn_fill())
                                     .hover(move |s| s.bg(pressed))
                                     .text_color(rgb(t.text))
                                     .disabled(self.host.locked)
                                     .styles(|s| s.disabled(|s| s.opacity(0.45)))
-                                    .child(if failed {
-                                        crate::i18n::tr("update.close")
-                                    } else if self.restart {
-                                        crate::i18n::tr("daemon.cancel")
-                                    } else if self.cancel_first {
-                                        crate::i18n::tr("dialog.cancel")
-                                    } else {
-                                        i18n::tr("dialog.cancel")
-                                    })
                                     .on_click(run(&self.view, false)),
                             )
                             .children(idle)
                             .children(copy)
                             .child(
-                                foot_button("confirm-act", CONFIRM_ACT, t, cx)
+                                foot_button("confirm-act", CONFIRM_ACT, self.action, t, cx)
+                                    .when(solid, |b| b.focus_visible(|s| s))
                                     .disabled(running)
                                     .bg(rgb(if go { t.text } else { t.danger }))
                                     .hover(move |s| {
                                         s.bg(rgb(if go {
                                             crate::theme::mix(t.text, t.bg, 0.14)
                                         } else {
-                                            crate::theme::mix(t.danger, 0xffffff, 0.1)
+                                            crate::theme::mix(
+                                                t.danger,
+                                                if t.light { 0 } else { 0xffffff },
+                                                0.1,
+                                            )
                                         }))
                                     })
                                     .text_color(rgb(if go { t.bg } else { t.danger_text }))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(self.action)
                                     .on_click(run(&self.view, true)),
                             ),
                     ),

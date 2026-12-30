@@ -19,7 +19,7 @@ use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
     MouseButton, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
     Window,
-    base::{Button, Dialog, DialogBackdrop, DialogPopup, DialogTitle},
+    base::{Button, Dialog, DialogPopup, DialogTitle},
     div,
     prelude::FluentBuilder,
     px, rgb,
@@ -30,7 +30,7 @@ use crate::{
     Workspace,
     daemon::Command,
     face::{self, AVATAR_SWATCHES, motion},
-    prompt::{stop, stop_with_keys},
+    prompt::{dialog_backdrop, stop, stop_with_keys},
     theme::Tokens,
     tree::rgba_of,
 };
@@ -203,6 +203,7 @@ impl RenderOnce for Panel {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = self.t;
         let room = window.viewport_size();
+        let top = self.view.read(cx).dialog_top();
         // The dialog opened, or the control with the keys went.
         if !self.under && !self.focus.contains_focused(window, cx) {
             window.focus(&stop(&self.first, cx), cx);
@@ -220,6 +221,7 @@ impl RenderOnce for Panel {
         let ground = close(&self.view);
         let enter = self.view.clone();
         Dialog::new(cx)
+            .pt(top)
             .focus_handle(self.focus)
             .accessibility_label(self.title)
             // The app closes the dialog.
@@ -236,10 +238,7 @@ impl RenderOnce for Panel {
                 false
             })
             .backdrop(
-                DialogBackdrop::new()
-                    .absolute()
-                    .size_full()
-                    .bg(t.scrim())
+                dialog_backdrop(top, t)
                     .child(
                         // What is under the dialog takes no pointer. A press here closes.
                         div()

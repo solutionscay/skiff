@@ -579,10 +579,9 @@ impl Workspace {
         }
         let t = self.tokens;
         Some(
-            prompt::foot_button("pick-new", "pick.new", t, cx)
+            prompt::foot_button("pick-new", "pick.new", i18n::tr("picker.newFolder"), t, cx)
                 .disabled(p.dir.is_none() || self.prompt.as_ref()?.busy)
                 .bg(t.btn_fill())
-                .child(i18n::tr("picker.newFolder"))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.pick_mode(Mode::New);
                     cx.notify();
