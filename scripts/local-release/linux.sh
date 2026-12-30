@@ -19,9 +19,33 @@ root=$PWD
 check_source() {
     local changes
     [[ $(git rev-parse HEAD) == "$sha" ]] || die "HEAD differs from requested SHA"
+    [[ $action == build ]] || return 0
     changes=$(git status --porcelain --untracked-files=all)
     [[ -z $changes ]] || die "Expected a clean release checkout"
 }
+
+check_source
+
+# A host with newer glibc can opt into a local Ubuntu 24.04 image. Use its
+# immutable image ID, never pull at release time or mount the host home.
+tools=$HOME/.local/share/skiff-linux-build
+if [[ -f $tools/image ]]; then
+    image=$(<"$tools/image")
+    [[ $image =~ ^sha256:[0-9a-f]{64}$ ]] || die "Invalid Linux tool image ID"
+    args=(--rm --pull=never --user "$(id -u):$(id -g)" --cap-drop=ALL
+          --security-opt=no-new-privileges --workdir /src
+          --mount "type=bind,src=$root,dst=/src,readonly")
+    if [[ $action == build ]]; then
+        mkdir -p -- target "$tools/cache" "$out"
+        args+=(--mount "type=bind,src=$root/target,dst=/src/target"
+               --mount "type=bind,src=$tools/cache,dst=/cache"
+               --mount "type=bind,src=$out,dst=/out")
+    else
+        args+=(--network=none --read-only)
+    fi
+    exec docker run "${args[@]}" "$image" bash scripts/local-release/linux.sh \
+        "$action" "$component" /out "$sha"
+fi
 
 failed=0
 missing() { echo "linux.sh: need $*" >&2; failed=1; }
@@ -70,7 +94,6 @@ if [[ $component != server ]]; then
         "APPIMAGE_RUNTIME_FILE and APPIMAGE_RUNTIME_SHA256"
 fi
 (( failed == 0 )) || exit 1
-check_source
 [[ $action == build ]] || exit 0
 
 umask 022
