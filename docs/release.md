@@ -24,8 +24,8 @@ Do not forward agents or credentials. Configure each host separately.
 
 - **Linux x86_64** needs Git, SSH, Python 3.11+, Rust, sqlite3, Node 22.6+
   and pnpm with the desktop dependencies installed. Use the default Cargo
-  targets. Authenticate `gh` for GitHub release writes. Use a version with
-  `gh api --slurp`. Set `PYTHON` for `release.sh` if needed.
+  targets. Authenticate `gh` for GitHub release writes.
+  Set `PYTHON` for `release.sh` if needed.
 - **Linux server** needs stable Rust with the x86_64 and aarch64
   `unknown-linux-musl` targets, Zig 0.17.0, cargo-zigbuild 0.24.0 and minisign.
   Set `SKIFF_SERVER_SIGNING_KEY_FILE` to the absolute path of the private
@@ -38,7 +38,7 @@ Do not forward agents or credentials. Configure each host separately.
   to the trusted lowercase hex digests of those files. Set
   `SPARKLE_PRIVATE_KEY_FILE` to an absolute mode 0600 file with the base64
   Ed25519 seed or seed plus public key matching `apps/gpui/updater.pub`.
-- **mac-mini.local** needs Apple Silicon, Git, Xcode with its SDK, Python 3,
+- **Mac** needs Apple Silicon, Git, Xcode with its SDK, Python 3,
   rustup and native Rust 1.101.0. Add both Apple Darwin Rust targets for
   server builds. Verify the SSH host key and configure batch login from
   Linux. Make the tools available to noninteractive SSH sessions. Keep
@@ -51,6 +51,37 @@ Do not forward agents or credentials. Configure each host separately.
   `skiff-gpui-sparkle` and account `$USER`. Allow the release account to
   sign unattended. The Mac signs and notarizes the app and DMG. It signs
   the ZIP of the stapled app with Sparkle.
+
+SSH defaults to `mac-mini.local`. On this LAN, use the verified address
+when mDNS fails. Set it in the Linux shell that runs the driver.
+
+```sh
+export SKIFF_MAC_HOST=192.168.1.55
+```
+
+Use a hostname, IPv4 address or SSH host alias. Configure the user and
+port in SSH config. Both checks and builds require a known host key.
+
+## Try packages on one host
+
+Use a clean, full clone at a trusted commit on any branch. Trials pin
+`HEAD` and run only the selected platform's prerequisites and package
+checks. Linux trials need no Mac. Mac server trials need SSH from Linux
+and no Linux packaging tools. Neither requires publisher credentials.
+
+```sh
+scripts/local-release/run.py check both --trial linux
+scripts/local-release/run.py build both --trial linux
+scripts/local-release/run.py check server --trial macos
+scripts/local-release/run.py build server --trial macos
+```
+
+On Linux, substitute `server` or `gpui` for `both` to test one component.
+Mac GPUI requires signing and notarization. Use a full build for it.
+Each trial build prints a fresh directory under
+`~/.cache/skiff/local-release/trials/` with unsigned packages and
+`checksums.json`. Release commands ignore these files. Run the full
+release checks and build on `main` before drafting.
 
 ## Prepare the commit
 

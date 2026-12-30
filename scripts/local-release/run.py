@@ -17,8 +17,6 @@ import tomllib
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 PUBLISH_ENV = {}
-SSH = ["ssh", "-oBatchMode=yes", "-oForwardAgent=no", "-oClearAllForwardings=yes",
-       "-oSendEnv=-*", "-oStrictHostKeyChecking=yes", "mac-mini.local"]
 SSH_ENV = {key: os.environ[key] for key in ("PATH", "HOME", "USER", "SSH_AUTH_SOCK")
            if key in os.environ}
 MAC_ROOT = r"""
@@ -87,6 +85,15 @@ def require(ok, reason):
         raise SystemExit(reason)
 
 
+def mac_ssh(command):
+    host = os.environ.get("SKIFF_MAC_HOST", "mac-mini.local")
+    label = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    require(len(host) <= 253 and all(re.fullmatch(label, part) for part in host.split(".")),
+            "Set SKIFF_MAC_HOST to a hostname, IPv4 address or SSH host alias")
+    return ["ssh", "-oBatchMode=yes", "-oForwardAgent=no", "-oClearAllForwardings=yes",
+            "-oSendEnv=-*", "-oStrictHostKeyChecking=yes", "--", host, command]
+
+
 def git(*args):
     return subprocess.check_output(["git", *args], text=True).strip()
 
@@ -147,7 +154,7 @@ def mac_build(component, out, sha, names):
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as pack:
         pack.stdin.write((sha + "\n").encode())
         pack.stdin.close()
-        with subprocess.Popen([*SSH, command], stdin=pack.stdout, stdout=subprocess.PIPE,
+        with subprocess.Popen(mac_ssh(command), stdin=pack.stdout, stdout=subprocess.PIPE,
                               env=SSH_ENV) as remote:
             pack.stdout.close()
             collect(remote.stdout, out, names)
@@ -245,6 +252,15 @@ def verify(component, out, sha, hashes):
         require(digest(dest) == digest(signed / name), f"Changed artifact: {dest}")
 
 
+def platform_checks(component, out, sha, platforms):
+    if "linux" in platforms:
+        subprocess.run(["bash", HERE / "linux.sh", "check", component, out, sha], check=True)
+    if "macos" in platforms:
+        command = shlex.join(["bash", "-c", MAC_CHECK, "release", component, sha])
+        with (HERE / "macos.sh").open("rb") as script:
+            subprocess.run(mac_ssh(command), stdin=script, env=SSH_ENV, check=True)
+
+
 def prerequisites(component, out, sha, platforms):
     for tool in ("cargo", "pnpm", "sqlite3", "node"):
         require(shutil.which(tool), f"Missing {tool}")
@@ -252,12 +268,7 @@ def prerequisites(component, out, sha, platforms):
     require(tuple(map(int, node.strip().split("."))) >= (22, 6, 0), "Use Node 22.6 or newer")
     if "skiff-sessions.slice" in Path("/proc/self/cgroup").read_text():
         require(shutil.which("systemd-run"), "Run outside skiff-sessions.slice or install systemd-run")
-    if "linux" in platforms:
-        subprocess.run(["bash", HERE / "linux.sh", "check", component, out, sha], check=True)
-    if "macos" in platforms:
-        command = shlex.join(["bash", "-c", MAC_CHECK, "release", component, sha])
-        with (HERE / "macos.sh").open("rb") as script:
-            subprocess.run([*SSH, command], stdin=script, env=SSH_ENV, check=True)
+    platform_checks(component, out, sha, platforms)
     publisher("check", component, out, sha)
 
 
@@ -271,8 +282,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("check", "build", "verify", "draft", "publish"))
     parser.add_argument("component", choices=("server", "gpui", "both"))
+    parser.add_argument("--trial", choices=("linux", "macos"),
+                        help="check or build unsigned packages on one platform (macos: server only)")
     args = parser.parse_args()
     component, action = args.component, args.action
+    if args.trial and action not in ("check", "build"):
+        parser.error("--trial is only available for check and build")
+    if args.trial == "macos" and component != "server":
+        parser.error("Mac trials support server only. GPUI requires signing and notarization.")
     os.chdir(ROOT)
     require(sys.platform == "linux", "Run on Linux")
     require(not os.environ.get("CARGO_TARGET_DIR"), "Use the default Cargo targets")
@@ -286,8 +303,17 @@ def main():
     sha = git("rev-parse", "HEAD")
     require(re.fullmatch("[0-9a-f]{40}", sha), "Expected a full commit ID")
     pinned(sha)
-    require(git("branch", "--show-current") == "main", "Release from main")
     require(git("rev-parse", "--is-shallow-repository") == "false", "Fetch full history")
+    if args.trial:
+        trials = Path.home() / ".cache/skiff/local-release/trials" / sha
+        platform_checks(component, trials / args.trial, sha, (args.trial,))
+        if action == "build":
+            trials.mkdir(mode=0o700, parents=True, exist_ok=True)
+            trial = Path(tempfile.mkdtemp(prefix=component + "-", dir=trials))
+            platform_build(args.trial, component, trial, sha, True)
+            print(f"Unsigned trial {sha}  {trial / args.trial}", flush=True)
+        return
+    require(git("branch", "--show-current") == "main", "Release from main")
     root = Path.home() / ".cache/skiff/local-release" / sha
     state = root / component
     out = state / "artifacts"
