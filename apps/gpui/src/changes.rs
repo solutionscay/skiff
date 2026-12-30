@@ -4,12 +4,14 @@
 use crate::i18n;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
     ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement, Styled, div,
     prelude::FluentBuilder, px, relative, rgb, svg,
 };
+use skiff_client::host::HostConnection;
 use skiff_core::{
     git::{Change, Changes},
     project::{Project, ProjectKind, Worktree},
@@ -71,93 +73,144 @@ fn change_suffix(path: &str, counts: &HashMap<&str, usize>) -> String {
     format!("./{dir}")
 }
 
+// Limit Git across worktrees and windows. A slow SSH forward must leave
+// capacity for local reads.
+static LOCAL_READS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+static REMOTE_READS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
+async fn load_changes(dir: PathBuf, source: Option<Arc<HostConnection>>) -> Option<Changes> {
+    let Some(c) = source else {
+        let permit = LOCAL_READS.acquire().await.ok()?;
+        return tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            skiff_core::git::changes(&dir).ok()
+        })
+        .await
+        .ok()?;
+    };
+    let _permit = REMOTE_READS.acquire().await.ok()?;
+    if c.is_closed() {
+        return None;
+    }
+    let list = skiff_client::host::data::git_changes(&c, &dir.to_string_lossy())
+        .await
+        .ok()?;
+    Some(Changes {
+        base: list.base,
+        files: list
+            .changes
+            .into_iter()
+            .map(|f| {
+                use skiff_host_api::ChangeStatus;
+                skiff_core::git::Change {
+                    path: f.path,
+                    status: match f.status {
+                        ChangeStatus::M => 'M',
+                        ChangeStatus::A => 'A',
+                        ChangeStatus::D => 'D',
+                        ChangeStatus::U => 'U',
+                    },
+                    added: f.added,
+                    removed: f.removed,
+                    committed: f.committed,
+                }
+            })
+            .collect(),
+    })
+}
+
 impl Workspace {
-    /// The last read of the worktree's changes. The first call asks git.
+    /// Keep the last rows visible during a refresh.
     pub fn changes_of(&self, wt: &Path, cx: &mut Context<Self>) -> Option<&Changes> {
-        if !self.changes.contains_key(wt) || self.changes_stale.borrow_mut().remove(wt) {
+        if !self.changes.contains_key(wt) || self.changes_stale.borrow().contains(wt) {
             self.read_changes(wt, cx);
         }
         self.changes.get(wt)
     }
 
-    /// Reads the worktree's changes off the window's thread. One read at a time.
-    pub fn read_changes(&self, wt: &Path, cx: &mut Context<Self>) {
-        if !self.changes_asked.borrow_mut().insert(wt.to_owned()) {
+    fn read_changes(&self, wt: &Path, cx: &mut Context<Self>) {
+        if self.hosts.down || self.changes_asked.borrow().contains(wt) {
             return;
         }
-        let dir = wt.to_owned();
-        let path = dir.clone();
-        if self.remote() {
-            let Some(c) = self.connection.data.clone() else {
+        let source = if self.remote() {
+            let Some(c) = self.connection.data.as_ref().filter(|c| !c.is_closed()) else {
                 return;
             };
-            let source = Some(c.clone());
-            let rt = self.rt.clone();
-            self.bg(
-                cx,
-                move || {
-                    rt.block_on(skiff_client::host::data::git_changes(
-                        &c,
-                        &dir.to_string_lossy(),
-                    ))
-                },
-                move |this, reply, _| {
-                    if !this.connection.same_data(&source) {
-                        return;
-                    }
-                    this.changes_asked.borrow_mut().remove(&path);
-                    let list = reply
-                        .map(|list| Changes {
-                            base: list.base,
-                            files: list
-                                .changes
-                                .into_iter()
-                                .map(|f| {
-                                    use skiff_host_api::ChangeStatus;
-                                    skiff_core::git::Change {
-                                        path: f.path,
-                                        status: match f.status {
-                                            ChangeStatus::M => 'M',
-                                            ChangeStatus::A => 'A',
-                                            ChangeStatus::D => 'D',
-                                            ChangeStatus::U => 'U',
-                                        },
-                                        added: f.added,
-                                        removed: f.removed,
-                                        committed: f.committed,
-                                    }
-                                })
-                                .collect(),
-                        })
-                        .unwrap_or(Changes {
-                            base: None,
-                            files: Vec::new(),
-                        });
-                    this.changes.insert(path, list);
-                },
-            );
-            return;
-        }
-        self.bg(
-            cx,
-            // Not a repository, or git is missing: the worktree shows no changes.
-            move || {
-                skiff_core::git::changes(&dir).unwrap_or(Changes {
-                    base: None,
-                    files: Vec::new(),
-                })
-            },
-            move |this, list, _| {
-                this.changes_asked.borrow_mut().remove(&path);
-                this.changes.insert(path, list);
-            },
-        );
+            Some(c.clone())
+        } else {
+            None
+        };
+
+        // Only the read that starts consumes the mark. All later marks
+        // coalesce into one follow-up, even before the first result.
+        let route = self.hosts.generation;
+        let path = wt.to_owned();
+        self.changes_asked.borrow_mut().insert(path.clone());
+        self.changes_stale.borrow_mut().remove(wt);
+        let task = self.rt.spawn(load_changes(path.clone(), source.clone()));
+        cx.spawn(async move |this, cx| {
+            let list = task.await.ok().flatten();
+            let _ = this.update(cx, |view, cx| {
+                view.with_host(route, |view| {
+                    view.finish_changes(path, source, list, cx);
+                });
+            });
+        })
+        .detach();
     }
 
-    /// Every worktree's changes are read again when its rows draw next.
+    fn finish_changes(
+        &mut self,
+        path: PathBuf,
+        source: Option<Arc<HostConnection>>,
+        list: Option<Changes>,
+        cx: &mut Context<Self>,
+    ) {
+        // Data replacement clears outstanding reads. A new forward may
+        // already own this path, even on the same Host generation.
+        if let Some(old) = &source
+            && !self
+                .connection
+                .data
+                .as_ref()
+                .is_some_and(|now| Arc::ptr_eq(now, old))
+        {
+            return;
+        }
+        if !self.changes_asked.borrow_mut().remove(&path) {
+            return;
+        }
+        if self.hosts.down || !self.connection.same_data(&source) {
+            self.changes_stale.borrow_mut().insert(path);
+            return;
+        }
+        if self.changes_stale.borrow().contains(&path) {
+            self.read_changes(&path, cx);
+            return;
+        }
+        // Cache an empty first failure until the next refresh.
+        // A failed remote request keeps the last good rows.
+        if let Some(list) = list {
+            self.changes.insert(path, list);
+        } else if source.is_none() || !self.changes.contains_key(&path) {
+            self.changes.insert(
+                path,
+                Changes {
+                    base: None,
+                    files: Vec::new(),
+                },
+            );
+        } else {
+            return;
+        }
+        cx.notify();
+    }
+
+    /// Refresh visible cached rows on demand and repeat outstanding reads once.
     pub fn changes_reload(&mut self) {
-        let all: Vec<PathBuf> = self.changes.keys().cloned().collect();
-        self.changes_stale.borrow_mut().extend(all);
+        let stale = self.changes_stale.get_mut();
+        stale.extend(self.changes.keys().cloned());
+        stale.extend(self.changes_asked.get_mut().iter().cloned());
     }
 
     /// Opens or closes a worktree's Changes section. Closed at first.
