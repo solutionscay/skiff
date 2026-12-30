@@ -290,7 +290,16 @@ impl Workspace {
         if fly {
             self.menu_fly(n, false, window, cx);
         } else {
+            let launch = matches!(
+                act,
+                Act::StartAt(..) | Act::StartCwd(..) | Act::SplitStart(..) | Act::GroupStart(..)
+            );
             self.run(act, window, cx);
+            if launch && self.ctx.is_none() {
+                // GPUI hit-tests the last drawn frame. Retire the menu scrim
+                // after this click finishes, before the next press can hit it.
+                window.defer(cx, |window, cx| window.draw(cx).clear(cx));
+            }
         }
     }
 
