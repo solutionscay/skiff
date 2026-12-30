@@ -649,6 +649,7 @@ impl Workspace {
                     screen.glass = glass;
                     screen.paint(typing, &face, &colors, window, cx);
                     this.latency.drawn(route, &surface_id);
+                    this.visible_grids.push((route, surface_id));
                     if active && !this.marked.is_empty() && this.keys != Keys::Peek {
                         this.screens[i].paint_preedit(this.marked.clone(), face, &colors, window, cx);
                     }
@@ -1965,6 +1966,13 @@ impl Render for Workspace {
         let area = self.peek_view(cx).unwrap_or(area);
         let ledger = self.ledger_panel(window, cx);
         let covered = self.settings.is_some() && self.glass_level() > 0;
+        // Only canvases that reach paint register panes, including Ledger splits.
+        // Peek replaces the area and uses its own canvas.
+        self.visible_grids.clear();
+        if !covered && let Some(i) = self.shown_tool() {
+            self.visible_grids
+                .push((self.hosts.generation, self.tools[i].info.id.clone()));
+        }
         // The menu bar stays in focus mode and maximize, as the desktop app's does.
         let bar = self.menu_bar_height() > 0.;
         let info = self.info_view(window, cx);

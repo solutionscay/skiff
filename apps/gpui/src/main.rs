@@ -86,6 +86,8 @@ pub enum Keys {
 
 pub struct Workspace {
     terminals: terminal::Terminals,
+    /// Window state. A temporary Host exchange leaves the last frame in place.
+    visible_grids: Vec<(u64, String)>,
     foreground: bool,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     notification_clicks: async_channel::Sender<notify::Target>,
@@ -464,6 +466,7 @@ impl Workspace {
         let active = screens.first().map(|s| s.info.id.clone());
         Self {
             terminals: Default::default(),
+            visible_grids: Vec::new(),
             foreground: window.is_window_active(),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             notification_clicks: Self::listen_notifications(window, cx),
@@ -1054,12 +1057,13 @@ impl Workspace {
         self.painted(session)
     }
 
-    /// The session's grid is on screen: in a pane of the view, or in the
-    /// peek, which shows a session with no row.
+    /// Match the frame even when another Host has a session with the same ID.
     fn painted(&self, id: &str) -> bool {
-        self.find(id).is_none()
-            || self.maximized.as_deref() == Some(id)
-            || self.shown_ids().iter().any(|shown| shown == id)
+        !self.hosts.background
+            && self
+                .visible_grids
+                .iter()
+                .any(|(route, session)| *route == self.hosts.generation && session == id)
     }
 
     fn event(&mut self, event: Event, cx: &mut Context<Self>) {
@@ -1220,6 +1224,7 @@ impl Workspace {
             )
         {
             self.error = Some(e.to_string());
+            cx.notify();
         }
     }
 

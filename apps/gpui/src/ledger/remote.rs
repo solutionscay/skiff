@@ -100,7 +100,7 @@ impl Workspace {
         let schedules = self.ledger.has_schedules;
         let rt = self.rt.clone();
         self.ledger.reading = true;
-        self.bg(
+        self.ledger_poll_job(
             cx,
             move || {
                 rt.block_on(async {

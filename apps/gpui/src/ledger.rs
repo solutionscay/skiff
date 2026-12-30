@@ -20,7 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui::{Bounds, Context, Pixels, Point, ScrollHandle, Window};
+use gpui::{AppContext, Bounds, Context, Pixels, Point, ScrollHandle, Window};
 use skiff_client::{
     ledger::{self, Row},
     schedule::Summary,
@@ -454,8 +454,39 @@ impl Workspace {
         self.ledger.stamp.clear();
     }
 
+    /// Accepted reads and source changes advance the generation. Clearing
+    /// the in-flight flag after an unchanged stamp needs no frame.
+    fn ledger_poll_job<T: Send + 'static>(
+        &self,
+        cx: &mut Context<Self>,
+        work: impl FnOnce() -> T + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+    ) {
+        let route = self.hosts.generation;
+        let task = cx.background_spawn(async move { work() });
+        cx.spawn(async move |this, cx| {
+            let value = task.await;
+            let _ = this.update(cx, |view, cx| {
+                view.with_host(route, |view| {
+                    if !view.hosts.down {
+                        let before = view.ledger.generation;
+                        done(view, value, cx);
+                        if view.ledger.generation != before {
+                            cx.notify();
+                        }
+                    }
+                });
+            });
+        })
+        .detach();
+    }
+
     fn ledger_poll(&mut self, cx: &mut Context<Self>) {
+        let before = self.ledger.generation;
         self.sync_ledger_source();
+        if self.ledger.generation != before {
+            cx.notify();
+        }
         if self.hosts.down || self.ledger.reading {
             return;
         }
@@ -469,7 +500,7 @@ impl Workspace {
         self.ledger.reading = true;
         let old = self.ledger.stamp.clone();
         let all: Vec<SessionInfo> = self.screens.iter().map(|s| s.info.clone()).collect();
-        self.bg(
+        self.ledger_poll_job(
             cx,
             move || read(&old, &all),
             move |this, got, cx| {
