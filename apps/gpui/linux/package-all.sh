@@ -51,11 +51,11 @@ Section: devel
 Priority: optional
 Depends: libc6, libgcc-s1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libvulkan1
 Description: Manage coding agents and shell sessions across projects
- Skiff GPUI organizes terminal sessions by project and Git worktree.
+ Skiff organizes terminal sessions by project and Git worktree.
  Run coding agents and shells side by side in one window.
  .
  The Skiff daemon keeps sessions running when you close the window.
- Open Skiff GPUI again to reconnect.
+ Open Skiff again to reconnect.
 CONTROL
 dpkg-deb --root-owner-group --build "$work/deb" "$asset.deb"
 

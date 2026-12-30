@@ -1567,7 +1567,7 @@ fn main() -> anyhow::Result<()> {
                         cx,
                     ))),
                     titlebar: Some(TitlebarOptions {
-                        title: Some("Skiff".into()),
+                        title: Some(i18n::app_name().into()),
                         ..Default::default()
                     }),
                     // The system's own title bar and edges where it has them. Where

@@ -580,7 +580,7 @@ impl Workspace {
                 };
                 body = body
                     .child(row(
-                        i18n::tr("about.app").into(),
+                        i18n::tr("gpui.aboutApp").into(),
                         value(env!("CARGO_PKG_VERSION").to_owned()),
                     ))
                     .child(row("skiffd".into(), value(self.connection.version.clone())))

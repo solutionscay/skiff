@@ -228,7 +228,7 @@ fn show(title: &str, body: &str, cancel: mpsc::Receiver<()>) -> bool {
             "-a",
             "Skiff",
             "-i",
-            "skiff",
+            "skiff-gpui",
             "-p",
             "-A",
             "default=Skiff",

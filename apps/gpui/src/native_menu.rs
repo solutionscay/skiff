@@ -998,12 +998,13 @@ impl Workspace {
             items.push(Node::Sep);
             items.extend(settings);
             items.push(Node::Sep);
-            items.push(leaf(i18n::tr("gpui.hideSkiff"), Run::Hide, true));
+            let hide = i18n::arg("gpui.hideSkiff", "app", i18n::app_name());
+            items.push(leaf(&hide, Run::Hide, true));
             items.push(leaf(i18n::tr("gpui.hideOthers"), Run::HideOthers, true));
             items.push(leaf(i18n::tr("gpui.showAll"), Run::ShowAll, true));
             items.push(Node::Sep);
             items.extend(quit);
-            menus.insert(0, ("Skiff", items));
+            menus.insert(0, (i18n::app_name(), items));
         }
         let mut runs = HashMap::new();
         let mut sent = String::new();

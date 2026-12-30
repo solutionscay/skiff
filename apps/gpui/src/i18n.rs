@@ -15,7 +15,17 @@ fn catalog(source: &'static str) -> Catalog {
         .lines()
         .filter_map(|line| {
             let (key, value) = line.trim().strip_prefix('"')?.split_once("\":")?;
-            let words = serde_json::from_str(value.trim().trim_end_matches(',')).ok()?;
+            let mut words: String =
+                serde_json::from_str(value.trim().trim_end_matches(',')).ok()?;
+            // The desktop catalogs name the Tauri app in these commands.
+            if matches!(key, "cmd.about" | "about.title" | "cmd.quitMac" | "key.quit") {
+                let name = if words.contains("Skiff Classic") {
+                    "Skiff Classic"
+                } else {
+                    "Skiff"
+                };
+                words = words.replace(name, app_name());
+            }
             Some((key, words))
         })
         .collect()
@@ -96,6 +106,18 @@ fn lookup(code: &str, key: &str) -> Option<&'static str> {
 
 pub fn name(code: &str) -> &'static str {
     lookup(code, "language.name").expect("English catalog has language.name")
+}
+
+// The signed test bundle can use the same daemon as an installed app.
+#[cfg(target_os = "macos")]
+static TEST_BUNDLE: LazyLock<bool> = LazyLock::new(crate::macos_update::is_test_bundle);
+
+pub fn app_name() -> &'static str {
+    #[cfg(target_os = "macos")]
+    if *TEST_BUNDLE {
+        return "Skiff Test";
+    }
+    "Skiff"
 }
 
 pub fn tr(key: &'static str) -> &'static str {
@@ -290,7 +312,8 @@ fn gpui_message(key: &str) -> Option<&'static str> {
             "组文件夹不可用",
         ),
         "gpui.hideOthers" => local("Hide Others", "Ocultar las demás", "隐藏其他应用"),
-        "gpui.hideSkiff" => local("Hide Skiff", "Ocultar Skiff", "隐藏 Skiff"),
+        "gpui.aboutApp" => local("App (GPUI)", "App (GPUI)", "应用 (GPUI)"),
+        "gpui.hideSkiff" => local("Hide {app}", "Ocultar {app}", "隐藏 {app}"),
         "gpui.hostConnected" => local(
             "This Host is already connected.",
             "Este Host ya está conectado.",
@@ -347,19 +370,19 @@ fn gpui_message(key: &str) -> Option<&'static str> {
             "没有可应用主题的会话",
         ),
         "gpui.unsupportedPackage" => local(
-            "Updates require a Skiff GPUI package for Linux x86_64.",
-            "Las actualizaciones requieren un paquete de Skiff GPUI para Linux x86_64.",
-            "更新需要 Linux x86_64 版 Skiff GPUI 软件包。",
+            "Updates require a Skiff package for Linux x86_64.",
+            "Las actualizaciones requieren un paquete de Skiff para Linux x86_64.",
+            "更新需要 Linux x86_64 版 Skiff 软件包。",
         ),
         "gpui.noNewer" => local(
-            "Skiff GPUI {version} has no available updates.",
-            "No hay una versión posterior a Skiff GPUI {version}.",
-            "没有比 Skiff GPUI {version} 更新的版本。",
+            "Skiff {version} has no available updates.",
+            "No hay una versión posterior a Skiff {version}.",
+            "没有比 Skiff {version} 更新的版本。",
         ),
         "gpui.offer" => local(
-            "Download and verify the Skiff GPUI {package} file? Sessions keep running.",
-            "¿Descargar y verificar el archivo {package} de Skiff GPUI? Las sesiones siguen en ejecución.",
-            "下载并验证 Skiff GPUI 的 {package} 文件？会话将继续运行。",
+            "Download and verify the Skiff {package} file? Sessions keep running.",
+            "¿Descargar y verificar el archivo {package} de Skiff? Las sesiones siguen en ejecución.",
+            "下载并验证 Skiff 的 {package} 文件？会话将继续运行。",
         ),
         "gpui.download" => local("Download", "Descargar", "下载"),
         "gpui.verifying" => local(
@@ -368,19 +391,19 @@ fn gpui_message(key: &str) -> Option<&'static str> {
             "Skiff 验证文件后将其保存到下载文件夹。",
         ),
         "gpui.openPackage" => local(
-            "Open {path} with the system installer. Confirm the upgrade there. Reopen Skiff GPUI to use the new version.",
-            "Abre {path} con el instalador del sistema. Confirma la actualización allí. Vuelve a abrir Skiff GPUI para usar la nueva versión.",
-            "用系统安装程序打开 {path}，并在其中确认升级。重新打开 Skiff GPUI 以使用新版本。",
+            "Open {path} with the system installer. Confirm the upgrade there. Reopen Skiff to use the new version.",
+            "Abre {path} con el instalador del sistema. Confirma la actualización allí. Vuelve a abrir Skiff para usar la nueva versión.",
+            "用系统安装程序打开 {path}，并在其中确认升级。重新打开 Skiff 以使用新版本。",
         ),
         "gpui.runImage" => local(
-            "In file properties, allow {path} to run as a program. Close Skiff GPUI and open the new AppImage.",
-            "En las propiedades de {path}, permite su ejecución como programa. Cierra Skiff GPUI y abre la nueva AppImage.",
-            "在文件属性中允许将 {path} 作为程序运行。关闭 Skiff GPUI，然后打开新的 AppImage。",
+            "In file properties, allow {path} to run as a program. Close Skiff and open the new AppImage.",
+            "En las propiedades de {path}, permite su ejecución como programa. Cierra Skiff y abre la nueva AppImage.",
+            "在文件属性中允许将 {path} 作为程序运行。关闭 Skiff，然后打开新的 AppImage。",
         ),
         "gpui.extractArchive" => local(
-            "Extract {path} to a new folder. Close Skiff GPUI. Open bin/skiff-gpui in the new folder.",
-            "Extrae {path} en una carpeta nueva. Cierra Skiff GPUI. Abre bin/skiff-gpui en la carpeta nueva.",
-            "将 {path} 解压到新文件夹。关闭 Skiff GPUI，打开新文件夹中的 bin/skiff-gpui。",
+            "Extract {path} to a new folder. Close Skiff. Open bin/skiff-gpui in the new folder.",
+            "Extrae {path} en una carpeta nueva. Cierra Skiff. Abre bin/skiff-gpui en la carpeta nueva.",
+            "将 {path} 解压到新文件夹。关闭 Skiff，打开新文件夹中的 bin/skiff-gpui。",
         ),
         "gpui.openInstaller" => local("Open package…", "Abrir paquete…", "打开软件包…"),
         "gpui.opening" => local("Opening…", "Abriendo…", "正在打开…"),

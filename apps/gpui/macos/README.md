@@ -1,10 +1,12 @@
-# Skiff GPUI for Apple Silicon
+# Skiff (GPUI) for Apple Silicon
 
 Run `bash apps/gpui/macos/package.sh BIN_DIR OUT_DIR VERSION MODE` on an
 Apple Silicon macOS runner with Xcode. Use the version in `apps/gpui/Cargo.toml`.
 Supply arm64 executables named `skiff-gpui`, `skiff`, `skiffd` and `skiff-host`.
 They share `Skiff GPUI.app/Contents/MacOS` so helper lookup works from Finder.
-Both bundles [share the Tauri daemon by default](../README.md#installed-packages).
+The app displays as Skiff or Skiff Test. Both use the same bundle path.
+Keep that path separate from the legacy `Skiff.app` when installing or updating.
+Both modes [share the Skiff Classic daemon by default](../README.md#installed-packages).
 Finder launches start the bundled `skiffd` if the default socket has no listener.
 
 Both modes require a Developer ID Application identity and hardened runtime.

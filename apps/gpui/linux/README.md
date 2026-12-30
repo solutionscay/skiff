@@ -1,4 +1,4 @@
-# Linux packages for Skiff GPUI
+# Linux packages for Skiff (GPUI)
 
 Run from the repository root on Linux x86_64.
 

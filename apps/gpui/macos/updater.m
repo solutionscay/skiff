@@ -11,6 +11,10 @@
 
 static id<SkiffUpdaterController> controller;
 
+_Bool skiff_is_test_bundle(void) {
+    return [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.solutionscay.skiff.gpui.test"];
+}
+
 void skiff_start_updater(void) {
     NSBundle *app = NSBundle.mainBundle;
     if (controller || ![app.bundleIdentifier isEqualToString:@"com.solutionscay.skiff.gpui"]) {
@@ -20,7 +24,7 @@ void skiff_start_updater(void) {
     NSBundle *framework = [NSBundle bundleWithURL:url];
     Class updater = [framework classNamed:@"SPUStandardUpdaterController"];
     if (!updater) {
-        NSLog(@"Skiff GPUI could not load Sparkle");
+        NSLog(@"Skiff could not load Sparkle");
         return;
     }
     controller = [(id<SkiffUpdaterController>)[updater alloc] initWithStartingUpdater:YES

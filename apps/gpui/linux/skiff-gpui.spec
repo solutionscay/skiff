@@ -14,11 +14,11 @@ ExclusiveArch: x86_64
 Requires: libvulkan.so.1()(64bit)
 
 %description
-Skiff GPUI organizes terminal sessions by project and Git worktree.
+Skiff organizes terminal sessions by project and Git worktree.
 Run coding agents and shells side by side in one window.
 
 The Skiff daemon keeps sessions running when you close the window.
-Open Skiff GPUI again to reconnect.
+Open Skiff again to reconnect.
 
 %install
 mkdir -p "%{buildroot}/usr"

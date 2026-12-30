@@ -23,6 +23,10 @@ Each pane shows what its agent needs: a bell when it asks for approval, a flag w
 finished a turn out of sight. Admiral records tasks and results in a ledger. Any agent
 can do the same with the `skiff` command.
 
+[Skiff](apps/gpui/README.md) (GPUI) is in active development. Skiff Classic
+(Tauri) receives maintenance fixes only. You can keep both apps installed
+side by side and switch between them. They share the same running sessions.
+
 ## Philosophy
 
 Skiff manages sessions. The apps you already have do everything else. Skiff does not
@@ -40,7 +44,8 @@ settings in `client.toml` in the local Skiff config folder.
 
 ## Install
 
-Download the latest [release](https://github.com/solutionscay/skiff/releases/latest):
+Check which app the [latest release](https://github.com/solutionscay/skiff/releases/latest)
+includes before you download a package.
 
 - Linux (x86_64): `.deb`, `.rpm` or AppImage
 - macOS (Apple Silicon): `.dmg`, signed and notarized
@@ -80,7 +85,8 @@ crates/skiffd        daemon: owns every PTY, serves clients over a Unix socket
 crates/skiff-host    Host data plane: projects, Git, files, images, ledger and Skipper over the Host API
 crates/skiff-client  async client for the socket; Skiff agent setup shared by the app and the CLI
 crates/skiff-cli     the `skiff` command: sessions, groups, the Skiff agent's ledger and watcher
-apps/desktop         Tauri v2 app, vanilla TypeScript + xterm.js
+apps/gpui            Skiff (GPUI)
+apps/desktop         Skiff Classic (Tauri v2), vanilla TypeScript + xterm.js
   src-tauri          Rust side: config, git, open with, the skiffd connection, menus
   src/app            state, actions, keyboard, startup connections
   src/ui             DOM builders, dialogs, menus
@@ -143,7 +149,7 @@ Without `SKIFF_SOCKET`, the dev app connects to the running daemon and uses its
 second dev app needs another port:
 `--config '{"build":{"devUrl":"http://127.0.0.1:1431","beforeDevCommand":"cargo build -p skiffd -p skiff-cli -p skiff-host && pnpm dev --port 1431"}}'`.
 
-Installed GPUI packages share the Tauri daemon, sessions and settings.
+Installed builds of Skiff and Skiff Classic share the daemon and settings.
 Unpackaged GPUI builds use a private daemon by default. See
 [apps/gpui/README.md](apps/gpui/README.md) for its build and launch steps.
 

@@ -1,4 +1,4 @@
-# Skiff GPUI client
+# Skiff (GPUI)
 
 A native Rust client for Skiff. `skiffd` owns the PTYs. The client uses
 `skiff-client` for sessions, groups, agents and events, and `skiff-core` for

@@ -14,9 +14,10 @@ SPARKLE = "http://www.andymatuschak.org/xml-namespaces/sparkle"
 
 
 def info(version, mode):
+    name = "Skiff" if mode == "draft" else "Skiff Test"
     bundle = dict(
-        CFBundleName="Skiff GPUI",
-        CFBundleDisplayName="Skiff GPUI",
+        CFBundleName=name,
+        CFBundleDisplayName=name,
         CFBundleIdentifier="com.solutionscay.skiff.gpui",
         CFBundleExecutable="skiff-gpui",
         CFBundleIconFile="icon.icns",
@@ -37,7 +38,6 @@ def info(version, mode):
         )
     else:
         bundle["CFBundleIdentifier"] += ".test"
-        bundle["CFBundleDisplayName"] += " Test"
     plistlib.dump(bundle, sys.stdout.buffer)
 
 
@@ -45,9 +45,9 @@ def appcast(version, archive, signature):
     ET.register_namespace("sparkle", SPARKLE)
     rss = ET.Element("rss", version="2.0")
     channel = ET.SubElement(rss, "channel")
-    ET.SubElement(channel, "title").text = "Skiff GPUI"
+    ET.SubElement(channel, "title").text = "Skiff"
     item = ET.SubElement(channel, "item")
-    ET.SubElement(item, "title").text = f"Skiff GPUI {version}"
+    ET.SubElement(item, "title").text = f"Skiff {version}"
     ET.SubElement(item, f"{{{SPARKLE}}}version").text = version
     ET.SubElement(item, f"{{{SPARKLE}}}shortVersionString").text = version
     ET.SubElement(item, f"{{{SPARKLE}}}minimumSystemVersion").text = MINIMUM

@@ -178,7 +178,8 @@ fi
 
 stage="create disk image"
 ln -s /Applications "$work/disk/Applications"
-hdiutil create -quiet -volname 'Skiff GPUI' -srcfolder "$work/disk" -format UDZO "$dmg"
+volume=$(plutil -extract CFBundleDisplayName raw "$contents/Info.plist")
+hdiutil create -quiet -volname "$volume" -srcfolder "$work/disk" -format UDZO "$dmg"
 sign DMG "$dmg"
 stage="notarize disk image"
 notarize "$dmg" "$dmg"
