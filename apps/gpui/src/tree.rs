@@ -388,6 +388,31 @@ impl Workspace {
         .into_any_element()
     }
 
+    /// Only the button that opened the menu stays lit, including under a flyout.
+    fn project_button_expanded(&self, p: &Project, bare: bool) -> bool {
+        use crate::ui::{Act, Entry, Item};
+
+        let Some(mut menu) = self.ctx.as_ref() else {
+            return false;
+        };
+        if self.hosts.background {
+            return false;
+        }
+        while let Some(parent) = menu.parent.as_deref() {
+            menu = parent;
+        }
+        if menu.state.launch_layouts.is_some() {
+            // A bare worktree borrows the project button for New session.
+            return bare
+                && menu.entries.iter().any(|entry| {
+                    matches!(entry, Entry::Item(Item { act: Act::StartAt(path, _), .. })
+                        if path == &p.worktrees[0].path)
+                });
+        }
+        // Clicks anchor at the right edge. Right-clicks and keys open inside the row.
+        menu.at.x == self.tree_scroll.bounds().right() && menu.title == p.path.to_string_lossy()
+    }
+
     fn project_rows(
         &self,
         pi: usize,
@@ -464,10 +489,7 @@ impl Workspace {
                 .child(img(file.clone()).size(px(20.))),
             None => badge,
         };
-        let menu_open = self
-            .ctx
-            .as_ref()
-            .is_some_and(|m| m.title == p.path.to_string_lossy());
+        let expanded = self.project_button_expanded(p, bare);
         let group_name = SharedString::from(format!("prow-{}-{}", self.hosts.generation, p.name));
         let row = div()
             .id(SharedString::from(key.clone()))
@@ -546,24 +568,55 @@ impl Workspace {
             }))
             .child({
                 let name = p.name.clone();
-                self.icon_btn(
-                    format!("{key}-more"),
-                    "more",
-                    i18n::arg("sidebar.menu", "name", &p.name),
-                    14.,
-                    (28., 28.),
-                )
-                .w(px(PROJECT_ROW))
-                .h_full()
-                .when(!current && !menu_open, |d| {
-                    d.invisible()
-                        .group_hover(group_name.clone(), |s| s.visible())
-                })
-                .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
-                    cx.stop_propagation();
-                    this.project_menu(&name, e.position());
-                    cx.notify();
-                }))
+                let id = SharedString::from(format!("{key}-more"));
+                let label = i18n::arg("sidebar.menu", "name", &name);
+                let anchor = std::rc::Rc::new(std::cell::Cell::new(None));
+                let at = anchor.clone();
+                let button = if expanded {
+                    // An expanded quiet button keeps its hover fill under the menu.
+                    gpui::base::Button::new(id)
+                        .focusable(false)
+                        .accessibility_label(label)
+                        .flex_none()
+                        .cursor_pointer()
+                        .child(
+                            div()
+                                .size(px(28.))
+                                .rounded(px(6.))
+                                .bg(t.btn_fill())
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    svg()
+                                        .path(icons::path("more"))
+                                        .size(px(14.))
+                                        .text_color(rgb(t.text)),
+                                ),
+                        )
+                } else {
+                    self.icon_btn(id, "more", label, 14., (28., 28.))
+                };
+                button
+                    .aria_expanded(expanded)
+                    .relative()
+                    .w(px(PROJECT_ROW))
+                    .h_full()
+                    .when(!current && !expanded, |d| {
+                        d.invisible().group_hover(group_name, |s| s.visible())
+                    })
+                    .child(
+                        canvas(move |b, _, _| at.set(Some(b.top_right())), |_, _, _, _| {})
+                            .absolute()
+                            .inset_0(),
+                    )
+                    // A press on the button cannot start a project drag.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.project_menu(&name, anchor.get().unwrap_or_else(|| e.position()));
+                        cx.notify();
+                    }))
             })
             .when(!self.remote() && self.projects.len() > 1, |d| {
                 let (ink, ground, name) = (t.text, t.bg_raised, p.name.clone());
