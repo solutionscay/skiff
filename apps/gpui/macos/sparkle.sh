@@ -13,23 +13,15 @@ require_sparkle() {
 }
 
 fetch_sparkle() {
-    local version=2.8.1 digest archive
-    archive="Sparkle-$version.tar.xz"
-    local curl_args=(-q --fail --silent --show-error --location --proto '=https' --retry 3)
-    curl "${curl_args[@]}" "https://api.github.com/repos/sparkle-project/Sparkle/releases/tags/$version" \
-        -o "$work/release.json"
-    digest=$(python3 - "$work/release.json" "$archive" <<'PY'
-import json, sys
-with open(sys.argv[1]) as f:
-    assets = json.load(f)["assets"]
-asset, = [a for a in assets if a["name"] == sys.argv[2]]
-print(asset["digest"])
-PY
-    )
-    [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || fail "No Sparkle release digest"
-    curl "${curl_args[@]}" "https://github.com/sparkle-project/Sparkle/releases/download/$version/$archive" \
-        -o "$work/$archive"
-    (cd "$work" && printf '%s  %s\n' "${digest#sha256:}" "$archive" | shasum -a 256 -c -)
+    local version=2.8.1
+    local archive="Sparkle-$version.tar.xz"
+    # Update with the asset digest at https://github.com/sparkle-project/Sparkle/releases/expanded_assets/2.8.1
+    local digest=5cddb7695674ef7704268f38eccaee80e3accbf19e61c1689efff5b6116d85be
+    curl -q --fail --silent --show-error --location --proto '=https' --retry 3 \
+        "https://github.com/sparkle-project/Sparkle/releases/download/$version/$archive" \
+        -o "$work/$archive" || fail "Sparkle archive download failed"
+    (cd "$work" && printf '%s  %s\n' "$digest" "$archive" | shasum -a 256 -c -) ||
+        fail "Sparkle archive SHA-256 verification failed"
     mkdir "$work/sdk"
     (umask 022 && tar -xf "$work/$archive" -C "$work/sdk")
     [[ -x "$work/sdk/bin/sign_update" ]] || fail "Missing Sparkle signer"
