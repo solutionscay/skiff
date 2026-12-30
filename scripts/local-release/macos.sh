@@ -5,6 +5,8 @@ set -euo pipefail
 unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD \
     SPARKLE_PRIVATE_KEY SKIFF_SERVER_SIGNING_KEY SKIFF_SERVER_LEGACY CARGO \
     SKIFF_SOCKET SKIFF_SESSION SKIFF_SHELL XDG_RUNTIME_DIR
+# SSH does not load the interactive shell's Homebrew or rustup setup.
+export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$HOME/.local/bin:$PATH"
 export CARGO_BUILD_JOBS=8 RUSTUP_TOOLCHAIN=1.101.0 PYTHONDONTWRITEBYTECODE=1
 export GIT_OPTIONAL_LOCKS=0 RUSTUP_AUTO_INSTALL=0
 
@@ -47,23 +49,62 @@ fi
 
 if [[ $component != server ]]; then
     require_tools security codesign spctl plutil ditto hdiutil curl
-    for tool in swift notarytool stapler metal; do
+    for tool in swift notarytool stapler; do
         xcrun --find "$tool" >/dev/null || die "Missing Xcode tool $tool"
     done
     python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))' || die "Expected Python 3.9 or newer"
-    # Use the existing login keychain. Never import or export signing credentials.
-    identity_pattern='^Developer ID Application: .+ \(([A-Z0-9]{10})\)$'
-    [[ ${APPLE_SIGNING_IDENTITY:-} =~ $identity_pattern ]] || die "Set APPLE_SIGNING_IDENTITY to the full Developer ID Application name"
-    team=${BASH_REMATCH[1]}
-    fingerprint=$(security find-identity -v -p codesigning | awk -F '"' '
-        $2 == ENVIRON["APPLE_SIGNING_IDENTITY"] {split($1, fields, " "); print fields[2]}')
-    [[ $fingerprint =~ ^[[:xdigit:]]{40}$ ]] || die "Expected one valid matching Developer ID identity"
-    [[ -n ${APPLE_NOTARY_PROFILE:-} ]] || die "Set APPLE_NOTARY_PROFILE"
-    xcrun notarytool history --keychain-profile "$APPLE_NOTARY_PROFILE" >/dev/null 2>&1 ||
-        die "Cannot read notarization history with the configured profile"
-    sparkle_service=skiff-gpui-sparkle
-    security find-generic-password -s "$sparkle_service" -a "$USER" >/dev/null 2>&1 ||
-        die "Missing Sparkle key in Keychain"
+
+    # Xcode can find a launcher even when the Metal compiler is missing.
+    ready=true
+    if ! xcrun -sdk macosx metal --version >/dev/null 2>&1 ||
+       ! xcrun -sdk macosx metallib --version >/dev/null 2>&1; then
+        echo "Missing working Metal compiler or metallib" >&2
+        ready=false
+    fi
+
+    # Select a unique valid identity. Keep all certificate details on the Mac.
+    identity=$(security find-identity -v -p codesigning | awk -F '"' '
+        $2 ~ /^Developer ID Application: / &&
+        (!length(ENVIRON["APPLE_SIGNING_IDENTITY"]) || $2 == ENVIRON["APPLE_SIGNING_IDENTITY"]) {
+            split($1, fields, " "); print fields[2], $2
+        }')
+    pattern='^([[:xdigit:]]{40}) Developer ID Application: .+ \(([A-Z0-9]{10})\)$'
+    if [[ $identity != *$'\n'* && $identity =~ $pattern ]]; then
+        fingerprint=${BASH_REMATCH[1]}
+        team=${BASH_REMATCH[2]}
+    else
+        echo "Set APPLE_SIGNING_IDENTITY to one valid Developer ID Application name" >&2
+        ready=false
+    fi
+
+    # Metadata only. Do not unlock the keychain or invoke an authenticated
+    # notarytool command during an SSH prerequisite check.
+    if ! python3 - <<'PYTHON'
+import ctypes as c
+import sys
+
+security = c.CDLL("/System/Library/Frameworks/Security.framework/Security")
+keychain = c.c_void_p()
+status = c.c_uint32()
+if (security.SecKeychainSetUserInteractionAllowed(False)
+        or security.SecKeychainCopyDefault(c.byref(keychain))
+        or security.SecKeychainGetStatus(keychain, c.byref(status))
+        or not status.value & 1):  # kSecUnlockStateStatus
+    sys.exit("Default Keychain locked or unavailable in this session")
+PYTHON
+    then
+        ready=false
+    fi
+    if [[ -z ${APPLE_NOTARY_PROFILE:-} ]]; then
+        echo "Missing APPLE_NOTARY_PROFILE in the Mac environment" >&2
+        ready=false
+    fi
+    sparkle_account=skiff-gpui
+    if ! security find-generic-password -s https://sparkle-project.org -a "$sparkle_account" >/dev/null 2>&1; then
+        echo "Missing Sparkle Keychain account $sparkle_account" >&2
+        ready=false
+    fi
+    $ready || die "GPUI prerequisites incomplete"
 fi
 
 [[ ! -e $out || ( -d $out && -w $out ) ]] || die "Expected a writable output directory"
@@ -86,6 +127,8 @@ if [[ $component != gpui ]]; then
     done
 fi
 if [[ $component != server ]]; then
+    xcrun notarytool history --keychain-profile "$APPLE_NOTARY_PROFILE" >/dev/null 2>&1 ||
+        die "Cannot read notarization history with the configured profile"
     source "$here/sparkle.sh"
     [[ -f apps/gpui/Cargo.lock ]] || die "Missing GPUI lockfile"
     gpui_version=$(read_version apps/gpui/Cargo.toml package)
@@ -188,12 +231,14 @@ build_gpui() {
     ditto -x -k "$zip" "$work/extracted"
     xcrun stapler validate "$work/extracted/Skiff GPUI.app"
     verify_app "$work/extracted/Skiff GPUI.app"
-    # The CI helper passes the key on stdin and verifies the signature with CryptoKit.
-    (
-        SPARKLE_PRIVATE_KEY=$(security find-generic-password -s "$sparkle_service" -a "$USER" -w 2>/dev/null) ||
-            die "Cannot read Sparkle key"
-        sign_file "$zip" > "$zip.sig"
-    )
+    # Let Sparkle access its native Keychain entry directly.
+    local signature
+    signature=$("$work/sdk/bin/sign_update" --account "$sparkle_account" -p "$zip" 2>/dev/null) ||
+        die "Sparkle signing failed"
+    [[ $signature =~ ^[A-Za-z0-9+/]{86}==$ ]] || die "Invalid Sparkle signature"
+    xcrun swift "$here/verify.swift" "$zip" "$signature" "$updater_key" >/dev/null 2>&1 ||
+        die "Sparkle signature does not verify"
+    printf '%s' "$signature" > "$zip.sig"
 
     ln -s /Applications "$work/disk/Applications"
     hdiutil create -quiet -volname Skiff -srcfolder "$work/disk" -format UDZO "$dmg"
