@@ -154,6 +154,7 @@ impl Workspace {
             // `--btn-fill-2` for the tab that is on, `--field` under the pointer.
             let fill = rgba_of(t.text, if on { 0.14 } else { 0.06 });
             Tab::new(id)
+                .accessibility_label(word)
                 .selected(on)
                 .group(id)
                 .flex_1()

@@ -498,6 +498,7 @@ impl Workspace {
         let nav = div()
             .id("set-nav")
             .role(gpui::Role::TabList)
+            .aria_label(tr("cmd.settings"))
             .size_full()
             .flex()
             .flex_col()

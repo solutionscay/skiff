@@ -875,6 +875,13 @@ impl Workspace {
             .child(head)
             .child(
                 div()
+                    .id(SharedString::from(format!("terminal:{id}")))
+                    .role(gpui::Role::Terminal)
+                    .aria_label(i18n::local("Terminal input", "Entrada de terminal", "终端输入"))
+                    .when(
+                        active && self.keys == Keys::Terminal && self.terminal_accepts_text(),
+                        |d| d.aria_active_descendant(),
+                    )
                     .flex_1()
                     .min_h_0()
                     .py(px(8. * self.font_px / crate::screen::FONT_SIZE))

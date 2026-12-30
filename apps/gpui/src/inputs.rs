@@ -8,8 +8,8 @@ use gpui::{
     InteractiveElement, IntoElement, KeyDownEvent, Keystroke, Modifiers, MouseButton,
     ParentElement, Pixels, Point, RenderOnce, SharedString, Stateful, Styled, Subscription, Window,
     base::input::{
-        IndentInline, Input, InputEditorStyle, InputEvent, InputState, MoveDown, MoveUp,
-        OutdentInline, Textarea, TextareaState,
+        IndentInline, Input, InputAccessibility, InputEditorStyle, InputEvent, InputState,
+        MoveDown, MoveUp, OutdentInline, Textarea, TextareaState,
     },
     div, font,
     prelude::FluentBuilder,
@@ -223,9 +223,16 @@ impl Workspace {
                             Some(crate::prompt::Ask::HostSecret(..))
                         );
                     let e = cx.new(|cx| {
-                        InputState::new(window, cx)
+                        let mut state = InputState::new(window, cx)
                             .masked(secret)
-                            .context_menu(false)
+                            .context_menu(false);
+                        if key == crate::menubar::KEYS_SEARCH {
+                            state.set_accessibility(
+                                InputAccessibility::new(Some(gpui::Role::SearchInput))
+                                    .with_label(Some(crate::i18n::tr("keys.search").into())),
+                            );
+                        }
+                        state
                     });
                     let sub = cx.subscribe_in(
                         &e,
