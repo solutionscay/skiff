@@ -84,7 +84,22 @@ pub enum Keys {
     Children,
 }
 
-pub struct Workspace {
+macro_rules! define_workspace {
+    (
+        { $($window:tt)* }
+        startup { $($(#[$seed_doc:meta])* $seed:ident: $seed_ty:ty = $default:expr,)* }
+        shared { $($(#[$doc:meta])* $field:ident: $ty:ty = $init:expr,)* }
+    ) => {
+        pub struct Workspace {
+            $($window)*
+            $($(#[$seed_doc])* $seed: $seed_ty,)*
+            $($(#[$doc])* $field: $ty,)*
+            hosts: hosts::State,
+        }
+    };
+}
+
+hosts::host_fields! { define_workspace;
     terminals: terminal::Terminals,
     /// Window state. A temporary Host exchange leaves the last frame in place.
     visible_grids: Vec<(u64, String)>,
@@ -92,25 +107,8 @@ pub struct Workspace {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     notification_clicks: async_channel::Sender<notify::Target>,
     connection: Connection,
-    screens: Vec<Screen>,
-    /// The focused session.
-    active: Option<String>,
-    /// The inventory lost the focused session. Only a new pick can take the keys.
-    awaiting_selection: bool,
-    /// The group on screen, by id. `None`: the active session alone.
-    group: Option<String>,
-    /// The current tree row: `project:<name>`, a worktree path, or `session:<id>`.
-    current: Option<String>,
-    tree_selection: tree_selection::Selection,
     tree_scroll: ScrollHandle,
-    projects: Vec<Project>,
-    /// The person's own projects not added here yet.
-    inventory: Vec<Project>,
-    agents: Option<Vec<AgentInfo>>,
-    folds: HashSet<String>,
-    /// The right-click menu, the last confirm, the palette and the row in rename.
     settings: Option<settings::Settings>,
-    ctx: Option<ui::CtxMenu>,
     /// The open menu of File, Edit, View and Help.
     bar: Option<native_menu::Open>,
     /// The system draws no frame for the window: this client draws the title
@@ -120,17 +118,11 @@ pub struct Workspace {
     title_move: bool,
     /// The window's tooltips.
     tips: controls::Tips,
-    /// Where the tiles of each empty pane scrolled to.
-    slot_scroll: std::cell::RefCell<HashMap<String, ScrollHandle>>,
     menu_runs: std::collections::HashMap<String, native_menu::Run>,
     latency: menubar::Latency,
     cli_notice: Option<String>,
     menu_sent: String,
-    confirm: Option<ui::Confirm>,
     palette: Option<ui::Palette>,
-    /// The find bar of the terminal, while it is open.
-    find: Option<find::Find>,
-    renaming: Option<ui::Renaming>,
     /// The text fields by key, the one with the keys, where each was drawn
     /// last, and the one a press drags a selection in.
     /// The runtime that owns the socket, for a page's own daemon calls.
@@ -142,20 +134,13 @@ pub struct Workspace {
     sliders: slider::Sliders,
     /// The field the window's focus was on at the last frame.
     input_real: Option<String>,
-    /// Where the keys were before a palette or a rename took them.
-    back: (Keys, Option<String>),
     /// The colors the app wears now: the current project's theme, else the app theme.
     tokens: Tokens,
     app_tokens: Tokens,
     app_term: TermColors,
-    /// Each project's theme id, and the themes in use by id.
-    project_themes: HashMap<String, String>,
     themes: HashMap<String, (Tokens, TermColors, String)>,
     /// The app theme's signature color, for the faces.
     app_signature: String,
-    /// Each Skipper's face choice by scope.
-    avatars: HashMap<String, (u32, Option<String>)>,
-    faces: std::cell::RefCell<HashMap<String, std::sync::Arc<Image>>>,
     /// The finish of every face: plush, gummy or flat.
     avatar_finish: face::Finish,
     focus: FocusHandle,
@@ -166,8 +151,6 @@ pub struct Workspace {
     zoom_badge: Option<input::ZoomBadge>,
     /// Each session's steps from the app size, by Host.
     pane_fonts: HashMap<String, i8>,
-    /// The session shown before this one, for Back.
-    previous: Option<String>,
     /// Settings › Appearance: the language, time zone, clock, menu layout as
     /// set and as this window took it, and the glass as set.
     language_set: Option<String>,
@@ -188,142 +171,32 @@ pub struct Workspace {
     updater: updater::Updater,
     /// File › Files…: the library's gallery in a dialog.
     images: Option<settings::FilesDialog>,
-    /// The dialog that asks for a branch or for initials, and the color picker.
-    prompt: Option<prompt::Prompt>,
-    /// The theme dialog of a project, a group or a session.
-    theme_pick: Option<theme_picker::Pick>,
     /// Avatar…: the faces and colors of a Skipper.
     avatar: Option<avatar::Pick>,
-    color: Option<prompt::ColorPick>,
     /// Where the picker's area and hue bar stand, and the one the pointer drags: 1 or 2.
     color_at: [Option<Bounds<Pixels>>; 2],
     color_drag: u8,
-    /// The worktrees git removes now.
-    removing: std::collections::HashSet<PathBuf>,
-    /// Each worktree's changes as git last gave them, the worktrees a read
-    /// runs for, the ones to read again, and the open Changes sections.
-    changes: HashMap<PathBuf, skiff_core::git::Changes>,
-    changes_asked: std::cell::RefCell<std::collections::HashSet<PathBuf>>,
-    changes_stale: std::cell::RefCell<std::collections::HashSet<PathBuf>>,
-    changes_open: HashSet<String>,
-    /// The sessions of the peek: commands with no row and no pane.
-    tools: Vec<Screen>,
-    /// The preview of the current row, the count of previews, the row the
-    /// preview logic saw last, and the size a new command starts with.
-    peek: Option<peek::Peek>,
-    peek_gen: u64,
-    peek_row: Option<String>,
+    /// The initial grid size for a new preview command.
     peek_grid: (u16, u16),
     /// This run's id on the peek sessions it starts.
     peek_owner: String,
-    /// File tools kept running off screen while another row is current, by request.
-    parked: HashMap<String, peek::Tool>,
-    /// File tools of this client's last run that still run, by request: the
-    /// session and the program. Their row shows them again.
-    orphans: HashMap<String, (String, String)>,
-    /// What `peek_tools` in the store holds, so it is written only on a change.
-    peek_saved: std::cell::RefCell<String>,
-    /// Apps let go from the peek. Their session goes when they exit.
-    released: HashSet<String>,
-    /// What each row of the tree previews, as the rows last drew.
-    previews: std::cell::RefCell<HashMap<String, peek::Preview>>,
-    /// Each folder as last read, the folders a read runs for, the open
-    /// Files sections and the open folders.
-    listings: HashMap<PathBuf, Result<skiff_core::files::Listing, String>>,
-    files_reading: std::cell::RefCell<std::collections::HashSet<PathBuf>>,
-    files_open: HashSet<String>,
-    folders_open: HashSet<String>,
-    /// An empty pane of a group this window just made: the group shows when skiffd lists it.
-    pending_group: Option<String>,
-    /// Each project's icon file, by project name.
-    icons: HashMap<String, PathBuf>,
-    /// The fleets that hide their projects, the Skipper this window asked
-    /// for, by scope, and the fleet a project added from a fleet's + goes to.
-    fleets_hidden: HashSet<String>,
-    skipper_wanted: Option<String>,
-    add_to_fleet: Option<String>,
-    /// The opacity dialog: the project and the percent under the slider.
-    /// Then where its track stands, and whether the pointer drags it.
-    opacity: Option<(String, u8)>,
-    /// The open workspace, the New and Edit dialog, and whether the last
-    /// run's workspace was opened again.
-    workspace: Option<workspace::Doc>,
     workspace_files: Vec<PathBuf>,
     workspace_restore: Option<gpui::Task<()>>,
-    editing: Option<workspace::Editing>,
-    workspace_restored: bool,
-    /// The failed open message and the recent file it can remove.
-    failed_recent: Option<(String, String)>,
-    /// A workspace just opened: its saved pick is the project to show.
-    workspace_fresh: bool,
-    /// The drop under the pointer while a row is in the air, and a drop that
-    /// waits for the takeover its confirm asks about.
-    tree_drop: Option<drag::TreeDrop>,
-    pending_drop: Option<(Vec<String>, drag::TreeDrop)>,
-    /// The fleet a drop just made, whose head shows a name field, and the field's fault.
-    naming_fleet: Option<(String, Option<String>)>,
     /// What a drop here does, for the name at the pointer.
     drop_label: std::rc::Rc<std::cell::RefCell<String>>,
-    /// The project picked when the workspace's file was last read or
-    /// written: a pick after it is saved, the one at open is not.
-    workspace_pick: Option<String>,
-    /// The closed projects, for File › Open closed project.
-    closed: Vec<Project>,
     mouse_capture: Option<(u64, String, gpui::MouseButton)>,
-    dragging: Option<String>,
-    /// A pane divider under the pointer's press: the split's path in the
-    /// group's layout ("a" and "b" from the root), and its box on screen.
-    divider: Option<(String, Bounds<Pixels>)>,
-    marked: String,
-    error: Option<String>,
     socket: String,
     mode: launch::Mode,
-    /// `S.selectedProject`: the project of the last focused pane or picked
-    /// project row. The app wears its theme.
-    selected_project: Option<String>,
-    /// The project added last, until a session starts: the welcome page names it.
-    just_added: Option<String>,
     /// The side panel shows the Skippers list in place of the tree.
     skippers_view: bool,
-    /// The agent that Settings names for the Skiff agent.
-    agent_pick: Option<String>,
-    /// The Skiff agent was asked to start: its pane shows when its session arrives.
-    admiral_wanted: bool,
     /// Errors from work off the window's thread.
     errors: async_channel::Sender<(u64, String)>,
-    keys: Keys,
-    /// The lit tile of the empty pane with the keys.
-    slot_lit: usize,
-    /// Empty panes whose session is starting, with what starts.
-    starting: HashMap<String, String>,
     /// The keyboard is in use: the row with the keys shows its focus lines.
     kbd: bool,
-    /// The tree's row keys in the order of the last render, and the rows that fold.
-    rows: std::cell::RefCell<Vec<String>>,
-    foldable: std::cell::RefCell<HashSet<String>>,
-    /// Focus mode hides the tree, the top bar and the status bar.
-    focus_mode: bool,
-    /// Maximize shows only this pane of the view.
-    maximized: Option<String>,
-    /// The sessions shown at the last render. Focus mode ends when none stays.
-    seen: Vec<String>,
     /// This computer's name, for the top bar.
     host: String,
     /// This run started the daemon.
     started: bool,
-    /// The client's and the daemon's memory in MB, for the status bar.
-    memory: Option<u64>,
-    /// The Skiff agent's name ("Admiral") and the word for a Skipper.
-    main_name: String,
-    skipper_word: String,
-    skippers_order: Vec<String>,
-    admiral_seen: Option<(String, std::time::Instant)>,
-    /// The Ledger beside a Skipper's pane, and the Skipper split.
-    ledger: ledger::Ledger,
-    /// Mission control: the crew as a picture over the window.
-    mission: mission::Mission,
-    /// The known Hosts, the one this window shows, and the link to it.
-    hosts: hosts::State,
 }
 
 /// Where a session or group lives: a project and one of its worktrees.
@@ -450,30 +323,29 @@ impl Workspace {
         let mut orphans = peek::stored_tools();
         orphans.retain(|_, (session, _)| tools.iter().any(|s| s.info.id == *session));
         let active = screens.first().map(|s| s.info.id.clone());
-        Self {
+        macro_rules! init_workspace {
+            (
+                { hosts: $hosts:expr, $($initial:tt)* }
+                startup { $($startup:tt)* }
+                shared { $($(#[$doc:meta])* $field:ident: $ty:ty = $init:expr,)* }
+            ) => {
+                Self { $($initial)* $($field: $init,)* hosts: $hosts }
+            };
+        }
+        hosts::host_fields! { init_workspace;
+            hosts: hosts::State::new(launch),
             terminals: Default::default(),
             visible_grids: Vec::new(),
             foreground: window.is_window_active(),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             notification_clicks: Self::listen_notifications(window, cx),
             connection,
-            tree_selection: Default::default(),
             tree_scroll: Default::default(),
             current: active.as_ref().map(|id| format!("session:{id}")),
             active,
-            awaiting_selection: false,
             screens,
-            group: None,
-            projects: Vec::new(),
-            inventory: Vec::new(),
-            agents: None,
-            folds: HashSet::new(),
             settings: None,
-            ctx: None,
-            confirm: None,
             palette: None,
-            find: None,
-            renaming: None,
             rt,
             inputs: HashMap::new(),
             input_focus: None,
@@ -481,7 +353,6 @@ impl Workspace {
             csd: None,
             title_move: false,
             tips: controls::Tips::new(cx),
-            slot_scroll: Default::default(),
             menu_runs: Default::default(),
             latency: Default::default(),
             cli_notice: None,
@@ -489,16 +360,12 @@ impl Workspace {
             input_tabbed: false,
             sliders: slider::Sliders::new(cx),
             input_real: None,
-            back: (Keys::Terminal, None),
             tokens: app.as_ref().map_or(theme::HARBOR, theme::tokens),
             app_tokens: app.as_ref().map_or(theme::HARBOR, theme::tokens),
             app_term: theme::term_colors(app.as_ref().unwrap_or(&theme::default_theme())),
             app_signature: theme::signature(app.as_ref().unwrap_or(&theme::default_theme())),
-            avatars: HashMap::new(),
-            faces: Default::default(),
             avatar_finish: store::get("skiff.avatarFinish")
                 .map_or(face::Finish::DEFAULT, |f| face::Finish::parse(&f)),
-            project_themes: HashMap::new(),
             themes: HashMap::new(),
             focus,
             face,
@@ -510,7 +377,6 @@ impl Workspace {
             pane_fonts: store::get("pane_fonts")
                 .and_then(|text| serde_json::from_str(&text).ok())
                 .unwrap_or_default(),
-            previous: None,
             language_set: look.language.clone(),
             language_saving: false,
             time_zone: look.time_zone.clone(),
@@ -524,48 +390,21 @@ impl Workspace {
             #[cfg(target_os = "linux")]
             updater: Default::default(),
             images: None,
-            prompt: None,
-            theme_pick: None,
             avatar: None,
-            color: None,
             color_at: [None, None],
             color_drag: 0,
-            removing: Default::default(),
-            closed: Vec::new(),
-            tree_drop: None,
-            pending_drop: None,
-            naming_fleet: None,
             drop_label: Default::default(),
-            workspace_pick: None,
-            workspace: None,
             workspace_files: Vec::new(),
             workspace_restore: None,
-            editing: None,
             workspace_restored: false,
-            failed_recent: None,
-            workspace_fresh: false,
             fleets_hidden: store::lines("fleets_hidden")
                 .unwrap_or_default()
                 .into_iter()
                 .collect(),
-            skipper_wanted: None,
-            add_to_fleet: None,
-            opacity: None,
-            pending_group: None,
-            icons: HashMap::new(),
             tools,
-            peek: None,
-            peek_gen: 0,
-            peek_row: None,
             peek_grid: (120, 40),
             peek_owner: peek::owner_id(),
             orphans,
-            peek_saved: Default::default(),
-            released: HashSet::new(),
-            parked: HashMap::new(),
-            previews: Default::default(),
-            listings: HashMap::new(),
-            files_reading: Default::default(),
             files_open: store::lines("files_open")
                 .unwrap_or_default()
                 .into_iter()
@@ -574,45 +413,18 @@ impl Workspace {
                 .unwrap_or_default()
                 .into_iter()
                 .collect(),
-            changes: HashMap::new(),
-            changes_asked: Default::default(),
-            changes_stale: Default::default(),
             changes_open: store::lines("changes_open")
                 .unwrap_or_default()
                 .into_iter()
                 .collect(),
             mouse_capture: None,
-            dragging: None,
-            divider: None,
-            marked: String::new(),
-            error: None,
             socket: launch.socket.display().to_string(),
             mode: launch.mode,
-            selected_project: None,
-            just_added: None,
             skippers_view: store::get("sidebar_view").as_deref() == Some("skippers"),
-            agent_pick: None,
-            admiral_wanted: false,
             errors,
-            keys: Keys::Terminal,
-            slot_lit: 0,
-            starting: HashMap::new(),
             kbd: false,
-            rows: Default::default(),
-            foldable: Default::default(),
-            focus_mode: false,
-            maximized: None,
-            seen: Vec::new(),
             host: host_name(),
             started: launch.started.is_some(),
-            memory: None,
-            main_name: "Admiral".into(),
-            skipper_word: "Skipper".into(),
-            skippers_order: Vec::new(),
-            admiral_seen: None,
-            ledger: ledger::Ledger::new(),
-            mission: mission::Mission::new(),
-            hosts: hosts::State::new(launch),
         }
     }
 

@@ -4,6 +4,7 @@ use crate::i18n;
 mod sidebar;
 mod views;
 pub use sidebar::HostAction;
+pub(crate) use views::host_fields;
 mod link;
 mod place;
 mod panel;
