@@ -8,6 +8,7 @@ import { slotBody } from "../workspace/canvas";
 import { isSlot } from "../workspace/layoutSlots";
 import { sessionsOf } from "../workspace/layout";
 import { createLayoutView } from "../workspace/layoutView";
+import { dockView } from "../workspace/childDock";
 
 
 import { modalOpen } from "../ui/dom";
@@ -50,6 +51,7 @@ export const view = createLayoutView(host, {
       .catch(console.error);
   },
   head: paneHead,
+  dock: dockView,
   focus: (id) => {
     // The focused pane of a picked group is not selected yet: a click selects it.
     if (!isSlot(id) && (id !== S.focused || keysOffPanes())) focusPane(id);
@@ -88,7 +90,7 @@ function canTakeFocus(): boolean {
   const a = document.activeElement;
   // An empty pane of a split canvas keeps the keys while it is being filled.
   // A preview over the panes keeps the keys until the user leaves it.
-  return !modalOpen() && !previewOnScreen() && (!a || a === document.body || (host.contains(a) && !a.closest(".slot")));
+  return !modalOpen() && !previewOnScreen() && (!a || a === document.body || (host.contains(a) && !a.closest(".slot, .child-dock")));
 }
 
 let resizeTimer: number | undefined;

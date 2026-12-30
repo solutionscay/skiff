@@ -20,9 +20,8 @@ import { S, sessions } from "../app/state";
 import { accent, awayPlaces, inShownGroup, place, shownIds } from "../app/stateQueries";
 
 import { closePane, dragSessions, focusPane } from "./paneActions";
-import { showChild, splitChild, splitChildren, splitSkipper, toggleSplit } from "../workspace/skipperSplit";
-import { ctxMenu } from "../ui/contextMenu";
-import type { MenuEntry } from "../ui/menu";
+import { splitChild, splitChildren, splitSkipper, toggleSplit } from "../workspace/skipperSplit";
+import { dockShown, toggleDock } from "../workspace/childDock";
 import { resumeOffer, resumePane } from "./resume";
 import { t } from "../i18n";
 /** One pane header: the agent icon, the title, then the close button. */
@@ -59,7 +58,7 @@ export function paneHead(id: string, head: HTMLElement, cell: HTMLElement) {
   const away = s ? awayPlaces(s).map((a) => branchName(a.worktree)).join(", ") : "";
   const face = s && headFace(s);
   // Rebuild only on change, so a click that spans a daemon event still lands.
-  const sig = s ? JSON.stringify([s.state, s.exit_code, s.agent_exit, s.unread, S.maximized === id, S.focusMode, at?.project.name, taskTitle(s), agentKind(s), multi, grouped, away, resumeOffer(s), face !== undefined && [face, faceSig(face)], statusSig(s), split]) : "";
+  const sig = s ? JSON.stringify([s.state, s.exit_code, s.agent_exit, s.unread, S.maximized === id, S.focusMode, at?.project.name, taskTitle(s), agentKind(s), multi, grouped, away, resumeOffer(s), face !== undefined && [face, faceSig(face)], statusSig(s), split, split?.kind === "child" && dockShown()]) : "";
   if (head.dataset.sig === sig) return;
   head.dataset.sig = sig;
   head.replaceChildren();
@@ -67,14 +66,14 @@ export function paneHead(id: string, head: HTMLElement, cell: HTMLElement) {
   head.classList.toggle("st-waiting", s.state === "waiting");
   head.classList.toggle("st-done", s.state === "done");
   // The state reads with the name it belongs to, not with the buttons.
-  // The child's title opens the list of children.
+  // The child's title opens the Children dock.
   if (face !== undefined) {
     const el = skipperFace(face, 26);
     // Only a Skipper's own pane blinks: each loop costs frames, and output needs them.
     if (!s.coordinator && !s.skipper) el.classList.add("still");
     head.append(el);
   }
-  head.append(split?.kind === "child" ? childPicker(id, s) : headTitle(s), agentIcon(s), stateIcon(s));
+  head.append(split?.kind === "child" ? childPicker(s) : headTitle(s), agentIcon(s), stateIcon(s));
   // What the program reports: what it waits for and asks, how its turn ended.
   const note = statusNote(s);
   if (note) head.appendChild(h("span", "where status-note", note));
@@ -177,30 +176,13 @@ function splitButton(n: number, on: boolean): HTMLElement {
   return b;
 }
 
-/** The child's title with a chevron: it opens the list of children. */
-function childPicker(id: string, s: SessionInfo): HTMLElement {
-  const b = button("head-pick", "", () => childMenu(id, b));
-  b.setAttribute("aria-haspopup", "menu");
+/** The child's title with a chevron: it opens and closes the Children dock. */
+function childPicker(s: SessionInfo): HTMLElement {
+  const b = button("head-pick", "", toggleDock);
+  const on = dockShown();
+  b.setAttribute("aria-expanded", String(on));
   b.setAttribute("aria-label", t("pane.children"));
+  b.classList.toggle("on", on);
   b.append(headTitle(s), icon('<path d="M6 9l6 6 6-6"></path>'));
   return b;
-}
-
-/**
- * The split's children in their order: agent, name, state, newest task. The
- * shown one is marked. A pane outside the children shows in the head.
- * Typing filters; a pick shows that child and gives it the keys.
- */
-function childMenu(id: string, b: HTMLElement) {
-  const r = b.getBoundingClientRect();
-  const list = splitChildren();
-  const now = sessions.get(id);
-  const entries: MenuEntry[] = [];
-  if (now && !list.some((c) => c.id === id)) entries.push({ head: t("pane.splitShown", { name: taskTitle(now) }) });
-  for (const c of list) {
-    const x = sessions.get(c.id);
-    if (!x) continue;
-    entries.push({ glyph: agentIcon(x), label: taskTitle(x), mark: stateIcon(x), hint: c.title, current: c.id === id, run: () => showChild(c.id, true) });
-  }
-  ctxMenu.open(r.left, r.bottom, t("pane.children"), entries, undefined, { filter: true });
 }

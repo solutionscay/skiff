@@ -613,7 +613,7 @@ export const es = {
   "pane.closeSplit": "Cerrar la división. La sesión sigue en marcha.",
   "pane.openSplit": "Mostrar el primer hijo",
   "pane.children": "Hijos",
-  "pane.splitShown": "Mostrado: {name}",
+  "pane.closeChildren": "Cerrar el panel de hijos",
   "launch.startIn": "Iniciar en {name}",
   "launch.detached": "separado",
   "launch.newGroupHead": "Nuevo grupo, luego una sesión por panel",

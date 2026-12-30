@@ -107,7 +107,7 @@ body:has(#ctx-menu:not([hidden]), #launch-menu:not([hidden]), #switcher:not([hid
 .session-row .title { font-size: calc(12px * var(--zoom, 1)); color: var(--text-2); flex-grow: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-row .time { font-size: calc(11px * var(--zoom, 1)); color: var(--text-dim); flex-shrink: 0; }
 .session-row.st-done .title, .session-row.st-done .agent-icon { opacity: 0.5; }
-.session-row .busy, .cell-head .busy, .lg-mark .busy {
+.session-row .busy, .cell-head .busy, .dock-card .busy, .lg-mark .busy {
   position: relative; color: var(--state-working); width: calc(18 * var(--u)); height: calc(12 * var(--u)); overflow: hidden; flex-shrink: 0;
   /* The water: short dashes that run backward, so the boat looks under way. */
   /* Every icon animation steps a few times a second: a smooth one makes the
@@ -115,7 +115,7 @@ body:has(#ctx-menu:not([hidden]), #launch-menu:not([hidden]), #switcher:not([hid
   background: linear-gradient(90deg, var(--state-working) 50%, transparent 0) left bottom / calc(6 * var(--u)) 1px repeat-x;
   animation: water 0.6s steps(3) var(--water-delay, 0ms) infinite;
 }
-.session-row .busy svg, .cell-head .busy svg, .lg-mark .busy svg { position: absolute; left: calc(4 * var(--u)); bottom: 1px; width: calc(10 * var(--u)); height: calc(10 * var(--u)); stroke-width: 2.5; animation: rock 1.2s steps(2) var(--skiff-delay, 0ms) infinite; transform-origin: 50% 90%; }
+.session-row .busy svg, .cell-head .busy svg, .dock-card .busy svg, .lg-mark .busy svg { position: absolute; left: calc(4 * var(--u)); bottom: 1px; width: calc(10 * var(--u)); height: calc(10 * var(--u)); stroke-width: 2.5; animation: rock 1.2s steps(2) var(--skiff-delay, 0ms) infinite; transform-origin: 50% 90%; }
 @keyframes water { to { background-position: calc(-6 * var(--u)) bottom; } }
 @keyframes rock { 0%, 100% { transform: rotate(-6deg) translateY(0); } 50% { transform: rotate(6deg) translateY(-1px); } }
 .session-row .anchored { display: flex; align-items: center; justify-content: center; color: var(--state-idle); width: calc(18 * var(--u)); height: calc(12 * var(--u)); opacity: 0.8; }
@@ -123,13 +123,13 @@ body:has(#ctx-menu:not([hidden]), #launch-menu:not([hidden]), #switcher:not([hid
 .busy, .anchored, .belled, .finished, .unread { flex-shrink: 0; }
 /* An idle session has no mark: its empty slot takes no room, so the name runs to the row's edge. */
 .session-row .anchored:empty { display: none; }
-.session-row .belled, .cell-head .belled { display: flex; align-items: center; justify-content: center; color: var(--state-waiting-text); width: calc(18 * var(--u)); height: calc(12 * var(--u)); flex-shrink: 0; }
+.session-row .belled, .cell-head .belled, .dock-card .belled { display: flex; align-items: center; justify-content: center; color: var(--state-waiting-text); width: calc(18 * var(--u)); height: calc(12 * var(--u)); flex-shrink: 0; }
 .belled svg { width: calc(11 * var(--u)); height: calc(11 * var(--u)); stroke-width: 2.5; }
-.session-row .finished, .cell-head .finished { display: flex; align-items: center; justify-content: center; color: var(--state-done); width: calc(18 * var(--u)); height: calc(12 * var(--u)); }
-.session-row .unread, .cell-head .unread { display: flex; align-items: center; justify-content: center; color: var(--diff-add); width: calc(18 * var(--u)); height: calc(12 * var(--u)); }
+.session-row .finished, .cell-head .finished, .dock-card .finished { display: flex; align-items: center; justify-content: center; color: var(--state-done); width: calc(18 * var(--u)); height: calc(12 * var(--u)); }
+.session-row .unread, .cell-head .unread, .dock-card .unread { display: flex; align-items: center; justify-content: center; color: var(--diff-add); width: calc(18 * var(--u)); height: calc(12 * var(--u)); }
 .unread svg { width: calc(12 * var(--u)); height: calc(12 * var(--u)); stroke-width: 2.5; }
 .finished.failed { color: var(--state-waiting-text); }
-@media (prefers-reduced-motion: reduce) { :is(.session-row, .cell-head, .lg-mark) .busy, :is(.session-row, .cell-head, .lg-mark) .busy svg { animation: none; } }
+@media (prefers-reduced-motion: reduce) { :is(.session-row, .cell-head, .dock-card, .lg-mark) .busy, :is(.session-row, .cell-head, .dock-card, .lg-mark) .busy svg { animation: none; } }
 .session-row { position: relative; user-select: none; }
 .session-row.selected { background: color-mix(in srgb, var(--state-working) 16%, transparent); box-shadow: inset 2px 0 0 var(--state-working); }
 

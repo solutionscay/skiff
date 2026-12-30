@@ -590,7 +590,7 @@ export const zh = {
   "pane.closeSplit": "关闭分屏。会话继续运行。",
   "pane.openSplit": "显示第一个子窗格",
   "pane.children": "子窗格",
-  "pane.splitShown": "当前显示：{name}",
+  "pane.closeChildren": "关闭子窗格面板",
   "launch.startIn": "在 {name} 中启动",
   "launch.detached": "分离",
   "launch.newGroupHead": "新建组，然后每个窗格一个会话",

@@ -27,6 +27,7 @@
 @import "./styles/connect.css";
 @import "./styles/theme-cards.css";
 @import "./styles/terminal-search.css";
+@import "./styles/terminal-dock.css";
 @import "./styles/dialogs-info.css";
 @import "./styles/terminal-focus.css";
 @import "./styles/base-interaction.css";

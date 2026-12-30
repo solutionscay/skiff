@@ -638,7 +638,7 @@ export const en = {
   "pane.closeSplit": "Close the split. The session keeps running.",
   "pane.openSplit": "Show the first child",
   "pane.children": "Children",
-  "pane.splitShown": "Shown: {name}",
+  "pane.closeChildren": "Close the Children dock",
   "launch.startIn": "Start in {name}",
   "launch.detached": "detached",
   "launch.newGroupHead": "New group, then a session per pane",
