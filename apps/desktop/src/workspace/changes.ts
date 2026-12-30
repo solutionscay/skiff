@@ -193,13 +193,52 @@ export function changesBlock(w: Worktree): HTMLElement | null {
   if (isOpen) {
     const rows = h("div", "files-rows");
     rows.dataset.kids = key;
-    for (const c of list.changes) rows.appendChild(row(w, c));
+    const counts = suffixCounts(list.changes);
+    for (const c of list.changes) rows.appendChild(row(w, c, changeSuffix(c.path, counts)));
     block.appendChild(rows);
   }
   return block;
 }
 
-function row(w: Worktree, c: Change): HTMLElement {
+// Count whole path components within this worktree, including the filename.
+function suffixCounts(changes: Change[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const { path } of changes) {
+    let suffix = path;
+    while (suffix) {
+      counts.set(suffix, (counts.get(suffix) ?? 0) + 1);
+      const slash = suffix.indexOf("/");
+      if (slash < 0) break;
+      suffix = suffix.slice(slash + 1);
+    }
+  }
+  return counts;
+}
+
+function changeSuffix(path: string, counts: Map<string, number>): string {
+  const { name, dir } = splitPath(path);
+  if (counts.get(name) === 1) return "";
+  if (!dir) return ".";
+  let end = dir.length;
+  while (end > 0) {
+    const slash = dir.lastIndexOf("/", end - 1);
+    if (counts.get(path.slice(slash + 1)) === 1) return dir.slice(slash + 1);
+    end = slash;
+  }
+  // The whole path is a suffix of a longer one.
+  return "./" + dir;
+}
+
+// Keep punctuation in path order inside the right-to-left clipping box.
+function changeDir(text: string): HTMLElement {
+  const box = h("span", "change-dir");
+  const path = h("bdi", "", text);
+  path.dir = "ltr";
+  box.append(path);
+  return box;
+}
+
+function row(w: Worktree, c: Change, suffix: string): HTMLElement {
   const wt = w.path;
   const path = join(wt, c.path);
   const key = `change:${path}`;
@@ -214,6 +253,7 @@ function row(w: Worktree, c: Change): HTMLElement {
   const r = h("button", "file-row change-row" + (gone ? " st-gone" : "") );
   r.type = "button";
   r.dataset.key = key;
+  r.setAttribute("aria-label", c.path);
   setRowActs(r, { preview, open: gone || remote ? undefined : () => open(path) });
   // The mousedown selects the row, and its diff shows (keyboard.ts). Enter
   // gives the diff the keys; Shift+Enter opens the file (keyboard.ts).
@@ -225,7 +265,21 @@ function row(w: Worktree, c: Change): HTMLElement {
     if (c.added) counts.appendChild(h("span", "diff-add", `+${c.added}`));
     if (c.removed) counts.appendChild(h("span", "diff-del", `−${c.removed}`));
   }
-  r.append(st, h("span", "file-name", name), h("span", "change-dir", dir), counts);
+  const label = h("span", "change-label");
+  label.append(h("span", "file-name", name));
+  // Clip the shared tail separately so it cannot hide the distinguishing folder.
+  const slash = suffix.indexOf("/");
+  const tail = slash < 0 ? "" : suffix.slice(slash);
+  const folder = (parent: string, cls: string) => {
+    const hint = h("span", cls);
+    hint.append(changeDir(parent.slice(0, parent.length - tail.length)));
+    if (tail) hint.append(changeDir(tail));
+    label.append(hint);
+  };
+  const full = suffix === "." || suffix.startsWith("./") ? suffix : dir;
+  if (suffix && suffix !== full) folder(suffix, "change-suffix");
+  if (full) folder(full, suffix === full ? "change-parent" : "change-full");
+  r.append(st, label, counts);
   r.addEventListener("contextmenu", (m) => {
     m.preventDefault();
     m.stopPropagation();

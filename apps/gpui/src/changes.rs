@@ -2,12 +2,13 @@
 //! left the default branch, or the uncommitted files on the default branch.
 //! `workspace/changes.ts` of the desktop app.
 use crate::i18n;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
     ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement, Styled, div,
-    prelude::FluentBuilder, px, rgb, svg,
+    prelude::FluentBuilder, px, relative, rgb, svg,
 };
 use skiff_core::{
     git::{Change, Changes},
@@ -35,6 +36,39 @@ pub fn head_key(wt: &Path) -> String {
 
 fn file_key(wt: &Path, rel: &str) -> String {
     format!("change:{}/{rel}", wt.display())
+}
+
+// Count whole path components within this worktree, including the filename.
+fn suffix_counts(files: &[Change]) -> HashMap<&str, usize> {
+    let mut counts = HashMap::new();
+    for file in files {
+        let mut suffix = file.path.as_str();
+        loop {
+            *counts.entry(suffix).or_default() += 1;
+            let Some((_, rest)) = suffix.split_once('/') else {
+                break;
+            };
+            suffix = rest;
+        }
+    }
+    counts
+}
+
+fn change_suffix(path: &str, counts: &HashMap<&str, usize>) -> String {
+    let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
+    if counts[name] == 1 {
+        return String::new();
+    }
+    if dir.is_empty() {
+        return ".".into();
+    }
+    for start in dir.rmatch_indices('/').map(|(i, _)| i + 1).chain([0]) {
+        if counts[&path[start..]] == 1 {
+            return dir[start..].to_owned();
+        }
+    }
+    // The whole path is a suffix of a longer one.
+    format!("./{dir}")
 }
 
 impl Workspace {
@@ -253,8 +287,10 @@ impl Workspace {
                 .into_any_element(),
         ];
         if open {
+            let counts = suffix_counts(&list.files);
             for c in &list.files {
-                rows.push(self.change_row(p, w, c, list.base.clone(), indent, cx));
+                let suffix = change_suffix(&c.path, &counts);
+                rows.push(self.change_row(p, w, c, list.base.clone(), indent, suffix, cx));
             }
         }
         rows
@@ -267,6 +303,7 @@ impl Workspace {
         c: &Change,
         base: Option<String>,
         indent: f32,
+        suffix: String,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.tokens;
@@ -285,10 +322,7 @@ impl Workspace {
             },
         );
         let ringed = self.ringed(&key);
-        let (name, dir) = match c.path.rsplit_once('/') {
-            Some((dir, name)) => (name.to_owned(), dir.to_owned()),
-            None => (c.path.clone(), String::new()),
-        };
+        let (dir, name) = c.path.rsplit_once('/').unwrap_or(("", &c.path));
         // A colored letter is an uncommitted edit. A committed change settles to grey.
         let letter = if c.committed {
             t.text_dim
@@ -324,12 +358,85 @@ impl Workspace {
         };
         let pad = indent + 6.;
         let path = w.path.join(&c.path);
-        let (k, project, menu_name) = (key.clone(), p.name.clone(), name.clone());
+        let (k, project, menu_name) = (key.clone(), p.name.clone(), name.to_owned());
         let gone = c.status == 'D';
         let (menu_key, open_path) = (key.clone(), path.clone());
+        let group = SharedString::from(key);
+        let folder = |text: &str| {
+            div()
+                .min_w_0()
+                .truncate()
+                .text_ellipsis_start()
+                .text_size(px(11.))
+                .text_color(rgb(t.text_dim))
+                .child(text.to_owned())
+        };
+        let tail = suffix.find('/').map(|i| &suffix[i..]);
+        let label = |parent: &str| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(13.))
+                        .text_color(rgb(t.text_2))
+                        .when(gone, |d| d.line_through())
+                        .child(name.to_owned()),
+                )
+                .when(!parent.is_empty(), |d| {
+                    // Let a long shared tail shrink separately from the distinguishing component.
+                    let part = |text: &str| folder(text).flex_none().max_w(relative(0.58));
+                    if let Some(tail) = tail {
+                        d.child(
+                            div()
+                                .flex()
+                                .min_w_0()
+                                .flex_none()
+                                .max_w(relative(0.58))
+                                .child(part(&parent[..parent.len() - tail.len()]))
+                                .child(folder(tail)),
+                        )
+                    } else {
+                        d.child(part(parent))
+                    }
+                })
+        };
+        let full = if suffix == "." || suffix.starts_with("./") {
+            suffix.as_str()
+        } else {
+            dir
+        };
+        let content = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .items_center();
+        let content = if current || full == suffix {
+            content.child(label(full).w_full())
+        } else {
+            content
+                .child(
+                    label(&suffix)
+                        .w_full()
+                        .group_hover(group.clone(), |s| s.invisible()),
+                )
+                .child(
+                    label(full)
+                        .absolute()
+                        .inset_0()
+                        .invisible()
+                        .group_hover(group.clone(), |s| s.visible()),
+                )
+        };
         div()
-            .id(SharedString::from(key))
-            .map(|d| self.row_a11y(d, &menu_key, name.clone(), None))
+            .id(group.clone())
+            .group(group)
+            .map(|d| self.row_a11y(d, &menu_key, c.path.clone(), None))
             .h(px(ROW))
             .flex_none()
             .flex()
@@ -356,26 +463,7 @@ impl Workspace {
                     .text_color(rgb(letter))
                     .child(c.status.to_string()),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .max_w_full()
-                    .truncate()
-                    .text_size(px(13.))
-                    .text_color(rgb(t.text_2))
-                    .when(gone, |d| d.line_through())
-                    .child(name),
-            )
-            // The folder shows on the current row.
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(11.))
-                    .text_color(rgb(t.text_dim))
-                    .when(current, |d| d.child(dir)),
-            )
+            .child(content)
             .child(counts)
             .on_mouse_down(MouseButton::Right, {
                 let (menu_project, row) = (project.clone(), k.clone());

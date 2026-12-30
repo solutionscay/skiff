@@ -94,8 +94,12 @@ body:has(#ctx-menu:not([hidden]), #launch-menu:not([hidden]), #switcher:not([hid
 /* Committed on the branch: settled, so grey. A colored letter is an uncommitted edit. */
 .change-st.st-done { color: var(--text-dim); }
 .change-row.st-gone .file-name { text-decoration: line-through; }
-/* A file's folder shows on the current row and on hover only. */
-.change-row:not(.current, :hover, .hover) .change-dir { display: none; }
+/* Counts keep their width. The name and folder share the remaining space. */
+.change-label { display: flex; align-items: center; flex: 1; min-width: 0; gap: calc(6 * var(--u)); }
+.change-label > :is(.change-parent, .change-full, .change-suffix) { display: flex; min-width: 0; flex-shrink: 0; max-width: 58%; }
+.change-row:not(.current, :hover, .hover) .change-full,
+.change-row:is(.current, :hover, .hover) .change-suffix { display: none; }
+.change-dir:first-child:not(:only-child) { flex-shrink: 0; max-width: 58%; }
 .change-dir { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; font-size: calc(11px * var(--zoom, 1)); color: var(--text-dim); }
 .chev.closed { transform: rotate(-90deg); }
 .session-row {
