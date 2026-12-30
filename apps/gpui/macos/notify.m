@@ -2,7 +2,8 @@
 #import <UserNotifications/UserNotifications.h>
 #import <dispatch/dispatch.h>
 
-extern void skiff_notify_click(uint64_t token);
+typedef void (*SkiffNotifyClick)(uint64_t token);
+static SkiffNotifyClick onClick;
 
 // The main queue owns the live requests, including those waiting for permission.
 // A replacement shares the identifier, but never the click token or thread UUID.
@@ -20,8 +21,8 @@ static void clicked(NSString *key, NSString *thread) {
     if (!key || !thread) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         UNNotificationContent *content = live[key].content;
-        if ([content.threadIdentifier isEqualToString:thread]) {
-            skiff_notify_click([content.userInfo[@"token"] unsignedLongLongValue]);
+        if (onClick && [content.threadIdentifier isEqualToString:thread]) {
+            onClick([content.userInfo[@"token"] unsignedLongLongValue]);
         }
     });
 }
@@ -91,8 +92,9 @@ static void removeFallback(NSString *key) {
 }
 #pragma clang diagnostic pop
 
-void skiff_notify_install(void) {
+void skiff_notify_install(SkiffNotifyClick callback) {
     if (delegate) return;
+    onClick = callback;
     delegate = [SkiffNotifyDelegate new];
     live = [NSMutableDictionary new];
     // Asking for the modern center from a bare executable can terminate it.

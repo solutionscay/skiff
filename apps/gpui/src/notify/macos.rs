@@ -12,7 +12,7 @@ use std::{
 use super::Target;
 
 unsafe extern "C" {
-    fn skiff_notify_install();
+    fn skiff_notify_install(callback: extern "C" fn(u64));
     fn skiff_notify_show(
         id: *const c_char,
         token: u64,
@@ -33,8 +33,8 @@ pub(super) struct Shown {
 }
 
 pub(super) fn install() {
-    // SAFETY: GPUI creates the workspace on the AppKit thread.
-    unsafe { skiff_notify_install() }
+    // SAFETY: installation runs on the AppKit thread and the callback lives for the process.
+    unsafe { skiff_notify_install(clicked) }
 }
 
 pub(super) fn show(
@@ -78,8 +78,7 @@ impl Drop for Shown {
     }
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn skiff_notify_click(token: u64) {
+extern "C" fn clicked(token: u64) {
     if let Some((tx, target)) = CLICKS.lock().ok().and_then(|mut map| map.remove(&token)) {
         let _ = tx.try_send(target);
     }
