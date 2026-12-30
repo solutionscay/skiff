@@ -20,6 +20,8 @@ use crate::{
     ui::{Act, Entry, Item, item},
 };
 
+mod remote;
+
 const ROW: f32 = 26.;
 const NOTE: f32 = 20.;
 
@@ -61,69 +63,78 @@ impl Workspace {
         if !self.files_reading.borrow_mut().insert(dir.to_owned()) {
             return;
         }
-        let (root, dir) = (root.to_owned(), dir.to_owned());
-        let at = dir.clone();
-        let remote = self.remote();
-        let data = self.connection.data.clone();
-        let source = data.clone();
-        let rt = self.rt.clone();
+        let rel = dir
+            .strip_prefix(root)
+            .map(|r| r.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let root = root.to_owned();
+        let at = dir.to_owned();
+        if self.remote() {
+            let source = self.connection.data.clone();
+            let data = source.clone();
+            self.remote_read(
+                cx,
+                async move {
+                    let c = data.ok_or(i18n::tr("gpui.filesUnavailable"))?;
+                    let page = skiff_client::host::data::file_list_page(
+                        &c,
+                        &root.to_string_lossy(),
+                        &rel,
+                        false,
+                        cursor,
+                    )
+                    .await
+                    .map_err(skiff_client::host::data::message)?;
+                    serde_json::to_value(page)
+                        .and_then(serde_json::from_value)
+                        .map_err(|e| e.to_string())
+                },
+                move |this, read, cx| {
+                    if this.connection.same_data(&source) {
+                        this.finish_folder(at, cursor, read);
+                        cx.notify();
+                    }
+                },
+            );
+            return;
+        }
         self.bg(
             cx,
-            move || -> Result<Listing, String> {
-                let rel = dir
-                    .strip_prefix(&root)
-                    .map(|r| r.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                if remote {
-                    let c = data.ok_or(i18n::tr("gpui.filesUnavailable"))?;
-                    let page = rt
-                        .block_on(skiff_client::host::data::file_list_page(
-                            &c,
-                            &root.to_string_lossy(),
-                            &rel,
-                            false,
-                            cursor,
-                        ))
-                        .map_err(skiff_client::host::data::message)?;
-                    return serde_json::to_value(page)
-                        .and_then(serde_json::from_value)
-                        .map_err(|e| e.to_string());
-                }
+            move || {
                 let held = skiff_core::git::Root::open(&root).map_err(|e| format!("{e:#}"))?;
                 // This computer follows a link to a folder.
                 skiff_core::files::list_page(&held, &root, &rel, true, cursor.unwrap_or(0))
                     .map_err(|e| format!("{e:#}"))
             },
-            move |this, read, _| {
-                if remote && !this.connection.same_data(&source) {
-                    return;
-                }
-                this.files_reading.borrow_mut().remove(&at);
-                let read = match (read, cursor, this.listings.get(&at)) {
-                    // A next page joins the entries read before.
-                    (Ok(page), Some(_), Some(Ok(before))) => {
-                        let mut all = before.entries.clone();
-                        all.retain(|e| !page.entries.iter().any(|n| n.name == e.name));
-                        all.extend(page.entries);
-                        Ok(Listing {
-                            entries: sorted(all),
-                            truncated: page.truncated,
-                            next: page.next,
-                        })
-                    }
-                    (read, ..) => read,
-                };
-                // Deleted since its parent was read: its row goes. No note.
-                if let Err(e) = &read
-                    && e.contains("is not a folder in this worktree")
-                {
-                    this.listings.remove(&at);
-                    this.folders_open.remove(&file_key(&at));
-                    return;
-                }
-                this.listings.insert(at, read);
-            },
+            move |this, read, _| this.finish_folder(at, cursor, read),
         );
+    }
+
+    fn finish_folder(&mut self, at: PathBuf, cursor: Option<usize>, read: Result<Listing, String>) {
+        self.files_reading.borrow_mut().remove(&at);
+        let read = match (read, cursor, self.listings.get(&at)) {
+            // A next page joins the entries read before.
+            (Ok(page), Some(_), Some(Ok(before))) => {
+                let mut all = before.entries.clone();
+                all.retain(|e| !page.entries.iter().any(|n| n.name == e.name));
+                all.extend(page.entries);
+                Ok(Listing {
+                    entries: sorted(all),
+                    truncated: page.truncated,
+                    next: page.next,
+                })
+            }
+            (read, ..) => read,
+        };
+        // Deleted since its parent was read: its row goes. No note.
+        if let Err(e) = &read
+            && e.contains("is not a folder in this worktree")
+        {
+            self.listings.remove(&at);
+            self.folders_open.remove(&file_key(&at));
+            return;
+        }
+        self.listings.insert(at, read);
     }
 
     /// Reads again `dir` and every open folder under it.

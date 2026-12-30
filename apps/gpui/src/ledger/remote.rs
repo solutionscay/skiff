@@ -98,32 +98,33 @@ impl Workspace {
         let old = self.ledger.stamp.clone();
         let asked = self.ledger.editor.asked;
         let schedules = self.ledger.has_schedules;
-        let rt = self.rt.clone();
         self.ledger.reading = true;
-        self.ledger_poll_job(
+        self.remote_read(
             cx,
-            move || {
-                rt.block_on(async {
-                    let stamp = data::ledger_stamp(&c).await.unwrap_or_default();
-                    if !stamp.is_empty() && stamp == old {
-                        return None;
-                    }
-                    let list = if schedules {
-                        Some(data::schedule_list(&c).await.map_err(|e| e.to_string()))
-                    } else {
-                        None
-                    };
-                    Some((
-                        list,
-                        data::ledger_rows(&c)
-                            .await
-                            .map(|rows| (stamp, rows))
-                            .map_err(|e| e.to_string()),
-                    ))
-                })
+            async move {
+                let stamp = data::ledger_stamp(&c).await.unwrap_or_default();
+                if !stamp.is_empty() && stamp == old {
+                    return Ok(None);
+                }
+                let list = if schedules {
+                    Some(data::schedule_list(&c).await.map_err(|e| e.to_string()))
+                } else {
+                    None
+                };
+                Ok(Some((
+                    list,
+                    data::ledger_rows(&c)
+                        .await
+                        .map(|rows| (stamp, rows))
+                        .map_err(|e| e.to_string()),
+                )))
             },
             move |this, got, cx| {
+                let before = this.ledger.generation;
                 this.sync_ledger_source();
+                if this.ledger.generation != before {
+                    cx.notify();
+                }
                 let l = &mut this.ledger;
                 if !l
                     .source
@@ -133,7 +134,11 @@ impl Workspace {
                     return;
                 }
                 l.reading = false;
-                let Some((list, got)) = got else { return };
+                let (list, got) = match got {
+                    Ok(None) => return,
+                    Ok(Some(reply)) => reply,
+                    Err(error) => (None, Err(error)),
+                };
                 match got {
                     Ok((stamp, rows)) => {
                         l.stamp = stamp;
@@ -164,6 +169,7 @@ impl Workspace {
                 l.loaded = true;
                 l.generation += 1;
                 l.cache.replace(None);
+                cx.notify();
                 if let Some(p) = &l.preview
                     && !l.results.contains(&p.uid)
                     && this
@@ -228,15 +234,15 @@ impl Workspace {
             },
         });
         let uid = uid.to_owned();
-        let rt = self.rt.clone();
         let c = source.clone();
-        self.bg(
+        self.remote_read(
             cx,
-            move || {
-                rt.block_on(data::ledger_result(&c, &uid))
+            async move {
+                data::ledger_result(&c, &uid)
+                    .await
                     .map_err(|e| e.to_string())
             },
-            move |this, file, _| {
+            move |this, file, cx| {
                 if !this.connection.same_data(&Some(source))
                     || !this
                         .peek
@@ -259,6 +265,7 @@ impl Workspace {
                             ..Body::default()
                         },
                     };
+                    cx.notify();
                 }
             },
         );
