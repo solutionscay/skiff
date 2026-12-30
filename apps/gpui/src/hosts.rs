@@ -6,6 +6,8 @@ mod views;
 pub use sidebar::HostAction;
 pub(crate) use views::host_fields;
 mod link;
+mod managed;
+pub(crate) use managed::{managed_updates_enabled, set_managed_updates_enabled};
 mod place;
 mod panel;
 mod restart;
@@ -151,6 +153,7 @@ pub struct State {
 
 impl State {
     pub fn new(launch: &Launch) -> Self {
+        managed::warm();
         let mut options = SshOptions::default();
         if launch.mode == Mode::Test
             && let Some(stub) = std::env::var_os(TEST_SSH)
@@ -906,13 +909,20 @@ impl Workspace {
                     let socket = reached.socket.clone();
                     self.host_note(id, |m| {
                         m.ok = Some(true);
+                        if m.update && m.skiff.as_ref() != Some(&reached.connection.version) {
+                            m.update = false;
+                            m.skiff = None;
+                        }
                         m.socket = socket.or(m.socket.take());
                     });
                 }
-                self.hosts.attempts.remove(&to);
+                let tried = self.hosts.attempts.remove(&to).and_then(|a| a.tried);
                 if let Some(snapshot) = snapshot {
                     self.apply_hosts(snapshot, cx);
                     self.prune_polled_pins(cx);
+                }
+                if let Some(host) = tried {
+                    self.check_managed_update(host, n, &reached, cx);
                 }
                 self.host_connected(to, n, reached, cx);
             }
