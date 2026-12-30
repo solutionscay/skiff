@@ -41,6 +41,8 @@ struct Panel {
     /// The action starts something: the main button, not the red one.
     go: bool,
     cancel_first: bool,
+    disabled: bool,
+    announcement: Option<String>,
     restart: bool,
     when_idle: bool,
     host: crate::hosts::recovery::Dialog,
@@ -120,7 +122,7 @@ impl RenderOnce for Panel {
             // The dialog's own focus handle: the Kit keeps Tab between the
             // two buttons under it.
             .focus_handle(self.focus)
-            .accessibility_label(self.title.clone())
+            .accessibility_label(self.announcement.unwrap_or_else(|| self.title.clone()))
             // The app closes the dialog.
             .on_cancel(move |e, window, cx| {
                 escape(e, window, cx);
@@ -242,7 +244,8 @@ impl RenderOnce for Panel {
                             .child(
                                 foot_button("confirm-act", CONFIRM_ACT, self.action, t, cx)
                                     .when(solid, |b| b.focus_visible(|s| s))
-                                    .disabled(running)
+                                    .disabled(running || self.disabled)
+                                    .styles(|s| s.disabled(|s| s.opacity(0.45)))
                                     .bg(rgb(if go { t.text } else { t.danger }))
                                     .hover(move |s| {
                                         s.bg(rgb(if go {
@@ -271,12 +274,6 @@ impl Workspace {
             self.host_cancel_run();
             return;
         }
-        if matches!(
-            self.confirm.as_ref().map(|c| &c.act),
-            Some(Act::Selection(..))
-        ) {
-            self.selection_cancel();
-        }
         self.confirm = None;
         self.pending_drop = None;
     }
@@ -286,6 +283,9 @@ impl Workspace {
         if self.host_running() {
             return;
         }
+        if matches!(self.confirm.as_ref().map(|c| &c.act), Some(Act::Selection(_, batch)) if !batch.eligible()) {
+            return;
+        }
         if let Some(c) = self.confirm.take() {
             self.run(c.act, window, cx);
         }
@@ -293,7 +293,7 @@ impl Workspace {
 
     /// A key of the dialog. The Kit's dialog takes Enter and Escape before
     /// the window has them, and sends them here. Enter presses the button
-    /// with the keys. Agent and task type removal require focus on Remove.
+    /// with the keys. Cancel-first dialogs require focus on the action.
     /// Space is the button's own key.
     pub fn confirm_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.confirm.is_none() {
@@ -319,7 +319,7 @@ impl Workspace {
     fn confirm_cancel_first(&self) -> bool {
         matches!(
             self.confirm.as_ref().map(|c| &c.act),
-            Some(Act::RemoveTaskType(..) | Act::RemoveAgent(_) | Act::RestartDaemon(_))
+            Some(Act::Selection(..) | Act::RemoveTaskType(..) | Act::RemoveAgent(_) | Act::RestartDaemon(_))
         )
     }
 
@@ -361,6 +361,11 @@ impl Workspace {
                 // A takeover's confirm starts something.
                 go: matches!(c.act, Act::InstallCli | Act::SkipperRun(..) | Act::JoinFleet(..)),
                 cancel_first,
+                disabled: matches!(&c.act, Act::Selection(_, batch) if !batch.eligible()),
+                announcement: match &c.act {
+                    Act::Selection(_, batch) => Some(format!("{}\n{}", c.title, batch.announcement())),
+                    _ => None,
+                },
                 restart,
                 when_idle: restart && self.daemon_working() > 0,
                 field: self.input_focus.is_some() && !cancel_first,

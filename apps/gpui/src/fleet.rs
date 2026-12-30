@@ -205,6 +205,7 @@ impl Workspace {
                     })
                     .when(!alone, |d| {
                         d.on_click(cx.listener(move |this, _, _, cx| {
+                            this.tree_selection = Default::default();
                             if !this.folds.remove(&fold_key) {
                                 this.folds.insert(fold_key.clone());
                             }

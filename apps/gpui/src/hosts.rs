@@ -670,7 +670,9 @@ impl Workspace {
         self.input_focus = None;
         self.hosts.visits.retain(|v| *v != id);
         self.hosts.visits.push(id.clone());
+        self.tree_selection = Default::default();
         self.exchange(id);
+        self.tree_selection = Default::default();
         self.resume_session_row();
         self.menu_sent.clear();
         for s in &mut self.screens {
@@ -988,6 +990,7 @@ impl Workspace {
                 self.connection = connection;
                 self.socket = label;
                 self.hosts.generation = generation;
+                self.tree_selection = Default::default();
                 self.hosts.down = false;
                 self.error = None;
                 self.starting.clear();

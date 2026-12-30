@@ -342,7 +342,7 @@ impl Workspace {
                 "End session…",
                 Some("k"),
                 Act::Key("k"),
-                s.is_some(),
+                s.is_some() || !self.tree_selection.ids.is_empty(),
             ),
             cmd(
                 "View",

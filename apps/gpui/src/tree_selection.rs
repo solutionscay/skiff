@@ -21,6 +21,10 @@ const MAX_PANES: usize = 4;
 pub struct Selection {
     pub(crate) ids: Vec<String>,
     anchor: Option<String>,
+    // A group anchor captures only the members present at the gesture.
+    anchor_ids: Vec<String>,
+    // Picks made before the current Shift gesture survive its reversal.
+    base: Option<Vec<String>>,
     /// The current project row anchors its keyboard menus.
     pub project_menu_at: std::rc::Rc<std::cell::Cell<Option<Point<Pixels>>>>,
     /// Top right of each visible worktree row, or its project row for a bare worktree.
@@ -37,9 +41,40 @@ impl Selection {
 
     pub fn remove(&mut self, id: &str) {
         self.ids.retain(|s| s != id);
-        if self.anchor.as_deref() == Some(id) {
+        self.anchor_ids.retain(|s| s != id);
+        if let Some(base) = &mut self.base {
+            base.retain(|s| s != id);
+        }
+        if self
+            .anchor
+            .as_deref()
+            .and_then(|k| k.strip_prefix("session:"))
+            == Some(id)
+        {
             self.anchor = None;
         }
+    }
+
+    fn toggle(&mut self, key: &str, ids: Vec<String>) {
+        self.anchor = Some(key.to_owned());
+        self.anchor_ids = ids.clone();
+        self.base = None;
+        if ids.iter().all(|id| self.contains(id)) {
+            self.ids.retain(|id| !ids.contains(id));
+        } else {
+            self.add(ids);
+        }
+        self.reveal.set(true);
+    }
+
+    fn extend(&mut self, anchor: &str, ids: Vec<String>, keyboard: bool) {
+        if !keyboard || self.anchor.as_deref() != Some(anchor) {
+            self.base = None;
+        }
+        self.ids = self.base.get_or_insert_with(|| self.ids.clone()).clone();
+        self.anchor = Some(anchor.to_owned());
+        self.add(ids);
+        self.reveal.set(true);
     }
 
     fn add(&mut self, ids: Vec<String>) {
@@ -49,6 +84,19 @@ impl Selection {
             }
         }
     }
+}
+
+// A group between the endpoints contributes only its visible pane rows.
+fn range_ids(
+    rows: &[String],
+    from: usize,
+    to: usize,
+    members: impl Fn(&str) -> Vec<String>,
+) -> Vec<String> {
+    (from.min(to)..=from.max(to))
+        .filter(|&i| i == from || i == to || rows[i].starts_with("session:"))
+        .flat_map(|i| members(&rows[i]))
+        .collect()
 }
 
 impl Workspace {
@@ -83,20 +131,6 @@ impl Workspace {
         )
     }
 
-    fn session_order(&self) -> Vec<String> {
-        let mut order: Vec<String> = Vec::new();
-        for (route, key) in &self.hosts.navigation {
-            if *route == self.hosts.generation
-                && let Some(id) = key.strip_prefix("session:")
-                && self.find(id).is_some()
-                && !order.iter().any(|s| s == id)
-            {
-                order.push(id.to_owned());
-            }
-        }
-        order
-    }
-
     fn members(&self, gid: &str) -> Vec<String> {
         self.connection
             .groups
@@ -106,95 +140,120 @@ impl Workspace {
                 g.layout
                     .sessions()
                     .into_iter()
-                    .filter(|id| self.find(id).is_some())
+                    .filter(|id| !is_slot(id) && self.find(id).is_some())
                     .collect()
             })
             .unwrap_or_default()
     }
 
-    pub fn toggle_rows(&mut self, key: String) {
-        let ids = if let Some(id) = key.strip_prefix("session:") {
-            if self.find(id).is_none() {
-                return;
-            }
-            self.tree_selection.reveal.set(true);
-            self.tree_selection.anchor = Some(id.to_owned());
+    pub fn group_mark(&self, gid: &str) -> Option<bool> {
+        if self.tree_selection.ids.is_empty() {
+            return None;
+        }
+        let members = self.members(gid);
+        let picked = members
+            .iter()
+            .filter(|id| self.tree_selection.contains(id))
+            .count();
+        (picked > 0).then_some(picked == members.len())
+    }
+
+    fn row_ids(&self, key: &str) -> Vec<String> {
+        if let Some(id) = key.strip_prefix("session:")
+            && !is_slot(id)
+            && self.find(id).is_some()
+        {
             vec![id.to_owned()]
         } else if let Some(gid) = key.strip_prefix("group:") {
             self.members(gid)
         } else {
-            return;
-        };
-        if self.tree_selection.ids.is_empty() {
-            let mut seed = match self
-                .current
-                .as_deref()
-                .and_then(|k| k.strip_prefix("group:"))
-            {
-                Some(gid) if self.group.as_deref() == Some(gid) => self.members(gid),
-                _ => self
-                    .active
-                    .iter()
-                    .filter(|id| self.find(id).is_some())
-                    .cloned()
-                    .collect(),
-            };
-            seed.retain(|id| !ids.contains(id));
-            self.tree_selection.add(seed);
+            Vec::new()
         }
-        if ids.iter().all(|id| self.tree_selection.contains(id)) {
-            self.tree_selection.ids.retain(|id| !ids.contains(id));
+    }
+
+    pub fn pick_click(&mut self, key: String, m: Modifiers) -> bool {
+        if m.shift {
+            self.select_range(&key, None);
+        } else if crate::keys::primary_gesture(m) {
+            self.toggle_rows(key);
         } else {
-            self.tree_selection.add(ids);
+            return false;
         }
+        true
+    }
+
+    fn toggle_rows(&mut self, key: String) {
+        let ids = self.row_ids(&key);
+        if ids.is_empty() {
+            return;
+        }
+        self.tree_selection.toggle(&key, ids);
         self.current = Some(key);
         self.keys = Keys::Tree;
     }
 
-    // A click adds the range. A key replaces it, so reversing direction shrinks it.
-    pub fn select_range(&mut self, id: &str, step: Option<isize>) {
-        let order = self.session_order();
-        let index = |id: &str| order.iter().position(|s| s == id);
-        let Some(at) = index(id) else { return };
+    fn visible_picks(&self) -> Vec<String> {
+        let mut rows = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for (route, key) in &self.hosts.navigation {
+            if *route == self.hosts.generation && !self.row_ids(key).is_empty() && seen.insert(key)
+            {
+                rows.push(key.clone());
+            }
+        }
+        rows
+    }
+
+    fn select_range(&mut self, key: &str, step: Option<isize>) {
+        let rows = self.visible_picks();
+        let index = |k: &str| rows.iter().position(|r| r == k);
+        let Some(at) = index(key) else { return };
         let Some(to) = at
             .checked_add_signed(step.unwrap_or(0))
-            .filter(|i| *i < order.len())
+            .filter(|i| *i < rows.len())
         else {
             return;
         };
+        let start = self.current.as_deref().filter(|_| self.keys == Keys::Tree);
         let from = self
             .tree_selection
             .anchor
             .as_deref()
             .and_then(index)
-            .or_else(|| {
-                if step.is_none() {
-                    self.active.as_deref().and_then(index)
-                } else {
-                    None
-                }
-            })
+            .or_else(|| start.and_then(index))
             .unwrap_or(at);
-        if step.is_some() {
-            self.tree_selection.ids.clear();
+        if self.tree_selection.anchor.as_ref() != Some(&rows[from]) {
+            self.tree_selection.anchor_ids = self.row_ids(&rows[from]);
         }
-        self.tree_selection.anchor = Some(order[from].clone());
-        self.tree_selection
-            .add(order[from.min(to)..=from.max(to)].to_vec());
-        self.tree_selection.reveal.set(true);
-        self.current = Some(format!("session:{}", order[to]));
+        let ids = range_ids(&rows, from, to, |k| {
+            if k == rows[from] {
+                let mut ids = self.row_ids(k);
+                ids.retain(|id| self.tree_selection.anchor_ids.contains(id));
+                ids
+            } else {
+                self.row_ids(k)
+            }
+        });
+        self.tree_selection.extend(&rows[from], ids, step.is_some());
+        self.current = Some(rows[to].clone());
         self.keys = Keys::Tree;
     }
 
     pub fn selection_key(&mut self, key: &str, row: &str, shift: bool) -> bool {
-        if shift
-            && matches!(key, "up" | "down")
-            && let Some(id) = row.strip_prefix("session:")
+        if self.skippers_view {
+            return false;
+        }
+        if shift && key == "space" {
+            self.toggle_rows(row.to_owned());
+        } else if shift && matches!(key, "up" | "down") && !self.row_ids(row).is_empty() {
+            self.select_range(row, Some(if key == "up" { -1 } else { 1 }));
+        } else if key == "escape"
+            && (self.tree_selection.anchor.is_some() || !self.tree_selection.ids.is_empty())
         {
-            self.select_range(id, Some(if key == "up" { -1 } else { 1 }));
-        } else if key == "escape" && !self.tree_selection.ids.is_empty() {
             self.tree_selection = Selection::default();
-        } else if key == "enter" && self.tree_selection.ids.len() >= 2 {
+        } else if matches!(key, "delete" | "backspace") && !self.tree_selection.ids.is_empty() {
+            self.delete_selection();
+        } else if !shift && key == "enter" && self.tree_selection.ids.len() >= 2 {
             if let Some(batch) = self.selection_batch() {
                 self.run_selection(Action::Group, batch);
             }
@@ -239,18 +298,44 @@ struct Target {
     id: String,
     started: u64,
     pid: Option<u32>,
-    running: bool,
+    state: SessionState,
+    coordinator: bool,
+    peek: bool,
     retiring: bool,
     scope: Option<String>,
 }
 
 impl Target {
+    fn running(&self) -> bool {
+        self.state != SessionState::Done
+    }
+
+    fn same_process(&self, session: &SessionInfo) -> bool {
+        self.id == session.id && self.started == session.started_at && self.pid == session.pid
+    }
+
+    fn protected(&self) -> bool {
+        self.peek || self.retiring || self.coordinator
+    }
+
+    fn disposition(&self) -> &'static str {
+        i18n::tr(if self.protected() {
+            "gpui.protected"
+        } else if self.running() {
+            "gpui.endLive"
+        } else {
+            "gpui.removeExited"
+        })
+    }
+
     fn of(s: &SessionInfo) -> Self {
         Self {
             id: s.id.clone(),
             started: s.started_at,
             pid: s.pid,
-            running: s.state != SessionState::Done,
+            state: s.state,
+            coordinator: s.coordinator,
+            peek: s.peek,
             retiring: s.retiring,
             scope: if s.coordinator {
                 Some("grand".into())
@@ -266,6 +351,15 @@ pub struct Batch {
     route: u64,
     targets: Vec<Target>,
     groups: Vec<Group>,
+    // A row menu outside the selection acts only on that group.
+    group_row: Option<String>,
+    preview: Option<Preview>,
+}
+
+#[derive(Clone, PartialEq)]
+struct Preview {
+    summary: String,
+    lines: Vec<String>,
     warnings: Vec<(String, String)>,
 }
 
@@ -282,13 +376,41 @@ impl Batch {
         self.targets.iter().map(|s| s.id.clone()).collect()
     }
 
-    fn running(&self) -> usize {
-        self.targets.iter().filter(|t| t.running).count()
+    pub fn eligible(&self) -> bool {
+        self.targets.iter().any(|t| !t.protected())
+    }
+
+    pub fn announcement(&self) -> String {
+        let Some(preview) = &self.preview else {
+            return String::new();
+        };
+        std::iter::once(&preview.summary)
+            .chain(&preview.lines)
+            .chain(preview.warnings.iter().map(|(_, text)| text))
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn counts(&self) -> (usize, usize, usize) {
+        let mut live = 0;
+        let mut exited = 0;
+        let mut protected = 0;
+        for target in &self.targets {
+            if target.protected() {
+                protected += 1;
+            } else if target.running() {
+                live += 1;
+            } else {
+                exited += 1;
+            }
+        }
+        (live, exited, protected)
     }
 
     fn lone_skipper(&self, group: &Group) -> bool {
         matches!(&group.layout, Layout::Pane { session } if self.targets.iter().any(|s|
-            s.id == *session && s.running && !s.retiring && s.scope.is_some()))
+            s.id == *session && s.running() && !s.retiring && s.scope.is_some()))
     }
 
     fn grouped(&self) -> Vec<String> {
@@ -327,7 +449,14 @@ impl Batch {
                     panes: all,
                     focus,
                     label: i18n::arg("select.addTo", "name", &group.name),
-                    status: i18n::fill(i18n::tr("select.addToStatus"), &[("n", &n.to_string()), ("count", &count.to_string()), ("name", &(group.name).to_string())]),
+                    status: i18n::fill(
+                        i18n::tr("select.addToStatus"),
+                        &[
+                            ("n", &n.to_string()),
+                            ("count", &count.to_string()),
+                            ("name", &(group.name).to_string()),
+                        ],
+                    ),
                 });
             }
         }
@@ -366,8 +495,15 @@ impl Workspace {
         self.batch_for(&self.tree_selection.ids)
     }
 
-    pub(crate) fn queue_drop(&mut self, ids: &[String], group: Option<Group>, focus: Option<String>) {
-        let Some(batch) = self.batch_for(ids) else { return };
+    pub(crate) fn queue_drop(
+        &mut self,
+        ids: &[String],
+        group: Option<Group>,
+        focus: Option<String>,
+    ) {
+        let Some(batch) = self.batch_for(ids) else {
+            return;
+        };
         self.tree_selection = Selection::default();
         self.send(Command::Selection(Box::new(Change {
             batch,
@@ -381,8 +517,10 @@ impl Workspace {
         if ids.is_empty() {
             return None;
         }
+        let mut seen = std::collections::HashSet::new();
         let targets = ids
             .iter()
+            .filter(|id| seen.insert(id.as_str()))
             .map(|id| self.find(id).map(|i| Target::of(&self.screens[i].info)))
             .collect::<Option<Vec<_>>>()?;
         let groups = touched(&self.connection.groups, &targets);
@@ -390,7 +528,8 @@ impl Workspace {
             route: self.hosts.generation,
             targets,
             groups,
-            warnings: Vec::new(),
+            preview: None,
+            group_row: None,
         })
     }
 
@@ -398,15 +537,27 @@ impl Workspace {
         let mut warnings = Vec::new();
         for scope in targets
             .iter()
-            .filter(|t| t.running)
+            .filter(|t| t.running() && !t.protected())
             .filter_map(|t| t.scope.as_deref())
         {
             let name = if scope == "grand" {
                 i18n::arg("endSkipper.agent", "name", &self.main_name)
             } else if let Some(fleet) = scope.strip_prefix("fleet:") {
-                i18n::fill(i18n::tr("endSkipper.fleet"), &[("name", &fleet.to_string()), ("word", &(self.skipper_word).to_string())])
+                i18n::fill(
+                    i18n::tr("endSkipper.fleet"),
+                    &[
+                        ("name", &fleet.to_string()),
+                        ("word", &(self.skipper_word).to_string()),
+                    ],
+                )
             } else {
-                i18n::fill(i18n::tr("endSkipper.project"), &[("name", &scope.to_string()), ("word", &(self.skipper_word).to_string())])
+                i18n::fill(
+                    i18n::tr("endSkipper.project"),
+                    &[
+                        ("name", &scope.to_string()),
+                        ("word", &(self.skipper_word).to_string()),
+                    ],
+                )
             };
             let mut line = i18n::arg("endSkipper.line", "name", &name);
             let count = self.skipper_open_tasks(scope);
@@ -417,6 +568,11 @@ impl Workspace {
             warnings.push((scope.to_owned(), line));
         }
         warnings
+    }
+
+    pub(crate) fn end_allowed(&self) -> bool {
+        self.selection_allowed(Capability::session_lifecycle())
+            && self.selection_allowed(Capability::session_groups())
     }
 
     fn selection_allowed(&self, capability: Capability) -> bool {
@@ -436,7 +592,9 @@ impl Workspace {
         let mut entries = Vec::new();
         let can_group = self.selection_allowed(Capability::session_groups());
         let act = |a| Act::Selection(a, Box::new(batch.clone()));
-        if let Some(plan) = batch.plan() {
+        if n >= 2
+            && let Some(plan) = batch.plan()
+        {
             let label = if plan.add.is_some() {
                 plan.label
             } else {
@@ -452,14 +610,14 @@ impl Workspace {
             entry.disabled = !can_group;
             entries.push(Entry::Item(entry));
         }
-        let (icon, label) = if batch.running() == 0 {
-            ("tools-trash-2", i18n::tn("menu.removeSelected", n as usize, &[]))
-        } else {
-            ("indicators-square-stop", i18n::tn("menu.endSelected", n as usize, &[]))
-        };
-        let mut end = item(icon, &label, None, act(Action::AskEnd));
+        let mut end = item(
+            "indicators-square-stop",
+            i18n::tr("gpui.endSelected"),
+            Some("k"),
+            act(Action::AskEnd),
+        );
         end.danger = true;
-        end.disabled = !self.selection_allowed(Capability::session_lifecycle());
+        end.disabled = !self.end_allowed();
         entries.push(Entry::Item(end));
         self.open_ctx(
             i18n::tn("menu.selected", n as usize, &[]),
@@ -475,34 +633,114 @@ impl Workspace {
         }
     }
 
+    pub(crate) fn group_batch(&self, gid: &str) -> Option<Batch> {
+        let mut batch = self.batch_for(&self.members(gid))?;
+        batch.group_row = Some(gid.to_owned());
+        Some(batch)
+    }
+
+    pub fn ask_end_group(&mut self, gid: &str) {
+        if let Some(batch) = self.group_batch(gid) {
+            self.run_selection(Action::AskEnd, batch);
+        }
+    }
+
+    fn preview(&self, batch: &Batch) -> Preview {
+        let visible = self.visible_picks();
+        let mut hidden = 0;
+        let mut lines = Vec::new();
+        for group in &batch.groups {
+            let full = self
+                .members(&group.id)
+                .iter()
+                .all(|id| batch.targets.iter().any(|t| &t.id == id));
+            lines.push(i18n::arg(
+                if full {
+                    "gpui.fullGroup"
+                } else {
+                    "gpui.partialGroup"
+                },
+                "name",
+                &group.name,
+            ));
+        }
+        for target in &batch.targets {
+            let key = format!("session:{}", target.id);
+            let mut parts = vec![
+                self.session_label(self.find(&target.id).expect("batch from current screens")),
+                target.id.clone(),
+            ];
+            for group in &batch.groups {
+                if group.layout.sessions().contains(&target.id) {
+                    parts.push(group.name.clone());
+                }
+            }
+            if !visible.contains(&key) {
+                hidden += 1;
+                parts.push(i18n::tr("gpui.hiddenPane").into());
+            }
+            parts.push(target.disposition().into());
+            lines.push(parts.join(" · "));
+        }
+        let (live, exited, protected) = batch.counts();
+        let n = batch.targets.len();
+        let mut summary = i18n::fill(
+            i18n::tr("gpui.endTotals"),
+            &[
+                ("host", &self.shown_host_name()),
+                ("panes", &n.to_string()),
+                ("hidden", &hidden.to_string()),
+                ("live", &live.to_string()),
+                ("exited", &exited.to_string()),
+                ("protected", &protected.to_string()),
+            ],
+        );
+        if live > 0 {
+            summary.push('\n');
+            summary.push_str(i18n::tr("gpui.unsavedWork"));
+        }
+        Preview {
+            summary,
+            lines,
+            warnings: self.skipper_warnings(&batch.targets),
+        }
+    }
+
     pub fn run_selection(&mut self, action: Action, mut batch: Batch) {
-        let Some(mut now) = self.selection_batch() else {
+        let current = match &batch.group_row {
+            Some(gid) => self.group_batch(gid),
+            None => self.selection_batch(),
+        };
+        let Some(mut now) = current else {
+            self.error = Some(i18n::tr("gpui.selectionChanged").into());
             return;
         };
         if action == Action::End {
-            now.warnings = self.skipper_warnings(&now.targets);
+            now.preview = Some(self.preview(&now));
         }
         if now != batch {
-            return;
-        }
-        let n = batch.targets.len();
-        if n < 2 {
+            self.error = Some(i18n::tr("gpui.selectionChanged").into());
             return;
         }
         let edit = match action {
             Action::AskEnd | Action::End => {
-                if !self.selection_allowed(Capability::session_lifecycle()) {
+                if !self.end_allowed() {
+                    self.error = Some(i18n::tr("gpui.selectionChanged").into());
                     return;
                 }
-                let running = batch.running();
-                if running > 0 && action == Action::AskEnd {
-                    batch.warnings = self.skipper_warnings(&batch.targets);
+                if action == Action::AskEnd {
+                    let preview = self.preview(&batch);
+                    let body = preview.summary.clone();
+                    batch.preview = Some(preview);
                     self.confirm = Some(Confirm {
-                        title: i18n::tn("endSessions.title", n as usize, &[]),
-                        body: i18n::tn("endSessions.body", running, &[]),
+                        title: i18n::tr("gpui.endTitle").into(),
+                        body,
                         action: i18n::tr("endSessions.action").into(),
                         act: Act::Selection(Action::End, Box::new(batch)),
                     });
+                    return;
+                }
+                if !batch.eligible() {
                     return;
                 }
                 Edit::End
@@ -513,7 +751,7 @@ impl Workspace {
                 }
                 if action == Action::Group {
                     let Some(plan) = batch.plan() else { return };
-                    if plan.panes.len() > MAX_PANES {
+                    if batch.targets.len() < 2 || plan.panes.len() > MAX_PANES {
                         return;
                     }
                     Edit::Group(plan)
@@ -529,6 +767,18 @@ impl Workspace {
             }
         };
         self.tree_selection = Selection::default();
+        if matches!(edit, Edit::End) {
+            // SessionRemoved retires each successful pick. Errors keep their
+            // original IDs without a late reply reselecting a different Host.
+            self.tree_selection.add(
+                batch
+                    .targets
+                    .iter()
+                    .filter(|t| !t.protected())
+                    .map(|t| t.id.clone())
+                    .collect(),
+            );
+        }
         self.send(Command::Selection(Box::new(Change {
             pins: self.close_pins(&batch.ids()),
             batch,
@@ -584,6 +834,111 @@ fn empty_leaf(layout: &mut Layout, id: &str) {
     }
 }
 
+// A normal kill collapses a split. Vacate the exact leaves first, keeping
+// existing empty slots, split ratios and all unselected sessions intact.
+fn vacate(group: &Group, session: &SessionInfo) -> Group {
+    let mut next = group.clone();
+    empty_leaf(&mut next.layout, &session.id);
+    if next.focus.as_ref() == Some(&session.id) {
+        next.focus = next.layout.sessions().into_iter().find(|id| !is_slot(id));
+    }
+    if next.cwd.is_none() && next.layout.sessions().iter().all(|id| is_slot(id)) {
+        next.cwd = Some(session.cwd.to_string_lossy().into_owned());
+    }
+    next
+}
+
+fn unchanged(
+    targets: &[Target],
+    sessions: &[SessionInfo],
+    expected: &[Group],
+    groups: &[Group],
+) -> bool {
+    targets
+        .iter()
+        .all(|t| sessions.iter().any(|s| s.id == t.id && Target::of(s) == *t))
+        && touched(groups, targets) == touched(expected, targets)
+}
+
+impl Change {
+    async fn end(&self, client: &Client) -> Result<()> {
+        let mut expected = self.batch.groups.clone();
+        let mut failures = Vec::new();
+        let mut remaining = self.batch.targets.clone();
+        for target in &self.batch.targets {
+            if target.protected() {
+                continue;
+            }
+            let id = &target.id;
+            let mut saved = Vec::new();
+            let mut next = expected.clone();
+            let mut stale = false;
+            let result: Result<()> = async {
+                let groups = client.list_groups().await?;
+                let sessions = client.list_sessions().await?;
+                // Validate the whole preview before the first write. Later
+                // requests also check all remaining targets for arrivals.
+                stale = !unchanged(&remaining, &sessions, &expected, &groups);
+                ensure!(!stale, i18n::tr("gpui.selectionChanged"));
+                let session = sessions.iter().find(|s| &s.id == id).unwrap();
+                for group in groups.iter().filter(|g| g.layout.sessions().contains(id)) {
+                    let updated = client.save_group(vacate(group, session)).await?;
+                    if let Some(old) = next.iter_mut().find(|g| g.id == updated.id) {
+                        *old = updated.clone();
+                    }
+                    saved.push((group.clone(), updated));
+                }
+                if !saved.is_empty() {
+                    let groups = client.list_groups().await?;
+                    let sessions = client.list_sessions().await?;
+                    stale = !unchanged(&remaining, &sessions, &next, &groups)
+                        || saved.iter().any(|(_, after)| !groups.contains(after));
+                    ensure!(!stale, i18n::tr("gpui.selectionChanged"));
+                }
+                client.kill(id).await
+            }
+            .await;
+            match result {
+                Ok(()) => {
+                    remaining.retain(|t| &t.id != id);
+                    self.pins.closed(id);
+                    expected = next;
+                }
+                Err(error) => {
+                    failures.push(format!("{id}: {error}"));
+                    // Never overwrite a concurrent edit or put a replacement
+                    // process back into a failed target's pane.
+                    for (before, after) in saved {
+                        let restored: Result<()> = async {
+                            ensure!(
+                                client.list_groups().await?.contains(&after)
+                                    && client
+                                        .list_sessions()
+                                        .await?
+                                        .iter()
+                                        .any(|s| target.same_process(s) && !s.peek),
+                                i18n::tr("gpui.selectionChanged")
+                            );
+                            client.save_group(before).await?;
+                            Ok(())
+                        }
+                        .await;
+                        if let Err(e) = restored {
+                            failures.push(format!("{id}: {e}"));
+                            stale = true;
+                        }
+                    }
+                    if stale {
+                        break;
+                    }
+                }
+            }
+        }
+        ensure!(failures.is_empty(), "{}", failures.join("\n"));
+        Ok(())
+    }
+}
+
 // Execute on the owning connection's serial command queue. The daemon assigns
 // new group IDs. Only the reply for the saved group can open it.
 impl Change {
@@ -592,17 +947,16 @@ impl Change {
         client: &Client,
         tx: &async_channel::Sender<daemon::Update>,
     ) -> Result<()> {
+        if matches!(self.edit, Edit::End) {
+            return self.end(client).await;
+        }
         let sessions = client.list_sessions().await?;
-        let ids = self.batch.ids();
         let mut selected = Vec::new();
         for target in &self.batch.targets {
             let s = sessions
                 .iter()
                 .find(|s| s.id == target.id && !s.peek && Target::of(s) == *target);
             selected.push(s.ok_or_else(|| anyhow::anyhow!(i18n::tr("gpui.sessionChanged")))?);
-        }
-        if matches!(self.edit, Edit::End) {
-            return daemon::end_sessions(client, ids, self.pins).await;
         }
         let groups = client.list_groups().await?;
         ensure!(
@@ -615,8 +969,10 @@ impl Change {
                 if !group.id.is_empty() && !self.batch.groups.iter().any(|g| g.id == group.id) {
                     // An all-slot group has no session in the batch.
                     let old = groups.iter().find(|g| g.id == group.id);
-                    ensure!(old.is_some_and(|g| g.layout.sessions().iter().all(|s| is_slot(s))),
-                        i18n::tr("gpui.groupChanged"));
+                    ensure!(
+                        old.is_some_and(|g| g.layout.sessions().iter().all(|s| is_slot(s))),
+                        i18n::tr("gpui.groupChanged")
+                    );
                 }
                 (Some(client.save_group(group).await?.id), focus)
             }
@@ -718,36 +1074,41 @@ impl Workspace {
 
     pub fn selection_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let batch = self.selection_batch()?;
-        let plan = batch.plan()?;
         let n = batch.targets.len();
-        let excess = plan.panes.len().saturating_sub(MAX_PANES);
-        let ready = n >= 2 && excess == 0 && self.selection_allowed(Capability::session_groups());
-        let (status, tip) = if excess > 0 {
-            (
-                i18n::fill(i18n::tr("select.tooMany"), &[("n", &n.to_string()), ("max", &MAX_PANES.to_string()), ("count", &excess.to_string())]),
-                i18n::fill(i18n::tr("select.tooManyTitle"), &[("max", &MAX_PANES.to_string()), ("count", &excess.to_string())]),
-            )
-        } else if n == 1 {
-            (
-                i18n::tr("select.one").into(),
-                i18n::tr("select.tooFew").into(),
-            )
-        } else {
-            (plan.status, plan.label.clone())
+        let plan = batch.plan().filter(|p| {
+            n >= 2
+                && p.panes.len() <= MAX_PANES
+                && self.selection_allowed(Capability::session_groups())
+        });
+        let (action, label, status, ready) = match plan {
+            Some(plan) => (Action::Group, plan.label, plan.status, true),
+            None => (
+                Action::AskEnd,
+                i18n::tr("gpui.endSelected").to_owned(),
+                i18n::tn("menu.selected", n, &[]),
+                self.end_allowed(),
+            ),
         };
+        let tip = label.clone();
         let t = self.tokens;
         let route = batch.route;
-        let open = self.main_btn("sel-open")
-            .accessibility_label(plan.label.clone())
+        let open = self
+            .main_btn("sel-open")
+            .when(action == Action::AskEnd, |b| {
+                b.bg(t.btn_fill())
+                    .text_color(rgb(t.error))
+                    .hover(move |s| s.bg(t.hover()))
+            })
+            .accessibility_label(label.clone())
             .disabled(!ready)
             .flex_1()
             .min_w_0()
             .h_full()
             .px(px(10.))
-            .child(div().truncate().child(plan.label))
+            .child(div().truncate().child(label))
             .when(!ready, |b| b.opacity(0.45).cursor_default())
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.run_selection(Action::Group, batch.clone());
+                this.run_selection(action.clone(), batch.clone());
                 window.focus(&this.focus, cx);
                 cx.notify();
             }));
@@ -769,11 +1130,6 @@ impl Workspace {
                         .text_color(rgb(if ready { t.text } else { t.text_2 }))
                         .border_b_1()
                         .border_color(rgb(t.rule))
-                        .when(excess > 0, |d| {
-                            d.bg(rgb(t.waiting_bg))
-                                .text_color(rgb(t.waiting_text))
-                                .border_color(rgb(t.waiting))
-                        })
                         .child(div().truncate().child(status)),
                 )
                 .child(
@@ -802,7 +1158,9 @@ impl Workspace {
                                         .items_center()
                                         .justify_center()
                                         .group_hover("sel-clear", |s| s.bg(t.btn_fill()))
-                                        .group_active("sel-clear", |s| s.bg(crate::tree::rgba_of(t.text, 0.14)))
+                                        .group_active("sel-clear", |s| {
+                                            s.bg(crate::tree::rgba_of(t.text, 0.14))
+                                        })
                                         .child(i18n::tr("select.clear")),
                                 )
                                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -821,10 +1179,15 @@ impl Workspace {
     }
 
     pub fn selection_warnings(&self, batch: &Batch) -> Vec<AnyElement> {
-        batch
-            .warnings
+        let Some(preview) = &batch.preview else {
+            return Vec::new();
+        };
+        let details = preview
+            .lines
             .iter()
-            .map(|(scope, line)| {
+            .map(|line| div().child(line.clone()).into_any_element());
+        details
+            .chain(preview.warnings.iter().map(|(scope, line)| {
                 div()
                     .flex()
                     .items_center()
@@ -833,7 +1196,110 @@ impl Workspace {
                     .child(self.face((scope != "grand").then_some(scope.as_str()), 20.))
                     .child(div().flex_1().min_w_0().child(line.clone()))
                     .into_any_element()
-            })
+            }))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Batch, Selection, Target, build, range_ids, touched, unchanged, vacate};
+    use skiff_core::{
+        group::{Group, is_slot},
+        session::{SessionInfo, SessionState},
+    };
+
+    fn session(id: &str) -> SessionInfo {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "label": id, "role": "shell", "cwd": "/project", "command": "sh",
+            "args": [], "state": "idle", "cols": 80, "rows": 24, "started_at": 42
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn crossing_a_folded_group_never_selects_its_siblings() {
+        let rows = [
+            "session:a",
+            "group:g",
+            "session:b",
+            "group:folded",
+            "session:c",
+        ]
+        .map(String::from);
+        let members = |key: &str| match key {
+            "group:g" => vec!["b".into(), "sibling".into()],
+            "group:folded" => vec!["hidden".into()],
+            _ => vec![key.strip_prefix("session:").unwrap().to_owned()],
+        };
+        let mut picks = Selection::default();
+        picks.toggle("session:other", vec!["other".into()]);
+        picks.toggle(&rows[0], members(&rows[0]));
+        assert_eq!(picks.ids, ["other", "a"]);
+        for (end, expected) in [
+            (1, vec!["other", "a", "b", "sibling"]),
+            (2, vec!["other", "a", "b"]),
+            (3, vec!["other", "a", "b", "hidden"]),
+            (4, vec!["other", "a", "b", "c"]),
+            (2, vec!["other", "a", "b"]),
+            (0, vec!["other", "a"]),
+        ] {
+            picks.extend(&rows[0], range_ids(&rows, 0, end, members), true);
+            assert_eq!(picks.ids, expected);
+        }
+        picks.toggle(&rows[1], members(&rows[1]));
+        picks.toggle(&rows[2], members(&rows[2]));
+        assert_eq!(picks.ids, ["other", "a", "sibling"]);
+        picks.remove("a");
+        assert_eq!(picks.ids, ["other", "sibling"]);
+    }
+
+    #[test]
+    fn stale_process_membership_or_protection_blocks_the_batch() {
+        let mut sessions = [session("a"), session("b")];
+        let targets = sessions.each_ref().map(Target::of);
+        let group = Group {
+            id: "g".into(),
+            name: "group".into(),
+            cwd: None,
+            focus: None,
+            layout: build(&["a".into(), "slot:old".into()]),
+        };
+        let mut groups = [group.clone()];
+        let expected = touched(&groups, &targets);
+        assert!(unchanged(&targets, &sessions, &expected, &groups));
+        groups[0].layout = build(&["a".into(), "arrival".into()]);
+        assert!(!unchanged(&targets, &sessions, &expected, &groups));
+        groups[0] = vacate(&group, &sessions[0]);
+        let slots = groups[0].layout.sessions();
+        assert!(is_slot(&slots[0]));
+        assert_eq!(slots[1], "slot:old");
+        assert_eq!(groups[0].cwd.as_deref(), Some("/project"));
+        groups[0] = group;
+        sessions[1].started_at += 1;
+        assert!(!unchanged(&targets, &sessions, &expected, &groups));
+        sessions[1] = session("b");
+        sessions[1].state = SessionState::Done;
+        assert!(!unchanged(&targets, &sessions, &expected, &groups));
+        let mut batch = Batch {
+            targets: sessions.iter().map(Target::of).collect(),
+            route: 2,
+            groups: expected.clone(),
+            group_row: None,
+            preview: None,
+        };
+        assert_eq!(batch.counts(), (1, 1, 0));
+        batch.targets[0].retiring = true;
+        assert_eq!(batch.counts(), (0, 1, 1));
+        assert!(batch.eligible());
+        batch.targets[1].coordinator = true;
+        assert!(!batch.eligible());
+        let mut other_host = batch.clone();
+        other_host.route += 1;
+        assert!(batch != other_host);
+        sessions[1] = session("b");
+        sessions[1].coordinator = true;
+        assert!(Target::of(&sessions[1]).protected());
+        assert!(!unchanged(&targets, &sessions, &expected, &groups));
     }
 }

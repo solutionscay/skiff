@@ -692,7 +692,7 @@ impl Workspace {
         // preview, Shift+Enter opens the file itself, Space, Left and Right
         // open or close the row.
         let previewed = self.previews.borrow().contains_key(&row);
-        if previewed || !row.starts_with("project:") && self.foldable.borrow().contains(&row) {
+        if previewed || !listed && !row.starts_with("project:") && self.foldable.borrow().contains(&row) {
             let bare = !m.control && !m.alt && !m.platform;
             match key {
                 "enter" if bare && m.shift => {
@@ -739,8 +739,13 @@ impl Workspace {
                 self.folds.insert(row);
             }
         } else if let Some(gid) = row.strip_prefix("group:") {
-            if key == "enter" {
-                self.show_group(&gid.to_owned());
+            if plain {
+                match key {
+                    "enter" => self.show_group(gid),
+                    "space" => self.fold_current(None, cx),
+                    "left" | "right" => self.fold_current(Some(key == "right"), cx),
+                    _ => {}
+                }
             }
         } else if let Some(id) = row.strip_prefix("session:") {
             if self.active.as_deref() != Some(id) {
@@ -971,7 +976,7 @@ impl Workspace {
             }
             "l" => self.run(crate::ui::Act::Admiral, window, cx),
             "r" => self.rename_key(),
-            "k" => self.end_key(window, cx),
+            "k" => self.end_key(),
             "," | "<" => self.open_settings(cx),
             "q" => cx.quit(),
             "up" | "down" => self.step_list(key == "up"),
@@ -1076,6 +1081,12 @@ impl Workspace {
     /// Any other row takes the keys, and the panes stay.
     fn land_on(&mut self, key: &str) {
         self.kbd = true;
+        if !self.tree_selection.ids.is_empty() && !self.skippers_view {
+            self.current = Some(key.to_owned());
+            self.keys = Keys::Tree;
+            self.tree_selection.reveal.set(true);
+            return;
+        }
         if let Some(id) = key.strip_prefix("session:") {
             self.show_session(&id.to_owned());
             self.keys = Keys::Terminal;
@@ -1127,7 +1138,6 @@ impl Workspace {
 
     /// Ctrl+Shift+Left: the keys go to the current project's row. The panes stay.
     fn to_project(&mut self) {
-        self.tree_selection = Default::default();
         // The Skiff agent has no project: its row stays the current one.
         let Some(pi) = self.current_project() else {
             return;

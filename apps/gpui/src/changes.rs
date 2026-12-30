@@ -331,6 +331,7 @@ impl Workspace {
                     })
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    this.tree_selection = Default::default();
                     this.selected_project = Some(name.clone());
                     this.current = Some(k.clone());
                     this.keys = Keys::Tree;
@@ -528,6 +529,7 @@ impl Workspace {
                 })
             })
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
+                this.tree_selection = Default::default();
                 this.selected_project = Some(project.clone());
                 this.current = Some(k.clone());
                 this.keys = Keys::Tree;

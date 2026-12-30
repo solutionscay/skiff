@@ -288,6 +288,7 @@ impl Workspace {
                     })
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    this.tree_selection = Default::default();
                     this.select_file_row(&name, &k);
                     this.files_toggle(&k, None, cx);
                     cx.notify();
@@ -457,6 +458,7 @@ impl Workspace {
                     })
                     // A click on a folder opens or closes it. A double-click on a file opens it.
                     .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                        this.tree_selection = Default::default();
                         this.select_file_row(&project, &k);
                         if foldable {
                             this.files_toggle(&k, None, cx);

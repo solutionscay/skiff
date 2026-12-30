@@ -334,6 +334,7 @@ impl Workspace {
                     cmd.label = crate::i18n::fill(tr(key), &[("name", &self.main_name)]);
                     continue;
                 }
+                "cmd.endSession" if !self.tree_selection.ids.is_empty() => "gpui.endSelected",
                 "cmd.showTree" if !self.skippers_view => "cmd.showSkippers",
                 "cmd.showLedger" if !self.ledger.folded => "cmd.hideLedger",
                 "cmd.focusMode" if self.focus_mode => "cmd.leaveFocusMode",

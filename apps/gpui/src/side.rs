@@ -330,7 +330,7 @@ impl Workspace {
         let t = self.tokens;
         let row = row.relative();
         let (row, bar) = if session.is_some_and(|s| self.tree_selection.contains(&s.id)) {
-            (row.bg(rgba_of(t.working, 0.16)), Some(t.working))
+            (row.bg(if current { t.row_sel() } else { rgba_of(t.working, 0.16) }), Some(t.working))
         } else if waiting {
             let fill = if current {
                 crate::theme::mix(t.waiting, t.item, 0.68)
@@ -559,9 +559,15 @@ impl Workspace {
                     }
                 }),
             )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.tree_selection = Default::default();
-                this.open_crew(id.as_deref());
+            .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
+                let key = id.as_ref().map_or_else(
+                    || AGENT_KEY.to_owned(),
+                    |id| format!("session:{id}"),
+                );
+                if !this.pick_click(key, e.modifiers()) {
+                    this.tree_selection = Default::default();
+                    this.open_crew(id.as_deref());
+                }
                 window.focus(&this.focus, cx);
                 cx.notify();
             }))

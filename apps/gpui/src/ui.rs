@@ -46,9 +46,6 @@ pub enum Act {
     AskEnd(String),
     End(String),
     Ungroup(String),
-    /// Kill all sessions…: asks first while one runs.
-    AskKillGroup(String),
-    KillGroup(Vec<String>),
     /// The second step of Add pane: the list of what to start.
     SplitMenu(String, SplitDir),
     /// Start the chosen program beside the session.
@@ -395,7 +392,7 @@ impl Workspace {
     }
 
     /// `sessionLabel`: "bash · two".
-    fn session_label(&self, i: usize) -> String {
+    pub(crate) fn session_label(&self, i: usize) -> String {
         format!(
             "{} · {}",
             Self::agent_name(&self.screens[i].info),
@@ -495,11 +492,11 @@ impl Workspace {
         let Some(i) = self.find(id) else { return };
         let s = &self.screens[i].info;
         let mut entries = Vec::new();
+        if self.tree_selection.contains(id) {
+            return self.selection_menu(at);
+        }
         if s.coordinator {
             return self.admiral_menu(Some(i), at);
-        }
-        if self.multi_row(id) {
-            return self.selection_menu(at);
         }
         if s.skipper.is_some() {
             entries.extend(self.watch_items(i));
@@ -699,21 +696,21 @@ impl Workspace {
 
     /// `groupCloseEntries`: Ungroup, and Kill all sessions… while it has one.
     fn group_close_items(&self, g: &Group) -> Vec<Entry> {
-        let has = g.layout.sessions().iter().any(|s| self.find(s).is_some());
         let mut out = vec![Entry::Item(item(
             "code-ungroup",
             i18n::tr("menu.ungroup"),
             Some("w"),
             Act::Ungroup(g.id.clone()),
         ))];
-        if has {
+        if let Some(batch) = self.group_batch(&g.id) {
             out.push(Entry::Item(Item {
+                disabled: !self.end_allowed(),
                 danger: true,
                 ..item(
                     "indicators-square-stop",
                     i18n::tr("menu.killGroup"),
                     Some("k"),
-                    Act::AskKillGroup(g.id.clone()),
+                    Act::Selection(crate::tree_selection::Action::AskEnd, Box::new(batch)),
                 )
             }));
         }
@@ -722,6 +719,9 @@ impl Workspace {
 
     /// `groupMenu`: start in the group, rename it, drop it or kill its sessions.
     pub fn group_menu(&mut self, gid: &str, at: Point<Pixels>) {
+        if self.group_mark(gid).is_some() {
+            return self.selection_menu(at);
+        }
         let Some(g) = self.connection.groups.iter().find(|g| g.id == gid).cloned() else {
             return;
         };
@@ -896,45 +896,6 @@ impl Workspace {
                 self.close_sessions(vec![id]);
             }
             Act::Ungroup(gid) => self.ungroup(&gid),
-            Act::AskKillGroup(gid) => {
-                let Some(g) = self.connection.groups.iter().find(|g| g.id == gid) else {
-                    return;
-                };
-                let ids: Vec<_> = g
-                    .layout
-                    .sessions()
-                    .into_iter()
-                    .filter(|id| self.find(id).is_some())
-                    .collect();
-                let running = ids
-                    .iter()
-                    .filter_map(|id| self.find(id))
-                    .filter(|&i| self.screens[i].info.state != SessionState::Done)
-                    .count();
-                if running == 0 {
-                    return self.run(Act::KillGroup(ids), window, cx);
-                }
-                let mut body = i18n::tn("killGroup.body", running as usize, &[]);
-                for i in ids.iter().filter_map(|id| self.find(id)) {
-                    let s = &self.screens[i].info;
-                    body.push_str(&format!("\n{}", self.task_title(s)));
-                    if self.has_own_row(s) {
-                        body.push_str(&format!(" · {}", self.skipper_end_body(s)));
-                    }
-                }
-                self.confirm = Some(Confirm {
-                    title: i18n::tr("killGroup.title").into(),
-                    body,
-                    action: i18n::tr("killGroup.action").into(),
-                    act: Act::KillGroup(ids),
-                });
-            }
-            Act::KillGroup(ids) => {
-                self.tree_selection = Default::default();
-                if !ids.is_empty() {
-                    self.close_sessions(ids);
-                }
-            }
             Act::SplitMenu(id, dir) => self.split_menu(&id, dir, at),
             Act::SplitStart(id, dir, choice) => {
                 let Some(i) = self.find(&id) else { return };
@@ -1144,15 +1105,18 @@ impl Workspace {
         }
     }
 
-    /// Ctrl+Shift+K: the highlighted session, or every session of a highlighted group.
-    pub fn end_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// End the explicit Tree selection first, else the highlighted row.
+    pub fn end_key(&mut self) {
+        if !self.skippers_view && !self.tree_selection.ids.is_empty() {
+            return self.delete_selection();
+        }
         let group = self
             .current
             .as_deref()
             .and_then(|c| c.strip_prefix("group:"))
             .map(str::to_owned);
         match group {
-            Some(gid) => self.run(Act::AskKillGroup(gid), window, cx),
+            Some(gid) => self.ask_end_group(&gid),
             None => {
                 if let Some(id) = self.key_session() {
                     self.ask_end(&id);

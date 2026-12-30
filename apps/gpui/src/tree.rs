@@ -213,7 +213,10 @@ impl Workspace {
         name: impl Into<SharedString>,
         open: Option<bool>,
     ) -> E {
-        let row = row.role(gpui::Role::Button).aria_label(name);
+        let mut row = row.role(gpui::Role::Button).aria_label(name);
+        if let Some(id) = key.strip_prefix("session:") {
+            row = row.aria_selected(self.tree_selection.contains(id));
+        }
         let row = match open {
             Some(open) => row.aria_expanded(open),
             None => row,
@@ -753,6 +756,7 @@ impl Workspace {
                 })
             })
             .on_click(cx.listener(move |this, _, _, cx| {
+                this.tree_selection = Default::default();
                 let k = key.clone();
                 if this.current.as_deref() == Some(&k) && has_children {
                     if !this.folds.remove(&k) {
@@ -943,6 +947,7 @@ impl Workspace {
                 )
             }))
             .on_click(cx.listener(move |this, _, _, cx| {
+                this.tree_selection = Default::default();
                 // A click on the current row opens or folds it. On another row it opens it.
                 if kids && this.current.as_deref() == Some(key.as_str()) {
                     if !this.folds.remove(&key) {
@@ -974,6 +979,20 @@ impl Workspace {
         let current = self.current.as_deref() == Some(key.as_str());
         self.note_row(&key);
         let ringed = self.ringed(&key);
+        let kids = !group.members.is_empty();
+        if kids {
+            self.foldable.borrow_mut().insert(key.clone());
+        }
+        let open = kids && !self.folds.contains(&key);
+        let mark = self.group_mark(&gid);
+        let label = match mark {
+            Some(full) => i18n::arg(
+                if full { "gpui.fullGroup" } else { "gpui.partialGroup" },
+                "name",
+                &g.name,
+            ),
+            None => g.name.clone(),
+        };
         // `groupColor`: one of six, by the group's place in the list.
         const GROUP_COLORS: [u32; 6] = [0x9ec1ff, 0xf28fd0, 0x7ee0cb, 0xe0c07e, 0xff9e7a, 0xc3e88d];
         let at = group.index;
@@ -981,7 +1000,10 @@ impl Workspace {
         let mut rows = vec![
             div()
                 .id(SharedString::from(key.clone()))
-                .map(|d| self.row_a11y(d, &key, g.name.clone(), None))
+                .map(|d| {
+                    self.row_a11y(d, &key, label, kids.then_some(open))
+                        .aria_selected(mark == Some(true))
+                })
                 .h(px(ROW))
                 .flex_none()
                 .flex()
@@ -997,6 +1019,11 @@ impl Workspace {
                 })
                 .when(ringed, |d| d.border_t_1().border_b_1())
                 .when(!current, |d| d.hover(|s| s.bg(t.hover())))
+                .map(|d| self.selection_cursor(d, current))
+                .when_some(mark, |d, full| {
+                    d.when(!current, |d| d.bg(rgba_of(t.working, 0.16)))
+                        .child(div().text_color(rgb(t.working)).child(if full { "✓" } else { "−" }))
+                })
                 .map(|d| self.group_drag(d, g))
                 .map(|d| self.session_target(d, crate::drag::Target::Group(g.id.clone()), cx))
                 .child(layout_glyph(&g.layout, gc, 14., 11.))
@@ -1019,6 +1046,22 @@ impl Workspace {
                         ),
                     }
                 })
+                .when(kids, |d| d.child(
+                    div().id("group-fold").px(px(8.)).h_full().flex().items_center()
+                        .child(svg().path(icons::path("chevron")).size(px(14.))
+                            .text_color(rgb(t.text_dim))
+                            .when(!open, |s| s.with_transformation(Transformation::rotate(
+                                gpui::radians(-std::f32::consts::FRAC_PI_2)))))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.current = Some(key.clone());
+                            this.keys = Keys::Tree;
+                            this.fold_current(None, cx);
+                            window.focus(&this.focus, cx);
+                            cx.notify();
+                        }))
+                ))
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, e: &MouseDownEvent, _, cx| {
@@ -1027,9 +1070,7 @@ impl Workspace {
                     }),
                 )
                 .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
-                    let m = e.modifiers();
-                    if crate::keys::primary_gesture(m) {
-                        this.toggle_rows(format!("group:{gid}"));
+                    if this.pick_click(format!("group:{gid}"), e.modifiers()) {
                         window.focus(&this.focus, cx);
                         return cx.notify();
                     }
@@ -1038,13 +1079,17 @@ impl Workspace {
                         return cx.notify();
                     }
                     // The group is picked: the keys stay on its row.
+                    this.tree_selection = Default::default();
                     this.show_group(&gid);
+                    window.focus(&this.focus, cx);
                     cx.notify();
                 }))
                 .into_any_element(),
         ];
-        for &i in &group.members {
-            rows.push(self.session_row(i, indent + NESTED, window, cx));
+        if open {
+            for &i in &group.members {
+                rows.push(self.session_row(i, indent + NESTED, window, cx));
+            }
         }
         rows
     }
@@ -1071,9 +1116,10 @@ impl Workspace {
         let screen = &self.screens[i];
         let s = &screen.info;
         let id = s.id.clone();
-        let current = self.current.as_deref() == Some(format!("session:{id}").as_str());
-        self.note_row(&format!("session:{id}"));
-        let ringed = self.ringed(&format!("session:{id}"));
+        let key = format!("session:{id}");
+        let current = self.current.as_ref() == Some(&key) && !self.rows.borrow().contains(&key);
+        self.note_row(&key);
+        let ringed = current && self.ringed(&key);
         let on_screen = self.on_screen(&id);
         let waiting = s.state == SessionState::Waiting;
         let done = s.state == SessionState::Done;
@@ -1105,7 +1151,7 @@ impl Workspace {
             .pr(px(16.))
             .cursor_pointer();
         row = if self.tree_selection.contains(&id) {
-            row.bg(rgba_of(t.working, 0.16))
+            row.bg(if current { t.row_sel() } else { rgba_of(t.working, 0.16) })
                 .border_l_2()
                 .border_color(rgb(t.working))
                 .pl(px(indent - 2.))
@@ -1185,12 +1231,11 @@ impl Workspace {
             }),
         )
         .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
-            let m = e.modifiers();
-            if m.shift {
-                this.select_range(&id, None);
-            } else if crate::keys::primary_gesture(m) {
-                this.toggle_rows(format!("session:{id}"));
-            } else if e.click_count() >= 2 {
+            if this.pick_click(format!("session:{id}"), e.modifiers()) {
+                window.focus(&this.focus, cx);
+                return cx.notify();
+            }
+            if e.click_count() >= 2 {
                 // A double-click renames the session in place.
                 this.start_rename(crate::ui::Renaming::Session(id.clone()));
             } else {
