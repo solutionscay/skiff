@@ -42,38 +42,57 @@ impl Screen {
     }
 
     /// What [`Self::approval_prompt`] matched, when it matches.
+    #[cfg(test)]
     pub fn prompt_match(&self, agent: &str) -> Option<PromptMatch> {
-        let rule = approval_rule(agent, |n| self.bottom_text(n))?;
-        Some(PromptMatch { rule: rule.name, needle: rule.needle, row: self.matched_row(rule) })
+        self.agent_scan(agent).0
     }
 
-    /// The row with the rule's needle, nearest the bottom. A narrow pane wraps
-    /// a line anywhere: then the fewest rows in a row that hold it, joined.
-    fn matched_row(&self, rule: PromptRule) -> Option<String> {
+    /// Share folded rows between the prompt and busy rules. Keep their line
+    /// numbers so the log can recover the original text of a wrapped match.
+    pub fn agent_scan(&self, agent: &str) -> (Option<PromptMatch>, bool) {
         let grid = self.term.grid();
         let cols = grid.columns();
-        let rows: Vec<(String, String)> = (0..grid.screen_lines() as i32)
-            .rev()
-            .filter_map(|l| {
-                let row = &grid[Line(l)];
-                let text = folded(row, cols);
-                (!text.is_empty()).then(|| (text, row_text(row, cols)))
-            })
-            .take(rule.rows)
-            .collect();
+        let lines = (0..grid.screen_lines() as i32).rev().filter_map(|l| {
+            let text = folded(&grid[Line(l)], cols);
+            (!text.is_empty()).then_some((text, Line(l)))
+        });
+        let cache = std::cell::RefCell::new((lines, Vec::new()));
+        let bottom = |n: usize| {
+            let (lines, rows) = &mut *cache.borrow_mut();
+            rows.extend(lines.take(n.saturating_sub(rows.len())));
+            rows.iter().take(n).rev().map(|r| r.0.as_str()).collect::<String>()
+        };
+        let rule = approval_rule(agent, &bottom);
+        let busy = skiff_core::screen::busy_line(agent, bottom);
+        let (_, rows) = cache.into_inner();
+        let prompt = rule.map(|rule| PromptMatch {
+            rule: rule.name,
+            needle: rule.needle,
+            row: self.matched_row(rule, &rows[..rows.len().min(rule.rows)]),
+        });
+        (prompt, busy)
+    }
+
+    /// Prefer the shortest match, then the one nearest the bottom.
+    fn matched_row(&self, rule: PromptRule, rows: &[(String, Line)]) -> Option<String> {
+        let grid = self.term.grid();
         for span in 1..=rows.len() {
             for run in rows.windows(span) {
                 let text: String = run.iter().rev().map(|r| r.0.as_str()).collect();
                 if text.contains(rule.needle) {
-                    return Some(run.iter().rev().map(|r| r.1.trim()).collect::<Vec<_>>().join(" "));
+                    let original = run.iter().rev()
+                        .map(|r| row_text(&grid[r.1], grid.columns()).trim().to_owned())
+                        .collect::<Vec<_>>();
+                    return Some(original.join(" "));
                 }
             }
         }
         None
     }
 
+    #[cfg(test)]
     pub fn busy_line(&self, agent: &str) -> bool {
-        skiff_core::screen::busy_line(agent, |n| self.bottom_text(n))
+        self.agent_scan(agent).1
     }
 
     /// The last `n` rows of text above the agent's input box, for mission
@@ -81,21 +100,38 @@ impl Screen {
     /// fills. An approval prompt replaces the input box, so then nothing is
     /// cut. Trailing blank rows are dropped.
     pub fn tail_text(&self, agent: Option<&str>, n: usize) -> Vec<String> {
+        if n == 0 {
+            return Vec::new();
+        }
         let grid = self.term.grid();
-        let rows: Vec<String> = (grid.topmost_line().0..grid.screen_lines() as i32)
-            .map(|l| row_text(&grid[Line(l)], grid.columns()))
-            .collect();
-        let screen_top = rows.len() - grid.screen_lines();
-        let mut end = rows.len();
+        let cols = grid.columns();
+        let top = grid.topmost_line().0;
+        let screen_lines = grid.screen_lines() as i32;
+        let mut end = screen_lines;
         if let Some(agent) = agent.filter(|a| !self.approval_prompt(a)) {
-            if let Some(cut) = input_box_top(&rows[screen_top..], agent, grid.columns()) {
-                end = screen_top + cut;
+            let from = (screen_lines - 12).max(0);
+            let near: Vec<String> = (from..screen_lines)
+                .map(|l| row_text(&grid[Line(l)], cols))
+                .collect();
+            if let Some(cut) = input_box_top(&near, agent, cols) {
+                end = from + cut as i32;
             }
         }
-        while end > 0 && rows[end - 1].is_empty() {
-            end -= 1;
+        let mut line = end;
+        let mut out = Vec::new();
+        while line > top {
+            line -= 1;
+            let text = row_text(&grid[Line(line)], cols);
+            if out.is_empty() && text.is_empty() {
+                continue;
+            }
+            out.push(text);
+            if out.len() == n {
+                break;
+            }
         }
-        rows[end.saturating_sub(n)..end].to_vec()
+        out.reverse();
+        out
     }
 
 }
@@ -130,8 +166,7 @@ fn row_text(row: &alacritty_terminal::grid::Row<Cell>, cols: usize) -> String {
 /// line of box-drawing characters (Claude Code's `───`, Gemini's `╭──╮`);
 /// the topmost such line near the bottom is the box's top.
 fn input_box_top(rows: &[String], agent: &str, cols: usize) -> Option<usize> {
-    let from = rows.len().saturating_sub(12);
-    let near = rows.iter().enumerate().skip(from);
+    let near = rows.iter().enumerate();
     if agent == "codex" {
         return near.filter(|(_, r)| codex_input(r)).map(|(i, _)| i).next_back();
     }

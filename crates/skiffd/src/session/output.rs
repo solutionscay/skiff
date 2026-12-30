@@ -73,7 +73,7 @@ impl ScreenState {
     pub(super) fn scan(&mut self, front: Front) -> Scan {
         let changed = self.printed && self.screen.text_changed();
         let (prompt, busy) = match front {
-            Front::Agent(agent) => (self.screen.prompt_match(agent), self.screen.busy_line(agent)),
+            Front::Agent(agent) => self.screen.agent_scan(agent),
             _ => (None, false),
         };
         let work = changed && self.printed_work;
