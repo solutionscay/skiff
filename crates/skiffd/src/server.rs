@@ -20,11 +20,11 @@ use skiff_core::{
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
-    sync::{broadcast, mpsc},
-    task::JoinHandle,
+    sync::{broadcast, mpsc, Semaphore},
+    task::{JoinHandle, JoinSet},
 };
 
-use crate::session::{Session, SessionPool};
+use crate::session::{Chunk, Session, SessionPool};
 
 mod slow;
 use slow::answer_slow;
@@ -319,8 +319,7 @@ pub async fn handle(stream: UnixStream, pool: Arc<SessionPool>) -> Result<()> {
                         old.abort();
                         let _ = old.await;
                     }
-                    let (snapshot, mut out) = s.attach();
-                    tx.send((snapshot_event(&session, &s, snapshot), None)).await?;
+                    let Some(mut out) = attach(&session, &s, &tx).await else { break };
                     let tx = tx.clone();
                     let sid = session.clone();
                     // Weak, so a killed session still drops and closes `out`.
@@ -343,11 +342,8 @@ pub async fn handle(stream: UnixStream, pool: Arc<SessionPool>) -> Result<()> {
                                     // Redraw it from a fresh snapshot.
                                     tracing::warn!("subscriber to {sid} lagged {n} chunks");
                                     let Some(s) = s.upgrade() else { break };
-                                    let (snapshot, rx) = s.attach();
+                                    let Some(rx) = attach(&sid, &s, &tx).await else { break };
                                     out = rx;
-                                    if tx.send((snapshot_event(&sid, &s, snapshot), None)).await.is_err() {
-                                        break;
-                                    }
                                 }
                                 Err(broadcast::error::RecvError::Closed) => break,
                             }
@@ -363,6 +359,7 @@ pub async fn handle(stream: UnixStream, pool: Arc<SessionPool>) -> Result<()> {
             Request::Unsubscribe { session } => {
                 if let Some(task) = subs.remove(&session) {
                     task.abort();
+                    let _ = task.await;
                 }
                 Response::Ok
             }
@@ -481,14 +478,32 @@ async fn answer_events(conn: u64, request: Request) -> (Response, Option<(Option
     }
 }
 
-fn snapshot_event(session: &str, s: &Session, data: Vec<u8>) -> ServerMessage {
-    let info = s.info();
-    ServerMessage::Event(Event::Snapshot {
-        session: session.to_string(),
-        data,
-        cols: info.cols,
-        rows: info.rows,
-    })
+/// Queue the snapshot before the caller can forward any output after it.
+async fn attach(session: &str, s: &Arc<Session>, tx: &mpsc::Sender<(ServerMessage, Option<Instant>)>) -> Option<broadcast::Receiver<Chunk>> {
+    // Limit queued and running snapshots across clients. Dropping the set
+    // cancels queued work. A running job keeps its permit until it finishes.
+    static SLOTS: Semaphore = Semaphore::const_new(4);
+    let job = async {
+        let permit = SLOTS.acquire().await.ok()?;
+        let s = Arc::clone(s);
+        let session = session.to_owned();
+        let mut jobs = JoinSet::new();
+        jobs.spawn_blocking(move || {
+            let _permit = permit;
+            let (data, out) = s.attach();
+            let info = s.info();
+            (Event::Snapshot { session, data, cols: info.cols, rows: info.rows }, out)
+        });
+        jobs.join_next().await
+    };
+    let result = tokio::select! {
+        biased;
+        _ = tx.closed() => return None,
+        result = job => result?,
+    };
+    let (snapshot, out) = result.map_err(|e| tracing::warn!("attach to {session} failed: {e}")).ok()?;
+    tx.send((ServerMessage::Event(snapshot), None)).await.ok()?;
+    Some(out)
 }
 
 fn error(e: anyhow::Error) -> Response {
