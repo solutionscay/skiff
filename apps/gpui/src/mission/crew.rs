@@ -376,12 +376,10 @@ impl Workspace {
     /// it does in each other place. Waiting, it holds a turn toward the task
     /// it waits on; done, its eyes are shut and it does not move.
     fn mission_face(&self, scope: Option<&str>, size: f32, life: Life) -> AnyElement {
-        // One picture for a range of sizes: a zoom does not draw each face again.
-        let drawn = (size / 24.).ceil().max(1.) * 24.;
         div()
             .size(px(size))
             .relative()
-            .child(motion::picture(self.face_spec(scope, drawn, life), size))
+            .child(motion::crew_picture(self.face_spec(scope, size, life), size))
             .into_any_element()
     }
 

@@ -198,7 +198,7 @@ pub struct Spec {
     /// The body color, "#rrggbb".
     pub color: String,
     pub finish: Finish,
-    /// The caller's raster size hint. The atlas has one resolution at all sizes.
+    /// The caller's logical size hint.
     #[allow(dead_code)]
     pub drawn: f32,
     pub life: Life,
@@ -219,10 +219,18 @@ impl Spec {
 /// The picture has a margin for fur and shadows, so it is twice the face's
 /// size around it.
 pub fn picture(spec: Spec, size: f32) -> impl IntoElement {
+    picture_at(spec, size, false)
+}
+
+pub fn crew_picture(spec: Spec, size: f32) -> impl IntoElement {
+    picture_at(spec, size, true)
+}
+
+fn picture_at(spec: Spec, size: f32, crew: bool) -> impl IntoElement {
     let margin = size * VIEW_MARGIN / FACE_SIDE;
     canvas(
         |_, _, _| (),
-        move |bounds, (), window, cx| paint(&spec, bounds, window, cx),
+        move |bounds, (), window, cx| paint(&spec, crew, bounds, window, cx),
     )
     .absolute()
     .left(px(-margin))
@@ -230,7 +238,7 @@ pub fn picture(spec: Spec, size: f32) -> impl IntoElement {
     .size(px(size * VIEW_SIDE / FACE_SIDE))
 }
 
-fn paint(spec: &Spec, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+fn paint(spec: &Spec, crew: bool, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
     // A face that is clipped away is not drawn and sets no time.
     if !bounds.intersects(&window.content_mask().bounds) {
         return;
@@ -245,6 +253,7 @@ fn paint(spec: &Spec, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App)
         &spec.color,
         spec.finish,
         stance,
+        crew,
         bounds,
         window,
         cx,

@@ -1,7 +1,7 @@
 //! The filtered artwork is baked once by face::bake. Each sprite has a
-//! 256-entry palette followed by one byte per pixel. Only a body or band
+//! 256-entry palette and a PNG of its indices. Only a body or band
 //! depends on the chosen color. Turns move the layers, blinks change the
-//! visor, and zoom changes only the bounds passed to GPUI.
+//! visor, and large Crew faces use a second density.
 
 use std::{cell::RefCell, collections::HashMap, sync::Arc};
 
@@ -15,14 +15,18 @@ const CAP: usize = 9;
 const BUTTON_AND_VISOR: usize = 10;
 const VISORS: usize = 12;
 const PALETTE: usize = 256 * 7;
-const LARGE: usize = PALETTE + 160 * 160;
-const SMALL: usize = PALETTE + 96 * 56;
-const SHEET: usize = VISORS * LARGE + 36 * SMALL;
-const ART: &[u8; 3 * SHEET] = include_bytes!("atlas.bin");
+pub(super) const SHEET: usize = VISORS + 36;
+const ART: &[u8] = include_bytes!("atlas.bin");
+
+// Each sprite can be decoded independently on a cache miss.
+fn offset(index: usize) -> usize {
+    let start = index * 4;
+    u32::from_le_bytes(ART[start..start + 4].try_into().unwrap()) as usize
+}
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 struct Layer {
-    offset: usize,
+    sprite: usize,
     tilt: i8,
     fill: Option<[u8; 3]>,
 }
@@ -54,7 +58,12 @@ fn mix(a: [u8; 4], b: [u8; 4], t: u16) -> [u8; 4] {
 
 impl Layer {
     fn image(self, w: usize, h: usize) -> Arc<RenderImage> {
-        let (samples, indices) = ART[self.offset..].split_at(PALETTE);
+        let (samples, png) = ART[offset(self.sprite)..offset(self.sprite + 1)].split_at(PALETTE);
+        let indices = image::load_from_memory_with_format(png, image::ImageFormat::Png)
+            .expect("baked face indices")
+            .into_luma8()
+            .into_raw();
+        debug_assert_eq!(indices.len(), w * h);
         let mut colors = [[0; 4]; 256];
         for (pixel, s) in colors.iter_mut().zip(samples.chunks_exact(7)) {
             // The Admiral's crown and ink edge keep their own colors.
@@ -66,15 +75,15 @@ impl Layer {
         }
         let mut pixels = vec![[0u8; 4]; w * h];
         if self.tilt == 0 {
-            for (pixel, &i) in pixels.iter_mut().zip(indices) {
+            for (pixel, &i) in pixels.iter_mut().zip(&indices) {
                 *pixel = colors[i as usize];
             }
         } else {
             // Rotate about the layer center once. Step across each scanline
             // in fixed point. The transparent margin contains the corners.
             // Smooth the sharp edges of visors and flat bodies. Preserve
-            // the grain of the filtered bodies at the native resolution.
-            let smooth = self.fill.is_none() || self.offset < SHEET;
+            // the original filtered texture only on the small sheet.
+            let smooth = self.fill.is_none() || self.sprite < SHEET || self.sprite >= 3 * SHEET;
             let (sin, cos) = (self.tilt as f32).to_radians().sin_cos();
             let dx = (cos * 65536.).round() as i32;
             let dy = (sin * 65536.).round() as i32;
@@ -121,6 +130,7 @@ impl Layer {
 struct Cache {
     images: HashMap<Layer, (u64, Arc<RenderImage>)>,
     tick: u64,
+    pixels: usize,
 }
 
 thread_local! {
@@ -141,8 +151,8 @@ impl Cache {
             *used = self.tick;
             return image.clone();
         }
-        // 64 faces with both visors, at most 19 MiB of CPU pixels.
-        if self.images.len() >= 192 {
+        // Keep the original CPU pixel budget across both densities.
+        while self.images.len() >= 192 || self.pixels + w * h > 192 * 160 * 160 {
             let oldest = *self
                 .images
                 .iter()
@@ -150,10 +160,12 @@ impl Cache {
                 .unwrap()
                 .0;
             if let Some((_, image)) = self.images.remove(&oldest) {
+                self.pixels -= image.as_bytes(0).unwrap().len() / 4;
                 cx.drop_image(image, Some(window));
             }
         }
         let image = layer.image(w, h);
+        self.pixels += w * h;
         self.images.insert(layer, (self.tick, image.clone()));
         image
     }
@@ -164,17 +176,24 @@ pub(super) fn paint(
     color: &str,
     finish: Finish,
     pose: Stance,
+    crew: bool,
     bounds: Bounds<Pixels>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let sheet = match finish {
-        Finish::Flat => 0,
-        Finish::Gummy => 1,
-        Finish::Plush => 2,
-    } * SHEET;
-    let center = bounds.center();
     let unit = bounds.size.width / VIEW_SIDE;
+    // Allow for rotation filtering before GPUI samples the image again.
+    // Bounds already include Crew zoom. GPUI applies display scale at paint.
+    let detailed = crew && f32::from(unit) * window.scale_factor() > 3.;
+    let density = if detailed { 8 } else { 4 };
+    let sheet = (3 * usize::from(detailed)
+        + match finish {
+            Finish::Flat => 0,
+            Finish::Gummy => 1,
+            Finish::Plush => 2,
+        })
+        * SHEET;
+    let center = bounds.center();
     let k = pose.k() as f32;
     let side = pose.side as f32 * k;
     let up = if pose.up { k } else { 0. };
@@ -182,19 +201,18 @@ pub(super) fn paint(
     let head_scale = 1. - 0.03 * lean.abs();
     let front_scale = 1. - 0.08 * side.abs();
     let mut draw = |index: usize, tilt: i8, x: f32, y: f32, scale: f32| {
-        let (offset, w, h) = if index < VISORS {
-            (index * LARGE, 160, 160)
-        } else {
-            (VISORS * LARGE + (index - VISORS) * SMALL, 96, 56)
-        };
+        let (w, h) = if index < VISORS { (40, 40) } else { (24, 14) };
         let layer = Layer {
-            offset: sheet + offset,
+            sprite: sheet + index,
             tilt,
             fill: (index < HEAD || index == CAP).then(|| fill_of(color)),
         };
-        let image = CACHE.with(|c| c.borrow_mut().get(layer, w, h, window, cx));
-        let width = unit * (w as f32 / 4. * scale * head_scale);
-        let height = unit * (h as f32 / 4.);
+        let image = CACHE.with(|c| {
+            c.borrow_mut()
+                .get(layer, w * density, h * density, window, cx)
+        });
+        let width = unit * (w as f32 * scale * head_scale);
+        let height = unit * h as f32;
         let origin = point(
             center.x + unit * (0.45 * lean + x * head_scale) - width / 2.,
             center.y + unit * y - height / 2.,
