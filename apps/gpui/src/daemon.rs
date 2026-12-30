@@ -1,7 +1,7 @@
 //! Tokio owns socket I/O. Only the GPUI thread touches the terminal grids.
 use crate::i18n;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{Arc, Mutex},
 };
@@ -199,9 +199,39 @@ impl Drop for Connection {
     }
 }
 
-/// The sessions whose output this client follows, so a session it starts
-/// and the event that announces it share one stream.
-type Followed = (Arc<Mutex<HashSet<String>>>, Tasks);
+/// Serialize session metadata from commands and events. Output forwarding
+/// never takes this lock, even when the window queue is full.
+#[derive(Clone, Default)]
+struct Followed {
+    metadata: Arc<tokio::sync::Mutex<()>>,
+    streams: Arc<Mutex<Streams>>,
+    tasks: Tasks,
+}
+
+#[derive(Default)]
+struct Streams {
+    by_id: HashMap<String, tokio::task::JoinHandle<()>>,
+}
+
+impl Drop for Streams {
+    fn drop(&mut self) {
+        for task in self.by_id.values() {
+            task.abort();
+        }
+    }
+}
+
+impl Followed {
+    async fn retire(&self, id: &str) {
+        let task = self.streams.lock().unwrap().by_id.remove(id);
+        if let Some(task) = task {
+            // Abort alone can race a final send. Finish before publishing
+            // removal or allowing a new subscription for this ID.
+            task.abort();
+            let _ = task.await;
+        }
+    }
+}
 
 /// `live`: the daemon is the running Skiff's.
 pub async fn connect(
@@ -281,10 +311,10 @@ pub async fn serve(
         .and_then(|i| skiff_host_api::HostId::try_from(i.host_id).ok());
     let (tx, updates) = async_channel::bounded(1024);
     let (commands, rx) = async_channel::unbounded();
-    let followed: Followed = (Default::default(), Tasks::default());
-    let tasks = followed.1.clone();
+    let followed = Followed::default();
+    let tasks = followed.tasks.clone();
     for session in &sessions {
-        follow(&client, &followed, session.id.clone(), &tx);
+        followed.start(&client, session.id.clone(), &tx);
     }
     tasks.spawn(listen(client.clone(), events, followed.clone(), tx.clone()));
     tasks.spawn(run(client.clone(), rx, tx.clone(), followed, scope.clone()));
@@ -529,13 +559,31 @@ async fn listen(
         let event = match events.recv().await {
             Ok(e) => e,
             Err(RecvError::Lagged(_)) => {
-                // Missed events: read the lists again. Output streams are separate.
+                // Keep an Open or Peeked update from passing the list read
+                // and then getting removed by an older snapshot.
+                let metadata = followed.metadata.lock().await;
                 if let Ok(list) = client.list_sessions().await {
-                    for s in &list {
-                        follow(&client, &followed, s.id.clone(), &tx);
+                    let ids: HashSet<_> = list.iter().map(|s| s.id.clone()).collect();
+                    let gone: Vec<_> = followed
+                        .streams
+                        .lock()
+                        .unwrap()
+                        .by_id
+                        .keys()
+                        .filter(|id| !ids.contains(*id))
+                        .cloned()
+                        .collect();
+                    for id in gone {
+                        followed.retire(&id).await;
                     }
-                    let _ = tx.send(Update::Sessions(list)).await;
+                    if tx.send(Update::Sessions(list)).await.is_err() {
+                        return;
+                    }
+                    for id in ids {
+                        followed.start(&client, id, &tx);
+                    }
                 }
+                drop(metadata);
                 if let Ok(g) = client.list_groups().await {
                     let _ = tx.send(Update::Groups(g)).await;
                 }
@@ -550,10 +598,23 @@ async fn listen(
         };
         match &event {
             Event::SessionCreated { session } => {
-                follow(&client, &followed, session.id.clone(), &tx)
+                let id = session.id.clone();
+                if followed
+                    .publish(&client, &tx, id, Update::Event(event))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                continue;
             }
             Event::SessionRemoved { session } => {
-                followed.0.lock().unwrap().remove(session);
+                let _metadata = followed.metadata.lock().await;
+                followed.retire(session).await;
+                if tx.send(Update::Event(event)).await.is_err() {
+                    return;
+                }
+                continue;
             }
             Event::GroupsChanged {} => {
                 if let Ok(g) = client.list_groups().await {
@@ -596,7 +657,7 @@ async fn run(
             Command::Admiral(c) => {
                 use skiff_client::host::data;
                 let tx = tx.clone();
-                followed.1.spawn(async move {
+                followed.tasks.spawn(async move {
                     let result = data::skipper_open(&c, None)
                         .await
                         .map_err(data::message)
@@ -621,14 +682,18 @@ async fn run(
             Command::Create(spec, split) => open(&client, &tx, &followed, *spec, split).await,
             Command::Seen(id) => client.seen(&id).await,
             Command::Peek(spec, preview) => {
-                let started = client.create_session(*spec).await;
-                if let Ok(info) = &started {
-                    follow(&client, &followed, info.id.clone(), &tx);
+                match client.create_session(*spec).await {
+                    Ok(info) => {
+                        let id = info.id.clone();
+                        followed
+                            .publish(&client, &tx, id, Update::Peeked(preview, Ok(info)))
+                            .await
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Update::Peeked(preview, Err(e.to_string()))).await;
+                        Ok(())
+                    }
                 }
-                let _ = tx
-                    .send(Update::Peeked(preview, started.map_err(|e| e.to_string())))
-                    .await;
-                Ok(())
             }
             Command::Selection(change) => change.apply(&client, &tx).await,
             Command::Kill(ids) => end_sessions(&client, ids, Default::default()).await,
@@ -854,48 +919,98 @@ async fn open(
             .await?;
         }
     }
-    tx.send(Update::Open(Box::new(info), saved)).await?;
-    follow(client, followed, id, tx);
-    Ok(())
+    followed
+        .publish(client, tx, id, Update::Open(Box::new(info), saved))
+        .await
 }
 
-fn follow(client: &Arc<Client>, followed: &Followed, id: String, tx: &Sender<Update>) {
-    if !followed.0.lock().unwrap().insert(id.clone()) {
-        return;
+impl Followed {
+    async fn publish(
+        &self,
+        client: &Arc<Client>,
+        tx: &Sender<Update>,
+        id: String,
+        update: Update,
+    ) -> Result<()> {
+        let _metadata = self.metadata.lock().await;
+        tx.send(update).await?;
+        self.start(client, id, tx);
+        Ok(())
     }
-    let tasks = followed.1.clone();
-    let (client, followed, tx) = (client.clone(), followed.0.clone(), tx.clone());
-    tasks.spawn(async move {
-        let mut output = client.output(&id);
-        loop {
-            if let Err(e) = client.subscribe(&id).await {
-                followed.lock().unwrap().remove(&id);
-                // A session that ended before the subscribe is no error.
-                if !e.to_string().contains("no such session") {
-                    let _ = tx.send(Update::Error(e.to_string())).await;
-                }
+
+    fn start(&self, client: &Arc<Client>, id: String, tx: &Sender<Update>) {
+        let mut streams = self.streams.lock().unwrap();
+        let std::collections::hash_map::Entry::Vacant(slot) = streams.by_id.entry(id.clone()) else {
+            return;
+        };
+        let mut stream = SessionStream {
+            output: client.output(&id),
+            client: client.clone(),
+            id: id.clone(),
+        };
+        let owner = Arc::downgrade(&self.streams);
+        let tasks = self.tasks.clone();
+        let tx = tx.clone();
+        let task = tokio::spawn(async move {
+            let result = stream.forward(&tx).await;
+            let Some(owner) = owner.upgrade() else { return };
+            let mut streams = owner.lock().unwrap();
+            if streams
+                .by_id
+                .get(&id)
+                .is_none_or(|task| task.id() != tokio::task::id())
+            {
                 return;
             }
+            streams.by_id.remove(&id);
+            drop(stream);
+            drop(streams);
+            // A full window queue must not prevent a retry. A session that
+            // ended before the subscribe is no error.
+            if let Err(e) = result
+                && !e.to_string().contains("no such session")
+            {
+                tasks.spawn(async move {
+                    let _ = tx.send(Update::Error(e.to_string())).await;
+                });
+            }
+        });
+        slot.insert(task);
+    }
+}
+
+struct SessionStream {
+    client: Arc<Client>,
+    id: String,
+    output: skiff_client::Output,
+}
+
+impl Drop for SessionStream {
+    fn drop(&mut self) {
+        self.client.retire_output(&self.id, &self.output);
+    }
+}
+
+impl SessionStream {
+    async fn forward(&mut self, tx: &Sender<Update>) -> Result<()> {
+        loop {
+            self.client.subscribe(&self.id).await?;
             loop {
-                match output.recv().await {
+                match self.output.recv().await {
                     Ok(event) => {
                         if tx.send(Update::Event(event)).await.is_err() {
-                            return;
+                            return Ok(());
                         }
                     }
                     Err(RecvError::Lagged(_)) => {
-                        // Subscribe again: the daemon sends a fresh snapshot.
-                        output.clear();
+                        self.output.clear();
                         break;
                     }
-                    Err(RecvError::Closed) => {
-                        followed.lock().unwrap().remove(&id);
-                        return;
-                    }
+                    Err(RecvError::Closed) => return Ok(()),
                 }
             }
         }
-    });
+    }
 }
 
 pub fn shell_spec(cwd: Option<PathBuf>, cols: u16, rows: u16) -> SessionSpec {

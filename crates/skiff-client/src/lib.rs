@@ -342,6 +342,24 @@ impl Client {
         Output { rx, lagged }
     }
 
+    /// Retire only this receiver. Queue the unsubscribe under the registration
+    /// lock so it cannot overtake a replacement's subscribe. As with input_now,
+    /// the reader discards the reply.
+    pub fn retire_output(&self, session: &str, output: &Output) {
+        let mut outputs = self.outputs.lock().unwrap();
+        let Some(current) = outputs.get(session) else { return };
+        if !Arc::ptr_eq(&current.lagged, &output.lagged) {
+            return;
+        }
+        outputs.remove(session);
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let request = Request::Unsubscribe { session: session.to_string() };
+        if let Ok(mut line) = serde_json::to_vec(&Envelope { id, request }) {
+            line.push(b'\n');
+            self.send_line(line);
+        }
+    }
+
 }
 
 #[cfg(test)]
