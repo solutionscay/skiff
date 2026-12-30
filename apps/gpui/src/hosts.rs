@@ -761,7 +761,7 @@ impl Workspace {
                 None
             };
             let result = match (to, host.clone()) {
-                (None, _) => daemon::connect(socket, inventory, mode == Mode::Live, owner)
+                (None, _) => daemon::connect(socket, inventory, mode.live(), owner)
                     .await
                     .map(|(connection, updates)| link::Reached {
                         connection,

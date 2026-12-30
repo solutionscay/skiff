@@ -36,8 +36,150 @@ pub enum Mode {
     Private,
     /// A private test socket from `SKIFF_SOCKET`.
     Test,
-    /// The running Skiff daemon, shared with the desktop app.
+    /// The installed app on the shared default socket.
+    Installed,
+    /// Explicit --live only attaches.
     Live,
+}
+
+impl Mode {
+    pub fn live(self) -> bool {
+        matches!(self, Self::Installed | Self::Live)
+    }
+
+    /// Settings scope alone grants no control over the daemon.
+    pub(crate) fn manages(self, socket: &Path) -> bool {
+        if !cfg!(any(target_os = "linux", target_os = "macos"))
+            || !socket.is_absolute()
+            || socket != state::socket()
+        {
+            return false;
+        }
+        match self {
+            Self::Installed => {
+                socket == state::live_socket()
+                    && OVERRIDES
+                        .iter()
+                        .all(|name| std::env::var_os(name).is_none())
+            }
+            Self::Private => {
+                private_socket().as_deref() == Some(socket)
+                    && state::private_dir().is_some()
+                    && !state::is_live(socket)
+            }
+            Self::Live | Self::Test => false,
+        }
+    }
+
+    pub(crate) fn restart(self, socket: &Path) -> Result<u32> {
+        ensure!(self.manages(socket), "unmanaged skiffd socket");
+        let dir = socket.parent().context("missing socket folder")?;
+        ensure!(dir.symlink_metadata()?.is_dir(), "invalid socket folder");
+        ensure!(
+            matches!(socket.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound),
+            "skiffd socket is still in use"
+        );
+        match self {
+            Self::Installed => start_shared(socket),
+            Self::Private => start_daemon(dir, socket, false),
+            Self::Live | Self::Test => bail!("unmanaged skiffd socket"),
+        }
+    }
+}
+
+fn private_socket() -> Option<PathBuf> {
+    Some(
+        dirs::state_dir()
+            .or_else(dirs::data_local_dir)?
+            .join("skiff-gpui/skiffd.sock"),
+    )
+}
+
+/// Pin the local socket and the daemon run that supplied the session list.
+/// A forwarded connection has the forwarder's peer pid, not skiffd's.
+#[derive(Clone)]
+pub(crate) struct RestartPeer {
+    socket: (u64, u64),
+    pid: i32,
+    identity: skiff_core::protocol::Identity,
+}
+
+fn socket_id(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let dir = path.parent()?.symlink_metadata().ok()?;
+    let file = path.symlink_metadata().ok()?;
+    // SAFETY: geteuid takes no arguments and cannot fail.
+    let uid = unsafe { libc::geteuid() };
+    (dir.is_dir()
+        && dir.uid() == uid
+        && file.file_type().is_socket()
+        && file.uid() == uid
+        && file.nlink() == 1)
+        .then_some((file.dev(), file.ino()))
+}
+
+impl RestartPeer {
+    pub(crate) fn local(
+        client: &skiff_client::Client,
+        info: &skiff_client::DaemonInfo,
+    ) -> Option<Self> {
+        let pid = client.daemon_pid?;
+        let identity = info.identity.as_ref()?;
+        if pid <= 0
+            || info.pid != Some(pid as u32)
+            || identity.instance_id.is_empty()
+            || identity.os != std::env::consts::OS
+            || identity.account != skiff_core::host_identity::account()
+        {
+            return None;
+        }
+        Some(Self {
+            socket: socket_id(&state::socket())?,
+            pid,
+            identity: identity.clone(),
+        })
+    }
+
+    pub(crate) fn matches(&self, socket: &Path) -> bool {
+        socket_id(socket) == Some(self.socket)
+    }
+
+    pub(crate) async fn verify(&self, socket: &Path, client: &skiff_client::Client) -> Result<()> {
+        let changed = crate::i18n::local(
+            "skiffd identity changed",
+            "La identidad de skiffd cambió",
+            "skiffd 身份已更改",
+        );
+        let path = skiff_core::host_identity::path();
+        let selection =
+            skiff_client::host::local::HostSelection::new(socket.to_owned(), path.clone());
+        ensure!(
+            selection.process_control().is_some() && self.matches(socket),
+            changed
+        );
+        // Read only. host_identity::load would create a missing id.
+        use std::{io::Read, os::unix::fs::OpenOptionsExt};
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)?;
+        let meta = file.metadata()?;
+        ensure!(meta.is_file() && meta.len() <= 128, changed);
+        let mut id = String::new();
+        file.take(128).read_to_string(&mut id)?;
+        ensure!(id.trim() == self.identity.host_id, changed);
+        let stream = tokio::net::UnixStream::connect(socket).await?;
+        ensure!(stream.peer_cred()?.pid() == Some(self.pid), changed);
+        let info = client.daemon_info().await?;
+        ensure!(
+            client.daemon_pid == Some(self.pid)
+                && info.pid == Some(self.pid as u32)
+                && info.identity.as_ref() == Some(&self.identity)
+                && self.matches(socket),
+            changed
+        );
+        Ok(())
+    }
 }
 
 /// The environment that points a process at other Skiff state. Live mode
@@ -64,14 +206,14 @@ pub struct Launch {
 /// Call first in `main`, before any thread starts. This can change the environment.
 pub fn prepare() -> Result<Launch> {
     if std::env::args().skip(1).any(|a| a == "--live") {
-        return live(false);
+        return live(Mode::Live);
     }
     let test_socket = std::env::var_os("SKIFF_SOCKET").is_some();
     if !test_socket {
         let exe = std::env::current_exe()?;
         if exe.ends_with("lib/skiff-gpui/skiff-gpui") || exe.ends_with("Contents/MacOS/skiff-gpui")
         {
-            return live(true);
+            return live(Mode::Installed);
         }
     }
     let real = state::real_config_path();
@@ -94,15 +236,12 @@ pub fn prepare() -> Result<Launch> {
         std::env::var(state::REAL_ENV).as_deref() != Ok("1"),
         "skiff-gpui does not use the state of the running Skiff"
     );
-    let dir = dirs::state_dir()
-        .or_else(dirs::data_local_dir)
-        .context("no state folder")?
-        .join("skiff-gpui");
+    let socket = private_socket().context("no state folder")?;
+    let dir = socket.parent().context("no state folder")?;
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
-        .create(&dir)?;
-    let socket = dir.join("skiffd.sock");
+        .create(dir)?;
     ensure!(!state::is_live(&socket), "refusing the live Skiff socket");
     // A Unix socket path has a size limit of about 100 bytes.
     ensure!(
@@ -119,7 +258,7 @@ pub fn prepare() -> Result<Launch> {
     let started = if UnixStream::connect(&socket).is_ok() {
         None
     } else {
-        Some(start_daemon(&dir, &socket, true)?)
+        Some(start_daemon(dir, &socket, true)?)
     };
     Ok(Launch {
         socket,
@@ -131,7 +270,7 @@ pub fn prepare() -> Result<Launch> {
 }
 
 /// Only the package default may start skiffd. Explicit --live only attaches.
-fn live(bootstrap: bool) -> Result<Launch> {
+fn live(mode: Mode) -> Result<Launch> {
     for name in OVERRIDES {
         // SAFETY: no other thread runs yet.
         unsafe { std::env::remove_var(name) };
@@ -145,7 +284,7 @@ fn live(bootstrap: bool) -> Result<Launch> {
     use std::io::ErrorKind::{ConnectionRefused, NotFound};
     let started = match UnixStream::connect(&socket) {
         Ok(_) => None,
-        Err(e) if bootstrap && matches!(e.kind(), NotFound | ConnectionRefused) => {
+        Err(e) if mode == Mode::Installed && matches!(e.kind(), NotFound | ConnectionRefused) => {
             Some(start_shared(&socket)?)
         }
         Err(e) => bail!(
@@ -159,7 +298,7 @@ fn live(bootstrap: bool) -> Result<Launch> {
         client_toml: real.with_file_name("client.toml"),
         inventory: real,
         started,
-        mode: Mode::Live,
+        mode,
     })
 }
 

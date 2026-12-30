@@ -432,7 +432,7 @@ impl Workspace {
 
     /// The daemon is shared with the desktop app.
     pub fn live(&self) -> bool {
-        self.mode == launch::Mode::Live
+        self.mode.live()
     }
 
     /// Keep a theme's colors at hand, by id.
@@ -1560,7 +1560,7 @@ fn main() -> anyhow::Result<()> {
             std::process::exit(1);
         }
     };
-    let live = launch.mode == launch::Mode::Live;
+    let live = launch.mode.live();
     if let Some(pid) = launch.started {
         eprintln!(
             "skiff-gpui: started skiffd {pid} on {}",

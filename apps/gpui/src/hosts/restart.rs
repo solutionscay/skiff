@@ -107,15 +107,12 @@ impl Workspace {
         }
         order.is_lt().then(|| {
             let n = self.live_sessions().count();
-            let text = match current() {
-                "es" => {
-                    let sessions = if n == 1 { "1 sesión sigue activa".to_owned() } else { format!("{n} sesiones siguen activas") };
-                    format!("skiffd {v} sigue en ejecución. La actualización a {VERSION} requiere un reinicio porque no se transfirieron las sesiones. {sessions} en {v} hasta el reinicio. El reinicio detiene las sesiones, inicia {VERSION} y abre un shell en la carpeta de cada panel.")
-                }
-                "zh" => format!("skiffd {v} 仍在运行。由于未能移交会话，需要重启才能完成到 {VERSION} 的更新。重启前，{n} 个会话继续在 {v} 上运行。重启会停止这些会话，启动 {VERSION}，并在每个窗格的原文件夹中打开 shell。"),
-                _ => skiff_client::update::unfinished(
-                    v, VERSION, "it did not hand over its sessions", Some(n), "Restart skiffd"),
-            };
+            let update = fill(i18n::local(
+                "skiffd {v} is running. Restart skiffd to use {VERSION}.",
+                "skiffd {v} sigue en ejecución. Reinicia skiffd para usar {VERSION}.",
+                "skiffd {v} 正在运行。重启 skiffd 以使用 {VERSION}。",
+            ), &[("v", v), ("VERSION", VERSION)]);
+            let text = format!("{update} {}", tn("daemon.stops", n, &[]));
             (Kind::Outdated, text)
         })
     }
@@ -135,14 +132,29 @@ impl Workspace {
         (route == self.warning_route() && self.daemon_warning()?.0 == kind).then_some(kind)
     }
 
+    fn can_restart(&self, route: u64) -> bool {
+        let (socket, _, mode) = &self.hosts.local;
+        if self.remote() || route != self.hosts.generation || !mode.manages(socket) {
+            return false;
+        }
+        let Some(peer) = &self.connection.restart_peer else { return false; };
+        if self.hosts.down {
+            // Retry only startup after a failed restart. Never shut down a replacement.
+            return self.connection.client.is_closed()
+                && matches!(self.hosts.restart.failure, Some((r, Kind::Failed, _)) if r == route)
+                && matches!(socket.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+        }
+        self.connection.matches_clipboard_route(false) && peer.matches(socket)
+    }
+
     fn daemon_action(&self, kind: Kind) -> Option<&'static str> {
         Some(tr(match kind {
             Kind::Remote => return None,
             Kind::Identity => "daemon.acceptIdentity",
             Kind::Update => "skiffAgent.updateSkiff",
-            _ if self.live() => return None,
             _ if self.hosts.restart.idle == Some(self.hosts.generation) => "daemon.cancelRestart",
-            _ => "daemon.restartDots",
+            _ if self.can_restart(self.hosts.generation) => "daemon.restartDots",
+            _ => return None,
         }))
     }
 
@@ -295,7 +307,7 @@ impl Workspace {
 
     pub(crate) fn restart_when_idle(&mut self, cx: &mut Context<Self>) {
         let Some(Act::RestartDaemon(route)) = self.confirm.as_ref().map(|c| &c.act) else { return; };
-        if *route != self.hosts.generation || self.remote() || self.live() { return; }
+        if !self.can_restart(*route) || self.hosts.down || self.daemon_warning().is_none() { return; }
         self.hosts.restart.idle = Some(*route);
         self.confirm = None;
         self.restart_if_idle(cx);
@@ -310,47 +322,61 @@ impl Workspace {
     }
 
     pub(crate) fn restart_now(&mut self, route: u64, cx: &mut Context<Self>) {
-        if self.remote() || self.live() || self.hosts.generation != route
-            || self.hosts.restart.running.is_some() || self.daemon_warning().is_none() { return; }
-        let socket = self.hosts.local.0.clone();
+        if self.hosts.restart.running.is_some() || self.daemon_warning().is_none()
+            || !self.can_restart(route) { return; }
+        let Some(peer) = self.connection.restart_peer.clone() else { return; };
+        let (socket, _, mode) = self.hosts.local.clone();
         let client = self.connection.client.clone();
-        let retry = self.hosts.down && client.is_closed();
-        if !retry && !self.connection.matches_clipboard_route(false) { return; }
-        let hung = self.connection.hung;
+        let retry = self.hosts.down;
+        let idle = self.hosts.restart.idle == Some(route);
+        let confirmed: Vec<_> = self.live_sessions().map(|s| s.id.clone()).collect();
         self.hosts.restart.idle = None;
         self.hosts.restart.panel = None;
         self.hosts.restart.running = Some(route);
-        let job = self.rt.spawn(async move {
-            let path = skiff_core::config::config_path().with_file_name("local-host-id");
-            let selection = skiff_client::host::local::HostSelection::new(socket.clone(), path);
-            let _control = selection.process_control().ok_or_else(|| anyhow::anyhow!(i18n::local("skiffd on this Host is not managed by this app", "Esta aplicación no gestiona skiffd en este Host", "此应用不管理该 Host 上的 skiffd")))?;
-            anyhow::ensure!(!skiff_core::state::is_live(&socket), i18n::local("refusing the live Skiff socket", "Se rechazó el socket de Skiff en uso", "已拒绝使用运行中的 Skiff 套接字"));
-            let binary = std::env::current_exe()?.with_file_name("skiffd");
-            anyhow::ensure!(binary.is_file(), i18n::arg("peek.notFound", "name", binary.display()));
-            if !retry {
-                // A forwarded socket names the forwarding process, not skiffd.
-                // Send shutdown only to the original socket client. Never signal a pid.
-                anyhow::ensure!(!socket.is_symlink(), i18n::local("refusing a linked socket", "Se rechazó un enlace simbólico a un socket", "已拒绝使用指向套接字的符号链接"));
-                if !hung {
-                    let hello = tokio::time::timeout(Duration::from_secs(2), client.daemon_info()).await??;
-                    if let (Some(peer), Some(pid)) = (client.daemon_pid, hello.pid) {
-                        anyhow::ensure!(peer > 0 && peer as u32 == pid, i18n::local("skiffd identity changed", "La identidad de skiffd cambió", "skiffd 身份已更改"));
-                    }
+        let check = self.rt.spawn({
+            let client = client.clone();
+            let socket = socket.clone();
+            async move {
+                use std::os::unix::fs::PermissionsExt;
+                let binary = std::env::current_exe()?.with_file_name("skiffd");
+                let file = binary.symlink_metadata()?;
+                anyhow::ensure!(file.is_file() && file.permissions().mode() & 0o111 != 0,
+                    i18n::arg("peek.notFound", "name", binary.display()));
+                if !retry {
+                    tokio::time::timeout(Duration::from_secs(2), peer.verify(&socket, &client)).await??;
                 }
-                tokio::time::timeout(Duration::from_secs(3), client.shutdown()).await??;
-                for _ in 0..50 {
-                    if client.is_closed() { break; }
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                }
-                anyhow::ensure!(client.is_closed(), i18n::local("skiffd did not stop", "skiffd no se detuvo", "skiffd 未停止"));
+                Ok::<_, anyhow::Error>(())
             }
-            tokio::task::spawn_blocking(move || {
-                let dir = socket.parent().ok_or_else(|| anyhow::anyhow!(i18n::local("the socket has no private state", "El socket no tiene estado privado", "此套接字没有私有状态")))?;
-                crate::launch::start_daemon(dir, &socket, false)
-            }).await?
         });
+        let rt = self.rt.clone();
         cx.spawn(async move |this, cx| {
-            let result = job.await.map_err(anyhow::Error::from).and_then(|r| r);
+            let result: anyhow::Result<()> = async {
+                check.await??;
+                // The ping can outlive the connection, or work can start while it is in flight.
+                let valid = this.update(cx, |view, _| {
+                    view.with_host(route, |v| {
+                        v.can_restart(route) && v.hosts.down == retry
+                            && std::sync::Arc::ptr_eq(&v.connection.client, &client)
+                            && (!idle || v.daemon_working() == 0)
+                            && (retry || v.live_sessions().all(|s| confirmed.contains(&s.id)))
+                    })
+                })?;
+                anyhow::ensure!(valid == Some(true), i18n::local(
+                    "The connection or session list changed.", "La conexión o la lista de sesiones cambió.", "连接或会话列表已更改。"));
+                rt.spawn(async move {
+                    if !retry {
+                        // Only the confirmed client receives shutdown. Never signal a pid.
+                        tokio::time::timeout(Duration::from_secs(3), client.shutdown()).await??;
+                        for _ in 0..50 {
+                            if client.is_closed() { break; }
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                        }
+                        anyhow::ensure!(client.is_closed(), i18n::local("skiffd did not stop", "skiffd no se detuvo", "skiffd 未停止"));
+                    }
+                    tokio::task::spawn_blocking(move || mode.restart(&socket)).await?
+                }).await??;
+                Ok(())
+            }.await;
             let _ = this.update(cx, |view, cx| {
                 view.hosts.restart.running = None;
                 if result.is_ok() { view.hosts.started = true; }
