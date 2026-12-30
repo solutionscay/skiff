@@ -722,8 +722,11 @@ impl Workspace {
                     let colors = colors.clone();
                     let screen = &mut this.screens[i];
                     screen.glass = glass;
+                    let paint = this.latency.running().then(std::time::Instant::now);
                     screen.paint(typing, &face, &colors, window, cx);
-                    this.latency.drawn(route, &surface_id);
+                    if let Some(paint) = paint {
+                        this.latency.drawn(route, &surface_id, paint, std::time::Instant::now());
+                    }
                     this.visible_grids.push((route, surface_id));
                     if active && !this.marked.is_empty() && this.keys != Keys::Peek {
                         this.screens[i].paint_preedit(this.marked.clone(), face, &colors, window, cx);
@@ -2080,7 +2083,7 @@ impl Render for Workspace {
                     this.tab_key(true, window, cx)
                 }),
             )
-            .on_key_down(cx.listener(Self::key))
+            .on_key_down(cx.listener(Self::dispatched_key))
             .on_modifiers_changed(cx.listener(|this, _, _, cx| {
                 if this.skippers_view { cx.notify(); }
             }))
