@@ -1,58 +1,68 @@
 ---
 name: release
-description: Prepare, tag, check or publish a Skiff Tauri, GPUI or server release.
+description: Prepare, check, build, draft or publish a Skiff server, GPUI or Tauri release.
 ---
 
 # Release Skiff
 
-Use the [release guide](../../../docs/release.md) for commands, asset names,
-manual builds and feed configuration.
+Use the [release guide](../../../docs/release.md) for host setup, versions,
+package names and recovery. Build server and GPUI locally from Linux.
+Use Actions for Classic or an explicitly requested fallback.
 
-1. Confirm the target from the request. If unclear, ask which component to
-   release. Choose `tauri`, `gpui`, `server`, `both` (desktop apps) or `all`.
-   Raise only the patch unless the operator specifies a version.
+1. Identify the requested components. Ask if unclear. Raise only the patch
+   unless the operator names a version. In `scripts/local-release/run.py`,
+   `both` selects server and GPUI. In `scripts/release.sh`, `both` selects
+   Tauri and GPUI, and `all` includes server.
 2. Start on clean, current `main` with full tag history. Run
    `scripts/release.sh TARGET --dry-run`. Record each changelog range.
-   Tauri uses the workspace version. GPUI uses its own package version.
-   Server uses the matching skiffd and skiff-core versions.
-3. Check changes to the shipped server since the last `server-v*` release
-   (initially the last legacy `v*`). Ignore test-only changes. If a new
-   server is needed and the operator selected only desktop apps, report
-   the dependency before changing scope. Never bump another component
-   implicitly. If `PROTOCOL` changed, report that users with live sessions
-   must restart skiffd. Never raise `PROTOCOL` as a release step.
-4. Run `scripts/release.sh TARGET --prepare`. For an exact single version use
-   `scripts/release.sh TARGET X.Y.Z --prepare`. Stop on any failure. Review
-   the version files and lockfiles. Commit only the reviewed release changes.
-5. Check the release commit.
-   Run the full suite one time, on this commit, with `CARGO_BUILD_JOBS=8` and
-   `unset SKIFF_SOCKET SKIFF_SESSION SKIFF_SHELL XDG_RUNTIME_DIR`, so no test reaches a live
-   daemon. Run `cargo test --workspace --no-fail-fast`, all page tests (`cd apps/desktop &&
-   pnpm test`) and `python3 scripts/host-boundary/check.py`.
-   The suite needs the `sqlite3` program. It must run outside a Skiff session
-   (`skiff-sessions.slice`), or two install tests fail. From a Skiff pane on Linux, put the
-   commands in a script that does the `unset`, and start it with
-   `systemd-run --user --scope --slice=app.slice --collect bash SCRIPT`. Do not unset the
-   variables before `systemd-run`: it needs `XDG_RUNTIME_DIR`.
-   With a separate `CARGO_TARGET_DIR`, also set `SKIFF_TEST_DAEMON=$CARGO_TARGET_DIR/debug/skiffd`
-   and `SKIFF_TEST_CLI=$CARGO_TARGET_DIR/debug/skiff`, each an absolute path. The app's reload
-   tests look in the default target directory without them.
-   The page tests need Node 22 (`--experimental-strip-types`). If `node -v` shows an older
-   version, put a Node 22 `bin` first in `PATH` for the run
-   (here: `~/.local/node-v22.23.4-linux-x64/bin`). If a test fails, stop and report it.
-6. Run `scripts/release.sh TARGET --tag --dry-run`. Verify the versions.
-   Run `scripts/release.sh TARGET --tag` for local tags. Push only when
-   authorized. Follow the server-first order in the guide. Verify the exact
-   published server installer before a separate Tauri draft.
-7. Watch each workflow. Report any failed job. Check each draft's assets,
-   updater links and release flags. Use the previous published tag of that
-   component for notes and the Full Changelog link. For the first GPUI
-   release, link to the tag history. Group changes by area under `## Changes`.
-   Include PR numbers, skiffd version, protocol and restart requirements.
-   Include `Guides and downloads: https://skiff.solutionscay.com/`.
-8. Stop at drafts unless the operator explicitly approves publication.
-   Only Tauri and legacy releases may become Latest. Publish server and GPUI
-   as prereleases with `--latest=false`. After GPUI publication, check the
-   verified feeds on the rolling `gpui-channel` prerelease.
+   Check shipped server changes since the last `server-v*` release or the
+   last legacy `v*` before that. Ignore test-only changes. Report any
+   dependency before adding a component. If `PROTOCOL` changed, report
+   that users with live sessions must restart skiffd. Never raise it as a
+   release step.
+3. Run `scripts/local-release/run.py check COMPONENT` for the local targets.
+   Keep secrets on their respective hosts. Stop on missing prerequisites.
+   Run `scripts/release.sh TARGET --prepare` or
+   `scripts/release.sh TARGET X.Y.Z --prepare` for one exact version.
+   Follow the guide for a joint server and GPUI bump. Review manifests
+   and locks. Commit only the reviewed changes.
+4. Run `scripts/local-release/run.py build COMPONENT` on the release commit.
+   It runs the full checks once, builds on Linux and mac-mini.local, signs
+   and verifies the packages. Stop on failure. Resume with the same command
+   after correcting the cause. Keep the printed commit, output path and
+   component selection. Use `verify COMPONENT` to recheck local files.
+   For Classic alone, use the manual checks below.
+5. Preview `scripts/release.sh TARGET --tag --dry-run`. Check each version
+   and range. Create local annotated tags with `scripts/release.sh TARGET --tag`.
+   Push only with authorization. Verify the exact public server installer
+   before pushing a Classic tag.
+6. Write `server.md` or `gpui.md` in the printed artifact directory.
+   Supply both for a joint build. Group changes by area under `## Changes`.
+   Include PR numbers, skiffd version, protocol, restart requirements and
+   `Guides and downloads: https://skiff.solutionscay.com/`. Link the Full
+   Changelog from the previous published component tag. For the first
+   GPUI release link the tag history.
+7. When authorized to draft, run `scripts/local-release/run.py draft COMPONENT`.
+   Check the draft notes, assets, updater links and prerelease flags.
+   **Stop at drafts unless publication has explicit approval.**
+8. Run `scripts/local-release/run.py publish COMPONENT` only for approved
+   releases. A joint publish processes server first. Verify the public
+   installer and the rolling `gpui-channel` feeds as applicable. Only
+   Classic and legacy releases may become Latest.
 
 Never delete, replace or move a version tag or release without explicit approval.
+
+## Manual checks for releases without a local build
+
+Run once on the release commit. Use Python 3.11+, Node 22.6+, sqlite3 and
+the default Cargo targets. Run outside `skiff-sessions.slice`. From a Skiff
+pane, start `systemd-run --user --scope --slice=app.slice --collect bash`
+before clearing the variables. Stop on any failure.
+
+```sh
+export CARGO_BUILD_JOBS=8
+unset SKIFF_SOCKET SKIFF_SESSION SKIFF_SHELL XDG_RUNTIME_DIR
+cargo test --workspace --no-fail-fast &&
+  (cd apps/desktop && pnpm test) &&
+  python3 scripts/host-boundary/check.py
+```

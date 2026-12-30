@@ -8,113 +8,176 @@ Select the components to release. Each component has its own version and GitHub 
 | `tauri` | `tauri-vX.Y.Z` | Root `Cargo.toml`, under `[workspace.package]` | Latest |
 | `gpui` | `gpui-vX.Y.Z` | `apps/gpui/Cargo.toml`, under `[package]` | Prerelease |
 
-`both` selects the two desktop apps. `all` also selects the server. Each selected
-version advances from its own value. Legacy `vX.Y.Z` tags still build a combined
-Tauri and server draft with the workspace version. Only Tauri and legacy releases
-can own GitHub Latest, `latest.json`, the stable desktop downloads and the
-compatible `releases/latest/download/install.sh`.
+Run server and GPUI releases from Linux with `scripts/local-release/run.py`.
+Only Tauri (Skiff Classic) and legacy releases can own GitHub Latest,
+`latest.json`, stable desktop downloads and `releases/latest/download/install.sh`.
 
-## Prepare a release
+| Command | Meaning of `both` |
+| --- | --- |
+| `scripts/local-release/run.py` | Server and GPUI |
+| `scripts/release.sh` and the Release workflow | Tauri and GPUI. Use `all` to include the server. |
 
-Use Python 3.11 or newer. Set `PYTHON=python3.12` if needed. Start with a clean
-`main` at `origin/main` and fetch tags before planning. The script uses local
-history. It never pushes, commits or publishes.
+## Set up the release hosts
+
+Use trusted release accounts. Keep keys outside the repository, output and logs.
+Do not forward agents or credentials. Configure each host separately.
+
+- **Linux x86_64** needs Git, SSH, Python 3.11+, Rust, sqlite3, Node 22.6+
+  and pnpm with the desktop dependencies installed. Use the default Cargo
+  targets. Authenticate `gh` for GitHub release writes. Use a version with
+  `gh api --slurp`. Set `PYTHON` for `release.sh` if needed.
+- **Linux server** needs stable Rust with the x86_64 and aarch64
+  `unknown-linux-musl` targets, Zig 0.17.0, cargo-zigbuild 0.24.0 and minisign.
+  Set `SKIFF_SERVER_SIGNING_KEY_FILE` to the absolute path of the private
+  minisign key that matches the server public key. Use mode 0600.
+- **Linux GPUI** needs Rust 1.101.0, Python `cryptography`, clang, CMake,
+  pkg-config and the [Linux build and package dependencies](../scripts/local-release/linux.sh).
+  Use a glibc 2.39 or older build environment. Put the x86_64 `appimagetool`
+  on PATH. Set `APPIMAGE_RUNTIME_FILE` to the absolute path of the x86_64
+  type 2 runtime. Set `APPIMAGETOOL_SHA256` and `APPIMAGE_RUNTIME_SHA256`
+  to the trusted lowercase hex digests of those files. Set
+  `SPARKLE_PRIVATE_KEY_FILE` to an absolute mode 0600 file with the base64
+  Ed25519 seed or seed plus public key matching `apps/gpui/updater.pub`.
+- **mac-mini.local** needs Apple Silicon, Git, Xcode with its SDK, Python 3,
+  rustup and native Rust 1.101.0. Add both Apple Darwin Rust targets for
+  server builds. Verify the SSH host key and configure batch login from
+  Linux. Make the tools available to noninteractive SSH sessions. Keep
+  shell startup output off stdout.
+- **Mac GPUI** needs Python 3.9+, Metal, an unlocked signing keychain and
+  access to Apple notarization. Export `APPLE_SIGNING_IDENTITY` (full
+  Developer ID Application name) and `APPLE_NOTARY_PROFILE` (stored
+  notarytool profile name) in the Mac SSH environment. Store the matching
+  Sparkle signing key as a generic password in Keychain with service
+  `skiff-gpui-sparkle` and account `$USER`. Allow the release account to
+  sign unattended. The Mac signs and notarizes the app and DMG. It signs
+  the ZIP of the stapled app with Sparkle.
+
+## Prepare the commit
+
+Start on clean `main` at `origin/main` with full history. The examples release
+GPUI. Substitute `server` for a server release.
 
 ```sh
 git fetch origin main --tags
-scripts/release.sh server --dry-run
-scripts/release.sh tauri
-scripts/release.sh gpui
-scripts/release.sh both
-scripts/release.sh all
+scripts/release.sh gpui --dry-run
+scripts/local-release/run.py check gpui
 ```
 
-These commands only print the plan. The default bump is `patch`. Use `minor`
-or `major` only on request. To specify an exact higher version, replace
-`X.Y.Z` in `scripts/release.sh gpui X.Y.Z --prepare`. Use one target for
-an exact version.
-
-Check server changes against the last server tag, including the CLI, Host
-and bundle scripts. If the shipped server changed, select `server` or `all`.
-A desktop selection leaves the server version unchanged. Check the protocol
-and restart requirements before rollout. Never change `PROTOCOL` during prep.
-
-For a coordinated patch, use the following sequence. Substitute the selected
-target for `all` in both script calls.
+The check reads prerequisites on both hosts and checks GitHub CLI credentials. It does not create a checkout,
+build, sign or write to GitHub. Check shipped server changes since the last
+`server-v*` tag (initially the last legacy `v*`). Include the CLI, Host and
+bundle scripts. Confirm any additional server release with the operator.
+Check protocol changes and restart requirements. Never bump `PROTOCOL`
+for a release.
 
 ```sh
-scripts/release.sh all --prepare
+scripts/release.sh gpui --prepare
 git diff
-git commit -am "release: prepare all components"
+git commit --only -m "release: prepare GPUI" -- apps/gpui/Cargo.toml apps/gpui/Cargo.lock
+scripts/release.sh gpui --tag --dry-run
 ```
 
-Preparation runs the host boundary check before and after the edits. Tauri
-also updates `apps/desktop/package.json` and the AppStream release date.
-Cargo refreshes lockfiles offline. The GPUI lockfile tracks shared dependencies
-even on a server or Tauri bump. Check the diff for unrelated changes.
-If preparation fails, inspect any partial edits before retrying.
+Use a patch unless the operator specifies a version. For an exact version
+use `scripts/release.sh gpui X.Y.Z --prepare`. Preparation checks the host
+boundary and refreshes lockfiles offline. For server, review and commit both
+server manifests, `Cargo.lock` and `apps/gpui/Cargo.lock` as applicable.
+Review partial changes after a failure. Tauri also updates its desktop
+package version and AppStream date.
 
-Run the release checks in the [release skill](../.agents/skills/release/SKILL.md)
-once on this commit. After they pass, preview and create local annotated tags.
+To prepare server and GPUI together without changing Tauri, preview each
+target separately. Apply the two planned version changes to the three
+manifests in one commit. Refresh both locks before committing.
 
 ```sh
-scripts/release.sh all --tag --dry-run
-scripts/release.sh all --tag
+CARGO_BUILD_JOBS=8 cargo metadata --offline --format-version 1 >/dev/null
+CARGO_BUILD_JOBS=8 cargo metadata --offline --format-version 1 --manifest-path apps/gpui/Cargo.toml >/dev/null
 ```
 
-`--tag` uses the current versions without a bump. Keep the printed changelog
-ranges. Each starts at the highest merged version tag for that component.
-Before the first dedicated tag, Tauri and server use the last legacy tag.
-GPUI starts with its own history. Review `git log --oneline RANGE` for each
-range. Exclude changes that do not affect the component. Check that the base
-was published, since a local tag can still have a draft.
+Preview each tag separately. Save each changelog range. Check the previous
+tag against published releases. A local tag can still have a draft.
 
-## Roll out the server first
-
-Replace each `X.Y.Z` below with the version for that target. Run only the
-commands for selected components. Push only with operator approval.
-Each tag push starts a draft build. GPUI tags start `release-gpui.yml`.
-Other release tags start `release.yml`. Do not repeat a push by manual dispatch.
+## Build and resume
 
 ```sh
+scripts/local-release/run.py build gpui
+```
+
+Use `build both` when both versions are ready at the same commit. Keep the
+same component selection for all later commands. Each run prints the full
+commit and the flat output directory.
+
+```sh
+out="$HOME/.cache/skiff/local-release/$(git rev-parse HEAD)/gpui/artifacts"
+```
+
+Build runs `cargo test --workspace --no-fail-fast`, `pnpm test` in
+`apps/desktop` and `python3 scripts/host-boundary/check.py` once per commit.
+It sets `CARGO_BUILD_JOBS=8`, clears the Skiff session variables and
+uses an app scope from a Skiff pane. It stops on failure. Linux uses the current checkout. The driver sends
+Git objects reachable from the pinned commit over SSH. It creates and reuses
+`~/.cache/skiff/local-release/source` on the Mac. Reserve that path for the
+driver. It refuses unmarked or dirty checkouts. Both hosts retain Cargo
+targets. Leave the checkout unchanged during a run.
+
+Build checks package names and SHA-256 digests, then runs local verification
+and signing. It stops before any GitHub write. Repeat the same command to
+resume. Successful checks and completed platform packages stay cached.
+A changed package stops the run. Inspect it before moving any files aside.
+If SSH stops during a build, confirm the Mac build has exited before removing
+a stale empty `~/.cache/skiff/local-release/lock` directory on the Mac.
+To repeat local verification and restore missing files without building, run
+`scripts/local-release/run.py verify gpui`.
+
+## Draft and publish
+
+Write reviewed notes to `$out/gpui.md` or `$out/server.md`. For `both`,
+put both files in the same `both/artifacts` directory. Group changes by
+area under `## Changes`. Include PR numbers, the skiffd version, protocol,
+restart requirements and `Guides and downloads: https://skiff.solutionscay.com/`.
+Link the Full Changelog from the previous published component tag. For the
+first GPUI release, link the tag history.
+
+After the checks pass, create annotated tags for the selected versions.
+For a joint build run `--tag` separately for server and GPUI. Push only
+with approval. Replace `X.Y.Z` with the selected version.
+
+```sh
+scripts/release.sh gpui --tag
 git push origin main
-git push origin refs/tags/server-vX.Y.Z
-gh run list --workflow release.yml
-gh run watch RUN_ID --exit-status
-gh release view server-vX.Y.Z --json isDraft,isPrerelease,assets
-```
-
-Check the Linux and macOS server archives for x86_64 and aarch64, their
-signatures, `SHA256SUMS`, its signature and `install.sh`. Check the draft
-notes. Publish only with explicit approval.
-
-```sh
-gh release edit server-vX.Y.Z --draft=false --prerelease --latest=false
-```
-
-Confirm that the matching server installer and bundles are public before
-pushing desktop tags. This also applies to the first rollout. A Tauri draft
-uses the installer for its pinned server version. If the server is unchanged,
-verify the existing release and skip server preparation and publication.
-
-```sh
-git push origin refs/tags/tauri-vX.Y.Z
 git push origin refs/tags/gpui-vX.Y.Z
+scripts/local-release/run.py draft gpui
 ```
 
-Watch each run and check the drafts. Tauri needs signed updater packages,
-`latest.json` with working asset names, the matching `install.sh` and the aliases
-`Skiff_amd64.deb`, `Skiff_x86_64.rpm`, `Skiff_amd64.AppImage` and `Skiff_aarch64.dmg`.
-Check GPUI against the feed requirements below. Set notes separately with
-`gh release edit TAG --notes-file FILE`. After explicit approval for each release,
-publish the selected drafts.
+Server and GPUI tag pushes do not start builds. Draft verifies the upstream
+tag, commit, notes and assets. Repeat it to complete missing uploads.
+Inspect each draft. Server needs four archives (Linux and macOS, x86_64
+and aarch64), minisign signatures, signed `SHA256SUMS`, the public key and
+`install.sh`. Check GPUI against the feed requirements below.
+
+**Stop at the draft until the operator approves publication.** Then run
 
 ```sh
-gh release edit tauri-vX.Y.Z --draft=false --latest
-gh release edit gpui-vX.Y.Z --draft=false --prerelease --latest=false
+scripts/local-release/run.py publish gpui
 ```
 
-## Manual builds
+`publish both` requires approval for both releases and processes server
+first. Both remain prereleases. Repeat the same publish command to resume
+interrupted feed promotion. Check the public installer and update feeds.
+
+## Classic and fallback workflows
+
+For Tauri alone, run `scripts/release.sh tauri --prepare`. Commit the reviewed
+changes. Run the [release checks](../.agents/skills/release/SKILL.md) on
+that commit. Then run `scripts/release.sh tauri --tag`.
+Confirm the exact pinned server installer is public before pushing the
+Tauri tag. An approved `tauri-vX.Y.Z` push starts `release.yml`. Legacy
+`vX.Y.Z` tags still build combined Tauri and server drafts. Check signed
+updater packages, `latest.json`, `install.sh` and the aliases
+`Skiff_amd64.deb`, `Skiff_x86_64.rpm`, `Skiff_amd64.AppImage` and
+`Skiff_aarch64.dmg`. Set notes with `gh release edit TAG --notes-file FILE`.
+Only after approval use `gh release edit tauri-vX.Y.Z --draft=false --latest`.
+
+### Manual Actions fallback
 
 Use `release-gpui.yml` for GPUI alone. Use `release.yml` for Tauri, the server,
 or a combined build. The `test` mode produces workflow artifacts.
@@ -141,7 +204,7 @@ gh workflow run release.yml --ref main -f target=all -f mode=draft
 An `all` draft uses the installer from the same build. Publish the server first.
 Run `both` and `all` on upstream `main`. Each calls the GPUI workflow once.
 
-### GPUI builds
+### GPUI workflow builds
 
 Use upstream `main` or a matching GPUI tag on its history. The default platform
 is `both`. A single-platform test runs only that build after the initial checks.
@@ -161,7 +224,7 @@ To build an existing tag with a newer workflow, dispatch from `main` with
 of the dispatch commit and the same updater key. The builds use the exact
 tagged commit. Validation uses the verifier from the dispatch commit.
 Check for an active run or existing release before a draft.
-A tag push uses the workflow at the tagged commit.
+Avoid running a local release and a workflow for the same tag.
 
 ## GPUI feeds
 
@@ -170,19 +233,22 @@ standard padded base64 for the 32-byte Ed25519 public key. Linux embeds it
 at compile time. Mac drafts embed it in `Info.plist`. Promotion verifies both
 signatures with the copy on `main`. Keep the key stable across releases.
 
-Configure the matching `SPARKLE_PRIVATE_KEY` as an Actions secret.
+For the Actions fallback only, configure the matching `SPARKLE_PRIVATE_KEY` as an Actions secret.
 Use signing only in trusted release jobs. Keep private keys out of
 commands, build artifacts and logs.
 
 Verify the four `skiff-gpui-X.Y.Z-linux-x86_64` packages (`.tar.gz`, `.deb`,
 `.rpm`, `.AppImage`) and the two `skiff-gpui-X.Y.Z-macos-aarch64` files
-(`.dmg`, `.zip`). The Linux manifest has a top-level `version` and a
+(`.dmg`, `.zip`). The Mac returns a raw base64 signature in `.zip.sig`.
+The publisher verifies it and embeds it in the appcast. The sidecar stays
+local. The Linux manifest has a top-level `version` and a
 `linux.x86_64` object. Each of `tar.gz`, `deb`, `rpm` and `AppImage` contains
-`url` and `sha256`. Sparkle `sign_update` signs the exact manifest bytes.
+`url` and `sha256`. The Linux publisher signs the exact manifest bytes with the Sparkle key.
 `latest-gpui.json.sig` contains the base64 Ed25519 signature.
 
-After explicit GPUI publication, check `promote-gpui.yml`. It verifies the
-assets before updating the rolling `gpui-channel` prerelease. Check the public
+Local publication verifies the assets and updates the rolling `gpui-channel`
+prerelease. For manual Actions publication, dispatch `promote-gpui.yml`
+from main with `-f tag=gpui-vX.Y.Z` after publication. Check the public
 files at `https://github.com/solutionscay/skiff/releases/download/gpui-channel/`.
 
 - macOS reads `appcast.xml`.
