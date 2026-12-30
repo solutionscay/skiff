@@ -4,8 +4,8 @@
 //! `styles/skippers.css` and `styles/tabs.css` draw them.
 use crate::i18n;
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled,
+    AnyElement, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
+    Stateful, StatefulInteractiveElement, Styled,
     base::{Tab, Tabs},
     div, phi,
     prelude::FluentBuilder,
@@ -119,6 +119,14 @@ pub enum Crew {
     /// A project's Skipper: a 34px row with a 20px face, first under its project.
     Project,
 }
+
+const ADMIRAL_HEIGHT: f32 = 60.;
+const ADMIRAL_FACE: f32 = 40.;
+// Reserve the same name line above the work and optional state in both views.
+const ADMIRAL_TEXT: f32 = 50.;
+const ADMIRAL_NAME: f32 = 20.;
+const CREW_INSET: f32 = 12.;
+const CREW_GAP: f32 = 10.;
 
 impl Workspace {
     /// The agent the Skiff agent starts with: the one Settings names, else the first enabled.
@@ -310,10 +318,68 @@ impl Workspace {
         }
     }
 
-    /// The Skiff agent's row or a Skipper's row in the tree: the face, the
-    /// agent icon, the name, the title of its work, and the state mark at
-    /// the row's end. `i`: its session; `None` for a Skiff agent that does
-    /// not run, whose row starts it.
+    // GPUI shares one border color across all edges. Paint the left bar
+    // separately so selection never recolors the divider or moves the face.
+    fn crew_highlight(
+        &self,
+        row: Stateful<Div>,
+        who: Crew,
+        session: Option<&SessionInfo>,
+        current: bool,
+        waiting: bool,
+        on_screen: bool,
+        ringed: bool,
+    ) -> Stateful<Div> {
+        let t = self.tokens;
+        let row = row.relative();
+        let (row, bar) = if session.is_some_and(|s| self.tree_selection.contains(&s.id)) {
+            (row.bg(rgba_of(t.working, 0.16)), Some(t.working))
+        } else if waiting {
+            let fill = if current {
+                crate::theme::mix(t.waiting, t.item, 0.68)
+            } else {
+                t.waiting_bg
+            };
+            (row.bg(rgb(fill)), Some(t.waiting))
+        } else if current {
+            (row.bg(t.row_sel()), Some(t.sel_bar))
+        } else {
+            (row.hover(|st| st.bg(t.hover())), on_screen.then_some(t.sel_bar))
+        };
+        row.when(who == Crew::Admiral, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(1.))
+                    .bg(rgb(t.rule)),
+            )
+        })
+        .when(ringed, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .border_t_1()
+                    .when(who != Crew::Admiral, |d| d.border_b_1())
+                    .when(self.hosts.down, |d| d.border_1())
+                    .border_color(rgb(t.text_3)),
+            )
+        })
+        .children(bar.map(|color| {
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .bottom_0()
+                .w(px(2.))
+                .bg(rgb(color))
+        }))
+    }
+
+    /// Admiral or a Skipper in the tree. With no session, the row starts Admiral.
     pub fn crew_row(
         &self,
         who: Crew,
@@ -333,8 +399,8 @@ impl Workspace {
         let on_screen = s.is_some_and(|s| self.on_screen(&s.id));
         let waiting = s.is_some_and(|s| s.state == SessionState::Waiting);
         let (height, face, indent, name_size, title_size) = match who {
-            Crew::Admiral => (60., 40., 12., 16., 13.),
-            Crew::Fleet => (40., 28., 12., 14., 13.),
+            Crew::Admiral => (ADMIRAL_HEIGHT, ADMIRAL_FACE, CREW_INSET, 16., 13.),
+            Crew::Fleet => (40., 28., CREW_INSET, 14., 13.),
             Crew::Project => (34., 20., 22., 13., 12.),
         };
         let name = if who == Crew::Admiral {
@@ -391,49 +457,18 @@ impl Workspace {
                 )
             }
         };
-        let mut row = div()
+        let row = div()
             .id(SharedString::from(key.clone()))
             .map(|d| self.row_a11y(d, &key, label, None))
             .h(px(height))
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(10.))
+            .gap(px(CREW_GAP))
             .pl(px(indent))
             .pr(px(16.))
             .cursor_pointer();
-        if who == Crew::Admiral {
-            // Its own line closes the row.
-            row = row.border_b_1().border_color(rgb(t.rule));
-        }
-        row = if s.is_some_and(|s| self.tree_selection.contains(&s.id)) {
-            row.bg(crate::tree::rgba_of(t.working, 0.16))
-                .border_l_2()
-                .border_color(rgb(t.working))
-                .pl(px(indent - 2.))
-        } else if waiting {
-            let fill = if current {
-                crate::theme::mix(t.waiting, t.item, 0.68)
-            } else {
-                t.waiting_bg
-            };
-            row.bg(rgb(fill))
-                .border_l_2()
-                .border_color(rgb(t.waiting))
-                .pl(px(indent - 2.))
-        } else if current {
-            row.bg(t.row_sel())
-                .border_l_2()
-                .border_color(rgb(t.sel_bar))
-                .pl(px(indent - 2.))
-        } else if on_screen {
-            row.border_l_2()
-                .border_color(rgb(t.sel_bar))
-                .pl(px(indent - 2.))
-                .hover(|st| st.bg(t.hover()))
-        } else {
-            row.hover(|st| st.bg(t.hover()))
-        };
+        let row = self.crew_highlight(row, who, s, current, waiting, on_screen, ringed);
         let id = s.map(|s| s.id.clone());
         let menu_id = id.clone();
         // One amber count while Ledger tasks need the person: every row for
@@ -453,53 +488,55 @@ impl Workspace {
                     .child(div().size(px(6.)).rounded_full().bg(rgb(t.waiting)))
                     .child(n.to_string())
             });
+        let icon = svg()
+            .path(icons::path(kind))
+            .size(px(14.))
+            .flex_none()
+            .text_color(rgb(icon_color));
+        let name = div()
+            .text_size(px(name_size))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(if waiting && !current { t.waiting_text } else { t.text }))
+            .child(name);
+        let title = div()
+            .min_w_0()
+            .truncate()
+            .text_size(px(title_size))
+            .text_color(rgb(if current {
+                t.text
+            } else if waiting {
+                t.waiting_text
+            } else {
+                t.text_dim
+            }))
+            .child(title);
         self.selection_cursor(row, current)
-            .when(ringed && !self.hosts.down, |d| d.border_t_1())
-            .when(ringed && self.hosts.down, |d| {
-                d.relative().child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .border_1()
-                        .border_color(rgb(t.text_3)),
-                )
-            })
             // A face with no session, or with a done one, does not move.
             .child(self.face_as(scope, face, Life::of_session(s.map(|s| s.state))))
-            .child(
-                svg()
-                    .path(icons::path(kind))
-                    .size(px(14.))
-                    .flex_none()
-                    .text_color(rgb(icon_color)),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(px(name_size))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(if waiting && !current {
-                        t.waiting_text
-                    } else {
-                        t.text
-                    }))
-                    .child(name),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(title_size))
-                    .text_color(rgb(if current {
-                        t.text
-                    } else if waiting {
-                        t.waiting_text
-                    } else {
-                        t.text_dim
-                    }))
-                    .child(title),
-            )
+            .map(|row| {
+                if who == Crew::Admiral {
+                    row.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(ADMIRAL_TEXT))
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(name.min_w_0().truncate().line_height(px(ADMIRAL_NAME)))
+                                    .child(icon),
+                            )
+                            .child(title.line_height(px(18.))),
+                    )
+                } else {
+                    row.child(icon).child(name.flex_none()).child(title.flex_1())
+                }
+            })
             .children(
                 scope
                     .map(|owner| self.skipper_counts(owner).1)
@@ -738,8 +775,7 @@ impl Workspace {
         }
     }
 
-    /// One Skipper in the Skippers list: 80px, a 48px face, then the name
-    /// with the agent icon, the work, and the state word.
+    /// Admiral keeps its tree dimensions. Other Skippers have an 80px row and a 48px face.
     fn skipper_row(
         &self,
         pin: skippers::Pin,
@@ -803,47 +839,25 @@ impl Workspace {
             Some(status) => (status.to_owned(), None, t.text_dim, false),
             None => self.state_word(s, scope.unwrap_or("grand")),
         };
-        let mut row = div()
+        let (height, face, name_line, work_line, state_line) = if who == Crew::Admiral {
+            (ADMIRAL_HEIGHT, ADMIRAL_FACE, ADMIRAL_NAME, 16., 14.)
+        } else {
+            (80., 48., 21., 18., 16.)
+        };
+        let row = div()
             .id(SharedString::from(format!("sk:{pin:?}")))
             .when(focused, |d| self.row_a11y(d, &key, Self::row_label(&name, &latest, &word), None))
-            .h(px(80.))
+            .h(px(height))
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(12.))
-            .pl(px(10.))
+            .gap(px(CREW_GAP))
+            .pl(px(CREW_INSET))
             .pr(px(16.))
             .cursor_pointer();
-        row = if s.is_some_and(|s| self.tree_selection.contains(&s.id)) {
-            row.bg(crate::tree::rgba_of(t.working, 0.16))
-                .border_l_2()
-                .border_color(rgb(t.working))
-                .pl(px(8.))
-        } else if waiting {
-            let fill = if current {
-                crate::theme::mix(t.waiting, t.item, 0.68)
-            } else {
-                t.waiting_bg
-            };
-            row.bg(rgb(fill))
-                .border_l_2()
-                .border_color(rgb(t.waiting))
-                .pl(px(8.))
-        } else if current {
-            row.bg(t.row_sel())
-                .border_l_2()
-                .border_color(rgb(t.sel_bar))
-                .pl(px(8.))
-        } else if on_screen {
-            row.border_l_2()
-                .border_color(rgb(t.sel_bar))
-                .pl(px(8.))
-                .hover(|st| st.bg(t.hover()))
-        } else {
-            row.hover(|st| st.bg(t.hover()))
-        };
+        let row = self.crew_highlight(row, who, s, current, waiting, on_screen, ringed);
         let life = if offline { Life::Asleep } else { Life::of_session(s.map(|s| s.state)) };
-        let mut spec = self.face_spec(scope, 48., life);
+        let mut spec = self.face_spec(scope, face, life);
         if away {
             let choice = self.avatar_on(pin.0.as_deref(), scope.unwrap_or_default());
             spec.seed = choice.as_ref().map(|c| c.0);
@@ -853,10 +867,9 @@ impl Workspace {
         let row = row.when(offline, |d| d.opacity(0.45));
         let row = self.skipper_gesture(row, &pin, pinned, &name, cx);
         self.selection_cursor(row, current)
-            .when(ringed, |d| d.border_t_1().border_b_1())
-            .child(div().size(px(48.)).flex_none().relative().child(motion::picture(spec, 48.)))
+            .child(div().size(px(face)).flex_none().relative().child(motion::picture(spec, face)))
             .when(self.hosts.skippers.numbers && scope.is_some() && number <= 9, |d| {
-                d.child(div().absolute().left(px(44.)).bottom(px(14.)).min_w(px(16.)).px(px(3.))
+                d.child(div().absolute().left(px(CREW_INSET + face - 14.)).bottom(px(14.)).min_w(px(16.)).px(px(3.))
                     .border_1().border_color(rgb(t.rule_strong)).bg(rgb(t.bg_raised))
                     .font_family("JetBrains Mono").text_size(px(11.)).line_height(px(14.)).text_color(rgb(t.text))
                     .child(number.to_string()))
@@ -867,7 +880,8 @@ impl Workspace {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(px(1.))
+                    .when(who == Crew::Admiral, |d| d.h(px(ADMIRAL_TEXT)))
+                    .when(who != Crew::Admiral, |d| d.gap(px(1.)))
                     .child(
                         div()
                             .flex()
@@ -879,7 +893,7 @@ impl Workspace {
                                     .min_w_0()
                                     .truncate()
                                     .text_size(px(16.))
-                                    .line_height(px(21.))
+                                    .line_height(px(name_line))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(t.text))
                                     .child(name),
@@ -912,7 +926,7 @@ impl Workspace {
                             div()
                                 .truncate()
                                 .text_size(px(13.))
-                                .line_height(px(18.))
+                                .line_height(px(work_line))
                                 .text_color(rgb(if current { t.text_2 } else { t.text_3 }))
                                 .child(latest),
                         )
@@ -923,7 +937,7 @@ impl Workspace {
                             .items_center()
                             .gap(px(4.))
                             .text_size(px(12.))
-                            .line_height(px(16.))
+                            .line_height(px(state_line))
                             .text_color(rgb(word_color))
                             .when(strong, |d| d.font_weight(FontWeight::MEDIUM))
                             .children(mark.map(|m| {

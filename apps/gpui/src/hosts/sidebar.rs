@@ -128,7 +128,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.tokens;
-        let small = self.skippers_view;
         let name = self.host_label(id.as_deref());
         let status = self.hosts.attempts.get(id).map(|a| match a.phase {
             Phase::Failed => i18n::tr("hosts.needsAttention").to_owned(),
@@ -157,20 +156,12 @@ impl Workspace {
             .flex_none()
             .gap(px(8.))
             .font_weight(FontWeight::SEMIBOLD)
-            .when(small, |d| {
-                d.h(px(40.))
-                    .pt(px(12.))
-                    .text_color(rgb(t.text_3))
-                    .text_size(px(11.))
-            })
-            .when(!small, |d| {
-                d.h(px(42.))
-                    .bg(rgb(t.bg_raised))
-                    .border_y_1()
-                    .border_color(rgb(t.rule_strong))
-                    .text_color(rgb(t.text))
-                    .text_size(px(13.))
-            })
+            .h(px(40.))
+            .bg(rgb(t.bg_raised))
+            .border_y_1()
+            .border_color(rgb(t.rule_strong))
+            .text_color(rgb(t.text))
+            .text_size(px(13.))
             .child(
                 gpui::base::Button::new("host-fold")
                     .focusable(false)
