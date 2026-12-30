@@ -412,6 +412,9 @@ fn inspect(path: &Path, expected: Option<&str>) -> Disk {
 }
 
 pub(crate) fn watch(cx: &mut Context<Workspace>) {
+    #[cfg(target_os = "linux")]
+    crate::updater::schedule(cx);
+
     // The native menu asks for this list during render, even with no document open.
     cx.spawn(async move |this, cx| {
         loop {

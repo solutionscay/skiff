@@ -15,6 +15,7 @@ mod sessions;
 mod skippers;
 pub mod stops;
 mod tasks;
+mod updates;
 mod usage;
 
 use gpui::{
@@ -47,6 +48,7 @@ pub enum Tab {
     Appearance,
     OpenWith,
     Hosts,
+    Updates,
 }
 
 const HOST_TABS: [Tab; 8] = [
@@ -59,7 +61,7 @@ const HOST_TABS: [Tab; 8] = [
     Tab::Disk,
     Tab::Files,
 ];
-const APP_TABS: [Tab; 3] = [Tab::Appearance, Tab::OpenWith, Tab::Hosts];
+const APP_TABS: [Tab; 4] = [Tab::Appearance, Tab::OpenWith, Tab::Hosts, Tab::Updates];
 
 /// `.set-nav`: the width of the page list in a window `window` px wide. In a
 /// narrow window the page list gives its width to the page first, as the
@@ -117,6 +119,7 @@ impl Tab {
             Tab::Appearance => tr("settings.tab.appearance"),
             Tab::OpenWith => tr("settings.tab.open"),
             Tab::Hosts => tr("settings.tab.hosts"),
+            Tab::Updates => tr("gpui.updates"),
         }
     }
 
@@ -134,6 +137,7 @@ impl Tab {
             Tab::Appearance => "set.appearance.",
             Tab::OpenWith => "set.open.",
             Tab::Hosts => "set.hosts.",
+            Tab::Updates => "set.updates.",
         }
     }
 
@@ -159,6 +163,7 @@ pub struct Settings {
     pub disk: disk::State,
     pub files: files::State,
     pub appearance: appearance::State,
+    update_error: Option<String>,
     pub open_with: open_with::State,
     /// The tab or control with the keys, and the scroll of the page.
     pub stops: stops::Stops,
@@ -191,6 +196,7 @@ impl Workspace {
                 disk: Default::default(),
                 files: Default::default(),
                 appearance: Default::default(),
+                update_error: None,
                 open_with: Default::default(),
                 // As the desktop app opens: the keys on the first agent's switch.
                 stops: stops::Stops::new(if tab == Tab::Agents {
@@ -275,6 +281,11 @@ impl Workspace {
             Tab::Appearance => self.open_appearance(shown, cx),
             Tab::OpenWith => self.open_open_with(shown, cx),
             Tab::Hosts => self.open_hosts(shown, cx),
+            Tab::Updates => {
+                if shown {
+                    self.hosts_reload(cx);
+                }
+            }
         }
     }
 
@@ -343,7 +354,7 @@ impl Workspace {
             Some(Tab::Appearance) => self.commit_appearance(key, text, cx),
             Some(Tab::OpenWith) => self.commit_open_with(key, text, cx),
             Some(Tab::Hosts) => self.commit_hosts(key, text, cx),
-            None => {}
+            Some(Tab::Updates) | None => {}
         }
     }
 
@@ -392,7 +403,7 @@ impl Workspace {
             Some(Tab::Appearance) => self.pick_appearance(key, value, cx),
             Some(Tab::OpenWith) => self.pick_open_with(key, value, cx),
             Some(Tab::Hosts) => self.pick_hosts(key, value, cx),
-            None => {}
+            Some(Tab::Updates) | None => {}
         }
     }
 
@@ -410,6 +421,7 @@ impl Workspace {
             Tab::Appearance => self.count_appearance(),
             Tab::OpenWith => self.count_open_with(),
             Tab::Hosts => self.count_hosts(),
+            Tab::Updates => String::new(),
         }
     }
 
@@ -563,6 +575,7 @@ impl Workspace {
             Tab::Appearance => self.page_appearance(window, cx),
             Tab::OpenWith => self.page_open_with(window, cx),
             Tab::Hosts => self.page_hosts(window, cx),
+            Tab::Updates => self.page_updates(cx),
         };
         let mut rows = rows;
         self.stops_end(window, cx);

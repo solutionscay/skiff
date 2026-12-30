@@ -37,6 +37,7 @@ fn rendered(key: &str) -> bool {
     matches!(
         key,
         "skipper_pins" | "skiff.skippers.avatars" | "workspaces_recent"
+            | "desktop_update_checks" | "desktop_update_downloads"
     ) || key.starts_with("skiff.place.")
         || key.starts_with("skiff.mission.panel.")
 }

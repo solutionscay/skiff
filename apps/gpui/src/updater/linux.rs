@@ -193,6 +193,24 @@ impl Offer {
         Ok(())
     }
 
+    /// Reuse a previous automatic download only after verifying it against
+    /// today's signed offer. Opening the installer still requires a click.
+    pub fn automatic_download(&self) -> Result<PathBuf> {
+        const LAST: &str = "desktop_update_file";
+        if let Some(path) = crate::store::get(LAST).map(PathBuf::from)
+            && path.file_name() == Some(self.name.as_ref())
+            && path.is_file()
+            && File::open(&path).is_ok_and(|file| self.verify(file, std::io::sink()).is_ok())
+        {
+            return Ok(path);
+        }
+        let path = self.download()?;
+        if let Some(name) = path.to_str() {
+            crate::store::set(LAST, Some(name));
+        }
+        Ok(path)
+    }
+
     pub fn download(&self) -> Result<PathBuf> {
         let downloads = dirs::download_dir()
             .or_else(|| dirs::home_dir().map(|h| h.join("Downloads")))

@@ -1,4 +1,4 @@
-//! Manual GPUI updates belong to the local window, independent of the active Host.
+//! GPUI updates belong to the local window, independent of the active Host.
 mod linux;
 
 use std::path::PathBuf;
@@ -12,6 +12,35 @@ use crate::{
 };
 use linux::{Offer, Package};
 
+const CHECKS: &str = "desktop_update_checks";
+const DOWNLOADS: &str = "desktop_update_downloads";
+
+pub(crate) fn preferences() -> (bool, bool, bool) {
+    let available = !cfg!(any(test, debug_assertions))
+        && cfg!(target_arch = "x86_64")
+        && linux::public_key().is_some();
+    let on = |key| crate::store::get(key).as_deref() == Some("true");
+    (available, on(CHECKS), on(DOWNLOADS))
+}
+
+/// One check after launch and then daily. Never open a dialog on a timer.
+pub(crate) fn schedule(cx: &mut Context<Workspace>) {
+    cx.spawn(async move |this, cx| {
+        loop {
+            if this
+                .update(cx, |view, cx| view.scheduled_check(cx))
+                .is_err()
+            {
+                break;
+            }
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(86400))
+                .await;
+        }
+    })
+    .detach();
+}
+
 #[derive(Default)]
 pub(crate) struct Updater {
     state: State,
@@ -23,7 +52,9 @@ enum State {
     #[default]
     Idle,
     Off(&'static str),
-    Checking,
+    Checking {
+        automatic: bool,
+    },
     Current,
     Available(Offer),
     Downloading(String),
@@ -40,6 +71,10 @@ pub(crate) struct Panel {
 }
 
 impl Updater {
+    pub fn has_offer(&self) -> bool {
+        matches!(self.state, State::Available(_) | State::Ready(..))
+    }
+
     pub fn dismiss(&mut self) {
         if !self.busy() {
             *self = Self::default();
@@ -49,7 +84,7 @@ impl Updater {
     fn busy(&self) -> bool {
         matches!(
             self.state,
-            State::Checking | State::Downloading(_) | State::Opening
+            State::Checking { .. } | State::Downloading(_) | State::Opening
         )
     }
 
@@ -63,7 +98,7 @@ impl Updater {
                 tr(reason).into(),
                 None,
             ),
-            State::Checking => (
+            State::Checking { .. } => (
                 "update.tagChecking",
                 tr("update.checkingTitle").into(),
                 versioned("update.checkingBody", current),
@@ -128,6 +163,32 @@ impl Updater {
 }
 
 impl Workspace {
+    pub(crate) fn set_update_preference(
+        &mut self,
+        checks: bool,
+        on: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let key = if checks { CHECKS } else { DOWNLOADS };
+        if crate::store::try_set(key, on.then_some("true")).is_err() {
+            return false;
+        }
+        if on {
+            self.scheduled_check(cx);
+        }
+        true
+    }
+
+    fn scheduled_check(&mut self, cx: &mut Context<Self>) {
+        if !matches!(preferences(), (true, true, _))
+            || self.info == Some(Info::Updates)
+            || self.updater.busy()
+        {
+            return;
+        }
+        self.begin_check(true, cx);
+    }
+
     pub fn check_for_updates(&mut self, cx: &mut Context<Self>) {
         let reopen = self.info != Some(Info::Updates)
             && matches!(
@@ -139,12 +200,16 @@ impl Workspace {
         if reopen || self.updater.busy() {
             return;
         }
+        self.begin_check(false, cx);
+    }
+
+    fn begin_check(&mut self, automatic: bool, cx: &mut Context<Self>) {
         if cfg!(any(test, debug_assertions)) {
             self.updater.state = State::Off("gpui.development");
         } else if !cfg!(target_arch = "x86_64") {
             self.updater.state = State::Off("gpui.unsupportedPackage");
         } else if let Some(key) = linux::public_key() {
-            self.update_job(State::Checking, cx, move || {
+            self.update_job(State::Checking { automatic }, cx, move || {
                 let Ok(package) = Package::installed() else {
                     return State::Off("gpui.unsupportedPackage");
                 };
@@ -161,17 +226,7 @@ impl Workspace {
 
     pub fn update_action(&mut self, cx: &mut Context<Self>) {
         match &self.updater.state {
-            State::Available(offer) => {
-                let offer = offer.clone();
-                self.update_job(
-                    State::Downloading(offer.version.to_string()),
-                    cx,
-                    move || match offer.download() {
-                        Ok(path) => State::Ready(offer, path),
-                        Err(_) => State::Failed("gpui.downloadFailed"),
-                    },
-                );
-            }
+            State::Available(offer) => self.download_update(offer.clone(), false, cx),
             State::Ready(offer, path) => {
                 let (offer, path) = (offer.clone(), path.clone());
                 self.update_job(State::Opening, cx, move || {
@@ -188,6 +243,25 @@ impl Workspace {
         cx.notify();
     }
 
+    fn download_update(&mut self, offer: Offer, automatic: bool, cx: &mut Context<Self>) {
+        self.update_job(
+            State::Downloading(offer.version.to_string()),
+            cx,
+            move || {
+                let result = if automatic {
+                    offer.automatic_download()
+                } else {
+                    offer.download()
+                };
+                match result {
+                    Ok(path) => State::Ready(offer, path),
+                    Err(_) if automatic => State::Available(offer),
+                    Err(_) => State::Failed("gpui.downloadFailed"),
+                }
+            },
+        );
+    }
+
     fn update_job(
         &mut self,
         state: State,
@@ -200,6 +274,26 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let state = task.await;
             let _ = this.update(cx, |this, cx| {
+                // Read both switches again after the network request. A scheduled
+                // check can download a verified offer but can never open it.
+                if matches!(this.updater.state, State::Checking { automatic: true }) {
+                    let (_, checks, downloads) = preferences();
+                    if checks
+                        && downloads
+                        && let State::Available(offer) = state
+                    {
+                        this.download_update(offer, true, cx);
+                        cx.notify();
+                        return;
+                    }
+                    if this.info != Some(Info::Updates)
+                        && (!checks || !matches!(state, State::Available(_)))
+                    {
+                        this.updater.state = State::Idle;
+                        cx.notify();
+                        return;
+                    }
+                }
                 this.updater.state = state;
                 if matches!(this.updater.state, State::Idle) && this.info == Some(Info::Updates) {
                     this.close_info();

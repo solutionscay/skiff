@@ -88,7 +88,22 @@ impl Workspace {
     #[cfg(target_os = "linux")]
     pub fn update_badge(&self, cx: &Context<Self>) -> Option<AnyElement> {
         if self.info != Some(Info::Updates) {
-            return None;
+            return self.updater.has_offer().then(|| {
+                let t = self.tokens;
+                Button::new("update-available")
+                    .accessibility_label(tr("daemon.badgeUpdate"))
+                    .text_size(px(12.))
+                    .hover(move |s| s.bg(t.hover()))
+                    .h_full()
+                    .px(px(16.))
+                    .cursor_pointer()
+                    .child(tr("daemon.badgeUpdate"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.run(Act::CheckUpdates, window, cx);
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            });
         }
         let t = self.tokens;
         let badge = Button::new("update-badge")

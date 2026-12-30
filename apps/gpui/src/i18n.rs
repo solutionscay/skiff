@@ -239,6 +239,43 @@ pub fn unavailable(what: &str, name: &str) -> String {
 // Messages specific to this client. Shared text comes from the desktop catalogs.
 fn gpui_message(key: &str) -> Option<&'static str> {
     Some(match key {
+        "gpui.updates" => local("Updates", "Actualizaciones", "更新"),
+        "gpui.desktopUpdates" => local("Skiff on this computer", "Skiff en este equipo", "此电脑上的 Skiff"),
+        "gpui.autoCheck" => local(
+            "Check for updates automatically",
+            "Buscar actualizaciones automáticamente",
+            "自动检查更新",
+        ),
+        "gpui.autoDownload" => local(
+            "Download updates automatically",
+            "Descargar actualizaciones automáticamente",
+            "自动下载更新",
+        ),
+        "gpui.autoInstall" => local(
+            "Download automatically and install on quit",
+            "Descargar automáticamente e instalar al salir",
+            "自动下载并在退出时安装",
+        ),
+        "gpui.managedServers" => local(
+            "Managed remote servers",
+            "Servidores remotos administrados",
+            "托管的远程服务器",
+        ),
+        "gpui.managedUpdates" => local(
+            "Check for updates on connection",
+            "Buscar actualizaciones al conectar",
+            "连接时检查更新",
+        ),
+        "gpui.hostUpdateCheck" => local(
+            "Check for Skiff updates on {name} automatically",
+            "Buscar actualizaciones de Skiff en {name} automáticamente",
+            "自动检查 {name} 上的 Skiff 更新",
+        ),
+        "gpui.updateSaveFailed" => local(
+            "Could not save the update setting.",
+            "No se pudo guardar el ajuste de actualización.",
+            "无法保存更新设置。",
+        ),
         "gpui.acceptIdentity" => local("Accept identity…", "Aceptar identidad…", "接受身份…"),
         "gpui.agentFolder" => local(
             "Skiff agent folder unavailable",

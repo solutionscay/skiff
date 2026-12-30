@@ -1,8 +1,14 @@
 #import <Foundation/Foundation.h>
 
+@protocol SkiffUpdater
+@property(nonatomic) BOOL automaticallyChecksForUpdates;
+@property(nonatomic) BOOL automaticallyDownloadsUpdates;
+@end
+
 // Public SPUStandardUpdaterController selectors. Keep the controller alive
 // for the application lifetime, including between scheduled checks.
 @protocol SkiffUpdaterController
+@property(nonatomic, readonly) id<SkiffUpdater> updater;
 - (instancetype)initWithStartingUpdater:(BOOL)start
                         updaterDelegate:(id)delegate
                      userDriverDelegate:(id)driver;
@@ -34,4 +40,24 @@ void skiff_start_updater(void) {
 
 void skiff_check_for_updates(void) {
     [controller checkForUpdates:nil];
+}
+
+// Sparkle persists both choices. Automatic downloads include installation
+// when the application quits. Leave the bundle defaults alone on launch.
+_Bool skiff_update_preferences(_Bool *checks, _Bool *downloads) {
+    id<SkiffUpdater> updater = controller.updater;
+    *checks = updater.automaticallyChecksForUpdates;
+    *downloads = updater.automaticallyDownloadsUpdates;
+    return updater != nil;
+}
+
+_Bool skiff_set_update_preference(_Bool checks, _Bool on) {
+    id<SkiffUpdater> updater = controller.updater;
+    if (!updater) return 0;
+    if (checks) {
+        updater.automaticallyChecksForUpdates = on;
+        return updater.automaticallyChecksForUpdates == on;
+    }
+    updater.automaticallyDownloadsUpdates = on;
+    return updater.automaticallyDownloadsUpdates == on;
 }

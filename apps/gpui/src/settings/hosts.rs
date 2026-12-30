@@ -41,13 +41,12 @@ enum Track {
     Fr(f32, f32),
 }
 
-/// `.set-table.g-hosts`: the mark, Name, Server, Skiff, Auto update, State, the menu.
-const TRACKS: [Track; 7] = [
+/// `.set-table.g-hosts`: the mark, Name, Server, Skiff, State, the menu.
+const TRACKS: [Track; 6] = [
     Track::W(40.),
     Track::Fr(1., 160.),
     Track::Fr(1.4, 0.),
     Track::W(170.),
-    Track::W(110.),
     Track::W(148.),
     Track::W(40.),
 ];
@@ -69,7 +68,6 @@ const UPDATE_PICK: &str = "set.hosts.update";
 const CHECK_PICK: &str = "set.hosts.check";
 const EDIT_PICK: &str = "set.hosts.edit";
 const RENAME_PICK: &str = "set.hosts.rename";
-const AUTO_PICK: &str = "set.hosts.auto";
 const ASK_REMOVE_PICK: &str = "set.hosts.ask-remove";
 const REMOVE_PICK: &str = "set.hosts.remove";
 const ACCEPT_PICK: &str = "set.hosts.accept";
@@ -176,7 +174,6 @@ impl Workspace {
             CHECK_PICK => self.host_check(id, cx),
             EDIT_PICK => self.host_form_open(Some(id), cx),
             RENAME_PICK => self.host_ask_rename(&id),
-            AUTO_PICK => self.host_flip_auto(&id, cx),
             ASK_REMOVE_PICK => self.host_ask_remove(&id),
             REMOVE_PICK => self.host_remove(&id, cx),
             ACCEPT_PICK => self.host_accept_identity(&id, cx),
@@ -196,7 +193,7 @@ impl Workspace {
         self.hosts.up(Some(id)) || self.hosts.attempt_to(Some(id)).is_some()
     }
 
-    /// The row menu: Check, the auto update switch, Edit…, Rename…, Remove….
+    /// The row menu: Check, Edit…, Rename…, Remove….
     fn host_menu(&mut self, id: &str, at: Point<Pixels>) {
         let Some(h) = self.hosts.find(id) else { return };
         let item = |icon: Option<&'static str>, label: &str, key: &str, danger: bool| {
@@ -222,12 +219,6 @@ impl Workspace {
             ));
         }
         entries.extend([
-            item(
-                h.auto_update.then_some("indicators-check"),
-                i18n::tr("hosts.colAuto"),
-                AUTO_PICK,
-                false,
-            ),
             item(Some("tools-pencil"), i18n::tr("hosts.edit"), EDIT_PICK, false),
             item(None, i18n::tr("hosts.rename"), RENAME_PICK, false),
             Entry::Sep,
@@ -240,16 +231,6 @@ impl Workspace {
             pc: self.project_color(None),
             ..Default::default()
         });
-    }
-
-    /// Store the Host's auto update preference.
-    fn host_flip_auto(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(on) = self.hosts.find(id).map(|h| !h.auto_update) else {
-            return;
-        };
-        let stored = store::set_auto_update(&self.hosts.file(), id, on);
-        self.hosts.error = stored.err().map(|e| e.to_string());
-        self.hosts_reload(cx);
     }
 
     fn host_ask_rename(&mut self, id: &str) {
@@ -374,31 +355,12 @@ impl Workspace {
                     name,
                     none(),
                     self.cell_mono(version),
-                    none(),
                     self.host_state_cell(None),
                     none(),
                 ])
                 .into_any_element();
         };
         let id = h.id.clone();
-        let auto = {
-            let id = id.clone();
-            let auto_name = i18n::arg("hosts.autoOf", "name", &h.name);
-            div()
-                .size_full()
-                // A press on the switch is the switch's: the row stays as it is.
-                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
-                    self.set_switch(
-                        SharedString::from(format!("host-auto:{id}")),
-                        h.auto_update,
-                        Some(Box::new(move |this, _, cx| this.host_flip_auto(&id, cx))),
-                        cx,
-                    )
-                    .accessibility_label(auto_name),
-                )
-                .into_any_element()
-        };
         let more = {
             let id = id.clone();
             div()
@@ -448,7 +410,6 @@ impl Workspace {
             name,
             self.cell_mono(typed(h)),
             version,
-            auto,
             self.host_state_cell(Some(&id)),
             more,
         ])
@@ -481,7 +442,6 @@ impl Workspace {
                 head(i18n::tr("hosts.colName")),
                 head(i18n::tr("hosts.colServer")),
                 head("Skiff"),
-                head(i18n::tr("hosts.colAuto")),
                 head(i18n::tr("hosts.colState")),
                 none(),
             ])
