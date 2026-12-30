@@ -2172,6 +2172,9 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                     wl_keyboard::KeyState::Pressed if !keysym.is_modifier_key() => {
                         let mut keystroke =
                             keystroke_from_xkb(keymap_state, state.modifiers, keycode);
+                        let plain_escape = keysym == xkb::Keysym::Escape
+                            && !state.modifiers.modified()
+                            && !keymap_state.mod_name_is_active("Mod5", xkb::STATE_MODS_EFFECTIVE);
                         if let Some(mut compose) = state.compose_state.take() {
                             compose.feed(keysym);
                             match compose.status() {
@@ -2195,6 +2198,18 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                                     }
                                 }
                                 xkb::Status::Cancelled => {
+                                    // Classic commits the pending accent on plain Escape.
+                                    // Consume the press before keydown and repeat registration.
+                                    if plain_escape
+                                        && !state.composing
+                                        && let Some(accent) = state.pre_edit_text.take()
+                                    {
+                                        compose.reset();
+                                        state.compose_state = Some(compose);
+                                        drop(state);
+                                        focused_window.handle_ime(ImeInput::InsertText(accent));
+                                        return;
+                                    }
                                     let pre_edit = state.pre_edit_text.take();
                                     let new_pre_edit = keystroke_underlying_dead_key(keysym);
                                     state.pre_edit_text = new_pre_edit.clone();

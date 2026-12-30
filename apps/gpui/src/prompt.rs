@@ -304,7 +304,10 @@ impl RenderOnce for Frame {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = self.t;
         let room = window.viewport_size();
-        let top = self.view.read(cx).dialog_top();
+        let workspace = self.view.read(cx);
+        let top = workspace.dialog_top();
+        let project_color = cfg!(target_os = "linux")
+            && workspace.color.as_ref().is_some_and(|c| c.project.is_some());
         let run = |view: &Entity<Workspace>, submit: bool| {
             let view = view.clone();
             move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
@@ -368,6 +371,11 @@ impl RenderOnce for Frame {
             )
             .popup(
                 DialogPopup::new()
+                    // Classic rounds half pixels toward the larger y coordinate.
+                    // Bias vertical centering by half a device pixel to match it.
+                    .when(project_color, |popup| {
+                        popup.mt(px(1. / window.scale_factor()))
+                    })
                     .w(px(self.width))
                     .max_w(room.width - px(32.))
                     .max_h(room.height - top - px(64.))
