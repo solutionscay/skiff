@@ -20,6 +20,17 @@ pub(super) fn git_in(root: &Root, dir: &Path) -> Command {
         use std::os::{fd::AsRawFd, unix::process::CommandExt};
         let _ = dir;
         let fd = root.dir.as_raw_fd();
+        // A pre_exec hook forces fork, which locks glibc's allocator across
+        // threads during a batch of Git reads. Let posix_spawn change into
+        // the same held directory before exec closes the descriptor.
+        #[cfg(target_os = "linux")]
+        if fd > libc::STDERR_FILENO {
+            let held = std::path::PathBuf::from(format!("/proc/self/fd/{fd}"));
+            if root.check(&held).is_ok() {
+                cmd.current_dir(held);
+                return cmd;
+            }
+        }
         // SAFETY: fchdir(2) is async-signal-safe. The fd is `root`'s, open
         // while the caller borrows it, and the child inherits it until exec.
         unsafe {
