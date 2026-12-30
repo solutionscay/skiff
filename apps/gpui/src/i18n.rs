@@ -252,6 +252,8 @@ fn gpui_message(key: &str) -> Option<&'static str> {
             "El comando skiff no está en la carpeta de este programa",
             "此程序所在的文件夹中没有 skiff 命令",
         ),
+        // Classic 2.4.5 uses the same terminal notice in every language.
+        "gpui.terminalCopied" => "Copied",
         "gpui.clipboardChanged" => local(
             "Host connection changed.",
             "La conexión con el Host cambió.",

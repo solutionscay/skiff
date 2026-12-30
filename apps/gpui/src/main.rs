@@ -103,6 +103,7 @@ hosts::host_fields! { define_workspace;
     terminals: terminal::Terminals,
     /// Window state. A temporary Host exchange leaves the last frame in place.
     visible_grids: Vec<(u64, String)>,
+    copy_notice: Option<view::CopyNotice>,
     foreground: bool,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     notification_clicks: async_channel::Sender<notify::Target>,
@@ -336,6 +337,7 @@ impl Workspace {
             hosts: hosts::State::new(launch),
             terminals: Default::default(),
             visible_grids: Vec::new(),
+            copy_notice: None,
             foreground: window.is_window_active(),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             notification_clicks: Self::listen_notifications(window, cx),

@@ -13,7 +13,37 @@ use crate::{Keys, Workspace, daemon::Command, icons, mission::Counts, tree::rgba
 /// The pane head; the terminal keeps 8px above and below, 16px at the sides.
 const HEAD: f32 = 40.;
 
+pub(crate) struct CopyNotice {
+    route: u64,
+    session: String,
+    sequence: usize,
+    _timer: Task<()>,
+}
+
 impl Workspace {
+    pub(crate) fn show_copy_notice(&mut self, id: String, cx: &mut Context<Self>) {
+        // Replacing the notice cancels its timer. Give a repeated copy a new live node.
+        let sequence = self.copy_notice.take().map_or(0, |last| last.sequence + 1);
+        if !self.painted(&id) {
+            return;
+        }
+        let timer = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(1600))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.copy_notice = None;
+                cx.notify();
+            });
+        });
+        self.copy_notice = Some(CopyNotice {
+            route: self.hosts.generation,
+            session: id,
+            sequence,
+            _timer: timer,
+        });
+    }
+
     pub(crate) fn terminal_mouse(
         &self,
         mut body: Div,
@@ -838,6 +868,26 @@ impl Workspace {
                     cx.notify();
                 }
             }));
+        if let Some(notice) = &self.copy_notice
+            && notice.route == route
+            && notice.session == id
+        {
+            let copied = i18n::tr("gpui.terminalCopied");
+            head = head.child(
+                div()
+                    .id(("copy-notice", notice.sequence))
+                    .role(gpui::Role::Status)
+                    .aria_label(copied)
+                    .a11y_synthetic_children(|tree| {
+                        tree.parent_node().set_live(accesskit::Live::Polite);
+                    })
+                    .flex_none()
+                    .text_color(rgb(t.done))
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(copied),
+            );
+        }
         // The Skipper split: the split button with its child count, on the Skipper's head.
         head = head.children(self.split_button(&id, cx));
         // The buttons show on the focused pane and on a hovered head. They sit flush.

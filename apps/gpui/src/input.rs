@@ -820,12 +820,11 @@ impl Workspace {
                 }
             }
             "c" => {
-                if let Some(text) = self
-                    .active_index()
-                    .and_then(|i| self.screens[i].selected_text())
-                    .filter(|text| !text.is_empty())
+                if let Some(i) = self.active_index()
+                    && let Some(text) = self.screens[i].selected_text().filter(|text| !text.is_empty())
                 {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    self.show_copy_notice(self.screens[i].info.id.clone(), cx);
                 }
             }
             "v" => self.paste_clipboard(cx),
