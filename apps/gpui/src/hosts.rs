@@ -1034,6 +1034,7 @@ impl Workspace {
                 let started = Instant::now();
                 let alive = this.update(cx, |view, cx| {
                     view.with_host(generation, |v| {
+                        let mut check_idle = false;
                         let mut redraw = false;
                         let mut remaining = SLICE_BYTES;
                         if v.hosts.down {
@@ -1054,15 +1055,23 @@ impl Workspace {
                                 break;
                             }
                             crate::perf::add(&crate::perf::UPDATES, 1);
-                            redraw |= v.drawn(&event);
+                            if !redraw && v.drawn(&event) {
+                                check_idle = true;
+                                redraw = !v.hosts.background || !v.background_noop(&event);
+                            }
                             v.apply(event, cx);
                             remaining = remaining.saturating_sub(bytes);
                             if v.hosts.down || remaining == 0 {
                                 break;
                             }
                         }
-                        if redraw {
+                        if check_idle {
+                            let pending = v.hosts.restart.idle == Some(generation);
                             v.restart_if_idle(cx);
+                            // Starting a restart changes the daemon panel.
+                            redraw |= pending && v.hosts.restart.idle.is_none();
+                        }
+                        if redraw {
                             crate::perf::add(&crate::perf::REDRAWS, 1);
                             cx.notify();
                         }

@@ -854,6 +854,40 @@ impl Workspace {
         self.painted(session)
     }
 
+    /// Only skip the redraw. State events still drive wait notifications,
+    /// and even unchanged peek events can change the tool's lifecycle.
+    fn background_noop(&self, update: &Update) -> bool {
+        let Update::Event(event) = update else {
+            return false;
+        };
+        let id = match event {
+            Event::Title { session, .. }
+            | Event::State { session, .. }
+            | Event::Exit { session, .. }
+            | Event::SessionRemoved { session } => session,
+            Event::SessionUpdated { session } => &session.id,
+            // These events have no handler in event().
+            Event::Away { .. } | Event::TurnEnded { .. } | Event::GroupsChanged {} => return true,
+            _ => return false,
+        };
+        let Some(i) = self.find(id) else {
+            return self.tool_screen(id).is_none();
+        };
+        let screen = &self.screens[i];
+        match event {
+            Event::Title { title, .. } => screen.info.title == *title,
+            Event::State { state, .. } => {
+                screen.info.state == *state && screen.exited == (*state == SessionState::Done)
+            }
+            Event::Exit { code, .. } => {
+                screen.exited
+                    && screen.info.state == SessionState::Done
+                    && screen.info.exit_code == *code
+            }
+            _ => false,
+        }
+    }
+
     /// Match the frame even when another Host has a session with the same ID.
     fn painted(&self, id: &str) -> bool {
         !self.hosts.background
@@ -910,8 +944,9 @@ impl Workspace {
             | Event::State { session, .. } => session.clone(),
             _ => return,
         };
-        let tool = self.find(&id).is_none();
-        let screen = match self.find(&id) {
+        let index = self.find(&id);
+        let tool = index.is_none();
+        let screen = match index {
             Some(i) => &mut self.screens[i],
             None => match self.tools.iter_mut().find(|s| s.info.id == id) {
                 Some(s) => s,
