@@ -21,14 +21,17 @@ use skiff_core::protocol::EchoTimes;
 
 const LIMIT: usize = 20_000;
 const SWITCH_LIMIT: usize = 256;
+const BUSY: Duration = Duration::from_millis(250);
 const TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 pub struct Latency {
     start: Option<SystemTime>,
     running: bool,
-    route: u64,
-    streams: HashMap<String, Stream>,
+    // Session IDs are local to a Host connection. A reconnect gets a new generation.
+    streams: HashMap<u64, HashMap<String, Stream>>,
+    stream_count: usize,
+    pending_count: usize,
     rows: VecDeque<Row>,
     switches: VecDeque<Switch>,
     awaiting_frame: bool,
@@ -113,6 +116,8 @@ impl Latency {
             self.running = false;
             self.cancel_sidebar_frame();
             self.streams.clear();
+            self.stream_count = 0;
+            self.pending_count = 0;
         } else {
             *self = Self {
                 start: Some(SystemTime::now()),
@@ -181,22 +186,28 @@ impl Latency {
         )
     }
 
-    fn stream(&mut self, route: u64, id: &str) -> &mut Stream {
-        if route != self.route {
-            self.streams.clear();
-            self.route = route;
+    fn stream(&mut self, route: u64, id: &str) -> Option<&mut Stream> {
+        // Bound output-only history as well as pending keys. At capacity,
+        // keep matching existing streams until the timer retires idle ones.
+        if self.stream_count >= LIMIT {
+            return self.streams.get_mut(&route)?.get_mut(id);
         }
-        if !self.streams.contains_key(id) {
-            self.streams.insert(id.to_owned(), Stream::default());
+        let sessions = self.streams.entry(route).or_default();
+        if !sessions.contains_key(id) {
+            sessions.insert(id.to_owned(), Stream::default());
+            self.stream_count += 1;
         }
-        self.streams.get_mut(id).unwrap()
+        sessions.get_mut(id)
     }
 
     pub fn sent(&mut self, route: u64, id: &str, at: Instant) {
-        let stream = self.stream(route, id);
-        let busy = stream
-            .last
-            .is_some_and(|t| at.duration_since(t) < Duration::from_millis(250));
+        if self.pending_count >= LIMIT {
+            return;
+        }
+        let Some(stream) = self.stream(route, id) else {
+            return;
+        };
+        let busy = stream.last.is_some_and(|t| at.duration_since(t) < BUSY);
         stream.pending.push_back(Pending {
             sent: at,
             wall: SystemTime::now()
@@ -212,11 +223,14 @@ impl Latency {
             },
             parsed: None,
         });
+        self.pending_count += 1;
     }
 
     pub fn output(&mut self, route: u64, id: &str, at: Instant, times: Option<EchoTimes>) {
         let parsed = Instant::now();
-        let stream = self.stream(route, id);
+        let Some(stream) = self.stream(route, id) else {
+            return;
+        };
         stream.last = Some(at);
         for p in stream
             .pending
@@ -242,10 +256,10 @@ impl Latency {
     }
 
     pub fn drawn(&mut self, route: u64, id: &str) {
-        if !self.running || route != self.route {
+        if !self.running {
             return;
         }
-        let Some(stream) = self.streams.get_mut(id) else {
+        let Some(stream) = self.streams.get_mut(&route).and_then(|s| s.get_mut(id)) else {
             return;
         };
         let now = Instant::now();
@@ -253,6 +267,7 @@ impl Latency {
             .pending
             .pop_front_if(|p| p.parsed.is_some() || now.duration_since(p.sent) >= TIMEOUT)
         {
+            self.pending_count -= 1;
             if let Some(parsed) = p.parsed {
                 p.row.render = Some(ms(now.duration_since(parsed)));
                 p.row.total = Some(ms(now.duration_since(p.sent)));
@@ -269,15 +284,27 @@ impl Latency {
             return false;
         }
         let now = Instant::now();
-        for stream in self.streams.values_mut() {
-            while let Some(p) = stream
-                .pending
-                .pop_front_if(|p| now.duration_since(p.sent) >= TIMEOUT)
-            {
-                self.rows.push_back(p.row);
-                self.dirty = true;
-            }
-        }
+        self.streams.retain(|_, sessions| {
+            sessions.retain(|_, stream| {
+                while let Some(p) = stream
+                    .pending
+                    .pop_front_if(|p| now.duration_since(p.sent) >= TIMEOUT)
+                {
+                    self.pending_count -= 1;
+                    self.rows.push_back(p.row);
+                    self.dirty = true;
+                }
+                if !stream.pending.is_empty() {
+                    return true;
+                }
+                if stream.last.is_some_and(|t| now.duration_since(t) < BUSY) {
+                    return true;
+                }
+                self.stream_count -= 1;
+                false
+            });
+            !sessions.is_empty()
+        });
         self.rows.drain(..self.rows.len().saturating_sub(LIMIT));
         std::mem::take(&mut self.dirty)
     }
