@@ -5,7 +5,13 @@ use gpui::{
     UTF16Selection, Window,
 };
 use skiff_core::{group::SplitDir, protocol::InputOrigin};
-use std::ops::Range;
+use std::{ops::Range, time::Instant};
+
+#[derive(Clone, Copy)]
+pub(crate) enum InputStart {
+    Key(Instant),
+    Text(Instant),
+}
 
 /// The key context of the window's own element.
 pub const CONTEXT: &str = "Skiff";
@@ -77,10 +83,20 @@ impl Workspace {
             is_held: false,
             prefer_character_input: false,
         };
-        self.key(&event, window, cx);
+        self.dispatched_key(&event, window, cx);
     }
 
     pub(crate) fn type_bytes(&mut self, bytes: Vec<u8>, paste: bool, cx: &mut Context<Self>) {
+        self.submit_bytes(bytes, paste, None, cx);
+    }
+
+    fn submit_bytes(
+        &mut self,
+        bytes: Vec<u8>,
+        paste: bool,
+        start: Option<InputStart>,
+        cx: &mut Context<Self>,
+    ) {
         if self.hosts.down || self.daemon_blocks_input() {
             return;
         }
@@ -105,7 +121,7 @@ impl Workspace {
             return cx.notify();
         }
         if let Some(at) = sent {
-            self.latency.sent(self.hosts.generation, &s.info.id, at);
+            self.latency.sent(self.hosts.generation, &s.info.id, at, start);
         }
         // An image paste also starts a visual signal in the pane.
         if selected || scrolled || paste {
@@ -114,6 +130,22 @@ impl Workspace {
     }
 
     pub fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Synthesized field actions have no corresponding terminal dispatch.
+        self.route_key(e, None, window, cx);
+    }
+
+    pub fn dispatched_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let start = self.latency.take_dispatch().map(InputStart::Key);
+        self.route_key(e, start, window, cx);
+    }
+
+    fn route_key(
+        &mut self,
+        e: &KeyDownEvent,
+        start: Option<InputStart>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.daemon_key(e, cx) {
             cx.stop_propagation();
             return;
@@ -146,7 +178,7 @@ impl Workspace {
             crate::keys::Pressed::Free => {
                 let over = self.terminal_covered();
                 if !over && self.keys == Keys::Terminal {
-                    if !self.terminal_key(&e.keystroke, cx) {
+                    if !self.terminal_key(&e.keystroke, start, cx) {
                         return;
                     }
                 } else if !over && self.keys == Keys::Peek {
@@ -308,7 +340,7 @@ impl Workspace {
                 self.settings_key(key, cx);
             }
         } else {
-            return self.plain_key(e, &key, shortcut, window, cx);
+            return self.plain_key(e, &key, shortcut, start, window, cx);
         }
         cx.notify();
         window.prevent_default();
@@ -350,7 +382,12 @@ impl Workspace {
         true
     }
 
-    fn terminal_key(&mut self, k: &Keystroke, cx: &mut Context<Self>) -> bool {
+    fn terminal_key(
+        &mut self,
+        k: &Keystroke,
+        start: Option<InputStart>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(i) = self.active_index() else {
             return true;
         };
@@ -361,7 +398,7 @@ impl Workspace {
             && !k.modifiers.shift
             && !k.modifiers.platform
         {
-            self.type_bytes(vec![0x17], false, cx);
+            self.submit_bytes(vec![0x17], false, start, cx);
             return true;
         }
         if page(&mut self.screens[i], k) {
@@ -376,7 +413,7 @@ impl Workspace {
             // Option types layout characters on macOS (xterm macOptionIsMeta off).
             return m.control || m.platform || (m.alt && !cfg!(target_os = "macos"));
         };
-        self.type_bytes(bytes, false, cx);
+        self.submit_bytes(bytes, false, start, cx);
         true
     }
 
@@ -386,6 +423,7 @@ impl Workspace {
         e: &KeyDownEvent,
         key: &str,
         shortcut: bool,
+        start: Option<InputStart>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -438,7 +476,7 @@ impl Workspace {
                 // The side panel's two views: the tree and the Skippers list.
                 (true, "s") => self.set_skippers_view(!self.skippers_view),
                 _ if self.keys == Keys::Terminal => {
-                    self.terminal_key(k, cx);
+                    self.terminal_key(k, start, cx);
                     redraw = false;
                 }
                 _ if self.keys == Keys::Peek => {
@@ -455,7 +493,7 @@ impl Workspace {
                 }
                 // A key the row does not use stays free for the text it types.
                 Keys::Tree => {
-                    if !self.tree_key(&key, k, cx) {
+                    if !self.tree_key(&key, k, start, cx) {
                         return;
                     }
                 }
@@ -479,7 +517,7 @@ impl Workspace {
                     }
                 }
                 Keys::Terminal => {
-                    if !self.terminal_key(k, cx) {
+                    if !self.terminal_key(k, start, cx) {
                         return;
                     }
                     redraw = false;
@@ -604,7 +642,13 @@ impl Workspace {
     /// of keyboard.ts. A project row opens and folds. A session row keeps
     /// the keys until a key the list does not use: that key moves them to
     /// the terminal, which gets the key too.
-    fn tree_key(&mut self, key: &str, k: &Keystroke, cx: &mut Context<Self>) -> bool {
+    fn tree_key(
+        &mut self,
+        key: &str,
+        k: &Keystroke,
+        start: Option<InputStart>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         // Report the same missing agent as the desktop without starting Admiral.
         if self.hosts.down {
             if key == "enter"
@@ -727,7 +771,7 @@ impl Workspace {
                     .contains(TermMode::APP_CURSOR);
                 if let Some(bytes) = encode(k, app_cursor) {
                     self.keys = Keys::Terminal;
-                    self.type_bytes(bytes, false, cx);
+                    self.submit_bytes(bytes, false, start, cx);
                 }
             } else {
                 return false;
@@ -1313,6 +1357,8 @@ impl EntityInputHandler for Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // GPUI also delivers IME commits here. Never borrow a prior key's timestamp.
+        let start = self.latency.running().then(|| InputStart::Text(Instant::now()));
         // Wayland cancels preedit by replacing the marked range with "".
         // Redraw even when no bytes go to the PTY. Keep the row's keys.
         if !self.marked.is_empty() {
@@ -1350,7 +1396,7 @@ impl EntityInputHandler for Workspace {
             self.keys = Keys::Terminal;
             cx.notify();
         }
-        self.type_bytes(text.as_bytes().to_vec(), false, cx);
+        self.submit_bytes(text.as_bytes().to_vec(), false, start, cx);
     }
     fn replace_and_mark_text_in_range(
         &mut self,

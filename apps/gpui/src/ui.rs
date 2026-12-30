@@ -1049,7 +1049,7 @@ impl Workspace {
             Act::SidebarView => self.set_skippers_view(!self.skippers_view),
             Act::Quit => cx.quit(),
             Act::Font(step, app) => self.font_key(step, app, cx),
-            Act::ToggleTrace => self.latency.toggle(),
+            Act::ToggleTrace => self.latency.toggle_trace(window, cx),
             Act::CopyReport => self.latency.copy(cx),
             #[cfg(target_os = "linux")]
             Act::CheckUpdates => self.check_for_updates(cx),
