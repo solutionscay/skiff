@@ -876,8 +876,19 @@ impl Workspace {
         // A short window keeps the list inside the page.
         let page = f32::from(window.viewport_size().height) - top;
         let room = (page - 48. - 32. - 16.).clamp(40., 400.);
+        let active = p.active;
         let mut list = div()
             .id("sw-list")
+            .role(gpui::Role::ListBox)
+            .aria_label(i18n::tr("switcher.matches"))
+            // The focused Kit editor is a sibling. GPUI only forwards focus
+            // from ancestors, so also link the list to its active option.
+            .a11y_synthetic_children(move |builder| {
+                let list = builder.parent_node();
+                if let Some(&option) = list.children().get(active) {
+                    list.set_active_descendant(option);
+                }
+            })
             .max_h(px(room))
             .track_scroll(&p.scroll)
             .overflow_y_scroll()
@@ -895,7 +906,7 @@ impl Workspace {
             );
         }
         for (i, f) in found.into_iter().enumerate() {
-            let on = i == p.active;
+            let on = i == active;
             let dot = f.state.map(|s| match s {
                 SessionState::Waiting => t.waiting,
                 SessionState::Working => t.working,
@@ -912,6 +923,18 @@ impl Workspace {
             list = list.child(
                 div()
                     .id(("sw-row", i))
+                    .role(gpui::Role::ListBoxOption)
+                    .aria_selected(on)
+                    .when(on, |d| d.aria_active_descendant())
+                    .when(window.is_a11y_active(), |d| {
+                        // Classic names the option from its visible text in row order.
+                        let name = [f.kind, &f.primary, &f.secondary, &f.meta]
+                            .into_iter()
+                            .filter(|part| !part.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        d.aria_label(name)
+                    })
                     .h(px(40.))
                     .flex_none()
                     .flex()

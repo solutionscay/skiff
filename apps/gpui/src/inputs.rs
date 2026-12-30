@@ -226,7 +226,15 @@ impl Workspace {
                         let mut state = InputState::new(window, cx)
                             .masked(secret)
                             .context_menu(false);
-                        if key == crate::menubar::KEYS_SEARCH {
+                        if key == PALETTE {
+                            let search = crate::i18n::tr("switcher.search");
+                            state.set_accessibility(
+                                InputAccessibility::new(Some(gpui::Role::EditableComboBox))
+                                    .with_label(Some(search.into()))
+                                    .with_placeholder(Some(search.into()))
+                                    .with_expanded(Some(true)),
+                            );
+                        } else if key == crate::menubar::KEYS_SEARCH {
                             state.set_accessibility(
                                 InputAccessibility::new(Some(gpui::Role::SearchInput))
                                     .with_label(Some(crate::i18n::tr("keys.search").into())),
