@@ -115,6 +115,7 @@ pub struct State {
     pub known: Vec<KnownHost>,
     /// The file's text at the last read.
     stamp: Option<String>,
+    reload: u64,
     /// The remote Host this window shows, by id. None: this computer.
     pub shown: Option<String>,
     /// The shown Host's link is down.
@@ -160,6 +161,7 @@ impl State {
             skippers: crate::side::skippers::List::load(),
             known: Vec::new(),
             stamp: None,
+            reload: 0,
             shown: None,
             down: false,
             attempts: HashMap::new(),
@@ -218,19 +220,78 @@ impl State {
     }
 }
 
-/// Follows `hosts.toml` as it changes, by this app or by hand, so the Hosts
-/// panel and Settings › Hosts show it. Restore saved connections once.
+struct Snapshot {
+    text: Option<String>,
+    file: Result<known::Hosts, String>,
+    restore: Option<(Vec<Option<String>>, Option<String>)>,
+}
+
+impl Snapshot {
+    fn read(path: &std::path::Path, first: bool, stamp: Option<&str>) -> Option<Self> {
+        let (text, file) = match std::fs::read_to_string(path) {
+            Ok(text) => {
+                if !first && stamp == Some(&text) {
+                    return None;
+                }
+                let file = toml::from_str(&text).map_err(|e| e.to_string());
+                (Some(text), file)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                (None, Ok(known::Hosts::default()))
+            }
+            Err(e) => (stamp.map(str::to_owned), Err(e.to_string())),
+        };
+        let restore = if first && let Ok(hosts) = &file {
+            let ids = std::fs::read(path.with_file_name("connected-hosts.json"))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .unwrap_or_else(|| vec![None, hosts.selected.clone()]);
+            Some((ids, crate::store::get(place::HOST)))
+        } else {
+            None
+        };
+        Some(Self {
+            text,
+            file,
+            restore,
+        })
+    }
+}
+
+/// One outstanding read. A reload after an explicit edit supersedes it.
 pub fn watch(cx: &mut Context<Workspace>) {
     cx.spawn(async move |this, cx| {
         let mut first = true;
         loop {
-            let alive = this.update(cx, |view, cx| {
-                view.hosts_read(first, cx);
-            });
-            if alive.is_err() {
+            let Ok((path, stamp, reload)) = this.update(cx, |view, _| {
+                (
+                    view.hosts.file(),
+                    view.hosts.stamp.clone(),
+                    view.hosts.reload,
+                )
+            }) else {
                 break;
-            }
-            first = false;
+            };
+            let snapshot = cx
+                .background_executor()
+                .spawn(async move { Snapshot::read(&path, first, stamp.as_deref()) })
+                .await;
+            let Ok(()) = this.update(cx, |view, cx| {
+                if reload == view.hosts.reload {
+                    if let Some(snapshot) = snapshot
+                        && (first || snapshot.text != view.hosts.stamp || snapshot.file.is_err())
+                    {
+                        let valid = snapshot.file.is_ok();
+                        view.apply_hosts(snapshot, cx);
+                        if valid {
+                            view.prune_polled_pins(cx);
+                            first = false;
+                        }
+                    }
+                }
+            }) else {
+                break;
+            };
             cx.background_executor()
                 .timer(Duration::from_millis(1500))
                 .await;
@@ -300,32 +361,26 @@ impl Workspace {
 
     /// Reads `hosts.toml` when its text changed. A shown Host that is not in
     /// the list any more gives way to this computer.
-    fn hosts_read(&mut self, first: bool, cx: &mut Context<Self>) {
-        let text = std::fs::read_to_string(&self.hosts.file).ok();
-        if !first && text == self.hosts.stamp {
-            return;
-        }
-        self.hosts.stamp = text;
-        let file = match known::load(&self.hosts.file) {
+    fn apply_hosts(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
+        self.hosts.reload += 1;
+        self.hosts.stamp = snapshot.text;
+        let file = match snapshot.file {
             Ok(file) => file,
             Err(e) => {
-                self.hosts.error = Some(format!("hosts.toml: {e}"));
-                cx.notify();
+                let error = format!("hosts.toml: {e}");
+                if self.hosts.error.as_ref() != Some(&error) {
+                    self.hosts.error = Some(error);
+                    cx.notify();
+                }
                 return;
             }
         };
         self.hosts.known = file.hosts;
-        self.prune_pins();
-        if first {
-            let ids: Vec<Option<String>> =
-                std::fs::read(self.hosts.file.with_file_name("connected-hosts.json"))
-                    .ok()
-                    .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-                    .unwrap_or_else(|| vec![None, file.selected]);
+        if let Some((ids, focused)) = snapshot.restore {
             // Keep a usable connection until at least one saved Host answers.
             self.hosts.restore_remote_only = !ids.contains(&None)
                 && ids.iter().flatten().any(|id| self.hosts.find(id).is_some());
-            self.hosts.places.wanted = crate::store::get(place::HOST).filter(|host| {
+            self.hosts.places.wanted = focused.filter(|host| {
                 ids.iter().flatten().any(|id| self.hosts.find(id)
                     .is_some_and(|h| h.host_id.as_ref() == Some(host)))
             });
@@ -355,10 +410,55 @@ impl Workspace {
         cx.notify();
     }
 
+    // Removing a Host during a poll must not wait for the preference lock.
+    fn prune_polled_pins(&mut self, cx: &mut Context<Self>) {
+        use crate::side::skippers::Pin;
+        let ids: Vec<_> = self.hosts.known.iter().map(|h| h.id.clone()).collect();
+        let pins = &mut self.hosts.skippers.pins;
+        let before = pins.len();
+        pins.retain(|(id, _)| id.as_ref().is_none_or(|id| ids.contains(id)));
+        if pins.len() == before {
+            return;
+        }
+        let path = self.hosts.file();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        crate::store::PREFERENCES.submit(move || {
+            let result = crate::store::update("skipper_pins", |old| {
+                // A Host may have been added again while the lock was held elsewhere.
+                let hosts = known::load(&path)?;
+                let mut pins: Vec<Pin> = serde_json::from_str(old.unwrap_or("[]"))?;
+                pins.retain(|(id, _)| id.as_deref().is_none_or(|id| hosts.find(id).is_some()));
+                Ok(Some(serde_json::to_string(&pins)?))
+            });
+            let _ = tx.send(result);
+        });
+        cx.spawn(async move |this, cx| {
+            let result = rx.await;
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => view.error = Some(e.to_string()),
+                    Err(e) => view.error = Some(e.to_string()),
+                }
+                // Another pin edit can finish before this callback.
+                if let Some(text) = crate::store::get("skipper_pins")
+                    && let Ok(pins) = serde_json::from_str(&text)
+                {
+                    view.hosts.skippers.pins = pins;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Reads the file again now, after a change this window made.
     pub fn hosts_reload(&mut self, cx: &mut Context<Self>) {
-        self.hosts.stamp = None;
-        self.hosts_read(false, cx);
+        // Settings callers use the new entry immediately, before returning.
+        if let Some(snapshot) = Snapshot::read(&self.hosts.file, false, None) {
+            self.apply_hosts(snapshot, cx);
+            self.prune_pins();
+        }
     }
 
     /// Notes how the last check or connection of a Host went.
@@ -405,16 +505,34 @@ impl Workspace {
             .collect()
     }
 
-    fn remember_hosts(&mut self) {
+    fn remember_hosts(&mut self, cx: &mut Context<Self>) {
         if self.hosts.restore_remote_only {
             return;
         }
         let path = self.hosts.file.with_file_name("connected-hosts.json");
         let bytes = serde_json::to_vec(&self.endpoints()).unwrap();
-        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-        if let Err(e) = std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, path)) {
-            self.hosts.error = Some(e.to_string());
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        if !crate::store::DOCUMENTS.submit(move || {
+            let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+            if let Err(e) = std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, path)) {
+                let _ = std::fs::remove_file(&tmp);
+                if tx.send(e.to_string()).is_err() {
+                    eprintln!("skiff-gpui: save connected Hosts: {e}");
+                }
+            }
+        }) {
+            self.hosts.error = Some(std::io::Error::from(std::io::ErrorKind::BrokenPipe).to_string());
+            return;
         }
+        cx.spawn(async move |this, cx| {
+            if let Ok(error) = rx.await {
+                let _ = this.update(cx, |view, cx| {
+                    view.hosts.error = Some(error);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     /// All live trees contribute to the two top bar counts, even when folded.
@@ -486,7 +604,7 @@ impl Workspace {
         self.hosts.parked.remove(&id);
         self.hosts.folded.remove(&id);
         self.hosts.visits.retain(|v| *v != id);
-        self.remember_hosts();
+        self.remember_hosts(cx);
         cx.notify();
     }
 
@@ -628,15 +746,20 @@ impl Workspace {
         let owner = peek::owner_id();
         let (lines, said) = async_channel::unbounded::<String>();
         let (socket, inventory, mode) = self.hosts.local.clone();
-        // Re-read the pin for each try, including a retry before the file watcher ticks.
-        let host = to
-            .as_deref()
-            .and_then(|id| known::load(&self.hosts.file).ok()?.find(id).cloned());
-        self.hosts.attempts.get_mut(&to).unwrap().tried = host.clone();
         let known_socket = to.as_deref().and_then(|id| self.hosts.memo(id).socket);
         let (options, file) = (self.hosts.options(), self.hosts.file());
         let tried = self.rt.spawn(async move {
-            match (to, host) {
+            // Re-read the pin on every retry, even before the next poll.
+            let host = if let Some(id) = to.clone() {
+                let path = file.clone();
+                tokio::task::spawn_blocking(move || known::load(&path).ok()?.find(&id).cloned())
+                    .await
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
+            let result = match (to, host.clone()) {
                 (None, _) => daemon::connect(socket, inventory, mode == Mode::Live, owner)
                     .await
                     .map(|(connection, updates)| link::Reached {
@@ -658,7 +781,8 @@ impl Workspace {
                     message: i18n::tr("gpui.hostGone").into(),
                     received: None,
                 }),
-            }
+            };
+            (host, result)
         });
         if let Some(a) = self.hosts.attempts.values_mut().find(|a| a.n == n) {
             a.task = Some(tried.abort_handle());
@@ -680,15 +804,45 @@ impl Workspace {
         })
         .detach();
         cx.spawn(async move |this, cx| {
-            let result = match tried.await {
+            let (host, result) = match tried.await {
                 Ok(result) => result,
-                Err(e) => Err(link::Failure {
-                    message: e.to_string(),
-                    received: None,
-                }),
+                Err(e) => (
+                    None,
+                    Err(link::Failure {
+                        message: e.to_string(),
+                        received: None,
+                    }),
+                ),
+            };
+            // Recheck the pin after connecting. A poll or Settings edit
+            // during this read requires a fresh snapshot before acceptance.
+            let snapshot = if result.is_ok() {
+                loop {
+                    let Ok(Some((path, reload))) = this.update(cx, |view, _| {
+                        view.hosts.attempts.values().find(|a| a.n == n)?;
+                        Some((view.hosts.file(), view.hosts.reload))
+                    }) else {
+                        return;
+                    };
+                    let snapshot = cx
+                        .background_executor()
+                        .spawn(async move { Snapshot::read(&path, false, None) })
+                        .await;
+                    let Ok(current) = this.update(cx, |view, _| view.hosts.reload) else {
+                        return;
+                    };
+                    if current == reload {
+                        break snapshot;
+                    }
+                }
+            } else {
+                None
             };
             let _ = this.update(cx, |view, cx| {
-                view.host_tried(n, result, cx);
+                if let Some(a) = view.hosts.attempts.values_mut().find(|a| a.n == n) {
+                    a.tried = host;
+                }
+                view.host_tried(n, result, snapshot, cx);
                 cx.notify();
             });
         })
@@ -701,6 +855,7 @@ impl Workspace {
         &mut self,
         n: u64,
         result: Result<link::Reached, link::Failure>,
+        snapshot: Option<Snapshot>,
         cx: &mut Context<Self>,
     ) {
         let Some(a) = self.hosts.attempts.values_mut().find(|a| a.n == n) else {
@@ -717,11 +872,10 @@ impl Workspace {
                 });
             }
             if let Some(id) = &to {
-                let pin = known::load(&self.hosts.file)
-                    .ok()
-                    .and_then(|file| file.find(id)?.host_id.clone());
+                let pin = snapshot.as_ref()
+                    .and_then(|s| s.file.as_ref().ok()?.find(id)?.host_id.as_deref());
                 if pin.is_none()
-                    || pin.as_deref() != reached.connection.identity.as_ref().map(|h| h.as_str())
+                    || pin != reached.connection.identity.as_ref().map(|h| h.as_str())
                 {
                     return Err(link::Failure {
                         message: i18n::tr("gpui.identityChanged").into(),
@@ -753,6 +907,11 @@ impl Workspace {
                         m.ok = Some(true);
                         m.socket = socket.or(m.socket.take());
                     });
+                }
+                self.hosts.attempts.remove(&to);
+                if let Some(snapshot) = snapshot {
+                    self.apply_hosts(snapshot, cx);
+                    self.prune_polled_pins(cx);
                 }
                 self.host_connected(to, n, reached, cx);
             }
@@ -790,8 +949,6 @@ impl Workspace {
         reached: link::Reached,
         cx: &mut Context<Self>,
     ) {
-        self.hosts.attempts.remove(&to);
-        self.hosts_reload(cx);
         let link::Reached {
             mut connection,
             updates,
@@ -854,7 +1011,7 @@ impl Workspace {
         if to.is_some() && std::mem::take(&mut self.hosts.restore_remote_only) {
             self.host_disconnect(None, cx);
         } else {
-            self.remember_hosts();
+            self.remember_hosts(cx);
         }
         cx.notify();
     }

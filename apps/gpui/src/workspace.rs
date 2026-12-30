@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use tokio::sync::oneshot;
 
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, AppContext, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Window,
     base::{Button, Checkbox, CheckboxIndicator, CheckboxState},
     div,
@@ -72,6 +72,8 @@ pub struct Doc {
     /// The last save failed with this error. The next change tries again.
     pub failed: Option<String>,
     pending: Option<oneshot::Receiver<Receipt>>,
+    // A read can apply only to the document and save generation that started it.
+    poll: std::rc::Rc<()>,
 }
 
 /// The New and Edit dialog: the fleets and project folders that are checked.
@@ -123,17 +125,21 @@ pub fn name_of(path: &Path) -> String {
 
 /// Skiff's own workspace folder, beside its config. New workspaces go here.
 pub fn own_dir() -> Result<PathBuf, String> {
-    let dir = skiff_core::config::config_path()
-        .parent()
-        .map(|d| d.join("workspaces"))
-        .ok_or(i18n::tr("gpui.noConfig"))?;
+    let dir = workspace_dir()?;
     std::fs::create_dir_all(&dir).map_err(|e| i18n::fill(i18n::tr("gpui.createFolder"), &[("path", &dir.display().to_string()), ("e", &e.to_string())]))?;
     Ok(dir)
 }
 
+fn workspace_dir() -> Result<PathBuf, String> {
+    skiff_core::config::config_path()
+        .parent()
+        .map(|d| d.join("workspaces"))
+        .ok_or_else(|| i18n::tr("gpui.noConfig").to_owned())
+}
+
 /// The workspace files in Skiff's own folder, by name.
 pub fn list() -> Vec<PathBuf> {
-    let Ok(dir) = own_dir() else {
+    let Ok(dir) = workspace_dir() else {
         return Vec::new();
     };
     let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
@@ -352,7 +358,6 @@ struct Receipt {
 // Each snapshot follows the previous save, even after the view closes.
 // A failed write never advances the expected revision.
 fn enqueue(
-    rt: &tokio::runtime::Handle,
     path: PathBuf,
     profile: Profile,
     revision: Option<String>,
@@ -360,32 +365,130 @@ fn enqueue(
     old: Option<PathBuf>,
 ) -> oneshot::Receiver<Receipt> {
     let (tx, rx) = oneshot::channel();
-    rt.spawn(async move {
+    if !crate::store::DOCUMENTS.submit(move || {
         let revision = match previous {
-            Some(prior) => match prior.await {
+            Some(prior) => match prior.blocking_recv() {
                 Ok(saved) => saved.revision,
                 Err(_) => return,
             },
             None => revision,
         };
-        let result = tokio::task::spawn_blocking(move || {
-            match write(&path, &profile, revision.as_deref(), old.as_deref()) {
-                Ok(rev) => Receipt {
-                    revision: Some(rev),
-                    error: None,
-                },
-                Err(e) => Receipt {
-                    revision,
-                    error: Some(e),
-                },
-            }
-        })
-        .await;
-        if let Ok(saved) = result {
-            let _ = tx.send(saved);
+        let saved = match write(&path, &profile, revision.as_deref(), old.as_deref()) {
+            Ok(rev) => Receipt {
+                revision: Some(rev),
+                error: None,
+            },
+            Err(e) => Receipt {
+                revision,
+                error: Some(e),
+            },
+        };
+        if let Err(saved) = tx.send(saved)
+            && let Some(error) = saved.error
+        {
+            eprintln!("skiff-gpui: {error}");
         }
-    });
+    }) {
+        eprintln!("skiff-gpui: workspace writer unavailable");
+    }
     rx
+}
+
+enum Disk {
+    Missing,
+    Unchanged,
+    Changed(Profile, String),
+    Invalid,
+}
+
+fn inspect(path: &Path, expected: Option<&str>) -> Disk {
+    let Ok(bytes) = std::fs::read(path) else {
+        return Disk::Missing;
+    };
+    let rev = revision(&bytes);
+    if expected == Some(&rev) {
+        return Disk::Unchanged;
+    }
+    match parse(&String::from_utf8_lossy(&bytes)) {
+        Ok(profile) => Disk::Changed(profile, rev),
+        Err(_) => Disk::Invalid,
+    }
+}
+
+pub(crate) fn watch(cx: &mut Context<Workspace>) {
+    // The native menu asks for this list during render, even with no document open.
+    cx.spawn(async move |this, cx| {
+        loop {
+            let (files, recent_changed) = cx
+                .background_executor()
+                .spawn(async { (list(), crate::store::refresh()) })
+                .await;
+            if this
+                .update(cx, |view, cx| {
+                    if recent_changed || files != view.workspace_files {
+                        view.workspace_files = files;
+                        cx.notify();
+                    }
+                })
+                .is_err()
+            {
+                break;
+            }
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(2))
+                .await;
+        }
+    })
+    .detach();
+    cx.spawn(async move |this, cx| {
+        loop {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(2))
+                .await;
+            let Ok(request) = this.update(cx, |view, cx| {
+                if view.renaming_workspace() {
+                    return None;
+                }
+                let completed = view.collect_save();
+                if completed {
+                    cx.notify();
+                }
+                let d = view.workspace.as_ref()?;
+                // Leave a failed save marked until the next poll or edit.
+                if d.pending.is_some() || (completed && d.failed.is_some()) {
+                    return None;
+                }
+                let expected = if d.missing { None } else { d.revision.clone() };
+                Some((d.poll.clone(), d.path.clone(), expected))
+            }) else {
+                break;
+            };
+            let Some((poll, path, expected)) = request else {
+                continue;
+            };
+            let disk = cx
+                .background_executor()
+                .spawn(async move { inspect(&path, expected.as_deref()) })
+                .await;
+            if this
+                .update(cx, |view, cx| {
+                    // A save, rename, Host switch or reopen can supersede this read.
+                    if view
+                        .workspace
+                        .as_ref()
+                        .is_some_and(|d| std::rc::Rc::ptr_eq(&poll, &d.poll))
+                        && view.apply_disk(disk)
+                    {
+                        cx.notify();
+                    }
+                })
+                .is_err()
+            {
+                break;
+            }
+        }
+    })
+    .detach();
 }
 
 impl Workspace {
@@ -451,8 +554,8 @@ impl Workspace {
         if d.missing || d.profile == d.written && d.failed.is_none() {
             return;
         }
+        d.poll = Default::default();
         d.pending = Some(enqueue(
-            &self.rt,
             d.path.clone(),
             d.profile.clone(),
             d.revision.clone(),
@@ -463,24 +566,20 @@ impl Workspace {
     }
 
     fn workspace_edit(&mut self, change: impl FnOnce(&mut Profile)) {
-        self.check_disk();
+        self.collect_save();
         if let Some(d) = &mut self.workspace {
             change(&mut d.profile);
             self.workspace_save();
         }
     }
 
-    /// Reads the file again when something else changed it. Gone or
-    /// unreadable: the mark says so, and changes wait.
-    pub fn check_disk(&mut self) {
-        if self.renaming_workspace() {
-            return;
-        }
-        let Some(d) = &mut self.workspace else { return };
+    /// Only consume a ready receipt. The writer validates edits under the lock.
+    fn collect_save(&mut self) -> bool {
+        let Some(d) = &mut self.workspace else { return false };
         if let Some(pending) = &mut d.pending {
             let saved = match pending.try_recv() {
                 Ok(saved) => saved,
-                Err(oneshot::error::TryRecvError::Empty) => return,
+                Err(oneshot::error::TryRecvError::Empty) => return false,
                 Err(e) => Receipt {
                     revision: d.revision.clone(),
                     error: Some(e.to_string()),
@@ -500,33 +599,37 @@ impl Workspace {
                 }
                 if !e.starts_with("conflict:") {
                     d.failed = Some(e);
-                    return;
+                    return true;
                 }
             }
             d.failed = None;
+            return true;
         }
-        let Ok(Some(now)) = current_revision(&d.path) else {
-            d.missing = true;
-            return;
-        };
-        if d.revision.as_deref() == Some(now.as_str()) && !d.missing {
-            if d.failed.is_some() {
-                self.workspace_save();
+        false
+    }
+
+    fn apply_disk(&mut self, disk: Disk) -> bool {
+        let Some(d) = &mut self.workspace else { return false };
+        let (profile, rev) = match disk {
+            Disk::Missing => return !std::mem::replace(&mut d.missing, true),
+            Disk::Invalid => return false,
+            Disk::Unchanged => {
+                if d.failed.is_some() {
+                    self.workspace_save();
+                }
+                return false;
             }
-            return;
-        }
-        let Ok((profile, rev)) = read(&d.path) else {
-            return;
+            Disk::Changed(profile, rev) => (profile, rev),
         };
-        // What this client changed and did not write yet is lost only when
-        // the file holds another change of the same list. A fold or a pick
-        // made here since the last write lands again at the next frame.
+        // The file wins a revision conflict. Never retry against its new
+        // revision with a snapshot from before the conflict.
         d.profile = profile.clone();
         d.written = profile;
         d.revision = Some(rev);
         d.missing = false;
         d.failed = None;
         self.workspace_view();
+        true
     }
 
     /// The file was gone: write the workspace to it again.
@@ -687,23 +790,55 @@ impl Workspace {
         }
     }
 
-    /// Opens a workspace file. A file that cannot be read leaves the view as it is.
-    pub fn open_workspace(&mut self, path: &Path) {
-        if self.workspace.as_ref().is_none_or(|d| d.path != path) {
-            self.load_workspace(path, false);
-        }
+    /// The first local inventory supplies the projects for the saved view.
+    /// An explicit open or close drops the task before it can replace a new choice.
+    pub(crate) fn restore_workspace(&mut self, needs_pick: bool, cx: &mut Context<Self>) {
+        self.workspace_restored = true;
+        let route = self.hosts.generation;
+        let fallback = self.selected_project.clone();
+        let task = cx.background_spawn(async {
+            let path = PathBuf::from(crate::store::get("workspace")?);
+            let result = read(&path);
+            Some((path, result))
+        });
+        self.workspace_restore = Some(cx.spawn(async move |this, cx| {
+            let Some((path, result)) = task.await else {
+                return;
+            };
+            let _ = this.update(cx, |view, cx| {
+                view.with_host(route, |view| {
+                    let pick = needs_pick && view.selected_project == fallback;
+                    view.apply_workspace(&path, result, true, pick);
+                    cx.notify();
+                });
+            });
+        }));
     }
 
-    pub(crate) fn load_workspace(&mut self, path: &Path, restoring: bool) {
+    pub fn open_workspace(&mut self, path: &Path) {
         if self.local_only(i18n::tr("workspace.headList")) {
             return;
         }
-        match read(path) {
+        self.workspace_restore = None;
+        self.workspace_restored = true;
+        if self.workspace.as_ref().is_none_or(|d| d.path != path) {
+            self.apply_workspace(path, read(path), false, true);
+        }
+    }
+
+    fn apply_workspace(
+        &mut self,
+        path: &Path,
+        result: Result<(Profile, String), String>,
+        restoring: bool,
+        pick: bool,
+    ) {
+        match result {
             Err(e) => {
                 let key = if restoring { "workspace.cannotOpenStart" } else { "workspace.cannotOpen" };
                 let message = i18n::arg(key, "error", &e);
                 if restoring {
-                    crate::store::set("workspace", None);
+                    crate::store::queue("workspace".into(), None);
                 }
                 self.failed_recent = crate::store::lines("workspaces_recent")
                     .unwrap_or_default()
@@ -721,17 +856,14 @@ impl Workspace {
                     missing: false,
                     failed: None,
                     pending: None,
+                    poll: Default::default(),
                 });
                 self.reset_workspace_scope();
-                self.workspace_fresh = !restoring;
+                self.workspace_fresh = pick;
                 self.workspace_view();
-                crate::store::set("workspace", Some(&path.display().to_string()));
-                let mut recent = crate::store::lines("workspaces_recent").unwrap_or_default();
                 let own = path.display().to_string();
-                recent.retain(|r| *r != own);
-                recent.insert(0, own);
-                recent.truncate(8);
-                crate::store::set("workspaces_recent", Some(&recent.join("\n")));
+                crate::store::queue("workspace".into(), Some(own.clone()));
+                crate::store::recent(own, true);
             }
         }
     }
@@ -741,21 +873,22 @@ impl Workspace {
             && forget
             && self.error.as_ref() == Some(&message)
         {
-            let mut recent = crate::store::lines("workspaces_recent").unwrap_or_default();
-            recent.retain(|r| *r != path);
-            crate::store::set("workspaces_recent", Some(&recent.join("\n")));
+            crate::store::recent(path, false);
         }
         self.error = None;
     }
 
     /// Show all projects: the workspace closes.
     pub fn close_workspace(&mut self) {
+        if !self.remote() && self.workspace_restore.take().is_some() && self.workspace.is_none() {
+            crate::store::queue("workspace".into(), None);
+        }
         if self.workspace.is_none() {
             return;
         }
         self.workspace = None;
         self.reset_workspace_scope();
-        crate::store::set("workspace", None);
+        crate::store::queue("workspace".into(), None);
     }
 
     /// Puts a project or a fleet in the open workspace, or takes it out, and saves it.
@@ -921,16 +1054,17 @@ impl Workspace {
         if self.remote() {
             return Vec::new();
         }
-        let mut files = list();
-        for path in crate::store::lines("workspaces_recent")
-            .unwrap_or_default()
-            .into_iter()
-            .map(PathBuf::from)
-            .chain(self.workspace.iter().map(|d| d.path.clone()))
-        {
+        let mut files = self.workspace_files.clone();
+        for path in crate::store::lines("workspaces_recent").unwrap_or_default() {
+            let path = PathBuf::from(path);
             if !files.contains(&path) {
                 files.push(path);
             }
+        }
+        if let Some(d) = &self.workspace
+            && !files.contains(&d.path)
+        {
+            files.push(d.path.clone());
         }
         files.sort_by_cached_key(|path| name_of(path).to_lowercase());
         files
@@ -1175,11 +1309,14 @@ impl Workspace {
         }
         // A rename follows any queued edits to the source file.
         let (mut profile, revision, previous) = match (&mut self.workspace, e.new) {
-            (Some(d), false) => (d.profile.clone(), d.revision.clone(), d.pending.take()),
+            (Some(d), false) => {
+                d.poll = Default::default();
+                (d.profile.clone(), d.revision.clone(), d.pending.take())
+            }
             _ => (Profile::default(), None, None),
         };
         apply(&mut profile);
-        let completion = enqueue(&self.rt, target.clone(), profile, revision, previous, old.clone());
+        let completion = enqueue(target.clone(), profile, revision, previous, old.clone());
         e.saving = Some(std::rc::Rc::new(Submission {
             target,
             old,
@@ -1191,6 +1328,7 @@ impl Workspace {
         &mut self,
         job: &Submission,
         result: Result<Receipt, oneshot::error::RecvError>,
+        opened: Option<Result<(Profile, String), String>>,
     ) {
         let Some(e) = &mut self.editing else { return };
         if !e
@@ -1221,12 +1359,14 @@ impl Workspace {
         }
         if let Some(old) = &job.old {
             let was = old.display().to_string();
-            let mut recent = crate::store::lines("workspaces_recent").unwrap_or_default();
-            recent.retain(|r| *r != was);
-            crate::store::set("workspaces_recent", Some(&recent.join("\n")));
+            crate::store::recent(was, false);
         }
         self.close_editing();
-        self.open_workspace(&job.target);
+        self.workspace_restore = None;
+        self.workspace_restored = true;
+        if let Some(result) = opened {
+            self.apply_workspace(&job.target, result, false, true);
+        }
     }
 
     /// Select all: every project in no fleet and every fleet, or none of them.
@@ -1541,8 +1681,14 @@ impl Workspace {
             let route = self.hosts.generation;
             cx.spawn(async move |this, cx| {
                 let result = done.await;
+                let opened = if result.as_ref().is_ok_and(|receipt| receipt.error.is_none()) {
+                    let path = job.target.clone();
+                    Some(cx.background_executor().spawn(async move { read(&path) }).await)
+                } else {
+                    None
+                };
                 let _ = this.update(cx, |view, cx| {
-                    view.with_host(route, |view| view.finish_submission(&job, result));
+                    view.with_host(route, |view| view.finish_submission(&job, result, opened));
                     cx.notify();
                 });
             })

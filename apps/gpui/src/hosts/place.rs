@@ -61,7 +61,7 @@ impl Place {
             "maximize": self.maximize,
             "focus": self.focus,
         }).to_string();
-        store::set(&format!("skiff.place.{host}"), Some(&text));
+        store::queue(format!("skiff.place.{host}"), Some(text));
     }
 }
 
@@ -117,7 +117,7 @@ impl Workspace {
             places.wanted = None;
         }
         if places.wanted.is_none() && places.focused.as_deref() != Some(host) {
-            store::set(HOST, Some(host));
+            store::queue(HOST.into(), Some(host.to_owned()));
             places.focused = Some(host.to_owned());
         }
         if previous.is_none_or(|(_, saved)| *saved != place) {

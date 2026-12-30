@@ -248,6 +248,8 @@ pub struct Workspace {
     /// The open workspace, the New and Edit dialog, and whether the last
     /// run's workspace was opened again.
     workspace: Option<workspace::Doc>,
+    workspace_files: Vec<PathBuf>,
+    workspace_restore: Option<gpui::Task<()>>,
     editing: Option<workspace::Editing>,
     workspace_restored: bool,
     /// The failed open message and the recent file it can remove.
@@ -395,33 +397,17 @@ impl Workspace {
             }
         })
         .detach();
-        // The open workspace's file: read again when something else changed it.
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_secs(2))
-                    .await;
-                let alive = this.update(cx, |view, cx| {
-                    if view.workspace.is_some() {
-                        view.check_disk();
-                        cx.notify();
-                    }
-                });
-                if alive.is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
+        workspace::watch(cx);
         Self::listen_host(0, updates, connection.commands.clone(), cx);
         // The status bar's memory reading.
         cx.spawn(async move |this, cx| {
             loop {
+                let Ok(pid) = this.update(cx, |view, _| view.local_daemon_pid()) else {
+                    break;
+                };
+                let now = cx.background_executor().spawn(async move { memory_mb(pid) }).await;
                 let ok = this.update(cx, |view, cx| {
-                    // A remote Host's skiffd is not a process of this computer:
-                    // the reading is this app and this computer's skiffd.
-                    let now = memory_mb(view.local_daemon_pid());
-                    if now != view.memory {
+                    if pid == view.local_daemon_pid() && now != view.memory {
                         view.memory = now;
                         cx.notify();
                     }
@@ -552,6 +538,8 @@ impl Workspace {
             drop_label: Default::default(),
             workspace_pick: None,
             workspace: None,
+            workspace_files: Vec::new(),
+            workspace_restore: None,
             editing: None,
             workspace_restored: false,
             failed_recent: None,
@@ -919,20 +907,17 @@ impl Workspace {
                 }
                 self.projects = mine;
                 self.inventory = theirs;
-                // The last run's workspace opens again, once the projects are known.
-                if !self.remote() && !self.workspace_restored {
-                    self.workspace_restored = true;
-                    if let Some(path) = store::get("workspace").map(PathBuf::from) {
-                        self.load_workspace(&path, true);
-                    }
-                }
-                if self.current_project().is_none() {
+                let needs_pick = self.current_project().is_none();
+                if needs_pick {
                     self.selected_project = self
                         .active_index()
                         .and_then(|i| self.session_place(&self.screens[i].info))
                 // `loadProjects`: the focused session's project, else the first one.
                         .map(|pl| self.projects[pl.project].name.clone())
                         .or_else(|| self.projects.first().map(|p| p.name.clone()));
+                }
+                if !self.remote() && !self.workspace_restored {
+                    self.restore_workspace(needs_pick, cx);
                 }
             }
             Update::Peeked(preview, started) => self.peek_started(preview, started),
@@ -1742,10 +1727,11 @@ fn main() -> anyhow::Result<()> {
         live,
         peek::owner_id(),
     ))?;
+    store::refresh();
     gpui::application()
         .with_assets(icons::Assets)
         .run(move |cx| {
-            store::start_sidebar_writer(cx);
+            store::start_writers(cx);
             let _ = cx
                 .text_system()
                 .add_fonts(FONTS.iter().map(|f| Cow::Borrowed(*f)).collect());

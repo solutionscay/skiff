@@ -514,7 +514,7 @@ impl Workspace {
         kept.sort();
         let text = serde_json::to_string(&kept).unwrap_or_default();
         if self.peek_saved.replace(text.clone()) != text {
-            crate::store::set("peek_tools", (!kept.is_empty()).then_some(text.as_str()));
+            crate::store::queue("peek_tools".into(), (!kept.is_empty()).then_some(text));
         }
     }
 
