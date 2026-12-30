@@ -63,14 +63,14 @@ test("this Mac writes the clipboard; a remote Host only after it is allowed", as
   assert.equal(local.mod.isRemote(), false);
   assert.equal(await local.mod.clipboardWrites(), true);
   assert.equal(local.mod.clipboardAllowed(), true);
-  assert.equal(local.document.title, "Skiff — This computer (thr0w-deb)");
+  assert.equal(local.document.title, "Skiff Classic — This computer (thr0w-deb)");
   assert.equal(local.calls.filter(([c]) => c === "host_clipboard").length, 0);
 
   const remote = hosts({ selected: "h_dev", hosts: [devbox, { ...devbox, id: "h_other", name: "other", destination: "other" }], clipboard: false });
   await remote.mod.loadHosts();
   assert.equal(remote.mod.isRemote(), true);
   assert.equal(remote.mod.hostName(), "devbox");
-  assert.equal(remote.document.title, "Skiff — devbox");
+  assert.equal(remote.document.title, "Skiff Classic — devbox");
   assert.equal(await remote.mod.clipboardWrites(), false);
   assert.equal(remote.mod.clipboardAllowed(), false);
 
