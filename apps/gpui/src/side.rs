@@ -112,7 +112,7 @@ pub const AGENT_KEY: &str = "skiff-agent";
 /// Whose row it is.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Crew {
-    /// The Skiff agent: a 60px row with a 40px face, above the projects.
+    /// The Skiff agent above the projects.
     Admiral,
     /// A fleet's Skipper: a 40px row with a 28px face, under its fleet head.
     Fleet,
@@ -120,11 +120,8 @@ pub enum Crew {
     Project,
 }
 
-const ADMIRAL_HEIGHT: f32 = 60.;
-const ADMIRAL_FACE: f32 = 40.;
-// Reserve the same name line above the work and optional state in both views.
-const ADMIRAL_TEXT: f32 = 50.;
-const ADMIRAL_NAME: f32 = 20.;
+const SKIPPER_HEIGHT: f32 = 80.;
+const SKIPPER_FACE: f32 = 48.;
 const CREW_INSET: f32 = 12.;
 const CREW_GAP: f32 = 10.;
 
@@ -399,7 +396,7 @@ impl Workspace {
         let on_screen = s.is_some_and(|s| self.on_screen(&s.id));
         let waiting = s.is_some_and(|s| s.state == SessionState::Waiting);
         let (height, face, indent, name_size, title_size) = match who {
-            Crew::Admiral => (ADMIRAL_HEIGHT, ADMIRAL_FACE, CREW_INSET, 16., 13.),
+            Crew::Admiral => (SKIPPER_HEIGHT, SKIPPER_FACE, CREW_INSET, 16., 13.),
             Crew::Fleet => (40., 28., CREW_INSET, 14., 13.),
             Crew::Project => (34., 20., 22., 13., 12.),
         };
@@ -415,6 +412,7 @@ impl Workspace {
                 .map_or("other", |a| icons::agent_id_kind(&a.id, &a.command)),
         };
         let title = match s {
+            _ if who == Crew::Admiral => self.skipper_work(s, "grand", false),
             Some(s) => scope
                 .and_then(|scope| self.ledger_work_title(scope))
                 .unwrap_or_else(|| Self::work_title(s)),
@@ -515,24 +513,11 @@ impl Workspace {
             .child(self.face_as(scope, face, Life::of_session(s.map(|s| s.state))))
             .map(|row| {
                 if who == Crew::Admiral {
-                    row.child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .h(px(ADMIRAL_TEXT))
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.))
-                                    .child(name.min_w_0().truncate().line_height(px(ADMIRAL_NAME)))
-                                    .child(icon),
-                            )
-                            .child(title.line_height(px(18.))),
-                    )
+                    row.child(Self::skipper_text(
+                        Self::skipper_heading(name).child(icon),
+                        title,
+                        self.state_word(s, "grand"),
+                    ))
                 } else {
                     row.child(icon).child(name.flex_none()).child(title.flex_1())
                 }
@@ -559,7 +544,12 @@ impl Workspace {
                     }),
             )
             .children(needs)
-            .children(s.and_then(|s| self.state_mark(s)))
+            // Admiral's state line already shows the mark except for exit failures.
+            .children(s.filter(|s| {
+                who != Crew::Admiral
+                    || s.agent_exit.is_some_and(|code| code != 0)
+                    || (s.state == SessionState::Done && s.exit_code.is_some_and(|code| code != 0))
+            }).and_then(|s| self.state_mark(s)))
             .on_mouse_down(
                 gpui::MouseButton::Right,
                 cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
@@ -775,7 +765,73 @@ impl Workspace {
         }
     }
 
-    /// Admiral keeps its tree dimensions. Other Skippers have an 80px row and a 48px face.
+    fn skipper_work(&self, s: Option<&SessionInfo>, owner: &str, pinned: bool) -> String {
+        // Admiral owns the grand rows. A program message comes after open work.
+        match s {
+            None if pinned => String::new(),
+            None => self.start_line(),
+            Some(s) => {
+                let msg = s
+                    .program_status
+                    .as_ref()
+                    .and_then(|p| p.msg.as_deref())
+                    .map(str::trim)
+                    .filter(|m| !m.is_empty())
+                    .map(str::to_owned);
+                let title = Some(Self::work_title(s)).filter(|x| !x.is_empty());
+                self.ledger_work_title(owner)
+                    .filter(|x| !x.is_empty())
+                    .or(msg)
+                    .or(title)
+                    .unwrap_or_else(|| Self::agent_name(s))
+            }
+        }
+    }
+
+    fn skipper_heading(name: Div) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .min_w_0()
+            .child(name.min_w_0().truncate().line_height(px(21.)))
+    }
+
+    // Keep the work slot even for an offline pin so names and states stay aligned.
+    fn skipper_text(
+        heading: Div,
+        work: Div,
+        (word, mark, color, strong): (String, Option<&'static str>, u32, bool),
+    ) -> Div {
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(1.))
+            .child(heading.h(px(21.)))
+            .child(work.h(px(18.)).line_height(px(18.)))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .text_size(px(12.))
+                    .h(px(16.))
+                    .line_height(px(16.))
+                    .text_color(rgb(color))
+                    .when(strong, |d| d.font_weight(FontWeight::MEDIUM))
+                    .children(mark.map(|m| {
+                        svg()
+                            .path(icons::path(m))
+                            .size(px(12.))
+                            .flex_none()
+                            .text_color(rgb(color))
+                    }))
+                    .child(word),
+            )
+    }
+
     fn skipper_row(
         &self,
         pin: skippers::Pin,
@@ -815,39 +871,16 @@ impl Workspace {
                 .admiral_choice()
                 .map_or("other", |a| icons::agent_id_kind(&a.id, &a.command)),
         };
-        // Admiral owns the grand rows. A program message comes after open work.
-        let latest = match s {
-            None if pinned => String::new(),
-            None => self.start_line(),
-            Some(s) => {
-                let msg = s
-                    .program_status
-                    .as_ref()
-                    .and_then(|p| p.msg.as_deref())
-                    .map(str::trim)
-                    .filter(|m| !m.is_empty())
-                    .map(str::to_owned);
-                let title = Some(Self::work_title(s)).filter(|x| !x.is_empty());
-                self.ledger_work_title(scope.unwrap_or("grand"))
-                    .filter(|x| !x.is_empty())
-                    .or(msg)
-                    .or(title)
-                    .unwrap_or_else(|| Self::agent_name(s))
-            }
-        };
-        let (word, mark, word_color, strong) = match self.pin_status(&pin) {
+        let latest = self.skipper_work(s, scope.unwrap_or("grand"), pinned);
+        let state = match self.pin_status(&pin) {
             Some(status) => (status.to_owned(), None, t.text_dim, false),
             None => self.state_word(s, scope.unwrap_or("grand")),
         };
-        let (height, face, name_line, work_line, state_line) = if who == Crew::Admiral {
-            (ADMIRAL_HEIGHT, ADMIRAL_FACE, ADMIRAL_NAME, 16., 14.)
-        } else {
-            (80., 48., 21., 18., 16.)
-        };
+        let face = SKIPPER_FACE;
         let row = div()
             .id(SharedString::from(format!("sk:{pin:?}")))
-            .when(focused, |d| self.row_a11y(d, &key, Self::row_label(&name, &latest, &word), None))
-            .h(px(height))
+            .when(focused, |d| self.row_a11y(d, &key, Self::row_label(&name, &latest, &state.0), None))
+            .h(px(SKIPPER_HEIGHT))
             .flex_none()
             .flex()
             .items_center()
@@ -874,82 +907,43 @@ impl Workspace {
                     .font_family("JetBrains Mono").text_size(px(11.)).line_height(px(14.)).text_color(rgb(t.text))
                     .child(number.to_string()))
             })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .when(who == Crew::Admiral, |d| d.h(px(ADMIRAL_TEXT)))
-                    .when(who != Crew::Admiral, |d| d.gap(px(1.)))
-                    .child(
+            .child(Self::skipper_text(
+                Self::skipper_heading(
+                    div()
+                        .text_size(px(16.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(t.text))
+                        .child(name),
+                )
+                .when(s.is_some() || !pinned, |d| d.child(
+                    svg()
+                        .path(icons::path(kind))
+                        .size(px(14.))
+                        .flex_none()
+                        .text_color(rgb(t.ink(icons::agent_color(kind)))),
+                ))
+                .when(who == Crew::Fleet, |d| {
+                    d.child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(16.))
-                                    .line_height(px(name_line))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(t.text))
-                                    .child(name),
-                            )
-                            .when(s.is_some() || !pinned, |d| d.child(
-                                svg()
-                                    .path(icons::path(kind))
-                                    .size(px(14.))
-                                    .flex_none()
-                                    .text_color(rgb(t.ink(icons::agent_color(kind)))),
-                            ))
-                            .when(who == Crew::Fleet, |d| {
-                                d.child(
-                                    div()
-                                        .flex_none()
-                                        .text_size(px(11.))
-                                        .text_color(rgb(t.text_dim))
-                                        .child(i18n::tr("mission.fleet")),
-                                )
-                            })
-                            .children(host.map(|label| {
-                                div().flex().flex_1().min_w(px(12.)).items_center().justify_end().gap(px(4.))
-                                    .text_size(px(11.)).text_color(rgb(t.text_dim))
-                                    .child(svg().path(icons::path(if pin.0.is_some() { "host-remote" } else { "host" })).size(px(12.)).flex_none())
-                                    .child(div().min_w_0().truncate().child(label))
-                            })),
+                            .flex_none()
+                            .text_size(px(11.))
+                            .text_color(rgb(t.text_dim))
+                            .child(i18n::tr("mission.fleet")),
                     )
-                    .when(!latest.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .truncate()
-                                .text_size(px(13.))
-                                .line_height(px(work_line))
-                                .text_color(rgb(if current { t.text_2 } else { t.text_3 }))
-                                .child(latest),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.))
-                            .text_size(px(12.))
-                            .line_height(px(state_line))
-                            .text_color(rgb(word_color))
-                            .when(strong, |d| d.font_weight(FontWeight::MEDIUM))
-                            .children(mark.map(|m| {
-                                svg()
-                                    .path(icons::path(m))
-                                    .size(px(12.))
-                                    .flex_none()
-                                    .text_color(rgb(word_color))
-                            }))
-                            .child(word),
-                    ),
-            )
+                })
+                .children(host.map(|label| {
+                    div().flex().flex_1().min_w(px(12.)).items_center().justify_end().gap(px(4.))
+                        .text_size(px(11.)).text_color(rgb(t.text_dim))
+                        .child(svg().path(icons::path(if pin.0.is_some() { "host-remote" } else { "host" })).size(px(12.)).flex_none())
+                        .child(div().min_w_0().truncate().child(label))
+                })),
+                div()
+                    .truncate()
+                    .text_size(px(13.))
+                    .text_color(rgb(if current { t.text_2 } else { t.text_3 }))
+                    .child(latest),
+                state,
+            ))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open_skipper_row(&pin, cx);
                 window.focus(&this.focus, cx);
