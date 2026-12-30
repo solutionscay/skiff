@@ -1294,8 +1294,7 @@ impl Workspace {
     pub fn place(&self, cwd: &Path) -> Option<Place> {
         let mut best: Option<(usize, Place)> = None;
         for (pi, p) in self.projects.iter().enumerate() {
-            let worktrees = worktrees(p);
-            for (wi, w) in worktrees.iter().enumerate() {
+            for (wi, w) in p.worktrees.iter().enumerate() {
                 if cwd.starts_with(&w.path) {
                     let len = w.path.as_os_str().len();
                     if best.is_none_or(|(l, _)| len > l) {
@@ -1318,16 +1317,24 @@ impl Workspace {
     }
 
     pub fn group_place(&self, g: &Group) -> Option<Place> {
+        self.group_place_with(g, || {
+            g.layout
+                .sessions()
+                .iter()
+                .filter_map(|id| self.find(id))
+                .find_map(|i| self.session_place(&self.screens[i].info))
+        })
+    }
+
+    fn group_place_with(
+        &self,
+        g: &Group,
+        first_member: impl FnOnce() -> Option<Place>,
+    ) -> Option<Place> {
         g.cwd
             .as_deref()
             .and_then(|c| self.place(Path::new(c)))
-            .or_else(|| {
-                g.layout
-                    .sessions()
-                    .iter()
-                    .filter_map(|id| self.find(id))
-                    .find_map(|i| self.session_place(&self.screens[i].info))
-            })
+            .or_else(first_member)
     }
 
     /// The project color, readable on the surfaces.

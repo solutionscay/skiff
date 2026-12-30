@@ -4,12 +4,14 @@
 use crate::i18n;
 use gpui::{prelude::*, *};
 use skiff_core::{
-    group::Group,
+    group::Layout,
     project::{Project, ProjectKind, Worktree},
     session::{SessionInfo, SessionState},
 };
 
-use crate::{Keys, Workspace, icons, side::Crew, worktrees};
+use std::collections::HashMap;
+
+use crate::{Keys, Place, Workspace, icons, side::Crew};
 
 /// Child rows (worktree, group, session) are 26px; project rows 40px.
 const ROW: f32 = 26.;
@@ -42,7 +44,132 @@ pub fn bare_worktree(p: &Project) -> bool {
     w.is_main && usual && !w.locked && !w.prunable
 }
 
+struct GroupRows {
+    index: usize,
+    members: Vec<usize>,
+}
+
+#[derive(Default)]
+struct Children {
+    groups: Vec<GroupRows>,
+    sessions: Vec<usize>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Counts {
+    waiting: usize,
+    working: usize,
+    unread: usize,
+}
+
+impl Counts {
+    fn add(&mut self, s: &SessionInfo) {
+        match s.state {
+            SessionState::Waiting => self.waiting += 1,
+            SessionState::Working => self.working += 1,
+            SessionState::Idle if s.unread => self.unread += 1,
+            _ => {}
+        }
+    }
+}
+
+/// Built once for the current Host. Only occupied worktrees need a bucket.
+#[derive(Default)]
+struct TreePlacement<'a> {
+    worktrees: HashMap<(usize, usize), Children>,
+    other: Children,
+    outside: Vec<(usize, &'a str)>,
+    skippers: HashMap<&'a str, usize>,
+    counts: HashMap<usize, Counts>,
+}
+
+impl TreePlacement<'_> {
+    fn children(&mut self, place: Option<Place>) -> &mut Children {
+        match place {
+            Some(p) => self.worktrees.entry((p.project, p.worktree)).or_default(),
+            None => &mut self.other,
+        }
+    }
+}
+
+fn visit_panes(layout: &Layout, visit: &mut impl FnMut(&str)) {
+    match layout {
+        Layout::Pane { session } => visit(session),
+        Layout::Split { a, b, .. } => {
+            visit_panes(a, visit);
+            visit_panes(b, visit);
+        }
+    }
+}
+
 impl Workspace {
+    fn tree_placement(&self, admiral_row: bool) -> TreePlacement<'_> {
+        let mut tree = TreePlacement::default();
+        let mut ids = HashMap::new();
+        let mut places = Vec::with_capacity(self.screens.len());
+        for (i, screen) in self.screens.iter().enumerate() {
+            let s = &screen.info;
+            if !self.connection.groups.is_empty() {
+                ids.entry(s.id.as_str()).or_insert((i, false));
+            }
+            if let Some(scope) = Self::skipper_scope(s) {
+                tree.skippers.entry(scope).or_insert(i);
+            }
+            let place = self.session_place(s);
+            if let Some(p) = place {
+                tree.counts.entry(p.project).or_default().add(s);
+            }
+            places.push(place);
+        }
+
+        for (index, g) in self.connection.groups.iter().enumerate() {
+            let mut members = Vec::new();
+            let mut slot = false;
+            visit_panes(&g.layout, &mut |id| {
+                if let Some((i, grouped)) = ids.get_mut(id) {
+                    *grouped = true;
+                    members.push(*i);
+                } else if skiff_core::group::is_slot(id) {
+                    slot = true;
+                }
+            });
+            if members.is_empty() && !slot {
+                continue;
+            }
+            let place = self.group_place_with(g, || members.iter().find_map(|&i| places[i]));
+            tree.children(place).groups.push(GroupRows { index, members });
+        }
+
+        for (i, place) in places.into_iter().enumerate() {
+            let s = &self.screens[i].info;
+            let own = self.has_own_row(s);
+            // Crew use their scope. Ordinary sessions use their worktree, even in groups.
+            let outside = if own {
+                self.outside_workspace(s)
+            } else {
+                place.and_then(|p| {
+                    let project = &self.projects[p.project];
+                    (!self.shows(project)).then_some(project.name.as_str())
+                })
+            };
+            if let Some(name) = outside {
+                tree.outside.push((i, name));
+            }
+            if ids.get(s.id.as_str()).is_some_and(|&(_, grouped)| grouped) {
+                continue;
+            }
+            if !own || (place.is_none() && !admiral_row && s.coordinator) {
+                tree.children(place).sessions.push(i);
+            }
+        }
+        for children in tree.worktrees.values_mut().chain([&mut tree.other]) {
+            if children.sessions.len() > 1 {
+                self.by_start(&mut children.sessions);
+            }
+        }
+        tree
+    }
+
     /// The row with the keys shows a line above and below it, after keyboard use.
     pub fn ringed(&self, key: &str) -> bool {
         self.kbd && self.keys == Keys::Tree && self.current.as_deref() == Some(key)
@@ -53,7 +180,11 @@ impl Workspace {
         self.active.as_deref() == Some(id)
             && self
                 .shown_group()
-                .is_none_or(|g| g.layout.sessions().iter().any(|s| s == id))
+                .is_none_or(|g| {
+                    let mut found = false;
+                    visit_panes(&g.layout, &mut |session| found |= session == id);
+                    found
+                })
     }
 
     /// `byStart`: sessions in the order they started.
@@ -153,35 +284,13 @@ impl Workspace {
                     cx.notify();
                 }
             }));
-        // Where each session and group sits.
-        let mut placed_groups: Vec<(usize, usize, &Group)> = Vec::new();
-        let mut other_groups: Vec<&Group> = Vec::new();
-        for g in &self.connection.groups {
-            if g.layout
-                .sessions()
-                .iter()
-                .all(|id| self.find(id).is_none() && !skiff_core::group::is_slot(id))
-            {
-                continue;
-            }
-            match self.group_place(g) {
-                Some(pl) => placed_groups.push((pl.project, pl.worktree, g)),
-                None => other_groups.push(g),
-            }
-        }
-        let grouped: std::collections::HashSet<String> = self
-            .connection
-            .groups
-            .iter()
-            .flat_map(|g| g.layout.sessions())
-            .collect();
-
         if self.skippers_view {
             list = list.children(self.skipper_rows(cx));
             return list;
         }
         // The Skiff agent: one fixed row above the projects, with or without a session.
         let admiral_row = !self.remote() || self.connection.admiral_folder;
+        let tree = self.tree_placement(admiral_row);
         if admiral_row {
             let admiral = self.admiral();
             let row = self.crew_row(Crew::Admiral, admiral, None, cx);
@@ -205,7 +314,7 @@ impl Workspace {
             // A head holds its projects. A fleet that hides its projects keeps
             // its Skipper and the sessions that need a look.
             let scope = fleet.as_ref().map(|name| format!("fleet:{name}"));
-            let skipper = scope.as_deref().and_then(|s| self.skipper_of(s));
+            let skipper = scope.as_deref().and_then(|s| tree.skippers.get(s).copied());
             let split = fleet
                 .as_deref()
                 .filter(|name| self.fleet_hidden(name))
@@ -287,46 +396,25 @@ impl Workspace {
                 }
                 None => {
                     for pi in projects {
-                        list = list.children(self.project_rows(
-                            pi,
-                            &placed_groups,
-                            &grouped,
-                            window,
-                            cx,
-                        ));
+                        list = list.children(self.project_rows(pi, &tree, window, cx));
                     }
                 }
             }
         }
 
-        let mut outside = false;
-        for (i, screen) in self.screens.iter().enumerate() {
-            if let Some(place) = self.outside_workspace(&screen.info) {
-                if !outside {
-                    list =
-                        list.child(self.head("outside-head", i18n::tr("sidebar.outside"), false, cx));
-                    outside = true;
-                }
+        if !tree.outside.is_empty() {
+            list = list.child(self.head("outside-head", i18n::tr("sidebar.outside"), false, cx));
+            for (i, place) in tree.outside {
                 list = list.child(self.session_at(i, EDGE, Some(place), window, cx));
             }
         }
 
-        // Sessions in no project: the Other section.
-        let mut other: Vec<usize> = (0..self.screens.len())
-            .filter(|&i| {
-                let s = &self.screens[i].info;
-                self.session_place(s).is_none()
-                    && !grouped.contains(&s.id)
-                    && (!admiral_row && s.coordinator || !self.has_own_row(s))
-            })
-            .collect();
-        self.by_start(&mut other);
-        if !other.is_empty() || !other_groups.is_empty() {
+        if !tree.other.sessions.is_empty() || !tree.other.groups.is_empty() {
             list = list.child(self.head("other-head", i18n::tr("sidebar.other"), false, cx));
-            for g in other_groups {
-                list = list.children(self.group_rows(g, EDGE, window, cx));
+            for group in &tree.other.groups {
+                list = list.children(self.group_rows(group, EDGE, window, cx));
             }
-            for i in other {
+            for i in tree.other.sessions {
                 list = list.child(self.session_row(i, EDGE, window, cx));
             }
         }
@@ -416,8 +504,7 @@ impl Workspace {
     fn project_rows(
         &self,
         pi: usize,
-        placed_groups: &[(usize, usize, &Group)],
-        grouped: &std::collections::HashSet<String>,
+        tree: &TreePlacement<'_>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -428,29 +515,14 @@ impl Workspace {
         let current = self.current.as_deref() == Some(&key);
         let pc = self.project_color(Some(p));
         let bare = bare_worktree(p);
-        let wts = worktrees(p);
-        let sessions_in = |wi: usize| -> Vec<usize> {
-            let mut list: Vec<usize> = (0..self.screens.len())
-                .filter(|&i| {
-                    let s = &self.screens[i].info;
-                    !grouped.contains(&s.id)
-                        && !self.has_own_row(s)
-                        && self
-                            .session_place(s)
-                            .is_some_and(|pl| pl.project == pi && pl.worktree == wi)
-                })
-                .collect();
-            self.by_start(&mut list);
-            list
-        };
-        let skipper = self.skipper_of(&p.name);
+        let wts = &p.worktrees;
+        let skipper = tree.skippers.get(p.name.as_str()).copied();
         let has_children = if p.error.is_some() {
             skipper.is_some()
         } else {
             !bare
             || skipper.is_some()
-            || !sessions_in(0).is_empty()
-            || placed_groups.iter().any(|(gp, ..)| *gp == pi)
+            || tree.worktrees.contains_key(&(pi, 0))
             // A project with one worktree shows its changes under its own row.
             || p.files
             || crate::changes::shows_changes(p)
@@ -548,7 +620,9 @@ impl Workspace {
                     ),
                 )
             })
-            .when(!open, |d| d.child(self.rollup(Some(pi))))
+            .when(!open, |d| {
+                d.child(self.count_badges(tree.counts.get(&pi).copied().unwrap_or_default()))
+            })
             .child(div().w(px(12.)).flex_none().when(has_children, |d| {
                 d.child(
                     svg()
@@ -701,13 +775,11 @@ impl Workspace {
             rows.push(self.crew_row(Crew::Project, Some(i), Some(&p.name), cx));
         }
         for (wi, w) in wts.iter().enumerate() {
+            let children = tree.worktrees.get(&(pi, wi));
             let indent = if bare { IN_PROJECT } else { IN_WORKTREE };
             if !bare {
                 // Nothing under the worktree: no chevron and no fold.
-                let kids = !sessions_in(wi).is_empty()
-                    || placed_groups
-                        .iter()
-                        .any(|(gp, gw, _)| *gp == pi && *gw == wi)
+                let kids = children.is_some()
                     || p.files
                     || crate::changes::shows_changes(p)
                         && self
@@ -719,14 +791,13 @@ impl Workspace {
                     continue;
                 }
             }
-            for (_, _, g) in placed_groups
-                .iter()
-                .filter(|(gp, gw, _)| *gp == pi && *gw == wi)
-            {
-                rows.extend(self.group_rows(g, indent, window, cx));
-            }
-            for i in sessions_in(wi) {
-                rows.push(self.session_row(i, indent, window, cx));
+            if let Some(children) = children {
+                for group in &children.groups {
+                    rows.extend(self.group_rows(group, indent, window, cx));
+                }
+                for &i in &children.sessions {
+                    rows.push(self.session_row(i, indent, window, cx));
+                }
             }
             rows.extend(self.changes_rows(p, w, indent, cx));
             rows.extend(self.files_rows(p, w, indent, cx));
@@ -890,12 +961,13 @@ impl Workspace {
 
     fn group_rows(
         &self,
-        g: &Group,
+        group: &GroupRows,
         indent: f32,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let t = self.tokens;
+        let g = &self.connection.groups[group.index];
         let gid = g.id.clone();
         let menu_gid = g.id.clone();
         let key = format!("group:{gid}");
@@ -904,12 +976,7 @@ impl Workspace {
         let ringed = self.ringed(&key);
         // `groupColor`: one of six, by the group's place in the list.
         const GROUP_COLORS: [u32; 6] = [0x9ec1ff, 0xf28fd0, 0x7ee0cb, 0xe0c07e, 0xff9e7a, 0xc3e88d];
-        let at = self
-            .connection
-            .groups
-            .iter()
-            .position(|o| o.id == g.id)
-            .unwrap_or(0);
+        let at = group.index;
         let gc = t.ink(GROUP_COLORS[at % GROUP_COLORS.len()]);
         let mut rows = vec![
             div()
@@ -976,10 +1043,8 @@ impl Workspace {
                 }))
                 .into_any_element(),
         ];
-        for id in g.layout.sessions() {
-            if let Some(i) = self.find(&id) {
-                rows.push(self.session_row(i, indent + NESTED, window, cx));
-            }
+        for &i in &group.members {
+            rows.push(self.session_row(i, indent + NESTED, window, cx));
         }
         rows
     }
@@ -1187,23 +1252,19 @@ impl Workspace {
         })
     }
 
-    /// A folded project's waiting, working and unread counts.
     pub fn rollup(&self, pi: Option<usize>) -> AnyElement {
-        let t = self.tokens;
-        let (mut waiting, mut working, mut unread) = (0, 0, 0);
+        let mut counts = Counts::default();
         for s in &self.screens {
-            if pi.is_none_or(|pi| {
-                self.session_place(&s.info)
-                    .is_some_and(|pl| pl.project == pi)
-            }) {
-                match s.info.state {
-                    SessionState::Waiting => waiting += 1,
-                    SessionState::Working => working += 1,
-                    SessionState::Idle if s.info.unread => unread += 1,
-                    _ => {}
-                }
+            if pi.is_none_or(|pi| self.session_place(&s.info).is_some_and(|pl| pl.project == pi)) {
+                counts.add(&s.info);
             }
         }
+        self.count_badges(counts)
+    }
+
+    fn count_badges(&self, counts: Counts) -> AnyElement {
+        let t = self.tokens;
+        let Counts { waiting, working, unread } = counts;
         let part = |icon: &'static str, color: u32, n: usize| {
             (n > 0).then(|| {
                 div()
