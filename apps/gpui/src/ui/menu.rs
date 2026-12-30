@@ -37,6 +37,8 @@ const REST: Duration = Duration::from_millis(120);
 pub(crate) struct State {
     /// Delete or Backspace on a project returns the keys to the pane on Escape.
     pub(super) terminal_on_escape: bool,
+    /// Only the worktree launch menu draws its presets inline.
+    pub(crate) launch_layouts: Option<Vec<skiff_core::group::Layout>>,
     scroll: ScrollHandle,
     /// Where the menu shows, after the window's edges moved it.
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -70,6 +72,7 @@ impl CtxMenu {
             parent: self.parent.as_ref().map(|p| Box::new(p.copy())),
             state: State {
                 terminal_on_escape: self.state.terminal_on_escape,
+                launch_layouts: self.state.launch_layouts.clone(),
                 scroll: self.state.scroll.clone(),
                 bounds: self.state.bounds.clone(),
                 shown: self.state.shown.clone(),
@@ -424,6 +427,8 @@ impl Workspace {
         let pc = menu.pc;
         let view = window.viewport_size();
         let fly = menu.parent.as_deref();
+        let launch = menu.state.launch_layouts.is_some();
+        let edge = if launch { 0. } else { EDGE };
         // A flyout stands beside the lit item of its menu, and has no title.
         let (wide, at) = match fly {
             Some(parent) => (
@@ -431,6 +436,7 @@ impl Workspace {
                 parent.beside(f32::from(view.width)).unwrap_or(menu.at),
             ),
             // A menu stays where it opened: a filter that makes it shorter does not move it.
+            None if launch => (280., menu.place()),
             None => (WIDE, menu.place()),
         };
         // The item the keys moved to comes into sight.
@@ -479,7 +485,7 @@ impl Workspace {
             });
         // A long list scrolls inside the window.
         let title = if fly.is_none() { TITLE } else { 0. };
-        let room = (f32::from(view.height) - 2. * EDGE - 2. - title).max(ROW);
+        let room = (f32::from(view.height) - 2. * edge - 2. - title).max(ROW);
         let mut body = div()
             .id(("ctx-body", level))
             .flex()
@@ -517,7 +523,22 @@ impl Workspace {
                     after_item = true;
                     // One item is lit: the one with the keys, and the item whose flyout shows.
                     let lit = n == menu.lit && !i.disabled && !(depth == 0 && menu.held());
-                    let ink = if i.danger { t.error_text } else { t.text };
+                    let settings = launch && matches!(i.act, Act::Settings);
+                    let layout = match &i.act {
+                        Act::NewGroup(_, _, index) => menu
+                            .state
+                            .launch_layouts
+                            .as_ref()
+                            .and_then(|layouts| layouts.get(*index)),
+                        _ => None,
+                    };
+                    let ink = if settings {
+                        t.working
+                    } else if i.danger {
+                        t.error_text
+                    } else {
+                        t.text
+                    };
                     let bar = if i.danger { t.error_text } else { pc };
                     let icon_ink = if i.glyph {
                         t.ink(icons::agent_color(i.icon.unwrap_or("other")))
@@ -537,6 +558,7 @@ impl Workspace {
                             .gap(px(12.))
                             .px(px(16.))
                             .text_color(rgb(ink))
+                            .when(settings && !lit, |d| d.bg(rgb(t.bg)))
                             .when(!i.disabled, |d| d.cursor_pointer())
                             .when(lit, |d| {
                                 d.bg(rgba_of(bar, if i.danger { 0.12 } else { 0.22 }))
@@ -544,7 +566,20 @@ impl Workspace {
                                     .border_color(rgb(bar))
                                     .pl(px(14.))
                             })
-                            .child(
+                            .when(launch, |d| {
+                                d.child(
+                                    div()
+                                        .w(px(10.))
+                                        .flex_none()
+                                        .text_size(px(11.))
+                                        .text_color(rgb(t.text_dim))
+                                        .child(i.hint.clone()),
+                                )
+                            })
+                            .when_some(layout, |d, layout| {
+                                d.child(crate::tree::layout_glyph(layout, t.text_2, 18., 13.))
+                            })
+                            .children((!settings && layout.is_none()).then(|| {
                                 div()
                                     .w(px(14.))
                                     .flex_none()
@@ -562,17 +597,17 @@ impl Workspace {
                                                     gpui::size(-1., 1.),
                                                 ))
                                             })
-                                    })),
-                            )
+                                    }))
+                            }))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(13.))
+                                    .text_size(px(if launch && !settings { 14. } else { 13. }))
                                     .child(i.label.clone()),
                             )
-                            .child(
+                            .children((!launch).then(|| {
                                 div()
                                     .flex_none()
                                     .max_w(px(180.))
@@ -580,8 +615,8 @@ impl Workspace {
                                     .font_family("JetBrains Mono")
                                     .text_size(px(11.))
                                     .text_color(rgb(t.text_dim))
-                                    .child(i.hint.clone()),
-                            )
+                                    .child(i.hint.clone())
+                            }))
                             .when(flyout, |d| {
                                 d.child(
                                     svg()
@@ -612,7 +647,7 @@ impl Workspace {
         let bounds = menu.state.bounds.clone();
         deferred(
             Positioner::corner(Anchor::TopLeft, at)
-                .margin(px(EDGE))
+                .margin(px(edge))
                 .on_position(move |place| bounds.set(Some(place.bounds)))
                 .child(
                     list.child(

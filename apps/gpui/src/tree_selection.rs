@@ -23,6 +23,10 @@ pub struct Selection {
     anchor: Option<String>,
     /// The current project row anchors its keyboard menus.
     pub project_menu_at: std::rc::Rc<std::cell::Cell<Option<Point<Pixels>>>>,
+    /// Top right of each visible worktree row, or its project row for a bare worktree.
+    pub launch_at: std::rc::Rc<
+        std::cell::RefCell<std::collections::HashMap<std::path::PathBuf, Point<Pixels>>>,
+    >,
     pub(crate) reveal: std::cell::Cell<bool>,
 }
 

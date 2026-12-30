@@ -140,6 +140,7 @@ impl Workspace {
         let t = self.tokens;
         self.observe_admiral(cx);
         self.rows.borrow_mut().clear();
+        self.tree_selection.launch_at.borrow_mut().clear();
         self.previews.borrow_mut().clear();
         self.foldable.borrow_mut().clear();
         let mut list = div()
@@ -371,6 +372,22 @@ impl Workspace {
             .into_any_element()
     }
 
+    fn launch_anchor(&self, w: &Worktree) -> AnyElement {
+        let positions = self.tree_selection.launch_at.clone();
+        let path = w.path.clone();
+        canvas(
+            move |bounds, _, _| {
+                positions
+                    .borrow_mut()
+                    .insert(path, point(bounds.right(), bounds.top()));
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
+        .into_any_element()
+    }
+
     fn project_rows(
         &self,
         pi: usize,
@@ -457,6 +474,7 @@ impl Workspace {
             .map(|d| self.row_a11y(d, &key, p.name.clone(), has_children.then_some(open)))
             .group(group_name.clone())
             .when(bare, |d| self.session_target(d, crate::drag::Target::Out(p.worktrees[0].path.clone()), cx))
+            .when(bare, |d| d.relative().child(self.launch_anchor(&p.worktrees[0])))
             .h(px(PROJECT_ROW))
             .flex_none()
             .flex()
@@ -705,6 +723,8 @@ impl Workspace {
         let start_in = i18n::arg("sidebar.startIn", "name", &name);
         div()
             .id(SharedString::from(format!("wt:{key}")))
+            .relative()
+            .child(self.launch_anchor(w))
             .map(|d| self.row_a11y(d, &key, name.clone(), kids.then_some(open)))
             .map(|d| self.session_target(d, crate::drag::Target::Out(w.path.clone()), cx))
             .group(group_name.clone())
@@ -859,7 +879,7 @@ impl Workspace {
                 .when(!current, |d| d.hover(|s| s.bg(t.hover())))
                 .map(|d| self.group_drag(d, g))
                 .map(|d| self.session_target(d, crate::drag::Target::Group(g.id.clone()), cx))
-                .child(layout_glyph(&g.layout, gc))
+                .child(layout_glyph(&g.layout, gc, 14., 11.))
                 .map(|d| {
                     match self.rename_field(
                         &crate::ui::Renaming::Group(gid.clone()),
@@ -1160,9 +1180,13 @@ impl Workspace {
     }
 }
 
-/// `glyph` of layoutIcon.ts: a 14 by 11 outline of the group's layout, one
-/// 1px box for each pane.
-fn layout_glyph(layout: &skiff_core::group::Layout, color: u32) -> AnyElement {
+/// `glyph` of layoutIcon.ts: one 1px box for each pane.
+pub(crate) fn layout_glyph(
+    layout: &skiff_core::group::Layout,
+    color: u32,
+    width: f32,
+    height: f32,
+) -> AnyElement {
     use skiff_core::group::{Layout, SplitDir};
     fn rects(l: &Layout, x: f32, y: f32, w: f32, h: f32, out: &mut Vec<[f32; 4]>) {
         match l {
@@ -1180,10 +1204,10 @@ fn layout_glyph(layout: &skiff_core::group::Layout, color: u32) -> AnyElement {
         }
     }
     let mut out = Vec::new();
-    rects(layout, 0., 0., 14., 11., &mut out);
+    rects(layout, 0., 0., width, height, &mut out);
     div()
-        .w(px(14.))
-        .h(px(11.))
+        .w(px(width))
+        .h(px(height))
         .flex_none()
         .relative()
         .children(out.into_iter().map(|[x, y, w, h]| {

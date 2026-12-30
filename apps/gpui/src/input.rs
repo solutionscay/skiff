@@ -769,7 +769,11 @@ impl Workspace {
             "t" => {
                 if let Some((cwd, title, project)) = self.target_worktree() {
                     match project {
-                        Some(name) => self.tree_launch(&name, cwd, title, at),
+                        Some(name) => {
+                            let sidebar = self.tree_scroll.bounds();
+                            let fallback = gpui::point(sidebar.right(), sidebar.top());
+                            self.tree_launch(&name, cwd, title, fallback);
+                        }
                         // A folder of no project: its start choices, with no Skipper.
                         None => {
                             let entries = self.launch_items(

@@ -475,21 +475,41 @@ impl Workspace {
             |i| Act::StartAt(path.clone(), i),
             self.hosts.down,
         ));
+        entries.push(Entry::Head(i18n::tr("launch.newGroupHead").to_uppercase()));
+        let mut layouts = Vec::new();
+        for (index, (label, layout)) in presets().into_iter().enumerate() {
+            layouts.push(layout);
+            entries.push(Entry::Item(Item {
+                disabled: self.hosts.down,
+                icon: None,
+                ..item(
+                    "",
+                    label,
+                    None,
+                    Act::NewGroup(name.to_owned(), path.clone(), index),
+                )
+            }));
+        }
         entries.push(Entry::Item(Item {
-            disabled: self.hosts.down,
-            ..item(
-                "code-group",
-                i18n::tr("select.newGroup"),
-                None,
-                Act::GroupSub(name.to_owned(), path),
-            )
+            icon: None,
+            ..item("", i18n::tr("launch.agentSettings"), None, Act::Settings)
         }));
+        let at = self
+            .tree_selection
+            .launch_at
+            .borrow()
+            .get(&path)
+            .copied()
+            .unwrap_or(at);
         self.open_ctx(
-            title,
+            title.to_uppercase(),
             entries,
             at,
             self.project_color(self.project_named(name)),
         );
+        if let Some(menu) = &mut self.ctx {
+            menu.state.launch_layouts = Some(layouts);
+        }
     }
 
     /// `worktreeMenu`: a right-click on a worktree's branch row.
