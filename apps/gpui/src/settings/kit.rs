@@ -3,7 +3,7 @@
 //! column heads, 40px rows of cells, bands, notes, buttons, switches,
 //! pickers and fields. A page lists its columns once, so heads and rows
 //! stand on one grid.
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use gpui::{
     AnyElement, AppContext, Bounds, Context, Div, FontWeight, InteractiveElement, IntoElement,
@@ -14,6 +14,7 @@ use gpui::{
     prelude::FluentBuilder,
     px, rgb, svg,
 };
+use skiff_client::host::HostConnection;
 
 use super::stops::{Kind, Run};
 use crate::{
@@ -44,7 +45,21 @@ pub enum Btn {
 }
 
 impl Workspace {
-    /// Runs `work` off the window's thread, then `done` with its result.
+    /// Return the waiter so the owner can cancel it or detach it.
+    /// Window replies have no implicit Host switch or redraw.
+    pub(crate) fn window_task<T: 'static>(
+        cx: &mut Context<Self>,
+        task: impl Future<Output = T> + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+    ) -> gpui::Task<()> {
+        cx.spawn(async move |this, cx| {
+            let value = task.await;
+            let _ = this.update(cx, |view, cx| done(view, value, cx));
+        })
+    }
+
+    /// Run blocking work for the originating Host. Always invalidate the
+    /// window on completion, even if that Host has since disconnected.
     pub fn bg<T: Send + 'static>(
         &self,
         cx: &mut Context<Self>,
@@ -53,16 +68,13 @@ impl Workspace {
     ) {
         let route = self.hosts.generation;
         let task = cx.background_spawn(async move { work() });
-        cx.spawn(async move |this, cx| {
-            let value = task.await;
-            let _ = this.update(cx, |view, cx| {
-                view.with_host(route, |view| {
-                    if !view.hosts.down {
-                        done(view, value, cx);
-                    }
-                });
-                cx.notify();
+        Self::window_task(cx, task, move |view, value, cx| {
+            view.with_host(route, |view| {
+                if !view.hosts.down {
+                    done(view, value, cx);
+                }
             });
+            cx.notify();
         })
         .detach();
     }
@@ -71,7 +83,7 @@ impl Workspace {
     pub fn bg_client<T, F>(
         &self,
         cx: &mut Context<Self>,
-        work: impl FnOnce(std::sync::Arc<skiff_client::Client>) -> F + Send + 'static,
+        work: impl FnOnce(Arc<skiff_client::Client>) -> F + Send + 'static,
         done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
     ) where
         T: Send + 'static,
@@ -83,7 +95,7 @@ impl Workspace {
 
     /// The data connection of the remote Host this window shows. None: this
     /// computer shows, the Host is down, or the connection is another Host's.
-    pub fn host_data(&self) -> Option<std::sync::Arc<skiff_client::host::HostConnection>> {
+    pub(crate) fn host_data_ref(&self) -> Option<&Arc<HostConnection>> {
         let endpoint = self.hosts.find(self.hosts.shown.as_deref()?)?;
         let id = self.connection.identity.as_ref()?;
         let c = self.connection.data.as_ref()?;
@@ -91,14 +103,18 @@ impl Workspace {
             && endpoint.host_id.as_deref() == Some(id.as_str())
             && &c.hello().host.host_id == id
             && !c.is_closed())
-        .then(|| c.clone())
+        .then_some(c)
+    }
+
+    pub fn host_data(&self) -> Option<Arc<HostConnection>> {
+        self.host_data_ref().cloned()
     }
 
     /// That connection, when the Host offers `cap`.
     pub fn host_can(
         &self,
         cap: skiff_host_api::Capability,
-    ) -> Option<std::sync::Arc<skiff_client::host::HostConnection>> {
+    ) -> Option<Arc<HostConnection>> {
         self.host_data()
             .filter(|c| c.hello().require(&cap).is_ok())
     }
@@ -114,8 +130,8 @@ impl Workspace {
     pub fn bg_host<T, F>(
         &self,
         cx: &mut Context<Self>,
-        c: std::sync::Arc<skiff_client::host::HostConnection>,
-        work: impl FnOnce(std::sync::Arc<skiff_client::host::HostConnection>) -> F + Send + 'static,
+        c: Arc<HostConnection>,
+        work: impl FnOnce(Arc<HostConnection>) -> F + Send + 'static,
         done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
     ) where
         T: Send + 'static,

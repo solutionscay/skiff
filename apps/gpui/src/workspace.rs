@@ -364,8 +364,7 @@ fn enqueue(
     previous: Option<oneshot::Receiver<Receipt>>,
     old: Option<PathBuf>,
 ) -> oneshot::Receiver<Receipt> {
-    let (tx, rx) = oneshot::channel();
-    if !crate::store::DOCUMENTS.submit(move || {
+    crate::store::DOCUMENTS.with_reply("workspace", move |tx| {
         let revision = match previous {
             Some(prior) => match prior.blocking_recv() {
                 Ok(saved) => saved.revision,
@@ -388,10 +387,7 @@ fn enqueue(
         {
             eprintln!("skiff-gpui: {error}");
         }
-    }) {
-        eprintln!("skiff-gpui: workspace writer unavailable");
-    }
-    rx
+    })
 }
 
 enum Disk {
@@ -801,16 +797,12 @@ impl Workspace {
             let result = read(&path);
             Some((path, result))
         });
-        self.workspace_restore = Some(cx.spawn(async move |this, cx| {
-            let Some((path, result)) = task.await else {
-                return;
-            };
-            let _ = this.update(cx, |view, cx| {
-                view.with_host(route, |view| {
-                    let pick = needs_pick && view.selected_project == fallback;
-                    view.apply_workspace(&path, result, true, pick);
-                    cx.notify();
-                });
+        self.workspace_restore = Some(Self::window_task(cx, task, move |view, saved, cx| {
+            let Some((path, result)) = saved else { return };
+            view.with_host(route, |view| {
+                let pick = needs_pick && view.selected_project == fallback;
+                view.apply_workspace(&path, result, true, pick);
+                cx.notify();
             });
         }));
     }

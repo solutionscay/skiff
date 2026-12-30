@@ -2,13 +2,17 @@
 //! folder at a time, without `.git` and what git ignores.
 //! `workspace/files.ts` of the desktop app.
 use crate::i18n;
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use gpui::{
     AnyElement, ClickEvent, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
     ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement, Styled, base::Button,
     div, phi, prelude::FluentBuilder, px, rgb, svg,
 };
+use skiff_client::host::HostConnection;
 use skiff_core::{
     files::{Entry as FileEntry, Kind, Listing},
     project::{Project, Worktree},
@@ -51,6 +55,22 @@ impl Workspace {
         self.keys = Keys::Tree;
     }
 
+    /// Folder pages and result previews belong to one data connection.
+    /// Ledger polls must sync the source even when a reply is stale.
+    pub(crate) fn read_from_source<T: Send + 'static>(
+        &self,
+        cx: &mut Context<Self>,
+        source: Option<Arc<HostConnection>>,
+        work: impl Future<Output = Result<T, String>> + Send + 'static,
+        done: impl FnOnce(&mut Self, Result<T, String>, &mut Context<Self>) + 'static,
+    ) {
+        self.remote_read(cx, work, move |this, read, cx| {
+            if this.connection.same_data(&source) {
+                done(this, read, cx);
+            }
+        });
+    }
+
     /// Reads `dir` of the worktree `root` off the window's thread. `cursor`:
     /// the next page of a long folder.
     pub fn read_folder(
@@ -72,8 +92,9 @@ impl Workspace {
         if self.remote() {
             let source = self.connection.data.clone();
             let data = source.clone();
-            self.remote_read(
+            self.read_from_source(
                 cx,
+                source,
                 async move {
                     let c = data.ok_or(i18n::tr("gpui.filesUnavailable"))?;
                     let page = skiff_client::host::data::file_list_page(
@@ -90,10 +111,8 @@ impl Workspace {
                         .map_err(|e| e.to_string())
                 },
                 move |this, read, cx| {
-                    if this.connection.same_data(&source) {
-                        this.finish_folder(at, cursor, read);
-                        cx.notify();
-                    }
+                    this.finish_folder(at, cursor, read);
+                    cx.notify();
                 },
             );
             return;

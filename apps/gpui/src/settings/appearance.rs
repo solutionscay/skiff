@@ -3,7 +3,7 @@
 //! sample faces, then the app theme as a grid of cards with a filter.
 use std::{
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicU64, Ordering},
     },
     time::{SystemTime, UNIX_EPOCH},
@@ -50,38 +50,10 @@ const FINISHES: [(&str, &str); 3] = [
     ("flat", "skipper.finish.flat"),
 ];
 
-// Settings can close and reopen while a save is waiting for the file lock.
-// Issue revisions on the UI thread. Only workers wait for the previous write.
-#[derive(Default)]
-struct Saves {
-    latest: AtomicU64,
-    writer: Mutex<()>,
-}
-
-impl Saves {
-    fn issue(&self) -> u64 {
-        self.latest.fetch_add(1, Ordering::Relaxed) + 1
-    }
-
-    fn current(&self, revision: u64) -> bool {
-        self.latest.load(Ordering::Relaxed) == revision
-    }
-
-    fn save(
-        &self,
-        revision: u64,
-        write: impl FnOnce() -> Result<(), String>,
-    ) -> Result<(), String> {
-        let _guard = self.writer.lock().unwrap_or_else(|e| e.into_inner());
-        if self.current(revision) {
-            write()?;
-        }
-        Ok(())
-    }
-}
-
-static THEME_SAVES: std::sync::LazyLock<Saves> = std::sync::LazyLock::new(Saves::default);
-static FINISH_SAVES: std::sync::LazyLock<Saves> = std::sync::LazyLock::new(Saves::default);
+// Revisions survive Settings close and reopen. Each file's writer orders
+// the writes. Skip superseded picks and ignore their late errors.
+static THEME_REVISION: AtomicU64 = AtomicU64::new(0);
+static FINISH_REVISION: AtomicU64 = AtomicU64::new(0);
 
 /// What the page keeps while Settings is open.
 #[derive(Default)]
@@ -198,7 +170,7 @@ impl Workspace {
         };
         s.appearance.load = Arc::new(());
         let load = s.appearance.load.clone();
-        let revision = THEME_SAVES.latest.load(Ordering::Relaxed);
+        let revision = THEME_REVISION.load(Ordering::Relaxed);
         self.bg(
             cx,
             || {
@@ -216,7 +188,7 @@ impl Workspace {
                 if !Arc::ptr_eq(&load, &a.load) {
                     return;
                 }
-                if fault.is_some() && THEME_SAVES.current(revision) {
+                if fault.is_some() && THEME_REVISION.load(Ordering::Relaxed) == revision {
                     a.error = fault;
                 }
                 a.cards = themes.iter().map(card_of).collect();
@@ -232,22 +204,31 @@ impl Workspace {
 
     fn save_appearance(
         &self,
-        saves: &'static Saves,
+        writer: &store::Writer,
+        latest: &'static AtomicU64,
         write: impl FnOnce() -> Result<(), String> + Send + 'static,
         report: impl FnOnce(&mut Self, String) + 'static,
         cx: &mut Context<Self>,
     ) {
-        let revision = saves.issue();
-        let task = self.rt.spawn_blocking(move || saves.save(revision, write));
-        cx.spawn(async move |this, cx| {
-            let result = task.await.unwrap_or_else(|e| Err(e.to_string()));
-            if let Err(e) = result {
-                let _ = this.update(cx, |view, cx| {
-                    if saves.current(revision) {
-                        report(view, e);
-                        cx.notify();
-                    }
-                });
+        let revision = latest.fetch_add(1, Ordering::Relaxed) + 1;
+        let reply = writer.with_reply("appearance", move |tx| {
+            let result = if latest.load(Ordering::Relaxed) == revision {
+                // A failed pick must not stop the writer or strand later saves.
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(write))
+                    .unwrap_or_else(|_| Err("appearance save panicked".into()))
+            } else {
+                Ok(())
+            };
+            if let Err(Err(error)) = tx.send(result) {
+                eprintln!("skiff-gpui: {error}");
+            }
+        });
+        Self::window_task(cx, reply, move |view, result, cx| {
+            if let Err(e) = result.unwrap_or_else(|e| Err(e.to_string()))
+                && latest.load(Ordering::Relaxed) == revision
+            {
+                report(view, e);
+                cx.notify();
             }
         })
         .detach();
@@ -273,7 +254,8 @@ impl Workspace {
         }
         let id = picked.id;
         self.save_appearance(
-            &THEME_SAVES,
+            &store::THEMES,
+            &THEME_REVISION,
             move || skiff_core::config::set_app_theme(Some(&id)).map_err(|e| format!("{e:#}")),
             |this, e| {
                 if let Some(s) = this.settings.as_mut() {
@@ -318,7 +300,8 @@ impl Workspace {
         self.avatar_finish = finish;
         self.faces.borrow_mut().clear();
         self.save_appearance(
-            &FINISH_SAVES,
+            &store::PREFERENCES,
+            &FINISH_REVISION,
             move || store::try_set(FINISH_KEY, Some(finish.as_str())).map_err(|e| format!("{e:#}")),
             |this, e| this.error = Some(e),
             cx,

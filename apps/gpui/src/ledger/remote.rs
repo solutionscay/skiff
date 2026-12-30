@@ -35,15 +35,8 @@ struct Body {
 
 impl Workspace {
     pub(crate) fn ledger_connection(&self) -> Option<&Arc<HostConnection>> {
-        let endpoint = self.hosts.find(self.hosts.shown.as_deref()?)?;
-        let id = self.connection.identity.as_ref()?;
-        let c = self.connection.data.as_ref()?;
-        (!self.hosts.down
-            && endpoint.host_id.as_deref() == Some(id.as_str())
-            && &c.hello().host.host_id == id
-            && !c.is_closed()
-            && c.hello().require(&Capability::ledger_read()).is_ok())
-        .then_some(c)
+        self.host_data_ref()
+            .filter(|c| c.hello().require(&Capability::ledger_read()).is_ok())
     }
 
     pub(super) fn sync_ledger_source(&mut self) {
@@ -235,20 +228,16 @@ impl Workspace {
         });
         let uid = uid.to_owned();
         let c = source.clone();
-        self.remote_read(
+        self.read_from_source(
             cx,
+            Some(source),
             async move {
                 data::ledger_result(&c, &uid)
                     .await
                     .map_err(|e| e.to_string())
             },
             move |this, file, cx| {
-                if !this.connection.same_data(&Some(source))
-                    || !this
-                        .peek
-                        .as_ref()
-                        .is_some_and(|p| !p.closed && p.gen_id == gen_id)
-                {
+                if !this.peek.as_ref().is_some_and(|p| !p.closed && p.gen_id == gen_id) {
                     return;
                 }
                 if let Some(view) = &mut this.ledger.preview

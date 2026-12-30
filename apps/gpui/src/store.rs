@@ -12,6 +12,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use tokio::sync::oneshot;
 use toml_edit::DocumentMut;
 
 fn file() -> Result<PathBuf> {
@@ -142,16 +143,33 @@ impl Writer {
             .get()
             .is_some_and(|tx| tx.try_send(Box::new(job)).is_ok())
     }
+
+    /// The writer owns the job until it finishes. Dropping the receiver
+    /// only discards the reply. A rejected job closes its channel.
+    pub(crate) fn with_reply<T: Send + 'static>(
+        &self,
+        name: &'static str,
+        job: impl FnOnce(oneshot::Sender<T>) + Send + 'static,
+    ) -> oneshot::Receiver<T> {
+        let (tx, rx) = oneshot::channel();
+        if !self.submit(move || job(tx)) {
+            eprintln!("skiff-gpui: {name} writer unavailable");
+        }
+        rx
+    }
 }
 
 pub(crate) static PREFERENCES: LazyLock<Writer> = LazyLock::new(Writer::default);
 pub(crate) static DOCUMENTS: LazyLock<Writer> = LazyLock::new(Writer::default);
+// client.toml has its own lock, independent of local.toml and workspace files.
+pub(crate) static THEMES: LazyLock<Writer> = LazyLock::new(Writer::default);
 type Choices = HashMap<String, Option<String>>;
 static PENDING: LazyLock<Mutex<Choices>> = LazyLock::new(Default::default);
 
 pub fn start_writers(cx: &gpui::App) {
     PREFERENCES.start("preferences", cx);
     DOCUMENTS.start("documents", cx);
+    THEMES.start("themes", cx);
 }
 
 /// Only whole-value assignments can replace a pending edit. Map edits still
