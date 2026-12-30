@@ -8,7 +8,7 @@ use skiff_core::{
     session::SessionState,
 };
 
-use crate::{Keys, Workspace, daemon::Command, icons, tree::rgba_of};
+use crate::{Keys, Workspace, daemon::Command, icons, mission::Counts, tree::rgba_of};
 
 /// The pane head; the terminal keeps 8px above and below, 16px at the sides.
 const HEAD: f32 = 40.;
@@ -198,10 +198,9 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn top_bar(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
+    fn top_bar(&self, counts: Counts, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let t = self.tokens;
-        let waiting = self.attention(true).len();
-        let unread = self.attention(false).len();
+        let Counts { waiting, unread, .. } = counts;
         let cell = || div().h_full().flex().items_center().gap(px(8.)).px(px(16.));
         div()
             .h(px(48.))
@@ -400,20 +399,13 @@ impl Workspace {
     }
 
     /// Drop whole items in the order used by workspace/status.ts.
-    fn status_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn status_bar(&self, counts: Counts, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let t = self.tokens;
-        let count = |st: SessionState| self.screens.iter().filter(|s| s.info.state == st).count();
-        let n = self.screens.len();
-        let unread = self
-            .screens
-            .iter()
-            .filter(|s| s.info.unread && s.info.state == SessionState::Idle)
-            .count();
         let counts = [
-            i18n::tn("status.sessions", n, &[]),
-            i18n::tn("status.waiting", count(SessionState::Waiting), &[]),
-            i18n::tn("status.unread", unread, &[]),
-            i18n::tn("status.working", count(SessionState::Working), &[]),
+            i18n::tn("status.sessions", self.screens.len(), &[]),
+            i18n::tn("status.waiting", counts.waiting, &[]),
+            i18n::tn("status.unread", counts.unread, &[]),
+            i18n::tn("status.working", counts.working, &[]),
         ].join(" · ");
         let daemon = self.daemon_label();
         let pid = self.connection.client.daemon_pid
@@ -589,6 +581,59 @@ impl Workspace {
         )
     }
 
+    /// Keep drag and keyboard state current even when no sidebar rows mount.
+    fn settle_sidebar(&mut self, chrome: bool, cx: &Context<Self>) {
+        if !cx.has_active_drag() {
+            self.tree_drop = None;
+        }
+        if let Some(drop) = &self.tree_drop {
+            self.drop_label.borrow_mut().clone_from(&drop.label);
+        } else {
+            self.drop_label.borrow_mut().clear();
+        }
+        if !chrome && self.keys == Keys::Tree {
+            self.keys = Keys::Terminal;
+        }
+    }
+
+    /// Choose the surface before constructing headers, canvases and listeners.
+    /// A pending Peek without a card still shows the underlying panes.
+    fn terminal_area(&mut self, window: &Window, cx: &Context<Self>) -> AnyElement {
+        if let Some(preview) = self.peek_view(cx) {
+            return preview;
+        }
+        if let Some(i) = self.maximized.as_deref().and_then(|id| self.find(id)) {
+            return self.pane(i, cx);
+        }
+        if let Some(split) = self.ledger_split() {
+            let mut at = self.pane_bounds(window);
+            let (w, h) = (f32::from(at.size.width), f32::from(at.size.height));
+            let (width, dock) = self.child_dock(w, h, cx);
+            // The saved divider ratio and drag bounds exclude the dock.
+            at.size.width = px((w - width).max(0.));
+            return self.layout(&split, "", at, dock, cx);
+        }
+        if let Some(group) = self.shown_group() {
+            return self.layout(&group.layout, "", self.pane_bounds(window), None, cx);
+        }
+        match self.active_index() {
+            Some(i) => self.pane(i, cx),
+            None if self.awaiting_selection => div().size_full().into_any_element(),
+            None => self.welcome(cx),
+        }
+    }
+
+    fn pane_bounds(&self, window: &Window) -> Bounds<Pixels> {
+        let (w, h) = self.area_size(window);
+        let origin = if self.modes_on() {
+            point(px(0.), px(self.title_h() + self.menu_bar_height()))
+        } else {
+            point(px(284.), px(self.title_h() + 48. + self.menu_bar_height()))
+        };
+        let origin = origin + point(px(0.), px(self.error_height(window)));
+        Bounds::new(origin, size(px(w), px(h)))
+    }
+
     fn pane(&self, i: usize, cx: &Context<Self>) -> AnyElement {
         let t = self.tokens;
         let s = &self.screens[i];
@@ -672,11 +717,11 @@ impl Workspace {
         } else {
             t.text_3
         };
-        let shown = self.shown_ids();
-        let multi = shown.len() > 1;
-        let grouped = self
-            .shown_group()
-            .is_some_and(|g| g.layout.sessions().contains(&id));
+        // settle_modes already counted the group's live panes and verified
+        // membership for maximize. Peek can change the Ledger split afterwards.
+        let grouped = self.shown_group().is_some();
+        let child = self.ledger_split_child();
+        let multi = if grouped { self.seen.len() > 1 } else { child.is_some() };
         let maximized = self.maximized.as_deref() == Some(id.as_str());
         let hidden = self.focus_mode || self.maximized.is_some();
         let head_group = SharedString::from(format!("head:{id}"));
@@ -827,7 +872,7 @@ impl Workspace {
             cx,
         ));
         // The child of a Skipper split has a × too: it closes the split. It shows on every pane.
-        let split_child = self.ledger_split_child().as_deref() == Some(id.as_str());
+        let split_child = child.as_deref() == Some(id.as_str());
         if grouped || split_child {
             head = head.child(self.head_button(
                 &id,
@@ -1892,6 +1937,7 @@ impl Render for Workspace {
             .room
             .set(f32::from(window.viewport_size().width) - side);
         self.ledger_settle(cx);
+        let (local, total) = self.session_counts();
         self.mission_settle(window, cx);
         self.settle_modes();
         self.settle_theme();
@@ -1903,67 +1949,11 @@ impl Render for Workspace {
         self.window_settle(window);
         self.bar_settle();
         self.system_menu_sync(cx);
-        // With nothing in the air, no row shows a drop.
-        if !cx.has_active_drag() {
-            self.tree_drop = None;
-        }
-        *self.drop_label.borrow_mut() = self
-            .tree_drop
-            .as_ref()
-            .map(|d| d.label.clone())
-            .unwrap_or_default();
         self.peek_save();
         let t = self.tokens;
         let chrome = !self.modes_on();
-        if !chrome && self.keys == Keys::Tree {
-            // The tree goes away, so the keys go to the pane.
-            self.keys = Keys::Terminal;
-        }
-        let alone = self.maximized.as_deref().and_then(|id| self.find(id));
-        let area = match (alone, self.shown_group(), self.active_index()) {
-            (Some(i), ..) => self.pane(i, cx),
-            (None, Some(g), _) => {
-                let (w, h) = self.area_size(window);
-                // Where the panes stand: right of the side panel, under the top bar.
-                let origin = if self.modes_on() {
-                    point(px(0.), px(self.title_h() + self.menu_bar_height()))
-                } else {
-                    point(
-                        px(284.),
-                        px(self.title_h() + 48. + self.menu_bar_height()),
-                    )
-                };
-                let origin = origin + point(px(0.), px(self.error_height(window)));
-                let at = Bounds::new(origin, size(px(w), px(h)));
-                self.layout(&g.layout.clone(), "", at, None, cx)
-            }
-            (None, None, Some(i)) => self.pane(i, cx),
-            (None, None, None) if self.awaiting_selection => div().size_full().into_any_element(),
-            (None, None, None) => self.welcome(cx),
-        };
-        // A preview covers the panes.
-        // The Skipper split: the Skipper's pane and one child, with no group.
-        let area = match self.ledger_split().filter(|_| alone.is_none()) {
-            Some(split) => {
-                let (w, h) = self.area_size(window);
-                // Where the panes stand, so a divider drag reads the pointer's place.
-                let origin = if self.modes_on() {
-                    point(px(0.), px(self.title_h() + self.menu_bar_height()))
-                } else {
-                    point(
-                        px(284.),
-                        px(self.title_h() + 48. + self.menu_bar_height()),
-                    )
-                };
-                let origin = origin + point(px(0.), px(self.error_height(window)));
-                // The saved divider ratio and its drag bounds cover only the terminals.
-                let (width, dock) = self.child_dock(w, h, cx);
-                let room = size(px((w - width).max(0.)), px(h));
-                self.layout(&split, "", Bounds::new(origin, room), dock, cx)
-            }
-            None => area,
-        };
-        let area = self.peek_view(cx).unwrap_or(area);
+        self.settle_sidebar(chrome, cx);
+        let area = self.terminal_area(window, cx);
         let ledger = self.ledger_panel(window, cx);
         let covered = self.settings.is_some() && self.glass_level() > 0;
         // Only canvases that reach paint register panes, including Ledger splits.
@@ -2109,7 +2099,7 @@ impl Render for Workspace {
             .when(bar, |d| d.child(self.menu_bar(cx)))
             // Focus mode and maximize hide the top bar; Mission control brings it back.
             .when(chrome || self.mission.open, |d| {
-                d.child(self.top_bar(window, cx))
+                d.child(self.top_bar(total, window, cx))
             })
             .children(self.error_band(cx))
             .child(
@@ -2118,7 +2108,8 @@ impl Render for Workspace {
                     .flex_1()
                     .min_h_0()
                     .relative()
-                    // A page over the panes is glass too: what it covers goes.
+                    // Building visible rows also updates navigation and Peek targets.
+                    // Terminal damage alone cannot prove that these are unchanged.
                     .when(chrome && !covered, |d| {
                         d.child(self.render_tree(window, cx))
                     })
@@ -2155,7 +2146,7 @@ impl Render for Workspace {
                     // Mission control covers them too, under the top bar.
                     .children(mission),
             )
-            .when(chrome, |d| d.child(self.status_bar(window, cx)))
+            .when(chrome, |d| d.child(self.status_bar(local, window, cx)))
             // The color picker of Custom color… is over Avatar….
             .children(avatar)
             .children(prompt)

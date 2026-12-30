@@ -4,7 +4,7 @@
 //! scales the whole world by the zoom.
 use std::collections::{HashMap, HashSet};
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct GPlan {
     pub uid: String,
     pub title: String,
@@ -14,7 +14,7 @@ pub struct GPlan {
 }
 
 /// A project cluster, or Other. `skipper`: its project Skipper's session id.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct GProject {
     /// `project:<name>`.
     pub key: String,
@@ -23,6 +23,7 @@ pub struct GProject {
     pub plans: Vec<GPlan>,
 }
 
+#[derive(PartialEq)]
 pub struct GFleet {
     /// `fleet:<name>`.
     pub key: String,
@@ -30,7 +31,7 @@ pub struct GFleet {
     pub projects: Vec<GProject>,
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub struct Graph {
     /// The Skiff agent's session id.
     pub admiral: Option<String>,

@@ -335,7 +335,7 @@ pub fn tile_box(c: &Column) -> (f32, f32) {
 }
 
 /// What the board measured at the plan's widths.
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub struct Sizes {
     /// The text under a column's face or badge, by column key.
     pub text: HashMap<String, f32>,

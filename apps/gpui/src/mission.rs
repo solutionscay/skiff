@@ -220,6 +220,7 @@ pub struct Model {
 #[derive(Default)]
 pub struct Frame {
     pub m: Model,
+    geometry: Option<Geometry>,
     pub placed: Placed,
     pub tiles: HashMap<String, Tile>,
     pub faces: HashMap<String, Face>,
@@ -231,6 +232,53 @@ pub struct Frame {
     pub numbered: Vec<String>,
     /// The numbers the Hosts before this one took.
     pub offset: usize,
+}
+
+/// Inputs to the pure grid functions. Text, actions and face motion stay live.
+struct Geometry {
+    plan: grid::Plan,
+    sizes: grid::Sizes,
+    /// Set only while the last placement still matches the plan and sizes.
+    room: Option<f32>,
+    wants: (f32, f32),
+}
+
+impl Geometry {
+    fn prepare(
+        previous: Option<Self>,
+        last: &Model,
+        m: &Model,
+        width: f32,
+        measure: impl FnOnce(&grid::Plan) -> grid::Sizes,
+    ) -> Self {
+        let (plan, sizes) = if let Some(g) = previous
+            && g.plan.width == width
+            && last.g == m.g
+            && last.strs == m.strs
+        {
+            let sizes = measure(&g.plan);
+            if sizes == g.sizes {
+                return g;
+            }
+            (g.plan, sizes)
+        } else {
+            let ties: Vec<_> = m.strs.iter().map(|(a, b, _)| (a.clone(), b.clone())).collect();
+            let plan = grid::plan_graph(&m.g, width, &ties);
+            let sizes = measure(&plan);
+            (plan, sizes)
+        };
+        let wants = grid::heights(&plan, &sizes);
+        Self { plan, sizes, wants, room: None }
+    }
+
+    fn place(&mut self, room: f32, previous: &mut Placed) -> Placed {
+        let room = room.floor();
+        if self.room.replace(room) == Some(room) {
+            std::mem::take(previous)
+        } else {
+            grid::layout_graph(&self.plan, &self.sizes, room)
+        }
+    }
 }
 
 /// One Host's block on the board.
@@ -294,11 +342,8 @@ impl Board {
 /// A Host's graph, filled and measured, before the board gives it a height.
 struct Prep {
     m: Model,
-    plan: grid::Plan,
-    sizes: grid::Sizes,
+    geometry: Geometry,
     frame: Frame,
-    /// The height it wants, open and folded.
-    wants: (f32, f32),
     waits: usize,
 }
 
@@ -512,17 +557,36 @@ fn join(parts: &[&str]) -> String {
         .join(" · ")
 }
 
+#[derive(Default, Clone, Copy)]
+pub(crate) struct Counts {
+    pub waiting: usize,
+    pub unread: usize,
+    pub working: usize,
+}
+
 impl Workspace {
     // ---- Time in state ----
 
-    /// Each frame: when a session's state changed, as this client saw it.
-    fn mission_track(&mut self) {
+    /// Count the bars' badges while observing transitions, even on a closed board.
+    fn mission_track(&mut self) -> Counts {
+        let mut counts = Counts::default();
         let now = now_ms();
         let m = &mut self.mission;
-        for s in &self.screens {
-            match m.seen.insert(s.info.id.clone(), s.info.state) {
-                Some(was) if was != s.info.state => {
-                    m.since.insert(s.info.id.clone(), now);
+        for screen in &self.screens {
+            let s = &screen.info;
+            match s.state {
+                SessionState::Waiting => counts.waiting += 1,
+                SessionState::Idle if s.unread => counts.unread += 1,
+                SessionState::Working => counts.working += 1,
+                _ => {}
+            }
+            match m.seen.get_mut(&s.id) {
+                Some(was) if *was != s.state => {
+                    *was = s.state;
+                    m.since.insert(s.id.clone(), now);
+                }
+                None => {
+                    m.seen.insert(s.id.clone(), s.state);
                 }
                 _ => {}
             }
@@ -532,6 +596,7 @@ impl Workspace {
             m.seen.retain(|id, _| live.contains(id.as_str()));
             m.since.retain(|id, _| live.contains(id.as_str()));
         }
+        counts
     }
 
     /// How long the session is in its state. "": the client did not see the change.
@@ -584,26 +649,27 @@ impl Workspace {
         })
     }
 
-    /// A project's sessions in tree order, less its Skipper, which has a card of its own.
-    fn mission_sessions(&self, project: Option<usize>) -> Vec<usize> {
-        let mut list: Vec<(usize, usize)> = self
-            .screens
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| !s.info.coordinator && s.info.skipper.is_none())
-            .filter_map(|(i, s)| match (self.session_place(&s.info), project) {
-                (Some(pl), Some(p)) if pl.project == p => Some((pl.worktree, i)),
-                (None, None) => Some((0, i)),
-                _ => None,
-            })
-            .collect();
-        list.sort_by(|a, b| {
-            let (x, y) = (&self.screens[a.1].info, &self.screens[b.1].info);
-            a.0.cmp(&b.0)
-                .then(x.started_at.cmp(&y.started_at))
-                .then_with(|| x.id.cmp(&y.id))
-        });
-        list.into_iter().map(|(_, i)| i).collect()
+    /// Place each card once. The last bucket is Other.
+    fn mission_sessions(&self) -> Vec<Vec<usize>> {
+        let other = self.projects.len();
+        let mut lists = vec![Vec::new(); other + 1];
+        for (i, s) in self.screens.iter().enumerate() {
+            if s.info.coordinator || s.info.skipper.is_some() {
+                continue;
+            }
+            let (project, tree) = self.session_place(&s.info)
+                .map_or((other, 0), |p| (p.project, p.worktree));
+            lists[project].push((tree, i));
+        }
+        lists.into_iter().map(|mut list| {
+            list.sort_by(|a, b| {
+                let (x, y) = (&self.screens[a.1].info, &self.screens[b.1].info);
+                a.0.cmp(&b.0)
+                    .then(x.started_at.cmp(&y.started_at))
+                    .then_with(|| x.id.cmp(&y.id))
+            });
+            list.into_iter().map(|(_, i)| i).collect()
+        }).collect()
     }
 
     /// What the search matches: project, agent, title, task and state. Other: its folder.
@@ -660,17 +726,18 @@ impl Workspace {
                 })
                 .map(|i| (self.screens[i].info.id.clone(), i))
         };
+        let sessions = self.mission_sessions();
         let mut cluster = |m: &mut Model, project: Option<usize>, skipper: Option<(String, usize)>| {
             let key = match project {
                 Some(p) => format!("project:{}", self.projects[p].name),
                 None => OTHER.to_owned(),
             };
             // The cards in tree order: the board mirrors the sidebar.
-            let list = self.mission_sessions(project);
+            let list = &sessions[project.unwrap_or(self.projects.len())];
             let ids: Vec<String> = list.iter().map(|&i| self.screens[i].info.id.clone()).collect();
             m.projects.insert(key.clone(), project);
             m.members.insert(key.clone(), ids.clone());
-            for &i in &list {
+            for &i in list {
                 let s = &self.screens[i].info;
                 m.sess.insert(s.id.clone(), i);
                 if let Some(found) = &mut found {
@@ -719,25 +786,14 @@ impl Workspace {
         };
 
         // The sidebar's order: each fleet with its projects, then the projects in no fleet.
-        let mut fleets: Vec<(String, Vec<usize>)> = Vec::new();
-        let mut loose: Vec<usize> = Vec::new();
-        for (i, p) in self.projects.iter().enumerate() {
-            if !multi && !self.shows(p) {
-                continue;
-            }
-            match &p.fleet {
-                None => loose.push(i),
-                Some(f) => match fleets.iter_mut().find(|(n, _)| n == f) {
-                    Some(s) => s.1.push(i),
-                    None => fleets.push((f.clone(), vec![i])),
-                },
-            }
-        }
+        let mut sections = self.project_sections(multi).into_iter();
+        let loose = sections.next().map(|(_, projects)| projects).unwrap_or_default();
         let mut g = Graph {
             admiral: admiral.map(|a| self.screens[a].info.id.clone()),
             ..Graph::default()
         };
-        for (fleet, projects) in fleets {
+        for (fleet, projects) in sections {
+            let Some(fleet) = fleet else { continue };
             let key = format!("fleet:{fleet}");
             let skipper = skipper_id(&key);
             if let Some((id, i)) = &skipper {
@@ -761,7 +817,7 @@ impl Workspace {
             let c = cluster(&mut m, Some(p), sk);
             g.projects.push(c);
         }
-        if !self.mission_sessions(None).is_empty() {
+        if !sessions[self.projects.len()].is_empty() {
             let c = cluster(&mut m, None, None);
             g.projects.push(c);
         }
@@ -1239,26 +1295,35 @@ impl Workspace {
             .collect()
     }
 
-    /// Each frame, for each Host whose view is parked: its times in state. A
-    /// board that was open on it when another Host took the window closes.
-    fn mission_parked(&mut self) {
+    /// The status bar counts this Host even offline. The top bar counts live
+    /// Hosts only. Navigation still uses attention() for its ordered targets.
+    pub(crate) fn session_counts(&mut self) -> (Counts, Counts) {
+        let local = self.mission_track();
+        let mut total = Counts::default();
         for host in self.endpoints() {
-            if host == self.hosts.shown {
-                continue;
-            }
             let Some(route) = self.host_route(&host) else {
                 continue;
             };
             self.with_host(route, |this| {
-                this.mission_track();
-                if this.mission.open {
-                    this.mission.open = false;
-                    this.mission.timer = None;
-                    this.mission.reading = Default::default();
-                    this.mission.pan = None;
+                let counts = if this.hosts.background {
+                    // A board left open when another Host took the window closes.
+                    if this.mission.open {
+                        this.mission.open = false;
+                        this.mission.timer = None;
+                        this.mission.reading = Default::default();
+                        this.mission.pan = None;
+                    }
+                    this.mission_track()
+                } else {
+                    local
+                };
+                if !this.hosts.down {
+                    total.waiting += counts.waiting;
+                    total.unread += counts.unread;
                 }
             });
         }
+        (local, total)
     }
 
     /// The Skippers the number keys pick over all Hosts that are up, by card key.
@@ -1277,31 +1342,30 @@ impl Workspace {
 
     /// In a Host's context: its graph, filled and measured at `width` px.
     /// `offset`: the numbers the Hosts before it took.
-    fn crew_prepare(&self, width: f32, offset: usize, multi: bool, now: u64, window: &Window) -> Prep {
+    fn crew_prepare(&mut self, width: f32, offset: usize, multi: bool, now: u64, window: &Window) -> Prep {
         let m = self.model(multi);
-        let ties: Vec<(String, String)> =
-            m.strs.iter().map(|(a, b, _)| (a.clone(), b.clone())).collect();
-        let plan = grid::plan_graph(&m.g, width, &ties);
+        let previous = self.mission.frame.geometry.take();
         let mut frame = Frame {
             numbered: self.numbered_skippers(9usize.saturating_sub(offset)),
             offset,
             ..Frame::default()
         };
-        let sizes = self.measure(&m, &plan, &mut frame, now, window);
-        let wants = grid::heights(&plan, &sizes);
+        let geometry = Geometry::prepare(previous, &self.mission.frame.m, &m, width, |plan| {
+            self.measure(&m, plan, &mut frame, now, window)
+        });
         let waits = self
             .screens
             .iter()
             .filter(|s| s.info.state == SessionState::Waiting)
             .count();
-        Prep { m, plan, sizes, frame, wants, waits }
+        Prep { m, geometry, frame, waits }
     }
 
     /// In a Host's context: puts the prepared graph in `room` px of height.
     fn crew_place(&mut self, prep: Prep, room: f32) -> Stand {
-        let Prep { m, plan, sizes, mut frame, .. } = prep;
-        let placed = grid::layout_graph(&plan, &sizes, room.floor());
-        self.place_heads(&m, &sizes, &placed, &mut frame);
+        let Prep { m, mut geometry, mut frame, .. } = prep;
+        let placed = geometry.place(room, &mut self.mission.frame.placed);
+        self.place_heads(&m, &geometry.sizes, &placed, &mut frame);
         // The side a waiting face turns to: the task it waits on.
         let ids: Vec<String> = frame.faces.keys().cloned().collect();
         for id in ids {
@@ -1333,6 +1397,7 @@ impl Workspace {
                 (s.state == SessionState::Waiting).then(|| (id.clone(), self.card_name(s)))
             })
             .collect();
+        frame.geometry = Some(geometry);
         frame.m = m;
         frame.placed = placed;
         let heads = frame
@@ -1379,10 +1444,8 @@ impl Workspace {
 
     /// Each frame. The board follows the Hosts, their sessions, their ledgers and its size.
     pub fn mission_settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.mission_track();
-        self.mission_parked();
         // A pane the board maximized shows its panes again: the board comes back.
-        if let Some(id) = self.mission.max_return.clone() {
+        if let Some(id) = self.mission.max_return.as_ref() {
             if self.active.as_deref() != Some(id.as_str()) || self.settings.is_some() {
                 self.mission.max_return = None;
             } else if self.maximized.is_none() && !self.mission.open {
@@ -1434,7 +1497,7 @@ impl Workspace {
         };
         let wants: Vec<(f32, f32)> = preps
             .iter()
-            .map(|p| p.as_ref().map_or((0., 0.), |p| p.wants))
+            .map(|p| p.as_ref().map_or((0., 0.), |p| p.geometry.wants))
             .collect();
         let rooms = share_height(&wants, ch.floor() - frames);
         let mut stands: Vec<Stand> = Vec::new();
