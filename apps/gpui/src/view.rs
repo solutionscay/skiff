@@ -1049,12 +1049,16 @@ impl Workspace {
         let head = SharedString::from(format!("head:{session}"));
         let name = SharedString::from(format!("{icon}:{session}"));
         // What it does, without the key: the name a screen reader says.
-        let key = match act {
-            HeadAct::Maximize => "Ctrl+Shift+Enter",
-            HeadAct::Focus => "Ctrl+Shift+E",
-            HeadAct::Close => "Ctrl+Shift+W",
+        let key = crate::keys::label_of(match act {
+            HeadAct::Maximize => "maximize",
+            HeadAct::Focus => "focus-mode",
+            HeadAct::Close => "close-pane",
+        });
+        let tip = if key.is_empty() {
+            label.to_owned()
+        } else {
+            format!("{label} ({key})")
         };
-        let tip = format!("{label} ({key})");
         let button = self
             .icon_btn(name, icon, label, 14., (28., 28.))
             .w(px(40.))

@@ -206,6 +206,23 @@ impl Workspace {
     fn shortcut_lines(&self) -> Vec<Line> {
         let name = &self.main_name;
         let mac = cfg!(target_os = "macos");
+        // The shared catalogs also name the navigation keys inside three notes.
+        let navigation_note = |id: &'static str| {
+            let mut words = i18n::tr(id).to_owned();
+            if mac {
+                let mut actions = vec!["session-prev", "session-next"];
+                if id == "key.mission-control" {
+                    actions.extend(["list-project", "list-back"]);
+                }
+                let labels = actions.into_iter().map(label_of)
+                    .filter(|key| !key.is_empty()).collect::<Vec<_>>();
+                let keys = if labels.is_empty() { "—".into() } else { labels.join(" / ") };
+                for token in ["Ctrl+Shift+Up/Down", "Ctrl+Shift+Arrows", "Ctrl+Shift+flechas", "Ctrl+Shift+方向键"] {
+                    words = words.replace(token, &keys);
+                }
+            }
+            i18n::fill(&words, &[("skiff-agent", name)])
+        };
         // DESCRIBE in app/keys.ts, then FIXED_SHORTCUTS in ui/infoDialogs.ts.
         vec![
             (i18n::tr("section.file"), i18n::tr("key.new-session").into(), label_of("new-session")),
@@ -247,9 +264,9 @@ impl Workspace {
             (i18n::tr("section.view"), i18n::tr("key.focus-right").into(), label_of("focus-right")),
             (i18n::tr("section.view"), i18n::tr("key.focus-up").into(), label_of("focus-up")),
             (i18n::tr("section.view"), i18n::tr("key.focus-down").into(), label_of("focus-down")),
-            (i18n::tr("section.view"), i18n::arg("key.focus-mode", "skiff-agent", &name), label_of("focus-mode")),
-            (i18n::tr("section.view"), i18n::tr("key.maximize").into(), label_of("maximize")),
-            (i18n::tr("section.view"), i18n::arg("key.mission-control", "skiff-agent", &name), label_of("mission-control")),
+            (i18n::tr("section.view"), navigation_note("key.focus-mode"), label_of("focus-mode")),
+            (i18n::tr("section.view"), navigation_note("key.maximize"), label_of("maximize")),
+            (i18n::tr("section.view"), navigation_note("key.mission-control"), label_of("mission-control")),
             (i18n::tr("section.view"), i18n::tr("key.usage").into(), label_of("usage")),
             (i18n::tr("section.view"), i18n::tr("key.font-bigger").into(), label_of("font-bigger")),
             (i18n::tr("section.view"), i18n::tr("key.font-smaller").into(), label_of("font-smaller")),
@@ -346,7 +363,8 @@ impl Workspace {
         let sheet = self.info_sheet();
         let bare = !m.control && !m.alt && !m.platform;
         match key {
-            "escape" | "f1" => self.close_info(),
+            "escape" => self.close_info(),
+            "f1" if !cfg!(target_os = "macos") || bare && !m.shift => self.close_info(),
             #[cfg(target_os = "linux")]
             "tab" if bare && self.info == Some(Info::Updates) => {
                 if self.updater.panel().action.is_some() {

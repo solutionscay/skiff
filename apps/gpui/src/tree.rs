@@ -1028,7 +1028,7 @@ impl Workspace {
                 )
                 .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                     let m = e.modifiers();
-                    if m.control || m.platform {
+                    if crate::keys::primary_gesture(m) {
                         this.toggle_rows(format!("group:{gid}"));
                         window.focus(&this.focus, cx);
                         return cx.notify();
@@ -1188,7 +1188,7 @@ impl Workspace {
             let m = e.modifiers();
             if m.shift {
                 this.select_range(&id, None);
-            } else if m.control || m.platform {
+            } else if crate::keys::primary_gesture(m) {
                 this.toggle_rows(format!("session:{id}"));
             } else if e.click_count() >= 2 {
                 // A double-click renames the session in place.

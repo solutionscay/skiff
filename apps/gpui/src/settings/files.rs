@@ -1552,7 +1552,7 @@ impl Workspace {
                         this.files_open(cx);
                     }
                 } else {
-                    this.files_click(&path, m.control || m.platform, m.shift);
+                    this.files_click(&path, crate::keys::primary_gesture(m), m.shift);
                 }
                 cx.notify();
             }))

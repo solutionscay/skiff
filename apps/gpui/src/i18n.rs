@@ -26,6 +26,9 @@ fn catalog(source: &'static str) -> Catalog {
                 };
                 words = words.replace(name, app_name());
             }
+            if cfg!(target_os = "macos") && key == "select.one" {
+                words = words.replace("Ctrl+", "⌘+");
+            }
             Some((key, words))
         })
         .collect()

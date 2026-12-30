@@ -2203,7 +2203,7 @@ impl Workspace {
 
     /// The wheel pans. With Ctrl, it zooms at the pointer. Shift+wheel pans sideways.
     pub fn mission_wheel(&mut self, at: Point<Pixels>, dx: f32, dy: f32, m: Modifiers) {
-        if m.control || m.platform {
+        if crate::keys::primary_gesture(m) {
             let p = self.canvas_point(at);
             self.mission_zoom((dy * 0.0015).exp(), Some(p));
         } else {

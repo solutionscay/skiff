@@ -79,6 +79,7 @@ pub struct MenuItem {
     label: String,
     /// The key of its action, as the keymap has it now.
     key: String,
+    token: Option<&'static str>,
     on: bool,
     run: Run,
     /// A submenu: its items open beside this one, and the item itself runs nothing.
@@ -265,6 +266,7 @@ fn leaf(label: &str, run: Run, on: bool) -> Node {
         id: "",
         label: label.to_owned(),
         key: String::new(),
+        token: None,
         on,
         run,
         sub: None,
@@ -276,6 +278,7 @@ fn sub(label: &str, on: bool, items: Vec<Node>) -> Node {
         id: "",
         label: label.to_owned(),
         key: String::new(),
+        token: None,
         on,
         run: Run::Act(Act::Absent),
         sub: Some(items),
@@ -400,8 +403,10 @@ impl Workspace {
             menus.last_mut().unwrap().1.push(Node::Item(MenuItem {
                 id,
                 label,
+                token: key,
                 key: key.map(key_label).unwrap_or_default(),
-                on,
+                on: on || cfg!(target_os = "macos") && self.input_focus.is_some()
+                    && matches!(id, "cmd.copy" | "cmd.paste"),
                 run: Run::Act(act),
                 sub: items,
             }));
@@ -563,6 +568,17 @@ impl Workspace {
             self.bar_close(window, cx);
         }
         match run {
+            Run::Act(Act::Shortcuts) if cfg!(target_os = "macos")
+                && self.info == Some(crate::menubar::Info::Keys) =>
+            {
+                self.close_info();
+            }
+            Run::Act(Act::Settings) if cfg!(target_os = "macos") && self.settings.is_some() => {
+                self.close_settings(window, cx);
+            }
+            Run::Act(Act::Settings) if cfg!(target_os = "macos") && self.mission.open => {
+                self.app_key(",", window, cx);
+            }
             Run::Act(act) => self.run(act, window, cx),
             Run::Hide => cx.hide(),
             Run::HideOthers => cx.hide_other_apps(),
@@ -1058,7 +1074,9 @@ fn bind_accelerators(menus: &[(&str, Vec<Node>)], cx: &mut Context<Workspace>) {
             if i.key.is_empty() || i.id == "cmd.sessionTheme" {
                 continue;
             }
-            let key = i.key.to_lowercase().replace('⌘', "cmd").replace('+', "-");
+            let Some(key) = i.token.and_then(crate::keys::accelerator) else {
+                continue;
+            };
             if let Ok(binding) = gpui::KeyBinding::load(
                 &key,
                 Box::new(MenuCommand(command_id(i).into())),

@@ -404,7 +404,7 @@ impl Workspace {
         match key {
             "up" => self.pick_light(p.lit.saturating_sub(1), cx),
             "down" => self.pick_light((p.lit + 1).min(paths.len().saturating_sub(1)), cx),
-            "enter" if m.control || m.platform => self.pick_submit(cx),
+            "enter" if crate::keys::primary_gesture(m) => self.pick_submit(cx),
             "enter" | "right" if key == "enter" || q.is_empty() => {
                 if let Some(path) = paths.get(p.lit) {
                     self.pick_dir(path.clone(), None, None, cx);

@@ -219,15 +219,64 @@ pub fn label_of(action: &str) -> String {
 }
 
 /// Menu items use either the action name or its default Ctrl+Shift key.
-pub fn menu_label(token: &str) -> Option<String> {
+fn menu_action(token: &str) -> Option<&'static str> {
     let (action, ..) = ACTIONS
         .iter()
         .find(|(name, _, t)| *name == token || *t == Some(token))?;
-    Some(label_of(action))
+    Some(*action)
+}
+
+pub fn menu_label(token: &str) -> Option<String> {
+    menu_action(token).map(label_of)
+}
+
+/// GPUI parses "ctrl" as physical Control, unlike client.toml.
+pub fn accelerator(token: &str) -> Option<String> {
+    let action = menu_action(token)?;
+    let (_, combo) = keymap().now.iter().find(|(a, _)| *a == action)?;
+    let mut parts = Vec::new();
+    if combo.ctrl {
+        parts.push(if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        });
+    }
+    if combo.alt {
+        parts.push("alt");
+    }
+    if combo.shift {
+        parts.push("shift");
+    }
+    parts.push(&combo.key);
+    Some(parts.join("-"))
+}
+
+/// After override translation, only Copy, Paste and Quit omit Shift on Mac.
+pub fn shortcut(key: &str, m: Modifiers) -> bool {
+    if cfg!(target_os = "macos") {
+        m.platform
+            && !m.control
+            && match key {
+                "c" | "v" | "q" => !m.shift && !m.alt,
+                "<" => true, // GPUI consumes Shift on punctuation.
+                _ => m.shift,
+            }
+    } else {
+        m.control && m.shift
+    }
+}
+
+/// Click, wheel and folder picker shortcuts also accept Super outside macOS.
+pub fn primary_gesture(m: Modifiers) -> bool {
+    m.platform || (!cfg!(target_os = "macos") && m.control)
 }
 
 /// Menus compare the actual key to the displayed shortcut before remapping.
 pub fn event_label(e: &KeyDownEvent) -> String {
+    if cfg!(target_os = "macos") && e.keystroke.modifiers.control {
+        return format!("Ctrl+{}", label(&combo_of(e)));
+    }
     label(&combo_of(e))
 }
 
@@ -260,6 +309,9 @@ fn combo_of(e: &KeyDownEvent) -> Combo {
 /// GPUI may report Shift+= as "+" with no Shift flag.
 pub fn font_key(e: &KeyDownEvent) -> Option<(i32, bool)> {
     let combo = combo_of(e);
+    if cfg!(target_os = "macos") && e.keystroke.modifiers.control {
+        return None;
+    }
     if !combo.ctrl || !combo.shift {
         return None;
     }
@@ -286,6 +338,38 @@ fn event_of(c: &Combo, from: &KeyDownEvent) -> KeyDownEvent {
     e
 }
 
+/// Fields can bind a chord before the window receives its keydown.
+pub fn action_for(e: &KeyDownEvent) -> Option<&'static str> {
+    if cfg!(target_os = "macos") && e.keystroke.modifiers.control {
+        return None;
+    }
+    action_for_combo(&combo_of(e))
+}
+
+fn action_for_combo(combo: &Combo) -> Option<&'static str> {
+    keymap()
+        .now
+        .iter()
+        .find(|(_, c)| c == combo)
+        .map(|(a, _)| *a)
+}
+
+pub fn field_action(field: &str, action: &str) -> bool {
+    let navigation = matches!(action,
+        "session-next" | "session-prev" | "list-project" | "list-back" | "settings" | "usage" | "quit"
+    );
+    match field {
+        crate::inputs::PALETTE => action == "palette",
+        crate::find::FIELD => action == "find",
+        crate::menubar::KEYS_SEARCH => action == "shortcuts",
+        crate::mission::FIELD => navigation || matches!(action,
+            "palette" | "mission-control" | "maximize" | "focus-mode" | "next-waiting"
+            | "project-menu" | "skiff-agent" | "ledger"
+        ),
+        _ => field.starts_with("set.") && navigation,
+    }
+}
+
 /// What a keydown is, under the keymap.
 pub enum Pressed {
     /// The keydown as it came: no key was set that changes it.
@@ -301,6 +385,10 @@ pub enum Pressed {
 }
 
 pub fn pressed(e: &KeyDownEvent) -> Pressed {
+    // A physical Control chord must not match a bare override on macOS.
+    if cfg!(target_os = "macos") && e.keystroke.modifiers.control {
+        return Pressed::Same;
+    }
     let map = keymap();
     if map.set.is_empty()
         && !matches!(e.keystroke.key.as_str(), "." | ">")
@@ -309,13 +397,13 @@ pub fn pressed(e: &KeyDownEvent) -> Pressed {
         return Pressed::Same;
     }
     let combo = combo_of(e);
-    if let Some((action, _)) = map.now.iter().find(|(_, c)| *c == combo) {
-        match *action {
+    if let Some(action) = action_for_combo(&combo) {
+        match action {
             "usage" => return Pressed::Page(Tab::Usage),
             "images-gallery" => return Pressed::Page(Tab::Files),
             _ => {}
         }
-        if !map.set.contains(action) {
+        if !map.set.contains(&action) {
             return Pressed::Same;
         }
         return match default_of(action) {

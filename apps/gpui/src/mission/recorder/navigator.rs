@@ -317,7 +317,7 @@ impl Workspace {
         } else {
             px(0.)
         };
-        if !m.control && !m.platform && side == px(0.) {
+        if !crate::keys::primary_gesture(m) && side == px(0.) {
             return;
         }
         cx.stop_propagation();
@@ -330,7 +330,7 @@ impl Workspace {
         let b = rec.time.get();
         let tw = f64::from(f32::from(b.size.width)).max(1.);
         let (a, end) = w.range(now);
-        let next = if m.control || m.platform {
+        let next = if crate::keys::primary_gesture(m) {
             let p = f64::from(f32::from(e.position.x - b.origin.x)) / tw;
             let anchor = a + p * (end - a);
             let len = clamp_len(

@@ -16,6 +16,36 @@ gpui::actions!(skiff, [TabKey, TabBackKey]);
 /// listener has it. These bindings are nearer to the focus than the root, so
 /// the window sees Tab first.
 pub fn bind_keys(cx: &mut gpui::App) {
+    // Kit binds Command+Shift+Arrow to text selection before keydown.
+    // Only take the live action keys owned by the focused screen.
+    if cfg!(target_os = "macos") {
+        cx.intercept_keystrokes(|event, window, cx| {
+            if !event.keystroke.modifiers.platform {
+                return;
+            }
+            let Some(root) = window.root::<gpui::base::Root>().flatten() else {
+                return;
+            };
+            let Ok(view) = root.read(cx).view().clone().downcast::<Workspace>() else {
+                return;
+            };
+            let Some(field) = view.read(cx).input_focus.as_deref() else {
+                return;
+            };
+            let e = KeyDownEvent {
+                keystroke: event.keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            };
+            let Some(action) = crate::keys::action_for(&e) else {
+                return;
+            };
+            if crate::keys::field_action(field, action) {
+                view.update(cx, |this, cx| this.key(&e, window, cx));
+            }
+        })
+        .detach();
+    }
     cx.bind_keys([
         gpui::KeyBinding::new("tab", TabKey, Some(CONTEXT)),
         gpui::KeyBinding::new("shift-tab", TabBackKey, Some(CONTEXT)),
@@ -130,12 +160,9 @@ impl Workspace {
         };
         let k = &e.keystroke;
         let m = k.modifiers;
-        let shortcut = if cfg!(target_os = "macos") {
-            m.platform
-        } else {
-            m.control && m.shift
-        };
         let key = k.key.to_ascii_lowercase();
+        let shortcut = crate::keys::shortcut(&key, m);
+        let list_key = shortcut && (!cfg!(target_os = "macos") || !m.alt);
         if key == "escape" && self.cancel_skipper_drag() {
             window.prevent_default();
             cx.stop_propagation();
@@ -220,6 +247,14 @@ impl Workspace {
             && (!self.mission.open || tab == crate::settings::Tab::Usage)
         {
             self.run(crate::ui::Act::SettingsTab(tab), window, cx);
+        } else if cfg!(target_os = "macos") && shortcut && key == "q"
+            && (self.mission.open || self.settings.is_some())
+        {
+            cx.quit();
+        } else if cfg!(target_os = "macos") && self.input_focus.is_some()
+            && shortcut && matches!(key.as_str(), "c" | "v")
+        {
+            self.app_key(&key, window, cx);
         } else if self.mission.open && !crate::mission::passes(&key, m, shortcut) {
             // Mission control holds the keys, on the board and in its search.
             if !self.mission_key(e, &key, shortcut, window, cx) {
@@ -227,16 +262,16 @@ impl Workspace {
             }
         } else if self.find_key(&key, m, shortcut) {
             // The find bar's field has the keys: Enter, Shift+Enter and Esc are its own.
-        } else if self.palette.is_some() && shortcut && key == "p" {
+        } else if self.palette.is_some() && list_key && key == "p" {
             self.toggle_palette();
-        } else if self.settings.is_some()
-            && shortcut
-            && !m.alt
-            && (!cfg!(target_os = "macos") || !m.shift)
-            && matches!(key.as_str(), "c" | "v")
+        } else if self.settings.is_some() && shortcut && !m.alt && matches!(key.as_str(), "c" | "v")
         {
             self.app_key(&key, window, cx);
-        } else if self.settings_field_key(&key, shortcut, window, cx) {
+        } else if cfg!(target_os = "macos") && self.settings.is_some()
+            && list_key && matches!(key.as_str(), "," | "<")
+        {
+            self.close_settings(window, cx);
+        } else if self.settings_field_key(&key, list_key, window, cx) {
             // A key of Settings itself, while one of its fields has the keys.
         } else if self.input_focus.is_some() {
             // A field has the keys: the palette's query, a row's name or a Settings field.
@@ -254,15 +289,15 @@ impl Workspace {
             } else if self.files_key(&key, m, window, cx) {
                 // The gallery of the Files page has its own keys.
             } else if key == "escape"
-                || (shortcut || m.control) && matches!(key.as_str(), "," | "<")
+                || !cfg!(target_os = "macos") && m.control && matches!(key.as_str(), "," | "<")
             {
                 self.close_settings(window, cx);
-            } else if shortcut && matches!(key.as_str(), "up" | "down") {
+            } else if list_key && matches!(key.as_str(), "up" | "down") {
                 self.step_tab(key == "up", window, cx);
-            } else if shortcut && key == "left" {
+            } else if list_key && key == "left" {
                 // Back to the page's tab, and into the page, as in the tree.
                 self.stops_to_tab();
-            } else if shortcut && key == "right" {
+            } else if list_key && key == "right" {
                 self.stops_enter();
             } else if !m.control && !m.alt && !m.platform {
                 let key = if key == "tab" && m.shift {
@@ -362,14 +397,16 @@ impl Workspace {
         let plain = !m.control && !m.alt && !m.platform;
         if key == "f1" && plain && !m.shift {
             self.open_info(crate::menubar::Info::Keys);
-        } else if key == "menu" && plain || key == "f10" && m.shift && !m.control {
+        } else if key == "menu" && plain
+            || key == "f10" && m.shift && !m.control && (!cfg!(target_os = "macos") || plain)
+        {
             // The Menu key and Shift+F10: the menu of the highlighted row.
             self.row_menu_key();
         } else if let Some((step, app)) = crate::keys::font_key(e) {
             self.font_key(step, app, cx);
         } else if key == "f6" && !m.control && !m.alt && !m.platform {
             self.cycle_region();
-        } else if m.control && !m.alt && key == "<" {
+        } else if (!cfg!(target_os = "macos") && m.control || shortcut) && !m.alt && key == "<" {
             // Ctrl+Shift+comma, when Shift changes the key's character.
             self.open_settings(cx);
         } else if let Some(n) = project_digit(&key, m) {
@@ -719,17 +756,20 @@ pub(crate) fn project_digit(key: &str, m: gpui::Modifiers) -> Option<usize> {
 impl Workspace {
     /// The app keys of the desktop keymap that this client has.
     pub fn app_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        // Native Edit commands and app shortcuts belong to Settings while it is open.
+        // A native Edit command belongs to the focused field, even over a terminal.
+        if self.input_focus.is_some() && (cfg!(target_os = "macos") || self.settings.is_some())
+            && matches!(key, "c" | "v")
+        {
+            if key == "c" {
+                window.dispatch_action(Box::new(gpui::base::input::Copy), cx);
+            } else {
+                window.dispatch_action(Box::new(gpui::base::input::Paste), cx);
+            }
+            return cx.notify();
+        }
         if self.settings.is_some() {
-            match key {
-                "c" if self.input_focus.is_some() => {
-                    window.dispatch_action(Box::new(gpui::base::input::Copy), cx);
-                }
-                "v" if self.input_focus.is_some() => {
-                    window.dispatch_action(Box::new(gpui::base::input::Paste), cx);
-                }
-                "up" | "down" => self.step_tab(key == "up", window, cx),
-                _ => {}
+            if matches!(key, "up" | "down") {
+                self.step_tab(key == "up", window, cx);
             }
             return cx.notify();
         }
