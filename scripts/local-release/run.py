@@ -163,13 +163,21 @@ def mac_build(component, out, sha, names):
         require(pack.wait() == 0, "Source transfer failed")
 
 
+def pnpm_command():
+    if shutil.which("pnpm"):
+        return ["pnpm"]
+    require(shutil.which("corepack"), "Missing pnpm or Corepack")
+    # Use the cached package manager without downloading or installing a shim.
+    return ["env", "COREPACK_ENABLE_NETWORK=0", "corepack", "pnpm"]
+
+
 def release_tests(state, sha):
     scope = []
     if "skiff-sessions.slice" in Path("/proc/self/cgroup").read_text():
         scope = ["systemd-run", "--user", "--scope", "--slice=app.slice", "--collect"]
     for name, command in [
         ("workspace", ["cargo", "test", "--workspace", "--no-fail-fast"]),
-        ("pages", ["pnpm", "test"]),
+        ("pages", [*pnpm_command(), "test"]),
         ("boundary", [sys.executable, "scripts/host-boundary/check.py"]),
     ]:
         marker = state / name
@@ -237,10 +245,11 @@ def platform_checks(component, out, sha, platforms):
 
 
 def prerequisites(component, out, sha, platforms):
-    for tool in ("cargo", "pnpm", "sqlite3", "node"):
+    for tool in ("cargo", "sqlite3", "node"):
         require(shutil.which(tool), f"Missing {tool}")
     node = subprocess.check_output(["node", "-p", "process.versions.node"], text=True)
     require(tuple(map(int, node.strip().split("."))) >= (22, 6, 0), "Use Node 22.6 or newer")
+    subprocess.run([*pnpm_command(), "--version"], cwd="apps/desktop", check=True)
     if "skiff-sessions.slice" in Path("/proc/self/cgroup").read_text():
         require(shutil.which("systemd-run"), "Run outside skiff-sessions.slice or install systemd-run")
     platform_checks(component, out, sha, platforms)
