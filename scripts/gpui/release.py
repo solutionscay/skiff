@@ -128,11 +128,20 @@ def gh(*args):
     return output("gh", *args, "--repo", REPO)
 
 
+def release_pages():
+    page = 1
+    while True:
+        items = json.loads(output("gh", "api", f"repos/{REPO}/releases?per_page=100&page={page}"))
+        require(isinstance(items, list), "Expected a GitHub release list")
+        yield items
+        if len(items) < 100:
+            return
+        page += 1
+
+
 def releases(promoting, *, resume=False):
-    pages = json.loads(output("gh", "api", "--paginate", "--slurp",
-                              f"repos/{REPO}/releases?per_page=100"))
     source = channel = None
-    for page in pages:
+    for page in release_pages():
         for release in page:
             tag = release["tag_name"] or ""
             if tag == CHANNEL:

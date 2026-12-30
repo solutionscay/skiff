@@ -130,9 +130,8 @@ def check_tag(tag, sha):
 def lookup(component, tag):
     if component == "gpui":
         return gpui.releases(False, resume=True)[0]
-    pages = json.loads(output("gh", "api", "--paginate", "--slurp", API + "?per_page=100"))
     found = None
-    for page in pages:
+    for page in gpui.release_pages():
         for item in page:
             name = item["tag_name"] or ""
             if name == tag:
@@ -261,8 +260,7 @@ def main():
         os.environ.pop("GH_TOKEN", None)
         os.environ.pop("GITHUB_TOKEN", None)
     if action == "check":
-        require(shutil.which("gh") and "--slurp" in output("gh", "api", "--help"),
-                "Expected gh with api --slurp")
+        require(shutil.which("gh"), "Missing gh")
         subprocess.run(["gh", "auth", "token", "--hostname", "github.com"],
                        stdout=subprocess.DEVNULL, check=True)
         if "server" in components:
