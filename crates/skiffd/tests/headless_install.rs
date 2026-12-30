@@ -46,7 +46,12 @@ impl Server {
     /// bundles in `dist`.
     fn install_sh(&self, release: &str) -> String {
         let sums = std::fs::read_to_string(self.path("dist/SHA256SUMS")).unwrap();
-        SERVER.replacen("release=''", &format!("release='{release}'"), 1).replacen("sums=''", &format!("sums='{sums}'"), 1).replacen("pubkey=''", "pubkey='RWQtest'", 1)
+        SERVER
+            .replacen("release=''", &format!("release='{release}'"), 1)
+            .replacen("release_tag=''", &format!("release_tag='server-v{release}'"), 1)
+            .replacen("server_release=''", &format!("server_release='{release}'"), 1)
+            .replacen("sums=''", &format!("sums='{sums}'"), 1)
+            .replacen("pubkey=''", "pubkey='RWQtest'", 1)
     }
 
     /// Runs a script the way `curl … | sh` does: the script on stdin.
