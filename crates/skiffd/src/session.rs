@@ -188,6 +188,8 @@ pub struct Session {
     waker: Poller,
     /// Pauses the reader thread for a reload.
     park: Park,
+    /// Read the deadline on startup and after another thread changes it.
+    deadline_changed: AtomicBool,
     /// Raw PTY output. Subscribers that lag lose chunks, never block the reader.
     pub output: broadcast::Sender<Chunk>,
     /// Unix ms of the last PTY read. Atomic so the reader takes no lock for it.
@@ -291,6 +293,7 @@ impl Session {
     pub fn attach(&self) -> (Vec<u8>, broadcast::Receiver<Chunk>) {
         let mut st = self.screen.lock().unwrap();
         st.flush(&self.output);
+        self.deadline_changed.store(true, Ordering::Release);
         (st.screen.snapshot(), self.output.subscribe())
     }
 
@@ -461,6 +464,7 @@ impl SessionPool {
             // The reader is woken, so it sets its scan deadline.
             if let Ok(mut st) = session.screen.try_lock() {
                 st.unscanned = true;
+                session.deadline_changed.store(true, Ordering::Release);
             }
             let _ = session.waker.notify();
         }

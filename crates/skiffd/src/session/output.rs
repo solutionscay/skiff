@@ -70,6 +70,13 @@ impl ScreenState {
         self.unscanned.then(|| self.last_scan + SCAN)
     }
 
+    pub(super) fn next_due(&self) -> Option<Instant> {
+        [self.flush_due(), self.scan_due(), self.screen.sync_due()]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
     pub(super) fn scan(&mut self, front: Front) -> Scan {
         let changed = self.printed && self.screen.text_changed();
         let (prompt, busy) = match front {
@@ -89,8 +96,8 @@ impl ScreenState {
 impl Session {
     /// Feeds the emulator and queues the bytes. Scans the screen when the last
     /// scan is older than `SCAN`; the reader scans what is left at its
-    /// deadline. The last value is true when the chunk answers a key.
-    pub(super) fn push_output(&self, chunk: &[u8]) -> (Signals, Scan, bool) {
+    /// deadline. Return the echo flag and the next deadline with the scan.
+    pub(super) fn push_output(&self, chunk: &[u8]) -> (Signals, Scan, bool, Option<Instant>) {
         let echoing = self.echoing();
         let front = self.front();
         let mut st = self.screen.lock().unwrap();
@@ -145,7 +152,8 @@ impl Session {
         if answers_key || wrote != 0 || st.pending.len() >= MAX_CHUNK || now >= st.held_since + HOLD {
             st.flush(&self.output);
         }
-        (signals, scan, echoing)
+        let due = st.next_due();
+        (signals, scan, echoing, due)
     }
 
     /// Sends the output still held when the reader ends. It waits for the
@@ -161,17 +169,13 @@ impl Session {
     /// burst counts. `None` while nothing is due, so an idle session never
     /// wakes.
     pub(super) fn next_due(&self) -> Option<Instant> {
-        let st = self.screen.lock().unwrap();
-        [st.flush_due(), st.scan_due(), st.screen.sync_due()]
-            .into_iter()
-            .flatten()
-            .min()
+        self.screen.lock().unwrap().next_due()
     }
 
     /// Does what is due at the reader's deadline: ends a synchronized update
     /// that timed out, sends the held output, and scans the screen. Work not
     /// due yet waits for the next deadline.
-    pub(super) fn on_due(&self) -> (Signals, Scan) {
+    pub(super) fn on_due(&self) -> (Signals, Scan, Option<Instant>) {
         let front = self.front();
         let now = Instant::now();
         let mut st = self.screen.lock().unwrap();
@@ -196,7 +200,8 @@ impl Session {
         } else {
             Scan::default()
         };
-        (signals, scan)
+        let due = st.next_due();
+        (signals, scan, due)
     }
 }
 

@@ -135,6 +135,7 @@ impl SessionPool {
             wrote,
             waker: Poller::new().context("poller")?,
             park: Park::default(),
+            deadline_changed: AtomicBool::new(true),
             output,
             last_output: AtomicU64::new(info.last_output_at),
             last_input: AtomicU64::new(0),
@@ -207,11 +208,13 @@ impl SessionPool {
             .spawn(move || {
                 let mut buf = vec![0u8; 16 * 1024];
                 let mut events = polling::Events::new();
+                let mut due: Option<Instant> = None;
                 loop {
                     session.park_point();
-                    let timeout = session
-                        .next_due()
-                        .map(|due| due.saturating_duration_since(Instant::now()));
+                    if session.deadline_changed.swap(false, Ordering::AcqRel) {
+                        due = session.next_due();
+                    }
+                    let timeout = due.map(|d| d.saturating_duration_since(Instant::now()));
                     events.clear();
                     match session.waker.wait(&mut events, timeout) {
                         Ok(_) => {}
@@ -220,7 +223,8 @@ impl SessionPool {
                     }
                     // The deadline, or a wake from `pause_reader` or `set_front`.
                     if events.is_empty() {
-                        let (signals, scan) = session.on_due();
+                        let (signals, scan, next) = session.on_due();
+                        due = next;
                         pool.apply_read(&session, &sid, signals, scan, false);
                         continue;
                     }
@@ -229,7 +233,7 @@ impl SessionPool {
                         Ok(0) | Err(_) => break,
                         Ok(n) => n,
                     };
-                    pool.on_output(&session, &sid, &buf[..n]);
+                    due = pool.on_output(&session, &sid, &buf[..n]);
                     if session.waker.modify(&reader, polling::Event::readable(0)).is_err() {
                         break;
                     }
@@ -244,7 +248,7 @@ impl SessionPool {
     }
 
     /// One read's worth of output: the screen, the bell, the state, the title.
-    pub(super) fn on_output(&self, session: &Arc<Session>, sid: &str, chunk: &[u8]) {
+    pub(super) fn on_output(&self, session: &Arc<Session>, sid: &str, chunk: &[u8]) -> Option<Instant> {
         let now = now_ms();
         session.last_output.store(now, Ordering::Relaxed);
         {
@@ -253,8 +257,9 @@ impl SessionPool {
             // So a copy of the info, as the updates send, has it too.
             info.last_output_at = now;
         }
-        let (signals, scan, echo) = session.push_output(chunk);
+        let (signals, scan, echo, next_due) = session.push_output(chunk);
         self.apply_read(session, sid, signals, scan, echo);
+        next_due
     }
 
     /// What one read brought, or the end of a synchronized update that held

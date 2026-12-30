@@ -243,6 +243,7 @@ impl SessionPool {
         // the terminal state as well, which a reconnecting client redraws.
         for s in sessions {
             s.screen.lock().unwrap().flush(&s.output);
+            s.deadline_changed.store(true, Ordering::Release);
         }
         self.save_now();
         // The log writes what it holds and closes; the new image opens it.
@@ -459,6 +460,7 @@ impl SessionPool {
             wrote,
             waker: Poller::new().context("poller")?,
             park: Park::default(),
+            deadline_changed: AtomicBool::new(true),
             output,
             last_output: AtomicU64::new(m.last_output),
             last_work: AtomicU64::new(m.last_work),
