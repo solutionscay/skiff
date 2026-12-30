@@ -1194,7 +1194,8 @@ impl Workspace {
         let v = window.viewport_size();
         let bar = self.menu_bar_height();
         let foot = if self.modes_on() { 0. } else { 32. };
-        let panel = if self.mission.panel_open { 20. + crew::PANEL_BODY } else { 20. };
+        let panel = crew::PANEL_HEAD * self.font_px / crate::screen::FONT_SIZE
+            + if self.mission.panel_open { crew::PANEL_BODY } else { 0. };
         (
             f32::from(v.width),
             (f32::from(v.height) - self.title_h() - bar - 48. - foot - panel).max(0.),

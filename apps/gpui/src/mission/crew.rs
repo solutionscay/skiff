@@ -30,6 +30,7 @@ use crate::{
     tree::rgba_of,
 };
 
+pub(super) const PANEL_HEAD: f32 = 20.;
 /// The panel's body: 12 screen lines of 14px, and 8px above and below.
 pub const PANEL_BODY: f32 = 12. * 14. + 16.;
 
@@ -1200,6 +1201,8 @@ impl Workspace {
         let mi = &self.mission;
         let m = &mi.frame.m;
         let open = mi.panel_open;
+        // The panel head follows app zoom, independent of the Crew canvas.
+        let u = self.font_px / crate::screen::FONT_SIZE;
         let s = mi
             .lit
             .as_deref()
@@ -1209,7 +1212,8 @@ impl Workspace {
             .focusable(false)
             .accessibility_label(i18n::tr("gpui.foldPanel"))
             .ml_auto()
-            .size(px(20.))
+            .size(px(PANEL_HEAD * u))
+            .flex_none()
             .flex()
             .items_center()
             .justify_center()
@@ -1218,7 +1222,7 @@ impl Workspace {
             .child(
                 svg()
                     .path(icons::path("chevron"))
-                    .size(px(10.))
+                    .size(px(10. * u))
                     .text_color(rgb(t.text_3))
                     .when(!open, |d| {
                         d.with_transformation(gpui::Transformation::rotate(gpui::percentage(0.5)))
@@ -1233,13 +1237,13 @@ impl Workspace {
             i18n::arg("mission.foldPanel", "key", crate::keys::label_of("ledger")),
         );
         let mut head = div()
-            .h(px(20.))
+            .h(px(PANEL_HEAD * u))
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(8.))
-            .pl(px(12.))
-            .text_size(px(11.))
+            .gap(px(8. * u))
+            .px(px(12. * u))
+            .text_size(px(11. * u))
             .whitespace_nowrap()
             .when(open, |d| d.border_b_1().border_color(rgb(t.rule)));
         if let Some(s) = s {
@@ -1258,7 +1262,17 @@ impl Workspace {
                 &self.since_text(s, super::now_ms()),
             ]);
             head = head
-                .children(self.state_mark(s))
+                // stateIcon.ts keeps the slot even when an idle session has no mark.
+                .child(
+                    div()
+                        .w(px(18. * u))
+                        .h(px(12. * u))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .children(self.state_mark(s)),
+                )
                 .child(
                     div()
                         .min_w_0()
