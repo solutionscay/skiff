@@ -915,7 +915,7 @@ impl Workspace {
             return;
         }
         self.hosts.down = true;
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         for screen in &mut self.screens {
             screen.wait = None;
         }

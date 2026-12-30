@@ -68,7 +68,7 @@ impl EventListener for Replies {
 pub struct Screen {
     replies: Replies,
     pub info: SessionInfo,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) wait: Option<crate::notify::Wait>,
     pub term: Term<Replies>,
     parser: Processor,
@@ -294,7 +294,7 @@ impl Screen {
         Self {
             term: Term::new(terminal_config(info.peek), &size, replies.clone()),
             exited: info.state == skiff_core::session::SessionState::Done,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             wait: None,
             info,
             replies,

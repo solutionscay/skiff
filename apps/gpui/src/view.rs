@@ -621,7 +621,7 @@ impl Workspace {
                     let size = this.pane_font(&surface_id);
                     let owner = this.owns_grid(&surface_id);
                     let typing = this.focused_terminal(&surface_id);
-                    #[cfg(target_os = "linux")]
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
                     if foreground && this.notification_seen(&surface_id) {
                         this.screens[i].dismiss_notification();
                     }
