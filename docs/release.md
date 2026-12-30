@@ -73,7 +73,8 @@ was published, since a local tag can still have a draft.
 
 Replace each `X.Y.Z` below with the version for that target. Run only the
 commands for selected components. Push only with operator approval.
-Each tag push starts a draft build. Do not repeat it by manual dispatch.
+Each tag push starts a draft build. GPUI tags start `release-gpui.yml`.
+Other release tags start `release.yml`. Do not repeat a push by manual dispatch.
 
 ```sh
 git push origin main
@@ -115,37 +116,52 @@ gh release edit gpui-vX.Y.Z --draft=false --prerelease --latest=false
 
 ## Manual builds
 
-Run `release.yml` with a target and mode. `test` produces workflow artifacts.
+Use `release-gpui.yml` for GPUI alone. Use `release.yml` for Tauri, the server,
+or a combined build. The `test` mode produces workflow artifacts.
 `draft` requires existing remote tags for every selected component at the
-dispatch commit. Use trusted `main` for drafts. For a single component
+dispatch commit unless you select a GPUI source tag. Use trusted `main` for drafts. For a single component
 you can also use its matching release tag on the history of `main`. Check for existing drafts
 and active builds first. Use a single target if another draft already exists.
 
 ```sh
 gh workflow run release.yml --ref main -f target=tauri -f mode=test
-gh workflow run release.yml --ref main -f target=gpui -f mode=test
+gh workflow run release-gpui.yml --ref main -f mode=test -f platform=linux
+gh workflow run release-gpui.yml --ref main -f mode=test -f platform=macos
+gh workflow run release-gpui.yml --ref main -f mode=test -f platform=both
 gh workflow run release.yml --ref main -f target=server -f mode=test
 gh workflow run release.yml --ref main -f target=both -f mode=test
 gh workflow run release.yml --ref main -f target=all -f mode=test
 gh workflow run release.yml --ref main -f target=server -f mode=draft
 gh workflow run release.yml --ref main -f target=tauri -f mode=draft
-gh workflow run release.yml --ref main -f target=gpui -f mode=draft
+gh workflow run release-gpui.yml --ref main -f mode=draft -f platform=both
 gh workflow run release.yml --ref main -f target=both -f mode=draft
 gh workflow run release.yml --ref main -f target=all -f mode=draft
 ```
 
 An `all` draft uses the installer from the same build. Publish the server first.
-GPUI tests require upstream `main` or a matching `gpui-vX.Y.Z` tag on its
-history. Run `both` and `all` on `main`. The first Mac test requires the same
-[Apple signing credentials](../apps/gpui/macos/README.md) as a draft.
-It uploads a notarized DMG and a ZIP of the stapled app. The test app uses
-a separate bundle ID and has no update feed.
+Run `both` and `all` on upstream `main`. Each calls the GPUI workflow once.
 
-The dispatcher calls `release-gpui.yml` with string inputs `mode` and
-`tag=gpui-vX.Y.Z`. Both calls have read access and pass the Apple secrets by
-name. Only the draft call passes the Sparkle signing secret. The separate
-`gpui-draft` job in `release.yml` needs write access to create a draft
-after validation. No workflow publishes a versioned draft.
+### GPUI builds
+
+Use upstream `main` or a matching GPUI tag on its history. The default platform
+is `both`. A single-platform test runs only that build after the initial checks.
+Mac tests require the same [Apple signing credentials](../apps/gpui/macos/README.md)
+as drafts. They produce a notarized DMG and a ZIP of the stapled app.
+The test app uses a separate bundle ID and has no update feed.
+
+Drafts require both platforms. Linux and macOS build in parallel. After
+notarization, the Mac job waits up to 30 minutes for the Linux job to succeed.
+It checks the Linux packages against the manifest before signing it.
+A failed job or timeout blocks the draft. Only the draft job can write
+a release. It checks the tag and validates the assets again. Publication
+requires a separate operator action.
+
+To build an existing tag with a newer workflow, dispatch from `main` with
+`-f source_tag=gpui-vX.Y.Z`. This option requires a remote tag on the history
+of the dispatch commit and the same updater key. The builds use the exact
+tagged commit. Validation uses the verifier from the dispatch commit.
+Check for an active run or existing release before a draft.
+A tag push uses the workflow at the tagged commit.
 
 ## GPUI feeds
 

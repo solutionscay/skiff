@@ -1,6 +1,24 @@
 name: GPUI release
 
 on:
+  push:
+    tags: ["gpui-v*"]
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [test, draft]
+        default: test
+        required: true
+      platform:
+        description: Test platform (drafts require both)
+        type: choice
+        options: [both, linux, macos]
+        default: both
+        required: true
+      source_tag:
+        description: Existing GPUI tag to build from main (optional)
+        type: string
   workflow_call:
     inputs:
       mode:
@@ -29,18 +47,20 @@ permissions:
   contents: read
 
 env:
-  TAG: ${{ inputs.tag }}
-  MODE: ${{ inputs.mode }}
+  MODE: ${{ github.event_name == 'push' && 'draft' || inputs.mode }}
   RUSTUP_TOOLCHAIN: 1.101.0
   CARGO_BUILD_JOBS: 8
 
 jobs:
   check:
+    if: github.event.deleted != true
     permissions:
       contents: read
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.check.outputs.version }}
+      tag: ${{ steps.check.outputs.tag }}
+      sha: ${{ steps.check.outputs.sha }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -49,39 +69,66 @@ jobs:
           persist-credentials: false
       # Do not execute code from the ref until its ancestry is known.
       - id: check
+        env:
+          TAG: ${{ inputs.tag || inputs.source_tag }}
+          SOURCE_TAG: ${{ inputs.source_tag }}
+          PLATFORM: ${{ inputs.platform || 'both' }}
+          FORCED: ${{ github.event.forced == true }}
         shell: bash
         run: |
-          reject() { echo "::error::GPUI signing requires upstream main or a matching GPUI tag on main history."; exit 1; }
-          [[ "$GITHUB_REPOSITORY" == solutionscay/skiff ]] || reject
-          [[ "${{ github.event.forced == true || github.event.deleted == true }}" == false ]] || reject
-          [[ "$TAG" =~ ^gpui-v[0-9]+\.[0-9]+\.[0-9]+$ ]] || reject
-          case "$GITHUB_EVENT_NAME/$MODE/$GITHUB_REF" in
-            workflow_dispatch/test/refs/heads/main|workflow_dispatch/draft/refs/heads/main) ;;
-            workflow_dispatch/test/refs/tags/"$TAG"|workflow_dispatch/draft/refs/tags/"$TAG"|push/draft/refs/tags/"$TAG")
-              [[ "$(git rev-parse "refs/tags/$TAG^{commit}")" == "$GITHUB_SHA" ]] || reject ;;
-            *) reject ;;
-          esac
+          reject() { echo "::error::Expected upstream main or a matching GPUI tag on main history."; exit 1; }
+          [[ "$GITHUB_REPOSITORY" == solutionscay/skiff && "$FORCED" == false ]] || reject
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || reject
           git merge-base --is-ancestor HEAD refs/remotes/origin/main || reject
-          python3 scripts/gpui/release.py check
+          case "$MODE/$PLATFORM" in
+            test/both|test/linux|test/macos|draft/both) ;;
+            *) echo "::error::Drafts require both platforms."; exit 1 ;;
+          esac
+          sha=$GITHUB_SHA
+          case "$GITHUB_EVENT_NAME/$GITHUB_REF" in
+            workflow_dispatch/refs/heads/main)
+              if [[ -z "$TAG" ]]; then
+                TAG=gpui-v$(python3 -c 'import tomllib; print(tomllib.load(open("apps/gpui/Cargo.toml", "rb"))["package"]["version"])')
+              fi ;;
+            workflow_dispatch/refs/tags/*|push/refs/tags/*)
+              [[ -z "$SOURCE_TAG" ]] || reject
+              TAG=${TAG:-$GITHUB_REF_NAME}
+              [[ "$GITHUB_REF" == "refs/tags/$TAG" ]] || reject ;;
+            *) reject ;;
+          esac
+          [[ "$TAG" =~ ^gpui-v[0-9]+\.[0-9]+\.[0-9]+$ ]] || reject
+          if [[ -n "$SOURCE_TAG" ]]; then
+            sha=$(git rev-parse "refs/tags/$TAG^{commit}")
+            git merge-base --is-ancestor "$sha" HEAD || reject
+            git diff --quiet "$sha" HEAD -- apps/gpui/updater.pub || reject
+          elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            [[ "$(git rev-parse "refs/tags/$TAG^{commit}")" == "$sha" ]] || reject
+          fi
+          TAG="$TAG" GITHUB_SHA="$sha" python3 scripts/gpui/release.py check
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=${TAG#gpui-v}" >> "$GITHUB_OUTPUT"
       - name: Check release order before signing
-        if: inputs.mode == 'draft'
+        if: env.MODE == 'draft'
         run: python3 scripts/gpui/release.py preflight
         env:
+          TAG: ${{ steps.check.outputs.tag }}
           GH_TOKEN: ${{ github.token }}
 
   linux:
+    name: GPUI Linux
+    if: inputs.platform != 'macos'
     permissions:
       contents: read
     needs: check
     runs-on: ubuntu-24.04
     env:
+      TAG: ${{ needs.check.outputs.tag }}
       VERSION: ${{ needs.check.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ needs.check.outputs.sha }}
           persist-credentials: false
       - name: Build and package dependencies
         run: |
@@ -120,16 +167,20 @@ jobs:
           if-no-files-found: error
 
   macos:
+    name: GPUI macOS (${{ needs.check.outputs.sha }})
+    if: inputs.platform != 'linux'
     permissions:
+      actions: read
       contents: read
     needs: check
     runs-on: macos-15
     env:
+      TAG: ${{ needs.check.outputs.tag }}
       VERSION: ${{ needs.check.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ needs.check.outputs.sha }}
           persist-credentials: false
       - run: rustup toolchain install 1.101.0 --profile minimal
       - uses: Swatinem/rust-cache@v2
@@ -149,62 +200,54 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          SPARKLE_PRIVATE_KEY: ${{ inputs.mode == 'draft' && secrets.SPARKLE_PRIVATE_KEY || '' }}
+          SPARKLE_PRIVATE_KEY: ${{ env.MODE == 'draft' && secrets.SPARKLE_PRIVATE_KEY || '' }}
         run: |
           : "${APPLE_CERTIFICATE:?}" "${APPLE_CERTIFICATE_PASSWORD:?}" "${APPLE_SIGNING_IDENTITY:?}"
           : "${APPLE_ID:?}" "${APPLE_PASSWORD:?}" "${APPLE_TEAM_ID:?}"
           bash apps/gpui/macos/package.sh "$PWD/target/release" "$PWD/mac" "$VERSION" "$MODE"
-      # Keep draft staging files out of the gpui-* downloads.
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ${{ inputs.mode == 'draft' && 'staged-gpui-macos-aarch64' || 'gpui-macos-aarch64' }}
-          path: |
-            mac/skiff-gpui-${{ env.VERSION }}-macos-aarch64.dmg
-            mac/skiff-gpui-${{ env.VERSION }}-macos-aarch64.zip
-            mac/appcast.xml
-          if-no-files-found: error
-
-  sign-manifest:
-    if: inputs.mode == 'draft'
-    needs: [linux, macos]
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
+      - name: Wait for the Linux upload in this run
+        if: env.MODE == 'draft'
+        timeout-minutes: 30
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Combined runs prefix the job name with the caller's job.
+          while true; do
+            result=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
+              --jq '.jobs[] | select(.name | split(" / ") | last == "GPUI Linux") | .conclusion // "pending"')
+            case "$result" in
+              success) break ;;
+              pending|"") sleep 20 ;;
+              *) echo "::error::Linux job ended with $result"; exit 1 ;;
+            esac
+          done
       - uses: actions/download-artifact@v4
+        if: env.MODE == 'draft'
         with:
           name: gpui-linux-x86_64
           path: linux
-      - run: python3 scripts/gpui/release.py check-linux linux
+      - if: env.MODE == 'draft'
+        run: python3 scripts/gpui/release.py check-linux linux
       - name: Sign the Linux manifest
+        if: env.MODE == 'draft'
         env:
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
-        run: bash apps/gpui/macos/sign-manifest.sh "$PWD/linux/latest-gpui.json"
-      - uses: actions/download-artifact@v4
-        with:
-          name: staged-gpui-macos-aarch64
-          path: mac
-      - run: mv linux/latest-gpui.json.sig mac/
+        run: |
+          bash apps/gpui/macos/sign-manifest.sh "$PWD/linux/latest-gpui.json"
+          mv linux/latest-gpui.json.sig mac/
       - uses: actions/upload-artifact@v4
         with:
           name: gpui-macos-aarch64
           path: mac/*
           if-no-files-found: error
 
+  # A single-platform test skips this join. A failed build blocks the draft.
   validate:
     permissions:
       contents: read
-    needs: [linux, macos, sign-manifest]
-    if: >-
-      ${{ !cancelled() && !failure() &&
-      needs.linux.result == 'success' && needs.macos.result == 'success' &&
-      ((inputs.mode == 'test' && needs.sign-manifest.result == 'skipped') ||
-       (inputs.mode == 'draft' && needs.sign-manifest.result == 'success')) }}
+    needs: [check, linux, macos]
+    env:
+      TAG: ${{ needs.check.outputs.tag }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -217,3 +260,29 @@ jobs:
           merge-multiple: true
           path: dist
       - run: /usr/bin/python3 scripts/gpui/release.py validate dist
+
+  draft:
+    needs: [check, validate]
+    if: github.event_name == 'push' || inputs.mode == 'draft'
+    env:
+      SOURCE_SHA: ${{ needs.check.outputs.sha }}
+      TAG: ${{ needs.check.outputs.tag }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency: gpui-draft-${{ needs.check.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: gpui-*
+          merge-multiple: true
+          path: dist
+      # Use the workflow verifier against the pinned build commit.
+      - run: GITHUB_SHA="$SOURCE_SHA" /usr/bin/python3 scripts/gpui/release.py draft dist
+        env:
+          GH_TOKEN: ${{ github.token }}

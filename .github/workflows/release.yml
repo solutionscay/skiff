@@ -4,13 +4,13 @@ name: Release
 # Drafts require existing tags. Only an operator publishes a version.
 on:
   push:
-    tags: ["tauri-v*", "gpui-v*", "server-v*", "v*"]
+    tags: ["tauri-v*", "server-v*", "v*"]
   workflow_dispatch:
     inputs:
       target:
         description: Components (both selects Tauri and GPUI)
         type: choice
-        options: [tauri, gpui, server, both, all]
+        options: [tauri, server, both, all]
         required: true
         default: tauri
       mode:
@@ -73,7 +73,7 @@ jobs:
               target = "legacy" if ref.startswith("v") else ref.partition("-")[0]
           else:
               mode, target = env["MODE"], env["TARGET"]
-              if mode not in ("test", "draft") or target not in ("tauri", "gpui", "server", "both", "all"):
+              if mode not in ("test", "draft") or target not in ("tauri", "server", "both", "all"):
                   raise SystemExit("Invalid release selection")
 
           tags = {}
@@ -91,7 +91,7 @@ jobs:
               installer = f"server-v{daemon}"
               if target in ("server", "all", "legacy"):
                   tags["server"] = tags["tauri"] if legacy else installer
-          if target in ("gpui", "both", "all"):
+          if target in ("both", "all"):
               tags["gpui"] = "gpui-v" + version("apps/gpui/Cargo.toml")
 
           selected = set(tags.values())
@@ -122,32 +122,15 @@ jobs:
               print(f"installer={installer}", file=output)
               print(f"drafts={json.dumps(drafts)}", file=output)
 
-  # Both calls have read-only tokens. Only the draft build receives Sparkle.
-  gpui-test:
-    needs: route
-    if: needs.route.outputs.gpui != '' && needs.route.outputs.mode == 'test'
-    permissions:
-      contents: read
-    uses: ./.github/workflows/release-gpui.yml
-    with:
-      mode: test
-      tag: ${{ needs.route.outputs.gpui }}
-    secrets:
-      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-      APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-      APPLE_ID: ${{ secrets.APPLE_ID }}
-      APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-
   gpui:
     needs: route
-    if: needs.route.outputs.gpui != '' && needs.route.outputs.mode == 'draft'
+    if: needs.route.outputs.gpui != ''
     permissions:
-      contents: read
+      actions: read
+      contents: write # Only the called draft job requests write access.
     uses: ./.github/workflows/release-gpui.yml
     with:
-      mode: draft
+      mode: ${{ needs.route.outputs.mode }}
       tag: ${{ needs.route.outputs.gpui }}
     secrets:
       APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -156,32 +139,7 @@ jobs:
       APPLE_ID: ${{ secrets.APPLE_ID }}
       APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
       APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-      SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
-
-  gpui-draft:
-    needs: [route, gpui]
-    if: needs.route.outputs.mode == 'draft' && needs.route.outputs.gpui != ''
-    env:
-      MODE: draft
-      TAG: ${{ needs.route.outputs.gpui }}
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    concurrency: gpui-draft-${{ needs.route.outputs.gpui }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: gpui-*
-          merge-multiple: true
-          path: dist
-      - run: /usr/bin/python3 scripts/gpui/release.py draft dist
-        env:
-          GH_TOKEN: ${{ github.token }}
+      SPARKLE_PRIVATE_KEY: ${{ needs.route.outputs.mode == 'draft' && secrets.SPARKLE_PRIVATE_KEY || '' }}
 
   # The secret must be the key whose public half the app carries.
   server-key:
