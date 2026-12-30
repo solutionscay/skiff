@@ -1,18 +1,19 @@
 name: Promote published GPUI feeds
 
 on:
-  release:
-    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published GPUI version tag
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 jobs:
   promote:
-    if: >-
-      github.repository == 'solutionscay/skiff' &&
-      startsWith(github.event.release.tag_name, 'gpui-v') &&
-      github.event.release.prerelease && !github.event.release.draft
+    if: github.repository == 'solutionscay/skiff' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -24,8 +25,12 @@ jobs:
           ref: main
           fetch-depth: 0
           persist-credentials: false
-      - run: /usr/bin/python3 scripts/gpui/release.py promote dist
+      - name: Verify the published tag and promote its feeds
         env:
-          TAG: ${{ github.event.release.tag_name }}
-          RELEASE_ID: ${{ github.event.release.id }}
+          TAG: ${{ inputs.tag }}
           GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$TAG" =~ ^gpui-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          sha=$(git rev-parse "refs/tags/$TAG^{commit}")
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq .id)
+          GITHUB_SHA="$sha" RELEASE_ID="$id" /usr/bin/python3 scripts/gpui/release.py promote dist

@@ -1,10 +1,10 @@
 name: Release
 
-# Push one release tag, or select components at the dispatch commit.
+# Push a Classic or legacy tag, or select components at the dispatch commit.
 # Drafts require existing tags. Only an operator publishes a version.
 on:
   push:
-    tags: ["tauri-v*", "server-v*", "v*"]
+    tags: ["tauri-v*", "v*"]
   workflow_dispatch:
     inputs:
       target:

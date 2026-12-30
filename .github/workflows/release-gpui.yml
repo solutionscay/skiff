@@ -1,8 +1,6 @@
 name: GPUI release
 
 on:
-  push:
-    tags: ["gpui-v*"]
   workflow_dispatch:
     inputs:
       mode:
@@ -47,7 +45,7 @@ permissions:
   contents: read
 
 env:
-  MODE: ${{ github.event_name == 'push' && 'draft' || inputs.mode }}
+  MODE: ${{ inputs.mode }}
   RUSTUP_TOOLCHAIN: 1.101.0
   CARGO_BUILD_JOBS: 8
 
@@ -90,7 +88,7 @@ jobs:
               if [[ -z "$TAG" ]]; then
                 TAG=gpui-v$(python3 -c 'import tomllib; print(tomllib.load(open("apps/gpui/Cargo.toml", "rb"))["package"]["version"])')
               fi ;;
-            workflow_dispatch/refs/tags/*|push/refs/tags/*)
+            workflow_dispatch/refs/tags/*)
               [[ -z "$SOURCE_TAG" ]] || reject
               TAG=${TAG:-$GITHUB_REF_NAME}
               [[ "$GITHUB_REF" == "refs/tags/$TAG" ]] || reject ;;
@@ -263,7 +261,7 @@ jobs:
 
   draft:
     needs: [check, validate]
-    if: github.event_name == 'push' || inputs.mode == 'draft'
+    if: inputs.mode == 'draft'
     env:
       SOURCE_SHA: ${{ needs.check.outputs.sha }}
       TAG: ${{ needs.check.outputs.tag }}

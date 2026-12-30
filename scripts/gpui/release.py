@@ -21,10 +21,16 @@ APPCAST = "appcast.xml"
 FEEDS = (SIGNATURE, MANIFEST, APPCAST)
 SPARKLE = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
 FORMATS = ("tar.gz", "deb", "rpm", "AppImage")
-TAG = os.environ["TAG"]
-VERSION = TAG.removeprefix("gpui-v")
-LINUX = f"skiff-gpui-{VERSION}-linux-x86_64."
-MAC = f"skiff-gpui-{VERSION}-macos-aarch64."
+
+
+def configure(tag):
+    global TAG, VERSION, LINUX, MAC
+    TAG = tag
+    VERSION = tag.removeprefix("gpui-v")
+    require(tag == "gpui-v" + VERSION, "Invalid GPUI tag")
+    number(VERSION)
+    LINUX = f"skiff-gpui-{VERSION}-linux-x86_64."
+    MAC = f"skiff-gpui-{VERSION}-macos-aarch64."
 
 
 def require(condition, reason):
@@ -43,8 +49,6 @@ def output(*args):
 
 
 def check_ref(promoting=False):
-    require(TAG == "gpui-v" + VERSION, "Invalid GPUI tag")
-    number(VERSION)
     sha = os.environ["GITHUB_SHA"]
     if promoting or os.environ["MODE"] == "draft":
         public_key()
@@ -124,7 +128,7 @@ def gh(*args):
     return output("gh", *args, "--repo", REPO)
 
 
-def releases(promoting):
+def releases(promoting, *, resume=False):
     pages = json.loads(output("gh", "api", "--paginate", "--slurp",
                               f"repos/{REPO}/releases?per_page=100"))
     source = channel = None
@@ -136,8 +140,9 @@ def releases(promoting):
                         and not release.get("immutable"), "Invalid GPUI channel")
                 channel = release
             elif tag == TAG:
-                require(promoting and source is None and release["prerelease"]
-                        and not release["draft"] and str(release["id"]) == os.environ["RELEASE_ID"],
+                require(source is None and release["prerelease"] and
+                        (resume or (promoting and not release["draft"] and
+                                    str(release["id"]) == os.environ["RELEASE_ID"])),
                         "GPUI release already exists or publication does not match")
                 source = release
             elif tag.startswith("gpui-v") and not release["draft"]:
@@ -150,11 +155,14 @@ def releases(promoting):
     return source, channel
 
 
-def promote(folder):
+def promote(folder, expected=None):
     source, channel = releases(True)
     listed = source["assets"]
     require(len(listed) == len(assets(True)) and {a["name"] for a in listed} == assets(True),
             "Invalid published assets")
+    if expected is not None:
+        require({a["name"]: a["digest"] for a in listed} == expected,
+                "Published assets differ from the local release")
     gh("release", "download", TAG, "--dir", folder)
     for asset in listed:
         require(asset["state"] == "uploaded" and
@@ -165,11 +173,13 @@ def promote(folder):
     title = "GPUI " + VERSION
     if channel is None:
         gh("release", "create", CHANNEL, "--target", os.environ["GITHUB_SHA"],
-           "--title", title, "--notes", "", "--prerelease", "--latest=false", *files)
-        return
+           "--title", title, "--notes", "", "--prerelease", "--latest=false")
+        _, channel = releases(True)
+        require(channel, "Missing GPUI channel")
 
     current = {a["name"]: a["digest"] for a in channel["assets"]}
-    require(current.keys() <= set(FEEDS), "Unexpected GPUI channel asset")
+    require(len(current) == len(channel["assets"]) and current.keys() <= set(FEEDS),
+            "Unexpected GPUI channel asset")
     # Check actual feed versions too, even if someone edited the release title.
     prior = folder / "prior"
     if current:
@@ -181,10 +191,17 @@ def promote(folder):
         old, = ET.parse(prior / APPCAST).findall(".//item/" + SPARKLE + "version")
         require(number(old.text) <= number(VERSION), "Sparkle feed is newer")
     # Record the high-water mark first. A retry can finish a partial upload.
-    gh("release", "edit", CHANNEL, "--title", title, "--prerelease", "--latest=false")
+    if channel["name"] != title:
+        gh("release", "edit", CHANNEL, "--title", title, "--prerelease", "--latest=false")
     for path in files:
         if current.get(path.name) != "sha256:" + digest(path):
             gh("release", "upload", CHANNEL, path, "--clobber")
+
+    _, channel = releases(True)
+    require(channel and channel["name"] == title and
+            {a["name"]: a["digest"] for a in channel["assets"] if a["state"] == "uploaded"}
+            == {path.name: "sha256:" + digest(path) for path in files},
+            "GPUI channel verification failed")
 
 
 def main(command, directory="dist"):
@@ -221,4 +238,5 @@ def main(command, directory="dist"):
 
 
 if __name__ == "__main__":
+    configure(os.environ["TAG"])
     main(*sys.argv[1:])
