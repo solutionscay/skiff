@@ -17,7 +17,7 @@ pub mod window;
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{Mutex, OnceLock},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use skiff_core::{
@@ -37,6 +37,8 @@ use crate::SESSIONS_TIMEOUT;
 pub const READERS: [&str; 4] = ["claude", "codex", "gemini", "grok"];
 /// How often the poll looks for a running agent whose read is due.
 const TICK: Duration = Duration::from_secs(30);
+/// How long plain snapshots can reuse a successful agent list.
+const LIST_TTL: Duration = Duration::from_secs(5);
 /// How long the watcher waits before it tries skiffd again.
 const RETRY: Duration = Duration::from_secs(5);
 
@@ -67,11 +69,28 @@ struct State {
     programs: Vec<(String, Program)>,
     /// skiffd listed the agents at least once: `programs` says which have a reader.
     listed: bool,
+    listed_at: Option<Instant>,
     /// The agent in front of each live session.
     fronts: HashMap<String, String>,
 }
 
 impl State {
+    fn set_programs(&mut self, list: Vec<AgentInfo>) {
+        self.programs = programs_of(list);
+        self.listed = true;
+        self.listed_at = Some(Instant::now());
+    }
+
+    fn needs_list(&mut self, refresh: UsageRefresh) -> bool {
+        let fresh = self.listed_at.is_some_and(|at| at.elapsed() < LIST_TTL);
+        if refresh == UsageRefresh::None && fresh {
+            return false;
+        }
+        // Keep the last good list on failure, but retry on the next snapshot.
+        self.listed_at = None;
+        true
+    }
+
     fn running(&self, agent: &str) -> bool {
         self.fronts.values().any(|a| a == agent)
     }
@@ -101,12 +120,11 @@ fn programs_of(list: Vec<AgentInfo>) -> Vec<(String, Program)> {
 /// values at once. Until skiffd has listed the agents, the answer is an
 /// error: an empty list would say that no agent has a reader.
 pub async fn answer(refresh: UsageRefresh) -> Result<Vec<AgentUsage>, skiff_host_api::Error> {
-    // The agent list again, so an agent installed since shows.
-    if let Ok(c) = crate::skipper::connect().await {
-        if let Ok(Ok(list)) = tokio::time::timeout(SESSIONS_TIMEOUT, c.list_agents()).await {
-            let mut s = state().lock().unwrap();
-            s.programs = programs_of(list);
-            s.listed = true;
+    if state().lock().unwrap().needs_list(refresh) {
+        if let Ok(c) = crate::skipper::connect().await {
+            if let Ok(Ok(list)) = tokio::time::timeout(SESSIONS_TIMEOUT, c.list_agents()).await {
+                state().lock().unwrap().set_programs(list);
+            }
         }
     }
     if !state().lock().unwrap().listed {
@@ -210,7 +228,11 @@ pub fn watch() {
         loop {
             // A skiffd that is not there yet is no news: try again.
             let _ = follow().await;
-            state().lock().unwrap().fronts.clear();
+            {
+                let mut s = state().lock().unwrap();
+                s.fronts.clear();
+                s.listed_at = None;
+            }
             tokio::time::sleep(RETRY).await;
         }
     });
@@ -224,8 +246,7 @@ async fn follow() -> anyhow::Result<()> {
     let agents = tokio::time::timeout(SESSIONS_TIMEOUT, c.list_agents()).await??;
     {
         let mut s = state().lock().unwrap();
-        s.programs = programs_of(agents);
-        s.listed = true;
+        s.set_programs(agents);
         s.fronts = sessions.iter().filter_map(|x| front(x).map(|a| (x.id.clone(), a))).collect();
     }
     let mut tick = tokio::time::interval(TICK);
