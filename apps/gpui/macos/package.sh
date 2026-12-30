@@ -19,7 +19,8 @@ for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY 
             APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
     [[ -n ${!name:-} ]] || fail "Missing $name"
 done
-[[ $APPLE_SIGNING_IDENTITY == "Developer ID Application: "* ]] ||
+[[ $APPLE_TEAM_ID =~ ^[A-Z0-9]{10}$ &&
+   $APPLE_SIGNING_IDENTITY == "Developer ID Application: "?*" ($APPLE_TEAM_ID)" ]] ||
     fail "Expected a Developer ID Application identity"
 if [[ $mode == draft ]]; then
     require_sparkle
@@ -38,40 +39,74 @@ done
 work=$(mktemp -d)
 keychain=$work/signing.keychain-db
 stage="fetch Sparkle"
+restore_search_list=false
 cleanup() {
     local status=$?
     if (( status != 0 )); then
         printf 'Skiff GPUI: %s failed (exit %d)\n' "$stage" "$status" >&2
     fi
+    if $restore_search_list; then
+        security list-keychains "${search_args[@]}" >/dev/null 2>&1 || {
+            echo "Skiff GPUI: could not restore keychain search list" >&2
+            status=1
+        }
+    fi
     if [[ -f $keychain ]]; then
         security delete-keychain "$keychain" >/dev/null 2>&1 || true
     fi
     rm -rf "$work"
+    exit "$status"
 }
 trap cleanup EXIT
 fetch_sparkle
 
 # Never write the certificate or keychain into the artifact directory.
 import_identity() {
-    local password
+    local password entry
+    # Capture before create-keychain, which can change the search list.
+    security list-keychains -d user > "$work/keychains" || return 1
+    search_args=(-d user -s)
+    while read -r entry; do
+        [[ $entry == \"*\" ]] || return 1
+        search_args+=("${entry:1:${#entry}-2}")
+    done < "$work/keychains"
     password=$(openssl rand -hex 32) || return 1
     printf '%s' "$APPLE_CERTIFICATE" | base64 -D > "$work/identity.p12" || return 1
+    restore_search_list=true
     security create-keychain -p "$password" "$keychain" || return 1
     security unlock-keychain -p "$password" "$keychain" || return 1
     security import "$work/identity.p12" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" \
         -T /usr/bin/codesign || return 1
-    security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain"
+    security set-keychain-settings -t 3600 -u "$keychain" || return 1
+    security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" || return 1
+    security list-keychains "${search_args[@]}" "$keychain"
 }
 stage="import Developer ID"
 import_identity >/dev/null 2>&1 || fail "Developer ID import failed"
 unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD
+# Resolve only a valid identity with a private key in this import.
+stage="resolve Developer ID"
+resolve_identity() {
+    local line pattern='^[[:space:]]*[0-9]+\)[[:space:]]+([[:xdigit:]]{40})[[:space:]]+"(.*)"[[:space:]]*$'
+    security find-identity -v -p codesigning "$keychain" > "$work/identities" || return 1
+    fingerprint=
+    while IFS= read -r line; do
+        [[ $line =~ $pattern ]] || continue
+        [[ ${BASH_REMATCH[2]} == "$APPLE_SIGNING_IDENTITY" ]] || continue
+        [[ -z $fingerprint ]] || return 1
+        fingerprint=${BASH_REMATCH[1]}
+    done < "$work/identities"
+    [[ -n $fingerprint ]]
+}
+resolve_identity 2>/dev/null || fail "Expected one valid matching Developer ID for the team"
+
 sign() {
     local diagnostic status reason
     stage="sign $1"
     shift
     # Tool output can contain the identity. Report only fixed categories.
     diagnostic=$(codesign --force --timestamp --options runtime --keychain "$keychain" \
-        --sign "$APPLE_SIGNING_IDENTITY" "$@" 2>&1) || {
+        --sign "$fingerprint" "$@" 2>&1) || {
         status=$?
         case "$diagnostic" in
             *"no identity found"*|*"could not be found in the keychain"*) reason="identity lookup" ;;
