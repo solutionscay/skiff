@@ -8,7 +8,22 @@ Select the components to release. Each component has its own version and GitHub 
 | `tauri` | `tauri-vX.Y.Z` | Root `Cargo.toml`, under `[workspace.package]` | Latest |
 | `gpui` | `gpui-vX.Y.Z` | `apps/gpui/Cargo.toml`, under `[package]` | Prerelease |
 
-Run server and GPUI releases from Linux with `scripts/local-release/run.py`.
+Use `scripts/local-release/run.py` on Linux for server and GPUI. Linux and
+the Mac mini compile every Skiff binary. GitHub Actions verifies the inputs,
+signs the packages and handles publication. Neither build host needs signing keys.
+
+| Stage | Linux command for a joint release |
+| --- | --- |
+| Check hosts | `scripts/local-release/run.py check both` |
+| Test and build the release commit | `scripts/local-release/run.py build both` |
+| Recheck cached files | `scripts/local-release/run.py verify both` |
+| Sign and stage after an approved tag push | `scripts/local-release/run.py draft both` |
+| Publish after explicit approval | `scripts/local-release/run.py publish both` |
+
+Use `server` or `gpui` in place of `both` for a single component. Use the
+same selection throughout. Each remote command prints the Actions run URL
+and waits for the result. A joint release processes server first.
+
 Only Tauri (Skiff Classic) and legacy releases can own GitHub Latest,
 `latest.json`, stable desktop downloads and `releases/latest/download/install.sh`.
 
@@ -24,33 +39,32 @@ Do not forward agents or credentials. Configure each host separately.
 
 - **Linux x86_64** needs Git, SSH, Python 3.11+, Rust, sqlite3, Node 22.6+
   and pnpm with the desktop dependencies installed. Use the default Cargo
-  targets. Authenticate `gh` for GitHub release writes.
+  targets. Authenticate `gh` for repository Contents and Actions read and write.
   Set `PYTHON` for `release.sh` if needed.
 - **Linux server** needs stable Rust with the x86_64 and aarch64
-  `unknown-linux-musl` targets, Zig 0.17.0, cargo-zigbuild 0.24.0 and minisign.
-  Set `SKIFF_SERVER_SIGNING_KEY_FILE` to the absolute path of the private
-  minisign key that matches the server public key. Use mode 0600.
-- **Linux GPUI** needs Rust 1.101.0, Python `cryptography`, clang, CMake,
+  `unknown-linux-musl` targets, Zig 0.17.0, cargo-zigbuild 0.24.0.
+- **Linux GPUI** needs Rust 1.101.0, clang, CMake,
   pkg-config and the [Linux build and package dependencies](../scripts/local-release/linux.sh).
   Use a glibc 2.39 or older build environment. Put the x86_64 `appimagetool`
   on PATH. Set `APPIMAGE_RUNTIME_FILE` to the absolute path of the x86_64
   type 2 runtime. Set `APPIMAGETOOL_SHA256` and `APPIMAGE_RUNTIME_SHA256`
-  to the trusted lowercase hex digests of those files. Set
-  `SPARKLE_PRIVATE_KEY_FILE` to an absolute mode 0600 file with the base64
-  Ed25519 seed or seed plus public key matching `apps/gpui/updater.pub`.
+  to the trusted lowercase hex digests of those files.
 - **Mac** needs Apple Silicon, Git, Xcode with its SDK, Python 3,
   rustup and native Rust 1.101.0. Add both Apple Darwin Rust targets for
   server builds. Verify the SSH host key and configure batch login from
   Linux. Make the tools available to noninteractive SSH sessions. Keep
   shell startup output off stdout.
-- **Mac GPUI** needs Python 3.9+, Metal, an unlocked signing keychain and
-  access to Apple notarization. Export `APPLE_SIGNING_IDENTITY` (full
-  Developer ID Application name) and `APPLE_NOTARY_PROFILE` (stored
-  notarytool profile name) in the Mac SSH environment. Store the matching
-  Sparkle signing key as a generic password in Keychain with service
-  `skiff-gpui-sparkle` and account `$USER`. Allow the release account to
-  sign unattended. The Mac signs and notarizes the app and DMG. It signs
-  the ZIP of the stapled app with Sparkle.
+- **Mac GPUI** needs Python 3.9+, working Metal tools and `codesign` to
+  strip ad hoc linker signatures from disposable copies. The mini returns
+  a single `.unsigned.tar` with four thin arm64 executables, `skiff-gpui`,
+  `skiff`, `skiffd` and `skiff-host`. The mini needs no Keychain access.
+
+The [hybrid workflow](../.github/workflows/hybrid-release.yml) must be on
+upstream `main`. It uses the existing Actions secrets. Server uses
+`SKIFF_SERVER_SIGNING_KEY`. GPUI uses `APPLE_CERTIFICATE`,
+`APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`,
+`APPLE_PASSWORD`, `APPLE_TEAM_ID` and `SPARKLE_PRIVATE_KEY`. Keep these
+values in GitHub. Do not put credentials in notes or package inputs.
 
 SSH defaults to `mac-mini.local`. On this LAN, use the verified address
 when mDNS fails. Set it in the Linux shell that runs the driver.
@@ -66,18 +80,17 @@ port in SSH config. Both checks and builds require a known host key.
 
 Use a clean, full clone at a trusted commit on any branch. Trials pin
 `HEAD` and run only the selected platform's prerequisites and package
-checks. Linux trials need no Mac. Mac server trials need SSH from Linux
+checks. Linux trials need no Mac. Mac trials need SSH from Linux
 and no Linux packaging tools. Neither requires publisher credentials.
 
 ```sh
 scripts/local-release/run.py check both --trial linux
 scripts/local-release/run.py build both --trial linux
-scripts/local-release/run.py check server --trial macos
-scripts/local-release/run.py build server --trial macos
+scripts/local-release/run.py check both --trial macos
+scripts/local-release/run.py build both --trial macos
 ```
 
-On Linux, substitute `server` or `gpui` for `both` to test one component.
-Mac GPUI requires signing and notarization. Use a full build for it.
+Either platform accepts `server`, `gpui` or `both`.
 Each trial build prints a fresh directory under
 `~/.cache/skiff/local-release/trials/` with unsigned packages and
 `checksums.json`. Release commands ignore these files. Run the full
@@ -150,8 +163,7 @@ Git objects reachable from the pinned commit over SSH. It creates and reuses
 driver. It refuses unmarked or dirty checkouts. Both hosts retain Cargo
 targets. Leave the checkout unchanged during a run.
 
-Build checks package names and SHA-256 digests, then runs local verification
-and signing. It stops before any GitHub write. Repeat the same command to
+Build checks package names, archive contents and SHA-256 digests. It stops before any GitHub write. Repeat the same command to
 resume. Successful checks and completed platform packages stay cached.
 A changed package stops the run. Inspect it before moving any files aside.
 If SSH stops during a build, confirm the Mac build has exited before removing
@@ -179,23 +191,50 @@ git push origin refs/tags/gpui-vX.Y.Z
 scripts/local-release/run.py draft gpui
 ```
 
-Server and GPUI tag pushes do not start builds. Draft verifies the upstream
-tag, commit, notes and assets. Repeat it to complete missing uploads.
-Inspect each draft. Server needs four archives (Linux and macOS, x86_64
-and aarch64), minisign signatures, signed `SHA256SUMS`, the public key and
-`install.sh`. Check GPUI against the feed requirements below.
+Tag pushes for server and GPUI do not start builds. Keep upstream `main`
+at the release commit through publication. The driver checks each annotated
+tag object and target. It pins the component version, full commit, draft ID,
+notes digest and SHA-256 of every input. It uploads only the expected packages
+to unpublished prerelease drafts. The workflow request contains pins only.
 
-**Stop at the draft until the operator approves publication.** Then run
+Actions reads inputs by ID and verifies their hashes before signing.
+For server, it checks all four archives against the source, protocol and
+manifests. It signs them and `SHA256SUMS` with minisign and generates
+`install.sh`. For GPUI, it validates the Linux packages and reads exactly
+four Mac binaries into a private directory. The macOS job runs
+`apps/gpui/macos/package.sh` with the existing Apple and Sparkle secrets.
+It signs and notarizes the app and DMG and signs the ZIP and Linux manifest.
+No job in this workflow compiles Skiff or runs a supplied program.
+
+A separate job verifies the signed outputs and stages missing assets. It
+removes the pinned unsigned Mac archive before it accepts the draft. Inspect
+each draft. Server needs four archives, five signatures, `SHA256SUMS`,
+`skiff-server.pub` and `install.sh`. Check GPUI against the feed list below.
+Keep the local draft and signed records beside the artifact directory.
+
+**Stop at drafts until the operator explicitly approves publication.**
+Never publish an input draft from the GitHub UI.
 
 ```sh
 scripts/local-release/run.py publish gpui
 ```
 
-`publish both` requires approval for both releases and processes server
-first. Both remain prereleases. Repeat the same publish command to resume
-interrupted feed promotion. Check the public installer and update feeds.
+`publish both` requires approval for both releases. Actions checks the
+successful signing run, exact asset set, digests and signatures again before
+publishing each prerelease. It then promotes GPUI feeds. Check GitHub Latest,
+the public server installer and the feeds.
 
-## Classic and fallback workflows
+### Resume a release
+
+Repeat the same command with the same commit, selection, notes and cache.
+It resumes incomplete uploads or follows the matching workflow. After a
+failure, inspect the run before retrying. A retry requests the failed jobs
+again. Signed job artifacts are retained for seven days. A retry can finish
+feed promotion after publication. If pins differ, the cache is lost or
+the signing artifact needed for a retry has expired, stop and inspect the
+draft. Never replace a tag or overwrite mismatched assets.
+
+## Classic
 
 For Tauri alone, run `scripts/release.sh tauri --prepare`. Commit the reviewed
 changes. Run the [release checks](../.agents/skills/release/SKILL.md) on
@@ -208,55 +247,6 @@ updater packages, `latest.json`, `install.sh` and the aliases
 `Skiff_aarch64.dmg`. Set notes with `gh release edit TAG --notes-file FILE`.
 Only after approval use `gh release edit tauri-vX.Y.Z --draft=false --latest`.
 
-### Manual Actions fallback
-
-Use `release-gpui.yml` for GPUI alone. Use `release.yml` for Tauri, the server,
-or a combined build. The `test` mode produces workflow artifacts.
-`draft` requires existing remote tags for every selected component at the
-dispatch commit unless you select a GPUI source tag. Use trusted `main` for drafts. For a single component
-you can also use its matching release tag on the history of `main`. Check for existing drafts
-and active builds first. Use a single target if another draft already exists.
-
-```sh
-gh workflow run release.yml --ref main -f target=tauri -f mode=test
-gh workflow run release-gpui.yml --ref main -f mode=test -f platform=linux
-gh workflow run release-gpui.yml --ref main -f mode=test -f platform=macos
-gh workflow run release-gpui.yml --ref main -f mode=test -f platform=both
-gh workflow run release.yml --ref main -f target=server -f mode=test
-gh workflow run release.yml --ref main -f target=both -f mode=test
-gh workflow run release.yml --ref main -f target=all -f mode=test
-gh workflow run release.yml --ref main -f target=server -f mode=draft
-gh workflow run release.yml --ref main -f target=tauri -f mode=draft
-gh workflow run release-gpui.yml --ref main -f mode=draft -f platform=both
-gh workflow run release.yml --ref main -f target=both -f mode=draft
-gh workflow run release.yml --ref main -f target=all -f mode=draft
-```
-
-An `all` draft uses the installer from the same build. Publish the server first.
-Run `both` and `all` on upstream `main`. Each calls the GPUI workflow once.
-
-### GPUI workflow builds
-
-Use upstream `main` or a matching GPUI tag on its history. The default platform
-is `both`. A single-platform test runs only that build after the initial checks.
-Mac tests require the same [Apple signing credentials](../apps/gpui/macos/README.md)
-as drafts. They produce a notarized DMG and a ZIP of the stapled app.
-The test app uses a separate bundle ID and has no update feed.
-
-Drafts require both platforms. Linux and macOS build in parallel. After
-notarization, the Mac job waits up to 30 minutes for the Linux job to succeed.
-It checks the Linux packages against the manifest before signing it.
-A failed job or timeout blocks the draft. Only the draft job can write
-a release. It checks the tag and validates the assets again. Publication
-requires a separate operator action.
-
-To build an existing tag with a newer workflow, dispatch from `main` with
-`-f source_tag=gpui-vX.Y.Z`. This option requires a remote tag on the history
-of the dispatch commit and the same updater key. The builds use the exact
-tagged commit. Validation uses the verifier from the dispatch commit.
-Check for an active run or existing release before a draft.
-Avoid running a local release and a workflow for the same tag.
-
 ## GPUI feeds
 
 Track the Sparkle public key in `apps/gpui/updater.pub`. Use one line of
@@ -264,23 +254,18 @@ standard padded base64 for the 32-byte Ed25519 public key. Linux embeds it
 at compile time. Mac drafts embed it in `Info.plist`. Promotion verifies both
 signatures with the copy on `main`. Keep the key stable across releases.
 
-For the Actions fallback only, configure the matching `SPARKLE_PRIVATE_KEY` as an Actions secret.
-Use signing only in trusted release jobs. Keep private keys out of
-commands, build artifacts and logs.
-
 Verify the four `skiff-gpui-X.Y.Z-linux-x86_64` packages (`.tar.gz`, `.deb`,
 `.rpm`, `.AppImage`) and the two `skiff-gpui-X.Y.Z-macos-aarch64` files
-(`.dmg`, `.zip`). The Mac returns a raw base64 signature in `.zip.sig`.
-The publisher verifies it and embeds it in the appcast. The sidecar stays
-local. The Linux manifest has a top-level `version` and a
+(`.dmg`, `.zip`). The other three assets are `appcast.xml`,
+`latest-gpui.json` and `latest-gpui.json.sig`. The appcast contains the
+Sparkle ZIP signature. The Linux manifest has a top-level `version` and a
 `linux.x86_64` object. Each of `tar.gz`, `deb`, `rpm` and `AppImage` contains
-`url` and `sha256`. The Linux publisher signs the exact manifest bytes with the Sparkle key.
+`url` and `sha256`. Sparkle signs the exact manifest bytes.
 `latest-gpui.json.sig` contains the base64 Ed25519 signature.
 
-Local publication verifies the assets and updates the rolling `gpui-channel`
-prerelease. For manual Actions publication, dispatch `promote-gpui.yml`
-from main with `-f tag=gpui-vX.Y.Z` after publication. Check the public
-files at `https://github.com/solutionscay/skiff/releases/download/gpui-channel/`.
+Publication downloads and verifies the published assets before it updates
+the rolling `gpui-channel` prerelease. Check the public files at
+`https://github.com/solutionscay/skiff/releases/download/gpui-channel/`.
 
 - macOS reads `appcast.xml`.
 - Linux reads `latest-gpui.json` and `latest-gpui.json.sig`.

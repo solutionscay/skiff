@@ -7,7 +7,9 @@ description: Prepare, check, build, draft or publish a Skiff server, GPUI or Tau
 
 Use the [release guide](../../../docs/release.md) for host setup, versions,
 package names and recovery. Build server and GPUI locally from Linux.
-Use Actions for Classic or an explicitly requested fallback.
+Use the hybrid workflow for signing, notarization and publication. It accepts
+only prebuilt binaries at the current upstream main commit. Leave all signing
+credentials in GitHub. Classic uses its own release workflow.
 
 1. Identify the requested components. Ask if unclear. Raise only the patch
    unless the operator names a version. In `scripts/local-release/run.py`,
@@ -21,14 +23,16 @@ Use Actions for Classic or an explicitly requested fallback.
    that users with live sessions must restart skiffd. Never raise it as a
    release step.
 3. Run `scripts/local-release/run.py check COMPONENT` for the local targets.
-   Keep secrets on their respective hosts. Stop on missing prerequisites.
+   Stop on missing prerequisites. For an unsigned trial on either host, use
+   `check COMPONENT --trial linux` or `build COMPONENT --trial macos` with
+   the same driver. Trials cannot supply inputs to a release.
    Run `scripts/release.sh TARGET --prepare` or
    `scripts/release.sh TARGET X.Y.Z --prepare` for one exact version.
    Follow the guide for a joint server and GPUI bump. Review manifests
    and locks. Commit only the reviewed changes.
 4. Run `scripts/local-release/run.py build COMPONENT` on the release commit.
-   It runs the full checks once, builds on Linux and mac-mini.local, signs
-   and verifies the packages. Stop on failure. Resume with the same command
+   It runs the full checks once, builds on Linux and the Mac mini, then
+   verifies the unsigned packages. Stop on failure. Resume with the same command
    after correcting the cause. Keep the printed commit, output path and
    component selection. Use `verify COMPONENT` to recheck local files.
    For Classic alone, use the manual checks below.
@@ -43,10 +47,15 @@ Use Actions for Classic or an explicitly requested fallback.
    Changelog from the previous published component tag. For the first
    GPUI release link the tag history.
 7. When authorized to draft, run `scripts/local-release/run.py draft COMPONENT`.
-   Check the draft notes, assets, updater links and prerelease flags.
+   Keep upstream main and the tags pinned through publication. The driver
+   uploads the verified inputs to unpublished drafts, then waits for Actions
+   to sign, notarize and verify the final assets. Check the notes, signatures,
+   updater links and prerelease flags. Confirm no unsigned Mac archive remains.
+   Keep the local records. Never publish an input draft manually.
    **Stop at drafts unless publication has explicit approval.**
 8. Run `scripts/local-release/run.py publish COMPONENT` only for approved
-   releases. A joint publish processes server first. Verify the public
+   releases. A joint publish processes server first. Inspect a failure before
+   repeating the same command to resume. Verify the public
    installer and the rolling `gpui-channel` feeds as applicable. Only
    Classic and legacy releases may become Latest.
 

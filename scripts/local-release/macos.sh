@@ -48,63 +48,10 @@ if [[ $component != gpui ]]; then
 fi
 
 if [[ $component != server ]]; then
-    require_tools security codesign spctl plutil ditto hdiutil curl
-    for tool in swift notarytool stapler; do
-        xcrun --find "$tool" >/dev/null || die "Missing Xcode tool $tool"
-    done
+    require_tools codesign
     python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))' || die "Expected Python 3.9 or newer"
-
-    # Xcode can find a launcher even when the Metal compiler is missing.
-    ready=true
-    if ! xcrun -sdk macosx metal --version >/dev/null 2>&1 ||
-       ! xcrun -sdk macosx metallib --version >/dev/null 2>&1; then
-        echo "Missing working Metal compiler or metallib" >&2
-        ready=false
-    fi
-
-    # Select a unique valid identity. Keep all certificate details on the Mac.
-    identity=$(security find-identity -v -p codesigning | awk -F '"' '
-        $2 ~ /^Developer ID Application: / &&
-        (!length(ENVIRON["APPLE_SIGNING_IDENTITY"]) || $2 == ENVIRON["APPLE_SIGNING_IDENTITY"]) {
-            split($1, fields, " "); print fields[2], $2
-        }')
-    pattern='^([[:xdigit:]]{40}) Developer ID Application: .+ \(([A-Z0-9]{10})\)$'
-    if [[ $identity != *$'\n'* && $identity =~ $pattern ]]; then
-        fingerprint=${BASH_REMATCH[1]}
-        team=${BASH_REMATCH[2]}
-    else
-        echo "Set APPLE_SIGNING_IDENTITY to one valid Developer ID Application name" >&2
-        ready=false
-    fi
-
-    # Metadata only. Do not unlock the keychain or invoke an authenticated
-    # notarytool command during an SSH prerequisite check.
-    if ! python3 - <<'PYTHON'
-import ctypes as c
-import sys
-
-security = c.CDLL("/System/Library/Frameworks/Security.framework/Security")
-keychain = c.c_void_p()
-status = c.c_uint32()
-if (security.SecKeychainSetUserInteractionAllowed(False)
-        or security.SecKeychainCopyDefault(c.byref(keychain))
-        or security.SecKeychainGetStatus(keychain, c.byref(status))
-        or not status.value & 1):  # kSecUnlockStateStatus
-    sys.exit("Default Keychain locked or unavailable in this session")
-PYTHON
-    then
-        ready=false
-    fi
-    if [[ -z ${APPLE_NOTARY_PROFILE:-} ]]; then
-        echo "Missing APPLE_NOTARY_PROFILE in the Mac environment" >&2
-        ready=false
-    fi
-    sparkle_account=skiff-gpui
-    if ! security find-generic-password -s https://sparkle-project.org -a "$sparkle_account" >/dev/null 2>&1; then
-        echo "Missing Sparkle Keychain account $sparkle_account" >&2
-        ready=false
-    fi
-    $ready || die "GPUI prerequisites incomplete"
+    xcrun -sdk macosx metal --version >/dev/null || die "Missing working Metal compiler"
+    xcrun -sdk macosx metallib --version >/dev/null || die "Missing working metallib"
 fi
 
 [[ ! -e $out || ( -d $out && -w $out ) ]] || die "Expected a writable output directory"
@@ -115,7 +62,6 @@ fi
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root"
-here=$root/apps/gpui/macos
 check_source
 source "$root/scripts/server-bundle/version.sh"
 [[ -f Cargo.lock ]] || die "Missing Cargo.lock"
@@ -127,15 +73,11 @@ if [[ $component != gpui ]]; then
     done
 fi
 if [[ $component != server ]]; then
-    xcrun notarytool history --keychain-profile "$APPLE_NOTARY_PROFILE" >/dev/null 2>&1 ||
-        die "Cannot read notarization history with the configured profile"
-    source "$here/sparkle.sh"
     [[ -f apps/gpui/Cargo.lock ]] || die "Missing GPUI lockfile"
     gpui_version=$(read_version apps/gpui/Cargo.toml package)
     [[ -n $gpui_version ]] || die "Missing GPUI version"
-    updater_key=$(python3 scripts/gpui/updater_key.py)
     stem=skiff-gpui-$gpui_version-macos-aarch64
-    assets+=("$stem.dmg" "$stem.zip" "$stem.zip.sig")
+    assets+=("$stem.unsigned.tar")
 fi
 for asset in "${assets[@]}"; do
     [[ ! -e $out/$asset && ! -L $out/$asset ]] || die "Output already exists: $asset"
@@ -151,7 +93,7 @@ mkdir "$stage"
 build_server() {
     local bin arch=$1 name=skiff-server-$server_version-macos-$1 mach=$1
     [[ $arch != aarch64 ]] || mach=arm64
-    sh scripts/server-bundle/build.sh "$arch-apple-darwin" macos "$arch" "$stage"
+    COPYFILE_DISABLE=1 sh scripts/server-bundle/build.sh "$arch-apple-darwin" macos "$arch" "$stage"
     tar -xzf "$stage/$name.tar.gz" -C "$work"
     for bin in skiffd skiff-host skiff; do
         [[ $(lipo -archs "$work/$name/$bin") == "$mach" ]] || die "Wrong architecture for $bin"
@@ -176,76 +118,20 @@ if manifest["files"] != {f: hashlib.sha256((root / f).read_bytes()).hexdigest() 
 PY
 }
 
-sign() {
-    codesign --force --timestamp --options runtime --sign "$fingerprint" "$@" >/dev/null 2>&1 ||
-        die "Developer ID signing failed for ${!#}"
-}
-
-notarize() {
-    xcrun notarytool submit "$1" --keychain-profile "$APPLE_NOTARY_PROFILE" \
-        --wait --output-format json > "$work/status.json" 2>/dev/null ||
-        die "Notary submission failed"
-    [[ $(plutil -extract status raw "$work/status.json") == Accepted ]] ||
-        die "Apple did not accept the submission"
-    xcrun stapler staple "$2"
-    xcrun stapler validate "$2"
-}
-
-verify_app() {
-    codesign --verify --deep --strict "$1"
-    codesign -dv --verbose=4 "$1" 2>&1 | grep -Fx "TeamIdentifier=$team" >/dev/null ||
-        die "Unexpected signing team"
-    spctl --assess --type execute "$1"
-}
-
 build_gpui() {
-    local app="$work/disk/Skiff GPUI.app" zip=$stage/$stem.zip dmg=$stage/$stem.dmg
-    local contents=$app/Contents bin nested
-    local framework=$contents/Frameworks/Sparkle.framework
+    local bin
     bash scripts/gpui/build.sh aarch64-apple-darwin
     check_source
-    fetch_sparkle
-    mkdir -p "$contents"/{MacOS,Frameworks,Resources}
-    python3 "$here/metadata.py" info "$gpui_version" draft > "$contents/Info.plist"
-    plutil -lint "$contents/Info.plist"
-    install -m644 apps/desktop/src-tauri/icons/icon.icns "$contents/Resources/"
+    mkdir "$work/bin"
     for bin in skiff-gpui skiff skiffd skiff-host; do
         [[ $(lipo -archs "target/release/$bin") == arm64 ]] || die "Expected arm64 $bin"
-        install -m755 "target/release/$bin" "$contents/MacOS/$bin"
+        install -m755 "target/release/$bin" "$work/bin/$bin"
+        # Remove the linker's ad hoc signature on the disposable copy only.
+        if codesign -d "$work/bin/$bin" >/dev/null 2>&1; then
+            codesign --remove-signature "$work/bin/$bin"
+        fi
     done
-    for bin in skiff skiffd skiff-host; do
-        sign "$contents/MacOS/$bin"
-    done
-    ditto "$work/sdk/Sparkle.framework" "$framework"
-    for nested in XPCServices/Downloader.xpc XPCServices/Installer.xpc Autoupdate Updater.app; do
-        sign --preserve-metadata=entitlements "$framework/Versions/Current/$nested"
-    done
-    sign "$framework"
-    sign "$app"
-    codesign --verify --deep --strict "$app"
-    ditto -c -k --keepParent "$app" "$work/submit.zip"
-    notarize "$work/submit.zip" "$app"
-    verify_app "$app"
-
-    ditto -c -k --keepParent "$app" "$zip"
-    ditto -x -k "$zip" "$work/extracted"
-    xcrun stapler validate "$work/extracted/Skiff GPUI.app"
-    verify_app "$work/extracted/Skiff GPUI.app"
-    # Let Sparkle access its native Keychain entry directly.
-    local signature
-    signature=$("$work/sdk/bin/sign_update" --account "$sparkle_account" -p "$zip" 2>/dev/null) ||
-        die "Sparkle signing failed"
-    [[ $signature =~ ^[A-Za-z0-9+/]{86}==$ ]] || die "Invalid Sparkle signature"
-    xcrun swift "$here/verify.swift" "$zip" "$signature" "$updater_key" >/dev/null 2>&1 ||
-        die "Sparkle signature does not verify"
-    printf '%s' "$signature" > "$zip.sig"
-
-    ln -s /Applications "$work/disk/Applications"
-    hdiutil create -quiet -volname Skiff -srcfolder "$work/disk" -format UDZO "$dmg"
-    sign "$dmg"
-    notarize "$dmg" "$dmg"
-    codesign --verify --strict "$dmg"
-    spctl --assess --type open --context context:primary-signature "$dmg"
+    python3 scripts/local-release/mac_inputs.py "$work/bin" "$stage/$stem.unsigned.tar"
 }
 
 if [[ $component != gpui ]]; then

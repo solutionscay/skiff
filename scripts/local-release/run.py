@@ -121,7 +121,7 @@ def packages(component, platform):
         if platform == "linux":
             names.extend(f"{prefix}-linux-x86_64.{ext}" for ext in ("tar.gz", "deb", "rpm", "AppImage"))
         else:
-            names.extend(f"{prefix}-macos-aarch64.{ext}" for ext in ("dmg", "zip", "zip.sig"))
+            names.append(f"{prefix}-macos-aarch64.unsigned.tar")
     return names
 
 
@@ -136,6 +136,7 @@ def collect(stream, out, names):
         header = re.fullmatch(rb"([a-f0-9]{64}) ([1-9][0-9]*)\n", stream.readline(100))
         require(header, f"Missing Mac checksum or size for {name}")
         remaining = int(header[2])
+        require(remaining <= 1200 << 20, "Oversized Mac upload")
         with (out / name).open("xb") as dest:
             while remaining:
                 data = stream.read(min(remaining, 1024 * 1024))
@@ -211,45 +212,19 @@ def platform_build(platform, component, state, sha, build):
 
 
 def verify(component, out, sha, hashes):
-    # Sign in isolation. Keep the entire set on success so a retry can
-    # restore missing files without generating different minisign bytes.
-    state = out.parent
-    signed = state / "verified"
-    expected = set(hashes)
-    if component != "gpui":
-        expected.update({"SHA256SUMS", "SHA256SUMS.minisig", "skiff-server.pub", "install.sh"})
-        expected.update(name + ".minisig" for name in hashes if name.startswith("skiff-server-"))
-    if component != "server":
-        expected.update({"appcast.xml", "latest-gpui.json", "latest-gpui.json.sig"})
-
-    def complete(folder):
-        require(not folder.is_symlink() and {p.name for p in folder.iterdir()} == expected,
-                f"Unexpected verified file set: {folder}")
-        require(all(p.is_file() and not p.is_symlink() for p in folder.iterdir()),
-                f"Invalid verified file in {folder}")
-
-    if signed.exists():
-        complete(signed)
-        publisher("verify", component, signed, sha)
-    else:
-        with tempfile.TemporaryDirectory(dir=state) as scratch:
-            stage = Path(scratch)
-            for platform in ("linux", "macos"):
-                for name in packages(component, platform):
-                    path = state / platform / name
-                    require(digest(path) == hashes[name], f"Changed package: {path}")
-                    os.link(path, stage / name)
-            publisher("verify", component, stage, sha)
-            complete(stage)
-            stage.rename(signed)
-    for name in sorted(expected):
-        dest = out / name
-        if not dest.exists():
-            with tempfile.TemporaryDirectory(dir=state) as scratch:
-                copy = Path(scratch) / name
-                shutil.copy2(signed / name, copy)
-                os.link(copy, dest)
-        require(digest(dest) == digest(signed / name), f"Changed artifact: {dest}")
+    # Restore missing exports from the pinned platform caches.
+    for platform in ("linux", "macos"):
+        for name in packages(component, platform):
+            path = out.parent / platform / name
+            require(digest(path) == hashes[name], f"Changed package: {path}")
+            dest = out / name
+            if not dest.exists():
+                with tempfile.TemporaryDirectory(dir=out.parent) as scratch:
+                    copy = Path(scratch) / name
+                    shutil.copyfile(path, copy)
+                    os.link(copy, dest)
+            require(digest(dest) == hashes[name], f"Changed artifact: {dest}")
+    publisher("verify", component, out, sha)
 
 
 def platform_checks(component, out, sha, platforms):
@@ -283,23 +258,25 @@ def main():
     parser.add_argument("action", choices=("check", "build", "verify", "draft", "publish"))
     parser.add_argument("component", choices=("server", "gpui", "both"))
     parser.add_argument("--trial", choices=("linux", "macos"),
-                        help="check or build unsigned packages on one platform (macos: server only)")
+                        help="check or build unsigned packages on one platform")
     args = parser.parse_args()
     component, action = args.component, args.action
     if args.trial and action not in ("check", "build"):
         parser.error("--trial is only available for check and build")
-    if args.trial == "macos" and component != "server":
-        parser.error("Mac trials support server only. GPUI requires signing and notarization.")
     os.chdir(ROOT)
     require(sys.platform == "linux", "Run on Linux")
     require(not os.environ.get("CARGO_TARGET_DIR"), "Use the default Cargo targets")
     os.environ.pop("SKIFF_TEST_DAEMON", None)
     os.environ.pop("SKIFF_TEST_CLI", None)
     os.environ.update(CARGO_BUILD_JOBS="8", GIT_OPTIONAL_LOCKS="0", PYTHONDONTWRITEBYTECODE="1")
-    for key in ("SKIFF_SERVER_SIGNING_KEY", "SPARKLE_PRIVATE_KEY", "GH_TOKEN", "GITHUB_TOKEN",
+    for key in ("APPLE_CERTIFICATE", "APPLE_CERTIFICATE_PASSWORD", "APPLE_ID", "APPLE_PASSWORD",
+                "APPLE_TEAM_ID", "APPLE_SIGNING_IDENTITY", "SKIFF_SERVER_SIGNING_KEY", "SPARKLE_PRIVATE_KEY",
+                "GH_TOKEN", "GITHUB_TOKEN",
                 "SKIFF_SERVER_SIGNING_KEY_FILE", "SPARKLE_PRIVATE_KEY_FILE"):
         if key in os.environ:
-            PUBLISH_ENV[key] = os.environ.pop(key)
+            value = os.environ.pop(key)
+            if key in ("GH_TOKEN", "GITHUB_TOKEN"):
+                PUBLISH_ENV[key] = value
     sha = git("rev-parse", "HEAD")
     require(re.fullmatch("[0-9a-f]{40}", sha), "Expected a full commit ID")
     pinned(sha)

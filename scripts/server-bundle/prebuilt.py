@@ -79,6 +79,17 @@ def archive(path, system, arch):
                     require(data == (HERE / relative).read_bytes(), "Unit mismatch")
                 else:
                     require(member.mode & 0o111, "Missing executable mode")
+                    if system == "linux":
+                        machine = 183 if arch == "aarch64" else 62
+                        require(data.startswith(b"\x7fELF\2\1") and
+                                int.from_bytes(data[18:20], "little") == machine,
+                                "Unexpected server ELF architecture")
+                    else:
+                        cpu = 0x100000c if arch == "aarch64" else 0x1000007
+                        require(data.startswith(b"\xcf\xfa\xed\xfe") and
+                                int.from_bytes(data[4:8], "little") == cpu and
+                                int.from_bytes(data[12:16], "little") == 2,
+                                "Expected a thin server Mach-O executable")
         tail = tar.fileobj.read(65537)
         require(len(tail) <= 65536 and not tail.strip(b"\0"), "Trailing archive content")
     require(names | dirs <= seen, "Incomplete archive")

@@ -1,0 +1,141 @@
+name: Sign and release local builds
+run-name: Hybrid ${{ inputs.stage }} ${{ inputs.ticket }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        type: choice
+        options: [draft, publish]
+        required: true
+      component:
+        type: choice
+        options: [server, gpui]
+        required: true
+      request:
+        description: Pinned release request from scripts/local-release/run.py
+        type: string
+        required: true
+      ticket:
+        description: SHA-256 of the request
+        type: string
+        required: true
+
+permissions: {}
+concurrency: gpui-release-writes
+env:
+  COMPONENT: ${{ inputs.component }}
+  REQUEST: ${{ inputs.request }}
+  TICKET: ${{ inputs.ticket }}
+  PYTHONDONTWRITEBYTECODE: '1'
+
+jobs:
+  sign:
+    if: github.repository == 'solutionscay/skiff' && github.ref == 'refs/heads/main' && inputs.stage == 'draft'
+    runs-on: ${{ inputs.component == 'gpui' && 'macos-15' || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    permissions:
+      contents: write # Draft downloads require collaborator access.
+    outputs:
+      digest: ${{ steps.collect.outputs.digest }}
+      artifact: signed-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - id: fetch
+        run: python3 scripts/local-release/actions.py fetch
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - if: inputs.component == 'server'
+        run: sh scripts/server-bundle/install-minisign.sh "$RUNNER_TEMP/tools"
+      - if: inputs.component == 'server'
+        name: Check minisign identity and sign the four verified archives
+        env:
+          SKIFF_SERVER_SIGNING_KEY: ${{ secrets.SKIFF_SERVER_SIGNING_KEY }}
+          MINISIGN: ${{ runner.temp }}/tools/minisign
+          LC_ALL: C
+        run: |
+          test -n "$SKIFF_SERVER_SIGNING_KEY"
+          public=$(sh scripts/server-bundle/public-key.sh)
+          test -n "$public"
+          test "$public" = "$(sed -n 2p crates/skiff-client/src/host/server-bundle.pub)"
+          sh scripts/server-bundle/sign.sh "$RUNNER_TEMP/hybrid/files"
+      - if: inputs.component == 'server'
+        run: sh scripts/server-bundle/install-sh.sh "$RUNNER_TEMP/hybrid/files"
+      - if: inputs.component == 'gpui'
+        name: Package, sign and notarize verified Mac executables
+        env:
+          VERSION: ${{ steps.fetch.outputs.version }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: bash apps/gpui/macos/package.sh "$RUNNER_TEMP/hybrid/bin" "$RUNNER_TEMP/hybrid/generated" "$VERSION" draft
+      - if: inputs.component == 'gpui'
+        name: Sign the verified Linux manifest
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: bash apps/gpui/macos/sign-manifest.sh "$RUNNER_TEMP/hybrid/generated/latest-gpui.json"
+      - id: collect
+        run: python3 scripts/local-release/actions.py collect
+        env:
+          MINISIGN: ${{ runner.temp }}/tools/minisign
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: signed-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/hybrid/generated/*
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  stage:
+    needs: sign
+    name: Stage ${{ needs.sign.outputs.digest }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ needs.sign.outputs.artifact }}
+          path: ${{ runner.temp }}/hybrid/generated
+      - if: inputs.component == 'server'
+        run: sh scripts/server-bundle/install-minisign.sh "$RUNNER_TEMP/tools"
+      - run: /usr/bin/python3 scripts/local-release/actions.py stage
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNED_DIGEST: ${{ needs.sign.outputs.digest }}
+          MINISIGN: ${{ runner.temp }}/tools/minisign
+
+  publish:
+    if: github.repository == 'solutionscay/skiff' && github.ref == 'refs/heads/main' && inputs.stage == 'publish'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - if: inputs.component == 'server'
+        run: sh scripts/server-bundle/install-minisign.sh "$RUNNER_TEMP/tools"
+      - run: /usr/bin/python3 scripts/local-release/actions.py publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MINISIGN: ${{ runner.temp }}/tools/minisign
