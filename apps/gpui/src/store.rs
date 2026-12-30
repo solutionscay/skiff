@@ -2,7 +2,7 @@
 //! it in its web view's local storage: the agent name lists, the side
 //! panel's view, the avatar finish. One TOML file in the client's own state
 //! folder. It is no Skiff setting: no daemon and no Host reads it.
-use std::{fs, io::ErrorKind, os::unix::fs::DirBuilderExt, path::PathBuf};
+use std::{fs, io::ErrorKind, os::unix::fs::DirBuilderExt, path::PathBuf, sync::OnceLock};
 
 use anyhow::{Context, Result};
 use toml_edit::DocumentMut;
@@ -43,6 +43,51 @@ pub fn set(key: &str, value: Option<&str>) {
 
 pub fn try_set(key: &str, value: Option<&str>) -> Result<()> {
     update(key, |_| Ok(value.map(str::to_owned)))
+}
+
+// All windows in this client share one writer and one pending choice.
+static SIDEBAR: OnceLock<async_channel::Sender<bool>> = OnceLock::new();
+
+pub fn start_sidebar_writer(cx: &gpui::App) {
+    let (tx, rx) = async_channel::bounded::<bool>(1);
+    let worker = std::thread::Builder::new()
+        .name("sidebar-view".into())
+        .spawn(move || {
+            while let Ok(on) = rx.recv_blocking() {
+                if let Err(e) = update("sidebar_view", |_| {
+                    // A newer choice may have arrived while waiting for the file lock.
+                    let latest = rx.try_recv().unwrap_or(on);
+                    Ok(latest.then(|| "skippers".to_owned()))
+                }) {
+                    eprintln!("skiff-gpui: save sidebar_view: {e:#}");
+                }
+            }
+        });
+    let mut worker = match worker {
+        Ok(handle) => Some(handle),
+        Err(e) => {
+            eprintln!("skiff-gpui: start sidebar writer: {e}");
+            return;
+        }
+    };
+    SIDEBAR.set(tx.clone()).expect("one sidebar writer per client");
+    cx.on_app_quit(move |_| {
+        // Drain before GPUI starts the timeout for asynchronous quit handlers.
+        if let Some(handle) = worker.take() {
+            tx.close();
+            if handle.join().is_err() {
+                eprintln!("skiff-gpui: sidebar writer panicked");
+            }
+        }
+        std::future::ready(())
+    })
+    .detach();
+}
+
+pub fn save_sidebar_view(on: bool) {
+    if !SIDEBAR.get().is_some_and(|tx| tx.force_send(on).is_ok()) {
+        eprintln!("skiff-gpui: save sidebar_view: writer unavailable");
+    }
 }
 
 /// A read-only store can still supply an owner. On first use, check again

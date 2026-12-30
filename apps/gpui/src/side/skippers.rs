@@ -720,7 +720,7 @@ impl Workspace {
             self.latency.cancel_sidebar_frame();
         }
         self.skippers_view = on;
-        store::set("sidebar_view", on.then_some("skippers"));
+        store::save_sidebar_view(on);
     }
 
     // A pinned remote Skipper can be between sessions. Ask its own Host

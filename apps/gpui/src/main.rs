@@ -1733,6 +1733,7 @@ fn main() -> anyhow::Result<()> {
     gpui::application()
         .with_assets(icons::Assets)
         .run(move |cx| {
+            store::start_sidebar_writer(cx);
             let _ = cx
                 .text_system()
                 .add_fonts(FONTS.iter().map(|f| Cow::Borrowed(*f)).collect());
