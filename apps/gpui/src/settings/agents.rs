@@ -14,6 +14,7 @@ use skiff_host_api::{AgentEdit as HostEdit, Capability, HostAgent};
 use super::{
     Tab,
     kit::{Btn, Col},
+    page_width,
     stops::Kind,
 };
 use crate::i18n::{fill, tn, tr};
@@ -97,13 +98,19 @@ pub struct State {
 /// One read of a remote Host's agents, or one answer to a change.
 type HostRead = Result<(Vec<HostAgent>, String), String>;
 
-const COLS: [Col; 5] = [
-    Col::W(56.),
-    Col::W(160.),
-    Col::W(300.),
-    Col::Grow,
-    Col::Grow,
-];
+/// Match the .g-agents grid in settings.css. Program yields space first.
+fn columns(width: f32) -> [Col; 5] {
+    let (switch, name, program_min, program_max, flags_min, status_min) = if width <= 900. {
+        (44., 100., 110., 264., 150., 150.)
+    } else {
+        (56., 160., 170., 300., 200., 160.)
+    };
+    let room = width - switch - name;
+    let program = (room - flags_min - status_min).clamp(program_min, program_max);
+    let flags = ((room - program) / 2.).max(flags_min);
+    let status = (room - program - flags).max(status_min);
+    [switch, name, program, flags, status].map(Col::W)
+}
 
 /// The words of a command after its program.
 fn flags_of(a: &AgentInfo) -> Vec<&str> {
@@ -463,7 +470,13 @@ impl Workspace {
     }
 
     /// One agent: its switch, name, program, flags and status.
-    fn agent_row(&self, a: &AgentInfo, window: &Window, cx: &Context<Self>) -> AnyElement {
+    fn agent_row(
+        &self,
+        a: &AgentInfo,
+        cols: &[Col; 5],
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let t = self.tokens;
         let id = a.id.clone();
         let toggle_id = id.clone();
@@ -615,7 +628,7 @@ impl Workspace {
                 ),
             )
             .into_any_element();
-        self.set_row(&COLS, vec![switch, name, program, flags, status])
+        self.set_row(cols, vec![switch, name, program, flags, status])
             .text_color(rgb(if a.enabled { t.text } else { t.text_3 }))
             .into_any_element()
     }
@@ -707,17 +720,18 @@ impl Workspace {
                 .into_any_element(),
             );
         }
+        let cols = columns(page_width(window));
         let mut rows = vec![
             self.set_head(tr("settings.tab.agents"), acts, cx),
             self.set_cols(&[
-                (COLS[0], ""),
-                (COLS[1], tr("settings.agents.colAgent")),
-                (COLS[2], tr("settings.agents.colProgram")),
-                (COLS[3], tr("settings.agents.colFlags")),
-                (COLS[4], tr("settings.colStatus")),
+                (cols[0], ""),
+                (cols[1], tr("settings.agents.colAgent")),
+                (cols[2], tr("settings.agents.colProgram")),
+                (cols[3], tr("settings.agents.colFlags")),
+                (cols[4], tr("settings.colStatus")),
             ]),
         ];
-        rows.extend(agents.iter().map(|a| self.agent_row(a, window, cx)));
+        rows.extend(agents.iter().map(|a| self.agent_row(a, &cols, window, cx)));
         if let Some(e) = self.settings.as_ref().and_then(|s| s.error.as_deref()) {
             rows.push(self.set_error(e));
         }
