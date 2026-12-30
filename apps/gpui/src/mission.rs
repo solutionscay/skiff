@@ -36,6 +36,7 @@ use std::{
 
 use gpui::{Bounds, Context, KeyDownEvent, Modifiers, Pixels, Point, Window};
 use skiff_client::ledger::{self, Row};
+use skiff_core::project::Project;
 use skiff_core::session::{Role, SessionInfo, SessionState};
 
 use self::{
@@ -535,6 +536,11 @@ impl Workspace {
 
     /// How long the session is in its state. "": the client did not see the change.
     fn since_text(&self, s: &SessionInfo, now: u64) -> String {
+        // Returning to a shell prompt sends State before SessionUpdated.
+        // Tauri's upsert sees no change there, so it starts no timer.
+        if s.role == Role::Shell && s.state == SessionState::Idle && !failed(s) {
+            return String::new();
+        }
         let Some(at) = self.mission.since.get(&s.id) else {
             return String::new();
         };
@@ -888,6 +894,15 @@ impl Workspace {
         if text == name { String::new() } else { text }
     }
 
+    /// Tauri's accent(): only a configured color needs a contrast adjustment.
+    /// The theme already supplies a readable project default.
+    fn mission_project_color(&self, project: Option<&Project>) -> u32 {
+        project
+            .and_then(|p| p.color.as_deref())
+            .and_then(crate::theme::hex)
+            .map_or(self.tokens.project_default, |color| self.tokens.ink(color))
+    }
+
     fn tile(&self, m: &Model, s: &SessionInfo, now: u64) -> Tile {
         let name = self.card_name(s);
         let row = m.rows.get(&s.id).map(|&r| &m.ledger[r]);
@@ -914,7 +929,7 @@ impl Workspace {
                 ]),
             },
             at: self.since_text(s, now),
-            pc: self.project_color(project),
+            pc: self.mission_project_color(project),
             // An exited session dims, and so does what the search leaves out. A failure stays in its color.
             dim: if failed(s) {
                 unfound

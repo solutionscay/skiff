@@ -395,7 +395,7 @@ impl Workspace {
     fn badge(&self, project: Option<usize>, side: f32, text: f32, radius: f32) -> AnyElement {
         let t = self.tokens;
         let p = project.map(|p| &self.projects[p]);
-        let pc = self.project_color(p);
+        let pc = self.mission_project_color(p);
         let d = div()
             .size(px(side))
             .flex_none()
