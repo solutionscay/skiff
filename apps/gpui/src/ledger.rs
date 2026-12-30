@@ -33,6 +33,7 @@ use skiff_core::{
 use self::model::{Index, Input, Look, St, Target, Unit};
 use crate::{Keys, Workspace, store};
 
+mod children;
 mod model;
 mod panel;
 mod remote;
@@ -291,6 +292,7 @@ pub struct Ledger {
     view: Option<String>,
     /// Each Skipper's split.
     splits: HashMap<String, Split>,
+    dock: Option<children::Dock>,
     /// The split of the last run is back, or there was none.
     restored: bool,
     born: Instant,
@@ -336,6 +338,7 @@ impl Ledger {
             stop: None,
             view: None,
             splits: HashMap::new(),
+            dock: None,
             restored: false,
             born: Instant::now(),
             saved: String::new(),
@@ -1006,6 +1009,11 @@ impl Workspace {
         if !open {
             self.ledger.motion.borrow_mut().drawn = false;
         }
+        if self.ledger.view != view || self.split_pair().is_none() {
+            self.close_child_dock();
+        } else if self.keys == Keys::Children && self.maximized.is_some() {
+            self.keys = Keys::Terminal;
+        }
         self.split_save();
         self.ledger.sig.set(self.ledger_sig());
     }
@@ -1343,6 +1351,7 @@ impl Workspace {
         let Some((sk, child)) = self.split_pair() else {
             return;
         };
+        self.close_child_dock();
         if let Some(sp) = self.ledger.splits.get_mut(&sk) {
             sp.child = None;
         }

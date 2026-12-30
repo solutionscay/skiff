@@ -103,7 +103,7 @@ impl Workspace {
                     .and_then(|r| r.strip_prefix("session:"));
                 !self.peek_on() && row.is_some() && row == self.active.as_deref()
             }
-            Keys::Slot(_) | Keys::Ledger => false,
+            Keys::Slot(_) | Keys::Ledger | Keys::Children => false,
         }
     }
 

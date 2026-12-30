@@ -847,8 +847,8 @@ impl Workspace {
             .current
             .as_deref()
             .is_some_and(|c| c.starts_with("group:"));
-        // One line on screen: the pane drops its line while the Ledger has the keys.
-        let line = if active && !group_picked && self.keys != Keys::Ledger {
+        // The pane drops its line while the Ledger or child grid has the keys.
+        let line = if active && !group_picked && !matches!(self.keys, Keys::Ledger | Keys::Children) {
             Some(pc)
         } else if waiting {
             Some(t.waiting)
@@ -1306,6 +1306,7 @@ impl Workspace {
         layout: &Layout,
         path: &str,
         at: Bounds<Pixels>,
+        dock: Option<AnyElement>,
         cx: &Context<Self>,
     ) -> AnyElement {
         let t = self.tokens;
@@ -1342,15 +1343,24 @@ impl Workspace {
                     .child(
                         div()
                             .flex_none()
-                            .when(row, |d| d.w(relative(*ratio)).h_full().border_r_1())
+                            .when(row, |d| {
+                                let d = if dock.is_some() {
+                                    d.w(px(aw))
+                                } else {
+                                    d.w(relative(*ratio))
+                                };
+                                d.h_full().border_r_1()
+                            })
                             .when(!row, |d| d.h(relative(*ratio)).w_full().border_b_1())
                             .border_color(rgb(if dragged { t.text_dim } else { t.rule }))
-                            .child(self.layout(a, &format!("{path}a"), a_at, cx)),
+                            .child(self.layout(a, &format!("{path}a"), a_at, None, cx)),
                     )
+                    .children(dock)
                     .child(div().flex_1().min_w_0().min_h_0().child(self.layout(
                         b,
                         &format!("{path}b"),
                         b_at,
+                        None,
                         cx,
                     )))
                     .child(
@@ -1923,7 +1933,7 @@ impl Render for Workspace {
                 };
                 let origin = origin + point(px(0.), px(self.error_height(window)));
                 let at = Bounds::new(origin, size(px(w), px(h)));
-                self.layout(&g.layout.clone(), "", at, cx)
+                self.layout(&g.layout.clone(), "", at, None, cx)
             }
             (None, None, Some(i)) => self.pane(i, cx),
             (None, None, None) if self.awaiting_selection => div().size_full().into_any_element(),
@@ -1944,8 +1954,10 @@ impl Render for Workspace {
                     )
                 };
                 let origin = origin + point(px(0.), px(self.error_height(window)));
-                let room = size(px(w.max(0.)), px(h));
-                self.layout(&split, "", Bounds::new(origin, room), cx)
+                // The saved divider ratio and its drag bounds cover only the terminals.
+                let (width, dock) = self.child_dock(w, h, cx);
+                let room = size(px((w - width).max(0.)), px(h));
+                self.layout(&split, "", Bounds::new(origin, room), dock, cx)
             }
             None => area,
         };

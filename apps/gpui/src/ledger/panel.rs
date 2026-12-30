@@ -17,7 +17,6 @@ use super::{FADE, Item, Line, MOVE, Mark, Projection, RAIL, Stop, Tab, model::St
 use crate::{
     Keys, Workspace, icons, theme,
     tree::rgba_of,
-    ui::{Act, Entry, Item as MenuItem},
 };
 
 /// `--motion-ease` of the desktop app: cubic-bezier(.2, .6, .2, 1).
@@ -1094,7 +1093,6 @@ impl Workspace {
             return None;
         }
         let t = self.tokens;
-        let own = id.to_owned();
         let button = Button::new(SharedString::from(format!("head-pick:{id}")))
             .focusable(false)
             .accessibility_label(i18n::tr("pane.children"))
@@ -1105,6 +1103,9 @@ impl Workspace {
             .items_center()
             .cursor_pointer()
             .group("head-pick")
+            .w(px(22.))
+            .justify_center()
+            .when(self.ledger.dock.is_some(), |d| d.h(px(22.)).rounded(px(4.)).bg(t.btn_fill()))
             .child(
                 svg()
                     .path(icons::path("chevron"))
@@ -1113,52 +1114,13 @@ impl Workspace {
                     .group_hover("head-pick", |s| s.text_color(rgb(t.text))),
             )
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
+            .on_click(cx.listener(|this, _, window, cx| {
                 cx.stop_propagation();
-                this.child_menu(&own, e.position());
+                this.toggle_child_dock();
+                window.focus(&this.focus, cx);
                 cx.notify();
             }));
         Some(self.tip(button, i18n::tr("pane.children")).into_any_element())
-    }
-
-    /// The split's children in their order: agent, name and newest task.
-    /// Typing filters. A pick shows that child and gives it the keys.
-    fn child_menu(&mut self, id: &str, at: gpui::Point<gpui::Pixels>) {
-        let mut entries = Vec::new();
-        let list = self.ledger_children();
-        if !list.iter().any(|c| c == id)
-            && let Some(i) = self.find(id)
-        {
-            entries.push(Entry::Head(i18n::arg("pane.splitShown", "name", &self.screens[i].name())));
-        }
-        for c in &list {
-            let Some(i) = self.find(c) else { continue };
-            let s = &self.screens[i];
-            entries.push(Entry::Item(MenuItem {
-                icon: Some(icons::agent_kind(&s.info)),
-                glyph: true,
-                flip: false,
-                label: s.name(),
-                hint: self.pane_task(c),
-                key: None,
-                danger: false,
-                disabled: false,
-                act: Act::Child(c.clone()),
-            }));
-        }
-        let pc = self.project_color(
-            self.current_project_of_view()
-                .and_then(|name| self.projects.iter().find(|p| p.name == name)),
-        );
-        self.open_ctx(i18n::tr("pane.children").into(), entries, at, pc);
-        if let Some(menu) = &mut self.ctx {
-            menu.filter = true;
-            if let Some(at) = menu.entries.iter().position(
-                |e| matches!(e, Entry::Item(i) if matches!(&i.act, Act::Child(c) if c == id)),
-            ) {
-                menu.lit = at;
-            }
-        }
     }
 
     /// The project of the Skipper whose view is on screen, for the panel's line.

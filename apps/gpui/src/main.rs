@@ -80,6 +80,8 @@ pub enum Keys {
     Peek,
     /// On the Ledger beside a Skipper's pane: its lit row, or a control of its head.
     Ledger,
+    /// On the child grid in a Skipper split.
+    Children,
 }
 
 pub struct Workspace {

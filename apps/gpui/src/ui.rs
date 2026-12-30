@@ -51,8 +51,6 @@ pub enum Act {
     KillGroup(Vec<String>),
     /// The second step of Add pane: the list of what to start.
     SplitMenu(String, SplitDir),
-    /// Show a session as the child of the Skipper split on screen.
-    Child(String),
     /// Start the chosen program beside the session.
     SplitStart(String, SplitDir, Option<Box<AgentInfo>>),
     /// Start the launch choice in the group: its first empty pane, else a new pane on the right.
@@ -1007,7 +1005,6 @@ impl Workspace {
                 self.show_session(&id);
                 self.keys = Keys::Terminal;
             }
-            Act::Child(id) => self.show_child(&id, true),
             Act::Worktree(project, path) => {
                 self.selected_project = Some(project.clone());
                 self.folds.remove(&format!("project:{project}"));

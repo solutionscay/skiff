@@ -427,6 +427,15 @@ impl Workspace {
                         return;
                     }
                 }
+                Keys::Children => {
+                    if plain && (key.chars().count() == 1 || key == "space") {
+                        // Let the platform commit text through replace_text_in_range.
+                        return;
+                    }
+                    if plain {
+                        self.child_dock_key(&key);
+                    }
+                }
                 Keys::Ledger => {
                     if !self.ledger_key(&key, m.shift, window, cx) {
                         return;
@@ -727,6 +736,12 @@ impl Workspace {
         // The Ledger takes its own key, the child keys, and the list keys while it has the keys.
         // Mission control gives the action keys its own meaning while it is open.
         if self.mission_app_key(key, window, cx) {
+            return cx.notify();
+        }
+        if self.keys == Keys::Children && key == "v" {
+            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                self.child_filter(&text);
+            }
             return cx.notify();
         }
         if self.ledger_app_key(key, window, cx) {
@@ -1282,6 +1297,10 @@ impl EntityInputHandler for Workspace {
         // A list that filters takes typed text.
         if let Some(menu) = &mut self.ctx {
             menu.typed(text);
+            return cx.notify();
+        }
+        if self.keys == Keys::Children && !self.terminal_covered() {
+            self.child_filter(text);
             return cx.notify();
         }
         if !self.terminal_accepts_text() {
