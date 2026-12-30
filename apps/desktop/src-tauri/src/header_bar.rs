@@ -43,7 +43,7 @@ pub(crate) fn install(app: &AppHandle, window: &WebviewWindow) -> tauri::Result<
     let win = window.gtk_window()?;
     let bar = gtk::HeaderBar::new();
     bar.set_show_close_button(true);
-    bar.set_title(Some("Skiff"));
+    bar.set_title(Some("Skiff Classic"));
 
     let menu = gtk::MenuButton::new();
     menu.set_image(Some(&gtk::Image::from_icon_name(Some("open-menu-symbolic"), gtk::IconSize::Button)));

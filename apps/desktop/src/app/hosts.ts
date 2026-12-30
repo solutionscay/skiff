@@ -131,7 +131,7 @@ export const hostConnected = () => connected;
 
 function renderHostLabel() {
   const name = hostName();
-  document.title = `Skiff — ${name}`;
+  document.title = `Skiff Classic — ${name}`;
   let cell = document.getElementById("host-cell");
   const settings = document.getElementById("open-settings");
   if (!cell && settings) {

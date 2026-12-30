@@ -198,7 +198,7 @@ function syncMenu() {
   }
   // macOS puts the first menu under the app name. Hide, Hide Others and Show All are the system's own.
   if (isMac) menus.unshift({
-    title: "Skiff",
+    title: "Skiff Classic",
     items: [
       app["cmd.about"], {}, app["cmd.settings"], {},
       { native: "hide" }, { native: "hide-others" }, { native: "show-all" }, {},

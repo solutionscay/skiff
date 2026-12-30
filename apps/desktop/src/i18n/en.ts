@@ -48,7 +48,7 @@ export const en = {
   "cmd.settings": "Settings",
   "cmd.settingsMac": "Settings…",
   "cmd.quit": "Quit",
-  "cmd.quitMac": "Quit Skiff",
+  "cmd.quitMac": "Quit Skiff Classic",
   "cmd.copy": "Copy",
   "cmd.paste": "Paste",
   "cmd.images": "Files…",
@@ -93,7 +93,7 @@ export const en = {
   "cmd.copyReport": "Copy latency report",
   "cmd.reportIssue": "Report an issue",
   "cmd.checkUpdates": "Check for updates…",
-  "cmd.about": "About Skiff",
+  "cmd.about": "About Skiff Classic",
   "cmd.showTree": "Show tree",
   "cmd.showSkippers": "Show Skippers",
 
@@ -236,8 +236,8 @@ export const en = {
   "keys.note": "Change an action key in client.toml, or in projects.toml while there is no client.toml. For example: [keys] palette = \"ctrl+shift+k\".",
 
   // About.
-  "about.title": "About Skiff",
-  "about.app": "App",
+  "about.title": "About Skiff Classic",
+  "about.app": "App (Tauri)",
   "about.daemon": "skiffd",
   "about.socket": "Socket",
   "about.pid": "Pid",
@@ -250,7 +250,7 @@ export const en = {
   "key.add-project": "Add project",
   "key.settings": "Settings",
   "key.usage": "Settings › Usage: each agent's plan limits, % used and reset times. Press again on the page to close Settings",
-  "key.quit": "Quit Skiff. Sessions keep running in skiffd",
+  "key.quit": "Quit Skiff Classic. Sessions keep running in skiffd",
   "key.copy": "Copy the terminal selection. In Settings, the selected text in the field",
   "key.paste": "Paste into the terminal. A file or an image is saved to Files and its path typed. In Settings, into the field. A one-line field gets one line",
   "key.images": "Show the files on this Host. Insert puts a path into the focused pane",
