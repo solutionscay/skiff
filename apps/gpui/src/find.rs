@@ -142,7 +142,13 @@ impl Workspace {
                     div()
                         .w(px(240.))
                         .h_full()
-                        .px(px(12.))
+                        .px(px(11.))
+                        .border_1()
+                        .border_color(if self.input_focused(FIELD) {
+                            rgb(t.text_3).into()
+                        } else {
+                            gpui::transparent_black()
+                        })
                         .flex()
                         .items_center()
                         .bg(self.field_fill())
