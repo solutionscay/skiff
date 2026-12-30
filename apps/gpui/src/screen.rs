@@ -672,6 +672,9 @@ impl Screen {
         let scale = window.scale_factor();
         let strike = px((text_px * scale / 10.).floor().max(1.) / scale);
         let strike_top = px(((self.line() - f32::from(strike)) * scale / 2.).floor() / scale);
+        // The face and size are constant for this paint. Keep the last ink for each
+        // plain ASCII character. Box the large shaped lines so empty slots stay small.
+        let mut ascii: [Option<(u32, Box<gpui::ShapedLine>)>; 128] = std::array::from_fn(|_| None);
         for (at, x, y) in cells {
             let item = Shown {
                 point: at,
@@ -798,6 +801,16 @@ impl Screen {
             {
                 continue;
             }
+            let slot = (item.cell.c.is_ascii()
+                && item.cell.zerowidth().is_none()
+                && !flags.intersects(Flags::BOLD | Flags::ITALIC))
+            .then(|| &mut ascii[item.cell.c as usize]);
+            if let Some((ink, line)) = slot.as_deref().and_then(Option::as_ref)
+                && *ink == fg
+            {
+                let _ = line.paint(origin, height, gpui::TextAlign::Left, None, window, cx);
+                continue;
+            }
             let mut text = item.cell.c.to_string();
             if let Some(extra) = item.cell.zerowidth() {
                 text.extend(extra)
@@ -828,6 +841,9 @@ impl Screen {
                 glyphs::oblique(&line, rect, window, cx);
             } else {
                 let _ = line.paint(origin, height, gpui::TextAlign::Left, None, window, cx);
+            }
+            if let Some(slot) = slot {
+                *slot = Some((fg, Box::new(line)));
             }
         }
         cx.set_text_rendering_mode(rendering);
