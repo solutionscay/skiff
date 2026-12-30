@@ -865,34 +865,62 @@ impl Workspace {
         refresh: async_channel::Sender<Command>,
         cx: &mut Context<Self>,
     ) {
+        use skiff_core::protocol::Event;
+
+        const SLICE: Duration = Duration::from_millis(2);
+        const SLICE_BYTES: usize = 64 * 1024;
+
         cx.spawn(async move |this, cx| {
-            while let Ok(first) = updates.recv().await {
-                let mut batch = vec![first];
-                while batch.len() < 512
-                    && let Ok(next) = updates.try_recv()
-                {
-                    batch.push(next);
-                }
+            let mut next = updates.recv().await.ok();
+            while let Some(first) = next.take() {
+                let started = Instant::now();
                 let alive = this.update(cx, |view, cx| {
                     view.with_host(generation, |v| {
                         let mut redraw = false;
-                        for event in batch {
-                            if v.hosts.down {
+                        let mut remaining = SLICE_BYTES;
+                        if v.hosts.down {
+                            return false;
+                        }
+                        let queued = std::iter::from_fn(|| updates.try_recv().ok());
+                        for (index, event) in std::iter::once(first).chain(queued).enumerate() {
+                            let bytes = match &event {
+                                Update::Event(
+                                    Event::Output { data, .. } | Event::Snapshot { data, .. },
+                                ) => data.len(),
+                                _ => 0,
+                            };
+                            // Keep the FIFO head across the yield. An oversized
+                            // update runs alone so parser and reply order stay intact.
+                            if index > 0 && (bytes > remaining || started.elapsed() >= SLICE) {
+                                next = Some(event);
                                 break;
                             }
                             crate::perf::add(&crate::perf::UPDATES, 1);
                             redraw |= v.drawn(&event);
                             v.apply(event, cx);
+                            remaining = remaining.saturating_sub(bytes);
+                            if v.hosts.down || remaining == 0 {
+                                break;
+                            }
                         }
                         if redraw {
                             v.restart_if_idle(cx);
                             crate::perf::add(&crate::perf::REDRAWS, 1);
                             cx.notify();
                         }
+                        !v.hosts.down
                     })
                 });
-                if !matches!(alive, Ok(Some(()))) {
+                if !matches!(alive, Ok(Some(true))) {
                     break;
+                }
+                // A ready recv does not suspend. Requeue this Host behind
+                // other foreground work before starting another ready slice.
+                if next.is_some() || !updates.is_empty() {
+                    tokio::task::yield_now().await;
+                }
+                if next.is_none() {
+                    next = updates.recv().await.ok();
                 }
             }
         })
