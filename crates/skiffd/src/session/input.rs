@@ -98,6 +98,10 @@ impl SessionPool {
     /// move the draft. A reply to an open query and a focus or mouse report
     /// do none of these.
     pub fn write(&self, id: &str, data: &[u8], origin: InputOrigin) -> Result<()> {
+        self.write_input(id, data, origin, false)
+    }
+
+    fn write_input(&self, id: &str, data: &[u8], origin: InputOrigin, paste: bool) -> Result<()> {
         let _change = self.change()?;
         let session = self.get(id).ok_or_else(|| anyhow!("no such session: {id}"))?;
         if session.take_replies(data) {
@@ -115,7 +119,7 @@ impl SessionPool {
                 *line = match origin {
                     InputOrigin::Terminal => {
                         info.last_person_input_at = Some(now_ms());
-                        line.keys(data)
+                        line.keys(data, paste)
                     }
                     InputOrigin::Program => line.program(data),
                 };
@@ -198,9 +202,9 @@ impl SessionPool {
     pub fn paste(&self, id: &str, data: &[u8], origin: InputOrigin) -> Result<()> {
         let session = self.get(id).ok_or_else(|| anyhow!("no such session: {id}"))?;
         if !session.screen.lock().unwrap().screen.bracketed_paste() {
-            return self.write(id, data, origin);
+            return self.write_input(id, data, origin, true);
         }
-        self.write(id, &bracketed(data), origin)
+        self.write_input(id, &bracketed(data), origin, true)
     }
 
 }

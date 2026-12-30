@@ -23,6 +23,8 @@ enum Key {
     Enter,
     /// Backspace.
     Erase,
+    /// Unmodified forward Delete.
+    Delete,
     /// Ctrl+C.
     Cancel,
     /// A lone Esc.
@@ -53,12 +55,13 @@ impl Line {
     }
 
     /// The line after the person's keys `data`.
-    pub(super) fn keys(self, data: &[u8]) -> Line {
+    pub(super) fn keys(self, data: &[u8], paste: bool) -> Line {
         let mut line = self;
         let mut rest = data;
         while !rest.is_empty() {
             let (len, key) = next_key(rest);
-            line = line.apply(key);
+            // A client can mark a paste even when the PTY uses no brackets.
+            line = line.apply(if paste && key == Key::Delete { Key::Other } else { key });
             rest = &rest[len.max(1)..];
         }
         line
@@ -97,6 +100,9 @@ impl Line {
             // Movement cannot recall history. On a nonempty line it makes
             // the cursor position unknown, so keep the draft until submit.
             (Chars(0), Key::Esc | Key::Move) => Line::EMPTY,
+            // Delete has nothing to remove on an empty line. On a draft
+            // we cannot count it as a Backspace or assume what it removed.
+            (Chars(0), Key::Delete) => Line::EMPTY,
             _ => Unknown,
         }
     }
@@ -137,6 +143,7 @@ fn escape(data: &[u8]) -> (usize, Key) {
     match data {
         [0x1b, b'[' | b'O', b'C' | b'D' | b'H' | b'F', ..] => return (3, Key::Move),
         [0x1b, b'[', b'1' | b'4' | b'7' | b'8', b'~', ..] => return (4, Key::Move),
+        [0x1b, b'[', b'3', b'~', ..] => return (4, Key::Delete),
         _ => {}
     }
     match data.get(1) {
@@ -192,7 +199,7 @@ mod tests {
     use super::Line;
 
     fn after(keys: &[&[u8]]) -> Line {
-        keys.iter().fold(Line::EMPTY, |line, k| line.keys(k))
+        keys.iter().fold(Line::EMPTY, |line, k| line.keys(k, false))
     }
 
     /// #305: a person's text sets the draft; one space is a draft.
@@ -232,10 +239,22 @@ mod tests {
         for key in [&b"\x1b[A"[..], b"\t", b"\x15", b"\x17", b"\x1bOA", b"\x1bb", b"\x1b[200~pasted\x1b[201~", b"\x1b[97;5u"] {
             let line = after(&[key]);
             assert_eq!(line, Line::Unknown, "{key:?}");
-            assert!(line.keys(b"\x7f").draft(), "{key:?}");
+            assert!(line.keys(b"\x7f", false).draft(), "{key:?}");
         }
         assert_eq!(after(&[b"\x1b"]), Line::EMPTY, "Esc on an empty line");
         assert_eq!(after(&[b"text", b"\x1b"]), Line::Unknown, "Esc on a draft");
+    }
+
+    #[test]
+    fn plain_delete_only_preserves_known_empty() {
+        let delete = b"\x1b[3~";
+        assert_eq!(after(&[delete]), Line::EMPTY);
+        assert_eq!(Line::EMPTY.keys(delete, true), Line::Unknown);
+        assert_eq!(after(&[b"x", delete, b"\x7f"]), Line::Unknown);
+        assert_eq!(after(&[b"\x1b[3~x"]), Line::Chars(1));
+        for keys in [&b"\x1b[A"[..], b"\x1b[B", b"\x1b[3;2~", b"\x1b[200~\x1b[3~\x1b[201~"] {
+            assert_eq!(after(&[keys, delete]), Line::Unknown, "{keys:?}");
+        }
     }
 
     /// #305: a program's input never sets the draft; its Enter sends it.
