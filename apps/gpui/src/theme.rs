@@ -211,8 +211,7 @@ pub fn cell_ink(fg: u32, ground: u32, min: f64, dim: bool, glass: bool) -> u32 {
     mix(ground, text, strength.min(1.))
 }
 
-/// The app theme: Settings › Appearance in `client.toml`. `None`: no theme
-/// is set, and the app wears Harbor.
+/// The saved app theme from Settings › Appearance.
 pub fn app_theme(client_toml: Option<std::path::PathBuf>) -> Option<TerminalTheme> {
     let path = client_toml?;
     let settings = if path == skiff_core::config::client::path() {
@@ -239,8 +238,7 @@ pub fn signature(t: &TerminalTheme) -> String {
     t.main_color.clone().unwrap_or_else(|| t.foreground.clone())
 }
 
-/// Harbor: the stylesheet's own colors (`styles/tokens.css`). The app wears
-/// them while `[appearance] theme` is absent.
+/// Harbor: the startup colors from `styles/tokens.css`.
 pub const HARBOR: Tokens = Tokens {
     bg: 0x0f1216,
     bg_deep: 0x0b0e12,
@@ -278,26 +276,28 @@ pub fn find(id: &str) -> Option<TerminalTheme> {
 pub fn term_colors(t: &TerminalTheme) -> TermColors {
     let fg = hex(&t.foreground).unwrap_or(0xe6e8eb);
     let bg = hex(&t.background).unwrap_or(0x0f1216);
+    let light = is_light(bg);
+    let selection = t
+        .selection
+        .as_deref()
+        .and_then(hex)
+        .unwrap_or_else(|| mix(bg, fg, 0.25));
     let mut ansi = [0; 16];
     for (i, c) in ansi.iter_mut().enumerate() {
         *c = t.palette.get(i).and_then(|s| hex(s)).unwrap_or(fg);
     }
     TermColors {
         // `xtermTheme`: a light terminal's text has a contrast of 7 at least.
-        fg: if is_light(bg) {
-            readable(fg, &[bg], 7.)
-        } else {
-            fg
-        },
+        fg: if light { readable(fg, &[bg], 7.) } else { fg },
         bg,
         cursor: t.cursor.as_deref().and_then(hex).unwrap_or(fg),
         cursor_fg: t.cursor_foreground.as_deref().and_then(hex).unwrap_or(bg),
-        selection: t
-            .selection
+        selection,
+        selection_fg: t
+            .selection_foreground
             .as_deref()
             .and_then(hex)
-            .unwrap_or(mix(bg, fg, 0.3)),
-        selection_fg: t.selection_foreground.as_deref().and_then(hex),
+            .or_else(|| light.then(|| readable(fg, &[selection], 4.5))),
         ansi,
     }
 }

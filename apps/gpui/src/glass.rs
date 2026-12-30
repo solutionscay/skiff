@@ -92,9 +92,11 @@ pub struct Ground {
     app: Option<TerminalTheme>,
     /// Themes read so far, by id.
     found: HashMap<String, Option<TerminalTheme>>,
+    // Tauri keeps the stylesheet palette until the applied theme or Glass changes.
+    startup_palette: bool,
     settled: Option<Key>,
     level: u8,
-    /// The worn theme's colors on the glass. `None`: its own colors hold.
+    /// The startup palette or the worn theme's colors on the glass. `None`: its own colors hold.
     tokens: Option<Tokens>,
     /// The hue of the ground.
     main: u32,
@@ -113,6 +115,7 @@ impl Ground {
     pub fn new(app: Option<&TerminalTheme>) -> Self {
         Self {
             app: app.cloned(),
+            startup_palette: true,
             ..Default::default()
         }
     }
@@ -264,10 +267,19 @@ impl Workspace {
                 .unwrap_or(0)
                 .min(100);
             self.ground.level = level;
-            self.ground.tokens = worn
-                .as_ref()
-                .filter(|_| level > 0)
-                .map(|t| theme::tokens_on(t, level));
+            // `applyApp` first runs before `loadThemes`, with the default id
+            // and Glass off. Only a change to that key replaces Harbor.
+            self.ground.startup_palette &= level == 0
+                && worn
+                    .as_ref()
+                    .is_some_and(|t| t.id == skiff_core::theme::DEFAULT_THEME);
+            self.ground.tokens = if self.ground.startup_palette {
+                Some(theme::HARBOR)
+            } else {
+                worn.as_ref()
+                    .filter(|_| level > 0)
+                    .map(|t| theme::tokens_on(t, level))
+            };
             self.ground.main = worn
                 .as_ref()
                 .and_then(|t| theme::hex(&theme::signature(t)))

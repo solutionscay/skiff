@@ -703,26 +703,28 @@ impl Screen {
             {
                 bg = tint;
             }
-            // The found text of this cell, and whether it is the selected match.
+            // xterm paints search decorations below the terminal selection.
             while found.get(found_at).is_some_and(|m| m.1 < item.point) {
                 found_at += 1;
             }
-            let mark = found
-                .get(found_at)
-                .filter(|m| m.0 <= item.point)
-                .map(|m| (m.2, fg, bg));
+            let matched = found.get(found_at).is_some_and(|m| m.0 <= item.point);
             if content
                 .selection
                 .as_ref()
                 .is_some_and(|s| s.contains(item.point))
             {
-                bg = colors.selection;
+                // WebGL preserves an explicit cell background under the selection.
+                bg = if matched
+                    && (flags.contains(Flags::INVERSE)
+                        || item.cell.bg != Color::Named(NamedColor::Background))
+                {
+                    crate::theme::mix(bg, colors.selection, 128. / 255.)
+                } else {
+                    colors.selection
+                };
                 fg = colors.selection_fg.unwrap_or(fg);
-            }
-            // A match shows over the selection that marks it.
-            if let Some((selected, ink, ground)) = mark {
-                fg = ink;
-                bg = crate::theme::mix(ground, FOUND, if selected { 0.4 } else { 0.2 });
+            } else if matched {
+                bg = FOUND;
             }
             let at_cursor = active && item.point == content.cursor.point;
             if at_cursor {
@@ -847,8 +849,7 @@ struct Shown<'a> {
     cell: &'a Cell,
 }
 
-/// The color of found text, as `terminalSearch.ts` sets it: 20% over the
-/// ground of a match, 40% for the selected match.
+/// xterm WebGL takes the RGB channels of `terminalSearch.ts`'s matchBackground.
 const FOUND: u32 = 0xffb454;
 
 /// A match: its first and last cell.
@@ -912,8 +913,8 @@ impl Screen {
         out
     }
 
-    /// The matches on screen, each with whether it is the selected one.
-    fn found_on_screen(&self, flow: Option<&Flow>) -> Vec<(CellPoint, CellPoint, bool)> {
+    /// The matches on screen, in cell order.
+    fn found_on_screen(&self, flow: Option<&Flow>) -> Vec<Match> {
         if self.found.is_empty() {
             return Vec::new();
         }
@@ -922,20 +923,7 @@ impl Screen {
             Some(f) => (f.top, f.bottom),
             None => (top, top + self.term.screen_lines() as i32 - 1),
         };
-        let selected = self
-            .term
-            .selection
-            .as_ref()
-            .and_then(|s| s.to_range(&self.term));
         self.matches(&self.found, top, bottom)
-            .into_iter()
-            .map(|(a, b)| {
-                let on = selected
-                    .as_ref()
-                    .is_some_and(|r| r.start == a && r.end == b);
-                (a, b, on)
-            })
-            .collect()
     }
 
     /// Find `query` in every line the terminal holds, scrollback too, as the
