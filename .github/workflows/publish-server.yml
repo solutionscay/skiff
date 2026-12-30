@@ -1,0 +1,54 @@
+name: Sign prebuilt server draft
+
+# Pin the tag and hashes in scripts/server-bundle/prebuilt.toml on main.
+# Create a new prerelease draft targeting the full commit with only the four
+# archives. Dispatch with its numeric release ID. Publication stays manual.
+on:
+  workflow_dispatch:
+    inputs:
+      draft_id:
+        description: Numeric ID of the new server draft
+        type: string
+        required: true
+
+permissions:
+  contents: write
+
+concurrency: sign-prebuilt-server
+
+jobs:
+  sign:
+    if: github.repository == 'solutionscay/skiff' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      DRAFT_ID: ${{ inputs.draft_id }}
+      LC_ALL: C
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check tag, draft and archive contents
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/server-bundle/prebuilt.py fetch "$RUNNER_TEMP/bundles"
+      - name: Install pinned minisign
+        run: sh scripts/server-bundle/install-minisign.sh "$RUNNER_TEMP/tools"
+      - name: Check signing key and sign verified files
+        env:
+          SKIFF_SERVER_SIGNING_KEY: ${{ secrets.SKIFF_SERVER_SIGNING_KEY }}
+          MINISIGN: ${{ runner.temp }}/tools/minisign
+        run: |
+          test -n "$SKIFF_SERVER_SIGNING_KEY"
+          public=$(sh scripts/server-bundle/public-key.sh)
+          test -n "$public"
+          test "$public" = "$(sed -n 2p crates/skiff-client/src/host/server-bundle.pub)"
+          sh scripts/server-bundle/sign.sh "$RUNNER_TEMP/bundles"
+      - name: Generate installer and verify signed assets before adding them to the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MINISIGN: ${{ runner.temp }}/tools/minisign
+        run: |
+          sh scripts/server-bundle/install-sh.sh "$RUNNER_TEMP/bundles"
+          python3 scripts/server-bundle/prebuilt.py append "$RUNNER_TEMP/bundles"

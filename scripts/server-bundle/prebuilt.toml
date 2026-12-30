@@ -1,0 +1,11 @@
+# Review these pins independently of the draft before dispatching on main.
+tag = "server-v0.6.71"
+tag_object = "002bf35bae86991d4f91901e8b87ef66f4c78a78"
+commit = "2fe9452193ed4d9f9d6423af5561c76826eebb3e"
+protocol = 28
+
+[sha256]
+linux-aarch64 = "5b9e7cd3c6df35085df2d5fa402e03d2ca11f03348ede3491ebbedead23ac766"
+linux-x86_64 = "bf73f9941802d0a5b8d4a0e0f9fb13db7f1ebcbd8489d4795651b96a25f037ae"
+macos-aarch64 = "6bd6669a87df476aa85428fe91d0d8fe3d6525d70a863c93524aebf3bb36c72a"
+macos-x86_64 = "9d9aa9703b5f577c02c353cc44c72b4aa930b598d0a383cbdc046cebb86387bf"
