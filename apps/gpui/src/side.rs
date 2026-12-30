@@ -197,7 +197,12 @@ impl Workspace {
                         }),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    let click = (this.latency.running() && this.skippers_view != skippers)
+                        .then(Instant::now);
                     this.set_skippers_view(skippers);
+                    if let Some(click) = click {
+                        this.latency.sidebar_saved(skippers, click);
+                    }
                     cx.notify();
                 }))
         };

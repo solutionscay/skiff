@@ -31,7 +31,10 @@ impl Workspace {
         self.hosts.navigation.clear();
         let mods = window.modifiers();
         self.hosts.skippers.numbers = mods.shift && if cfg!(target_os = "macos") { mods.platform } else { mods.control };
+        let measure = self.latency.measuring_sidebar();
+        let start = measure.then(std::time::Instant::now);
         let pins = self.pinned_section(cx);
+        let mut build = start.map(|at| at.elapsed());
         if pins.is_some() && !multi {
             list = list.mt(px(16.));
         }
@@ -58,7 +61,11 @@ impl Workspace {
                             .hosts
                             .background
                             .then(|| (view.current.take(), view.active.take()));
+                        let start = measure.then(std::time::Instant::now);
                         let tree = view.host_tree(window, cx);
+                        if let (Some(total), Some(start)) = (&mut build, start) {
+                            *total += start.elapsed();
+                        }
                         if let Some((current, active)) = saved {
                             view.current = current;
                             view.active = active;
@@ -95,6 +102,9 @@ impl Workspace {
                 }
             }
             list = list.child(section);
+        }
+        if let Some(build) = build {
+            self.latency.sidebar_rows(build);
         }
         div()
             .id("sidebar")

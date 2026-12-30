@@ -1876,6 +1876,7 @@ fn num(n: usize, color: u32) -> impl IntoElement {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.latency.sidebar_render(self.skippers_view);
         self.sync_pins();
         if !self.skippers_view || self.modes_on() || self.mission.open || self.settings.is_some() {
             self.clear_skipper_press();
@@ -2175,5 +2176,6 @@ impl Render for Workspace {
             .children(edges)
             .child(self.tips_layer())
             .children(self.skipper_ghost())
+            .children(self.latency.sidebar_paint_marker())
     }
 }

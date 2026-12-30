@@ -715,6 +715,10 @@ impl Workspace {
 
 impl Workspace {
     pub fn set_skippers_view(&mut self, on: bool) {
+        // A menu or shortcut can supersede a click before the next frame.
+        if self.skippers_view != on {
+            self.latency.cancel_sidebar_frame();
+        }
         self.skippers_view = on;
         store::set("sidebar_view", on.then_some("skippers"));
     }

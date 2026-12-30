@@ -1,9 +1,10 @@
 //! diagnostics/latency.ts for the native terminal. Keep timings in this
 //! window only. Never retain key values or terminal contents.
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, VecDeque},
     fmt::Write,
+    rc::Rc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -19,6 +20,7 @@ use gpui::{
 use skiff_core::protocol::EchoTimes;
 
 const LIMIT: usize = 20_000;
+const SWITCH_LIMIT: usize = 256;
 const TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
@@ -28,8 +30,19 @@ pub struct Latency {
     route: u64,
     streams: HashMap<String, Stream>,
     rows: VecDeque<Row>,
+    switches: VecDeque<Switch>,
+    awaiting_frame: bool,
     dirty: bool,
     hud: RefCell<Option<Hud>>,
+}
+
+struct Switch {
+    skippers: bool,
+    click: Instant,
+    save: f64,
+    render: Option<f64>,
+    rows: Option<f64>,
+    paint: Rc<Cell<Option<f64>>>,
 }
 
 struct Hud {
@@ -74,18 +87,31 @@ fn percentile(sorted: &[f64], pct: usize) -> f64 {
     sorted[sorted.len() * pct / 100]
 }
 
+fn write_stage(text: &mut String, name: &str, xs: &mut [f64]) {
+    xs.sort_unstable_by(f64::total_cmp);
+    let _ = write!(text, "  {name:10} {:7}", xs.len());
+    if let Some(max) = xs.last() {
+        for p in [50, 90, 99] {
+            let _ = write!(text, " {:7.2}", percentile(&xs, p));
+        }
+        let _ = write!(text, " {max:7.2}");
+    }
+    text.push('\n');
+}
+
 impl Latency {
     pub fn running(&self) -> bool {
         self.running
     }
     pub fn has_report(&self) -> bool {
-        !self.rows.is_empty()
+        !self.rows.is_empty() || !self.switches.is_empty()
     }
 
     pub fn toggle(&mut self) {
         if self.running {
             self.tick();
             self.running = false;
+            self.cancel_sidebar_frame();
             self.streams.clear();
         } else {
             *self = Self {
@@ -94,6 +120,65 @@ impl Latency {
                 ..Self::default()
             };
         }
+    }
+
+    pub fn sidebar_saved(&mut self, skippers: bool, click: Instant) {
+        let save = ms(click.elapsed());
+        if self.switches.len() == SWITCH_LIMIT {
+            self.switches.pop_front();
+        }
+        self.switches.push_back(Switch {
+            skippers,
+            click,
+            save,
+            render: None,
+            rows: None,
+            paint: Rc::default(),
+        });
+        self.awaiting_frame = true;
+    }
+
+    pub fn cancel_sidebar_frame(&mut self) {
+        self.awaiting_frame = false;
+    }
+
+    pub fn sidebar_render(&mut self, skippers: bool) {
+        if self.awaiting_frame {
+            let sample = self.switches.back_mut().unwrap();
+            self.awaiting_frame = sample.skippers == skippers;
+            if self.awaiting_frame {
+                sample.render = Some(ms(sample.click.elapsed()));
+            }
+        }
+    }
+
+    pub fn measuring_sidebar(&self) -> bool {
+        self.awaiting_frame
+    }
+
+    pub fn sidebar_rows(&mut self, build: Duration) {
+        self.switches.back_mut().unwrap().rows = Some(ms(build));
+    }
+
+    // Only the first frame can supply this sample. A hidden sidebar leaves
+    // paint missing. The last child runs during GPUI paint, before presentation.
+    pub fn sidebar_paint_marker(&mut self) -> Option<AnyElement> {
+        if !std::mem::take(&mut self.awaiting_frame) {
+            return None;
+        }
+        let sample = self.switches.back()?;
+        sample.rows?;
+        let click = sample.click;
+        let paint = sample.paint.clone();
+        Some(
+            gpui::canvas(
+                |_, _, _| (),
+                move |_, _, _, _| paint.set(Some(ms(click.elapsed()))),
+            )
+            .absolute()
+            .size_0()
+            .into_any_element(),
+        )
     }
 
     fn stream(&mut self, route: u64, id: &str) -> &mut Stream {
@@ -214,7 +299,11 @@ impl Latency {
         };
         let mut text = format!(
             "{} {:.2} s\nGPUI {}\n{}: app {build}\n",
-            local("Skiff keystroke latency,", "Latencia de teclado de Skiff,", "Skiff 按键延迟"),
+            if self.switches.is_empty() {
+                local("Skiff keystroke latency,", "Latencia de teclado de Skiff,", "Skiff 按键延迟")
+            } else {
+                local("Skiff latency,", "Latencia de Skiff,", "Skiff 延迟")
+            },
             start.elapsed().unwrap_or_default().as_secs_f64(),
             std::env::consts::OS,
             local("Build", "Compilación", "构建")
@@ -238,15 +327,7 @@ impl Latency {
             );
             let mut stage = |name: &str, value: fn(&Row) -> Option<f64>| {
                 let mut xs: Vec<_> = rows.iter().filter_map(|r| value(r)).collect();
-                xs.sort_unstable_by(f64::total_cmp);
-                let _ = write!(text, "  {name:10} {:7}", xs.len());
-                if let Some(max) = xs.last() {
-                    for p in [50, 90, 99] {
-                        let _ = write!(text, " {:7.2}", percentile(&xs, p));
-                    }
-                    let _ = write!(text, " {max:7.2}");
-                }
-                text.push('\n');
+                write_stage(&mut text, name, &mut xs);
             };
             if rows.iter().any(|r| r.split.is_some()) {
                 stage("daemon-in", |r| Some(r.split?[0]));
@@ -260,6 +341,44 @@ impl Latency {
             let missing = rows.iter().filter(|r| r.echo.is_none()).count();
             if missing > 0 {
                 let _ = writeln!(text, "  {}: {missing}", local("no echo within 1 s", "sin eco en 1 s", "1 秒内无回显"));
+            }
+        }
+        if !self.switches.is_empty() {
+            let _ = writeln!(
+                text,
+                "\n{}",
+                local(
+                    "Sidebar clicks (ms). save = preference call return, render = render start, paint = GPUI paint marker. All from click dispatch. rows = row build duration. Display presentation unmeasured.",
+                    "Clics del panel lateral (ms). save = retorno del guardado, render = inicio del renderizado, paint = marca de pintado de GPUI. Desde el clic. rows = duración de la construcción de filas. Sin medición de presentación en pantalla.",
+                    "侧栏点击（毫秒）。从点击分发到保存调用返回 (save)、开始渲染 (render)、GPUI 绘制标记 (paint)。rows 为构建行的耗时。未测量屏幕呈现时间。",
+                )
+            );
+            for (skippers, title) in [
+                (false, "Skippers → Tree"),
+                (true, "Tree → Skippers"),
+            ] {
+                let samples: Vec<_> = self
+                    .switches
+                    .iter()
+                    .filter(|s| s.skippers == skippers)
+                    .collect();
+                if samples.is_empty() {
+                    continue;
+                }
+                let _ = writeln!(
+                    text,
+                    "{title} ({})\n  {:10} {:>7} {:>7} {:>7} {:>7} {:>7}",
+                    samples.len(),
+                    local("stage", "etapa", "阶段"), "n", "p50", "p90", "p99", "max"
+                );
+                let mut stage = |name: &str, value: fn(&Switch) -> Option<f64>| {
+                    let mut xs: Vec<_> = samples.iter().filter_map(|s| value(s)).collect();
+                    write_stage(&mut text, name, &mut xs);
+                };
+                stage("save", |s| Some(s.save));
+                stage("render", |s| s.render);
+                stage("rows", |s| s.rows);
+                stage("paint", |s| s.paint.get());
             }
         }
         cx.write_to_clipboard(ClipboardItem::new_string(text));
