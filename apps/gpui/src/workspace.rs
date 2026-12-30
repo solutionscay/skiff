@@ -4,6 +4,7 @@
 //! app; the file format is the same.
 use crate::i18n;
 use std::path::{Path, PathBuf};
+use tokio::sync::oneshot;
 
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
@@ -62,7 +63,7 @@ impl Profile {
 pub struct Doc {
     pub path: PathBuf,
     pub profile: Profile,
-    /// The profile last read or written: a change from it is saved.
+    /// The last profile read or queued. A change from it needs another save.
     pub written: Profile,
     /// The file's revision when last read or written.
     pub revision: Option<String>,
@@ -70,6 +71,7 @@ pub struct Doc {
     pub missing: bool,
     /// The last save failed with this error. The next change tries again.
     pub failed: Option<String>,
+    pending: Option<oneshot::Receiver<Receipt>>,
 }
 
 /// The New and Edit dialog: the fleets and project folders that are checked.
@@ -78,6 +80,13 @@ pub struct Editing {
     pub fleets: Vec<String>,
     pub projects: Vec<String>,
     pub error: Option<String>,
+    saving: Option<std::rc::Rc<Submission>>,
+}
+
+struct Submission {
+    target: PathBuf,
+    old: Option<PathBuf>,
+    completion: std::cell::Cell<Option<oneshot::Receiver<Receipt>>>,
 }
 
 /// The stop of the Select all box, and the first part of a Remove button's.
@@ -264,32 +273,119 @@ fn changed_on_disk(path: &Path) -> String {
     ), &[("path", &path.display().to_string())])
 }
 
-/// Writes the file when it is still what `expect` saw. Another revision is a
-/// conflict: nothing is written, so an edit made elsewhere is never replaced.
-fn write(path: &Path, profile: &Profile, expect: Option<&str>) -> Result<String, String> {
+fn save_error(path: &Path, e: std::io::Error) -> String {
+    i18n::fill(
+        i18n::tr("gpui.savePath"),
+        &[("path", &path.display().to_string()), ("e", &e.to_string())],
+    )
+}
+
+fn lock_workspace(path: &Path) -> Result<std::fs::File, String> {
     if path.extension().and_then(|e| e.to_str()) != Some(EXT) {
         return Err(i18n::arg("gpui.workspaceExtension", "EXT", &EXT));
     }
-    let text = serialize(profile, &name_of(path));
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path.with_extension("skiffw.lock"))
+        .map_err(|e| save_error(path, e))?;
+    lock.lock().map_err(|e| save_error(path, e))?;
+    Ok(lock)
+}
+
+fn validate(path: &Path, expect: Option<&str>) -> Result<(), String> {
     if current_revision(path)?.as_deref() != expect {
         return Err(format!("conflict: {}", changed_on_disk(path)));
     }
+    Ok(())
+}
+
+// Only called on blocking workers. Lock both names in path order for a rename.
+fn write(
+    path: &Path,
+    profile: &Profile,
+    expect: Option<&str>,
+    old: Option<&Path>,
+) -> Result<String, String> {
+    let text = serialize(profile, &name_of(path));
+    let (first, second) = match old {
+        Some(source) if source < path => (source, Some(path)),
+        _ => (path, old),
+    };
+    let _first = lock_workspace(first)?;
+    let _second = second.map(lock_workspace).transpose()?;
+    if let Some(source) = old {
+        validate(source, expect)?;
+    }
+    let target = if old.is_some() { None } else { expect };
+    validate(path, target)?;
     let tmp = path.with_extension(format!("skiffw.{}.tmp", std::process::id()));
-    let done = std::fs::write(&tmp, &text).and_then(|_| {
-        // A last look: the file must still be what this client saw.
-        if current_revision(path).ok().flatten().as_deref() != expect {
-            return Err(std::io::Error::other("changed on disk"));
-        }
-        std::fs::rename(&tmp, path)
-    });
+    let mut file = std::fs::File::create_new(&tmp).map_err(|e| save_error(path, e))?;
+    let done = (|| {
+        use std::io::Write;
+        file.write_all(text.as_bytes())
+            .map_err(|e| save_error(path, e))?;
+        drop(file);
+        // External editors need not take our lock.
+        validate(path, target)?;
+        std::fs::rename(&tmp, path).map_err(|e| save_error(path, e))
+    })();
     if let Err(e) = done {
         let _ = std::fs::remove_file(&tmp);
-        if e.to_string() == "changed on disk" {
-            return Err(format!("conflict: {}", changed_on_disk(path)));
+        return Err(e);
+    }
+    if let Some(source) = old {
+        validate(source, expect)?;
+        if expect.is_some() {
+            std::fs::remove_file(source).map_err(|e| save_error(source, e))?;
         }
-        return Err(i18n::fill(i18n::tr("gpui.savePath"), &[("path", &path.display().to_string()), ("e", &e.to_string())]));
     }
     Ok(revision(text.as_bytes()))
+}
+
+struct Receipt {
+    revision: Option<String>,
+    error: Option<String>,
+}
+
+// Each snapshot follows the previous save, even after the view closes.
+// A failed write never advances the expected revision.
+fn enqueue(
+    rt: &tokio::runtime::Handle,
+    path: PathBuf,
+    profile: Profile,
+    revision: Option<String>,
+    previous: Option<oneshot::Receiver<Receipt>>,
+    old: Option<PathBuf>,
+) -> oneshot::Receiver<Receipt> {
+    let (tx, rx) = oneshot::channel();
+    rt.spawn(async move {
+        let revision = match previous {
+            Some(prior) => match prior.await {
+                Ok(saved) => saved.revision,
+                Err(_) => return,
+            },
+            None => revision,
+        };
+        let result = tokio::task::spawn_blocking(move || {
+            match write(&path, &profile, revision.as_deref(), old.as_deref()) {
+                Ok(rev) => Receipt {
+                    revision: Some(rev),
+                    error: None,
+                },
+                Err(e) => Receipt {
+                    revision,
+                    error: Some(e),
+                },
+            }
+        })
+        .await;
+        if let Ok(saved) = result {
+            let _ = tx.send(saved);
+        }
+    });
+    rx
 }
 
 impl Workspace {
@@ -340,58 +436,75 @@ impl Workspace {
             .is_some_and(|d| d.profile.projects.contains(&folder(p)))
     }
 
-    /// Writes the open workspace when it differs from the file. False: the
-    /// file changed on disk since this client read it, and nothing was written.
-    fn workspace_save(&mut self) -> bool {
-        let Some(d) = &mut self.workspace else {
-            return true;
-        };
-        if d.missing || d.profile == d.written && d.failed.is_none() {
-            return true;
-        }
-        match write(&d.path, &d.profile, d.revision.as_deref()) {
-            Ok(rev) => {
-                d.revision = Some(rev);
-                d.written = d.profile.clone();
-                d.failed = None;
-                true
-            }
-            Err(e) if e.starts_with("conflict:") => false,
-            Err(e) => {
-                // It says so once. The next change or disk check tries again.
-                if d.failed.as_deref().is_none_or(str::is_empty) {
-                    self.error = Some(i18n::fill(i18n::tr("workspace.cannotSave"), &[("name", &(name_of(&d.path)).to_string()), ("error", &e.to_string())]));
-                }
-                d.failed = Some(e);
-                true
-            }
-        }
+    fn renaming_workspace(&self) -> bool {
+        self.editing
+            .as_ref()
+            .and_then(|e| e.saving.as_ref())
+            .is_some_and(|job| job.old.is_some())
     }
 
-    /// A change of the open workspace. The file is read again first when
-    /// something else changed it, so the change lands on what the file
-    /// holds now and replaces no edit made elsewhere.
-    fn workspace_edit(&mut self, change: impl Fn(&mut Profile)) {
-        if self.workspace.is_none() {
+    fn workspace_save(&mut self) {
+        if self.renaming_workspace() {
             return;
         }
+        let Some(d) = &mut self.workspace else { return };
+        if d.missing || d.profile == d.written && d.failed.is_none() {
+            return;
+        }
+        d.pending = Some(enqueue(
+            &self.rt,
+            d.path.clone(),
+            d.profile.clone(),
+            d.revision.clone(),
+            d.pending.take(),
+            None,
+        ));
+        d.written = d.profile.clone();
+    }
+
+    fn workspace_edit(&mut self, change: impl FnOnce(&mut Profile)) {
         self.check_disk();
-        for _ in 0..2 {
-            if let Some(d) = &mut self.workspace {
-                change(&mut d.profile);
-            }
-            if self.workspace_save() {
-                return;
-            }
-            // Changed on disk between the look and the write: read it, then change it again.
-            self.check_disk();
+        if let Some(d) = &mut self.workspace {
+            change(&mut d.profile);
+            self.workspace_save();
         }
     }
 
     /// Reads the file again when something else changed it. Gone or
     /// unreadable: the mark says so, and changes wait.
     pub fn check_disk(&mut self) {
+        if self.renaming_workspace() {
+            return;
+        }
         let Some(d) = &mut self.workspace else { return };
+        if let Some(pending) = &mut d.pending {
+            let saved = match pending.try_recv() {
+                Ok(saved) => saved,
+                Err(oneshot::error::TryRecvError::Empty) => return,
+                Err(e) => Receipt {
+                    revision: d.revision.clone(),
+                    error: Some(e.to_string()),
+                },
+            };
+            d.pending = None;
+            d.revision = saved.revision;
+            if let Some(e) = saved.error {
+                if e.starts_with("conflict:") || d.failed.as_deref().is_none_or(str::is_empty) {
+                    self.error = Some(i18n::fill(
+                        i18n::tr("workspace.cannotSave"),
+                        &[
+                            ("name", &name_of(&d.path)),
+                            ("error", e.trim_start_matches("conflict: ")),
+                        ],
+                    ));
+                }
+                if !e.starts_with("conflict:") {
+                    d.failed = Some(e);
+                    return;
+                }
+            }
+            d.failed = None;
+        }
         let Ok(Some(now)) = current_revision(&d.path) else {
             d.missing = true;
             return;
@@ -423,13 +536,7 @@ impl Workspace {
         d.revision = None;
         d.written = Profile::default();
         d.failed = Some(String::new());
-        if !self.workspace_save()
-            && let Some(d) = &mut self.workspace
-        {
-            // Something else made the file meanwhile: read it.
-            d.failed = None;
-            self.check_disk();
-        }
+        self.workspace_save();
     }
 
     /// The file's folds and pick are this view's.
@@ -473,6 +580,9 @@ impl Workspace {
 
     /// Each frame: a fold or a pick made in the workspace goes to its file.
     pub fn workspace_sync(&mut self) {
+        if self.renaming_workspace() {
+            return;
+        }
         let Some(d) = &self.workspace else { return };
         if d.missing {
             return;
@@ -525,13 +635,8 @@ impl Workspace {
         {
             return;
         }
-        // The file as it is now, with this view's folds and pick.
-        let before = d.revision.clone();
-        self.check_disk();
-        if self.workspace.as_ref().and_then(|d| d.revision.clone()) != before {
-            // The file changed elsewhere: its folds and pick win this time.
-            return;
-        }
+        // The worker checks the revision under the lock. On conflict the
+        // next disk check restores the other writer's folds and pick.
         if let Some(d) = &mut self.workspace {
             d.profile.folded_projects = projects;
             d.profile.folded_fleets = fleets;
@@ -615,6 +720,7 @@ impl Workspace {
                     revision: Some(rev),
                     missing: false,
                     failed: None,
+                    pending: None,
                 });
                 self.reset_workspace_scope();
                 self.workspace_fresh = !restoring;
@@ -968,6 +1074,7 @@ impl Workspace {
             new,
             fleets: base.fleets,
             projects: base.projects,
+            saving: None,
             error: None,
         });
     }
@@ -993,6 +1100,9 @@ impl Workspace {
             .cloned()
             .collect();
         let Some(e) = &mut self.editing else { return };
+        if e.saving.is_some() {
+            return;
+        }
         if name.is_empty() || name.contains(['/', '\\']) {
             e.error = Some(i18n::tr("workspace.nameEmpty").into());
             // The name takes the keys for the text.
@@ -1052,7 +1162,7 @@ impl Workspace {
                 }
             }
         };
-        // The same file: the change lands on what the file holds now.
+        // The same file uses the open document’s save queue.
         if old.as_ref() == Some(&target) {
             for (fleet, r) in &removed {
                 if *fleet {
@@ -1063,31 +1173,60 @@ impl Workspace {
             self.workspace_view();
             return self.close_editing();
         }
-        for (fleet, r) in &removed {
-            if *fleet {
-                self.folds.remove(&format!("fleet:{r}"));
-            }
-        }
-        // A new file, or a new name: the folds and the pick go with it.
-        let mut profile = match (&self.workspace, e.new) {
-            (Some(d), false) => d.profile.clone(),
-            _ => Profile::default(),
+        // A rename follows any queued edits to the source file.
+        let (mut profile, revision, previous) = match (&mut self.workspace, e.new) {
+            (Some(d), false) => (d.profile.clone(), d.revision.clone(), d.pending.take()),
+            _ => (Profile::default(), None, None),
         };
         apply(&mut profile);
-        if let Err(err) = write(&target, &profile, None) {
-            e.error = Some(err.trim_start_matches("conflict: ").to_owned());
+        let completion = enqueue(&self.rt, target.clone(), profile, revision, previous, old.clone());
+        e.saving = Some(std::rc::Rc::new(Submission {
+            target,
+            old,
+            completion: std::cell::Cell::new(Some(completion)),
+        }));
+    }
+
+    fn finish_submission(
+        &mut self,
+        job: &Submission,
+        result: Result<Receipt, oneshot::error::RecvError>,
+    ) {
+        let Some(e) = &mut self.editing else { return };
+        if !e
+            .saving
+            .as_deref()
+            .is_some_and(|active| std::ptr::eq(active, job))
+        {
             return;
         }
-        if let Some(old) = old {
-            // The old name leaves the recent list with its file.
+        e.saving = None;
+        match result {
+            Err(err) => {
+                e.error = Some(err.to_string());
+                return;
+            }
+            Ok(saved) if saved.error.is_some() => {
+                if let Some(d) = &mut self.workspace
+                    && Some(&d.path) == job.old.as_ref()
+                {
+                    d.revision = saved.revision;
+                }
+                e.error = saved
+                    .error
+                    .map(|err| err.trim_start_matches("conflict: ").to_owned());
+                return;
+            }
+            Ok(_) => {}
+        }
+        if let Some(old) = &job.old {
             let was = old.display().to_string();
             let mut recent = crate::store::lines("workspaces_recent").unwrap_or_default();
             recent.retain(|r| *r != was);
             crate::store::set("workspaces_recent", Some(&recent.join("\n")));
-            let _ = std::fs::remove_file(old);
         }
         self.close_editing();
-        self.open_workspace(&target);
+        self.open_workspace(&job.target);
     }
 
     /// Select all: every project in no fleet and every fleet, or none of them.
@@ -1393,6 +1532,22 @@ impl Workspace {
     pub fn editing_view(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
         let t = self.tokens;
         let e = self.editing.as_ref()?;
+        // Submit can come from input blur without a Context. Attach the
+        // completion once, on the next frame of this dialog.
+        if let Some(job) = &e.saving
+            && let Some(done) = job.completion.take()
+        {
+            let job = job.clone();
+            let route = self.hosts.generation;
+            cx.spawn(async move |this, cx| {
+                let result = done.await;
+                let _ = this.update(cx, |view, cx| {
+                    view.with_host(route, |view| view.finish_submission(&job, result));
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         let on = |checked: bool| {
             if checked {
                 CheckboxState::Checked

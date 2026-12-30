@@ -2,7 +2,10 @@
 //! and `appearance/themeCards.ts` draw it: the Avatar finish row with its
 //! sample faces, then the app theme as a grid of cards with a filter.
 use std::{
-    sync::Arc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -47,6 +50,39 @@ const FINISHES: [(&str, &str); 3] = [
     ("flat", "skipper.finish.flat"),
 ];
 
+// Settings can close and reopen while a save is waiting for the file lock.
+// Issue revisions on the UI thread. Only workers wait for the previous write.
+#[derive(Default)]
+struct Saves {
+    latest: AtomicU64,
+    writer: Mutex<()>,
+}
+
+impl Saves {
+    fn issue(&self) -> u64 {
+        self.latest.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    fn current(&self, revision: u64) -> bool {
+        self.latest.load(Ordering::Relaxed) == revision
+    }
+
+    fn save(
+        &self,
+        revision: u64,
+        write: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let _guard = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+        if self.current(revision) {
+            write()?;
+        }
+        Ok(())
+    }
+}
+
+static THEME_SAVES: std::sync::LazyLock<Saves> = std::sync::LazyLock::new(Saves::default);
+static FINISH_SAVES: std::sync::LazyLock<Saves> = std::sync::LazyLock::new(Saves::default);
+
 /// What the page keeps while Settings is open.
 #[derive(Default)]
 pub struct State {
@@ -55,8 +91,7 @@ pub struct State {
     /// The color family and the brightness the grid shows. `None`: all.
     family: Option<&'static str>,
     mode: Option<&'static str>,
-    /// The stored avatar finish.
-    finish: String,
+    load: Arc<()>,
     /// One seed for each sample face.
     seeds: Vec<u32>,
     /// The words in place of the count: the errors of an import.
@@ -158,20 +193,30 @@ impl Workspace {
 
     /// The active card follows the window, including a pick still being saved.
     fn look_load(&mut self, cx: &mut Context<Self>) {
+        let Some(s) = self.settings.as_mut() else {
+            return;
+        };
+        s.appearance.load = Arc::new(());
+        let load = s.appearance.load.clone();
+        let revision = THEME_SAVES.latest.load(Ordering::Relaxed);
         self.bg(
             cx,
             || {
                 let themes = skiff_core::theme::list();
-                let finish = store::get(FINISH_KEY).unwrap_or_default();
-                let fault = skiff_core::config::client::load().err().map(|e| format!("{e:#}"));
-                (themes, finish, fault)
+                let fault = skiff_core::config::client::load()
+                    .err()
+                    .map(|e| format!("{e:#}"));
+                (themes, fault)
             },
-            |this, (themes, finish, fault), _| {
+            move |this, (themes, fault), _| {
                 let Some(s) = this.settings.as_mut() else {
                     return;
                 };
                 let a = &mut s.appearance;
-                if fault.is_some() {
+                if !Arc::ptr_eq(&load, &a.load) {
+                    return;
+                }
+                if fault.is_some() && THEME_SAVES.current(revision) {
                     a.error = fault;
                 }
                 a.cards = themes.iter().map(card_of).collect();
@@ -181,9 +226,31 @@ impl Workspace {
                 {
                     a.family = None;
                 }
-                a.finish = finish;
             },
         );
+    }
+
+    fn save_appearance(
+        &self,
+        saves: &'static Saves,
+        write: impl FnOnce() -> Result<(), String> + Send + 'static,
+        report: impl FnOnce(&mut Self, String) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let revision = saves.issue();
+        let task = self.rt.spawn_blocking(move || saves.save(revision, write));
+        cx.spawn(async move |this, cx| {
+            let result = task.await.unwrap_or_else(|e| Err(e.to_string()));
+            if let Err(e) = result {
+                let _ = this.update(cx, |view, cx| {
+                    if saves.current(revision) {
+                        report(view, e);
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
     }
 
     /// A click on a card: the app wears the theme at once, then the setting is saved.
@@ -205,16 +272,17 @@ impl Workspace {
             s.appearance.status = None;
         }
         let id = picked.id;
-        self.bg(
-            cx,
-            move || {
-                skiff_core::config::set_app_theme(Some(id.as_str())).map_err(|e| format!("{e:#}"))
-            },
-            |this, saved: Result<(), String>, _| {
-                if let (Err(e), Some(s)) = (saved, this.settings.as_mut()) {
+        self.save_appearance(
+            &THEME_SAVES,
+            move || skiff_core::config::set_app_theme(Some(&id)).map_err(|e| format!("{e:#}")),
+            |this, e| {
+                if let Some(s) = this.settings.as_mut() {
                     s.appearance.error = Some(e);
+                } else {
+                    this.error = Some(e);
                 }
             },
+            cx,
         );
     }
 
@@ -245,22 +313,15 @@ impl Workspace {
         if self.look_pick(key, value, cx) || key != FINISH {
             return;
         }
-        let finish = Finish::parse(value).as_str().to_owned();
-        if let Some(s) = self.settings.as_mut() {
-            s.appearance.finish = finish.clone();
-        }
+        let finish = Finish::parse(value);
         // Every face in the window takes the finish at once.
-        self.avatar_finish = Finish::parse(value);
+        self.avatar_finish = finish;
         self.faces.borrow_mut().clear();
-        // The client's own file: no setting of the person.
-        self.bg(
+        self.save_appearance(
+            &FINISH_SAVES,
+            move || store::try_set(FINISH_KEY, Some(finish.as_str())).map_err(|e| format!("{e:#}")),
+            |this, e| this.error = Some(e),
             cx,
-            move || store::try_set(FINISH_KEY, Some(finish.as_str())),
-            |this, result, _| {
-                if let Err(e) = result {
-                    this.error = Some(format!("{e:#}"));
-                }
-            },
         );
     }
 
@@ -310,7 +371,7 @@ impl Workspace {
 
     /// The Avatar finish row: the picker, then the Admiral and crew faces in the finish.
     fn look_finish_row(&self, a: &State, width: f32, cx: &Context<Self>) -> AnyElement {
-        let finish = Finish::parse(&a.finish);
+        let finish = self.avatar_finish;
         let label = div()
             .px(px(12.))
             .truncate()
