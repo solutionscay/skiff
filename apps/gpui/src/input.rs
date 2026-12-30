@@ -775,11 +775,7 @@ impl Workspace {
             "enter" => self.toggle_maximize(),
             // Close pane closes a preview on screen.
             "w" if self.peek_on() => self.close_preview(),
-            "w" => {
-                if let Some(id) = self.active.clone() {
-                    self.close_pane(&id);
-                }
-            }
+            "w" => self.close_key(),
             // New session: the + menu of the current row's worktree, else the focused pane's.
             "t" => {
                 if let Some((cwd, title, project)) = self.target_worktree() {

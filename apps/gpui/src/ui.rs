@@ -1082,12 +1082,32 @@ impl Workspace {
         }
     }
 
+    /// Like closeKey, a tree row takes priority. A picked group keeps its
+    /// highlight when the keys leave the tree.
+    pub fn close_key(&mut self) {
+        let current = self.current.clone();
+        if let Some(gid) = current.as_deref().and_then(|row| row.strip_prefix("group:"))
+            && (self.keys == Keys::Tree || self.group.as_deref() == Some(gid))
+        {
+            self.ungroup(gid);
+        } else if self.keys == Keys::Tree {
+            if let Some(id) = current.as_deref().and_then(|row| row.strip_prefix("session:")) {
+                self.detach_row(id);
+            }
+        } else if let Some(id) = self.active.clone() {
+            self.close_pane(&id);
+        }
+    }
+
     // A row can belong to a group that is not on screen.
     fn detach_row(&mut self, id: &str) {
-        let Some(mut group) = self.group_of(id).cloned() else {
-            self.error = Some(i18n::tr("gpui.notGrouped").into());
+        let Some(group) = self.group_of(id) else {
             return;
         };
+        if self.group.as_deref() == Some(&group.id) {
+            return self.close_pane(id);
+        }
+        let mut group = group.clone();
         let Some(layout) = group
             .layout
             .without(id)
@@ -1112,6 +1132,9 @@ impl Workspace {
         self.send(Command::DeleteGroup(gid.to_owned()));
         if shown {
             self.group = None;
+            if matches!(self.keys, Keys::Slot(_)) {
+                self.keys = Keys::Tree;
+            }
             if let Some(id) = self.active.clone() {
                 self.current = Some(format!("session:{id}"));
             }
