@@ -483,6 +483,16 @@ impl Workspace {
                     .child(l.title.clone()),
             );
         if watched {
+            // A project tag or handoff face occupies the usual state slot.
+            if l.st == St::Sent && matches!(l.mark, Mark::Tag(_) | Mark::Face(_)) {
+                body = body.child(
+                    svg()
+                        .path(icons::path("working"))
+                        .size(px(12.))
+                        .flex_none()
+                        .text_color(rgb(t.working)),
+                );
+            }
             let clock = div()
                 .id(SharedString::from(format!("lg-watch:{}", l.uid)))
                 .flex_none()
