@@ -618,7 +618,7 @@ impl Render for SessionGhost {
 }
 
 enum Move {
-    Region { from: usize, to: usize, swap: bool },
+    Region(Layout),
     Order(Vec<String>),
     Single(String),
     Out,
@@ -631,7 +631,7 @@ fn pane(id: &str) -> Layout {
     }
 }
 
-fn split(dir: SplitDir, a: Layout, b: Layout) -> Layout {
+pub(crate) fn split(dir: SplitDir, a: Layout, b: Layout) -> Layout {
     Layout::Split {
         dir,
         ratio: 0.5,
@@ -640,7 +640,7 @@ fn split(dir: SplitDir, a: Layout, b: Layout) -> Layout {
     }
 }
 
-fn block(ids: &[String]) -> Layout {
+pub(crate) fn block(ids: &[String]) -> Layout {
     match ids {
         [a] => pane(a),
         [a, b] => split(SplitDir::Row, pane(a), pane(b)),
@@ -654,7 +654,7 @@ fn block(ids: &[String]) -> Layout {
     }
 }
 
-fn replace(layout: &mut Layout, id: &str, next: Layout) {
+pub(crate) fn replace(layout: &mut Layout, id: &str, next: Layout) {
     match layout {
         Layout::Pane { session } if session == id => *layout = next,
         Layout::Pane { .. } => {}
@@ -668,7 +668,7 @@ fn replace(layout: &mut Layout, id: &str, next: Layout) {
     }
 }
 
-fn bisect(mut r: Bounds<Pixels>, dir: SplitDir, fraction: f32, second: bool) -> Bounds<Pixels> {
+pub(crate) fn bisect(mut r: Bounds<Pixels>, dir: SplitDir, fraction: f32, second: bool) -> Bounds<Pixels> {
     let (start, length) = if dir == SplitDir::Row {
         (&mut r.origin.x, &mut r.size.width)
     } else {
@@ -698,6 +698,130 @@ fn cell(layout: &Layout, r: Bounds<Pixels>, p: Point<Pixels>) -> (&str, Bounds<P
     }
 }
 
+fn swap(l: &mut Layout, a: &str, b: &str) {
+    match l {
+        Layout::Pane { session } if session == a => *session = b.to_owned(),
+        Layout::Pane { session } if session == b => *session = a.to_owned(),
+        Layout::Pane { .. } => {}
+        Layout::Split {
+            a: left, b: right, ..
+        } => {
+            swap(left, a, b);
+            swap(right, a, b);
+        }
+    }
+}
+
+/// The same rounded edges as the pane renderer, including nested regions.
+pub(crate) fn region_bounds(
+    layout: &Layout,
+    id: &str,
+    bounds: Bounds<Pixels>,
+) -> Option<(String, Bounds<Pixels>)> {
+    match layout {
+        Layout::Pane { session } => (session == id).then_some((String::new(), bounds)),
+        Layout::Split { dir, ratio, a, b } => {
+            for (child, step, second) in [(a, 'a', false), (b, 'b', true)] {
+                if let Some((mut path, rect)) =
+                    region_bounds(child, id, bisect(bounds, *dir, *ratio, second))
+                {
+                    path.insert(0, step);
+                    return Some((path, rect));
+                }
+            }
+            None
+        }
+    }
+}
+
+/// Hit-test the displayed tree, then insert into the saved tree after
+/// removing the source. Local Skipper groups can have hidden leaves.
+fn area_split(
+    now: &Layout,
+    mut base: Layout,
+    ids: &[String],
+    maximized: Option<&String>,
+    h: &mut Hover,
+    pos: Point<Pixels>,
+) -> Option<Layout> {
+    let r = h.bounds;
+    let distances = |r: Bounds<Pixels>| {
+        [
+            f32::from(pos.x - r.left()),
+            f32::from(r.right() - pos.x) - 1.,
+            f32::from(pos.y - r.top()),
+            f32::from(r.bottom() - pos.y) - 1.,
+        ]
+    };
+    let nearest = |d: &[f32; 4]| (0..4).min_by(|&a, &b| d[a].total_cmp(&d[b])).unwrap();
+    let d = distances(r);
+    let side = nearest(&d);
+    let hold = if h.edge.as_ref().is_some_and(|(id, _)| id.is_empty()) {
+        6.
+    } else {
+        0.
+    };
+    let rim = if side == 2 { 8. } else { 28. };
+    let (target, rect, edge) = if d[side] < rim + hold {
+        ("", r, side)
+    } else {
+        let (id, rect) = match maximized {
+            Some(id) => (id.as_str(), r),
+            None => cell(now, r, pos),
+        };
+        if ids.iter().any(|s| s == id) {
+            return None;
+        }
+        let x = (pos.x - rect.left()) / rect.size.width;
+        let y = (pos.y - rect.top()) / rect.size.height;
+        let d = [x, 1. - x, y, 1. - y];
+        let mut edge = nearest(&d);
+        if let Some((last, old)) = &h.edge
+            && last == id
+            && d[*old] - d[edge] < 0.08
+        {
+            edge = *old;
+        }
+        (id, rect, edge)
+    };
+    h.edge = Some((target.to_owned(), edge));
+    let dir = if edge < 2 {
+        SplitDir::Row
+    } else {
+        SplitDir::Col
+    };
+    let second = edge % 2 == 1;
+    h.preview = Some(bisect(rect, dir, 0.5, second));
+    let wrap = |old| {
+        if second {
+            split(dir, old, block(ids))
+        } else {
+            split(dir, block(ids), old)
+        }
+    };
+    if target.is_empty() {
+        base = wrap(base);
+    } else {
+        replace(&mut base, target, wrap(pane(target)));
+    }
+    Some(base)
+}
+
+fn different_shape(now: &Layout, base: &Layout) -> bool {
+    let mut shape = now.clone();
+    fn flatten_ratios(l: &mut Layout) {
+        if let Layout::Split { ratio, a, b, .. } = l {
+            *ratio = 0.5;
+            flatten_ratios(a);
+            flatten_ratios(b);
+        }
+    }
+    flatten_ratios(&mut shape);
+    let mut next = base.clone();
+    flatten_ratios(&mut next);
+    shape != next
+}
+
 impl RegionDrag {
     fn plan(&self, source: &str, h: &mut Hover, pos: Point<Pixels>) -> Option<Move> {
         let from = self.member(source)?;
@@ -707,29 +831,25 @@ impl RegionDrag {
                 if from == to {
                     return None;
                 }
+                let mut next = self.saved().clone();
+                swap(&mut next, from, to);
                 h.label = Some(i18n::tr("view.swap").into());
-                return Some(Move::Region { from, to, swap: true });
+                Some(Move::Region(next))
             }
-            Target::Area => {}
-            _ => return None,
+            Target::Area => {
+                let now = self.visible(self.saved())?;
+                let base = self.saved().without(from)?;
+                let next = area_split(&now, base, &[from.to_owned()], None, h, pos)?;
+                let visible = self.visible(&next)?;
+                if !different_shape(&now, &visible) {
+                    return None;
+                }
+                // Removing the source may expand the target or move its origin.
+                h.preview = Some(region_bounds(&visible, from, h.bounds)?.1);
+                Some(Move::Region(next))
+            }
+            _ => None,
         }
-
-        let row = self.row()?;
-        let (id, rect) = cell(&row, h.bounds, pos);
-        let anchor = self.member(id)?;
-        if anchor == from {
-            return None;
-        }
-        // Skipper groups have one row. Keep Tree's left/right hysteresis.
-        let x = (pos.x - rect.left()) / rect.size.width;
-        let after = match &h.edge {
-            Some((last, edge)) if last == id && (x - 0.5).abs() < 0.04 => *edge == 1,
-            _ => x >= 0.5,
-        };
-        let to = anchor + usize::from(after) - usize::from(from < anchor);
-        h.edge = Some((id.to_owned(), usize::from(after)));
-        h.preview = Some(bisect(rect, SplitDir::Row, 0.5, after));
-        (from != to).then_some(Move::Region { from, to, swap: false })
     }
 }
 
@@ -842,7 +962,7 @@ impl Workspace {
     ) -> E {
         let route = self.hosts.generation;
         let over = target.clone();
-        el.on_drag_move::<Moving>(cx.listener(move |v, e: &DragMoveEvent<Moving>, _, cx| {
+        el.on_drag_move::<Moving>(cx.listener(move |v, e: &DragMoveEvent<Moving>, window, cx| {
             let drag = e.drag(cx);
             if route != drag.route || route != v.hosts.generation {
                 return;
@@ -867,6 +987,11 @@ impl Workspace {
             };
             if v.plan_move(drag, &mut h, e.event.position).is_none() {
                 h.preview = None;
+            } else if let (Some(regions), Target::Skipper(id)) = (&drag.regions, &over) {
+                // Only the header accepts the swap. Its entire region moves.
+                h.preview = regions.visible(regions.saved()).and_then(|layout| {
+                    Some(region_bounds(&layout, regions.member(id)?, v.pane_bounds(window))?.1)
+                });
             }
             *hover = Some(h);
         }))
@@ -983,19 +1108,6 @@ impl Workspace {
                 if let Some(g) = self.group_for_drag(&id) {
                     if ids.len() == 1 && id != *first && g.layout.sessions().contains(first) {
                         let mut next = g.layout.clone();
-                        fn swap(l: &mut Layout, a: &str, b: &str) {
-                            match l {
-                                Layout::Pane { session } if session == a => *session = b.to_owned(),
-                                Layout::Pane { session } if session == b => *session = a.to_owned(),
-                                Layout::Pane { .. } => {}
-                                Layout::Split {
-                                    a: left, b: right, ..
-                                } => {
-                                    swap(left, a, b);
-                                    swap(right, a, b);
-                                }
-                            }
-                        }
                         swap(&mut next, first, &id);
                         h.label = Some(i18n::tr("view.swap").into());
                         let focus = if self.group.as_ref() == Some(&g.id) {
@@ -1108,82 +1220,17 @@ impl Workspace {
         if base.sessions().len() + ids.len() > 4 {
             return h.full();
         }
-        let r = h.bounds;
-        let distances = |r: Bounds<Pixels>| {
-            [
-                f32::from(pos.x - r.left()),
-                f32::from(r.right() - pos.x) - 1.,
-                f32::from(pos.y - r.top()),
-                f32::from(r.bottom() - pos.y) - 1.,
-            ]
-        };
-        let nearest = |d: &[f32; 4]| (0..4).min_by(|&a, &b| d[a].total_cmp(&d[b])).unwrap();
-        let d = distances(r);
-        let side = nearest(&d);
-        let hold = if h.edge.as_ref().is_some_and(|(id, _)| id.is_empty()) {
-            6.
-        } else {
-            0.
-        };
-        let rim = if side == 2 { 8. } else { 28. };
-        let (target, rect, edge) = if d[side] < rim + hold {
-            ("", r, side)
-        } else {
-            let (id, rect) = match &self.maximized {
-                Some(id) => (id.as_str(), r),
-                None => cell(&now, r, pos),
-            };
-            if ids.iter().any(|s| s == id) {
-                return None;
-            }
-            let x = (pos.x - rect.left()) / rect.size.width;
-            let y = (pos.y - rect.top()) / rect.size.height;
-            let d = [x, 1. - x, y, 1. - y];
-            let mut edge = nearest(&d);
-            if let Some((last, old)) = &h.edge
-                && last == id
-                && d[*old] - d[edge] < 0.08
-            {
-                edge = *old;
-            }
-            (id, rect, edge)
-        };
-        h.edge = Some((target.to_owned(), edge));
-        let dir = if edge < 2 { SplitDir::Row } else { SplitDir::Col };
-        let second = edge % 2 == 1;
-        h.preview = Some(bisect(rect, dir, 0.5, second));
-        let wrap = |old| {
-            if second {
-                split(dir, old, block(ids))
-            } else {
-                split(dir, block(ids), old)
-            }
-        };
-        if target.is_empty() {
-            base = wrap(base);
-        } else {
-            replace(&mut base, target, wrap(pane(target)));
-        }
-        let mut shape = now;
-        fn flatten_ratios(l: &mut Layout) {
-            if let Layout::Split { ratio, a, b, .. } = l {
-                *ratio = 0.5;
-                flatten_ratios(a);
-                flatten_ratios(b);
-            }
-        }
-        flatten_ratios(&mut shape);
-        let mut next = base.clone();
-        flatten_ratios(&mut next);
-        (shape != next).then(|| Move::Layout(group.cloned(), base, ids[0].clone(), true))
+        let base = area_split(&now, base, ids, self.maximized.as_ref(), h, pos)?;
+        different_shape(&now, &base)
+            .then(|| Move::Layout(group.cloned(), base, ids[0].clone(), true))
     }
 
     fn apply_move(&mut self, edit: Move, drag: &Moving, cx: &mut Context<Self>) {
         let ids = drag.ids.as_slice();
         match edit {
-            Move::Region { from, to, swap } => {
+            Move::Region(layout) => {
                 if let Some(regions) = &drag.regions {
-                    self.reorder_regions(regions, from, to, swap);
+                    self.save_regions(regions, layout);
                 }
             }
             Move::Single(id) => {
