@@ -907,13 +907,13 @@ impl Workspace {
                 .enumerate()
                 .map(|(n, name)| {
                     let lit = at == Some(n);
-                    let name = Self::menu_activation(
+                    let button = Self::menu_activation(
                         Self::menu_item_button(("bar-menu", n), name, false),
                         false,
                         cx,
                         move |this, keys, window, cx| this.bar_toggle(Some(n), keys, window, cx),
                     );
-                    let name = name
+                    let name = button
                         .aria_expanded(lit)
                         .h_full()
                         // GTK's menu bar: 8px at each side of a name, from the window's edge.

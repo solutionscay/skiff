@@ -349,7 +349,7 @@ impl Workspace {
             let id = (!id.is_empty()).then(|| id.to_owned());
             self.theme_pick_choose(id, window, cx);
         } else if name.starts_with(MODE) || name.starts_with(SWATCH) {
-            self.pick_filter(&name);
+            self.pick_theme_filter(&name);
         } else if name == IMPORT {
             self.theme_pick_import(cx);
         } else if name == FOLDER {
@@ -357,7 +357,7 @@ impl Workspace {
         }
     }
 
-    fn pick_filter(&mut self, name: &str) {
+    fn pick_theme_filter(&mut self, name: &str) {
         FILTERS.with_borrow_mut(|f| {
             if let Some(word) = name.strip_prefix(MODE) {
                 let word = MODES.into_iter().find(|m| *m == word);
@@ -506,7 +506,7 @@ impl Workspace {
             .child(self.input_el(FIELD, look, t.text, i18n::tr("theme.search"), window, cx));
         let filter = |name: String| {
             let press = cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.pick_filter(&name);
+                this.pick_theme_filter(&name);
                 cx.notify();
             });
             move |_: bool, event: &ClickEvent, window: &mut Window, cx: &mut App| {

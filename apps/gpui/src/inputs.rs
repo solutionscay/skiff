@@ -16,7 +16,7 @@ use gpui::{
     px, rgb,
 };
 
-use crate::{Workspace, tree::rgba_of};
+use crate::Workspace;
 
 mod combo;
 mod labels;
@@ -158,6 +158,10 @@ impl Workspace {
         self.inputs.get(key).map_or("", |s| s.text.as_str())
     }
 
+    pub(crate) fn schedule_input_disabled(&self, key: &str) -> bool {
+        key.starts_with("set.schedules.") && self.ledger.editor.making()
+    }
+
     pub fn input_focused(&self, key: &str) -> bool {
         self.input_focus.as_deref() == Some(key)
     }
@@ -284,6 +288,14 @@ impl Workspace {
                 }
             }
         }
+        // A pending save can disable a field before the previous frame loses focus.
+        if self
+            .input_focus
+            .as_deref()
+            .is_some_and(|key| self.schedule_input_disabled(key))
+        {
+            self.input_focus = None;
+        }
         // A press or Tab put the window's focus on a field since the last
         // frame: that field has the keys, and the one before it ends its edit.
         let real = self
@@ -294,6 +306,7 @@ impl Workspace {
                     .as_ref()
                     .is_some_and(|k| k.handle(cx).is_focused(window))
             })
+            .filter(|(key, _)| !self.schedule_input_disabled(key))
             .map(|(k, _)| k.clone());
         let was = std::mem::replace(&mut self.input_real, real.clone());
         let tabbed = std::mem::take(&mut self.input_tabbed);
@@ -384,6 +397,7 @@ impl Workspace {
             }
         } else if !over
             && ((self.hosts.panel || self.settings.is_none()) && self.hosts_focus_sync(window, cx)
+                || !self.hosts.panel && self.schedule_clock_sync(window)
                 || self.schedule_focus_sync(window, cx))
         {
             self.input_real = None;
@@ -391,6 +405,11 @@ impl Workspace {
         } else if self.settings.is_some() && !over {
             self.input_real = None;
             return self.stops_sync(window, cx);
+        }
+        if let Some(handle) = self.menu_focus(cx) {
+            window.focus(handle, cx);
+            self.input_real = None;
+            return;
         }
         if !self.focus.is_focused(window) {
             window.focus(&self.focus, cx);
@@ -687,7 +706,7 @@ impl Workspace {
         let style = InputEditorStyle {
             foreground: rgb(ink).into(),
             muted_foreground: rgb(t.text_dim).into(),
-            selection: rgba_of(t.working, 0.35),
+            selection: t.input_selection(),
             caret: rgb(t.text).into(),
             ..Default::default()
         };
@@ -722,6 +741,7 @@ impl Workspace {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .children(slot.and_then(|s| s.kit.clone()).map(|kit| KitField {
                 kit,
+                disabled: self.schedule_input_disabled(key),
                 label: self.field_label(key, hint),
                 key: key.to_owned(),
                 style,
@@ -733,6 +753,7 @@ impl Workspace {
 /// A field's Kit input with Skiff's colors and hint.
 #[derive(IntoElement)]
 struct KitField {
+    disabled: bool,
     key: String,
     label: String,
     kit: Kit,
@@ -753,13 +774,14 @@ impl RenderOnce for KitField {
                         false,
                         state.presentation().is_masked(),
                     ));
+                    state.set_disabled(self.disabled, cx);
                     state.set_editor_style(style);
                     if state.presentation().placeholder() != &hint {
                         state.set_placeholder(hint, window, cx);
                     }
                 });
                 if self.key == COUNT {
-                    count_editor(e, self.label)
+                    count_editor(e, self.label, self.disabled)
                 } else {
                     Input::new(&e).into_any_element()
                 }
@@ -769,6 +791,7 @@ impl RenderOnce for KitField {
                     state.set_accessibility(labels::metadata(
                         &self.key, self.label, &hint, true, false,
                     ));
+                    state.set_disabled(self.disabled, cx);
                     state.set_editor_style(style);
                     if state.presentation().placeholder() != &hint {
                         state.set_placeholder(hint, window, cx);
@@ -781,9 +804,10 @@ impl RenderOnce for KitField {
     }
 }
 
-fn count_editor(editor: Entity<InputState>, label: String) -> AnyElement {
+fn count_editor(editor: Entity<InputState>, label: String, disabled: bool) -> AnyElement {
     use gpui::base::{NumberInput, StepAction};
     NumberInput::new(&editor)
+        .disabled(disabled)
         .size_full()
         .stepper(false)
         .accessibility_label(label)

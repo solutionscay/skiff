@@ -3,17 +3,19 @@ use super::with_at;
 use crate::{Workspace, ledger::Stop, settings::stops::Kind, theme::Tokens};
 use gpui::base::actions::{SelectNextColumn, SelectPrevColumn};
 use gpui::{
-    AnyElement, App, Context, IntoElement, RenderOnce, WeakEntity, Window,
+    AnyElement, App, Context, FocusHandle, Focusable, IntoElement, RenderOnce, WeakEntity, Window,
     base::{HourCycle, TimeField, TimeFieldEvent, TimeFieldState},
     div,
     prelude::*,
     px, rgb,
 };
+use std::{cell::RefCell, rc::Rc};
 
 const KEY: &str = "set.schedules.at";
 
 #[derive(IntoElement)]
 struct Clock {
+    focus: Rc<RefCell<Option<FocusHandle>>>,
     owner: WeakEntity<Workspace>,
     route: u64,
     at: (u8, u8),
@@ -47,6 +49,7 @@ impl RenderOnce for Clock {
             .detach();
             TimeFieldState::new(window, cx)
         });
+        self.focus.replace(Some(field.focus_handle(cx)));
         field.update(cx, |state, cx| {
             state.set_hour_cycle(self.cycle, window, cx);
             // Kit retains a half-entered segment when the draft echoes the same time.
@@ -88,6 +91,28 @@ impl RenderOnce for Clock {
 }
 
 impl Workspace {
+    // Native Tab can enter the Kit field without passing through Settings' marker.
+    // Keep the segment focused across frames, including a half-entered hour.
+    pub(crate) fn schedule_clock_sync(&mut self, window: &Window) -> bool {
+        let st = &self.ledger.editor;
+        if st
+            .form
+            .as_ref()
+            .is_none_or(|f| f.making || f.limits.continuous)
+            || !st
+                .clock_focus
+                .borrow()
+                .as_ref()
+                .is_some_and(|h| h.is_rendered(window) && h.is_focused(window))
+        {
+            return false;
+        }
+        if self.settings.is_some() && self.input_focus.is_none() {
+            self.stops_go_to(KEY);
+        }
+        self.input_focused(KEY)
+    }
+
     pub(super) fn schedule_clock(&self, at: (u8, u8), c24: bool, cx: &Context<Self>) -> AnyElement {
         let disabled = self.ledger.editor.making();
         if !disabled && self.settings.is_none() {
@@ -115,6 +140,7 @@ impl Workspace {
                 this.tab_key(true, window, cx);
             }))
             .child(Clock {
+                focus: self.ledger.editor.clock_focus.clone(),
                 owner: cx.weak_entity(),
                 route: self.hosts.generation,
                 at,
@@ -123,6 +149,8 @@ impl Workspace {
                 focused: !disabled
                     && self.input_focused(KEY)
                     && self.ctx.is_none()
+                    && self.bar.is_none()
+                    && !self.hosts.panel
                     && self.confirm.is_none(),
                 tokens: self.tokens,
             })

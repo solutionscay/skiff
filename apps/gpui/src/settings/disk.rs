@@ -1427,7 +1427,7 @@ impl Workspace {
     }
 
     /// One cell of the page's grid.
-    fn disk_cell<T: Styled + ParentElement>(
+    fn disk_cell<T: Styled + ParentElement + FluentBuilder>(
         &self,
         cell: T,
         (grow, basis): (f32, f32),

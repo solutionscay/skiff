@@ -20,7 +20,12 @@ use gpui::{
 use skiff_client::host::HostConnection;
 
 use super::stops::{Kind, Run};
-use crate::{Workspace, icons, inputs::Look, tree::rgba_of};
+use crate::{
+    Workspace, icons,
+    inputs::Look,
+    theme::{BODY_SIZE, CONTROL_RADIUS, LABEL_SIZE, SMALL_RADIUS},
+    tree::rgba_of,
+};
 
 /// A column of a Settings table: a fixed width in px, or a share of the room that is left.
 #[derive(Clone, Copy, PartialEq)]
@@ -109,12 +114,8 @@ impl Workspace {
     }
 
     /// That connection, when the Host offers `cap`.
-    pub fn host_can(
-        &self,
-        cap: skiff_host_api::Capability,
-    ) -> Option<Arc<HostConnection>> {
-        self.host_data()
-            .filter(|c| c.hello().require(&cap).is_ok())
+    pub fn host_can(&self, cap: skiff_host_api::Capability) -> Option<Arc<HostConnection>> {
+        self.host_data().filter(|c| c.hello().require(&cap).is_ok())
     }
 
     /// A connected remote Host shows, and it does not offer `cap`. A Host
@@ -218,7 +219,7 @@ impl Workspace {
             .ml(px(4.))
             .px(px(6.))
             .py(px(2.))
-            .rounded(px(4.))
+            .rounded(px(SMALL_RADIUS))
             .border_1()
             .border_color(rgb(t.rule_strong))
             .font_family("JetBrains Mono")
@@ -252,7 +253,7 @@ impl Workspace {
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(13.))
+                    .text_size(px(BODY_SIZE))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title.to_owned()),
             )
@@ -263,7 +264,7 @@ impl Workspace {
     }
 
     /// One cell of a row or of the column heads.
-    fn set_cell<T: Styled + ParentElement>(
+    fn set_cell<T: Styled + ParentElement + FluentBuilder>(
         &self,
         cell: T,
         col: Col,
@@ -294,7 +295,7 @@ impl Workspace {
             .items_center()
             .border_b_1()
             .border_color(rgb(t.rule))
-            .text_size(px(12.))
+            .text_size(px(LABEL_SIZE))
             .font_weight(FontWeight::MEDIUM)
             .text_color(rgb(t.text_3))
             .children(cols.iter().enumerate().map(|(i, (col, words))| {
@@ -349,7 +350,7 @@ impl Workspace {
                 d.child(
                     div()
                         .flex_none()
-                        .text_size(px(12.))
+                        .text_size(px(LABEL_SIZE))
                         .text_color(rgb(t.text_3))
                         .child(count.to_owned()),
                 )
@@ -369,7 +370,7 @@ impl Workspace {
             .px(px(12.))
             .border_b_1()
             .border_color(rgb(t.rule))
-            .text_size(px(12.))
+            .text_size(px(LABEL_SIZE))
             .text_color(rgb(t.text_3))
             .child(text.to_owned())
             .into_any_element()
@@ -387,7 +388,7 @@ impl Workspace {
             .border_b_1()
             .border_color(rgb(t.rule))
             .bg(rgb(crate::theme::mix(t.bg, t.error, 0.14)))
-            .text_size(px(12.))
+            .text_size(px(LABEL_SIZE))
             .text_color(rgb(t.error_text))
             .child(text.to_owned())
             .into_any_element()
@@ -407,7 +408,7 @@ impl Workspace {
         div()
             .px(px(12.))
             .truncate()
-            .text_size(px(12.))
+            .text_size(px(LABEL_SIZE))
             .text_color(rgb(self.tokens.text_3))
             .child(text.into())
             .into_any_element()
@@ -419,7 +420,7 @@ impl Workspace {
             .px(px(12.))
             .truncate()
             .font_family("JetBrains Mono")
-            .text_size(px(12.))
+            .text_size(px(LABEL_SIZE))
             .text_color(rgb(self.tokens.text_2))
             .child(text.into())
             .into_any_element()
@@ -442,16 +443,16 @@ impl Workspace {
     ) -> Button {
         let t = self.tokens;
         let hover = match kind {
-            Btn::Go => rgb(crate::theme::mix(t.text, t.bg, 0.14)).into(),
+            Btn::Go => t.main_hover(),
             Btn::Danger | Btn::RowDanger => rgba_of(t.error, 0.14),
-            Btn::Std => rgba_of(t.text, 0.14),
+            Btn::Std => t.btn_press(),
         };
-        self.stop_btn(id, run, (0., 6.), cx)
+        self.stop_btn(id, run, (0., CONTROL_RADIUS), cx)
             .h(px(28.))
             .flex_none()
             .px(px(12.))
-            .rounded(px(6.))
-            .text_size(px(13.))
+            .rounded(px(CONTROL_RADIUS))
+            .text_size(px(BODY_SIZE))
             .whitespace_nowrap()
             .map(|d| match kind {
                 Btn::Go => d
@@ -487,11 +488,11 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Button {
         let t = self.tokens;
-        self.stop_btn(id, run, (0., 6.), cx)
+        self.stop_btn(id, run, (0., CONTROL_RADIUS), cx)
             .accessibility_label(name)
             .size(px(28.))
             .flex_none()
-            .rounded(px(6.))
+            .rounded(px(CONTROL_RADIUS))
             .text_size(px(14.))
             .text_color(rgb(t.text_3))
             .hover(move |s| {
@@ -520,7 +521,7 @@ impl Workspace {
         let id: SharedString = id.into();
         let enabled = run.is_some();
         let group = SharedString::from(format!("{id}:hover"));
-        self.stop_btn(id, run, (0., 6.), cx)
+        self.stop_btn(id, run, (0., CONTROL_RADIUS), cx)
             .group(group.clone())
             .h_full()
             .flex_none()
@@ -535,8 +536,8 @@ impl Workspace {
                     .items_center()
                     .justify_center()
                     .px(px(12.))
-                    .rounded(px(6.))
-                    .text_size(px(12.))
+                    .rounded(px(CONTROL_RADIUS))
+                    .text_size(px(LABEL_SIZE))
                     .text_color(rgb(t.text_3))
                     .whitespace_nowrap()
                     .when(enabled, |d| {
@@ -570,7 +571,7 @@ impl Workspace {
         // The switch is a stop of the page: the Kit turns it on Enter and Space.
         let (mark, handle) = match enabled {
             true => {
-                let (mark, handle) = self.stop_made(&id, Kind::Press, 0., 6., cx);
+                let (mark, handle) = self.stop_made(&id, Kind::Press, 0., CONTROL_RADIUS, cx);
                 (Some(mark), handle)
             }
             false => (None, None),
@@ -585,7 +586,7 @@ impl Workspace {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(6.))
+            .rounded(px(CONTROL_RADIUS))
             .children(mark)
             .when(enabled, |d| {
                 d.cursor_pointer().hover(|s| s.bg(t.btn_fill()))
@@ -606,20 +607,18 @@ impl Workspace {
                     .h(px(14.))
                     .flex_none()
                     .relative()
-                    .rounded(px(6.))
+                    .rounded(px(CONTROL_RADIUS))
                     .border_1()
                     .border_color(rgb(t.rule_strong))
                     .bg(rgb(t.bg_deep))
-                    .styles(|s| {
-                        s.checked(|s| s.border_color(rgb(t.text)).bg(rgba_of(t.text, 0.25)))
-                    })
+                    .styles(|s| s.checked(|s| s.border_color(rgb(t.text)).bg(t.checked_fill())))
                     .child(
                         SwitchThumb::new(on)
                             .absolute()
                             .top(px(2.))
                             .left(px(2.))
                             .size(px(8.))
-                            .rounded(px(4.))
+                            .rounded(px(SMALL_RADIUS))
                             .bg(rgb(t.text_dim))
                             .styles(|s| s.checked(|s| s.left(px(16.)).bg(rgb(t.text)))),
                     ),
@@ -673,8 +672,8 @@ impl Workspace {
                     .gap(px(8.))
                     .pl(px(12.))
                     .pr(px(11.))
-                    .rounded(px(6.))
-                    .text_size(px(13.))
+                    .rounded(px(CONTROL_RADIUS))
+                    .text_size(px(BODY_SIZE))
                     .when(quiet, |d| d.text_color(rgb(t.text_3)))
                     .when(!enabled, |d| d.text_color(rgb(t.text_dim)))
                     .when(enabled, |d| d.group_hover(group, |s| s.bg(t.btn_fill())))
@@ -707,7 +706,7 @@ impl Workspace {
         let t = self.tokens;
         let look = Look {
             mono,
-            size: 13.,
+            size: BODY_SIZE,
             medium: false,
         };
         let focused = self.input_focused(key);
@@ -720,10 +719,12 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .px(px(12.))
-                    .rounded(px(6.))
+                    .rounded(px(CONTROL_RADIUS))
                     .relative()
                     .bg(rgba_of(t.text, 0.06))
-                    .child(self.stop(key, Kind::Field, 0., 6., cx))
+                    .when(!self.schedule_input_disabled(key), |d| {
+                        d.child(self.stop(key, Kind::Field, 0., CONTROL_RADIUS, cx))
+                    })
                     .when(focused, |d| {
                         d.border_1().border_color(rgb(t.text_3)).px(px(11.))
                     })
@@ -737,7 +738,7 @@ impl Workspace {
         let t = self.tokens;
         let look = Look {
             mono: false,
-            size: 13.,
+            size: BODY_SIZE,
             medium: true,
         };
         let focused = self.input_focused(key);
@@ -750,9 +751,9 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .px(px(12.))
-                    .rounded(px(6.))
+                    .rounded(px(CONTROL_RADIUS))
                     .relative()
-                    .child(self.stop(key, Kind::Field, 0., 6., cx))
+                    .child(self.stop(key, Kind::Field, 0., CONTROL_RADIUS, cx))
                     .when(focused, |d| {
                         d.bg(rgba_of(t.text, 0.06))
                             .border_1()

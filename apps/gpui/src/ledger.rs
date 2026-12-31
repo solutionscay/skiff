@@ -287,7 +287,7 @@ pub struct Ledger {
     /// The lit row's key: a row's uid, or `sc:<uid>` for a schedule.
     pub(crate) lit: Option<String>,
     /// The head control with the keys.
-    stop: Option<Stop>,
+    pub(crate) stop: Option<Stop>,
     /// The Skipper whose view is on screen, by session.
     view: Option<String>,
     /// Each Skipper's split.
@@ -1682,7 +1682,9 @@ impl Workspace {
         if self.ledger.tab == Tab::Schedules {
             out.push(Stop::Add);
             if self.ledger.editor.page().is_some() {
-                out.push(Stop::Back);
+                if !self.ledger.editor.making() {
+                    out.push(Stop::Back);
+                }
                 out.extend(self.ledger.editor.stops());
             }
         }
@@ -1708,6 +1710,9 @@ impl Workspace {
         };
         let to = if back { (at + n - 1) % n } else { (at + 1) % n };
         self.ledger.stop = stops.get(to).copied();
+        if let Some(stop) = self.ledger.stop {
+            self.ledger.editor.reveal_control(stop, &self.ledger.scroll);
+        }
         if let Some(Stop::Field(field)) = self.ledger.stop {
             self.input_focus = Some(field.to_owned());
             self.input_tabbed = true;
@@ -1730,8 +1735,19 @@ impl Workspace {
     /// A press on a control of the head.
     fn ledger_press(&mut self, stop: Stop, window: &mut Window, cx: &mut Context<Self>) {
         match stop {
-            Stop::Tasks => self.set_tab(Tab::Tasks, cx),
-            Stop::Schedules => self.set_tab(Tab::Schedules, cx),
+            Stop::Tasks | Stop::Schedules => {
+                // A pointer press enters the same order as a keyboard press.
+                self.input_blur(window, cx);
+                self.keys = Keys::Ledger;
+                self.ledger.stop = Some(stop);
+                window.focus(&self.focus, cx);
+                let tab = if stop == Stop::Tasks {
+                    Tab::Tasks
+                } else {
+                    Tab::Schedules
+                };
+                self.set_tab(tab, cx);
+            }
             Stop::Scope => self.toggle_all_work(),
             Stop::Need => {
                 // The first row that needs the person comes into sight and
@@ -1757,7 +1773,7 @@ impl Workspace {
             Stop::Back => self.back_series(),
             Stop::More => self.series_menu_key(window),
             Stop::Field(field) => self.input_focus = Some(field.to_owned()),
-            Stop::Control(i) => self.press_series_control(i, cx),
+            Stop::Control(_) => {} // Kit activates the focused editor control on key release.
         }
     }
 

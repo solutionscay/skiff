@@ -167,7 +167,7 @@ impl Workspace {
         (None, handle)
     }
 
-    fn schedule_member_style<T: Styled + InteractiveElement>(
+    fn schedule_member_style<T: Styled + InteractiveElement + FluentBuilder>(
         &self,
         member: T,
         selected: bool,
@@ -368,7 +368,7 @@ impl Workspace {
             let after = local("Stop after", "Detener tras", "运行上限");
             parts.push(div().child(after).into_any_element());
             // The shared editor binds K_COUNT to NumberInput and steps the original i64 text.
-            if self.settings.is_none() {
+            if !f.making && self.settings.is_none() {
                 st.stop(Stop::Field(K_COUNT));
             }
             parts.push(
@@ -376,7 +376,7 @@ impl Workspace {
                     .w(px(96.))
                     .h(px(40.))
                     .relative()
-                    .children(self.sheet_marker())
+                    .when(!f.making, |d| d.children(self.sheet_marker()))
                     .child(self.set_field(K_COUNT, "", true, window, cx))
                     .into_any_element(),
             );

@@ -63,6 +63,22 @@ impl Workspace {
             .then(|| self.ledger.editor.handle(id, cx))
     }
 
+    // Accessible activation can open the picker without a preceding mouse down.
+    pub(crate) fn take_schedule_picker(&mut self, id: &str) -> bool {
+        let st = &self.ledger.editor;
+        let Some((stop, _)) = st.handles.borrow().get(id).cloned() else {
+            return false;
+        };
+        if st.page().is_none()
+            || !(self.mission.open || self.ledger_shown())
+            || !st.controls.borrow().iter().any(|(s, _)| *s == stop)
+        {
+            return false;
+        }
+        self.take_schedule_stop(stop);
+        true
+    }
+
     pub(crate) fn schedule_keys<T: InteractiveElement>(&self, element: T, cx: &Context<Self>) -> T {
         element
             .on_action(cx.listener(|this, _: &crate::input::TabKey, window, cx| {
@@ -116,7 +132,9 @@ impl Workspace {
         };
         if st.focused_stop(window) != Some(stop) {
             window.focus(&handle, cx);
-            st.reveal_sheet_stop(stop);
+            if self.mission.open {
+                st.reveal_sheet_stop(stop);
+            }
         }
         true
     }

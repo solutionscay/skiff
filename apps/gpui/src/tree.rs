@@ -1,7 +1,6 @@
 //! The side panel's tree, as `workspace/tree.ts` and the tree styles draw it:
 //! section heads, project rows, worktree rows, groups and sessions. Sizes
 //! follow `styles/tree*.css` and `styles/loudness.css` at normal zoom.
-mod group_theme;
 
 use crate::i18n;
 use gpui::{prelude::*, *};
@@ -995,7 +994,7 @@ impl Workspace {
             ),
             None => g.name.clone(),
         };
-        let gc = t.group_ink(group.index);
+        let gc = t.group_ink_at(group.index);
         let mut rows = vec![
             div()
                 .id(SharedString::from(key.clone()))

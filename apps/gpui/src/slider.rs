@@ -114,7 +114,7 @@ impl Workspace {
                                 .left(relative(part))
                                 .ml(px(-14. * part))
                                 .size(px(14.))
-                                .rounded(px(7.))
+                                .rounded_full()
                                 .border_2()
                                 .border_color(rgb(t.bg_panel))
                                 .bg(rgb(t.working)),

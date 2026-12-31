@@ -15,7 +15,12 @@ use gpui::{
     px, rgb, svg,
 };
 
-use crate::{Workspace, icons, settings::stops::Kind, theme::Tokens, tree::rgba_of};
+use crate::{
+    Workspace, icons,
+    settings::stops::Kind,
+    theme::{BODY_SIZE, CONTROL_RADIUS, Tokens},
+    tree::rgba_of,
+};
 
 pub(crate) struct SelectOption {
     pub key: String,
@@ -52,7 +57,14 @@ impl Picker {
                     {
                         return false;
                     }
-                    this.stop_take(&self.id);
+                    this.input_blur(window, cx);
+                    if self.id.starts_with("sched-pk:") && this.settings.is_none() {
+                        if !this.take_schedule_picker(&self.id) {
+                            return false;
+                        }
+                    } else {
+                        this.stop_take(&self.id);
+                    }
                     cx.notify();
                     true
                 })
@@ -140,7 +152,7 @@ impl Picker {
                 .items_center()
                 .gap(px(12.))
                 .px(px(16.))
-                .text_size(px(13.))
+                .text_size(px(BODY_SIZE))
                 .text_color(rgb(if option.disabled { t.text_dim } else { t.text }))
                 .when(active, |d| {
                     d.aria_active_descendant()
@@ -385,7 +397,7 @@ impl Workspace {
             (None, None)
         } else {
             let inset = if fill { 4. } else { 0. };
-            let (mark, handle) = self.stop_made(&id, Kind::Press, inset, 6., cx);
+            let (mark, handle) = self.stop_made(&id, Kind::Press, inset, CONTROL_RADIUS, cx);
             (
                 Some(mark),
                 handle.or_else(|| self.schedule_picker_handle(&id, cx)),

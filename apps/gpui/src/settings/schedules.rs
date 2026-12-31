@@ -158,6 +158,7 @@ pub struct State {
     pub(crate) list: Vec<Summary>,
     controls: RefCell<Vec<(Stop, Option<FocusHandle>)>>,
     members: RefCell<Vec<(Stop, FocusHandle)>>,
+    clock_focus: Rc<RefCell<Option<FocusHandle>>>,
     handles: RefCell<HashMap<String, (Stop, FocusHandle)>>,
     // Only the sheet body scrolls. The header and footer stay in place.
     sheet_bounds: RefCell<Vec<(Stop, Rc<Cell<Bounds<Pixels>>>)>>,
@@ -210,10 +211,14 @@ impl State {
         self.sheet_bounds.borrow_mut().clear();
     }
     pub(crate) fn reveal_sheet_stop(&self, stop: Stop) {
-        if let Some(f) = &self.form
-            && let Some((_, bounds)) = self.sheet_bounds.borrow().iter().find(|(s, _)| *s == stop)
-        {
-            super::stops::show(&f.scroll, bounds.get());
+        if let Some(f) = &self.form {
+            self.reveal_control(stop, &f.scroll);
+        }
+    }
+
+    pub(crate) fn reveal_control(&self, stop: Stop, scroll: &gpui::ScrollHandle) {
+        if let Some((_, bounds)) = self.sheet_bounds.borrow().iter().find(|(s, _)| *s == stop) {
+            super::stops::show(scroll, bounds.get());
         }
     }
 
@@ -1893,9 +1898,9 @@ impl Workspace {
 
     // ---- The page of one schedule ----
 
-    /// Record the bounds of the last registered control in the Mission sheet.
+    /// Record the last control in the scrollable Ledger or Mission editor.
     fn sheet_marker(&self) -> Option<AnyElement> {
-        if !self.mission.open || self.settings.is_some() {
+        if self.settings.is_some() {
             return None;
         }
         let st = &self.ledger.editor;
@@ -2035,7 +2040,7 @@ impl Workspace {
         let mut parts = Vec::new();
         match &w {
             When::Custom(_) => {
-                if self.settings.is_none() {
+                if !f.making && self.settings.is_none() {
                     self.ledger.editor.stop(Stop::Field(K_CRON));
                 }
                 let focused = self.input_focused(K_CRON);
@@ -2060,8 +2065,15 @@ impl Workspace {
                             d.border_1().border_color(rgb(t.text_3)).px(px(9.))
                         })
                         .relative()
-                        .children(self.sheet_marker())
-                        .child(self.stop(K_CRON, Kind::Field, 0., 6., cx))
+                        .when(!f.making, |d| {
+                            d.children(self.sheet_marker()).child(self.stop(
+                                K_CRON,
+                                Kind::Field,
+                                0.,
+                                6.,
+                                cx,
+                            ))
+                        })
                         .child(self.input_el(K_CRON, look, t.text, "", window, cx))
                         .into_any_element(),
                 );
@@ -2522,7 +2534,7 @@ impl Workspace {
         let mut body = Vec::new();
 
         // The name.
-        if self.settings.is_none() {
+        if !f.making && self.settings.is_none() {
             st.stop(Stop::Field(K_NAME));
         }
         if self.mission.open {
@@ -2554,17 +2566,19 @@ impl Workspace {
                         .py(px(3.))
                 })
                 .relative()
-                .cursor_text()
-                .on_mouse_down(
-                    gpui::MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.input_focus = Some(K_NAME.to_owned());
-                        cx.stop_propagation();
-                        cx.notify();
-                    }),
-                )
-                .children(self.sheet_marker())
-                .child(self.stop(K_NAME, Kind::Field, 0., 6., cx))
+                .when(!f.making, |d| {
+                    d.cursor_text()
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.input_focus = Some(K_NAME.to_owned());
+                                cx.stop_propagation();
+                                cx.notify();
+                            }),
+                        )
+                        .children(self.sheet_marker())
+                        .child(self.stop(K_NAME, Kind::Field, 0., 6., cx))
+                })
                 .child(self.input_el(
                     K_NAME,
                     name_look,
@@ -2671,7 +2685,7 @@ impl Workspace {
             body.push(self.schedule_label(tr("schedules.task")));
             // Never an empty field in place of a task that was not read: a save would replace it.
             if f.saved_text.is_some() || f.text_typed {
-                if self.settings.is_none() {
+                if !f.making && self.settings.is_none() {
                     st.stop(Stop::Field(K_TEXT));
                 }
                 let text_on = self.input_focused(K_TEXT);
@@ -2702,17 +2716,19 @@ impl Workspace {
                                 .py(px(7.))
                         })
                         .relative()
-                        .cursor_text()
-                        .on_mouse_down(
-                            gpui::MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.input_focus = Some(K_TEXT.to_owned());
-                                cx.stop_propagation();
-                                cx.notify();
-                            }),
-                        )
-                        .children(self.sheet_marker())
-                        .child(self.stop(K_TEXT, Kind::Field, 0., 6., cx))
+                        .when(!f.making, |d| {
+                            d.cursor_text()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.input_focus = Some(K_TEXT.to_owned());
+                                        cx.stop_propagation();
+                                        cx.notify();
+                                    }),
+                                )
+                                .children(self.sheet_marker())
+                                .child(self.stop(K_TEXT, Kind::Field, 0., 6., cx))
+                        })
                         .child(self.input_el(K_TEXT, text_look, t.text, "", window, cx))
                         .into_any_element(),
                 );
