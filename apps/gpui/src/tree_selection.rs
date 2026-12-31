@@ -281,13 +281,18 @@ impl Workspace {
         else {
             return;
         };
-        let start = self.current.as_deref().filter(|_| self.keys == Keys::Tree);
+        // Opening a row can give the keys to a terminal or an empty slot.
+        // The row still starts the first range if it is visible on this Host.
         let from = self
             .tree_selection
             .anchor
             .as_deref()
             .and_then(index)
-            .or_else(|| start.and_then(index))
+            .or_else(|| self.current.as_deref().and_then(index))
+            .or_else(|| {
+                let id = self.active.as_deref().filter(|id| self.on_screen(id))?;
+                index(&format!("session:{id}"))
+            })
             .unwrap_or(at);
         if self.tree_selection.anchor.as_ref() != Some(&rows[from]) {
             self.tree_selection.anchor_picks = self.row_picks(&rows[from]);
