@@ -27,6 +27,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 pub(crate) mod folders;
+pub(crate) mod groups;
 pub(crate) mod skippers;
 
 const WATCH_GRACE: Duration = Duration::from_secs(5);
@@ -696,7 +697,8 @@ impl Workspace {
     pub fn skipper_rows(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         // A roved tree key may have no row in this view. Fall back to the focused session.
         let listed = |key: &str| {
-            key == AGENT_KEY && self.admiral().is_none()
+            key.starts_with(groups::ROW)
+                || key == AGENT_KEY && self.admiral().is_none()
                 || key.starts_with("pin:") && self.hosts.skippers.pins.iter().any(|pin| {
                     pin.0 == self.hosts.shown && skippers::row_key(pin, None) == key
                         && pin.1.as_deref().is_some_and(|s| self.skipper_of(s).is_none())
@@ -720,19 +722,46 @@ impl Workspace {
             self.current = Some(key);
         }
         let mut rows = Vec::new();
+        let mut list: Vec<(skippers::Pin, usize)> = Vec::new();
         let host = &self.hosts.shown;
         let pins = &self.hosts.skippers;
         if !pins.pinned(host, None)
             && (!self.remote() || self.connection.admiral_folder || self.admiral().is_some())
         {
-            rows.push(self.skipper_row((host.clone(), None), self.admiral(), false, 0, cx));
+            list.push(((host.clone(), None), 0));
         }
         let mut number = pins.pins.iter().filter(|p| p.1.is_some()).count();
         for scope in self.skipper_scopes(false) {
             if !pins.pinned(host, Some(&scope)) {
                 number += 1;
-                let i = self.skipper_of(&scope);
-                rows.push(self.skipper_row((host.clone(), Some(scope)), i, false, number, cx));
+                list.push(((host.clone(), Some(scope)), number));
+            }
+        }
+        // A group shows its head, then its members. A number stays with its Skipper.
+        let blocks = self.skipper_blocks(list.iter().map(|(pin, _)| pin.clone()).collect());
+        for (group, members) in blocks {
+            let folded = group.as_ref().is_some_and(|g| g.collapsed);
+            if let Some(g) = &group {
+                rows.push(self.skipper_group_head(g, cx));
+            }
+            if folded {
+                continue;
+            }
+            for pin in members {
+                // A member with its own pin keeps the number of its pin.
+                let number = list
+                    .iter()
+                    .find(|(p, _)| *p == pin)
+                    .map(|(_, n)| *n)
+                    .unwrap_or_else(|| {
+                        let mut scoped = pins.pins.iter().filter(|p| p.1.is_some());
+                        scoped.position(|p| *p == pin).map_or(0, |i| i + 1)
+                    });
+                let i = match &pin.1 {
+                    Some(scope) => self.skipper_of(scope),
+                    None => self.admiral(),
+                };
+                rows.push(self.skipper_row(pin, i, false, number, cx));
             }
         }
         rows
@@ -894,6 +923,8 @@ impl Workspace {
             .pr(px(16.))
             .cursor_pointer();
         let row = self.crew_highlight(row, who, s, current, waiting, on_screen, ringed);
+        let picked = !pinned && self.hosts.skippers.groups.picked(&pin);
+        let row = row.when(picked, |d| d.bg(rgba_of(t.working, 0.16)));
         let life = if offline { Life::Asleep } else { Life::of_session(s.map(|s| s.state)) };
         let mut spec = self.face_spec(scope, face, life);
         if away {
@@ -949,8 +980,10 @@ impl Workspace {
                     .child(latest),
                 state,
             ))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.open_skipper_row(&pin, cx);
+            .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
+                if pinned || !this.skipper_pick(&pin, e.modifiers()) {
+                    this.open_skipper_row(&pin, cx);
+                }
                 window.focus(&this.focus, cx);
                 cx.notify();
             }))

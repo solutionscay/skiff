@@ -48,6 +48,7 @@ pub struct List {
     pub navigation: Vec<usize>,
     rows: std::cell::RefCell<Vec<Row>>,
     press: Option<Press>,
+    pub groups: super::groups::Groups,
     writing: std::collections::HashSet<u64>,
 }
 
@@ -55,8 +56,19 @@ impl List {
     pub fn load() -> Self {
         Self {
             pins: read(store::get(PINS).as_deref()),
+            groups: super::groups::Groups::load(),
             ..Self::default()
         }
+    }
+
+    /// The rows of the Host lists at the last draw, in order.
+    pub(super) fn row_order(&self) -> Vec<Pin> {
+        self.rows
+            .borrow()
+            .iter()
+            .filter(|r| !r.pinned)
+            .map(|r| r.pin.clone())
+            .collect()
     }
 
     pub fn pinned(&self, host: &Option<String>, scope: Option<&str>) -> bool {
@@ -113,7 +125,7 @@ impl Workspace {
         });
     }
 
-    fn pin_session(&self, pin: &Pin) -> Option<usize> {
+    pub(super) fn pin_session(&self, pin: &Pin) -> Option<usize> {
         if pin.0 != self.hosts.shown {
             return None;
         }
@@ -137,8 +149,12 @@ impl Workspace {
             let name = pin.1.as_deref().unwrap_or("Admiral").trim_start_matches("fleet:");
             return self.open_ctx(name.into(), vec![action], at, self.project_color(None));
         }
+        let leave = self.skipper_group_entry(&pin);
         if let Some(menu) = &mut self.ctx {
             menu.entries.insert(0, action);
+            if let Some(leave) = leave {
+                menu.entries.insert(1, leave);
+            }
             menu.lit = 0;
         }
     }
@@ -216,6 +232,7 @@ impl Workspace {
 
     pub fn pinned_section(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.hosts.skippers.rows.borrow_mut().clear();
+        self.hosts.skippers.groups.begin_draw();
         self.hosts.skippers.navigation.clear();
         if !self.skippers_view || self.hosts.skippers.pins.is_empty() {
             return None;
@@ -492,6 +509,9 @@ impl Workspace {
     }
 
     pub fn move_skipper_pointer(&mut self, e: &MouseMoveEvent) -> bool {
+        if self.move_group_head(e) {
+            return true;
+        }
         let Some(p) = &self.hosts.skippers.press else {
             return false;
         };
@@ -511,10 +531,14 @@ impl Workspace {
     }
 
     pub fn clear_skipper_press(&mut self) -> bool {
-        self.hosts.skippers.press.take().is_some()
+        let head = self.clear_group_head();
+        self.hosts.skippers.press.take().is_some() || head
     }
 
     pub fn cancel_skipper_drag(&mut self) -> bool {
+        if self.cancel_group_head() {
+            return true;
+        }
         let Some(p) = &mut self.hosts.skippers.press else {
             return false;
         };
@@ -524,11 +548,16 @@ impl Workspace {
     }
 
     pub fn skipper_ghost(&self) -> Option<Div> {
-        let p = self.hosts.skippers.press.as_ref()?;
-        let pos = p.pointer?;
-        if p.cancelled {
-            return None;
-        }
+        let (pos, name) = match self.group_head_ghost() {
+            Some(ghost) => ghost,
+            None => {
+                let p = self.hosts.skippers.press.as_ref()?;
+                if p.cancelled {
+                    return None;
+                }
+                (p.pointer?, p.name.clone())
+            }
+        };
         let t = self.tokens;
         Some(
             div()
@@ -546,11 +575,14 @@ impl Workspace {
                 .text_size(px(12.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .shadow_lg()
-                .child(p.name.clone()),
+                .child(name),
         )
     }
 
     pub fn release_skipper(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        if let Some(done) = self.release_group_head(pos) {
+            return done;
+        }
         if self.hosts.skippers.press.is_none() {
             return false;
         }
@@ -567,6 +599,9 @@ impl Workspace {
         let Some((anchor, after)) = target else {
             return true;
         };
+        if !p.pinned && self.skipper_group_move(&p.source, &anchor, after) {
+            return true;
+        }
         if p.pinned {
             let mut order = self.hosts.skippers.pins.clone();
             if moved(&mut order, &p.source, &anchor, after) {
@@ -721,6 +756,9 @@ impl Workspace {
             self.latency.cancel_sidebar_frame();
         }
         self.skippers_view = on;
+        if on {
+            self.reload_skipper_groups();
+        }
         store::save_sidebar_view(on);
     }
 

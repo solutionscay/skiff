@@ -700,12 +700,23 @@ impl Workspace {
         if let Some(i) = self.maximized.as_deref().and_then(|id| self.find(id)) {
             return self.pane(i, cx);
         }
+        // A Skipper group: one region for each Skipper, all of the shown Host.
+        if let Some(group) = self.skipper_group_layout() {
+            let at = self.pane_bounds(window);
+            let (w, h) = (f32::from(at.size.width), f32::from(at.size.height));
+            // The child dock belongs to the region of the Skipper with the Ledger.
+            let mut dock = None;
+            if let Some((path, room)) = self.skipper_group_region(w) {
+                let (width, grid) = self.child_dock(room, h, cx);
+                dock = grid.map(|grid| (path, width, grid));
+            }
+            return self.layout(&group, "", at, dock, cx);
+        }
         if let Some(split) = self.ledger_split() {
-            let mut at = self.pane_bounds(window);
+            let at = self.pane_bounds(window);
             let (w, h) = (f32::from(at.size.width), f32::from(at.size.height));
             let (width, dock) = self.child_dock(w, h, cx);
-            // The saved divider ratio and drag bounds exclude the dock.
-            at.size.width = px((w - width).max(0.));
+            let dock = dock.map(|dock| (String::new(), width, dock));
             return self.layout(&split, "", at, dock, cx);
         }
         if let Some(group) = self.shown_group() {
@@ -1163,7 +1174,8 @@ impl Workspace {
                 .collect(),
             // The Skipper split shows two panes with no group.
             None => self
-                .ledger_split_ids()
+                .skipper_group_ids()
+                .or_else(|| self.ledger_split_ids())
                 .unwrap_or_else(|| self.active.iter().cloned().collect()),
         }
     }
@@ -1470,10 +1482,28 @@ impl Workspace {
         layout: &Layout,
         path: &str,
         at: Bounds<Pixels>,
-        dock: Option<AnyElement>,
+        dock: Option<(String, f32, AnyElement)>,
         cx: &Context<Self>,
     ) -> AnyElement {
         let t = self.tokens;
+        // The child dock sits in the split at its path. The saved divider
+        // ratio and the drag bounds of that split exclude the dock.
+        let (dock, pass) = match dock {
+            Some(d) if d.0 == path && matches!(layout, Layout::Split { .. }) => (Some(d), None),
+            other => (None, other),
+        };
+        let at = match &dock {
+            Some(d) => Bounds::new(
+                at.origin,
+                size(px((f32::from(at.size.width) - d.1).max(0.)), at.size.height),
+            ),
+            None => at,
+        };
+        let (pass_a, pass_b) = match pass {
+            Some(d) if d.0.starts_with(&format!("{path}a")) => (Some(d), None),
+            other => (None, other),
+        };
+        let dock = dock.map(|d| d.2);
         let (w, h) = (f32::from(at.size.width), f32::from(at.size.height));
         match layout {
             Layout::Pane { session } => match self.find(session) {
@@ -1517,14 +1547,14 @@ impl Workspace {
                             })
                             .when(!row, |d| d.h(relative(*ratio)).w_full().border_b_1())
                             .border_color(rgb(if dragged { t.text_dim } else { t.rule }))
-                            .child(self.layout(a, &format!("{path}a"), a_at, None, cx)),
+                            .child(self.layout(a, &format!("{path}a"), a_at, pass_a, cx)),
                     )
                     .children(dock)
                     .child(div().flex_1().min_w_0().min_h_0().child(self.layout(
                         b,
                         &format!("{path}b"),
                         b_at,
-                        None,
+                        pass_b,
                         cx,
                     )))
                     .child(
@@ -1565,6 +1595,10 @@ impl Workspace {
         let Some((path, at)) = self.divider.clone() else {
             return;
         };
+        // A Skipper group keeps its shares in this client.
+        if self.skipper_group_divider(&path, at, to) {
+            return;
+        }
         // The Skipper split keeps its own tree.
         if self.ledger_drag_divider(&path, at, to) {
             return;
@@ -1597,6 +1631,7 @@ impl Workspace {
         if self.divider.take().is_none() {
             return;
         }
+        self.skipper_group_drop();
         if let Some(g) = self.shown_group().cloned() {
             self.send(Command::SaveGroup(g));
         }

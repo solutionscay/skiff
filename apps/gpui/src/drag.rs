@@ -1000,6 +1000,10 @@ impl Workspace {
         if self.peek_on() || ids.len() > 4 {
             return None;
         }
+        // A Skipper group is no drop target: its regions belong to its Skippers.
+        if self.skipper_group_ids().is_some() {
+            return None;
+        }
         let group = self.shown_group().filter(|g| {
             !matches!(&g.layout, Layout::Pane { session } if self.find(session).is_some_and(|i| self.has_own_row(&self.screens[i].info)))
         });

@@ -298,6 +298,13 @@ impl Workspace {
             (i18n::tr("section.sessionList"), i18n::tr("gpui.batchKey").into(), format!("Delete / Backspace / {}", label_of("end-session"))),
             (i18n::tr("section.sessionList"), i18n::tr("gpui.rangeKey").into(), "Shift+↑ / ↓".into()),
             (i18n::tr("section.sessionList"), i18n::tr("fixed.list.makeGroup").into(), "Enter".into()),
+            (
+                i18n::tr("section.sessionList"),
+                i18n::tr("gpui.skipperGroupPick").into(),
+                if cfg!(target_os = "macos") { "⌘+Click / Shift+Click" } else { "Ctrl+Click / Shift+Click" }.into(),
+            ),
+            (i18n::tr("section.sessionList"), i18n::tr("gpui.skipperGroupMake").into(), "Enter".into()),
+            (i18n::tr("section.sessionList"), i18n::tr("gpui.skipperGroupLeave").into(), label_of("close-pane")),
             (i18n::tr("section.sessionList"), i18n::tr("fixed.list.clearSelection").into(), "Esc".into()),
             (i18n::tr("section.sessionList"), i18n::tr("fixed.list.rename").into(), "F2".into()),
             (i18n::tr("section.sessionList"), i18n::tr("fixed.list.end").into(), "Delete / Backspace".into()),
