@@ -861,9 +861,21 @@ impl Workspace {
         } else {
             None
         };
+        let regions = self.skipper_regions();
+        let defer_focus = regions.as_ref().is_some_and(|row| row.member(&id).is_some())
+            && !maximized
+            && !self.peek_on();
         let mut head = div()
             .id(head_group.clone())
-            .map(|d| self.session_drag(d, &s.info, false))
+            .map(|d| match regions {
+                Some(row) => self.region_header(d, &s.info, row, cx),
+                None => self.session_drag(d, &s.info, false),
+            })
+            // Selecting on press would switch the Ledger and fold the
+            // focused Skipper's split before the drag even starts.
+            .when(defer_focus, |d| {
+                d.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            })
             .group(head_group.clone())
             .flex_none()
             .h(px(HEAD))
@@ -932,7 +944,18 @@ impl Workspace {
                 )
             })
             // A double-click zooms the pane: maximize in a split, focus mode alone.
-            .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+            .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                if defer_focus {
+                    if route != this.hosts.generation || this.hosts.down || this.find(&zoom_id).is_none() {
+                        return;
+                    }
+                    this.kbd = false;
+                    this.select(&zoom_id);
+                    this.current = Some(format!("session:{zoom_id}"));
+                    this.keys = Keys::Terminal;
+                    window.focus(&this.focus, cx);
+                    cx.notify();
+                }
                 if e.click_count() == 2 {
                     this.select(&zoom_id);
                     if this.shown_ids().len() > 1 {

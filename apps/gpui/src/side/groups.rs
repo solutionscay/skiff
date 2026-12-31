@@ -39,6 +39,27 @@ impl Group {
     }
 }
 
+/// The row at the start of a terminal drag. Live indices point into the
+/// saved members, which can also contain stopped Skippers.
+#[derive(PartialEq)]
+pub(crate) struct RegionDrag {
+    group: Group,
+    live: Vec<(usize, String, f32)>,
+    active: String,
+    split: Option<Layout>,
+}
+
+impl RegionDrag {
+    /// Hit-test whole regions, including the child dock and split.
+    pub fn row(&self) -> Option<Layout> {
+        Workspace::region_layout(self.live.clone(), None, None)
+    }
+
+    pub fn member(&self, session: &str) -> Option<usize> {
+        self.live.iter().find(|(_, id, _)| id == session).map(|m| m.0)
+    }
+}
+
 /// What a group's menu and keys do.
 #[derive(Clone, PartialEq)]
 pub enum Op {
@@ -603,17 +624,52 @@ impl Workspace {
         None
     }
 
+    pub(crate) fn skipper_regions(&self) -> Option<RegionDrag> {
+        let (gi, live) = self.shown_skipper_group()?;
+        Some(RegionDrag {
+            group: self.hosts.skippers.groups.list[gi].clone(),
+            live,
+            active: self.active.clone()?,
+            split: self.ledger_split(),
+        })
+    }
+
+    /// Only order changes. Keep each scope and share together, and leave
+    /// the focused session, its Ledger and its saved split alone.
+    pub(crate) fn reorder_regions(&mut self, drag: &RegionDrag, from: usize, to: usize, swap: bool) {
+        self.edit_skipper_groups(|list| {
+            // Check the stored row under the lock. A second window may
+            // have moved a member since the preview.
+            let Some(g) = find(list, &drag.group.id) else { return };
+            if g.host != drag.group.host || g.members != drag.group.members {
+                return;
+            }
+            if swap {
+                g.members.swap(from, to);
+            } else {
+                let member = g.members.remove(from);
+                g.members.insert(to, member);
+            }
+        });
+    }
+
     /// The group as a row of regions. The Skipper with the Ledger shows its
     /// child split in its own region.
     pub fn skipper_group_layout(&self) -> Option<Layout> {
         let (_, live) = self.shown_skipper_group()?;
-        let view = self.ledger_view().map(str::to_owned);
-        let split = self.ledger_split();
+        Self::region_layout(live, self.ledger_view(), self.ledger_split())
+    }
+
+    fn region_layout(
+        live: Vec<(usize, String, f32)>,
+        view: Option<&str>,
+        split: Option<Layout>,
+    ) -> Option<Layout> {
         let mut nodes: Vec<(Layout, f32)> = live
             .into_iter()
             .map(|(_, id, weight)| {
                 let node = match &split {
-                    Some(split) if view.as_deref() == Some(id.as_str()) => split.clone(),
+                    Some(split) if view == Some(id.as_str()) => split.clone(),
                     _ => Layout::Pane { session: id },
                 };
                 (node, weight.max(0.01))
