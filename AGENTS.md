@@ -69,6 +69,8 @@ A full test run uses too much CPU and takes too long. Run it only at release tim
 - Run the full suite only when the operator asks for a release. Run it one time, on the
   release commit: `cargo test --workspace`, all page tests (`pnpm test` in
   `apps/desktop`) and the host-boundary check.
+- When the operator requests a quick GPUI-only release, use
+  `scripts/local-release/run.py build gpui --skip-tests` to skip the full suite.
 - A release raises only the patch number, unless the operator names a version.
 - Never stop, reload or replace the running skiffd, and never replace the installed `skiff`
   command. Test on your own `SKIFF_SOCKET`. Stop only processes you started, by process ID.

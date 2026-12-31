@@ -31,8 +31,11 @@ credentials in GitHub. Classic uses its own release workflow.
    Follow the guide for a joint server and GPUI bump. Review manifests
    and locks. Commit only the reviewed changes.
 4. Run `scripts/local-release/run.py build COMPONENT` on the release commit.
-   It runs the full checks once, builds on Linux and the Mac mini, then
-   verifies the unsigned packages. Stop on failure. Resume with the same command
+   The full suite runs once by default. If the operator asks for a quick
+   GPUI-only release, offer
+   `scripts/local-release/run.py build gpui --skip-tests` to skip the full suite.
+   Both commands build on Linux and the Mac mini, then verify the unsigned
+   packages. Stop on failure. Resume with the same command
    after correcting the cause. Keep the printed commit, output path and
    component selection. Use `verify COMPONENT` to recheck local files.
    For Classic alone, use the manual checks below.

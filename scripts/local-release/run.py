@@ -268,8 +268,12 @@ def main():
     parser.add_argument("component", choices=("server", "gpui", "both"))
     parser.add_argument("--trial", choices=("linux", "macos"),
                         help="check or build unsigned packages on one platform")
+    parser.add_argument("--skip-tests", action="store_true",
+                        help="skip the release test suite for build gpui only")
     args = parser.parse_args()
     component, action = args.component, args.action
+    if args.skip_tests and (component != "gpui" or action != "build" or args.trial):
+        parser.error("--skip-tests is only available for build gpui without --trial")
     if args.trial and action not in ("check", "build"):
         parser.error("--trial is only available for check and build")
     os.chdir(ROOT)
@@ -316,7 +320,10 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if action == "build":
             prerequisites(component, out, sha, [p for p in platforms if not (state / p).exists()])
-            release_tests(root, sha)
+            if args.skip_tests:
+                print("Skipped release tests by request (--skip-tests).", flush=True)
+            else:
+                release_tests(root, sha)
             out.mkdir(exist_ok=True)
         require(out.is_dir() and not out.is_symlink(), f"Missing artifact directory: {out}")
         hashes = {}

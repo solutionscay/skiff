@@ -154,7 +154,12 @@ commit and the flat output directory.
 out="$HOME/.cache/skiff/local-release/$(git rev-parse HEAD)/gpui/artifacts"
 ```
 
-Build runs `cargo test --workspace --no-fail-fast`, `pnpm test` in
+For a quick GPUI-only release at the operator's request, run
+`scripts/local-release/run.py build gpui --skip-tests`. This skips the local
+test suite. Package verification and the host-boundary check on pushes to
+`main` still run.
+
+By default, build runs `cargo test --workspace --no-fail-fast`, `pnpm test` in
 `apps/desktop` and `python3 scripts/host-boundary/check.py` once per commit.
 It sets `CARGO_BUILD_JOBS=8`, clears the Skiff session variables and
 uses an app scope from a Skiff pane. It stops on failure. Linux uses the current checkout. The driver sends
