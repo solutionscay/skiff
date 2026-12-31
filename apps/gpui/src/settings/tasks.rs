@@ -486,7 +486,7 @@ impl Workspace {
     }
 
     /// One task type: its name, agent, model, instruction file, then Edit and −.
-    fn task_row(&self, row: &Row, window: &Window, cx: &Context<Self>) -> AnyElement {
+    fn task_row(&self, index: usize, row: &Row, window: &Window, cx: &Context<Self>) -> AnyElement {
         let t = self.tokens;
         let (task, saved) = row;
         let name = task.name.clone();
@@ -610,13 +610,14 @@ impl Workspace {
                 cx,
             ))
             .into_any_element();
-        self.set_row(&COLS, vec![kind, agent, model, state, end])
+        self.data_row(index, &COLS, vec![kind, agent, model, state, end])
             .into_any_element()
     }
 
     /// The row of a new task type: its name field, and the agent it starts with.
-    fn new_task_row(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
-        self.set_row(
+    fn new_task_row(&self, index: usize, window: &Window, cx: &Context<Self>) -> AnyElement {
+        self.data_row(
+            index,
             &COLS,
             vec![
                 self.set_field(NEW, i18n::tr("table.taskType.newName"), false, window, cx),
@@ -679,28 +680,36 @@ impl Workspace {
             )
             .into_any_element(),
         );
-        let mut rows = vec![
-            self.set_head(i18n::tr("settings.tab.taskTypes"), acts, cx),
-            self.set_cols(&[
-                (COLS[0], i18n::tr("tasks.colType")),
-                (COLS[1], i18n::tr("settings.agents.colAgent")),
-                (COLS[2], i18n::tr("tasks.colModel")),
-                (COLS[3], i18n::tr("tasks.colInstructions")),
-                (COLS[4], ""),
-            ]),
-        ];
+        let head = self.set_head(i18n::tr("settings.tab.taskTypes"), acts, cx);
+        let mut rows = Vec::new();
         let type_errors = state.map(|s| s.type_errors.as_slice()).unwrap_or_default();
-        for row in tasks {
+        for (i, row) in tasks.iter().enumerate() {
             let (task, _) = row;
-            rows.push(self.task_row(row, window, cx));
+            rows.push(self.task_row(i + 2, row, window, cx));
             // One error row under the row it is about.
             for (_, why) in type_errors.iter().filter(|e| e.0 == task.name) {
                 rows.push(self.set_error(why));
             }
         }
-        if state.is_some_and(|s| s.adding) {
-            rows.push(self.new_task_row(window, cx));
+        let adding = state.is_some_and(|s| s.adding);
+        if adding {
+            rows.push(self.new_task_row(tasks.len() + 2, window, cx));
         }
+        let mut rows = vec![
+            head,
+            self.settings_table(
+                "tasks",
+                &[
+                    (COLS[0], i18n::tr("tasks.colType")),
+                    (COLS[1], i18n::tr("settings.agents.colAgent")),
+                    (COLS[2], i18n::tr("tasks.colModel")),
+                    (COLS[3], i18n::tr("tasks.colInstructions")),
+                    (COLS[4], ""),
+                ],
+                rows,
+                tasks.len() + usize::from(adding),
+            ),
+        ];
         if let Some(e) = error {
             rows.push(self.set_error(e));
         }

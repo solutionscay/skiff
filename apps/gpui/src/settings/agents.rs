@@ -472,6 +472,7 @@ impl Workspace {
     /// One agent: its switch, name, program, flags and status.
     fn agent_row(
         &self,
+        index: usize,
         a: &AgentInfo,
         cols: &[Col; 5],
         window: &Window,
@@ -628,7 +629,7 @@ impl Workspace {
                 ),
             )
             .into_any_element();
-        self.set_row(cols, vec![switch, name, program, flags, status])
+        self.data_row(index, cols, vec![switch, name, program, flags, status])
             .text_color(rgb(if a.enabled { t.text } else { t.text_3 }))
             .into_any_element()
     }
@@ -723,15 +724,23 @@ impl Workspace {
         let cols = columns(page_width(window));
         let mut rows = vec![
             self.set_head(tr("settings.tab.agents"), acts, cx),
-            self.set_cols(&[
-                (cols[0], ""),
-                (cols[1], tr("settings.agents.colAgent")),
-                (cols[2], tr("settings.agents.colProgram")),
-                (cols[3], tr("settings.agents.colFlags")),
-                (cols[4], tr("settings.colStatus")),
-            ]),
+            self.settings_table(
+                "agents",
+                &[
+                    (cols[0], ""),
+                    (cols[1], tr("settings.agents.colAgent")),
+                    (cols[2], tr("settings.agents.colProgram")),
+                    (cols[3], tr("settings.agents.colFlags")),
+                    (cols[4], tr("settings.colStatus")),
+                ],
+                agents
+                    .iter()
+                    .enumerate()
+                    .map(|(i, a)| self.agent_row(i + 2, a, &cols, window, cx))
+                    .collect(),
+                agents.len(),
+            ),
         ];
-        rows.extend(agents.iter().map(|a| self.agent_row(a, &cols, window, cx)));
         if let Some(e) = self.settings.as_ref().and_then(|s| s.error.as_deref()) {
             rows.push(self.set_error(e));
         }

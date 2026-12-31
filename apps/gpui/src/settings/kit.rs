@@ -3,12 +3,15 @@
 //! column heads, 40px rows of cells, bands, notes, buttons, switches,
 //! pickers and fields. A page lists its columns once, so heads and rows
 //! stand on one grid.
-use std::{cell::Cell, rc::Rc, sync::Arc};
+mod select;
+pub(super) mod table;
+pub(crate) use select::SelectOption;
+
+use std::{rc::Rc, sync::Arc};
 
 use gpui::{
-    AnyElement, AppContext, Bounds, Context, Div, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    Window,
+    AnyElement, AppContext, Context, Div, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
     base::{Button, Switch, SwitchThumb, SwitchTrack},
     div, phi,
     prelude::FluentBuilder,
@@ -17,12 +20,7 @@ use gpui::{
 use skiff_client::host::HostConnection;
 
 use super::stops::{Kind, Run};
-use crate::{
-    Workspace, icons,
-    inputs::Look,
-    tree::rgba_of,
-    ui::{Act, CtxMenu, Entry, Item},
-};
+use crate::{Workspace, icons, inputs::Look, tree::rgba_of};
 
 /// A column of a Settings table: a fixed width in px, or a share of the room that is left.
 #[derive(Clone, Copy, PartialEq)]
@@ -265,10 +263,15 @@ impl Workspace {
     }
 
     /// One cell of a row or of the column heads.
-    fn set_cell(&self, col: Col, first: bool, content: AnyElement) -> Div {
+    fn set_cell<T: Styled + ParentElement>(
+        &self,
+        cell: T,
+        col: Col,
+        first: bool,
+        content: AnyElement,
+    ) -> T {
         let t = self.tokens;
-        div()
-            .h_full()
+        cell.h_full()
             .min_w_0()
             .flex()
             .items_center()
@@ -296,6 +299,7 @@ impl Workspace {
             .text_color(rgb(t.text_3))
             .children(cols.iter().enumerate().map(|(i, (col, words))| {
                 self.set_cell(
+                    div(),
                     *col,
                     i == 0,
                     div()
@@ -310,22 +314,13 @@ impl Workspace {
 
     /// `.set-row`: a 40px row. One cell for each column, in order.
     pub fn set_row(&self, cols: &[Col], cells: Vec<AnyElement>) -> Div {
-        let t = self.tokens;
-        div()
-            .h(px(40.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .border_b_1()
-            .border_color(rgb(t.rule))
-            .text_size(px(13.))
-            .children(
-                cells
-                    .into_iter()
-                    .zip(cols.iter())
-                    .enumerate()
-                    .map(|(i, (cell, col))| self.set_cell(*col, i == 0, cell)),
-            )
+        self.grid_line(div()).children(
+            cells
+                .into_iter()
+                .zip(cols.iter())
+                .enumerate()
+                .map(|(i, (cell, col))| self.set_cell(div(), *col, i == 0, cell)),
+        )
     }
 
     /// `.set-band`: a 40px section head, with a count and buttons at its right.
@@ -647,72 +642,28 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> AnyElement {
         let enabled = !options.is_empty();
-        let (own, title, now) = (key.to_owned(), label.to_owned(), current.to_owned());
-        let place = Rc::new(Cell::new(Bounds::default()));
-        let at = place.clone();
-        let run = enabled.then(|| {
-            Self::press(cx, move |this, _, _, cx| {
-                let entries = options
-                    .iter()
-                    .map(|(value, label)| {
-                        Entry::Item(Item {
-                            icon: (*value == now).then_some("indicators-check"),
-                            glyph: false,
-                            flip: false,
-                            label: label.clone(),
-                            hint: String::new(),
-                            key: None,
-                            danger: false,
-                            disabled: false,
-                            act: Act::Pick(own.clone(), value.clone()),
-                        })
-                    })
-                    .collect::<Vec<_>>();
-                let lit = options.iter().position(|o| o.0 == now).unwrap_or(0);
-                this.ctx = Some(CtxMenu {
-                    title: title.clone(),
-                    entries,
-                    // The list opens under the picker, from its left edge.
-                    at: at.get().bottom_left(),
-                    lit,
-                    pc: this.project_color(None),
-                    ..Default::default()
-                });
-                cx.notify();
+        let options = options
+            .into_iter()
+            .map(|(value, label)| SelectOption {
+                key: key.to_owned(),
+                selected: value == current,
+                value,
+                label,
+                disabled: false,
             })
-        });
-        self.pick_trigger(format!("pick:{key}"), label, shown, quiet, run, place, cx)
+            .collect();
+        let id = format!("pick:{key}");
+        let face = self.picker_face(&id, shown, quiet, enabled);
+        self.select_picker(id, label, shown, options, face, true, cx)
     }
 
-    /// The trigger of a picker: a Base Button that fills its cell, with the
-    /// shown value and the mark of a list. `place` gets where the trigger
-    /// is, for the list that `run` opens. With no `run`, it is off limits.
-    #[allow(clippy::too_many_arguments)]
-    pub fn pick_trigger(
-        &self,
-        id: impl Into<SharedString>,
-        label: &str,
-        shown: &str,
-        quiet: bool,
-        run: Option<Run>,
-        place: Rc<Cell<Bounds<gpui::Pixels>>>,
-        cx: &Context<Self>,
-    ) -> AnyElement {
+    fn picker_face(&self, id: &str, shown: &str, quiet: bool, enabled: bool) -> AnyElement {
         let t = self.tokens;
-        let id: SharedString = id.into();
-        let enabled = run.is_some();
         let group = SharedString::from(format!("{id}:hover"));
-        self.stop_btn(id, run, (4., 6.), cx)
-            .role(gpui::Role::ComboBox)
-            .accessibility_label(label.to_owned())
+        div()
             .group(group.clone())
             .size_full()
             .p(px(4.))
-            .child(
-                gpui::canvas(move |at, _, _| place.set(at), |_, _, _, _| {})
-                    .absolute()
-                    .size_full(),
-            )
             .child(
                 div()
                     .size_full()

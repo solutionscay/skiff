@@ -14,7 +14,10 @@ use anyhow::ensure;
 use gpui::{
     AnyElement, ClickEvent, Context, Div, FontWeight, InteractiveElement, IntoElement,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Transformation, Window,
-    base::Button, div, prelude::FluentBuilder, px, rgb, svg,
+    base::{Button, TableCell, TableHead, TableRow},
+    div,
+    prelude::FluentBuilder,
+    px, rgb, svg,
 };
 use skiff_client::{
     agent_folder::size,
@@ -29,7 +32,13 @@ use skiff_core::{
 };
 use skiff_host_api::{Capability, HostCacheUse, HostDiskStores, HostStore};
 
-use super::{kit::Btn, stops};
+use super::{
+    kit::{
+        Btn,
+        table::{body, table},
+    },
+    stops,
+};
 use crate::i18n::{fill, plural, tr};
 use crate::{
     Workspace, icons,
@@ -1418,9 +1427,15 @@ impl Workspace {
     }
 
     /// One cell of the page's grid.
-    fn disk_cell(&self, (grow, basis): (f32, f32), first: bool, content: AnyElement) -> Div {
+    fn disk_cell<T: Styled + ParentElement>(
+        &self,
+        cell: T,
+        (grow, basis): (f32, f32),
+        first: bool,
+        content: AnyElement,
+    ) -> T {
         let t = self.tokens;
-        let mut d = div()
+        let mut d = cell
             .h_full()
             .min_w_0()
             .flex()
@@ -1437,27 +1452,31 @@ impl Workspace {
     }
 
     /// A 40px row on the page's grid: one cell for each column.
-    fn disk_row(&self, cells: Vec<AnyElement>) -> Div {
-        let t = self.tokens;
-        div()
-            .h(px(40.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .border_b_1()
-            .border_color(rgb(t.rule))
-            .text_size(px(13.))
+    fn disk_row(&self, index: usize, cells: Vec<AnyElement>) -> TableRow {
+        self.disk_line(TableRow::new(("disk-row", index), index), index == 1, cells)
+    }
+
+    fn disk_line(&self, row: TableRow, header: bool, cells: Vec<AnyElement>) -> TableRow {
+        self.grid_line(row)
             .children(
                 cells
                     .into_iter()
                     .zip(GRID)
                     .enumerate()
-                    .map(|(i, (cell, col))| self.disk_cell(col, i == 0, cell)),
+                    .map(|(i, (cell, col))| {
+                        if header {
+                            self.disk_cell(TableHead::new(("heading", i), i + 1), col, i == 0, cell)
+                                .into_any_element()
+                        } else {
+                            self.disk_cell(TableCell::new(("cell", i), i + 1), col, i == 0, cell)
+                                .into_any_element()
+                        }
+                    }),
             )
     }
 
     /// The words over a table's columns. The second and `num3` third stand at the right, as numbers do.
-    fn disk_cols(&self, words: [&str; 4], num3: bool) -> AnyElement {
+    fn disk_cols(&self, words: [&str; 4], num3: bool) -> TableRow {
         let t = self.tokens;
         let head = |text: &str, right: bool| {
             div()
@@ -1469,17 +1488,19 @@ impl Workspace {
                 .child(div().truncate().child(text.to_owned()))
                 .into_any_element()
         };
-        self.disk_row(vec![
-            head(words[0], false),
-            head(words[1], true),
-            head(words[2], num3),
-            head(words[3], false),
-            div().into_any_element(),
-        ])
+        self.disk_row(
+            1,
+            vec![
+                head(words[0], false),
+                head(words[1], true),
+                head(words[2], num3),
+                head(words[3], false),
+                div().into_any_element(),
+            ],
+        )
         .text_size(px(12.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(rgb(t.text_3))
-        .into_any_element()
     }
 
     /// A cell of a number, at the right.
@@ -1565,6 +1586,7 @@ impl Workspace {
     /// One store row: name, size, kept, count, and the action, if it has one.
     fn disk_store_row(
         &self,
+        index: usize,
         name: &str,
         bytes: u64,
         kept: AnyElement,
@@ -1598,25 +1620,34 @@ impl Workspace {
                     .child(format!(" · {}", counts[1..].join(" · "))),
             );
         }
-        self.disk_row(vec![
-            div()
-                .px(px(12.))
-                .truncate()
-                .font_weight(FontWeight::MEDIUM)
-                .child(name.to_owned())
-                .into_any_element(),
-            self.disk_num(size(bytes)).into_any_element(),
-            kept,
-            count.into_any_element(),
-            self.disk_acts(action.into_iter().collect())
-                .into_any_element(),
-        ])
+        self.disk_row(
+            index,
+            vec![
+                div()
+                    .px(px(12.))
+                    .truncate()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(name.to_owned())
+                    .into_any_element(),
+                self.disk_num(size(bytes)).into_any_element(),
+                kept,
+                count.into_any_element(),
+                self.disk_acts(action.into_iter().collect())
+                    .into_any_element(),
+            ],
+        )
         .text_color(rgb(t.text))
         .into_any_element()
     }
 
     /// The confirm row under the ledger: the rows it takes, the age, Cancel and Prune.
-    fn disk_prune_row(&self, d: u32, rows: Option<u64>, cx: &Context<Self>) -> AnyElement {
+    fn disk_prune_row(
+        &self,
+        index: usize,
+        d: u32,
+        rows: Option<u64>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let t = self.tokens;
         let mut acts = vec![
             self.set_btn(
@@ -1658,19 +1689,22 @@ impl Workspace {
                 .into_any_element(),
             );
         }
-        self.disk_row(vec![
-            div()
-                .px(px(12.))
-                .truncate()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(tr("disk.pruneLedger"))
-                .into_any_element(),
-            self.disk_num(rows.map(rows_words).unwrap_or_default())
-                .into_any_element(),
-            self.disk_days_picker(K_PRUNE_AGE, d, &PRUNE_DAYS, false, cx),
-            div().into_any_element(),
-            self.disk_acts(acts).into_any_element(),
-        ])
+        self.disk_row(
+            index,
+            vec![
+                div()
+                    .px(px(12.))
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(tr("disk.pruneLedger"))
+                    .into_any_element(),
+                self.disk_num(rows.map(rows_words).unwrap_or_default())
+                    .into_any_element(),
+                self.disk_days_picker(K_PRUNE_AGE, d, &PRUNE_DAYS, false, cx),
+                div().into_any_element(),
+                self.disk_acts(acts).into_any_element(),
+            ],
+        )
         .bg(rgb(t.bg_raised))
         .text_color(rgb(t.text))
         .into_any_element()
@@ -1696,6 +1730,7 @@ impl Workspace {
             .into_any_element()
         });
         out.push(self.disk_store_row(
+            out.len() + 2,
             tr("disk.workFolders"),
             work_bytes(u),
             self.disk_days_picker(K_CACHE, u.cache_days, &DAYS, true, cx),
@@ -1727,6 +1762,7 @@ impl Workspace {
                 vec![many(l.open, "disk.open"), many(l.closed, "disk.closed")]
             };
             out.push(self.disk_store_row(
+                out.len() + 2,
                 tr("disk.ledger"),
                 l.bytes,
                 self.disk_days_picker(K_LEDGER, l.days, &DAYS, true, cx),
@@ -1734,16 +1770,22 @@ impl Workspace {
                 prune,
             ));
             if let Some((d, rows)) = s.confirm {
-                out.push(self.disk_prune_row(d, rows, cx));
+                out.push(self.disk_prune_row(out.len() + 2, d, rows, cx));
             }
         }
-        out.extend(self.disk_log_rows(u.session_log.as_ref(), u.event_log.as_ref(), cx));
+        out.extend(self.disk_log_rows(
+            out.len() + 2,
+            u.session_log.as_ref(),
+            u.event_log.as_ref(),
+            cx,
+        ));
         out
     }
 
     /// The rows of the stores skiffd writes: the session log, then the event log.
     fn disk_log_rows(
         &self,
+        index: usize,
         session_log: Option<&Store>,
         event_log: Option<&Store>,
         cx: &Context<Self>,
@@ -1752,6 +1794,7 @@ impl Workspace {
         let mut out = Vec::new();
         if let Some(x) = session_log {
             out.push(self.disk_store_row(
+                index + out.len(),
                 tr("disk.sessionLog"),
                 x.bytes,
                 self.disk_days_picker(K_LOG, x.days, &DAYS, true, cx),
@@ -1770,6 +1813,7 @@ impl Workspace {
             }
             out.push(
                 self.disk_store_row(
+                    index + out.len(),
                     tr("disk.eventLog"),
                     x.bytes + x.reserve,
                     // Kept as text: its age is not set here.
@@ -1787,37 +1831,43 @@ impl Workspace {
         out
     }
 
+    fn disk_store_table(&self, stores: Vec<AnyElement>) -> AnyElement {
+        let header = self.disk_cols(
+            [
+                tr("disk.colName"),
+                tr("disk.colSize"),
+                tr("disk.colKept"),
+                tr("disk.colCount"),
+            ],
+            false,
+        );
+        table("stores", GRID.len(), header, stores.len())
+            .child(body(stores))
+            .into_any_element()
+    }
+
     /// A remote Host's page: its head, then its stores. Its file cache is the File cache row.
     fn page_disk_host(&self, s: &State, cx: &Context<Self>) -> Vec<AnyElement> {
         let t = self.tokens;
         let u = s.host.as_ref();
-        let mut rows = vec![
-            self.set_head(
-                tr("settings.tab.disk"),
-                vec![
-                    div()
-                        .flex_none()
-                        .text_size(px(12.))
-                        .text_color(rgb(t.text_3))
-                        .child(u.map(|u| size(host_total(u))).unwrap_or_default())
-                        .into_any_element(),
-                ],
-                cx,
-            ),
-            self.disk_cols(
-                [
-                    tr("disk.colName"),
-                    tr("disk.colSize"),
-                    tr("disk.colKept"),
-                    tr("disk.colCount"),
-                ],
-                false,
-            ),
-        ];
+        let mut rows = vec![self.set_head(
+            tr("settings.tab.disk"),
+            vec![
+                div()
+                    .flex_none()
+                    .text_size(px(12.))
+                    .text_color(rgb(t.text_3))
+                    .child(u.map(|u| size(host_total(u))).unwrap_or_default())
+                    .into_any_element(),
+            ],
+            cx,
+        )];
+        let mut stores = Vec::new();
         if let Some(u) = u {
             if let Some(cache) = u.cache {
-                rows.push(
+                stores.push(
                     self.disk_store_row(
+                        2,
                         tr("disk.fileCache"),
                         cache.bytes,
                         // Kept as text: the Host's cache age is not set here.
@@ -1832,8 +1882,14 @@ impl Workspace {
                     ),
                 );
             }
-            rows.extend(self.disk_log_rows(u.session_log.as_ref(), u.event_log.as_ref(), cx));
+            stores.extend(self.disk_log_rows(
+                stores.len() + 2,
+                u.session_log.as_ref(),
+                u.event_log.as_ref(),
+                cx,
+            ));
         }
+        rows.push(self.disk_store_table(stores));
         rows.extend(s.error.iter().map(|e| self.set_error(e)));
         rows
     }
@@ -1851,6 +1907,7 @@ impl Workspace {
             .text_size(px(13.))
             .child(
                 self.disk_cell(
+                    div(),
                     GRID[0],
                     true,
                     div()
@@ -1863,6 +1920,7 @@ impl Workspace {
             )
             .child(
                 self.disk_cell(
+                    div(),
                     (GRID[3].0, GRID[1].1 + GRID[2].1),
                     false,
                     div()
@@ -1873,7 +1931,7 @@ impl Workspace {
                         .into_any_element(),
                 ),
             )
-            .child(self.disk_cell(GRID[4], false, div().into_any_element()))
+            .child(self.disk_cell(div(), GRID[4], false, div().into_any_element()))
             .into_any_element()
     }
 
@@ -1889,32 +1947,35 @@ impl Workspace {
             .filter(|r| r.shown.get().is_some())
             .map(|r| size(r.progress.now().bytes))
             .unwrap_or_default();
-        self.disk_row(vec![
-            div()
-                .size_full()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .px(px(12.))
-                .child(div().size(px(16.)).flex_none())
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .font_family("JetBrains Mono")
-                        .child(name),
-                )
-                .into_any_element(),
-            self.disk_num(bytes).into_any_element(),
-            div().into_any_element(),
-            div()
-                .px(px(12.))
-                .truncate()
-                .text_size(px(12.))
-                .child(run.map(phase).unwrap_or_default())
-                .into_any_element(),
-            div().into_any_element(),
-        ])
+        self.disk_row(
+            2,
+            vec![
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(12.))
+                    .child(div().size(px(16.)).flex_none())
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_family("JetBrains Mono")
+                            .child(name),
+                    )
+                    .into_any_element(),
+                self.disk_num(bytes).into_any_element(),
+                div().into_any_element(),
+                div()
+                    .px(px(12.))
+                    .truncate()
+                    .text_size(px(12.))
+                    .child(run.map(phase).unwrap_or_default())
+                    .into_any_element(),
+                div().into_any_element(),
+            ],
+        )
         .text_color(rgb(t.text_dim))
         .into_any_element()
     }
@@ -1922,6 +1983,7 @@ impl Workspace {
     /// One row of the tree: name, size, can flush, state, and Flush or the reason there is none.
     fn disk_tree_row(
         &self,
+        index: usize,
         s: &State,
         u: &Loaded,
         n: &Node,
@@ -2094,14 +2156,17 @@ impl Workspace {
 
         let click = path.clone();
         let dir = n.dir;
-        self.disk_row(vec![
-            name.into_any_element(),
-            self.disk_num(size(n.bytes)).into_any_element(),
-            can.into_any_element(),
-            state.into_any_element(),
-            acts.into_any_element(),
-        ])
-        .id(group.clone())
+        self.disk_line(
+            TableRow::new(group.clone(), index),
+            false,
+            vec![
+                name.into_any_element(),
+                self.disk_num(size(n.bytes)).into_any_element(),
+                can.into_any_element(),
+                state.into_any_element(),
+                acts.into_any_element(),
+            ],
+        )
         .group(group)
         .relative()
         .text_color(rgb(if busy { t.text_dim } else { t.text }))
@@ -2153,34 +2218,23 @@ impl Workspace {
             (None, Some(u)) => size(stores_total(u)),
             (None, None) => String::new(),
         };
-        let mut rows = vec![
-            self.set_head(
-                tr("settings.tab.disk"),
-                vec![
-                    div()
-                        .flex_none()
-                        .text_size(px(12.))
-                        .text_color(rgb(t.text_3))
-                        .child(total)
-                        .into_any_element(),
-                ],
-                cx,
-            ),
-            self.disk_cols(
-                [
-                    tr("disk.colName"),
-                    tr("disk.colSize"),
-                    tr("disk.colKept"),
-                    tr("disk.colCount"),
-                ],
-                false,
-            ),
-        ];
-        if let Some(u) = u
-            && s.counting.is_none()
-        {
-            rows.extend(self.disk_stores(s, u, cx));
-        }
+        let mut rows = vec![self.set_head(
+            tr("settings.tab.disk"),
+            vec![
+                div()
+                    .flex_none()
+                    .text_size(px(12.))
+                    .text_color(rgb(t.text_3))
+                    .child(total)
+                    .into_any_element(),
+            ],
+            cx,
+        )];
+        let stores = u
+            .filter(|_| s.counting.is_none())
+            .map(|u| self.disk_stores(s, u, cx))
+            .unwrap_or_default();
+        rows.push(self.disk_store_table(stores));
         rows.push(self.set_band(tr("disk.workFolders"), "", Vec::new()));
         if let Some(f) = &s.folder {
             rows.push(self.disk_folder_row(f));
@@ -2188,7 +2242,7 @@ impl Workspace {
                 rows.push(self.set_error(why));
             }
         }
-        rows.push(self.disk_cols(
+        let header = self.disk_cols(
             [
                 tr("disk.colName"),
                 tr("disk.colSize"),
@@ -2196,26 +2250,34 @@ impl Workspace {
                 tr("disk.colState"),
             ],
             true,
-        ));
+        );
 
         // The tree scrolls under its column heads: the status line stays at the bottom.
-        let mut tree = div().id("set-disk-tree").flex().flex_col();
-        match u {
-            None => tree = tree.child(self.disk_counting_row(s)),
+        let rows_in_tree = match u {
+            None => vec![self.disk_counting_row(s)],
             Some(u) => {
                 let none = HashSet::new();
                 let open = s.open.as_ref().unwrap_or(&none);
                 let mut shown = Vec::new();
                 visible(&u.usage.tree, 0, open, &mut shown);
-                tree = tree.children(
-                    shown
-                        .into_iter()
-                        .map(|(n, depth)| self.disk_tree_row(s, u, n, depth, cx)),
-                );
+                shown
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (n, depth))| self.disk_tree_row(i + 2, s, u, n, depth, cx))
+                    .collect()
             }
-        }
+        };
+        let count = rows_in_tree.len();
+        let tree = div()
+            .id("set-disk-tree")
+            .flex()
+            .flex_col()
+            .child(body(rows_in_tree));
         rows.push(
-            self.set_scroller("disk-tree", div().flex_1().min_h(px(160.)), tree)
+            table("folders", GRID.len(), header, count)
+                .flex_1()
+                .min_h(px(200.))
+                .child(self.set_scroller("disk-tree", div().flex_1().min_h(px(160.)), tree))
                 .into_any_element(),
         );
 
