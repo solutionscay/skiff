@@ -230,7 +230,7 @@ impl Workspace {
                             return;
                         }
                         if source.is_some() || !typed.stored.is_empty() {
-                            let color = if v.tokens.light { v.tokens.ok } else { 0x7fd08a };
+                            let color = v.tokens.ok;
                             v.screens[i].signal_image(color);
                             cx.spawn(async move |this, cx| {
                                 cx.background_executor()

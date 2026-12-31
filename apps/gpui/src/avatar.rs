@@ -19,7 +19,7 @@ use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
     MouseButton, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
     Window,
-    base::{Button, Dialog, DialogPopup, DialogTitle},
+    base::{Button, ColorSwatch, Dialog, DialogPopup, DialogTitle},
     div,
     prelude::FluentBuilder,
     px, rgb,
@@ -445,23 +445,18 @@ impl Workspace {
         }
     }
 
-    /// A control of the dialog: a Kit button that is a stop, with the rules
-    /// at its left and at its top.
-    fn avatar_stop(
+    /// All cells draw their rules and focus line inside the click area.
+    fn avatar_stop<E: Styled + ParentElement + IntoElement>(
         &self,
-        name: &str,
+        control: E,
+        handle: &FocusHandle,
         (left, top): (bool, bool),
         window: &Window,
-        cx: &Context<Self>,
-    ) -> Button {
+    ) -> E {
         let t = self.tokens;
-        let handle = stop(name, cx);
-        // The focus line shows after keyboard use, as the Kit's `focus_visible` does.
         let ring =
             window.last_input_was_keyboard() && self.color.is_none() && handle.is_focused(window);
-        let own = name.to_owned();
-        Button::new(SharedString::from(name.to_owned()))
-            .track_focus(&handle)
+        control
             .relative()
             .flex_1()
             .min_w_0()
@@ -502,10 +497,6 @@ impl Workspace {
                         .border_color(rgb(t.text_3)),
                 )
             })
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.avatar_press(&own, window, cx);
-                cx.notify();
-            }))
     }
 
     pub fn avatar_view(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
@@ -569,6 +560,12 @@ impl Workspace {
         let choice = self.avatar_now(p);
         let own = choice.as_ref().and_then(|c| c.1.clone());
         let paint = self.avatar_paint(p);
+        let activate = |name: String| {
+            cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
+                this.avatar_press(&name, window, cx);
+                cx.notify();
+            })
+        };
         // `.av-grid`: twelve faces, six to a row.
         let face = |i: u32| {
             let seed = p.base + i + 1;
@@ -580,9 +577,14 @@ impl Workspace {
                 drawn: 32.,
                 life: motion::Life::Awake,
             };
-            self.avatar_stop(&format!("{FACE}{i}"), (i % 6 > 0, i >= 6), window, cx)
+            let name = format!("{FACE}{i}");
+            let handle = stop(&name, cx);
+            let radio =
+                crate::controls::dialog_radio(name.clone().into(), seed == p.now, activate(name))
+                    .track_focus(&handle)
+                    .set_position(i as usize + 1, 12);
+            self.avatar_stop(radio, &handle, (i % 6 > 0, i >= 6), window)
                 .accessibility_label(i18n::arg("avatar.seed", "seed", &seed))
-                .selected(seed == p.now)
                 .h(px(64.))
                 .hover(move |s| s.bg(rgb(t.bg_raised)))
                 .child(
@@ -598,7 +600,13 @@ impl Workspace {
             let c = AVATAR_SWATCHES[i];
             let sw = crate::theme::hex(c).unwrap_or(t.project_default);
             let on = own.as_deref() == Some(c);
-            self.avatar_stop(&format!("{SWATCH}{i}"), (i % 6 > 0, i >= 6), window, cx)
+            let name = format!("{SWATCH}{i}");
+            let handle = stop(&name, cx);
+            let press = activate(name.clone());
+            let swatch = ColorSwatch::new(SharedString::from(name), rgb(sw).into())
+                .track_focus(&handle)
+                .on_click(move |_, event, window, cx| press(event, window, cx));
+            self.avatar_stop(swatch, &handle, (i % 6 > 0, i >= 6), window)
                 .accessibility_label(i18n::arg("avatar.color", "color", &c))
                 .selected(on)
                 .h(px(40.))
@@ -613,11 +621,11 @@ impl Workspace {
                     div()
                         .size(px(20.))
                         .flex_none()
-                        .rounded(px(4.))
+                        .rounded(px(crate::theme::SMALL_RADIUS))
                         .bg(rgb(crate::theme::mix(sw, 0x000000, 0.15))),
                 )
         };
-        let lines = |cells: Vec<Button>| {
+        let lines = |cells: Vec<AnyElement>| {
             let mut cells = cells.into_iter();
             div()
                 .flex_none()
@@ -628,12 +636,16 @@ impl Workspace {
                 .child(div().flex().children(cells.by_ref().take(6)))
                 .child(div().flex().children(cells))
         };
-        let grid = lines((0..12).map(face).collect());
-        let swatches = lines((0..12).map(swatch).collect());
+        let grid = lines((0..12).map(|i| face(i).into_any_element()).collect());
+        let swatches = lines((0..12).map(|i| swatch(i).into_any_element()).collect());
         // `.av-acts`: three words across the foot.
         let act = |name: &str, i: usize, word: &'static str, on: bool| {
+            let handle = stop(name, cx);
+            let button = Button::new(SharedString::from(name.to_owned()))
+                .track_focus(&handle)
+                .on_click(activate(name.to_owned()));
             let b = self
-                .avatar_stop(name, (i > 0, false), window, cx)
+                .avatar_stop(button, &handle, (i > 0, false), window)
                 .h(px(40.))
                 .child(word);
             if on {

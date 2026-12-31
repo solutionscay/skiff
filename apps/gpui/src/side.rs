@@ -30,7 +30,6 @@ pub(crate) mod folders;
 pub(crate) mod skippers;
 
 const WATCH_GRACE: Duration = Duration::from_secs(5);
-const WATCH: u32 = 0x3fd0b4; // --watch
 
 /// A held line waits for the pane to accept input. Restarting the watcher cannot clear it.
 pub(crate) fn watcher_error(w: &WatchInfo) -> bool {
@@ -420,7 +419,7 @@ impl Workspace {
         };
         let icon_color = match s.and_then(|s| s.watch.as_ref()) {
             Some(w) if watcher_error(w) => t.error,
-            Some(_) => WATCH,
+            Some(_) => t.watch_ink(),
             None if who == Crew::Admiral
                 && s.is_some()
                 && self

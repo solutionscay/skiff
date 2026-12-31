@@ -10,8 +10,12 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, Context, FontWeight, Image, ImageFormat, InteractiveElement, IntoElement,
-    ParentElement, Styled, Window, base::Button, div, img, prelude::FluentBuilder, px, rgb,
+    AnyElement, Axis, Context, FontWeight, Image, ImageFormat, InteractiveElement, IntoElement,
+    ParentElement, SharedString, Styled, Window,
+    base::{Button, Radio, RadioGroup, Toggle},
+    div, img, phi,
+    prelude::FluentBuilder,
+    px, rgb,
 };
 use skiff_core::theme::{DEFAULT_THEME, TerminalTheme};
 
@@ -417,20 +421,25 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// A quiet word button of the filter: Dark, Soft, Light and All. A press runs `run`.
-    #[allow(clippy::too_many_arguments)]
-    fn look_filter_word(
+    fn look_radio(
         &self,
-        id: &str,
-        word: &str,
-        on: bool,
-        pad: f32,
-        height: f32,
+        id: String,
         run: Run,
+        (inset, radius): (f32, f32),
         cx: &Context<Self>,
-    ) -> Button {
-        let b = self.stop_btn(format!("tc-word:{id}"), Some(run), (0., 6.), cx);
-        theme_cards::word_button(b, id, word, on, pad, height, self.tokens)
+    ) -> Radio {
+        let (mark, handle) = self.stop_made(&id, Kind::Press, inset, radius, cx);
+        let view = cx.entity();
+        Radio::new(SharedString::from(id.clone()))
+            .relative()
+            .line_height(phi())
+            .when_some(handle, |b, h| b.track_focus(&h))
+            .cursor_pointer()
+            .child(mark)
+            .on_change(move |_, event, window, cx| {
+                view.update(cx, |this, _| this.stop_take(&id));
+                run(event, window, cx);
+            })
     }
 
     /// An icon button of the filter, a row wide. `name`: what it does. A press runs `run`.
@@ -457,7 +466,7 @@ impl Workspace {
         let t = self.tokens;
         let look = Look {
             mono: false,
-            size: 13.,
+            size: crate::theme::BODY_SIZE,
             medium: false,
         };
         let focused = self.input_focused(SEARCH);
@@ -479,68 +488,70 @@ impl Workspace {
         let mut modes = Vec::new();
         for mode in MODES {
             let on = a.mode == Some(mode);
-            modes.push(self.look_filter_word(
-                mode,
-                match mode {
-                    "Dark" => tr("theme.dark"),
-                    "Soft" => tr("theme.soft"),
-                    _ => tr("theme.light"),
-                },
-                on,
-                8.,
-                28.,
-                Self::press(cx, move |this, _, _, cx| {
-                    if let Some(s) = this.settings.as_mut() {
-                        let a = &mut s.appearance;
-                        a.mode = if a.mode == Some(mode) {
-                            None
-                        } else {
-                            Some(mode)
-                        };
-                        a.status = None;
-                    }
-                    cx.notify();
-                }),
-                cx,
+            let label = match mode {
+                "Dark" => tr("theme.dark"),
+                "Soft" => tr("theme.soft"),
+                _ => tr("theme.light"),
+            };
+            let id = format!("tc-word:{mode}");
+            let (mark, handle) = self.stop_made(&id, Kind::Press, 0., theme::CONTROL_RADIUS, cx);
+            let view = cx.entity();
+            let toggle = Toggle::new(SharedString::from(id.clone()))
+                .pressed(on)
+                .accessibility_label(label)
+                .relative()
+                .line_height(phi())
+                .when_some(handle, |b, h| b.track_focus(&h))
+                .cursor_pointer()
+                .child(mark)
+                .on_change(move |pressed, _, _, cx| {
+                    view.update(cx, |this, cx| {
+                        this.stop_take(&id);
+                        if let Some(s) = this.settings.as_mut() {
+                            s.appearance.mode = pressed.then_some(mode);
+                            s.appearance.status = None;
+                        }
+                        cx.notify();
+                    });
+                });
+            modes.push(theme_cards::filter_word(
+                toggle, mode, label, on, 8., 28., t,
             ));
         }
-        // One swatch for each color family in the list. All clears the filter.
-        let mut swatches = vec![
-            self.look_filter_word(
-                "all",
-                tr("theme.all"),
-                a.family.is_none(),
-                4.,
-                20.,
-                Self::press(cx, |this, _, _, cx| {
-                    if let Some(s) = this.settings.as_mut() {
-                        s.appearance.family = None;
-                        s.appearance.status = None;
-                    }
-                    cx.notify();
-                }),
+        let family_run = |family| {
+            Self::press(cx, move |this, _, _, cx| {
+                if let Some(s) = this.settings.as_mut() {
+                    s.appearance.family = family;
+                    s.appearance.status = None;
+                }
+                cx.notify();
+            })
+        };
+        let all = self
+            .look_radio(
+                "tc-word:all".into(),
+                family_run(None),
+                (0., theme::CONTROL_RADIUS),
                 cx,
             )
-            .into_any_element(),
+            .accessibility_label(tr("theme.all"))
+            .checked(a.family.is_none());
+        let mut swatches = vec![
+            theme_cards::filter_word(all, "all", tr("theme.all"), a.family.is_none(), 4., 20., t)
+                .into_any_element(),
         ];
         for (family, color) in FAMILIES {
             if !a.cards.iter().any(|c| c.family == family) {
                 continue;
             }
             let on = a.family == Some(family);
-            let b = self.stop_btn(
+            let b = self.look_radio(
                 format!("tc-swatch:{family}"),
-                Some(Self::press(cx, move |this, _, _, cx| {
-                    if let Some(s) = this.settings.as_mut() {
-                        s.appearance.family = Some(family);
-                        s.appearance.status = None;
-                    }
-                    cx.notify();
-                })),
-                (-2., 6.),
+                family_run(Some(family)),
+                (-2., theme::CONTROL_RADIUS),
                 cx,
             );
-            swatches.push(theme_cards::swatch_button(b, family, color, on, t).into_any_element());
+            swatches.push(theme_cards::swatch_radio(b, family, color, on, t).into_any_element());
         }
         let mut tools = Vec::new();
         tools.push(self.look_filter_tool(
@@ -585,7 +596,8 @@ impl Workspace {
                     .children(modes),
             )
             .child(
-                div()
+                RadioGroup::new("tc-families")
+                    .axis(Axis::Horizontal)
                     .h_full()
                     .flex_none()
                     .flex()
@@ -615,8 +627,14 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// `.tc-card` in Settings: a card is a button. A press makes its theme the app's.
-    fn look_theme_card(&self, c: &Card, on: bool, cx: &Context<Self>) -> AnyElement {
+    /// `.tc-card` in Settings: select the app theme.
+    fn look_theme_card(
+        &self,
+        c: &Card,
+        on: bool,
+        position: (usize, usize),
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let t = self.tokens;
         let id = c.id.clone();
         let run = Self::press(cx, move |this, _, _, cx| {
@@ -626,9 +644,13 @@ impl Workspace {
         // The card's picture is solid: its ring is drawn over it.
         let card = format!("tc-card:{}", c.id);
         let ring = self.stop_ringed(&At::Stop(card.clone()));
-        self.stop_btn(card, Some(run), (0., 0.), cx)
+        self.look_radio(card, run, (0., 0.), cx)
+            .flex()
+            .items_center()
+            .justify_center()
             .accessibility_label(c.name.clone())
-            .selected(on)
+            .checked(on)
+            .set_position(position.0, position.1)
             .flex_1()
             .min_w_0()
             .border_r_1()
@@ -679,10 +701,13 @@ impl Workspace {
         // As many columns as cards of the least width fit.
         let cols = ((width / CARD_MIN).floor() as usize).max(1);
         let active = self.ground.app_id().unwrap_or(DEFAULT_THEME);
-        for line in shown.chunks(cols) {
+        for (row, line) in shown.chunks(cols).enumerate() {
             let mut cells: Vec<AnyElement> = line
                 .iter()
-                .map(|c| self.look_theme_card(c, active == c.id, cx))
+                .enumerate()
+                .map(|(col, c)| {
+                    self.look_theme_card(c, active == c.id, (row * cols + col + 1, shown.len()), cx)
+                })
                 .collect();
             // A short last line keeps the width of its cards.
             for _ in line.len()..cols {

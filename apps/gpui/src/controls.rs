@@ -14,13 +14,32 @@ use gpui::{
     InteractiveElement, IntoElement, MouseMoveEvent, ParentElement, Pixels, Point, Render,
     ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window,
     base::{
-        Button, Placement, Scrollbar, ScrollbarAxis, ScrollbarMode, Tooltip, TooltipDefaults,
-        TooltipOverlay, TooltipRequest,
+        Button, Placement, Radio, Scrollbar, ScrollbarAxis, ScrollbarMode, Tooltip,
+        TooltipDefaults, TooltipOverlay, TooltipRequest,
     },
     canvas, deferred, div, phi, px, rgb, svg,
 };
 
-use crate::{Workspace, icons, theme::Tokens, tree::rgba_of};
+use crate::{
+    Workspace, icons,
+    theme::{CONTROL_RADIUS, LABEL_SIZE, SMALL_RADIUS, Tokens},
+    tree::rgba_of,
+};
+
+/// Picking the current value also confirms the dialog. Kit calls on_change
+/// only for unchecked radios, so the checked one needs the confirm action.
+pub(crate) fn dialog_radio(
+    id: SharedString,
+    checked: bool,
+    confirm: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> Radio {
+    let radio = Radio::new(id).checked(checked);
+    if checked {
+        radio.on_click(confirm)
+    } else {
+        radio.on_change(move |_, event, window, cx| confirm(event, window, cx))
+    }
+}
 
 /// How long the pointer rests on a control before its tooltip shows, and how
 /// long the tooltip of the next control shows at once after one goes.
@@ -188,14 +207,14 @@ impl Render for Tip {
             .max_w(px(360.))
             .px(px(8.))
             .py(px(4.))
-            .rounded(px(4.))
+            .rounded(px(SMALL_RADIUS))
             .border_1()
             .border_color(rgb(look.rule))
             .bg(rgb(look.bg))
             .shadow_md()
             .font_family("Inter")
             .text_color(rgb(look.text))
-            .text_size(px(12.))
+            .text_size(px(LABEL_SIZE))
             .line_height(px(18.))
             // One line of the text is one line of the tooltip.
             .children(self.0.lines().map(|line| div().child(line.to_owned())))
@@ -244,9 +263,9 @@ fn same(a: Bounds<Pixels>, b: Bounds<Pixels>) -> bool {
 }
 
 impl Workspace {
-    /// Call at the start of a render: the tooltips take the app's colors, and
-    /// the frame starts with no control.
+    /// Sync Kit with the app theme. Tooltips follow the current workspace scope.
     pub fn tips_begin(&self, cx: &mut App) {
+        self.app_tokens.install(cx);
         let look = TipLook::of(&self.tokens);
         if cx.try_global::<TipLook>() != Some(&look) {
             cx.set_global(look);
@@ -350,12 +369,12 @@ impl Workspace {
                     .id("fill")
                     .w(px(fill.0))
                     .h(px(fill.1))
-                    .rounded(px(6.))
+                    .rounded(px(CONTROL_RADIUS))
                     .flex()
                     .items_center()
                     .justify_center()
                     .group_hover(id.clone(), |s| s.bg(t.btn_fill()))
-                    .group_active(id.clone(), |s| s.bg(rgba_of(t.text, 0.14)))
+                    .group_active(id.clone(), |s| s.bg(t.btn_press()))
                     .child(
                         svg()
                             .path(icons::path(icon))
@@ -374,11 +393,11 @@ impl Workspace {
             .focusable(false)
             .flex_none()
             .line_height(phi())
-            .rounded(px(6.))
+            .rounded(px(CONTROL_RADIUS))
             .cursor_pointer()
             .bg(t.btn_fill())
             .text_color(rgb(t.text))
-            .hover(|s| s.bg(rgba_of(t.text, 0.14)))
+            .hover(|s| s.bg(t.btn_press()))
     }
 
     /// The one main button of a page: solid, in the text color.
@@ -388,12 +407,12 @@ impl Workspace {
             .focusable(false)
             .flex_none()
             .line_height(phi())
-            .rounded(px(6.))
+            .rounded(px(CONTROL_RADIUS))
             .cursor_pointer()
             .bg(rgb(t.text))
             .text_color(rgb(t.bg))
             .font_weight(FontWeight::SEMIBOLD)
-            .hover(|s| s.bg(rgb(crate::theme::mix(t.text, t.bg, 0.14))))
+            .hover(|s| s.bg(t.main_hover()))
     }
 
     /// `scrollbar-width: thin` in the strong rule color, on no track. Put it

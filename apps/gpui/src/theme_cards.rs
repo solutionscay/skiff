@@ -7,15 +7,18 @@ use std::{path::PathBuf, sync::Arc};
 
 use gpui::{
     BoxShadow, Context, Div, FontWeight, Image, ImageFormat, InteractiveElement, ParentElement,
-    PathPromptOptions, SharedString, Styled, base::Button, div, img, point,
-    prelude::FluentBuilder, px, rgb,
+    PathPromptOptions, SharedString, Styled,
+    base::{Button, Radio},
+    div, img, point,
+    prelude::FluentBuilder,
+    px, rgb,
 };
 use skiff_core::theme::{ColorFamily, TerminalTheme};
 
 use crate::i18n::{tn, tr};
 use crate::{
     Workspace,
-    theme::{Tokens, hex, mix},
+    theme::{BODY_SIZE, CONTROL_RADIUS, LABEL_SIZE, SMALL_RADIUS, Tokens, hex, mix},
 };
 
 /// The least width of a theme card.
@@ -318,7 +321,7 @@ pub fn card_face(c: &Card, label: &str, badge: &str, on: bool, place: Place, t: 
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(px(13.))
+                .text_size(px(BODY_SIZE))
                 .when(on, |d| d.text_color(rgb(t.text)))
                 .child(label.to_owned()),
         )
@@ -327,7 +330,7 @@ pub fn card_face(c: &Card, label: &str, badge: &str, on: bool, place: Place, t: 
                 .flex_none()
                 .px(px(6.))
                 .py(px(1.))
-                .rounded(px(4.))
+                .rounded(px(SMALL_RADIUS))
                 .border_1()
                 .border_color(rgb(t.rule_strong))
                 .text_size(px(10.))
@@ -379,10 +382,20 @@ pub fn card_face(c: &Card, label: &str, badge: &str, on: bool, place: Place, t: 
 
 /// `.tc-mode` and `.tc-swatch.all`: a quiet word button of the filter. The
 /// fill is `height` px high inside the button's full click area.
-pub fn word_button(b: Button, id: &str, word: &str, on: bool, pad: f32, height: f32, t: Tokens) -> Button {
+pub fn filter_word<E: Styled + InteractiveElement + ParentElement>(
+    b: E,
+    id: &str,
+    word: &str,
+    on: bool,
+    pad: f32,
+    height: f32,
+    t: Tokens,
+) -> E {
     let group = SharedString::from(format!("tc-word:{id}:hover"));
-    b.selected(on)
-        .group(group.clone())
+    b.group(group.clone())
+        .flex()
+        .items_center()
+        .justify_center()
         .h_full()
         .flex_none()
         .px(px(2.))
@@ -394,8 +407,8 @@ pub fn word_button(b: Button, id: &str, word: &str, on: bool, pad: f32, height: 
                 .items_center()
                 .justify_center()
                 .px(px(pad))
-                .rounded(px(6.))
-                .text_size(px(12.))
+                .rounded(px(CONTROL_RADIUS))
+                .text_size(px(LABEL_SIZE))
                 .whitespace_nowrap()
                 .text_color(rgb(if on { t.text } else { t.text_3 }))
                 .when(on, |d| d.bg(t.btn_fill()))
@@ -405,12 +418,12 @@ pub fn word_button(b: Button, id: &str, word: &str, on: bool, pad: f32, height: 
 }
 
 /// `.tc-swatch`: the swatch of one color family. Selected: a ring inside it.
-pub fn swatch_button(b: Button, family: &'static str, color: u32, on: bool, t: Tokens) -> Button {
+pub fn swatch_radio(b: Radio, family: &'static str, color: u32, on: bool, t: Tokens) -> Radio {
     b.accessibility_label(family_name(family))
-        .selected(on)
+        .checked(on)
         .size(px(20.))
         .flex_none()
-        .rounded(px(4.))
+        .rounded(px(SMALL_RADIUS))
         .bg(rgb(color))
         .border_1()
         .border_color(rgb(if on { t.text } else { color }))
@@ -460,7 +473,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(6.))
+                    .rounded(px(CONTROL_RADIUS))
                     .group_hover(group, |s| s.bg(t.btn_fill()))
                     .child(img(image).size(px(16.))),
             )

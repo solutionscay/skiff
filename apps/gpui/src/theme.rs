@@ -3,10 +3,15 @@
 //! text steps back, and the states take the theme's blue, yellow and red.
 use std::collections::BTreeMap;
 
+use gpui::{
+    App, Hsla,
+    base::{SemanticThemeTokens, ShadowTokens, Theme, ThemeAppearance},
+    px, rgb,
+};
 use skiff_core::theme::{DEFAULT_THEME, TerminalTheme};
 
 /// The roles of `styles/tokens.css`, as 0xRRGGBB.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Tokens {
     pub bg: u32,
     pub bg_deep: u32,
@@ -41,7 +46,118 @@ pub struct Tokens {
     pub glass: Option<[u32; 3]>,
 }
 
+pub const SMALL_RADIUS: f32 = 4.;
+pub const CONTROL_RADIUS: f32 = 6.;
+pub const BODY_SIZE: f32 = 13.;
+pub const LABEL_SIZE: f32 = 12.;
+
+struct InstalledTheme(Tokens);
+impl gpui::Global for InstalledTheme {}
+
 impl Tokens {
+    /// Install only the app palette. Scoped controls use the same roles on their own tokens.
+    pub fn install(&self, cx: &mut App) {
+        if cx
+            .try_global::<InstalledTheme>()
+            .is_some_and(|old| old.0 == *self)
+        {
+            return;
+        }
+        let theme = Theme::global_mut(cx);
+        theme.appearance = if self.light {
+            ThemeAppearance::Light
+        } else {
+            ThemeAppearance::Dark
+        };
+        theme.tokens = self.semantic_tokens();
+        cx.set_global(InstalledTheme(*self));
+    }
+
+    fn semantic_tokens(&self) -> SemanticThemeTokens {
+        let mut tokens = SemanticThemeTokens::default();
+        let c = &mut tokens.colors;
+        c.background = rgb(self.bg).into();
+        c.foreground = rgb(self.text).into();
+        c.surface = rgb(self.bg_panel).into();
+        c.surface_foreground = c.foreground;
+        c.primary = c.foreground;
+        c.primary_foreground = c.background;
+        c.secondary = self.btn_fill();
+        c.secondary_foreground = c.foreground;
+        c.muted = rgb(self.bg_raised).into();
+        c.muted_foreground = rgb(self.text_3).into();
+        c.accent = rgb(self.working).into();
+        c.accent_foreground = rgb(
+            if contrast(self.working, 0) > contrast(self.working, 0xffffff) {
+                0
+            } else {
+                0xffffff
+            },
+        )
+        .into();
+        c.destructive = rgb(self.danger).into();
+        c.destructive_foreground = rgb(self.danger_text).into();
+        c.border = rgb(self.rule).into();
+        c.input = rgb(self.bg_deep).into();
+        c.ring = rgb(self.text_3).into();
+        c.selection = self.input_selection();
+        tokens.shadow = ShadowTokens::elevations(Hsla {
+            a: 0.18,
+            ..self.scrim()
+        });
+        tokens.radius.sm = px(SMALL_RADIUS);
+        tokens.radius.md = px(CONTROL_RADIUS);
+        let ty = &mut tokens.typography;
+        ty.sans = "Inter".into();
+        ty.mono = "JetBrains Mono".into();
+        for (style, size) in [
+            (&mut ty.xs, 11.),
+            (&mut ty.sm, LABEL_SIZE),
+            (&mut ty.md, BODY_SIZE),
+            (&mut ty.lg, 16.),
+            (&mut ty.xl, 20.),
+            (&mut ty.mono_md, BODY_SIZE),
+        ] {
+            style.size = px(size);
+            style.line_height = px(size * 1.5);
+        }
+        tokens
+    }
+
+    pub fn input_selection(&self) -> Hsla {
+        Hsla {
+            a: 0.35,
+            ..Hsla::from(rgb(self.working))
+        }
+    }
+
+    pub fn btn_press(&self) -> Hsla {
+        Hsla {
+            a: 0.14,
+            ..Hsla::from(rgb(self.text))
+        }
+    }
+
+    pub fn main_hover(&self) -> Hsla {
+        rgb(mix(self.text, self.bg, 0.14)).into()
+    }
+
+    pub fn checked_fill(&self) -> Hsla {
+        Hsla {
+            a: 0.25,
+            ..Hsla::from(rgb(self.text))
+        }
+    }
+
+    pub fn watch_ink(&self) -> u32 {
+        self.ink(0x3fd0b4)
+    }
+
+    pub fn group_ink_at(&self, index: usize) -> u32 {
+        const COLORS: [u32; 6] = [0x9ec1ff, 0xf28fd0, 0x7ee0cb, 0xe0c07e, 0xff9e7a, 0xc3e88d];
+        self.ink(COLORS[index % COLORS.len()])
+    }
+
     /// `--hover` and `--press`: one faint step over an item.
     pub fn hover(&self) -> gpui::Hsla {
         overlay(self.light, 0.05)

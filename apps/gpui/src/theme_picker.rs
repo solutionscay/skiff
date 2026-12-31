@@ -11,10 +11,10 @@ use crate::i18n;
 use std::cell::RefCell;
 
 use gpui::{
-    AnyElement, App, BoxShadow, ClickEvent, Context, Entity, FocusHandle, FontWeight,
+    AnyElement, App, Axis, BoxShadow, ClickEvent, Context, Entity, FocusHandle, FontWeight,
     InteractiveElement, IntoElement, Modifiers, MouseButton, ParentElement, RenderOnce,
     SharedString, StatefulInteractiveElement, Styled, TextRun, Window,
-    base::{Button, Dialog, DialogBackdrop, DialogPopup, DialogTitle},
+    base::{Button, Dialog, DialogBackdrop, DialogPopup, DialogTitle, Radio, RadioGroup, Toggle},
     div, font, point,
     prelude::FluentBuilder,
     px, rgb,
@@ -25,7 +25,7 @@ use crate::{
     Workspace,
     inputs::Look,
     prompt::{HOST, scroll, scrolled, stop, stop_with_keys},
-    theme::Tokens,
+    theme::{CONTROL_RADIUS, Tokens},
     theme_cards::{
         self, CARD_MIN, Card, FAMILIES, ICON_FOLDER, ICON_IMPORT, MODES, Place, card_of,
     },
@@ -348,16 +348,26 @@ impl Workspace {
         } else if let Some(id) = name.strip_prefix(CARD) {
             let id = (!id.is_empty()).then(|| id.to_owned());
             self.theme_pick_choose(id, window, cx);
-        } else if let Some(word) = name.strip_prefix(MODE) {
-            let word = MODES.into_iter().find(|m| *m == word);
-            FILTERS.with_borrow_mut(|f| f.mode = if f.mode == word { None } else { word });
-        } else if let Some(family) = name.strip_prefix(SWATCH) {
-            let family = FAMILIES.into_iter().map(|f| f.0).find(|f| *f == family);
-            FILTERS.with_borrow_mut(|f| f.family = family);
+        } else if name.starts_with(MODE) || name.starts_with(SWATCH) {
+            self.pick_filter(&name);
         } else if name == IMPORT {
             self.theme_pick_import(cx);
         } else if name == FOLDER {
             self.theme_pick_folder(cx);
+        }
+    }
+
+    fn pick_filter(&mut self, name: &str) {
+        FILTERS.with_borrow_mut(|f| {
+            if let Some(word) = name.strip_prefix(MODE) {
+                let word = MODES.into_iter().find(|m| *m == word);
+                f.mode = if f.mode == word { None } else { word };
+            } else if let Some(family) = name.strip_prefix(SWATCH) {
+                f.family = FAMILIES.into_iter().map(|f| f.0).find(|f| *f == family);
+            }
+        });
+        if let Some(p) = &mut self.theme_pick {
+            p.status = None;
         }
     }
 
@@ -468,13 +478,11 @@ impl Workspace {
 
     /// A control of the filter in the dialog: it shows a 1px line when it
     /// has the keys after keyboard use.
-    fn pick_stop(&self, id: impl Into<SharedString>, cx: &Context<Self>) -> Button {
+    fn pick_stop<E: Styled + StatefulInteractiveElement>(&self, control: E) -> E {
         let t = self.tokens;
-        let id: SharedString = id.into();
-        Button::new(id.clone())
-            .track_focus(&stop(&id, cx))
+        control
             .cursor_pointer()
-            .rounded(px(6.))
+            .rounded(px(CONTROL_RADIUS))
             .border_1()
             .border_color(gpui::transparent_black())
             .focus_visible(move |s| s.border_color(rgb(t.text_3)))
@@ -487,7 +495,7 @@ impl Workspace {
         let (family, mode) = FILTERS.with_borrow(|f| (f.family, f.mode));
         let look = Look {
             mono: false,
-            size: 13.,
+            size: crate::theme::BODY_SIZE,
             medium: false,
         };
         let search = self
@@ -496,50 +504,67 @@ impl Workspace {
             .flex_1()
             .min_w(px(240.))
             .child(self.input_el(FIELD, look, t.text, i18n::tr("theme.search"), window, cx));
-        fn filter(
-            cx: &Context<Workspace>,
-            set: fn(&mut Filters, Option<&'static str>),
-            to: Option<&'static str>,
-        ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
-            cx.listener(move |this, _: &ClickEvent, _, cx| {
-                FILTERS.with_borrow_mut(|f| set(f, to));
-                if let Some(p) = &mut this.theme_pick {
-                    p.status = None;
-                }
+        let filter = |name: String| {
+            let press = cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.pick_filter(&name);
                 cx.notify();
-            })
-        }
+            });
+            move |_: bool, event: &ClickEvent, window: &mut Window, cx: &mut App| {
+                press(event, window, cx)
+            }
+        };
         // A second click on the pressed word clears the filter.
         let modes = MODES.map(|word| {
             let on = mode == Some(word);
-            let b = self.pick_stop(format!("{MODE}{word}"), cx);
+            let name = format!("{MODE}{word}");
             let label = i18n::tr(match word {
                 "Light" => "theme.light",
                 "Soft" => "theme.soft",
                 _ => "theme.dark",
             });
-            theme_cards::word_button(b, word, label, on, 8., 28., t)
+            let b = self
+                .pick_stop(Toggle::new(SharedString::from(name.clone())))
+                .track_focus(&stop(&name, cx))
+                .accessibility_label(label)
+                .pressed(on)
+                .on_change(filter(name));
+            theme_cards::filter_word(b, word, label, on, 8., 28., t)
                 .px(px(1.))
                 .w(px(word_width(window, label) + 20.))
-                .on_click(filter(cx, |f, to| f.mode = to, (!on).then_some(word)))
         });
         // One swatch for each color family in the list. All clears the filter.
-        let all = self.pick_stop(format!("{SWATCH}all"), cx);
+        let radio = |family: &str| {
+            let name = format!("{SWATCH}{family}");
+            Radio::new(SharedString::from(name.clone()))
+                .track_focus(&stop(&name, cx))
+                .on_change(filter(name))
+        };
+        let all = self
+            .pick_stop(radio("all"))
+            .line_height(gpui::relative(1.))
+            .checked(family.is_none())
+            .accessibility_label(i18n::tr("theme.all"));
         let mut swatches = vec![
-            theme_cards::word_button(all, "all", i18n::tr("theme.all"), family.is_none(), 4., 20., t)
-                .h(px(20.))
-                .px(px(1.))
-                .w(px(word_width(window, i18n::tr("theme.all")) + 12.))
-                .on_click(filter(cx, |f, to| f.family = to, None))
-                .into_any_element(),
+            theme_cards::filter_word(
+                all,
+                "all",
+                i18n::tr("theme.all"),
+                family.is_none(),
+                4.,
+                20.,
+                t,
+            )
+            .h(px(20.))
+            .px(px(1.))
+            .w(px(word_width(window, i18n::tr("theme.all")) + 12.))
+            .into_any_element(),
         ];
         for (name, color) in FAMILIES {
             if !p.cards.iter().any(|c| c.family == name) {
                 continue;
             }
             let on = family == Some(name);
-            let b = Button::new(SharedString::from(format!("{SWATCH}{name}")))
-                .track_focus(&stop(&format!("{SWATCH}{name}"), cx))
+            let b = radio(name)
                 .cursor_pointer()
                 // Focused: a ring outside the swatch.
                 .focus_visible(move |mut s| {
@@ -561,19 +586,20 @@ impl Workspace {
                     ]);
                     s
                 });
-            swatches.push(
-                theme_cards::swatch_button(b, name, color, on, t)
-                    .on_click(filter(cx, |f, to| f.family = to, Some(name)))
-                    .into_any_element(),
-            );
+            swatches.push(theme_cards::swatch_radio(b, name, color, on, t).into_any_element());
         }
         let import = self
-            .tool_button(self.pick_stop(IMPORT, cx), IMPORT, i18n::tr("theme.import"), ICON_IMPORT)
+            .tool_button(
+                self.pick_stop(Button::new(IMPORT).track_focus(&stop(IMPORT, cx))),
+                IMPORT,
+                i18n::tr("theme.import"),
+                ICON_IMPORT,
+            )
             .h(px(40.))
             .on_click(cx.listener(|this, _, _, cx| this.theme_pick_import(cx)));
         let folder = self
             .tool_button(
-                self.pick_stop(FOLDER, cx),
+                self.pick_stop(Button::new(FOLDER).track_focus(&stop(FOLDER, cx))),
                 FOLDER,
                 i18n::tr("theme.openFolder"),
                 ICON_FOLDER,
@@ -592,7 +618,8 @@ impl Workspace {
             .child(search)
             .child(div().h(px(40.)).flex_none().flex().children(modes))
             .child(
-                div()
+                RadioGroup::new("tc-dialog-families")
+                    .axis(Axis::Horizontal)
                     .min_h(px(40.))
                     .max_w_full()
                     .flex_none()
@@ -620,18 +647,33 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// `.tc-card` in the dialog: a card is a button. A press applies its theme and closes.
-    fn pick_card(&self, s: &Shown, on: bool, window: &Window, cx: &Context<Self>) -> AnyElement {
+    /// `.tc-card` in the dialog: focus moves independently of the applied theme.
+    fn pick_card(
+        &self,
+        s: &Shown,
+        on: bool,
+        position: (usize, usize),
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let t = self.tokens;
         let name = s.stop_name();
         let handle = stop(&name, cx);
         let ring = self.kbd && handle.is_focused(window);
         let id = s.id.map(str::to_owned);
         let group = SharedString::from(format!("{name}:hover"));
-        Button::new(SharedString::from(name))
+        let confirm = cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.theme_pick_choose(id.clone(), window, cx);
+            cx.notify();
+        });
+        crate::controls::dialog_radio(name.into(), on, confirm)
+            .set_position(position.0, position.1)
+            .flex()
+            .items_center()
+            .justify_center()
+            .line_height(gpui::relative(1.))
             .track_focus(&handle)
             .accessibility_label(s.label.to_owned())
-            .selected(on)
             .cursor_pointer()
             .group(group.clone())
             .flex_1()
@@ -646,10 +688,6 @@ impl Workspace {
                 Place::Dialog { ring },
                 t,
             ))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.theme_pick_choose(id.clone(), window, cx);
-                cx.notify();
-            }))
             .into_any_element()
     }
 
@@ -736,7 +774,16 @@ impl Workspace {
         for (i, line) in shown.chunks(cols).enumerate() {
             let mut cells: Vec<AnyElement> = line
                 .iter()
-                .map(|s| self.pick_card(s, s.id == p.active.as_deref(), window, cx))
+                .enumerate()
+                .map(|(col, s)| {
+                    self.pick_card(
+                        s,
+                        s.id == p.active.as_deref(),
+                        (i * cols + col + 1, shown.len()),
+                        window,
+                        cx,
+                    )
+                })
                 .collect();
             // A short last line keeps the width of its cards.
             for _ in line.len()..cols {
