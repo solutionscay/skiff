@@ -342,7 +342,7 @@ impl Workspace {
                 "End session…",
                 Some("k"),
                 Act::Key("k"),
-                s.is_some() || !self.tree_selection.ids.is_empty(),
+                s.is_some() || !self.tree_selection.is_empty(),
             ),
             cmd(
                 "View",
@@ -419,6 +419,8 @@ impl Workspace {
                 if let Entry::Item(i) = e {
                     let id = if matches!(i.act, Act::Ungroup(_)) {
                         "group.ungroup"
+                    } else if crate::tree_selection::empty_layout(g) {
+                        "gpui.removeGroup"
                     } else {
                         "group.killAll"
                     };

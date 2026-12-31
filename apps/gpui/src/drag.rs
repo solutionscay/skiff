@@ -712,13 +712,16 @@ impl Workspace {
         session: &skiff_core::session::SessionInfo,
         from_tree: bool,
     ) -> Stateful<Div> {
-        if !self.drag_allowed() {
+        if !self.drag_allowed()
+            || (from_tree && self.tree_selection.has_empty_groups()
+                && self.tree_selection.contains(&session.id))
+        {
             return row;
         }
 
         let id = &session.id;
         let ids = if from_tree && self.multi_row(id) {
-            self.tree_selection.ids.clone()
+            self.tree_selection.session_ids().to_vec()
         } else {
             vec![id.to_owned()]
         };
@@ -1176,7 +1179,7 @@ impl Hover {
 impl Workspace {
     /// A row drag changes the layout without taking the keys from the row.
     pub(crate) fn drop_focus(&mut self, group: Option<String>, id: String, cursor: Option<String>) {
-        if self.current != cursor || self.find(&id).is_none() || !self.tree_selection.ids.is_empty() {
+        if self.current != cursor || self.find(&id).is_none() || !self.tree_selection.is_empty() {
             return;
         }
         if let Some(gid) = &group

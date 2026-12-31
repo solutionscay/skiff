@@ -694,21 +694,29 @@ impl Workspace {
         self.open_ctx(title.to_owned(), entries, at, self.project_color(None));
     }
 
-    /// `groupCloseEntries`: Ungroup, and Kill all sessions… while it has one.
+    /// Empty layouts have a single removal action. Ungroup keeps sessions running.
     fn group_close_items(&self, g: &Group) -> Vec<Entry> {
-        let mut out = vec![Entry::Item(item(
-            "code-ungroup",
-            i18n::tr("menu.ungroup"),
-            Some("w"),
-            Act::Ungroup(g.id.clone()),
-        ))];
+        let mut out = Vec::new();
+        if !crate::tree_selection::empty_layout(g) {
+            out.push(Entry::Item(item(
+                "code-ungroup",
+                i18n::tr("menu.ungroup"),
+                Some("w"),
+                Act::Ungroup(g.id.clone()),
+            )));
+        }
         if let Some(batch) = self.group_batch(&g.id) {
+            let (icon, label) = if batch.empty_only() {
+                ("tools-trash-2", "gpui.removeGroup")
+            } else {
+                ("indicators-square-stop", "menu.killGroup")
+            };
             out.push(Entry::Item(Item {
-                disabled: !self.end_allowed(),
+                disabled: !self.end_allowed(&batch),
                 danger: true,
                 ..item(
-                    "indicators-square-stop",
-                    i18n::tr("menu.killGroup"),
+                    icon,
+                    i18n::tr(label),
                     Some("k"),
                     Act::Selection(crate::tree_selection::Action::AskEnd, Box::new(batch)),
                 )
@@ -752,7 +760,9 @@ impl Workspace {
             Some("r"),
             Act::RenameGroup(g.id.clone()),
         )));
-        entries.push(self.group_theme_item(&g.id));
+        if filled > 0 {
+            entries.push(self.group_theme_item(&g.id));
+        }
         entries.extend(self.group_close_items(&g));
         let pc = self.project_color(None);
         self.open_ctx(i18n::arg("menu.group", "name", &g.name), entries, at, pc);
@@ -783,6 +793,9 @@ impl Workspace {
             let Some(g) = self.connection.groups.iter().find(|g| g.id == gid).cloned() else {
                 return;
             };
+            if crate::tree_selection::empty_layout(&g) {
+                return self.ask_end_group(gid);
+            }
             let entries = self.group_close_items(&g);
             let pc = self.project_color(None);
             return self.open_ctx(i18n::arg("menu.group", "name", &g.name), entries, at, pc);
@@ -842,6 +855,9 @@ impl Workspace {
 
     /// The session a key acts on: the highlighted session row, else the focused pane.
     fn key_session(&self) -> Option<String> {
+        if self.tree_selection.has_empty_groups() && self.tree_selection.session_ids().is_empty() {
+            return None;
+        }
         self.current
             .as_deref()
             .and_then(|c| c.strip_prefix("session:"))
@@ -1050,7 +1066,11 @@ impl Workspace {
         if let Some(gid) = current.as_deref().and_then(|row| row.strip_prefix("group:"))
             && (self.keys == Keys::Tree || self.group.as_deref() == Some(gid))
         {
-            self.ungroup(gid);
+            if self.connection.groups.iter().any(|g| g.id == gid && crate::tree_selection::empty_layout(g)) {
+                self.ask_end_group(gid);
+            } else {
+                self.ungroup(gid);
+            }
         } else if self.keys == Keys::Tree {
             if let Some(id) = current.as_deref().and_then(|row| row.strip_prefix("session:")) {
                 self.detach_row(id);
@@ -1107,7 +1127,7 @@ impl Workspace {
 
     /// End the explicit Tree selection first, else the highlighted row.
     pub fn end_key(&mut self) {
-        if !self.skippers_view && !self.tree_selection.ids.is_empty() {
+        if !self.skippers_view && !self.tree_selection.is_empty() {
             return self.delete_selection();
         }
         let group = self

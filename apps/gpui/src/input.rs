@@ -1081,7 +1081,7 @@ impl Workspace {
     /// Any other row takes the keys, and the panes stay.
     fn land_on(&mut self, key: &str) {
         self.kbd = true;
-        if !self.tree_selection.ids.is_empty() && !self.skippers_view {
+        if !self.tree_selection.is_empty() && !self.skippers_view {
             self.current = Some(key.to_owned());
             self.keys = Keys::Tree;
             self.tree_selection.reveal.set(true);
@@ -1091,7 +1091,12 @@ impl Workspace {
             self.show_session(&id.to_owned());
             self.keys = Keys::Terminal;
         } else if let Some(gid) = key.strip_prefix("group:") {
-            self.show_group(&gid.to_owned());
+            self.show_group(gid);
+            // Roving over an empty group keeps Tree shortcuts available.
+            // Enter opens the slot picker.
+            if matches!(self.keys, Keys::Slot(_)) {
+                self.keys = Keys::Tree;
+            }
         } else {
             if let Some(name) = key.strip_prefix("project:") {
                 self.selected_project = Some(name.to_owned());

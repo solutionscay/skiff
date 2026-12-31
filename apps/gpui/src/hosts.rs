@@ -1072,6 +1072,9 @@ impl Workspace {
                                 check_idle = true;
                                 redraw = !v.hosts.background || !v.background_noop(&event);
                             }
+                            if let Update::Groups(groups) = &event {
+                                v.tree_selection.groups_changed(groups);
+                            }
                             v.apply(event, cx);
                             remaining = remaining.saturating_sub(bytes);
                             if v.hosts.down || remaining == 0 {

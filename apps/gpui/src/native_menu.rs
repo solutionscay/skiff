@@ -309,6 +309,9 @@ impl Workspace {
         let groups = can(Capability::session_groups());
         for cmd in commands {
             cmd.on &= match cmd.id {
+                "cmd.endSession" if self.tree_selection.has_empty_groups() => {
+                    groups && (self.tree_selection.session_ids().is_empty() || lifecycle)
+                }
                 "cmd.newSession" | "cmd.rename" | "cmd.sessionTheme" | "cmd.endSession"
                 | "group.killAll" => lifecycle,
                 "cmd.splitRight" | "cmd.splitDown" => opens(Capability::session_lifecycle()),
@@ -334,7 +337,7 @@ impl Workspace {
                     cmd.label = crate::i18n::fill(tr(key), &[("name", &self.main_name)]);
                     continue;
                 }
-                "cmd.endSession" if !self.tree_selection.ids.is_empty() => "gpui.endSelected",
+                "cmd.endSession" if !self.tree_selection.is_empty() => self.tree_selection.action_key(),
                 "cmd.showTree" if !self.skippers_view => "cmd.showSkippers",
                 "cmd.showLedger" if !self.ledger.folded => "cmd.hideLedger",
                 "cmd.focusMode" if self.focus_mode => "cmd.leaveFocusMode",

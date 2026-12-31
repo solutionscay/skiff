@@ -17,14 +17,44 @@ use crate::{
 
 const MAX_PANES: usize = 4;
 
+// Only real placeholders are empty. A missing screen may still be a live
+// session on the Host, so it must never qualify a layout for deletion.
+pub(crate) fn empty_layout(group: &Group) -> bool {
+    group.layout.sessions().iter().all(|id| is_slot(id))
+}
+
+#[derive(Clone, Default)]
+struct Picks {
+    ids: Vec<String>,
+    empty: Vec<Group>,
+}
+
+impl Picks {
+    fn is_empty(&self) -> bool {
+        self.ids.is_empty() && self.empty.is_empty()
+    }
+
+    fn add(&mut self, other: Picks) {
+        for id in other.ids {
+            if !self.ids.contains(&id) {
+                self.ids.push(id);
+            }
+        }
+        for group in other.empty {
+            if !self.empty.iter().any(|g| g.id == group.id) {
+                self.empty.push(group);
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Selection {
-    pub(crate) ids: Vec<String>,
+    picks: Picks,
     anchor: Option<String>,
-    // A group anchor captures only the members present at the gesture.
-    anchor_ids: Vec<String>,
-    // Picks made before the current Shift gesture survive its reversal.
-    base: Option<Vec<String>>,
+    // Freeze both kinds of target at the start of a gesture.
+    anchor_picks: Picks,
+    base: Option<Picks>,
     /// The current project row anchors its keyboard menus.
     pub project_menu_at: std::rc::Rc<std::cell::Cell<Option<Point<Pixels>>>>,
     /// Top right of each visible worktree row, or its project row for a bare worktree.
@@ -35,15 +65,32 @@ pub struct Selection {
 }
 
 impl Selection {
+    pub fn is_empty(&self) -> bool {
+        self.picks.is_empty()
+    }
+
+    pub fn has_empty_groups(&self) -> bool {
+        !self.picks.empty.is_empty()
+    }
+
+    pub fn action_key(&self) -> &'static str {
+        action_key(self.has_empty_groups(), !self.picks.ids.is_empty())
+    }
+
+    pub fn session_ids(&self) -> &[String] {
+        &self.picks.ids
+    }
+
     pub fn contains(&self, id: &str) -> bool {
-        self.ids.iter().any(|s| s == id)
+        self.picks.ids.iter().any(|s| s == id)
     }
 
     pub fn remove(&mut self, id: &str) {
-        self.ids.retain(|s| s != id);
-        self.anchor_ids.retain(|s| s != id);
-        if let Some(base) = &mut self.base {
-            base.retain(|s| s != id);
+        for picks in [&mut self.picks, &mut self.anchor_picks]
+            .into_iter()
+            .chain(&mut self.base)
+        {
+            picks.ids.retain(|s| s != id);
         }
         if self
             .anchor
@@ -55,48 +102,54 @@ impl Selection {
         }
     }
 
-    fn toggle(&mut self, key: &str, ids: Vec<String>) {
+    // Group updates also retire successful removals. Never turn a saved
+    // empty layout into a pick of the sessions that later fill it.
+    pub fn groups_changed(&mut self, groups: &[Group]) {
+        for picks in [&mut self.picks, &mut self.anchor_picks]
+            .into_iter()
+            .chain(&mut self.base)
+        {
+            picks.empty.retain(|g| groups.contains(g));
+        }
+    }
+
+    fn toggle(&mut self, key: &str, picks: Picks) {
         self.anchor = Some(key.to_owned());
-        self.anchor_ids = ids.clone();
+        self.anchor_picks = picks.clone();
         self.base = None;
-        if ids.iter().all(|id| self.contains(id)) {
-            self.ids.retain(|id| !ids.contains(id));
+        if picks.ids.iter().all(|id| self.contains(id))
+            && picks.empty.iter().all(|g| self.picks.empty.contains(g))
+        {
+            self.picks.ids.retain(|id| !picks.ids.contains(id));
+            self.picks.empty.retain(|g| !picks.empty.contains(g));
         } else {
-            self.add(ids);
+            self.picks.add(picks);
         }
         self.reveal.set(true);
     }
 
-    fn extend(&mut self, anchor: &str, ids: Vec<String>, keyboard: bool) {
+    fn extend(&mut self, anchor: &str, picks: Picks, keyboard: bool) {
         if !keyboard || self.anchor.as_deref() != Some(anchor) {
             self.base = None;
         }
-        self.ids = self.base.get_or_insert_with(|| self.ids.clone()).clone();
+        self.picks = self.base.get_or_insert_with(|| self.picks.clone()).clone();
         self.anchor = Some(anchor.to_owned());
-        self.add(ids);
+        self.picks.add(picks);
         self.reveal.set(true);
-    }
-
-    fn add(&mut self, ids: Vec<String>) {
-        for id in ids {
-            if !self.ids.contains(&id) {
-                self.ids.push(id);
-            }
-        }
     }
 }
 
-// A group between the endpoints contributes only its visible pane rows.
-fn range_ids(
-    rows: &[String],
-    from: usize,
-    to: usize,
-    members: impl Fn(&str) -> Vec<String>,
-) -> Vec<String> {
-    (from.min(to)..=from.max(to))
-        .filter(|&i| i == from || i == to || rows[i].starts_with("session:"))
-        .flat_map(|i| members(&rows[i]))
-        .collect()
+// Empty groups are leaf rows. A populated header contributes its hidden
+// members only at an endpoint, never while crossing the header.
+fn range_picks(rows: &[String], from: usize, to: usize, members: impl Fn(&str) -> Picks) -> Picks {
+    let mut result = Picks::default();
+    for i in from.min(to)..=from.max(to) {
+        let picks = members(&rows[i]);
+        if i == from || i == to || rows[i].starts_with("session:") || !picks.empty.is_empty() {
+            result.add(picks);
+        }
+    }
+    result
 }
 
 impl Workspace {
@@ -147,8 +200,11 @@ impl Workspace {
     }
 
     pub fn group_mark(&self, gid: &str) -> Option<bool> {
-        if self.tree_selection.ids.is_empty() {
+        if self.tree_selection.is_empty() {
             return None;
+        }
+        if self.tree_selection.picks.empty.iter().any(|g| g.id == gid) {
+            return Some(true);
         }
         let members = self.members(gid);
         let picked = members
@@ -158,17 +214,26 @@ impl Workspace {
         (picked > 0).then_some(picked == members.len())
     }
 
-    fn row_ids(&self, key: &str) -> Vec<String> {
+    fn row_picks(&self, key: &str) -> Picks {
+        let mut picks = Picks::default();
         if let Some(id) = key.strip_prefix("session:")
             && !is_slot(id)
             && self.find(id).is_some()
         {
-            vec![id.to_owned()]
+            picks.ids.push(id.to_owned());
         } else if let Some(gid) = key.strip_prefix("group:") {
-            self.members(gid)
-        } else {
-            Vec::new()
+            if let Some(group) = self
+                .connection
+                .groups
+                .iter()
+                .find(|g| g.id == gid && empty_layout(g))
+            {
+                picks.empty.push(group.clone());
+            } else {
+                picks.ids = self.members(gid);
+            }
         }
+        picks
     }
 
     pub fn pick_click(&mut self, key: String, m: Modifiers) -> bool {
@@ -183,11 +248,11 @@ impl Workspace {
     }
 
     fn toggle_rows(&mut self, key: String) {
-        let ids = self.row_ids(&key);
-        if ids.is_empty() {
+        let picks = self.row_picks(&key);
+        if picks.is_empty() {
             return;
         }
-        self.tree_selection.toggle(&key, ids);
+        self.tree_selection.toggle(&key, picks);
         self.current = Some(key);
         self.keys = Keys::Tree;
     }
@@ -196,7 +261,9 @@ impl Workspace {
         let mut rows = Vec::new();
         let mut seen = std::collections::HashSet::new();
         for (route, key) in &self.hosts.navigation {
-            if *route == self.hosts.generation && !self.row_ids(key).is_empty() && seen.insert(key)
+            if *route == self.hosts.generation
+                && !self.row_picks(key).is_empty()
+                && seen.insert(key)
             {
                 rows.push(key.clone());
             }
@@ -223,18 +290,24 @@ impl Workspace {
             .or_else(|| start.and_then(index))
             .unwrap_or(at);
         if self.tree_selection.anchor.as_ref() != Some(&rows[from]) {
-            self.tree_selection.anchor_ids = self.row_ids(&rows[from]);
+            self.tree_selection.anchor_picks = self.row_picks(&rows[from]);
         }
-        let ids = range_ids(&rows, from, to, |k| {
+        let picks = range_picks(&rows, from, to, |k| {
             if k == rows[from] {
-                let mut ids = self.row_ids(k);
-                ids.retain(|id| self.tree_selection.anchor_ids.contains(id));
-                ids
+                let mut picks = self.row_picks(k);
+                picks
+                    .ids
+                    .retain(|id| self.tree_selection.anchor_picks.ids.contains(id));
+                picks
+                    .empty
+                    .retain(|g| self.tree_selection.anchor_picks.empty.contains(g));
+                picks
             } else {
-                self.row_ids(k)
+                self.row_picks(k)
             }
         });
-        self.tree_selection.extend(&rows[from], ids, step.is_some());
+        self.tree_selection
+            .extend(&rows[from], picks, step.is_some());
         self.current = Some(rows[to].clone());
         self.keys = Keys::Tree;
     }
@@ -245,15 +318,18 @@ impl Workspace {
         }
         if shift && key == "space" {
             self.toggle_rows(row.to_owned());
-        } else if shift && matches!(key, "up" | "down") && !self.row_ids(row).is_empty() {
+        } else if shift && matches!(key, "up" | "down") && !self.row_picks(row).is_empty() {
             self.select_range(row, Some(if key == "up" { -1 } else { 1 }));
         } else if key == "escape"
-            && (self.tree_selection.anchor.is_some() || !self.tree_selection.ids.is_empty())
+            && (self.tree_selection.anchor.is_some() || !self.tree_selection.is_empty())
         {
             self.tree_selection = Selection::default();
-        } else if matches!(key, "delete" | "backspace") && !self.tree_selection.ids.is_empty() {
+        } else if matches!(key, "delete" | "backspace") && !self.tree_selection.is_empty() {
             self.delete_selection();
-        } else if !shift && key == "enter" && self.tree_selection.ids.len() >= 2 {
+        } else if !shift && key == "enter" && self.tree_selection.has_empty_groups() {
+            // A mixed selection has no grouping operation.
+            return true;
+        } else if !shift && key == "enter" && self.tree_selection.session_ids().len() >= 2 {
             if let Some(batch) = self.selection_batch() {
                 self.run_selection(Action::Group, batch);
             }
@@ -264,7 +340,7 @@ impl Workspace {
     }
 
     pub fn resume_session_row(&mut self) {
-        if self.tree_selection.ids.is_empty()
+        if self.tree_selection.is_empty()
             && self
                 .current
                 .as_deref()
@@ -351,6 +427,7 @@ pub struct Batch {
     route: u64,
     targets: Vec<Target>,
     groups: Vec<Group>,
+    empty: Vec<Group>,
     // A row menu outside the selection acts only on that group.
     group_row: Option<String>,
     preview: Option<Preview>,
@@ -371,13 +448,42 @@ struct Plan {
     status: String,
 }
 
+fn action_key(empty_groups: bool, sessions: bool) -> &'static str {
+    match (empty_groups, sessions) {
+        (false, _) => "gpui.endSelected",
+        (true, false) => "gpui.removeSelected",
+        (true, true) => "gpui.endRemoveSelected",
+    }
+}
+
 impl Batch {
+    pub fn empty_only(&self) -> bool {
+        self.targets.is_empty() && !self.empty.is_empty()
+    }
+
+    fn action_label(&self) -> &'static str {
+        i18n::tr(action_key(!self.empty.is_empty(), !self.targets.is_empty()))
+    }
+
+    fn status(&self) -> String {
+        if self.empty.is_empty() {
+            return i18n::tn("menu.selected", self.targets.len(), &[]);
+        }
+        i18n::fill(
+            i18n::tr("gpui.picks"),
+            &[
+                ("groups", &self.empty.len().to_string()),
+                ("panes", &self.targets.len().to_string()),
+            ],
+        )
+    }
+
     fn ids(&self) -> Vec<String> {
         self.targets.iter().map(|s| s.id.clone()).collect()
     }
 
     pub fn eligible(&self) -> bool {
-        self.targets.iter().any(|t| !t.protected())
+        !self.empty.is_empty() || self.targets.iter().any(|t| !t.protected())
     }
 
     pub fn announcement(&self) -> String {
@@ -425,6 +531,9 @@ impl Batch {
     }
 
     fn plan(&self) -> Option<Plan> {
+        if !self.empty.is_empty() {
+            return None;
+        }
         let panes = self.ids();
         let n = panes.len();
         let groups: Vec<_> = self
@@ -492,7 +601,8 @@ fn touched(groups: &[Group], targets: &[Target]) -> Vec<Group> {
 
 impl Workspace {
     fn selection_batch(&self) -> Option<Batch> {
-        self.batch_for(&self.tree_selection.ids)
+        let picks = &self.tree_selection.picks;
+        self.batch_for(&picks.ids, &picks.empty)
     }
 
     pub(crate) fn queue_drop(
@@ -501,7 +611,7 @@ impl Workspace {
         group: Option<Group>,
         focus: Option<String>,
     ) {
-        let Some(batch) = self.batch_for(ids) else {
+        let Some(batch) = self.batch_for(ids, &[]) else {
             return;
         };
         self.tree_selection = Selection::default();
@@ -513,8 +623,9 @@ impl Workspace {
         })));
     }
 
-    fn batch_for(&self, ids: &[String]) -> Option<Batch> {
-        if ids.is_empty() {
+    fn batch_for(&self, ids: &[String], empty: &[Group]) -> Option<Batch> {
+        if (ids.is_empty() && empty.is_empty()) || !empty_unchanged(empty, &self.connection.groups)
+        {
             return None;
         }
         let mut seen = std::collections::HashSet::new();
@@ -528,6 +639,7 @@ impl Workspace {
             route: self.hosts.generation,
             targets,
             groups,
+            empty: empty.to_vec(),
             preview: None,
             group_row: None,
         })
@@ -570,9 +682,9 @@ impl Workspace {
         warnings
     }
 
-    pub(crate) fn end_allowed(&self) -> bool {
-        self.selection_allowed(Capability::session_lifecycle())
-            && self.selection_allowed(Capability::session_groups())
+    pub(crate) fn end_allowed(&self, batch: &Batch) -> bool {
+        self.selection_allowed(Capability::session_groups())
+            && (batch.empty_only() || self.selection_allowed(Capability::session_lifecycle()))
     }
 
     fn selection_allowed(&self, capability: Capability) -> bool {
@@ -580,7 +692,7 @@ impl Workspace {
     }
 
     pub fn multi_row(&self, id: &str) -> bool {
-        self.tree_selection.ids.len() > 1 && self.tree_selection.contains(id)
+        self.tree_selection.session_ids().len() > 1 && self.tree_selection.contains(id)
     }
 
     pub fn selection_menu(&mut self, at: Point<Pixels>) {
@@ -604,27 +716,26 @@ impl Workspace {
             entry.disabled = !can_group || plan.panes.len() > MAX_PANES;
             entries.push(Entry::Item(entry));
         }
-        if grouped > 0 {
+        if grouped > 0 && batch.empty.is_empty() {
             let label = i18n::tn("menu.ungroupSelected", grouped as usize, &[]);
             let mut entry = item("code-ungroup", &label, None, act(Action::Ungroup));
             entry.disabled = !can_group;
             entries.push(Entry::Item(entry));
         }
         let mut end = item(
-            "indicators-square-stop",
-            i18n::tr("gpui.endSelected"),
+            if batch.empty_only() {
+                "tools-trash-2"
+            } else {
+                "indicators-square-stop"
+            },
+            batch.action_label(),
             Some("k"),
             act(Action::AskEnd),
         );
         end.danger = true;
-        end.disabled = !self.end_allowed();
+        end.disabled = !self.end_allowed(&batch);
         entries.push(Entry::Item(end));
-        self.open_ctx(
-            i18n::tn("menu.selected", n as usize, &[]),
-            entries,
-            at,
-            self.project_color(None),
-        );
+        self.open_ctx(batch.status(), entries, at, self.project_color(None));
     }
 
     pub fn delete_selection(&mut self) {
@@ -634,7 +745,8 @@ impl Workspace {
     }
 
     pub(crate) fn group_batch(&self, gid: &str) -> Option<Batch> {
-        let mut batch = self.batch_for(&self.members(gid))?;
+        let picks = self.row_picks(&format!("group:{gid}"));
+        let mut batch = self.batch_for(&picks.ids, &picks.empty)?;
         batch.group_row = Some(gid.to_owned());
         Some(batch)
     }
@@ -649,6 +761,9 @@ impl Workspace {
         let visible = self.visible_picks();
         let mut hidden = 0;
         let mut lines = Vec::new();
+        for group in &batch.empty {
+            lines.push(i18n::arg("gpui.removeEmpty", "name", &group.name));
+        }
         for group in &batch.groups {
             let full = self
                 .members(&group.id)
@@ -695,6 +810,10 @@ impl Workspace {
                 ("protected", &protected.to_string()),
             ],
         );
+        if !batch.empty.is_empty() {
+            summary.push('\n');
+            summary.push_str(&i18n::arg("gpui.emptyTotal", "n", batch.empty.len()));
+        }
         if live > 0 {
             summary.push('\n');
             summary.push_str(i18n::tr("gpui.unsavedWork"));
@@ -724,7 +843,7 @@ impl Workspace {
         }
         let edit = match action {
             Action::AskEnd | Action::End => {
-                if !self.end_allowed() {
+                if !self.end_allowed(&batch) {
                     self.error = Some(i18n::tr("gpui.selectionChanged").into());
                     return;
                 }
@@ -732,10 +851,17 @@ impl Workspace {
                     let preview = self.preview(&batch);
                     let body = preview.summary.clone();
                     batch.preview = Some(preview);
+                    let (title, button) = if batch.empty_only() {
+                        ("gpui.removeEmptyTitle", "gpui.removeExited")
+                    } else if !batch.empty.is_empty() {
+                        ("gpui.mixedTitle", "gpui.mixedAction")
+                    } else {
+                        ("gpui.endTitle", "endSessions.action")
+                    };
                     self.confirm = Some(Confirm {
-                        title: i18n::tr("gpui.endTitle").into(),
+                        title: i18n::tr(title).into(),
                         body,
-                        action: i18n::tr("endSessions.action").into(),
+                        action: i18n::tr(button).into(),
                         act: Act::Selection(Action::End, Box::new(batch)),
                     });
                     return;
@@ -746,7 +872,8 @@ impl Workspace {
                 Edit::End
             }
             Action::Group | Action::Ungroup => {
-                if !self.selection_allowed(Capability::session_groups()) {
+                if !batch.empty.is_empty() || !self.selection_allowed(Capability::session_groups())
+                {
                     return;
                 }
                 if action == Action::Group {
@@ -770,14 +897,15 @@ impl Workspace {
         if matches!(edit, Edit::End) {
             // SessionRemoved retires each successful pick. Errors keep their
             // original IDs without a late reply reselecting a different Host.
-            self.tree_selection.add(
-                batch
+            self.tree_selection.picks = Picks {
+                ids: batch
                     .targets
                     .iter()
                     .filter(|t| !t.protected())
                     .map(|t| t.id.clone())
                     .collect(),
-            );
+                empty: batch.empty.clone(),
+            };
         }
         self.send(Command::Selection(Box::new(Change {
             pins: self.close_pins(&batch.ids()),
@@ -848,6 +976,10 @@ fn vacate(group: &Group, session: &SessionInfo) -> Group {
     next
 }
 
+fn empty_unchanged(empty: &[Group], groups: &[Group]) -> bool {
+    empty.iter().all(|g| empty_layout(g) && groups.contains(g))
+}
+
 fn unchanged(
     targets: &[Target],
     sessions: &[SessionInfo],
@@ -865,6 +997,26 @@ impl Change {
         let mut expected = self.batch.groups.clone();
         let mut failures = Vec::new();
         let mut remaining = self.batch.targets.clone();
+        // Validate every pending removal and session before the first write.
+        // Delete only snapshots picked as empty, never a layout just vacated
+        // by ending its sessions. A group deletion cannot end a session.
+        for (index, group) in self.batch.empty.iter().enumerate() {
+            let sessions = if remaining.is_empty() {
+                Vec::new()
+            } else {
+                client.list_sessions().await?
+            };
+            let groups = client.list_groups().await?;
+            if !empty_unchanged(&self.batch.empty[index..], &groups)
+                || !unchanged(&remaining, &sessions, &expected, &groups)
+            {
+                failures.push(i18n::tr("gpui.selectionChanged").into());
+                anyhow::bail!("{}", failures.join("\n"));
+            }
+            if let Err(error) = client.delete_group(&group.id).await {
+                failures.push(format!("{}: {error}", group.name));
+            }
+        }
         for target in &self.batch.targets {
             if target.protected() {
                 continue;
@@ -1057,8 +1209,7 @@ impl Change {
 
 impl Workspace {
     pub fn selection_focus(&mut self, group: Option<String>, id: String, cursor: Option<String>) {
-        if self.current != cursor || self.find(&id).is_none() || !self.tree_selection.ids.is_empty()
-        {
+        if self.current != cursor || self.find(&id).is_none() || !self.tree_selection.is_empty() {
             return;
         }
         if let Some(gid) = &group
@@ -1084,9 +1235,9 @@ impl Workspace {
             Some(plan) => (Action::Group, plan.label, plan.status, true),
             None => (
                 Action::AskEnd,
-                i18n::tr("gpui.endSelected").to_owned(),
-                i18n::tn("menu.selected", n, &[]),
-                self.end_allowed(),
+                batch.action_label().to_owned(),
+                batch.status(),
+                self.end_allowed(&batch),
             ),
         };
         let tip = label.clone();
@@ -1203,7 +1354,10 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{Batch, Selection, Target, build, range_ids, touched, unchanged, vacate};
+    use super::{
+        Batch, Picks, Selection, Target, build, empty_unchanged, range_picks, touched, unchanged,
+        vacate,
+    };
     use skiff_core::{
         group::{Group, is_slot},
         session::{SessionInfo, SessionState},
@@ -1227,15 +1381,18 @@ mod tests {
             "session:c",
         ]
         .map(String::from);
-        let members = |key: &str| match key {
-            "group:g" => vec!["b".into(), "sibling".into()],
-            "group:folded" => vec!["hidden".into()],
-            _ => vec![key.strip_prefix("session:").unwrap().to_owned()],
+        let members = |key: &str| Picks {
+            ids: match key {
+                "group:g" => vec!["b".into(), "sibling".into()],
+                "group:folded" => vec!["hidden".into()],
+                _ => vec![key.strip_prefix("session:").unwrap().to_owned()],
+            },
+            empty: Vec::new(),
         };
         let mut picks = Selection::default();
-        picks.toggle("session:other", vec!["other".into()]);
+        picks.toggle("session:other", members("session:other"));
         picks.toggle(&rows[0], members(&rows[0]));
-        assert_eq!(picks.ids, ["other", "a"]);
+        assert_eq!(picks.session_ids(), ["other", "a"]);
         for (end, expected) in [
             (1, vec!["other", "a", "b", "sibling"]),
             (2, vec!["other", "a", "b"]),
@@ -1244,14 +1401,55 @@ mod tests {
             (2, vec!["other", "a", "b"]),
             (0, vec!["other", "a"]),
         ] {
-            picks.extend(&rows[0], range_ids(&rows, 0, end, members), true);
-            assert_eq!(picks.ids, expected);
+            picks.extend(&rows[0], range_picks(&rows, 0, end, members), true);
+            assert_eq!(picks.session_ids(), expected);
         }
         picks.toggle(&rows[1], members(&rows[1]));
         picks.toggle(&rows[2], members(&rows[2]));
-        assert_eq!(picks.ids, ["other", "a", "sibling"]);
+        assert_eq!(picks.session_ids(), ["other", "a", "sibling"]);
         picks.remove("a");
-        assert_eq!(picks.ids, ["other", "sibling"]);
+        assert_eq!(picks.session_ids(), ["other", "sibling"]);
+    }
+
+    #[test]
+    fn empty_layouts_are_not_sessions_and_an_arrival_invalidates_the_pick() {
+        let empty = Group {
+            id: "layout".into(),
+            name: "Pair".into(),
+            cwd: None,
+            focus: None,
+            layout: build(&["slot:left".into(), "slot:right".into()]),
+        };
+        let rows = ["session:a", "group:layout", "session:b"].map(String::from);
+        let row = |key: &str| match key.strip_prefix("session:") {
+            Some(id) => Picks {
+                ids: vec![id.into()],
+                ..Picks::default()
+            },
+            None => Picks {
+                empty: vec![empty.clone()],
+                ..Picks::default()
+            },
+        };
+        let mut selection = Selection::default();
+        selection.toggle(&rows[1], row(&rows[1]));
+        assert!(!selection.is_empty() && selection.session_ids().is_empty());
+        selection.toggle(&rows[1], row(&rows[1]));
+        assert!(selection.is_empty());
+        selection.extend(&rows[0], range_picks(&rows, 0, 2, row), true);
+        assert_eq!(selection.session_ids(), ["a", "b"]);
+        assert_eq!(selection.picks.empty.len(), 1);
+        selection.extend(&rows[0], range_picks(&rows, 0, 0, row), true);
+        assert!(!selection.has_empty_groups());
+        selection.toggle(&rows[1], row(&rows[1]));
+        let snapshot = selection.picks.empty.clone();
+        assert!(empty_unchanged(&snapshot, std::slice::from_ref(&empty)));
+        let mut filled = empty;
+        filled.layout = build(&["arrival".into(), "slot:right".into()]);
+        assert!(!empty_unchanged(&snapshot, std::slice::from_ref(&filled)));
+        selection.groups_changed(&[filled]);
+        assert_eq!(selection.session_ids(), ["a"]);
+        assert!(!selection.has_empty_groups());
     }
 
     #[test]
@@ -1285,6 +1483,7 @@ mod tests {
             targets: sessions.iter().map(Target::of).collect(),
             route: 2,
             groups: expected.clone(),
+            empty: Vec::new(),
             group_row: None,
             preview: None,
         };
