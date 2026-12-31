@@ -1038,7 +1038,7 @@ impl Workspace {
                 crate::macos_update::check_for_updates();
             }
             Act::AskInstallCli => self.ask_install_cli(),
-            Act::InstallCli => self.install_cli(),
+            Act::InstallCli => self.install_cli(cx),
             Act::ReportIssue | Act::OpenConfig if !cfg!(debug_assertions) => {
                 let issue = act == Act::ReportIssue;
                 self.bg(

@@ -1,5 +1,5 @@
-//! Help shares the command list with the palette. Only packaged Linux installs
-//! already have a CLI on PATH. Sparkle owns the macOS update window.
+//! Help shares the command list with the palette. Sparkle owns the macOS update window.
+use super::cli_install;
 use crate::i18n;
 #[cfg(target_os = "linux")]
 use super::Info;
@@ -8,7 +8,7 @@ use crate::{
     i18n::{fill, tr},
     ui::{Act, Cmd, Confirm},
 };
-use gpui::{AnyElement, Context};
+use gpui::{AnyElement, AppContext, Context};
 #[cfg(target_os = "linux")]
 use gpui::{
     Anchor, FontWeight, InteractiveElement, IntoElement, MouseButton,
@@ -16,17 +16,6 @@ use gpui::{
     base::{Button, Popup},
     div, px, rgb,
 };
-
-fn packaged_cli() -> Option<&'static str> {
-    if cfg!(debug_assertions)
-        || !cfg!(target_os = "linux")
-        || std::env::var_os("APPIMAGE").is_some()
-    {
-        return None;
-    }
-    let cli = std::env::current_exe().ok()?.with_file_name("skiff");
-    (cli == std::path::Path::new("/usr/bin/skiff") && cli.is_file()).then_some("/usr/bin/skiff")
-}
 
 impl Workspace {
     pub fn help_commands(&self) -> [Cmd; 8] {
@@ -49,7 +38,7 @@ impl Workspace {
             command(
                 "cmd.installCli",
                 Act::AskInstallCli,
-                packaged_cli().is_some(),
+                cli_install::source(self.mode).is_some(),
             ),
             trace,
             command("cmd.copyReport", Act::CopyReport, self.latency.has_report()),
@@ -60,7 +49,7 @@ impl Workspace {
     }
 
     pub fn ask_install_cli(&mut self) {
-        if packaged_cli().is_some() {
+        if cli_install::source(self.mode).is_some() {
             self.confirm = Some(Confirm {
                 title: tr("installCli.title").into(),
                 body: tr("installCli.body").into(),
@@ -70,14 +59,33 @@ impl Workspace {
         }
     }
 
-    // cli_path::install on deb/rpm returns the adjacent binary without writing it.
-    pub fn install_cli(&mut self) {
-        if let Some(path) = packaged_cli() {
-            self.error = None;
-            self.cli_notice = Some(fill(tr("installCli.done"), &[("path", path)]));
-        } else {
-            self.error = Some(i18n::local("this build has no skiff CLI", "esta versión no incluye la CLI de skiff", "此版本未包含 skiff 命令行工具").into());
-        }
+    pub fn install_cli(&mut self, cx: &mut Context<Self>) {
+        self.cli_notice = None;
+        self.error = None;
+        let Some(source) = cli_install::source(self.mode) else {
+            self.error = Some(tr("gpui.unavailable").into());
+            return;
+        };
+        let task = cx.background_spawn(async move { cli_install::install(source) });
+        Self::window_task(cx, task, |this, result, cx| {
+            match result {
+                Ok(path) => {
+                    let message = if cli_install::on_path(&path) {
+                        tr("installCli.done")
+                    } else {
+                        i18n::local(
+                            "Installed {path}. Add its folder to PATH.",
+                            "Se instaló {path}. Añade su carpeta a PATH.",
+                            "已安装 {path}。请将其所在目录添加到 PATH。",
+                        )
+                    };
+                    this.cli_notice = Some(fill(message, &[("path", &path.to_string_lossy())]));
+                }
+                Err(error) => this.error = Some(format!("{error:#}")),
+            }
+            cx.notify();
+        })
+        .detach();
     }
 
     #[cfg(not(target_os = "linux"))]

@@ -7,6 +7,7 @@
 //! the Esc button and stays in the sheet. Esc, F1, the Esc button and a press
 //! outside close it. The row or the terminal that had the keys has them again.
 use crate::i18n;
+mod cli_install;
 mod help;
 mod latency;
 pub use latency::Latency;
