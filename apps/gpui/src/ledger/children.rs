@@ -243,15 +243,17 @@ impl Workspace {
         let waiting = s.info.state == SessionState::Waiting;
         let name = s.name();
         let task = self.pane_task(id);
+        let label = if task.is_empty() {
+            name.clone()
+        } else {
+            format!("{name} · {task}")
+        };
+        let (label, pencil) = self.row_draft(Some(&s.info), label);
         let own = id.to_owned();
         Button::new(SharedString::from(format!("child:{id}")))
             .focusable(false)
             .role(gpui::Role::ListBoxOption)
-            .accessibility_label(if task.is_empty() {
-                name.clone()
-            } else {
-                format!("{name} · {task}")
-            })
+            .accessibility_label(label)
             .relative()
             .w_full()
             .h(px(ROW_H))
@@ -297,6 +299,7 @@ impl Workspace {
                     .text_color(rgb(if waiting { t.waiting_text } else { t.text_3 }))
                     .child(task),
             )
+            .children(pencil)
             .children(self.state_mark(&s.info))
             .when(lit, |d| {
                 d.child(

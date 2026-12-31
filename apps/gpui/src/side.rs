@@ -552,6 +552,7 @@ impl Workspace {
                         Self::skipper_heading(name).child(icon),
                         title,
                         self.state_word(s, "grand"),
+                        None,
                         watch_target,
                         cx,
                     ))
@@ -878,6 +879,7 @@ impl Workspace {
         heading: Div,
         work: Div,
         state: StateWord,
+        pencil: Option<Div>,
         watch_target: Option<(Option<String>, Option<String>, String)>,
         cx: &Context<Self>,
     ) -> Div {
@@ -942,7 +944,10 @@ impl Workspace {
             .gap(px(1.))
             .child(heading.h(px(21.)))
             .child(work.h(px(18.)).line_height(px(18.)))
-            .child(line)
+            // Use the gap beside the face so the state stays aligned with the title.
+            .child(line.relative().children(pencil.map(|p| {
+                p.absolute().left(px(-16.)).top(px(2.))
+            })))
     }
 
     fn skipper_row(
@@ -991,12 +996,17 @@ impl Workspace {
             Some(status) => StateWord::plain(status.to_owned(), None, t.text_dim, false),
             None => self.state_word(s, scope.unwrap_or("grand")),
         };
+        let label = Self::row_label(&name, &latest, &state.word);
+        let (label, pencil) = self.row_draft(s, label);
         let face = SKIPPER_FACE;
         let row = div()
             .id(SharedString::from(format!("sk:{pinned}:{pin:?}")))
-            .when(focused, |d| self.row_a11y(d, &key, Self::row_label(&name, &latest, &state.word), None))
-            .when(duplicate, |d| {
-                d.role(gpui::Role::Button).aria_label(Self::row_label(&name, &latest, &state.word))
+            .map(|d| {
+                if focused {
+                    self.row_a11y(d, &key, label, None)
+                } else {
+                    d.role(gpui::Role::Button).aria_label(label)
+                }
             })
             .h(px(SKIPPER_HEIGHT))
             .flex_none()
@@ -1025,7 +1035,7 @@ impl Workspace {
         self.selection_cursor(row, current)
             .child(div().size(px(face)).flex_none().relative().child(motion::picture(spec, face)))
             .when(self.hosts.skippers.numbers && (pinned || focused) && (1..=9).contains(&number) && scope.is_some(), |d| {
-                d.child(div().absolute().left(px(CREW_INSET + face - 14.)).bottom(px(14.)).min_w(px(16.)).px(px(3.))
+                d.child(div().absolute().left(px(CREW_INSET + face - 22.)).bottom(px(14.)).min_w(px(16.)).px(px(3.))
                     .border_1().border_color(rgb(t.rule_strong)).bg(rgb(t.bg_raised))
                     .font_family("JetBrains Mono").text_size(px(11.)).line_height(px(14.)).text_color(rgb(t.text))
                     .child(number.to_string()))
@@ -1066,6 +1076,7 @@ impl Workspace {
                     .text_color(rgb(if current { t.text_2 } else { t.text_3 }))
                     .child(latest),
                 state,
+                pencil,
                 watch_target,
                 cx,
             ))
