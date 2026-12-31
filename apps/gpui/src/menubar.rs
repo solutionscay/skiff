@@ -662,6 +662,9 @@ impl Workspace {
             return;
         };
         let at = point(px(36.), px(200.));
+        if let Some(id) = self.current_skipper_group() {
+            return self.skipper_group_menu(&id.to_owned(), at);
+        }
         if self.skippers_view && self.skipper_menu_key(&row, at) {
             return;
         }

@@ -442,7 +442,7 @@ impl Workspace {
             Entry::Item(item(
                 "tools-pencil",
                 i18n::tr("gpui.skipperGroupRename"),
-                None,
+                Some("r"),
                 act(Op::Rename),
             )),
             Entry::Item(item("view-pin", i18n::tr(pin), None, act(Op::Pin(!g.pinned)))),
@@ -467,6 +467,13 @@ impl Workspace {
         )))
     }
 
+    pub(crate) fn current_skipper_group(&self) -> Option<&str> {
+        if !self.skippers_view {
+            return None;
+        }
+        self.current.as_deref()?.strip_prefix(ROW)
+    }
+
     /// The keys of the Skippers list that groups use. True: the key is used.
     pub fn skipper_group_key(&mut self, key: &str, plain: bool) -> bool {
         if !self.skippers_view || !plain {
@@ -481,19 +488,14 @@ impl Workspace {
             self.hosts.skippers.groups.clear_picks();
             return true;
         }
-        let Some(id) = self
-            .current
-            .as_deref()
-            .and_then(|row| row.strip_prefix(ROW))
-            .map(str::to_owned)
-        else {
+        let Some(id) = self.current_skipper_group().map(str::to_owned) else {
             return false;
         };
         match key {
             "enter" => self.show_skipper_group(&id),
             "space" => self.fold_skipper_group(&id, None),
             "left" | "right" => self.fold_skipper_group(&id, Some(key == "right")),
-            "f2" => self.skipper_group_op(id, Op::Rename),
+            "f2" => self.rename_key(),
             "escape" => return false,
             _ => {}
         }

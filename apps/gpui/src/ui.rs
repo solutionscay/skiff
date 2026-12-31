@@ -1158,7 +1158,9 @@ impl Workspace {
         let Some(row) = self.current.clone() else {
             return;
         };
-        if let Some(gid) = row.strip_prefix("group:") {
+        if let Some(id) = self.current_skipper_group() {
+            self.skipper_group_op(id.to_owned(), crate::side::groups::Op::Rename);
+        } else if let Some(gid) = row.strip_prefix("group:") {
             self.start_rename(Renaming::Group(gid.to_owned()));
         } else if let Some(id) = self.key_session() {
             self.start_rename(Renaming::Session(id));

@@ -309,6 +309,13 @@ impl Workspace {
         let lifecycle = can(Capability::session_lifecycle());
         let groups = can(Capability::session_groups());
         for cmd in commands {
+            // Skipper groups belong to this client, even without a live session.
+            if cmd.id == "cmd.rename" && self.current_skipper_group().is_some() {
+                cmd.on = true;
+                cmd.label = tr("gpui.skipperGroupRename").to_owned();
+                cmd.section = tr("section.edit");
+                continue;
+            }
             cmd.on &= match cmd.id {
                 "cmd.endSession" if self.tree_selection.has_empty_groups() => {
                     groups && (self.tree_selection.session_ids().is_empty() || lifecycle)
