@@ -1171,6 +1171,7 @@ impl Workspace {
             &self.task_title(s),
             &Self::state_label(s),
         );
+        let (label, pencil) = self.row_draft(Some(s), label);
         let mut row = div()
             .id(SharedString::from(format!("session:{id}")))
             .map(|d| self.row_a11y(d, &format!("session:{id}"), label, None))
@@ -1255,6 +1256,7 @@ impl Workspace {
                         .text_color(rgb(t.text_dim))
                         .child(name.to_owned())
                 }))
+                .children(pencil)
                 .children(self.state_mark(s)),
         })
         .on_mouse_down(
@@ -1284,6 +1286,32 @@ impl Workspace {
         .into_any_element()
     }
 
+    /// Keep the accessible row name and the visible pencil in sync.
+    pub(crate) fn row_draft(&self, s: Option<&SessionInfo>, label: String) -> (String, Option<Div>) {
+        if s.is_some_and(|s| s.draft && self.has_live_input(s)) {
+            let pencil = Self::mark_cell("tools-pencil", self.tokens.text_3, 11.);
+            (format!("{label}, {}", i18n::tr("watchInput.draft")), Some(pencil))
+        } else {
+            (label, None)
+        }
+    }
+
+    fn mark_cell(name: &'static str, color: u32, w: f32) -> Div {
+        div()
+            .w(px(18.))
+            .h(px(12.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                svg()
+                    .path(icons::path(name))
+                    .size(px(w))
+                    .text_color(rgb(color)),
+            )
+    }
+
     /// The mark for a session's state, as stateIcon.ts picks it. Idle and a
     /// shell at its prompt have none.
     pub fn state_mark(&self, s: &SessionInfo) -> Option<AnyElement> {
@@ -1300,19 +1328,7 @@ impl Workspace {
             }
             SessionState::Done => ("ok", t.done, 11.),
         };
-        let mark = div()
-            .w(px(18.))
-            .h(px(12.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                svg()
-                    .path(icons::path(name))
-                    .size(px(w))
-                    .text_color(rgb(color)),
-            );
+        let mark = Self::mark_cell(name, color, w);
         Some(if name == "working" {
             // The water under the skiff.
             mark.relative()

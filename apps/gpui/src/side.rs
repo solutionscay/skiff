@@ -484,6 +484,7 @@ impl Workspace {
                 )
             }
         };
+        let (label, pencil) = self.row_draft(s, label);
         let row = div()
             .id(SharedString::from(key.clone()))
             .map(|d| self.row_a11y(d, &key, label, None))
@@ -580,6 +581,7 @@ impl Workspace {
                     }),
             )
             .children(needs)
+            .children(pencil)
             // Admiral's state line already shows the mark except for exit failures.
             .children(s.filter(|s| {
                 who != Crew::Admiral

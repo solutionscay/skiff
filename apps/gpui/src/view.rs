@@ -763,6 +763,11 @@ impl Workspace {
         Bounds::new(origin, size(px(w), px(h)))
     }
 
+    pub(crate) fn has_live_input(&self, s: &SessionInfo) -> bool {
+        !self.hosts.down && !self.connection.hung && !s.retiring
+            && s.state != SessionState::Done && s.agent_exit.is_none() && s.exit_code.is_none()
+    }
+
     fn pane_indicators(&self, s: &SessionInfo) -> AnyElement {
         let t = self.tokens;
         let kind = icons::agent_kind(s);
@@ -782,7 +787,8 @@ impl Workspace {
                     )),
             )
             .children(self.state_mark(s));
-        if !self.has_own_row(s) || s.retiring || self.hosts.down || self.connection.hung {
+        let watched = self.has_own_row(s);
+        if !self.has_live_input(s) || (!watched && !s.draft) {
             return marks.into_any_element();
         }
         // The label describes the input. The tooltip explains delivery holds.
@@ -792,6 +798,7 @@ impl Workspace {
             s.recent_person_input.map(|_| "watchInput.ready")
         };
         let reason = match watch::hold(s, s.recent_person_input == Some(true)) {
+            _ if !watched => "watchInput.unsent",
             Some(Hold::Working) => "watchInput.working",
             Some(Hold::Waiting) => {
                 let approval = s.waiting_cause.as_deref() == Some("prompt")
@@ -819,7 +826,7 @@ impl Workspace {
             .relative()
             .min_w_0()
             .truncate()
-            .rounded(px(4.))
+            .rounded(px(crate::theme::SMALL_RADIUS))
             .px(px(6.))
             .line_height(px(18.))
             .text_size(px(11.))

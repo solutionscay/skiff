@@ -129,10 +129,12 @@ impl SessionPool {
     /// Publish only edges of the quiet period and draft changes. The existing
     /// idle tick also calls this for expiry, including after a daemon reload.
     pub(super) fn watch_input(&self, info: &mut SessionInfo, draft_changed: bool, now: u64) {
-        if !(info.coordinator || info.skipper.is_some()) || info.retiring || info.state == SessionState::Done {
+        if info.retiring || info.state == SessionState::Done {
             return;
         }
-        let recent = Some(skiff_core::watch::recent_input(info, now));
+        // Every pane displays draft changes. Only watched panes track quiet.
+        let recent = (info.coordinator || info.skipper.is_some())
+            .then(|| skiff_core::watch::recent_input(info, now));
         if draft_changed || info.recent_person_input != recent {
             info.recent_person_input = recent;
             self.emit(Event::SessionUpdated { session: info.clone() });
@@ -585,6 +587,7 @@ mod tests {
         pool.paste(&info.id, b"notice", Program).unwrap();
         assert!(!session.info().draft);
         pool.on_output(&session, &info.id, b"\x1b[?2004h");
+        let mut events = pool.subscribe();
         pool.paste(&info.id, "é\n".as_bytes(), Terminal).unwrap();
         assert!(session.info().draft);
         pool.write(&info.id, b"more\r", Program).unwrap();
@@ -595,6 +598,13 @@ mod tests {
         assert!(session.info().draft);
         key(b"\x7f");
         assert!(!session.info().draft);
+        let mut drafts = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if let Event::SessionUpdated { session } = event {
+                drafts.push((session.draft, session.recent_person_input));
+            }
+        }
+        assert_eq!(drafts, [(true, None), (false, None)]);
         pool.kill(&info.id).unwrap();
     }
 
