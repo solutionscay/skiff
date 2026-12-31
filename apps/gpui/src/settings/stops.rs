@@ -1,6 +1,6 @@
 //! The keyboard stops of Settings, as `appearance/settingsFocus.ts` moves
-//! through them: the page list's tabs, then each control of the shown page.
-//! Tab goes to the next stop. On a tab, Up and Down change the page and Right
+//! through them: one stop for the page list, then each control of the shown page.
+//! Tab goes to the next stop. In the list, arrows move focus and Right
 //! goes into it. In a page, the arrows go to the nearest control, and Left
 //! from the start of a row goes back to the tab. Enter and Space press.
 //!
@@ -135,12 +135,16 @@ impl Stops {
     }
 
     /// The focus handle of the tab or control `name`. It lives as long as Settings is open.
-    fn handle(&self, name: &str, cx: &App) -> FocusHandle {
+    pub(super) fn handle(&self, name: &str, cx: &App) -> FocusHandle {
         self.handles
             .borrow_mut()
             .entry(name.to_owned())
             .or_insert_with(|| cx.focus_handle())
             .clone()
+    }
+
+    pub(super) fn tab_handle(&self, tab: Tab, cx: &App) -> FocusHandle {
+        self.handle(&tab_name(tab), cx)
     }
 
     /// The handle of a stop that has one.
@@ -180,7 +184,7 @@ pub(super) fn show(list: &ScrollHandle, bounds: Bounds<Pixels>) {
 
 /// The name of a tab's focus handle. No control has a name that starts so.
 fn tab_name(tab: Tab) -> String {
-    format!("\u{1}tab:{}", tab.name())
+    format!("\u{1}tab:{}", tab.prefix())
 }
 
 /// The line of a control: the middle of its height.
@@ -264,6 +268,9 @@ impl Workspace {
             // The Kit's Tab moved the focus: the ring shows, and so does the control.
             if !pressed {
                 tabbed = true;
+                if let At::Tab(tab) = to {
+                    stops.nav.scroll_to_item(super::nav_item(*tab));
+                }
                 if let At::Stop(id) = to
                     && let Some(bounds) = stops.place(id)
                 {
@@ -273,7 +280,7 @@ impl Workspace {
         }
         let at = stops.at();
         let want = match &at {
-            At::Tab(tab) => Some(stops.handle(&tab_name(*tab), cx)),
+            At::Tab(tab) => Some(stops.tab_handle(*tab, cx)),
             other => stops.handle_of(other),
         };
         let root = self.focus.clone();
@@ -300,11 +307,6 @@ impl Workspace {
     /// A tab or a control of Settings has the window's focus.
     pub fn stops_focused(&self, window: &Window) -> bool {
         self.stops().is_some_and(|s| s.focused(window).is_some())
-    }
-
-    /// The focus handle of a tab of the page list.
-    pub fn tab_handle(&self, tab: Tab, cx: &App) -> Option<FocusHandle> {
-        self.stops().map(|s| s.handle(&tab_name(tab), cx))
     }
 
     /// The tab or control has the keys, and the keyboard is in use: it shows the ring.
@@ -446,36 +448,27 @@ impl Workspace {
     /// What a key does on the stop with the keys.
     fn stops_plan(&self, key: &str) -> Option<Do> {
         let stops = self.stops()?;
-        let tabs: Vec<Tab> = super::HOST_TABS
-            .into_iter()
-            .chain(super::APP_TABS)
-            .collect();
         let drawn = stops.drawn.borrow();
         // Each stop but the Esc key cap, for the arrows.
         let all: Vec<usize> = (0..drawn.len())
             .filter(|i| !matches!(drawn[*i].kind, Kind::Quiet))
             .collect();
-        // Tab and Shift+Tab: each tab of the page list, then each control
-        // of the page, and around.
+        // Synthesized field keys follow the Kit's single tab-list stop.
         let tabbed = |n: Option<usize>| {
-            let all = tabs.len() + drawn.len();
+            let all = 1 + drawn.len();
             let to = match (n, key) {
                 (Some(n), "tab") => (n + 1) % all,
                 (Some(n), _) => (n + all - 1) % all,
                 (None, "tab") => 0,
                 (None, _) => all - 1,
             };
-            match tabs.get(to) {
-                Some(tab) => Do::Tab(*tab),
-                None => Do::Edit(to - tabs.len()),
-            }
+            if to == 0 { Do::Back } else { Do::Edit(to - 1) }
         };
         let id = match stops.at() {
-            At::Tab(tab) => {
+            At::Tab(_) => {
                 return Some(match key {
-                    "up" | "down" => Do::Step(key == "up"),
                     "right" => Do::Enter,
-                    "tab" | "shift-tab" => tabbed(tabs.iter().position(|t| *t == tab)),
+                    "tab" | "shift-tab" => tabbed(Some(0)),
                     _ => return None,
                 });
             }
@@ -501,7 +494,7 @@ impl Workspace {
                 Kind::Field => Do::Go(i),
                 _ => return None,
             },
-            "tab" | "shift-tab" => tabbed(Some(tabs.len() + i)),
+            "tab" | "shift-tab" => tabbed(Some(1 + i)),
             "left" | "right" => {
                 let n = all.iter().position(|x| *x == i);
                 let to = match (n, key) {
@@ -551,15 +544,8 @@ impl Workspace {
         };
         match plan {
             Do::Stay => {}
-            Do::Step(up) => self.step_page(up, cx),
             Do::Enter => self.stops_enter(),
             Do::Back => self.stops_to_tab(),
-            Do::Tab(tab) => {
-                if let Some(stops) = self.stops() {
-                    stops.put(At::Tab(tab));
-                    stops.nav.scroll_to_item(super::nav_item(tab));
-                }
-            }
             Do::Go(i) => self.stop_go(i, false),
             Do::Edit(i) => self.stop_go(i, true),
         }
@@ -571,13 +557,10 @@ impl Workspace {
 /// What a key does in Settings.
 enum Do {
     Stay,
-    /// The previous or the next page.
-    Step(bool),
     /// Into the page.
     Enter,
     /// Back to the page's tab.
     Back,
-    Tab(Tab),
     /// To a stop of the last frame. A field starts its edit.
     Go(usize),
     /// To a stop of the last frame, by Tab. A field has its text selected.

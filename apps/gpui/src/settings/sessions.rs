@@ -18,8 +18,11 @@ use std::{
 
 use gpui::{
     AnyElement, ClickEvent, Context, FontWeight, Hsla, InteractiveElement, IntoElement, Modifiers,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, TextRun, Window, div, font,
-    prelude::FluentBuilder, px, rgb,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, TextRun, Window,
+    base::{TableHead, TableRow},
+    div, font,
+    prelude::FluentBuilder,
+    px, rgb,
 };
 use skiff_core::{
     project::{Project, Worktree},
@@ -29,7 +32,7 @@ use skiff_core::{
 
 use super::{
     Tab,
-    kit::{Btn, Col},
+    kit::{Btn, Col, table},
     stops::{At, Kind},
 };
 use crate::i18n::{fill, state_word, tn, tr};
@@ -953,13 +956,27 @@ impl Workspace {
                     .into_any_element()
             })
             .collect();
-        page.push(
-            self.set_row(&cols, head_cells)
-                .text_size(px(12.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(t.text_3))
-                .into_any_element(),
+        let header = TableRow::new("sessions-head", 1).child(
+            self.set_row(
+                &cols,
+                head_cells
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, cell)| {
+                        TableHead::new(("heading", i), i + 1)
+                            .size_full()
+                            .flex()
+                            .items_center()
+                            .child(cell)
+                            .into_any_element()
+                    })
+                    .collect(),
+            )
+            .text_size(px(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(t.text_3)),
         );
+        let mut body = Vec::with_capacity(rows.len());
 
         let cell = |text: String, bad: bool| {
             div()
@@ -982,16 +999,7 @@ impl Workspace {
                 .child(text)
                 .into_any_element()
         };
-        if rows.is_empty() {
-            page.push(
-                self.set_row(
-                    &[Col::Grow],
-                    vec![cell(tr("activity.none").to_owned(), false)],
-                )
-                .into_any_element(),
-            );
-        }
-        for r in &rows {
+        for (index, r) in rows.iter().enumerate() {
             let id = r.s.id.clone();
             let sel = state.sel.contains(&id);
             // The side panel's state mark, in its state color.
@@ -1063,17 +1071,28 @@ impl Workspace {
                 }
                 false => (None, None),
             };
-            page.push(
+            body.push(
                 div()
-                    .relative()
+                    .id(SharedString::from(format!("ses-row:{id}")))
                     .flex_none()
-                    .children(
-                        focus.map(|h| div().absolute().inset_0().track_focus(&h.tab_stop(true))),
-                    )
                     .child(
-                        self.set_row(&cols, cells)
-                            .id(SharedString::from(format!("ses-row:{id}")))
+                        self.data_row(index + 2, &cols, cells)
                             .relative()
+                            .aria_label(r.title.clone())
+                            .aria_selected(sel)
+                            .when_some(focus, |row, h| {
+                                // The list handles Space. Don't synthesize a second
+                                // click on key-up or interfere with Reveal.
+                                row.track_focus(&h.clone().tab_stop(true)).capture_key_down(
+                                    move |e, window, _| {
+                                        if h.is_focused(window)
+                                            && matches!(e.keystroke.key.as_str(), "space" | "enter")
+                                        {
+                                            window.prevent_default();
+                                        }
+                                    },
+                                )
+                            })
                             .when(sel, |d| d.bg(t.row_sel()))
                             .when(!sel, |d| d.hover(|s| s.bg(rgb(mix(t.bg, t.text, 0.06)))))
                             // A selected row has the selection bar. A row out of the workspace has a red bar.
@@ -1105,6 +1124,22 @@ impl Workspace {
                             })),
                     )
                     .into_any_element(),
+            );
+        }
+        page.push(
+            table::table("sessions-table", cols.len(), header, rows.len())
+                .accessibility_label(tr("settings.tab.activity"))
+                .a11y_synthetic_children(|tree| tree.parent_node().set_multiselectable())
+                .child(table::body(body))
+                .into_any_element(),
+        );
+        if rows.is_empty() {
+            page.push(
+                self.set_row(
+                    &[Col::Grow],
+                    vec![cell(tr("activity.none").to_owned(), false)],
+                )
+                .into_any_element(),
             );
         }
         if let Some(e) = &state.error {

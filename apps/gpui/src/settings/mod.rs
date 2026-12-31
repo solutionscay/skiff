@@ -19,9 +19,9 @@ mod updates;
 mod usage;
 
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, ScrollHandle,
-    StatefulInteractiveElement, Styled, Window,
-    base::{Button, FocusTrapElement},
+    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    ScrollHandle, StatefulInteractiveElement, Styled, Window,
+    base::{FocusTrapElement, Tab as PageTab, Tabs},
     div, phi,
     prelude::FluentBuilder,
     px, rgb,
@@ -33,6 +33,24 @@ pub(crate) use files::size_text;
 
 use crate::Workspace;
 use crate::i18n::tr;
+
+/// Base 1.2 keeps each Tab's focus handle in keyed state and offers no
+/// handle setter. Seed that state in the same element scope so page
+/// shortcuts and the Kit's roving focus use the same handle. Only Tabs
+/// changes the tab-stop flag.
+#[derive(IntoElement)]
+struct NavigationTab {
+    page: Tab,
+    focus: gpui::FocusHandle,
+    tab: PageTab,
+}
+
+impl RenderOnce for NavigationTab {
+    fn render(self, window: &mut Window, cx: &mut gpui::App) -> impl IntoElement {
+        window.use_keyed_state(self.page.prefix(), cx, |_, _| self.focus.tab_stop(false));
+        self.tab.render(window, cx)
+    }
+}
 
 /// A page of Settings. The first eight are the shown Host's; the last three are the app's.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -455,11 +473,8 @@ impl Workspace {
             let ring = self.stop_ringed(&stops::At::Tab(tab));
             // `.set-tab`: a tab of the page list. The current page has the
             // selection mark, as in the tree.
-            Button::new(tab.prefix())
+            let control = PageTab::new(tab.prefix())
                 .accessibility_label(tab.name())
-                .role(gpui::Role::Tab)
-                .aria_selected(on)
-                .when_some(self.tab_handle(tab, cx), |b, h| b.track_focus(&h))
                 .selected(on)
                 .h(px(40.))
                 .flex_none()
@@ -507,15 +522,16 @@ impl Workspace {
                     this.show_tab(tab, cx);
                     this.stops_to_tab();
                     cx.notify();
-                }))
-                .into_any_element()
+                }));
+            NavigationTab {
+                page: tab,
+                focus: settings.stops.tab_handle(tab, cx),
+                tab: control,
+            }
         };
         let bar = |handle: &ScrollHandle| self.overlay_scrollbar(handle);
-        // `.set-nav`: one tab list, top to bottom. Each tab is a stop, as in
-        // the desktop app, and `stops` moves the keys between them.
-        let nav = div()
-            .id("set-nav")
-            .role(gpui::Role::TabList)
+        let nav = Tabs::new("set-nav")
+            .axis(gpui::Axis::Vertical)
             .aria_label(tr("cmd.settings"))
             .size_full()
             .flex()

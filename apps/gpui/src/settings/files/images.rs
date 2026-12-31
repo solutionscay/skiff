@@ -5,8 +5,10 @@
 //! opened, then the dialog closes. Esc, its own key or a press outside closes it.
 use crate::i18n;
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, Modifiers, MouseButton,
-    ParentElement, Styled, Window, base::Button, div, phi, px, rgb,
+    AnyElement, App, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+    Modifiers, MouseButton, ParentElement, RenderOnce, Styled, Window,
+    base::{Dialog as KitDialog, DialogBackdrop, DialogClose, DialogPopup, DialogTitle},
+    div, phi, px, rgb,
 };
 
 use super::{Dialog, PICK_SEARCH, State};
@@ -18,11 +20,56 @@ const WIDTH: f32 = 1040.;
 const SIDE: f32 = 32.;
 const ROOM: f32 = 64.;
 
+#[derive(IntoElement)]
+struct Shell {
+    view: Entity<Workspace>,
+    host: FocusHandle,
+    close: FocusHandle,
+    field: bool,
+    topmost: bool,
+    backdrop: DialogBackdrop,
+    popup: DialogPopup,
+}
+
+impl RenderOnce for Shell {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if self.topmost && !self.field && !self.host.contains_focused(window, cx) {
+            self.close.focus(window, cx);
+        }
+        let cancel = self.view.clone();
+        KitDialog::new(cx)
+            // Delete can open a confirmation over the library.
+            .stacked_layer(1, 0, self.topmost)
+            .focus_handle(self.host)
+            .accessibility_label(i18n::tr("images.title"))
+            .on_cancel(move |_, window, cx| {
+                cancel.update(cx, |this, cx| {
+                    this.close_images(window, cx);
+                    cx.notify();
+                });
+                false
+            })
+            .on_ok(move |_, window, cx| {
+                self.view.update(cx, |this, cx| {
+                    if self.close.is_focused(window) {
+                        this.close_images(window, cx);
+                    } else {
+                        this.files_insert(window, cx);
+                    }
+                    cx.notify();
+                });
+                false
+            })
+            .backdrop(self.backdrop)
+            .popup(self.popup)
+    }
+}
+
 impl Workspace {
     /// File › Files…: opens the dialog, or closes the open one.
     pub fn toggle_images(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.images.is_some() {
-            return self.close_images();
+            return self.close_images(window, cx);
         }
         // The library is this computer's: it has no files of a remote Host.
         if self.local_only(i18n::tr("images.title")) {
@@ -41,14 +88,17 @@ impl Workspace {
             target,
             fresh: true,
             back: self.keys.clone(),
+            opener: window.focused(cx),
+            host: cx.focus_handle(),
+            close: cx.focus_handle(),
+            grid: cx.focus_handle().tab_stop(true),
         });
         self.input_set(PICK_SEARCH, "", false);
         self.load_files(cx);
     }
 
     /// The library was read, or files went. The search field takes the keys
-    /// at the first read. An empty library shows no field: the dialog itself
-    /// has the keys then, so Esc works.
+    /// at the first read. Close takes the keys in an empty library.
     pub(super) fn images_settle(&mut self) {
         let Some(d) = &mut self.images else { return };
         let fresh = std::mem::take(&mut d.fresh);
@@ -62,10 +112,15 @@ impl Workspace {
     }
 
     /// Closes the dialog. What had the keys has them again.
-    pub fn close_images(&mut self) {
+    pub(super) fn close_images(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(d) = self.images.take() else { return };
         self.inputs_clear(PICK_SEARCH);
         self.keys = d.back;
+        d.opener
+            .filter(|h| h.is_rendered(window))
+            .as_ref()
+            .unwrap_or(&self.focus)
+            .focus(window, cx);
     }
 
     /// A key while the dialog is open. False: the key types into the search field.
@@ -83,34 +138,39 @@ impl Workspace {
         };
         // Esc and the dialog's own key close it.
         if key == "escape" || key == "f" && main && m.shift && m.alt {
-            self.close_images();
+            self.close_images(window, cx);
             return true;
         }
         let bare = !m.control && !m.alt && !m.platform;
-        let any = !self.files_shown().is_empty();
-        if !self.input_focused(PICK_SEARCH) {
-            // Tab goes back to the search field. The gallery has each other key.
-            if key == "tab" && bare {
-                if self.gallery().is_some_and(|st| !st.list.is_empty()) {
-                    self.input_focus = Some(PICK_SEARCH.to_owned());
-                }
+        let Some(d) = &self.images else { return false };
+        // The editor forwards its own Tab actions. The Kit traps ordinary
+        // Tab on the buttons and gallery.
+        if key == "tab" && bare {
+            if m.shift {
+                window.focus_prev(cx);
             } else {
-                self.gallery_key(key, m, window, cx);
+                window.focus_next(cx);
+            }
+            if !d.host.contains_focused(window, cx) {
+                d.close.focus(window, cx);
             }
             return true;
         }
+        if d.grid.is_focused(window) {
+            self.gallery_key(key, m, window, cx);
+            return true;
+        }
+        if !self.input_focused(PICK_SEARCH) {
+            return false;
+        }
         match key {
             "enter" => self.files_insert(window, cx),
-            // Down and Tab go into the gallery, on its current tile.
-            "down" | "tab" if bare && !m.shift => {
-                if any {
+            "down" if bare && !m.shift => {
+                if let Some(first) = self.files_shown().first().map(|i| i.path.clone()) {
                     self.input_focus = None;
-                    self.kbd = true;
-                    let first = self.files_shown().first().map(|i| i.path.clone());
+                    d.grid.focus(window, cx);
                     if let Some(st) = self.gallery_mut()
                         && st.now.is_none()
-                        && key == "down"
-                        && let Some(first) = first
                     {
                         st.sel = [first.clone()].into();
                         st.anchor = Some(first.clone());
@@ -118,14 +178,14 @@ impl Workspace {
                     }
                 }
             }
-            "up" | "tab" => {}
+            "up" => {}
             _ => return false,
         }
         true
     }
 
     /// `.set-head` of the dialog: its title, then the Esc key cap.
-    fn images_head(&self, cx: &Context<Self>) -> AnyElement {
+    fn images_head(&self, close: &FocusHandle) -> AnyElement {
         let t = self.tokens;
         div()
             .h(px(40.))
@@ -138,7 +198,7 @@ impl Workspace {
             .border_b_1()
             .border_color(rgb(t.rule))
             .child(
-                div()
+                DialogTitle::new()
                     .flex_1()
                     .min_w_0()
                     .truncate()
@@ -146,9 +206,10 @@ impl Workspace {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(i18n::tr("images.title")),
             )
-            .child(
-                Button::new("images-x")
-                    .focusable(false)
+            .child(DialogClose::new().trigger(|button| {
+                button
+                    .track_focus(close)
+                    .focus_visible(|s| s.border_color(rgb(t.text_3)))
                     .accessibility_label(i18n::tr("dialog.close"))
                     .px(px(6.))
                     .py(px(2.))
@@ -162,18 +223,14 @@ impl Workspace {
                     .cursor_pointer()
                     .hover(|s| s.border_color(rgb(t.text_3)).text_color(rgb(t.text)))
                     .child("Esc")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.close_images();
-                        cx.notify();
-                    })),
-            )
+            }))
             .into_any_element()
     }
 
     /// The dialog over the window: the scrim, then the panel with the head,
     /// the tool row and the gallery.
     pub fn images_view(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
-        self.images.as_ref()?;
+        let d = self.images.as_ref()?;
         let t = self.tokens;
         let room = window.viewport_size();
         let width = WIDTH.min(f32::from(room.width) - SIDE).max(240.);
@@ -181,42 +238,40 @@ impl Workspace {
         // The panel's 1px line is inside its width.
         let (tools, gallery) = self.gallery_parts(width - 2., window, cx);
         Some(
-            div()
-                .id("images-dialog")
-                .absolute()
-                .inset_0()
-                .occlude()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(t.scrim())
-                // A press outside the panel closes the dialog.
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.close_images();
-                        cx.notify();
-                    }),
-                )
-                .child(
-                    div()
-                        .id("images-panel")
-                        .w(px(width))
-                        .h(px(height))
-                        .flex()
-                        .flex_col()
-                        .rounded(px(8.))
-                        .overflow_hidden()
-                        .bg(rgb(t.bg))
-                        .border_1()
-                        .border_color(rgb(t.rule_strong))
-                        .shadow_lg()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(self.images_head(cx))
-                        .child(tools)
-                        .child(gallery),
-                )
-                .into_any_element(),
+            Shell {
+                view: cx.entity(),
+                host: d.host.clone(),
+                close: d.close.clone(),
+                field: self.input_focused(PICK_SEARCH),
+                topmost: self.confirm.is_none(),
+                backdrop: DialogBackdrop::new()
+                    .absolute()
+                    .size_full()
+                    .bg(t.scrim())
+                    .child(div().absolute().size_full().occlude().on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.close_images(window, cx);
+                            cx.notify();
+                        }),
+                    )),
+                popup: DialogPopup::new()
+                    .w(px(width))
+                    .h(px(height))
+                    .flex()
+                    .flex_col()
+                    .rounded(px(8.))
+                    .overflow_hidden()
+                    .bg(rgb(t.bg))
+                    .border_1()
+                    .border_color(rgb(t.rule_strong))
+                    .shadow_lg()
+                    .child(self.images_head(&d.close))
+                    .child(tools)
+                    .child(gallery),
+            }
+            .into_any_element(),
         )
     }
 }

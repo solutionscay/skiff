@@ -15,10 +15,11 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, Bounds, ClickEvent, ClipboardItem, Context, FontWeight, HighlightStyle, Hsla,
-    InteractiveElement, IntoElement, Modifiers, ObjectFit, ParentElement, Pixels, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, StyledImage, StyledText, Window,
-    base::Button, canvas, div, img, point, prelude::FluentBuilder, px, rgb, svg,
+    AnyElement, Bounds, ClickEvent, ClipboardItem, Context, FocusHandle, FontWeight,
+    HighlightStyle, Hsla, InteractiveElement, IntoElement, Modifiers, ObjectFit, ParentElement,
+    Pixels, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledImage,
+    StyledText, Window, base::Button, canvas, div, img, point, prelude::FluentBuilder, px, rgb,
+    svg,
 };
 use skiff_client::{
     cache::{self, Image, Who},
@@ -154,6 +155,10 @@ pub struct Dialog {
     fresh: bool,
     /// What had the keys when the dialog opened.
     back: Keys,
+    opener: Option<FocusHandle>,
+    host: FocusHandle,
+    close: FocusHandle,
+    grid: FocusHandle,
 }
 
 /// A time in the system's zone.
@@ -904,7 +909,7 @@ impl Workspace {
             .collect();
         // Close first: the keys go to that pane.
         if self.images.is_some() {
-            self.close_images();
+            self.close_images(window, cx);
             self.keys = Keys::Terminal;
         } else {
             self.close_settings(window, cx);
@@ -1056,7 +1061,19 @@ impl Workspace {
         danger: bool,
         cx: &Context<Self>,
     ) -> Button {
-        self.quiet_btn(id, label, run, danger, cx)
+        let button = self.quiet_btn(id, label, run.clone(), danger, cx);
+        if self.images.is_none() {
+            return button;
+        }
+        let line = self.tokens.text_3;
+        // Dialog binds Enter to Confirm before a button sees keydown.
+        button
+            .focus_visible(move |s| s.border_1().border_color(rgb(line)))
+            .when_some(run, |button, run| {
+                button.on_action(move |_: &gpui::base::actions::Confirm, window, cx| {
+                    run(&ClickEvent::default(), window, cx);
+                })
+            })
     }
 
     /// The words of Insert: with a target, "Insert into", the project
@@ -1308,12 +1325,12 @@ impl Workspace {
         words: &[String],
         on: bool,
         cur: bool,
+        grid_focused: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
         let t = self.tokens;
         let lit = Hsla::from(rgb(t.text));
         let path = i.path.clone();
-        let pick = self.images.is_some();
         let spot = self.images.as_ref().map(|d| d.files.spot.clone());
         let picture = if is_image(i) {
             // GPUI applies the intrinsic aspect ratio during layout. Cap the
@@ -1465,6 +1482,10 @@ impl Workspace {
             );
         div()
             .id(SharedString::from(format!("file:{}", i.path)))
+            .role(gpui::Role::ListBoxOption)
+            .aria_label(shown_name(i))
+            .aria_selected(on)
+            .when(cur, |d| d.aria_active_descendant())
             .relative()
             .min_w_0()
             .flex()
@@ -1497,9 +1518,9 @@ impl Workspace {
                     .child(picture),
             )
             .child(caption)
-            // The current tile is the gallery's one stop: it has the gallery's keys.
-            .when(cur && !pick, |d| {
-                d.child(self.stop(GRID, Kind::Own, 0., 0., cx))
+            // Measure and ring the current tile. The list tracks the handle.
+            .when(cur && self.images.is_none(), |d| {
+                d.child(self.stop_made(GRID, Kind::Press, 0., 0., cx).0)
             })
             // In the dialog: the gallery scrolls to the current tile, and
             // the tile shows a line while the gallery has the keys.
@@ -1509,7 +1530,7 @@ impl Workspace {
                         .absolute()
                         .size_full(),
                 )
-                .when(self.kbd && !self.input_focused(PICK_SEARCH), |d| {
+                .when(grid_focused, |d| {
                     d.child(
                         div()
                             .absolute()
@@ -1534,7 +1555,11 @@ impl Workspace {
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 // The scroll area under the tile clears the selection: the press stops here.
                 cx.stop_propagation();
-                this.stop_take(GRID);
+                if let Some(d) = &this.images {
+                    d.grid.focus(window, cx);
+                } else {
+                    this.stop_take(GRID);
+                }
                 if let Some(st) = this.gallery_mut() {
                     st.now = Some(path.clone());
                 }
@@ -1560,7 +1585,14 @@ impl Workspace {
     }
 
     /// `.img-grid`: as many columns of 208px or more as the page holds.
-    fn files_grid(&self, part: &[&Image], cols: u16, now: &str, cx: &Context<Self>) -> AnyElement {
+    fn files_grid(
+        &self,
+        part: &[&Image],
+        cols: u16,
+        now: &str,
+        grid_focused: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let sel = self.gallery().map(|st| &st.sel);
         let words = query_words(self.input_text(self.gallery_search()));
         div()
@@ -1569,7 +1601,7 @@ impl Workspace {
             .flex_none()
             .children(part.iter().map(|i| {
                 let on = sel.is_some_and(|s| s.contains(&i.path));
-                self.files_tile(i, &words, on, i.path == now, cx)
+                self.files_tile(i, &words, on, i.path == now, grid_focused, cx)
             }))
             .into_any_element()
     }
@@ -1664,6 +1696,12 @@ impl Workspace {
         } else if shown.is_empty() {
             kids.push(none(i18n::tr("images.noMatch")));
         }
+        let tools = self.files_tools(shown.len(), window, cx);
+        let grid_focused = window.last_input_was_keyboard()
+            && self
+                .images
+                .as_ref()
+                .is_some_and(|d| d.grid.is_focused(window));
         let pins: Vec<&Image> = shown.iter().copied().filter(|i| i.entry.pinned).collect();
         let rest: Vec<&Image> = shown.iter().copied().filter(|i| !i.entry.pinned).collect();
         st.cols.set(cols);
@@ -1691,13 +1729,13 @@ impl Workspace {
         }
         if !pins.is_empty() {
             kids.push(self.files_section(i18n::tr("images.pinned"), pins.len()));
-            kids.push(self.files_grid(&pins, cols, &now, cx));
+            kids.push(self.files_grid(&pins, cols, &now, grid_focused, cx));
         }
         if !rest.is_empty() {
             if !pins.is_empty() {
                 kids.push(self.files_section(i18n::tr("images.recent"), rest.len()));
             }
-            kids.push(self.files_grid(&rest, cols, &now, cx));
+            kids.push(self.files_grid(&rest, cols, &now, grid_focused, cx));
         }
         let scroll = div()
             .id("files-scroll")
@@ -1731,9 +1769,22 @@ impl Workspace {
         } else {
             self.set_scroller("files", frame, scroll)
         };
-        (
-            self.files_tools(shown.len(), window, cx),
-            scroll.into_any_element(),
-        )
+        // Keep focus on the list. The active option can move independently
+        // of the selection, and Space must not synthesize a tile click.
+        let list = scroll
+            .id("files-list")
+            .role(gpui::Role::ListBox)
+            .aria_label(i18n::tr("images.title"))
+            .a11y_synthetic_children(|tree| tree.parent_node().set_multiselectable())
+            .when(!shown.is_empty(), |list| {
+                if let Some(d) = &self.images {
+                    list.track_focus(&d.grid)
+                } else if let Some(s) = &self.settings {
+                    list.track_focus(&s.stops.handle(GRID, cx).tab_stop(true))
+                } else {
+                    list
+                }
+            });
+        (tools, list.into_any_element())
     }
 }
