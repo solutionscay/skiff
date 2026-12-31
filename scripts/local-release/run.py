@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Drive a pinned Linux and Mac release from Linux. See docs/release.md."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import ExitStack
 import fcntl
 import hashlib
 import json
@@ -147,16 +149,16 @@ def collect(stream, out, names):
     require(not stream.read(1), "Unexpected output from Mac")
 
 
-def mac_build(component, out, sha, names):
+def mac_build(component, out, sha, names, log):
     command = shlex.join(["bash", "-c", MAC_BUILD, "release", component, sha, *names])
     # Only objects reachable from the pinned commit. No remote URL, credentials,
     # local configuration, other refs or files from the working directory.
     with subprocess.Popen(["git", "pack-objects", "--stdout", "--revs"],
-                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as pack:
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log) as pack:
         pack.stdin.write((sha + "\n").encode())
         pack.stdin.close()
         with subprocess.Popen(mac_ssh(command), stdin=pack.stdout, stdout=subprocess.PIPE,
-                              env=SSH_ENV) as remote:
+                              stderr=log, env=SSH_ENV) as remote:
             pack.stdout.close()
             collect(remote.stdout, out, names)
             require(remote.wait() == 0, "Mac build failed")
@@ -193,7 +195,7 @@ def release_tests(state, sha):
             record.write(sha)
 
 
-def platform_build(platform, component, state, sha, build):
+def platform_build(platform, component, state, sha, build, log=None):
     names = packages(component, platform)
     cache = state / platform
     record = cache / "checksums.json"
@@ -204,9 +206,10 @@ def platform_build(platform, component, state, sha, build):
             stage = Path(scratch) / platform
             stage.mkdir()
             if platform == "linux":
-                subprocess.run(["bash", HERE / "linux.sh", "build", component, stage, sha], check=True)
+                subprocess.run(["bash", HERE / "linux.sh", "build", component, stage, sha],
+                               stdout=log, stderr=log, check=True)
             else:
-                mac_build(component, stage, sha, names)
+                mac_build(component, stage, sha, names, log)
             pinned(sha)
             require(set(stage.iterdir()) == {stage / name for name in names},
                     f"Unexpected {platform} package set")
@@ -216,6 +219,34 @@ def platform_build(platform, component, state, sha, build):
     require(record.is_file(), f"Run build first. Missing {record}")
     hashes = json.loads(record.read_text())
     require(set(hashes) == set(names), f"Unexpected package list in {record}")
+    return hashes
+
+
+def build_platforms(platforms, component, state, sha):
+    hashes = {}
+    errors = []
+    with ExitStack() as logs, ThreadPoolExecutor(max_workers=len(platforms)) as pool:
+        jobs = {}
+        for platform in platforms:
+            log = None
+            if not (state / platform).exists():
+                log = logs.enter_context(tempfile.NamedTemporaryFile(
+                    dir=state, prefix=f"{platform}-", suffix=".log", delete=False))
+                print(f"{platform} build log: {log.name}", flush=True)
+            job = pool.submit(platform_build, platform, component, state, sha, True, log)
+            jobs[job] = platform
+        for job in as_completed(jobs):
+            platform = jobs[job]
+            try:
+                result = job.result()
+            except (Exception, SystemExit) as error:
+                # require() raises SystemExit. Let the other platform finish and cache its work.
+                errors.append(f"{platform} failed: {error}")
+            else:
+                hashes.update(result)
+                print(f"{platform} ready: {len(result)} packages", flush=True)
+    if errors:
+        raise SystemExit("\n".join(errors))
     return hashes
 
 
@@ -326,9 +357,12 @@ def main():
                 release_tests(root, sha)
             out.mkdir(exist_ok=True)
         require(out.is_dir() and not out.is_symlink(), f"Missing artifact directory: {out}")
-        hashes = {}
-        for platform in platforms:
-            hashes.update(platform_build(platform, component, state, sha, action == "build"))
+        if action == "build":
+            hashes = build_platforms(platforms, component, state, sha)
+        else:
+            hashes = {}
+            for platform in platforms:
+                hashes.update(platform_build(platform, component, state, sha, False))
         if action in ("build", "verify"):
             verify(component, out, sha, hashes)
         else:

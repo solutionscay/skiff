@@ -162,14 +162,22 @@ test suite. Package verification and the host-boundary check on pushes to
 By default, build runs `cargo test --workspace --no-fail-fast`, `pnpm test` in
 `apps/desktop` and `python3 scripts/host-boundary/check.py` once per commit.
 It sets `CARGO_BUILD_JOBS=8`, clears the Skiff session variables and
-uses an app scope from a Skiff pane. It stops on failure. Linux uses the current checkout. The driver sends
+uses an app scope from a Skiff pane. A failed test stops the release.
+
+The driver builds Linux and macOS packages in parallel. It prints the log
+path for each build beside the platform name. If either build fails, the
+driver waits for both to finish and reports each failure. Run the same
+command again to reuse completed packages.
+
+Linux uses the current checkout. The driver sends
 Git objects reachable from the pinned commit over SSH. It creates and reuses
 `~/.cache/skiff/local-release/source` on the Mac. Reserve that path for the
 driver. It refuses unmarked or dirty checkouts. Both hosts retain Cargo
 targets. Leave the checkout unchanged during a run.
 
-Build checks package names, archive contents and SHA-256 digests. It stops before any GitHub write. Repeat the same command to
-resume. Successful checks and completed platform packages stay cached.
+After both builds succeed, the driver checks package names, archive contents
+and SHA-256 digests. It stops before any GitHub write. Successful checks
+and completed platform packages stay cached.
 A changed package stops the run. Inspect it before moving any files aside.
 If SSH stops during a build, confirm the Mac build has exited before removing
 a stale empty `~/.cache/skiff/local-release/lock` directory on the Mac.
