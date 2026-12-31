@@ -979,18 +979,26 @@ impl Workspace {
         if let Some(uid) = st.page().flatten()
             && !st.list.iter().any(|s| s.schedule.uid == uid)
         {
-            st.form = None;
-            let next = old_index
-                .and_then(|i| st.list.get(i).or_else(|| st.list.last()))
-                .map(|s| format!("sc:{}", s.schedule.uid));
-            self.inputs_clear(PREFIX);
-            if !self.mission.open && self.settings.is_none() && self.ledger_shown() {
-                self.back_series();
-                self.ledger.lit = next;
-            }
+            self.close_removed_schedule(old_index);
             return;
         }
         self.refresh_schedule_preview(cx);
+    }
+
+    fn close_removed_schedule(&mut self, old_index: Option<usize>) {
+        let st = &mut self.ledger.editor;
+        st.form = None;
+        if self.hosts.background {
+            return;
+        }
+        let next = old_index
+            .and_then(|i| st.list.get(i).or_else(|| st.list.last()))
+            .map(|s| format!("sc:{}", s.schedule.uid));
+        self.inputs_clear(PREFIX);
+        if !self.mission.open && self.settings.is_none() && self.ledger_shown() {
+            self.back_series();
+            self.ledger.lit = next;
+        }
     }
 
     /// The fields of the open schedule's page, with the page's values.
@@ -1180,9 +1188,17 @@ impl Workspace {
                 st.acting.retain(|u| *u != uid);
                 if act == Do::Rm && result.is_ok() {
                     st.drafts.remove(&(st.socket.clone(), Some(uid.clone())));
+                    let index = st.list.iter().position(|s| s.schedule.uid == uid);
+                    if let Some(i) = index {
+                        st.list.remove(i);
+                    }
+                    if st.page().flatten() == Some(uid.as_str()) {
+                        self.close_removed_schedule(index);
+                    }
+                } else {
+                    st.failed_uid = Some(uid);
+                    st.error = result.err();
                 }
-                st.failed_uid = Some(uid);
-                st.error = result.err();
             }
             Job::Save { uid, .. } => {
                 let active = st.form.as_ref().is_some_and(|f| f.uid == uid);

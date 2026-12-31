@@ -433,6 +433,16 @@ impl Workspace {
     }
 
     pub(super) fn schedule_footer(&self, f: &Form, cx: &Context<Self>) -> AnyElement {
+        let delete = f.uid.clone().map(|uid| {
+            self.schedule_btn(
+                "sched-delete".into(),
+                tr("schedules.deleteDots"),
+                Btn::Danger,
+                !self.ledger.editor.busy(&uid) && self.schedule_source().is_some(),
+                cx,
+                move |this, _| this.sched_ask_delete(&uid),
+            )
+        });
         let cancel = self.schedule_btn(
             "sched-cancel".into(),
             local("Cancel", "Cancelar", "取消"),
@@ -473,12 +483,15 @@ impl Workspace {
         }
         footer
             .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(px(8.))
-                    .child(cancel)
-                    .child(save),
+                div().flex().flex_wrap().gap(px(8.)).children(delete).child(
+                    div()
+                        .flex()
+                        .flex_auto()
+                        .justify_end()
+                        .gap(px(8.))
+                        .child(cancel)
+                        .child(save),
+                ),
             )
             .into_any_element()
     }
