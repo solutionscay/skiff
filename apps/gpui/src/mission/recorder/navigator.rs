@@ -20,7 +20,7 @@ const SPAN_KEY: &str = "skiff.recorder.span";
 const QUIET_KEY: &str = "skiff.recorder.quiet";
 const ROOM: f32 = 14.;
 
-pub(super) fn duration(ms: f64) -> String {
+pub(in crate::mission) fn duration(ms: f64) -> String {
     let s = (ms / SEC).round() as u64;
     let m = s / 60;
     match m {

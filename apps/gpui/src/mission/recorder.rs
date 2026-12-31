@@ -19,7 +19,8 @@
 use crate::i18n;
 mod navigator;
 mod tasks;
-use navigator::{Drag, Strip, duration};
+pub(super) use navigator::duration;
+use navigator::{Drag, Strip};
 use skiff_client::ledger::{self, Row};
 use std::{
     cell::Cell,
@@ -42,18 +43,18 @@ use crate::{Workspace, face::motion::Life, icons, theme::mix};
 
 const SEC: f64 = 1000.;
 const MIN: f64 = 60. * SEC;
-const HOUR: f64 = 60. * MIN;
-const DAY: f64 = 24. * HOUR;
+pub(super) const HOUR: f64 = 60. * MIN;
+pub(super) const DAY: f64 = 24. * HOUR;
 /// The shortest window, and the reach with no retention read: 30 days.
 const MIN_LEN: f64 = MIN;
 const LOG_DAYS: f64 = 30.;
 /// Where the window's length is kept between opens.
 const LEN_KEY: &str = "skiff.recorder.len";
 /// The name column, the axis head, a head's lane and a worker's.
-const NAME_W: f32 = 400.;
-const HEAD_H: f32 = 28.;
-const LANE_HEAD: f32 = 48.;
-const LANE_H: f32 = 22.;
+pub(super) const NAME_W: f32 = 400.;
+pub(super) const HEAD_H: f32 = 28.;
+pub(super) const LANE_HEAD: f32 = 48.;
+pub(super) const LANE_H: f32 = 22.;
 /// Under a Skipper lane's blocks: the room for its turns.
 const FOOT_ROOM: f32 = 11.;
 /// A block's side padding, the gap between its words, the result icon, and
@@ -68,7 +69,7 @@ const TWO_LINES: f32 = 38.;
 const MSG_MAX: usize = 120;
 
 /// "Nov 17, 14:05".
-fn date_time(ms: f64) -> String {
+pub(super) fn date_time(ms: f64) -> String {
     let (_, tm) = local(ms);
     format!(
         "{}, {}",
@@ -122,7 +123,7 @@ fn lane_height(kind: LaneKind, rows: usize) -> f32 {
 
 /// What the timeline paints as quads: a div for each is too many on a dense lane.
 #[derive(Clone, Copy)]
-enum Ink {
+pub(super) enum Ink {
     /// A filled box.
     Fill,
     /// A dashed line along the time axis: 4px on, 4px off.
@@ -135,17 +136,17 @@ enum Ink {
 
 /// One painted mark, in px from its canvas' top left.
 #[derive(Clone, Copy)]
-struct Paint {
-    ink: Ink,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    color: u32,
+pub(super) struct Paint {
+    pub(super) ink: Ink,
+    pub(super) x: f32,
+    pub(super) y: f32,
+    pub(super) w: f32,
+    pub(super) h: f32,
+    pub(super) color: u32,
 }
 
 /// The marks, on a canvas that fills its parent.
-fn painted(jobs: Vec<Paint>) -> impl IntoElement {
+pub(super) fn painted(jobs: Vec<Paint>) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
@@ -288,7 +289,7 @@ impl Win {
 }
 
 /// The shortest round step that gives eight labels or fewer over `span` ms.
-fn tick_step(span: f64) -> f64 {
+pub(super) fn tick_step(span: f64) -> f64 {
     let steps = [5., 10., 15., 30.]
         .map(|s| s * SEC)
         .into_iter()
@@ -318,7 +319,7 @@ fn min_bar(span: f64) -> f32 {
 }
 
 /// The zone's offset east of UTC at `ms`, in ms, and its local date and time.
-fn local(ms: f64) -> (f64, libc::tm) {
+pub(super) fn local(ms: f64) -> (f64, libc::tm) {
     let secs = (ms / 1000.) as libc::time_t;
     // SAFETY: `localtime_r` writes only the `tm` it is given.
     let tm = unsafe {
@@ -330,7 +331,7 @@ fn local(ms: f64) -> (f64, libc::tm) {
 }
 
 /// A tick's words: the time, with seconds on a step under a minute, and the date on a day's first tick.
-fn axis_label(at: f64, step: f64, first: bool) -> String {
+pub(super) fn axis_label(at: f64, step: f64, first: bool) -> String {
     let (_, tm) = local(at);
     let date = i18n::month_day((tm.tm_mon as usize).min(11), tm.tm_mday);
     if step >= DAY || (tm.tm_hour == 0 && tm.tm_min == 0 && tm.tm_sec == 0) {
@@ -1867,7 +1868,7 @@ impl Workspace {
     /// A Host block's head, framed as Crew frames a Host: its icon and
     /// name, then how many of its sessions wait or its connection's state,
     /// and how many of its lanes hide as quiet.
-    fn recorder_host_head(&self, b: &Block, hidden: usize, now_x: Option<f32>) -> AnyElement {
+    pub(super) fn recorder_host_head(&self, b: &Block, hidden: usize, now_x: Option<f32>) -> AnyElement {
         let t = self.tokens;
         let status = if b.up {
             (b.waits > 0).then(|| (i18n::tn("mission.wait", b.waits as usize, &[]), t.waiting_text))
