@@ -279,7 +279,10 @@ impl Workspace {
                 let Ok(pid) = this.update(cx, |view, _| view.local_daemon_pid()) else {
                     break;
                 };
-                let now = cx.background_executor().spawn(async move { memory_mb(pid) }).await;
+                let now = cx
+                    .background_executor()
+                    .spawn(async move { memory_mb(pid) })
+                    .await;
                 let ok = this.update(cx, |view, cx| {
                     if pid == view.local_daemon_pid() && now != view.memory {
                         view.memory = now;
@@ -726,11 +729,11 @@ impl Workspace {
                 self.projects = mine;
                 self.inventory = theirs;
                 let needs_pick = self.current_project().is_none();
+                // `loadProjects`: the focused session's project, else the first one.
                 if needs_pick {
                     self.selected_project = self
                         .active_index()
                         .and_then(|i| self.session_place(&self.screens[i].info))
-                // `loadProjects`: the focused session's project, else the first one.
                         .map(|pl| self.projects[pl.project].name.clone())
                         .or_else(|| self.projects.first().map(|p| p.name.clone()));
                 }
@@ -1252,7 +1255,12 @@ impl Workspace {
             None,
             ui::Act::ChooseFolder,
         )));
-        self.open_ctx(i18n::tr("project.add").into(), entries, at, self.project_color(None));
+        self.open_ctx(
+            i18n::tr("project.add").into(),
+            entries,
+            at,
+            self.project_color(None),
+        );
     }
 
     /// Add a project the daemon knows, from Add project.
@@ -1350,7 +1358,9 @@ impl Workspace {
         });
         let Some(cwd) = cwd else { return };
         let gid = g.id.clone();
-        let name = choice.as_ref().map_or(i18n::tr("welcome.shell").to_owned(), |a| a.id.clone());
+        let name = choice
+            .as_ref()
+            .map_or(i18n::tr("welcome.shell").to_owned(), |a| a.id.clone());
         self.starting.insert(slot.to_owned(), name);
         self.start_in(cwd, choice, None, Some((gid, slot.to_owned())));
     }
@@ -1437,7 +1447,12 @@ impl Workspace {
                         view.send(Command::AddProject(p.remove(0), None))
                     }
                     Ok(Ok(_)) => {}
-                    Ok(Err(e)) => view.error = Some(format!("{}: {e}", i18n::local("Folder picker", "Selector de carpetas", "文件夹选择器"))),
+                    Ok(Err(e)) => {
+                        view.error = Some(format!(
+                            "{}: {e}",
+                            i18n::local("Folder picker", "Selector de carpetas", "文件夹选择器")
+                        ))
+                    }
                     Err(_) => view.error = Some(i18n::tr("gpui.pickerClosed").into()),
                 }
                 cx.notify();

@@ -30,11 +30,7 @@ enum Step {
 impl Workspace {
     /// Find…: the bar opens for the focused pane, with an empty field.
     pub fn open_find(&mut self) {
-        let Some(id) = self
-            .active
-            .clone()
-            .filter(|a| self.shown_ids().contains(a))
-        else {
+        let Some(id) = self.active.clone().filter(|a| self.shown_ids().contains(a)) else {
             return;
         };
         self.find_marks_off();
@@ -152,11 +148,33 @@ impl Workspace {
                         .flex()
                         .items_center()
                         .bg(self.field_fill())
-                        .child(self.input_el(FIELD, look, t.text, i18n::tr("search.find"), window, cx)),
+                        .child(self.input_el(
+                            FIELD,
+                            look,
+                            t.text,
+                            i18n::tr("search.find"),
+                            window,
+                            cx,
+                        )),
                 )
-                .child(button("find-prev", "↑", i18n::tr("gpui.previousMatch"), Step::Previous))
-                .child(button("find-next", "↓", i18n::tr("gpui.nextMatch"), Step::Next))
-                .child(button("find-close", "×", i18n::tr("dialog.close"), Step::Close))
+                .child(button(
+                    "find-prev",
+                    "↑",
+                    i18n::tr("gpui.previousMatch"),
+                    Step::Previous,
+                ))
+                .child(button(
+                    "find-next",
+                    "↓",
+                    i18n::tr("gpui.nextMatch"),
+                    Step::Next,
+                ))
+                .child(button(
+                    "find-close",
+                    "×",
+                    i18n::tr("dialog.close"),
+                    Step::Close,
+                ))
                 .into_any_element(),
         )
     }
