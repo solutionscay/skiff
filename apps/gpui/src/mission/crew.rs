@@ -299,7 +299,8 @@ impl Workspace {
         match key {
             "needs" => t.waiting_text,
             "working" => t.working,
-            "done" | "done-exited" | "waiting-on" => t.text_2,
+            "watching" => t.watch_ink(),
+            "done" | "done-exited" => t.text_2,
             "failed" | "watch-failed" => t.error_text,
             "exited" => t.text_3,
             _ => t.text_dim,
@@ -309,21 +310,10 @@ impl Workspace {
     /// A state's mark, as the tree draws it: the skiff under way, the bell, the flag, the check.
     fn word_mark(&self, line: &StateLine, z: f32) -> Option<AnyElement> {
         let t = self.tokens;
-        // Waiting on N: the clock of the Skippers list.
-        if line.key == "waiting-on" {
-            let source = format!(
-                r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#{:06x}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 7v5l3 2"/></svg>"##,
-                t.text_2
-            );
-            let icon = std::sync::Arc::new(gpui::Image::from_bytes(
-                gpui::ImageFormat::Svg,
-                source.into_bytes(),
-            ));
-            return Some(img(icon).size(px(12. * z)).flex_none().into_any_element());
-        }
         let (name, color) = match line.key {
             "needs" => ("bell", t.waiting),
             "working" => ("working", t.working),
+            "watching" => ("waiting-on", t.watch_ink()),
             "failed" | "watch-failed" => ("failed", t.error),
             "done-exited" => ("ok", t.done),
             "done" => ("flag", t.text_3),
@@ -546,7 +536,16 @@ impl Workspace {
     }
 
     /// Admiral's or a Skipper's lines: no box, the text on the ground.
-    fn crew_el(&self, f: &Face, r: Rect, face: Rect, lit: bool, z: f32) -> AnyElement {
+    fn crew_el(
+        &self,
+        f: &Face,
+        r: Rect,
+        face: Rect,
+        lit: bool,
+        z: f32,
+        route: u64,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let t = self.tokens;
         let (title_px, title_lh, work_px, work_lh) = if f.coordinator {
             (22., 28., 14., 20.)
@@ -609,6 +608,58 @@ impl Workspace {
         } else {
             (None, Some(badge))
         };
+        let state_el = if f.state.key == "watching"
+            && let Some(tip) = &f.watched_tip
+        {
+            let scope = f.scope.clone();
+            let btn_id = SharedString::from(format!(
+                "mission-watch:{route}:{}",
+                scope.as_deref().unwrap_or("grand")
+            ));
+            let watch_btn = Button::new(btn_id)
+                .focusable(false)
+                .accessibility_label(f.state.word.clone())
+                .line_height(phi())
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(5. * z))
+                .h(px(16. * z))
+                .text_size(px(12. * z))
+                .text_color(rgb(self.word_color(f.state.key)))
+                .cursor_pointer()
+                .hover(|s| s.underline())
+                .children(self.word_mark(&f.state, z))
+                .child(f.state.word.clone())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.mission_reveal_watched(route, scope.clone(), cx);
+                    window.focus(&this.focus, cx);
+                    cx.notify();
+                }));
+            div()
+                .flex()
+                .items_center()
+                .gap(px(5. * z))
+                .min_w_0()
+                .h(px(16. * z))
+                .text_size(px(12. * z))
+                .line_height(px(16. * z))
+                .whitespace_nowrap()
+                .child(self.tip(watch_btn, tip.clone()))
+                .when(!f.state.notes.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(rgb(t.text_3))
+                            .child(format!("· {}", f.state.notes)),
+                    )
+                })
+        } else {
+            self.state_line(&f.state, z)
+        };
         let text = div()
             .flex()
             .flex_col()
@@ -616,7 +667,7 @@ impl Workspace {
             .min_w_0()
             .child(title.children(inline))
             .children(work)
-            .child(self.state_line(&f.state, z));
+            .child(state_el);
         let card = div()
             .id(SharedString::from(format!("mission-crew:{:?}", f.scope)))
             .cursor_pointer()
@@ -627,7 +678,14 @@ impl Workspace {
             .h(px(r.h * z))
             .when(lit, |d| d.bg(rgb(self.sel())))
             .when(f.dim && !lit, |d| d.opacity(0.35));
-        let card = self.tip(card, super::join(&[&f.title, &f.state.word, &f.state.notes, &f.work]));
+        let card_tip = match &f.watched_tip {
+            Some(watched) => format!(
+                "{}\n{watched}",
+                super::join(&[&f.title, &f.state.word, &f.state.notes, &f.work])
+            ),
+            None => super::join(&[&f.title, &f.state.word, &f.state.notes, &f.work]),
+        };
+        let card = self.tip(card, card_tip);
         if f.coordinator {
             card.flex()
                 .items_center()
@@ -653,7 +711,7 @@ impl Workspace {
 
     /// In a Host's context: its graph at zoom `z`, `dx` and `dy` px from its
     /// block's corner. The graph is in the Host's own coordinates.
-    fn host_graph(&self, dx: f32, dy: f32, z: f32) -> gpui::Div {
+    fn host_graph(&self, dx: f32, dy: f32, z: f32, route: u64, cx: &Context<Self>) -> gpui::Div {
         let t = self.tokens;
         let mi = &self.mission;
         let f = &mi.frame;
@@ -776,7 +834,7 @@ impl Workspace {
         // Admiral's and the Skippers' lines stand on the ground, under the connectors.
         for (id, r) in &p.cards {
             if let (Some(face), Some(fr)) = (f.faces.get(id), p.faces.get(id)) {
-                world = world.child(self.crew_el(face, *r, *fr, lit == Some(id.as_str()), z));
+                world = world.child(self.crew_el(face, *r, *fr, lit == Some(id.as_str()), z, route, cx));
             }
         }
         // The connectors, in the state colors, the strongest on top.
@@ -983,9 +1041,10 @@ impl Workspace {
             .top(px(v.y))
             .w(px(self.mission.board.w * z))
             .h(px(self.mission.board.h * z));
+        let shown: &Context<Self> = cx;
         for b in &blocks {
             let graph = b.route.and_then(|route| {
-                self.with_host(route, |this| this.host_graph(b.dx, b.dy, z))
+                self.with_host(route, |this| this.host_graph(b.dx, b.dy, z, route, shown))
             });
             world = world.child(self.block_el(b, framed, z, graph));
         }

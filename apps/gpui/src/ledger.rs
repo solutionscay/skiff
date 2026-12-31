@@ -231,12 +231,37 @@ pub struct Projection {
     pub units: usize,
 }
 
+/// One watched open task for a Skipper or Admiral.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WatchedTask {
+    pub uid: String,
+    pub title: String,
+}
+
+/// Hover tooltip lines for a Skipper's watched tasks.
+pub(crate) fn watched_tooltip(tasks: &[WatchedTask]) -> String {
+    tasks
+        .iter()
+        .map(|t| {
+            if t.title.is_empty() {
+                t.uid.as_str()
+            } else {
+                t.title.as_str()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// The counts of the rows, for the tree and the commands.
 #[derive(Default)]
 struct Summed {
     work_titles: HashMap<String, String>,
-    /// Sent and pending tasks per owner, and the sent subset.
-    waits: HashMap<String, (usize, usize)>,
+    /// Sent tasks per owner, for the tree's working sailboat badge.
+    sent: HashMap<String, usize>,
+    /// Watched (sent or pending) open tasks per owner, in Tasks display order,
+    /// deduplicated by uid.
+    watched: HashMap<String, Vec<WatchedTask>>,
     need: usize,
     /// By owner: the tasks that need the person.
     owners: HashMap<String, usize>,
@@ -578,21 +603,39 @@ impl Workspace {
         })
     }
 
-    /// The tasks a coordinator waits on, for "Waiting on N": open work that
-    /// is sent or pending. `owner`: `grand`, or a project or fleet scope.
-    pub(crate) fn mission_waiting(&self, owner: &str) -> usize {
+    /// True when `s` is a live session with an active, non-failing watcher for `owner`.
+    pub(crate) fn session_watching(&self, s: &SessionInfo, owner: &str) -> bool {
+        let exited = s.state == SessionState::Done || s.agent_exit.is_some();
+        // With the link down, the Host's Admiral watcher is unknown.
+        !exited
+            && !(owner == GRAND && self.hosts.down)
+            && s.watch.as_ref().is_some_and(|w| w.failure.is_none())
+    }
+
+    /// True when `owner`'s Skipper (or Admiral for `grand`) is running with an active watcher.
+    pub(crate) fn owner_watching(&self, owner: &str) -> bool {
+        let idx = if owner == GRAND {
+            self.admiral()
+        } else {
+            self.skipper_of(owner)
+        };
+        idx.is_some_and(|i| self.session_watching(&self.screens[i].info, owner))
+    }
+
+    /// The watched open tasks for `owner` on this Host, deduplicated by uid.
+    pub(crate) fn watched_tasks(&self, owner: &str) -> Vec<WatchedTask> {
         if !self.ledger.loaded {
-            return 0;
+            return Vec::new();
         }
-        self.ledger_with(|this, c| {
-            this.ledger_input(&c.rows, |input, ix| {
-                let us = input.units(ix, None);
-                model::open_looks(&us)
-                    .filter(|l| matches!(l.st, St::Sent | St::Pending))
-                    .filter(|l| c.rows[l.row].owner == owner)
-                    .count()
-            })
-        })
+        self.ledger_with(|_, c| c.summed.watched.get(owner).cloned().unwrap_or_default())
+    }
+
+    /// The watched open tasks for `owner` while `s` has an active watcher.
+    pub(crate) fn watched_tasks_for(&self, s: &SessionInfo, owner: &str) -> Vec<WatchedTask> {
+        if !self.session_watching(s, owner) {
+            return Vec::new();
+        }
+        self.watched_tasks(owner)
     }
 
     /// The current Host can show the row's result.
@@ -700,6 +743,37 @@ impl Workspace {
         f(&input, &Index::new(rows))
     }
 
+    /// Collects watched (sent or pending) open tasks for `owner` from `us` in
+    /// Tasks display order (Working, then Open), deduplicated by uid.
+    fn collect_watched(
+        us: &[Unit],
+        rows: &[Row],
+        owner: &str,
+    ) -> (Vec<WatchedTask>, usize) {
+        let x = model::sections(us, rows);
+        let mut seen = HashSet::new();
+        let mut watched = Vec::new();
+        let mut sent = 0usize;
+        for u in x.working.iter().chain(&x.open) {
+            for l in u.look.iter().chain(u.kids.iter()).flat_map(model::flat) {
+                let r = &rows[l.row];
+                if r.owner == owner
+                    && matches!(l.st, St::Sent | St::Pending)
+                    && seen.insert(r.uid.as_str())
+                {
+                    if l.st == St::Sent {
+                        sent += 1;
+                    }
+                    watched.push(WatchedTask {
+                        uid: r.uid.clone(),
+                        title: model::title_of(r),
+                    });
+                }
+            }
+        }
+        (watched, sent)
+    }
+
     /// One count pass over every row of the view, whatever its owner.
     fn ledger_sum(&self, rows: &[Row]) -> Summed {
         self.ledger_input(rows, |input, ix| {
@@ -709,14 +783,31 @@ impl Workspace {
                 ..Summed::default()
             };
             for l in model::open_looks(&us) {
-                if matches!(l.st, St::Sent | St::Pending) {
-                    let counts = out.waits.entry(rows[l.row].owner.clone()).or_default();
-                    counts.0 += 1;
-                    counts.1 += usize::from(l.st == St::Sent);
-                }
                 if l.st.need().is_some() {
                     out.need += 1;
                     *out.owners.entry(rows[l.row].owner.clone()).or_default() += 1;
+                }
+            }
+            let (grand_watched, grand_sent) = Self::collect_watched(&us, rows, GRAND);
+            if !grand_watched.is_empty() {
+                out.watched.insert(GRAND.to_owned(), grand_watched);
+            }
+            if grand_sent > 0 {
+                out.sent.insert(GRAND.to_owned(), grand_sent);
+            }
+            // Non-grand owners use their own `units(ix, Some(owner))` projection so
+            // count, hover list, and Tasks panel rows share identical membership.
+            let mut owners = HashSet::new();
+            for r in rows {
+                if r.owner != GRAND && !r.owner.is_empty() && owners.insert(r.owner.as_str()) {
+                    let scoped = input.units(ix, Some(r.owner.as_str()));
+                    let (watched, sent) = Self::collect_watched(&scoped, rows, &r.owner);
+                    if !watched.is_empty() {
+                        out.watched.insert(r.owner.clone(), watched);
+                    }
+                    if sent > 0 {
+                        out.sent.insert(r.owner.clone(), sent);
+                    }
                 }
             }
             let x = model::sections(&us, rows);
@@ -738,8 +829,8 @@ impl Workspace {
         self.ledger.sig.set(self.ledger_sig());
     }
 
-    pub(super) fn skipper_counts(&self, owner: &str) -> (usize, usize) {
-        self.ledger_with(|_, c| c.summed.waits.get(owner).copied().unwrap_or_default())
+    pub(super) fn skipper_sent(&self, owner: &str) -> usize {
+        self.ledger_with(|_, c| c.summed.sent.get(owner).copied().unwrap_or(0))
     }
 
     pub(super) fn ledger_work_title(&self, owner: &str) -> Option<String> {
@@ -1650,6 +1741,54 @@ impl Workspace {
     fn ledger_reveal(&self) {
         if let Some(lit) = &self.ledger.lit {
             self.reveal_row(lit);
+        }
+    }
+
+    /// Reveals the matching watched Tasks for `(host, scope)` in the Ledger
+    /// panel, unfolding the panel and switching to Tasks while preserving
+    /// keyboard focus. Plans in GPUI are always expanded.
+    pub(crate) fn reveal_watched_tasks(
+        &mut self,
+        host: Option<String>,
+        scope: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if host != self.hosts.shown {
+            let Some(route) = self.host_route(&host) else {
+                return;
+            };
+            if !self.focus_route(route) || self.hosts.shown != host {
+                return;
+            }
+        }
+        self.hosts.folded.remove(&self.hosts.shown);
+        let session = match &scope {
+            Some(sc) => self.skipper_of(sc),
+            None => self.admiral(),
+        }
+        .map(|i| self.screens[i].info.id.clone());
+        let Some(id) = session else {
+            return;
+        };
+        let prev_keys = self.keys;
+        self.tree_selection = Default::default();
+        self.maximized = None;
+        if self.peek_on() && self.peek.as_ref().map(|p| p.gen_id) != self.ledger.ours {
+            self.close_preview();
+        }
+        self.show_session(&id);
+        self.ledger.view = Some(id);
+        self.keys = prev_keys;
+        if self.ledger.folded {
+            self.ledger.folded = false;
+            store::set(FOLD_KEY, Some("0"));
+        }
+        self.set_tab(Tab::Tasks, cx);
+        let owner = scope.as_deref().unwrap_or(GRAND);
+        if let Some(first) = self.watched_tasks(owner).into_iter().next() {
+            self.reveal_row(&first.uid);
+            let seq = self.ledger.flash.as_ref().map_or(0, |f| f.1) + 1;
+            self.ledger.flash = Some((first.uid, seq, Instant::now()));
         }
     }
 
