@@ -47,7 +47,12 @@ impl Screen {
     pub fn scroll(&mut self, event: &ScrollEvent, selecting: bool) -> Option<Vec<u8>> {
         let mode = *self.term.mode();
         let mouse = self.protocol.mouse >= 1000;
-        let arrows = mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL);
+        // On an idle Skipper, a synthesized Up could put history into
+        // the line that receives notices. Keep the wheel local in that
+        // case. Mouse tracking and actual cursor keys are independent.
+        let recipient = self.info.coordinator || self.info.skipper.is_some();
+        let arrows = mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL)
+            && !(recipient && self.info.state == skiff_core::session::SessionState::Idle);
         let local = self.exited || selecting || event.modifiers.shift || !(mouse || arrows);
         let lines = self.pane_wheel.lines(event, self.line(), local);
         if lines == 0 {

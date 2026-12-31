@@ -188,6 +188,10 @@ pub fn watching_count(count: usize) -> String {
     fill(text, &[("count", &count.to_string())])
 }
 
+pub fn delivery_delayed() -> &'static str {
+    local("Delivery delayed", "Entrega pendiente", "投递延迟")
+}
+
 pub fn watching_word() -> &'static str {
     local("Watching", "Vigilando", "监视中")
 }

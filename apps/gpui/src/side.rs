@@ -54,7 +54,11 @@ impl StateWord {
 
 /// A held line waits for the pane to accept input. Restarting the watcher cannot clear it.
 pub(crate) fn watcher_error(w: &WatchInfo) -> bool {
-    w.failure.as_ref().is_some_and(|f| f.kind != "held")
+    w.failure.is_some() && held_reason(w).is_none()
+}
+
+pub(crate) fn held_reason(w: &WatchInfo) -> Option<&str> {
+    w.failure.as_ref().filter(|f| f.kind == "held").map(|f| f.message.as_str())
 }
 
 /// Host rows already carry their bucket and socket classification. No Host path is local.
@@ -801,20 +805,23 @@ impl Workspace {
             return StateWord::plain(i18n::tr("skippers.wordOff").into(), None, t.text_dim, false);
         };
         let exited = s.state == SessionState::Done || s.agent_exit.is_some();
-        let watched = self.watched_tasks_for(s, owner);
-        match s.state {
-            SessionState::Waiting => {
+        let watching = self.watching_status(s, owner);
+        match (s.state, watching) {
+            (SessionState::Waiting, _) => {
                 StateWord::plain(i18n::tr("skippers.wordNeeds").into(), Some("bell"), t.waiting_text, true)
             }
-            SessionState::Working => {
+            (SessionState::Working, _) => {
                 StateWord::plain(i18n::tr("skippers.wordWorking").into(), Some("working"), t.working, true)
             }
-            _ if !watched.is_empty() => StateWord {
-                word: i18n::watching_count(watched.len()),
+            _ if !exited && s.watch.as_ref().is_some_and(watcher_error) => {
+                StateWord::plain(i18n::tr("skippers.wordWatchFailed").into(), None, t.error, true)
+            }
+            (_, Some((word, tip))) => StateWord {
+                word,
                 mark: Some("waiting-on"),
                 color: t.watch_ink(),
                 strong: true,
-                watch_tip: Some(crate::ledger::watched_tooltip(&watched)),
+                watch_tip: Some(tip),
             },
             _ if s.unread => StateWord::plain(i18n::tr("skippers.wordDone").into(), Some("flag"), t.text_2, true),
             _ if !exited => StateWord::plain(i18n::tr("skippers.wordIdle").into(), None, t.text_dim, false),

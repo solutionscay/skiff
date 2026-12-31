@@ -923,16 +923,12 @@ impl Workspace {
     /// its ledger tasks are sent or pending. `owner`: `grand`, or its scope.
     fn skipper_word(&self, s: &SessionInfo, owner: &str) -> (&'static str, String, Option<String>) {
         let exited = s.state == SessionState::Done || s.agent_exit.is_some();
-        let watched = self.watched_tasks_for(s, owner);
-        match s.state {
-            SessionState::Waiting => ("needs", i18n::tr("skippers.wordNeeds").into(), None),
+        let watching = self.watching_status(s, owner);
+        match (s.state, watching) {
+            (SessionState::Waiting, _) => ("needs", i18n::tr("skippers.wordNeeds").into(), None),
             _ if self.watch_failed(s) => ("watch-failed", i18n::tr("skippers.wordWatchFailed").into(), None),
-            SessionState::Working => ("working", i18n::tr("skippers.wordWorking").into(), None),
-            _ if !watched.is_empty() => (
-                "watching",
-                i18n::watching_count(watched.len()),
-                Some(crate::ledger::watched_tooltip(&watched)),
-            ),
+            (SessionState::Working, _) => ("working", i18n::tr("skippers.wordWorking").into(), None),
+            (_, Some((word, tip))) => ("watching", word, Some(tip)),
             _ if s.unread => ("done", i18n::tr("skippers.wordDone").into(), None),
             _ if !exited => ("idle", i18n::tr("skippers.wordIdle").into(), None),
             _ => ("exited", i18n::tr("skippers.wordExited").into(), None),

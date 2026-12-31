@@ -239,8 +239,12 @@ pub(crate) struct WatchedTask {
 }
 
 /// Hover tooltip lines for a Skipper's watched tasks.
-pub(crate) fn watched_tooltip(tasks: &[WatchedTask]) -> String {
-    tasks
+fn watch_label(s: &SessionInfo, tasks: &[WatchedTask]) -> Option<(String, String)> {
+    if tasks.is_empty() {
+        return None;
+    }
+    let mut word = i18n::watching_count(tasks.len());
+    let mut tip = tasks
         .iter()
         .map(|t| {
             if t.title.is_empty() {
@@ -250,7 +254,19 @@ pub(crate) fn watched_tooltip(tasks: &[WatchedTask]) -> String {
             }
         })
         .collect::<Vec<_>>()
-        .join("\n")
+        .join("\n");
+    if let Some(reason) = s.watch.as_ref().and_then(crate::side::held_reason) {
+        let delay = i18n::delivery_delayed();
+        word = format!("{word} · {delay}");
+        tip = format!("{delay} — {reason}\n{tip}");
+    }
+    Some((word, tip))
+}
+
+fn active_watch(s: &SessionInfo) -> bool {
+    s.state != SessionState::Done
+        && s.agent_exit.is_none()
+        && s.watch.as_ref().is_some_and(|w| !crate::side::watcher_error(w))
 }
 
 /// The counts of the rows, for the tree and the commands.
@@ -605,11 +621,8 @@ impl Workspace {
 
     /// True when `s` is a live session with an active, non-failing watcher for `owner`.
     pub(crate) fn session_watching(&self, s: &SessionInfo, owner: &str) -> bool {
-        let exited = s.state == SessionState::Done || s.agent_exit.is_some();
-        // With the link down, the Host's Admiral watcher is unknown.
-        !exited
-            && !(owner == GRAND && self.hosts.down)
-            && s.watch.as_ref().is_some_and(|w| w.failure.is_none())
+        // A hold delays delivery. The registration still follows tasks.
+        active_watch(s) && !(owner == GRAND && self.hosts.down)
     }
 
     /// True when `owner`'s Skipper (or Admiral for `grand`) is running with an active watcher.
@@ -630,12 +643,12 @@ impl Workspace {
         self.ledger_with(|_, c| c.summed.watched.get(owner).cloned().unwrap_or_default())
     }
 
-    /// The watched open tasks for `owner` while `s` has an active watcher.
-    pub(crate) fn watched_tasks_for(&self, s: &SessionInfo, owner: &str) -> Vec<WatchedTask> {
+    /// The Skippers list and Mission use the same count and hold reason.
+    pub(crate) fn watching_status(&self, s: &SessionInfo, owner: &str) -> Option<(String, String)> {
         if !self.session_watching(s, owner) {
-            return Vec::new();
+            return None;
         }
-        self.watched_tasks(owner)
+        watch_label(s, &self.watched_tasks(owner))
     }
 
     /// The current Host can show the row's result.
@@ -2121,5 +2134,51 @@ impl Workspace {
             self.select(focus);
             self.split_save();
         }
+    }
+}
+
+#[cfg(test)]
+mod watch_tests {
+    use super::{WatchedTask, active_watch, watch_label};
+    use crate::{i18n, screen::Screen, side::watcher_error};
+    use gpui::{ScrollDelta, ScrollEvent, point};
+    use skiff_core::session::SessionState;
+
+    #[test]
+    fn idle_skipper_keeps_held_tasks_and_scrolls_without_cursor_keys() {
+        let mut screen = Screen::new(serde_json::from_value(serde_json::json!({
+            "id": "s", "label": "s", "role": "task", "cwd": "/", "command": "test",
+            "args": [], "state": "idle", "cols": 80, "rows": 24, "started_at": 1,
+            "skipper": "project",
+            "watch": {"since": 1, "pids": [1], "follows": ["p"],
+                      "failure": {"kind": "held", "message": "draft", "at": 2}}
+        })).unwrap());
+        let tasks = [WatchedTask { title: "Task".into(), uid: "x".into() }];
+        assert!(active_watch(&screen.info));
+        let (word, tip) = watch_label(&screen.info, &tasks).unwrap();
+        assert!(word.starts_with(&i18n::watching_count(1)));
+        assert!(tip.contains("draft") && tip.contains("Task"));
+        let watch = screen.info.watch.as_mut().unwrap();
+        assert!(!watcher_error(watch));
+        watch.failure.as_mut().unwrap().kind = "ledger".into();
+        assert!(watcher_error(watch));
+        assert!(!active_watch(&screen.info));
+
+        screen.feed(b"\x1b[?1049h\x1b[?1007h", None);
+        let wheel = ScrollEvent {
+            delta: ScrollDelta::Lines(point(0., 3.)),
+            ..Default::default()
+        };
+        assert_eq!(screen.scroll(&wheel, false), None);
+        screen.info.skipper = None;
+        screen.info.watch = None;
+        assert_eq!(screen.scroll(&wheel, false).as_deref(), Some(&b"\x1b[A"[..]));
+        screen.info.coordinator = true;
+        assert_eq!(screen.scroll(&wheel, false), None);
+        screen.info.state = SessionState::Working;
+        assert_eq!(screen.scroll(&wheel, false).as_deref(), Some(&b"\x1b[A"[..]));
+        screen.info.state = SessionState::Idle;
+        screen.feed(b"\x1b[?1000h\x1b[?1006h", None);
+        assert!(screen.scroll(&wheel, false).unwrap().starts_with(b"\x1b[<64;"));
     }
 }
