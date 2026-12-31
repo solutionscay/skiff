@@ -171,9 +171,14 @@ Verify, draft and publish report the skipped tests. A normal GPUI build
 clears the record. Server and joint releases require all three test results.
 Package verification and the host-boundary check on pushes to `main` still run.
 
-By default, build runs `cargo test --workspace --no-fail-fast`, `pnpm test` in
-`apps/desktop` and `python3 scripts/host-boundary/check.py` once per commit.
-It sets `CARGO_BUILD_JOBS=8`, clears the Skiff session variables and
+By default, build runs the Rust workspace tests, `pnpm test` in
+`apps/desktop` and `python3 scripts/host-boundary/check.py` in parallel
+once per commit. The workspace runner uses Cargo to build all test binaries,
+runs up to four at a time in their package directories, then runs Cargo
+doctests. To reproduce a failure with Cargo alone, run
+`CARGO_BUILD_JOBS=8 cargo test --workspace --no-fail-fast`.
+
+The driver sets `CARGO_BUILD_JOBS=8`, clears the Skiff session variables and
 uses an app scope from a Skiff pane. A failed test stops the release.
 
 The driver builds Linux and macOS packages in parallel. It prints the log

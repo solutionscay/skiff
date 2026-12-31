@@ -188,15 +188,17 @@ def release_tests(state, sha):
     scope = []
     if "skiff-sessions.slice" in Path("/proc/self/cgroup").read_text():
         scope = ["systemd-run", "--user", "--scope", "--slice=app.slice", "--collect"]
-    for name, command in [
-        ("workspace", ["cargo", "test", "--workspace", "--no-fail-fast"]),
+    commands = [
+        ("workspace", [sys.executable, HERE / "workspace.py"]),
         ("pages", [*pnpm_command(), "test"]),
         ("boundary", [sys.executable, "scripts/host-boundary/check.py"]),
-    ]:
+    ]
+
+    def run_phase(name, command):
         marker = state / name
         if marker.exists():
             require(marker.read_text() == sha, f"Invalid test record: {marker}")
-            continue
+            return
         pinned(sha)
         subprocess.run([*scope, "env", "-u", "SKIFF_SOCKET", "-u", "SKIFF_SESSION",
                         "-u", "SKIFF_SHELL", "-u", "XDG_RUNTIME_DIR", *command],
@@ -204,6 +206,11 @@ def release_tests(state, sha):
         pinned(sha)
         with marker.open("x") as record:
             record.write(sha)
+
+    with ThreadPoolExecutor(max_workers=len(commands)) as pool:
+        jobs = [pool.submit(run_phase, name, command) for name, command in commands]
+        for job in as_completed(jobs):
+            job.result()
 
 
 def platform_build(platform, component, state, sha, build, log=None):
