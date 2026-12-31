@@ -763,24 +763,38 @@ impl Workspace {
         Bounds::new(origin, size(px(w), px(h)))
     }
 
-    fn watch_input_tag(&self, s: &SessionInfo) -> Option<AnyElement> {
+    fn pane_indicators(&self, s: &SessionInfo) -> AnyElement {
+        let t = self.tokens;
+        let kind = icons::agent_kind(s);
+        let marks = div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .min_w_0()
+            .child(
+                svg()
+                    .path(icons::path(kind))
+                    .size(px(14.))
+                    .flex_none()
+                    .text_color(rgba_of(
+                        t.ink(icons::agent_color(kind)),
+                        if s.state == SessionState::Done { 0.5 } else { 1. },
+                    )),
+            )
+            .children(self.state_mark(s));
         if !self.has_own_row(s) || s.retiring || self.hosts.down || self.connection.hung {
-            return None;
+            return marks.into_any_element();
         }
         // Recent keys can also leave a draft. Show the activity first, but
         // explain the actual delivery check even while the person types.
         let recent = s.recent_person_input == Some(true);
         let hold = watch::hold(s, recent);
         let label = if recent {
-            "watchInput.typing"
+            Some("watchInput.typing")
         } else if s.draft {
-            "watchInput.draft"
-        } else if hold.is_some() {
-            "watchInput.held"
-        } else if s.recent_person_input.is_none() {
-            "watchInput.unknown"
+            Some("watchInput.draft")
         } else {
-            "watchInput.ready"
+            (hold.is_none() && s.recent_person_input == Some(false)).then_some("watchInput.ready")
         };
         let reason = match hold {
             Some(Hold::Working) => "watchInput.working",
@@ -791,7 +805,7 @@ impl Workspace {
                     });
                 if approval { "watchInput.approval" } else { "watchInput.waiting" }
             }
-            Some(Hold::Exited) => return None,
+            Some(Hold::Exited) => return marks.into_any_element(),
             Some(Hold::OpenTurn) => "watchInput.turn",
             Some(Hold::Foreground) => "watchInput.foreground",
             Some(Hold::Draft) => "watchInput.unsent",
@@ -799,9 +813,14 @@ impl Workspace {
             None if s.recent_person_input.is_none() => "watchInput.unavailable",
             None => "watchInput.clear",
         };
-        let t = self.tokens;
+        let id = SharedString::from(format!("watch-input:{}:{reason}", s.id));
+        let tip = i18n::tr(reason);
+        // With no input label, keep the hold reason on the existing indicators.
+        let Some(label) = label else {
+            return self.tip(marks.relative().id(id), tip).into_any_element();
+        };
         let tag = div()
-            .id(SharedString::from(format!("watch-input:{}:{reason}", s.id)))
+            .id(id)
             .relative()
             .min_w_0()
             .truncate()
@@ -813,7 +832,7 @@ impl Workspace {
             .bg(t.hover())
             .text_color(rgb(t.text_2))
             .child(i18n::tr(label));
-        Some(self.tip(tag, i18n::tr(reason)).into_any_element())
+        marks.child(self.tip(tag, tip)).into_any_element()
     }
 
     fn pane(&self, i: usize, cx: &Context<Self>) -> AnyElement {
@@ -889,7 +908,6 @@ impl Workspace {
         .size_full();
 
         let offer = crate::resume::offer(&s.info, route);
-        let kind = icons::agent_kind(&s.info);
         let note = status_note(&s.info);
         let done = s.info.state == SessionState::Done;
         // `.cell-head .title`: strong on the focused pane, quiet on the others.
@@ -980,18 +998,7 @@ impl Workspace {
             )
             // The child of a Skipper split: its title opens the list of children.
             .children(self.child_picker(&id, cx))
-            .child(
-                svg()
-                    .path(icons::path(kind))
-                    .size(px(14.))
-                    .flex_none()
-                    .text_color(rgba_of(
-                        t.ink(icons::agent_color(kind)),
-                        if done { 0.5 } else { 1. },
-                    )),
-            )
-            .children(self.state_mark(&s.info))
-            .children(self.watch_input_tag(&s.info))
+            .child(self.pane_indicators(&s.info))
             .when_some(note, |d, n| {
                 d.child(
                     div()
