@@ -45,7 +45,7 @@ pub struct Probe {
     /// The install Skiff manages (`~/.local/share/skiff/server/current`).
     #[serde(default)]
     pub managed: Option<Managed>,
-    /// The Skiff app's own skiffd there (a .deb, or Skiff.app), or empty.
+    /// Path to the Classic or GPUI app's skiffd on the server, or empty.
     /// It runs while the app runs: Skiff installs no second one beside it.
     #[serde(default)]
     pub app: String,

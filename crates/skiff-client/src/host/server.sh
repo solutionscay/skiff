@@ -278,12 +278,25 @@ probe() {
     fi
     managed=$(printf '{"version":"%s","protocol":%s,"running":"%s","build":"%s","running_build":"%s"}' "$(esc "$mv_")" "${mp_:-0}" "$(esc "$rv_")" "$(esc "$(build_of "$d/current")")" "$(esc "$rb_")")
   fi
-  # The Skiff app's own skiffd (a .deb, or Skiff.app): it runs while the
-  # app runs there, and Skiff never installs a second one beside it.
+  # A closed app can start its own skiffd. Check Classic first, then GPUI.
   app=
-  for a in /usr/bin/skiffd /Applications/Skiff.app/Contents/MacOS/skiffd "$HOME/Applications/Skiff.app/Contents/MacOS/skiffd"; do
-    if [ -x "$a" ]; then app=$a; break; fi
+  for a in /usr/bin/skiffd \
+    /Applications/Skiff.app/Contents/MacOS/skiffd \
+    "$HOME/Applications/Skiff.app/Contents/MacOS/skiffd" \
+    /usr/lib/skiff-gpui/skiffd \
+    "/Applications/Skiff GPUI.app/Contents/MacOS/skiffd" \
+    "$HOME/Applications/Skiff GPUI.app/Contents/MacOS/skiffd"; do
+    if [ -f "$a" ] && [ -x "$a" ]; then app=$a; break; fi
   done
+  # The GPUI AppImage copies skiffd to dirs::data_dir() on cold start.
+  if [ -z "$app" ] && [ "$os" = Linux ]; then
+    case ${XDG_DATA_HOME:-} in
+      /*) data=$XDG_DATA_HOME ;;
+      *) data=$HOME/.local/share ;;
+    esac
+    a=$data/skiff-gpui/bin/skiffd
+    if [ -f "$a" ] && [ -x "$a" ]; then app=$a; fi
+  fi
   # How it keeps running: a systemd user manager, its units and linger;
   # the LaunchAgents; or the fallback start's pid file.
   systemd=false unit_enabled=false unit_active=false host_unit_enabled=false linger=
