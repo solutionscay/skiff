@@ -2119,6 +2119,40 @@ the Host stay the only ledger writers. No schema or ledger semantics change.
   a write, a launch or watcher control. Golden shapes:
   `tests/fixtures/m6.json`.
 
+### Schedules (`schedules@2`)
+
+Local and SSH connections use the selected Host's ledger and CLI.
+`schedule_list` returns `schedules { schedules }`. Each `HostSchedule` includes
+up to 20 recent runs, newest first. A paused or stopped schedule has no
+`next` or `next_at`. `cron_preview` checks a cron expression on that Host.
+
+Older Hosts can omit all six fields. Older clients ignore them.
+
+| Field | Meaning | Default if absent |
+| --- | --- | --- |
+| `continuous` | Start another iteration when the current run closes | `false` |
+| `max_runs` | Run limit | `null` |
+| `goal_check` | Command the Host scheduler runs to check the goal | `null` |
+| `run_count` | Runs started across the series, excluding skips | `0` |
+| `stop_reason` | `goal`, `limit`, `failures` or `error` | `null` |
+| `last_check` | Latest goal check result | `null` |
+
+`schedule_call { args }` accepts `add`, `edit`, `rm`, `pause`, `resume` and
+`run-now`. The Host selects the socket, removes `SKIFF_SESSION` and calls
+`skiff schedule` with `--person`. It passes each argument separately.
+Setting a goal check has the same authority as setting a schedule command.
+The bridge never executes the check.
+
+For `add` and `edit`, pass `--continuous true|false`, `--max-runs N` and
+`--goal-check COMMAND` as needed. Zero clears the limit. An empty string
+clears the check. Omit unchanged flags on edit. All schedules need valid
+cron. Continuous mode requires a limit or check. Without either, a schedule
+recurs on its cron. The scheduler prevents overlapping runs.
+
+`schedules@2` alone does not guarantee CLI support for these flags. Omit
+them for ordinary schedules on older Hosts. A CLI refusal returns `invalid`.
+Never retry without a requested stop condition or on another Host.
+
 ### How the Host reads
 
 - **Rows** come from the CLI's read code (`skiff_client::ledger::panel`):

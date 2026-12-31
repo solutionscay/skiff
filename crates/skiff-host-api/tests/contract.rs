@@ -564,6 +564,26 @@ fn m5_files_and_assets_are_read_only_families_of_their_own() {
 }
 
 #[test]
+fn schedules_v2_accepts_older_hosts_and_preserves_series_progress() {
+    let mut row = json!({"uid":"s1","name":"daily","cron":"@daily","when":"Daily"});
+    let old: HostSchedule = serde_json::from_value(row.clone()).unwrap();
+    assert!(!old.continuous);
+    assert_eq!(old.run_count, 0);
+    assert_eq!((old.max_runs, old.goal_check, old.stop_reason, old.last_check), (None, None, None, None));
+
+    let progress = json!({
+        "continuous": true, "max_runs": 100, "goal_check": "test -f done",
+        "run_count": 42, "stop_reason": "goal", "last_check": "exit 0"
+    });
+    row.as_object_mut().unwrap().extend(progress.as_object().unwrap().clone());
+    let schedule: HostSchedule = serde_json::from_value(row).unwrap();
+    let encoded = serde_json::to_value(schedule).unwrap();
+    for (key, value) in progress.as_object().unwrap() {
+        assert_eq!(&encoded[key], value);
+    }
+}
+
+#[test]
 fn m6_ledger_and_skipper_are_read_only_families_of_their_own() {
     let fixture: Value = serde_json::from_str(include_str!("fixtures/m6.json")).unwrap();
     let ledger = Capability::ledger_read();

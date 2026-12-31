@@ -115,6 +115,22 @@ pub struct HostSchedule {
     /// No sentence shows the cron: it shows after the words.
     #[serde(default)]
     pub custom: bool,
+    /// Start the next iteration after the current run closes.
+    #[serde(default)]
+    pub continuous: bool,
+    #[serde(default)]
+    pub max_runs: Option<i64>,
+    /// Command the scheduler runs on this Host to check the goal.
+    #[serde(default)]
+    pub goal_check: Option<String>,
+    /// Runs started across the series, including those outside `runs`.
+    #[serde(default)]
+    pub run_count: i64,
+    /// `goal`, `limit`, `failures` or `error`.
+    #[serde(default)]
+    pub stop_reason: Option<String>,
+    #[serde(default)]
+    pub last_check: Option<String>,
     #[serde(default)]
     pub command: Option<String>,
     /// Seconds. Absent: 600.
@@ -145,11 +161,11 @@ pub struct HostSchedule {
     pub prompt: Option<u64>,
     #[serde(default)]
     pub paused_at: Option<String>,
-    /// The next run in the Host's local time. Absent while paused.
+    /// The next run in the Host's local time. Absent while paused or stopped.
     #[serde(default)]
     pub next: Option<String>,
     /// The next run in UTC, `2026-11-11T01:30:00Z`, for the app to show in
-    /// its own time zone. Absent while paused, and from an older Host.
+    /// its own time zone. Absent while paused or stopped, and from an older Host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_at: Option<String>,
     /// `succeeded`, `failed`, `running`, `pending` or `skipped`. Absent: no run yet.

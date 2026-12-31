@@ -39,13 +39,19 @@ pub(super) fn schedule_list(all: Option<&[SessionInfo]>) -> Result<Vec<HostSched
                 })
                 .collect();
             let x = s.schedule;
-            let next_at = if x.paused_at.is_some() { None } else { x.next_at.clone() };
+            let inactive = x.paused_at.is_some() || x.stop_reason.is_some();
             HostSchedule {
                 uid: x.uid,
                 name: x.name,
                 cron: x.cron,
                 when: s.when,
                 custom: s.custom,
+                continuous: x.continuous,
+                max_runs: x.max_runs,
+                goal_check: x.goal_check,
+                run_count: x.run_count,
+                stop_reason: x.stop_reason,
+                last_check: x.last_check,
                 command: x.command,
                 timeout: x.timeout,
                 gate: x.gate,
@@ -57,8 +63,8 @@ pub(super) fn schedule_list(all: Option<&[SessionInfo]>) -> Result<Vec<HostSched
                 prompt_file: s.prompt_file,
                 prompt: s.prompt,
                 paused_at: x.paused_at,
-                next: s.next,
-                next_at,
+                next: if inactive { None } else { s.next },
+                next_at: if inactive { None } else { x.next_at },
                 last: s.last.map(Into::into),
                 open: s.open,
                 runs,
@@ -97,6 +103,10 @@ fn cli() -> PathBuf {
 pub(super) fn schedule_call(args: &[String]) -> Result<(), Error> {
     if !args.first().is_some_and(|a| CALLS.contains(&a.as_str())) {
         return Err(Error::Invalid { message: format!("schedule calls are {}", CALLS.join(", ")) });
+    }
+    // The CLI accepts global options after the subcommand, too.
+    if args.iter().any(|a| a == "--socket" || a.starts_with("--socket=")) {
+        return Err(Error::Invalid { message: "the Host selects the schedule socket".into() });
     }
     let out = std::process::Command::new(cli())
         .arg("--socket")
