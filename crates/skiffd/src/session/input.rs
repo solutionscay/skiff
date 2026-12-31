@@ -171,7 +171,14 @@ impl SessionPool {
         if let Some(why) = info.refuses(gate) {
             return Ok(Some(why));
         }
-        if info.input_gen != expect {
+        // Ready covers the paste and one-step sends. NoPrompt also serves
+        // interrupts, which must remain available while a person edits.
+        let delivery = match gate {
+            Gate::Ready => true,
+            Gate::NoPrompt => paste || enter || data.contains(&b'\r') || data.contains(&b'\n'),
+            Gate::None => false,
+        };
+        if info.input_gen != expect || (delivery && info.draft) {
             return Ok(Some(Refusal::Input));
         }
         let mut line = session.draft.lock().unwrap();
@@ -558,11 +565,9 @@ mod tests {
         pool.kill(&info.id).unwrap();
     }
 
-    /// #305: a turn that starts clears the draft, whatever key sent the
-    /// line. A turn that opens under work already running, or that the
-    /// person's own key opens, keeps it: the person may still be typing.
+    /// A report cannot tell whether the program consumed a line.
     #[test]
-    fn draft_cleared_by_submit_or_turn() {
+    fn draft_survives_turn_changes() {
         use crate::session::{Front, ECHO_MS};
         use skiff_core::protocol::InputOrigin::Terminal;
         use skiff_core::session::SessionSpec;
@@ -574,14 +579,26 @@ mod tests {
         let report = |state: &str| pool.on_output(&session, &info.id, format!("\x1b]7501;state={state}:app=codex\x07").as_bytes());
         let draft = || session.info().draft;
         report("idle");
-        // Shift+Enter is no Enter to skiffd, and the program takes the line.
+        let gen = session.info().input_gen;
+        pool.write(&info.id, b"draft", Terminal).unwrap();
+        for expect in [gen, gen + 1] {
+            assert_eq!(pool.submit_gated(&info.id, b"notice", true, false, expect, Gate::Ready).unwrap(), Some(Refusal::Input));
+        }
+        pool.write(&info.id, b"\x7f\x7f\x7f\x7f\x7f", Terminal).unwrap();
+        assert!(!draft());
+        // Shift+Enter may just insert a newline.
         pool.write(&info.id, b"fix it\x1b[13;2u", Terminal).unwrap();
         assert!(draft());
         report("working");
         assert!(session.info().turn.open);
-        assert!(!draft(), "the turn took the line");
+        assert!(draft(), "work cannot confirm submission");
         pool.write(&info.id, b"x\x7f", Terminal).unwrap();
-        assert!(!draft(), "the keys start from an empty line");
+        assert!(draft(), "the uncertain line survives");
+        let gen = session.info().input_gen;
+        assert_eq!(pool.submit_gated(&info.id, b"\r", false, false, gen, Gate::NoPrompt).unwrap(), Some(Refusal::Input));
+        assert_eq!(session.info().input_gen, gen);
+        pool.write(&info.id, b"\r", Terminal).unwrap();
+        assert!(!draft());
         // Work left running after done: the person's text, then a report.
         report("done");
         report("working");
