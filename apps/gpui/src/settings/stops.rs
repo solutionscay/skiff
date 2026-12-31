@@ -120,7 +120,7 @@ impl Stops {
     }
 
     /// Where the control `id` of the last frame is.
-    fn place(&self, id: &str) -> Option<Bounds<Pixels>> {
+    pub(super) fn place(&self, id: &str) -> Option<Bounds<Pixels>> {
         let drawn = self.drawn.borrow();
         drawn.iter().find(|s| s.id == id).map(|s| s.bounds.get())
     }

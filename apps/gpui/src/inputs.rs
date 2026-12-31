@@ -510,8 +510,8 @@ impl Workspace {
     }
 
     /// A key the Kit left to the window while a field has the keys: Enter in
-    /// a one-line field, Escape, Tab, and the palette's arrows. False: the
-    /// key is not the field's owner's, and a character goes on to the field.
+    /// a one-line field, Escape, Tab, and list keys. Return false to let the
+    /// field handle the key.
     pub fn input_key(
         &mut self,
         key: &str,
@@ -534,6 +534,15 @@ impl Workspace {
         let multiline = self.inputs.get(&name).is_some_and(|s| s.multiline);
         let bare = !m.control && !m.alt && !m.platform;
         let paged = self.settings.is_some() && name.starts_with("set.");
+        if paged
+            && !multiline
+            && !m.shift
+            && !m.control
+            && !m.platform
+            && matches!((key, m.alt), ("down", true) | ("f4", false))
+        {
+            return self.open_combo_list(&name);
+        }
         match key {
             "enter" if !multiline => self.input_commit(&name, true, window, cx),
             "escape" => self.input_cancel(&name, window, cx),

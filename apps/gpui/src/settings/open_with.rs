@@ -789,7 +789,7 @@ impl Workspace {
             if let Some(s) = &mut self.settings {
                 s.open_with.field_errors.clear();
             }
-            self.open_fields();
+            self.open_fields(None);
         }
         let ask = self
             .settings
@@ -808,7 +808,7 @@ impl Workspace {
                     }
                 }
             }
-            this.open_fields();
+            this.open_fields(None);
         });
         if ask {
             self.bg(cx, choices, |this, found, _| {
@@ -820,7 +820,8 @@ impl Workspace {
     }
 
     /// One command field for each row, with what runs. A field with an error keeps its typed text.
-    fn open_fields(&mut self) {
+    /// A list pick replaces the text even when the command still has the keys.
+    fn open_fields(&mut self, picked: Option<&str>) {
         let Some(s) = &self.settings else {
             return;
         };
@@ -833,7 +834,12 @@ impl Workspace {
             .map(|r| (r.0, shown(o, r.0)))
             .collect();
         for (key, text) in texts {
-            self.input_set(&format!("{CMD}{key}"), &text, false);
+            let field = format!("{CMD}{key}");
+            if picked == Some(key) && self.input_focused(&field) {
+                self.input_put(&field, &text);
+            } else {
+                self.input_set(&field, &text, false);
+            }
         }
     }
 
@@ -854,6 +860,10 @@ impl Workspace {
         let Some(expected) = self.settings.as_ref().and_then(|s| s.open_with.open.clone()) else {
             return;
         };
+        // Keep any new edit made while the pick is being saved.
+        let field = format!("{CMD}{key}");
+        let before = (typed.is_none() && self.input_focused(&field))
+            .then(|| self.input_text(&field).to_owned());
         self.bg(
             cx,
             move || apply(key, &write, &expected),
@@ -870,7 +880,8 @@ impl Workspace {
                         (Err(e), None) => state.error = Some(e),
                     }
                 }
-                this.open_fields();
+                let unchanged = before.as_deref() == Some(this.input_text(&field));
+                this.open_fields(unchanged.then_some(key));
             },
         );
     }
@@ -894,7 +905,7 @@ impl Workspace {
         };
         if line == shown(o, key).trim() {
             state.field_errors.retain(|e| e.0 != key);
-            return self.open_fields();
+            return self.open_fields(None);
         }
         let empty = Found::default();
         let change = typed(o, state.found.get(key).unwrap_or(&empty), key, line);
@@ -943,7 +954,7 @@ impl Workspace {
             return;
         }
         if is_picked(o, key, choice.map(|c| c.0)) {
-            return self.open_fields();
+            return self.open_fields(Some(key));
         }
         let write = match choice {
             Some((c, peek)) => match &c.run {
@@ -952,7 +963,7 @@ impl Workspace {
             },
             None => Write::Line(None, false),
         };
-        self.open_fields();
+        self.open_fields(Some(key));
         self.edit_open(key, write, None, cx);
     }
 
@@ -978,6 +989,24 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    /// Open the focused command's list without committing its draft.
+    pub(crate) fn open_combo_list(&mut self, field: &str) -> bool {
+        let Some(key) = field.strip_prefix(CMD).and_then(row_key) else {
+            return false;
+        };
+        let Some(s) = &self.settings else {
+            return false;
+        };
+        if s.tab != super::Tab::OpenWith || s.open_with.open.is_none() {
+            return false;
+        }
+        let Some(bounds) = s.stops.place(field).filter(|b| !b.is_empty()) else {
+            return false;
+        };
+        self.open_with_menu(key, bounds.bottom_left());
+        true
     }
 
     /// The ▾ of a row: the default, the tools for the peek, the apps with a window, then the file picker.
