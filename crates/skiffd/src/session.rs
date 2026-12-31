@@ -143,9 +143,6 @@ const ECHO_MS: u64 = 250;
 /// Without a client nothing answers, and keys typed later are keys.
 const REPLY_WINDOW_MS: u64 = 5000;
 
-/// Queries kept unanswered at most.
-const MAX_QUERIES: u32 = 64;
-
 /// A program that reports a `blocked` / `auth` block in this time after the
 /// session started shows `working`: some sign in by themselves at start
 /// (Antigravity). A block that stays longer, and every other kind, shows
@@ -227,10 +224,8 @@ pub struct Session {
     /// What the program in front reported with OSC 7501. Locked before `info`
     /// when both are.
     records: Mutex<Records>,
-    /// Queries the program sent and no client answered yet, and when the
-    /// last one came (Unix ms). See [`replies`].
-    queries: AtomicU32,
-    queried_at: AtomicU64,
+    /// Pending terminal replies, each with its own monotonic deadline.
+    queries: Mutex<Vec<(crate::screen::Query, Instant)>>,
     /// Unix ms since the agent's approval prompt shows under a working
     /// report; 0 while it does not. See [`GRACE_MS`].
     approval_since: AtomicU64,

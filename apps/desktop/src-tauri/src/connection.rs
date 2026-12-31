@@ -392,10 +392,10 @@ mod tests {
             }
             line.clear();
             stream.read_line(&mut line).await.unwrap();
-            assert_eq!(serde_json::from_str::<serde_json::Value>(&line).unwrap(), legacy(10, skiff_core::protocol::Request::Write { session: "t1".into(), data: vec![0, 255, b'\n'], paste: false, origin: skiff_core::protocol::InputOrigin::Terminal }));
+            assert_eq!(serde_json::from_str::<serde_json::Value>(&line).unwrap(), legacy(10, skiff_core::protocol::Request::Write { session: "t1".into(), data: vec![0, 255, b'\n'], paste: false, origin: skiff_core::protocol::InputOrigin::Terminal, reply: None }));
             line.clear();
             stream.read_line(&mut line).await.unwrap();
-            assert_eq!(serde_json::from_str::<serde_json::Value>(&line).unwrap(), legacy(11, skiff_core::protocol::Request::Write { session: "t1".into(), data: b"ls\n".to_vec(), paste: false, origin: skiff_core::protocol::InputOrigin::Terminal }));
+            assert_eq!(serde_json::from_str::<serde_json::Value>(&line).unwrap(), legacy(11, skiff_core::protocol::Request::Write { session: "t1".into(), data: b"ls\n".to_vec(), paste: false, origin: skiff_core::protocol::InputOrigin::Terminal, reply: None }));
             for (id, request, reply) in [
                 (12, skiff_core::protocol::Request::Resize { session: "t1".into(), cols: 100, rows: 30 }, serde_json::json!({"type":"ok"})),
                 (13, skiff_core::protocol::Request::Resize { session: "gone".into(), cols: 1, rows: 1 }, serde_json::json!({"type":"error","message":"no such session"})),

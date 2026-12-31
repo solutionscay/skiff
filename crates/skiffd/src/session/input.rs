@@ -4,6 +4,7 @@ use super::draft::Line;
 use super::output::now_us;
 use super::{Front, Session, SessionPool, ECHO_MS, REPLY_WINDOW_MS};
 use crate::pty::Pty;
+use crate::screen::{Query, MAX_QUERIES};
 use anyhow::Context;
 use anyhow::{anyhow, bail, Result};
 use skiff_core::protocol::InputOrigin;
@@ -11,7 +12,7 @@ use skiff_core::session::{now_ms, Gate, Refusal, SessionState, ENTER_DELAY};
 use std::io::Write;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long after its Enter a line typed at the shell's prompt has to start
 /// its program and take the front.
@@ -64,21 +65,54 @@ impl Session {
         Ok(())
     }
 
-    /// Takes `data` from a client as its answer to the program's queries:
-    /// a query is open and `data` holds only replies. An answer is no input
-    /// from the user: it opens no echo window, answers no bell and counts no
-    /// input, so a `skiff send` that checks for typing is not refused by it.
-    fn take_replies(&self, data: &[u8]) -> bool {
-        let open = self.queries.load(Ordering::Relaxed);
-        if open == 0
-            || now_ms().saturating_sub(self.queried_at.load(Ordering::Relaxed)) > REPLY_WINDOW_MS
-        {
-            return false;
+    pub(super) fn register_queries(&self, queries: &[Query]) {
+        if queries.is_empty() {
+            return;
         }
-        let Some(n) = replies(data) else { return false };
-        self.queries
-            .store(open.saturating_sub(n), Ordering::Relaxed);
-        true
+        let mut pending = self.queries.lock().unwrap();
+        let now = Instant::now();
+        pending.retain(|&(_, until)| until > now);
+        let until = now + Duration::from_millis(REPLY_WINDOW_MS);
+        let room = MAX_QUERIES.saturating_sub(pending.len());
+        pending.extend(queries.iter().take(room).map(|&q| (q, until)));
+    }
+
+    /// Tagged answers can be stale or duplicated. Forward only the matched
+    /// answers. A legacy write may contain keys, so classify it as one unit
+    /// and leave both the bytes and the outstanding queries intact on a miss.
+    fn take_replies(&self, data: &[u8], tagged: bool) -> Result<bool> {
+        if !data.starts_with(b"\x1b") && !tagged {
+            return Ok(false);
+        }
+        let mut pending = self.queries.lock().unwrap();
+        let now = Instant::now();
+        pending.retain(|&(_, until)| until > now);
+        if pending.is_empty() && !tagged {
+            return Ok(false);
+        }
+        let mut remaining = pending.clone();
+        let mut accepted = Vec::new();
+        let mut rest = data;
+        while !rest.is_empty() {
+            let Some((query, tail)) = Query::parse(rest) else {
+                if tagged {
+                    bail!("invalid terminal reply");
+                }
+                return Ok(false);
+            };
+            if let Some(i) = remaining.iter().position(|&(q, _)| q == query) {
+                remaining.remove(i);
+                accepted.extend_from_slice(&rest[..rest.len() - tail.len()]);
+            } else if !tagged {
+                return Ok(false);
+            }
+            rest = tail;
+        }
+        if !accepted.is_empty() {
+            self.reply(&accepted)?;
+            *pending = remaining;
+        }
+        Ok(true)
     }
 
     /// True shortly after input: output now is the program answering a key.
@@ -98,15 +132,24 @@ impl SessionPool {
     /// move the draft. A reply to an open query and a focus or mouse report
     /// do none of these.
     pub fn write(&self, id: &str, data: &[u8], origin: InputOrigin) -> Result<()> {
-        self.write_input(id, data, origin, false)
+        self.client_input(id, data, origin, false, None)
     }
 
-    fn write_input(&self, id: &str, data: &[u8], origin: InputOrigin, paste: bool) -> Result<()> {
+    pub(crate) fn client_input(&self, id: &str, data: &[u8], origin: InputOrigin, paste: bool, reply: Option<bool>) -> Result<()> {
         let _change = self.change()?;
         let session = self.get(id).ok_or_else(|| anyhow!("no such session: {id}"))?;
-        if session.take_replies(data) {
-            return session.reply(data);
+        if origin == InputOrigin::Terminal && !paste && reply != Some(false)
+            && session.take_replies(data, reply == Some(true))?
+        {
+            return Ok(());
         }
+        let wrapped;
+        let data = if paste && session.screen.lock().unwrap().screen.bracketed_paste() {
+            wrapped = bracketed(data);
+            &wrapped[..]
+        } else {
+            data
+        };
         {
             // The info lock orders this write against a submit's check.
             let mut info = session.info.lock().unwrap();
@@ -207,11 +250,7 @@ impl SessionPool {
     /// Writes `data` as a paste: inside bracketed paste when the program
     /// asked for it, else as typed text.
     pub fn paste(&self, id: &str, data: &[u8], origin: InputOrigin) -> Result<()> {
-        let session = self.get(id).ok_or_else(|| anyhow!("no such session: {id}"))?;
-        if !session.screen.lock().unwrap().screen.bracketed_paste() {
-            return self.write_input(id, data, origin, true);
-        }
-        self.write_input(id, &bracketed(data), origin, true)
+        self.client_input(id, data, origin, true, None)
     }
 
 }
@@ -307,66 +346,6 @@ pub(super) fn start_writer(id: &str, pty: &Pty) -> Result<(std::sync::mpsc::Send
 }
 
 
-/// How many replies to terminal queries `data` holds, when it holds nothing
-/// else: DA1 and DA2 (`CSI ? … c`, `CSI > … c`), status and cursor reports
-/// (`CSI … n`, `CSI row ; col R`), mode reports (`CSI … $ y`), kitty
-/// keyboard flags (`CSI ? … u`), window reports (`CSI … t`), and OSC or DCS
-/// strings (colors, DECRQSS). No key sends any of these but the cursor
-/// report, which Ctrl+F3 also sends; so a reply counts only while a query is
-/// open, see [`Session::take_replies`].
-fn replies(data: &[u8]) -> Option<u32> {
-    let mut i = 0;
-    let mut n = 0u32;
-    while i < data.len() {
-        if data[i] != 0x1b {
-            return None;
-        }
-        match *data.get(i + 1)? {
-            b'[' => {
-                let start = i + 2;
-                let mut j = start;
-                while j < data.len() && (0x30..=0x3f).contains(&data[j]) {
-                    j += 1;
-                }
-                let params = &data[start..j];
-                let inter = j;
-                while j < data.len() && (0x20..=0x2f).contains(&data[j]) {
-                    j += 1;
-                }
-                let inter = &data[inter..j];
-                let digits = params.iter().all(|b| b.is_ascii_digit() || *b == b';');
-                let ok = match (*data.get(j)?, inter) {
-                    (b'c', []) => matches!(params.first(), Some(b'?' | b'>')),
-                    (b'u', []) => params.first() == Some(&b'?'),
-                    (b'n' | b't', []) => digits && !params.is_empty(),
-                    (b'R', []) => digits && params.contains(&b';'),
-                    (b'y', b"$") => !params.is_empty(),
-                    _ => false,
-                };
-                if !ok {
-                    return None;
-                }
-                i = j + 1;
-            }
-            b']' | b'P' => {
-                let osc = data[i + 1] == b']';
-                let mut j = i + 2;
-                loop {
-                    match *data.get(j)? {
-                        0x07 if osc => break j += 1,
-                        0x1b if data.get(j + 1) == Some(&b'\\') => break j += 2,
-                        _ => j += 1,
-                    }
-                }
-                i = j;
-            }
-            _ => return None,
-        }
-        n += 1;
-    }
-    (n > 0).then_some(n)
-}
-
 /// `data` between bracketed paste marks. An end mark inside the data would
 /// end the paste early and let the rest run as keys, so it is taken out.
 /// Taking one out can join the bytes around it into a new one, so the passes
@@ -404,6 +383,14 @@ mod tests {
 
     #[test]
     fn replies_are_told_from_keys() {
+        fn replies(mut data: &[u8]) -> Option<usize> {
+            let mut n = 0;
+            while !data.is_empty() {
+                data = Query::parse(data)?.1;
+                n += 1;
+            }
+            (n > 0).then_some(n)
+        }
         assert_eq!(replies(b"\x1b[?1;2c"), Some(1));
         assert_eq!(replies(b"\x1b[>0;276;0c\x1b[0n\x1b[12;40R"), Some(3));
         assert_eq!(
@@ -468,10 +455,25 @@ mod tests {
             "a reply counted as input"
         );
         assert!(!session.echoing(), "a reply opened the echo window");
+        // A second owner or a delayed frame must not type a reply.
+        let answer = |data: &[u8], reply| pool.client_input(&info.id, data, InputOrigin::Terminal, false, Some(reply));
+        answer(b"\x1b[3;1R", true).unwrap();
+        assert_eq!(session.info().input_gen, 0);
+        assert!(answer(b"\x1b[3;1Rtext", true).is_err());
+        pool.on_output(&session, &info.id, b"\x1b[6n");
+        session.queries.lock().unwrap()[0].1 = Instant::now();
+        answer(b"\x1b[3;1R", true).unwrap();
+        assert!(!session.info().draft);
         // Both are answered: the same bytes now are keys.
         pool.write(&info.id, b"\x1b[3;1R", skiff_core::protocol::InputOrigin::Terminal).unwrap();
         let now = session.info();
         assert_eq!((now.state, now.input_gen), (SessionState::Working, 1));
+        pool.on_output(&session, &info.id, b"\x1b[6n");
+        answer(b"\x1b[1;5R", false).unwrap();
+        assert_eq!(session.info().input_gen, 2, "Ctrl+F3 while a cursor query is open");
+        answer(b"\x1b[3;1R", true).unwrap();
+        assert!(session.queries.lock().unwrap().is_empty());
+        assert!(session.info().draft);
         pool.kill(&info.id).unwrap();
     }
 

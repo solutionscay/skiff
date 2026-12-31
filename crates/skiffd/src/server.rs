@@ -284,7 +284,7 @@ pub async fn handle(stream: UnixStream, pool: Arc<SessionPool>) -> Result<()> {
                 }
                 continue;
             }
-            Request::Write { session, data, paste, origin } => match if paste { pool.paste(&session, &data, origin) } else { pool.write(&session, &data, origin) } {
+            Request::Write { session, data, paste, origin, reply } => match pool.client_input(&session, &data, origin, paste, reply) {
                 Ok(()) => Response::Ok,
                 Err(e) => error(e),
             },

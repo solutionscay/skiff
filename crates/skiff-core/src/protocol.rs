@@ -96,6 +96,11 @@ pub enum Request {
         /// Who wrote it. Only a person's keys stamp
         /// [`SessionInfo::last_person_input_at`](crate::session::SessionInfo::last_person_input_at).
         origin: InputOrigin,
+        /// Terminal writes only. True for emulator answers, false for keys.
+        /// Absent on clients that share one stream for both. Older daemons
+        /// ignore this field and still receive an ordinary terminal write.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply: Option<bool>,
     },
     /// Types `data` and, with `enter`, presses Enter after
     /// [`ENTER_DELAY`], as one step: only if the session took no input since

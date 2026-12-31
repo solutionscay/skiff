@@ -1050,12 +1050,7 @@ impl Workspace {
         }
         let data = screen.take_replies(self.term_colors(&screen.info), answer);
         if !data.is_empty()
-            && let Err(e) = self.connection.client.input_now(
-                id,
-                data,
-                false,
-                skiff_core::protocol::InputOrigin::Terminal,
-            )
+            && let Err(e) = self.connection.client.reply_now(id, data)
         {
             self.error = Some(e.to_string());
             cx.notify();

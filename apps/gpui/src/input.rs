@@ -4,7 +4,7 @@ use gpui::{
     AppContext, Bounds, ClipboardItem, Context, EntityInputHandler, KeyDownEvent, Keystroke, Pixels, Point,
     UTF16Selection, Window,
 };
-use skiff_core::{group::SplitDir, protocol::InputOrigin};
+use skiff_core::group::SplitDir;
 use std::{ops::Range, time::Instant};
 
 #[derive(Clone, Copy)]
@@ -115,7 +115,7 @@ impl Workspace {
         if let Err(e) =
             self.connection
                 .client
-                .input_now(&s.info.id, bytes, paste, InputOrigin::Terminal)
+                .keys_now(&s.info.id, bytes, paste)
         {
             self.error = Some(e.to_string());
             return cx.notify();

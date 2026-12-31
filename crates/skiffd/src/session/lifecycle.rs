@@ -5,7 +5,7 @@ use super::groups::prune;
 use super::input::start_writer;
 use super::output::{Scan, ScreenState};
 use super::{
-    foreground, launch, publish, Front, Park, Session, SessionPool, MAX_QUERIES, SCAN, SHELL_HANDOFF_TITLE,
+    foreground, launch, publish, Front, Park, Session, SessionPool, SCAN, SHELL_HANDOFF_TITLE,
 };
 use crate::program_status::Records;
 use crate::pty;
@@ -154,8 +154,7 @@ impl SessionPool {
             line_until: AtomicU64::new(0),
             belled: AtomicBool::new(false),
             records: Mutex::new(Records::default()),
-            queries: AtomicU32::new(0),
-            queried_at: AtomicU64::new(0),
+            queries: Mutex::new(Vec::new()),
             approval_since: AtomicU64::new(0),
             raised: AtomicBool::new(false),
             prompt_match: Mutex::new(None),
@@ -263,7 +262,7 @@ impl SessionPool {
     }
 
     /// What one read brought, or the end of a synchronized update that held
-    /// it: the reports, open queries, the bell, the screen rules, the title.
+    /// it: the reports, the bell, the screen rules, the title.
     fn apply_read(
         &self,
         session: &Arc<Session>,
@@ -286,16 +285,6 @@ impl SessionPool {
                     session: session.info(),
                 });
             }
-        }
-        if signals.queries > 0 {
-            let open = session
-                .queries
-                .load(Ordering::Relaxed)
-                .saturating_add(signals.queries);
-            session
-                .queries
-                .store(open.min(MAX_QUERIES), Ordering::Relaxed);
-            session.queried_at.store(now_ms(), Ordering::Relaxed);
         }
         // A bell that answers a key is no call: the user is at the
         // keys. The BEL that ends a title sequence is not a bell.

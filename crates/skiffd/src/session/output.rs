@@ -114,6 +114,8 @@ impl Session {
             Signals::default()
         };
         let signals = ended.then(st.screen.feed(chunk));
+        // A flush can wake the reply owner before apply_read runs.
+        self.register_queries(&signals.queries);
         // The probe is answered before these bytes reach a client. A
         // client answers the DA1 query a program sends right after it, and
         // the program takes OSC 7501 as supported only when this reply comes
@@ -184,6 +186,7 @@ impl Session {
         // screen, its title and its reports would wait for megabytes more.
         if st.screen.sync_due().is_some_and(|due| due <= now) {
             signals = st.screen.end_sync();
+            self.register_queries(&signals.queries);
             for _ in 0..signals.probes {
                 let _ = self.reply(program_status::PROBE_REPLY);
             }

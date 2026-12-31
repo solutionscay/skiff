@@ -1,5 +1,6 @@
 //! What the emulator heard in one read: resets, titles, the bell, queries, status reports and held probes.
 
+use super::{Query, MAX_QUERIES};
 use std::sync::{Arc, Mutex};
 
 use alacritty_terminal::event::{Event as TermEvent, EventListener};
@@ -14,8 +15,8 @@ pub struct Signals {
     /// OSC 7501 bodies, full resets and new shell prompts, in the order they came.
     pub status: Vec<StatusSignal>,
     /// Queries the program sent that a terminal answers (DA1, DSR, colors,
-    /// XTVERSION, DECRQSS). A client answers them; see `session::replies`.
-    pub queries: u32,
+    /// XTVERSION, DECRQSS). A client answers them; see `Query`.
+    pub(crate) queries: Vec<Query>,
     /// OSC 7501 probes to answer now: those parsed, and those a synchronized
     /// update still holds. A held one is not answered again once parsed.
     pub probes: u32,
@@ -30,7 +31,8 @@ impl Signals {
         }
         let room = MAX_STATUS.saturating_sub(self.status.len());
         self.status.extend(later.status.into_iter().take(room));
-        self.queries = self.queries.saturating_add(later.queries);
+        let room = MAX_QUERIES.saturating_sub(self.queries.len());
+        self.queries.extend(later.queries.into_iter().take(room));
         self.probes = self.probes.saturating_add(later.probes);
         self
     }
@@ -90,10 +92,15 @@ impl EventListener for Listener {
             TermEvent::PromptStart if s.status.last() != Some(&StatusSignal::PromptStart) => {
                 s.status.push(StatusSignal::PromptStart)
             }
-            TermEvent::PtyWrite(_)
-            | TermEvent::ColorRequest(..)
-            | TermEvent::TextAreaSizeRequest(_)
-            | TermEvent::UnansweredQuery => s.queries = s.queries.saturating_add(1),
+            _ if s.queries.len() >= MAX_QUERIES => {}
+            TermEvent::PtyWrite(text) => {
+                if let Some((query, _)) = Query::parse(text.as_bytes()) {
+                    s.queries.push(query);
+                }
+            }
+            TermEvent::ColorRequest(index, _) => s.queries.push(Query::Color(index)),
+            TermEvent::TextAreaSizeRequest(_) => s.queries.push(Query::Pixels),
+            TermEvent::UnansweredQuery => s.queries.push(Query::Dcs),
             _ => {}
         }
     }

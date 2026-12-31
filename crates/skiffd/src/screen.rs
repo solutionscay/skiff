@@ -5,11 +5,13 @@
 pub const SCROLLBACK: usize = 2000;
 
 mod inspect;
+mod query;
 mod signals;
 mod snapshot;
 mod terminal;
 
 pub use skiff_core::screen::{has_busy_line, title_state, TitleState};
 pub use inspect::PromptMatch;
+pub(crate) use query::{Query, MAX_QUERIES};
 pub use signals::{Signals, StatusSignal};
 pub use terminal::Screen;

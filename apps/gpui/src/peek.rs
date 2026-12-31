@@ -16,10 +16,7 @@ use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, Keystroke, ParentElement,
     ScrollEvent, Styled, base::Button, canvas, div, phi, prelude::FluentBuilder, px, rgb, svg,
 };
-use skiff_core::{
-    protocol::InputOrigin,
-    session::{Role, SessionInfo, SessionSpec, SessionState},
-};
+use skiff_core::session::{Role, SessionInfo, SessionSpec, SessionState};
 
 use crate::{
     Keys, Workspace,
@@ -1027,7 +1024,7 @@ impl Workspace {
         if let Err(e) =
             self.connection
                 .client
-                .input_now(&s.info.id, bytes, false, InputOrigin::Terminal)
+                .keys_now(&s.info.id, bytes, false)
         {
             self.error = Some(e.to_string());
         }
@@ -1045,7 +1042,7 @@ impl Workspace {
         if let Err(e) =
             self.connection
                 .client
-                .input_now(&s.info.id, bytes, paste, InputOrigin::Terminal)
+                .keys_now(&s.info.id, bytes, paste)
         {
             self.error = Some(e.to_string());
         }

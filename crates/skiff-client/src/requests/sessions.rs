@@ -77,6 +77,7 @@ impl Client {
             data,
             paste: false,
             origin,
+            reply: None,
         })
         .await
     }
@@ -88,6 +89,7 @@ impl Client {
             data,
             paste: true,
             origin,
+            reply: None,
         })
         .await
     }
@@ -134,12 +136,28 @@ impl Client {
 
     /// [`Self::write_now`], or as a paste. See [`Request::Write`].
     pub fn input_now(&self, session: &str, data: Vec<u8>, paste: bool, origin: InputOrigin) -> Result<()> {
+        self.queue_input(session, data, paste, origin, None)
+    }
+
+    /// Keys from a terminal with a separate reply channel. A function key
+    /// can encode exactly the same bytes as a cursor report.
+    pub fn keys_now(&self, session: &str, data: Vec<u8>, paste: bool) -> Result<()> {
+        self.queue_input(session, data, paste, InputOrigin::Terminal, Some(false))
+    }
+
+    /// Only the terminal emulator's answers, never text from the keyboard.
+    pub fn reply_now(&self, session: &str, data: Vec<u8>) -> Result<()> {
+        self.queue_input(session, data, false, InputOrigin::Terminal, Some(true))
+    }
+
+    fn queue_input(&self, session: &str, data: Vec<u8>, paste: bool, origin: InputOrigin, reply: Option<bool>) -> Result<()> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let request = Request::Write {
             session: session.to_string(),
             data,
             paste,
             origin,
+            reply,
         };
         // Input to a closed connection would vanish in its queue: refuse it.
         if self.is_closed() {

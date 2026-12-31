@@ -302,10 +302,10 @@ mod tests {
     #[test]
     fn xtversion_and_decrqss_are_open_queries() {
         let mut screen = Screen::new(80, 24);
-        assert_eq!(screen.feed(b"\x1b[>q").queries, 1);
-        assert_eq!(screen.feed(b"\x1b[>0q").queries, 1);
-        assert_eq!(screen.feed(b"\x1bP$qm\x1b\\").queries, 1);
-        assert_eq!(screen.feed(b"\x1b[ q\x1bPq#0\x1b\\").queries, 0);
+        assert_eq!(screen.feed(b"\x1b[>q").queries.len(), 1);
+        assert_eq!(screen.feed(b"\x1b[>0q").queries.len(), 1);
+        assert_eq!(screen.feed(b"\x1bP$qm\x1b\\").queries.len(), 1);
+        assert_eq!(screen.feed(b"\x1b[ q\x1bPq#0\x1b\\").queries.len(), 0);
     }
 
     #[test]
