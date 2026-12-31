@@ -336,7 +336,7 @@ pub struct Ledger {
     /// Each Skipper's tab, scroll places and lit row, by Host and scope, for
     /// when its view comes back.
     views: HashMap<String, (Tab, Point<Pixels>, Option<Point<Pixels>>, Option<String>)>,
-    dock: Option<children::Dock>,
+    children: Option<children::List>,
     /// The split of the last run is back, or there was none.
     restored: bool,
     born: Instant,
@@ -383,7 +383,7 @@ impl Ledger {
             stop: None,
             view: None,
             splits: HashMap::new(),
-            dock: None,
+            children: None,
             restored: false,
             born: Instant::now(),
             saved: String::new(),
@@ -1174,10 +1174,8 @@ impl Workspace {
         if !open {
             self.ledger.motion.borrow_mut().drawn = false;
         }
-        if self.ledger.view != view || self.split_pair().is_none() {
-            self.close_child_dock();
-        } else if self.keys == Keys::Children && self.maximized.is_some() {
-            self.keys = Keys::Terminal;
+        if self.ledger.view != view || self.split_pair().is_none() || self.maximized.is_some() {
+            self.close_child_list();
         }
         self.split_save();
         self.ledger.sig.set(self.ledger_sig());
@@ -1529,7 +1527,7 @@ impl Workspace {
         let Some((sk, child)) = self.split_pair() else {
             return;
         };
-        self.close_child_dock();
+        self.close_child_list();
         if let Some(sp) = self.ledger.splits.get_mut(&sk) {
             sp.child = None;
         }

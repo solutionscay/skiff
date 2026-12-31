@@ -1275,7 +1275,7 @@ impl Workspace {
             .group("head-pick")
             .w(px(22.))
             .justify_center()
-            .when(self.ledger.dock.is_some(), |d| d.h(px(22.)).rounded(px(4.)).bg(t.btn_fill()))
+            .when(self.ledger.children.is_some(), |d| d.h(px(22.)).rounded(px(4.)).bg(t.btn_fill()))
             .child(
                 svg()
                     .path(icons::path("chevron"))
@@ -1286,7 +1286,7 @@ impl Workspace {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|this, _, window, cx| {
                 cx.stop_propagation();
-                this.toggle_child_dock();
+                this.toggle_child_list();
                 window.focus(&this.focus, cx);
                 cx.notify();
             }));

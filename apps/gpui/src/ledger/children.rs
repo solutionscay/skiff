@@ -1,4 +1,5 @@
-//! The child grid shares the split's width but never enters its saved layout.
+//! The Children list of a Skipper split: an overlay over the child's
+//! terminal, under the child's header. It never takes room in the split.
 use crate::{Keys, Workspace, i18n, icons};
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
@@ -7,367 +8,297 @@ use gpui::{
 };
 use skiff_core::session::SessionState;
 
+/// A section head and a child row.
+const HEAD_H: f32 = 28.;
+const ROW_H: f32 = 26.;
+
 #[derive(Default)]
-pub(super) struct Dock {
-    query: String,
+pub(super) struct List {
+    /// The row with the highlight.
     lit: Option<String>,
     shown: Option<String>,
     scroll: ScrollHandle,
-    cols: usize,
-    // Reveal on navigation or reflow, never on a redraw after a wheel event.
-    revealed: Option<(usize, f32, f32)>,
+    // Reveal on navigation, never on a redraw after a wheel event.
+    revealed: Option<String>,
+}
+
+/// The sections, in order: Needs you, Working, Idle.
+fn section(state: SessionState) -> usize {
+    match state {
+        SessionState::Waiting => 0,
+        SessionState::Working => 1,
+        _ => 2,
+    }
 }
 
 impl Workspace {
-    pub(super) fn toggle_child_dock(&mut self) {
-        if self.ledger.dock.is_some() {
-            self.close_child_dock();
+    pub(super) fn toggle_child_list(&mut self) {
+        if self.ledger.children.is_some() {
+            self.close_child_list();
         } else if self.ledger_split_child().is_some() {
-            self.ledger.dock = Some(Dock::default());
+            self.ledger.children = Some(List::default());
             self.keys = Keys::Children;
         }
     }
 
-    pub(super) fn close_child_dock(&mut self) {
-        self.ledger.dock = None;
+    /// Closes the list. The keys go back to the terminal.
+    pub(super) fn close_child_list(&mut self) {
+        self.ledger.children = None;
         if self.keys == Keys::Children {
             self.keys = Keys::Terminal;
         }
     }
 
-    fn child_matches(&self, query: &str) -> Vec<usize> {
-        let query = query.to_lowercase();
-        self.ledger_children()
+    /// The children by section, each section in the order of the children.
+    fn child_sections(&self) -> [Vec<usize>; 3] {
+        let mut out: [Vec<usize>; 3] = Default::default();
+        for i in self
+            .ledger_children()
             .into_iter()
             .filter_map(|id| self.find(&id))
-            .filter(|&i| query.is_empty() || self.screens[i].name().to_lowercase().contains(&query))
-            .collect()
-    }
-
-    pub(crate) fn child_filter(&mut self, text: &str) {
-        if let Some(dock) = &mut self.ledger.dock {
-            dock.query.extend(text.chars().filter(|c| !c.is_control()));
-            dock.lit = None;
-            dock.revealed = None;
+        {
+            out[section(self.screens[i].info.state)].push(i);
         }
+        out
     }
 
     fn pick_child(&mut self, id: &str) {
         // A session can leave this split between a press and its click.
-        if self.ledger.dock.is_some()
+        if self.ledger.children.is_some()
             && self.ledger_split_child().is_some()
             && self.ledger_children().iter().any(|c| c == id)
         {
             self.show_child(id, true);
-            if let Some(dock) = &mut self.ledger.dock {
-                dock.query.clear();
-                dock.lit = Some(id.to_owned());
-                dock.revealed = None;
-            }
         }
+        self.close_child_list();
     }
 
-    pub(crate) fn child_dock_key(&mut self, key: &str) {
-        let Some(query) = self.ledger.dock.as_ref().map(|d| &d.query) else {
-            return;
-        };
-        let matches = self.child_matches(query);
-        let Some(dock) = &mut self.ledger.dock else {
-            return;
-        };
-        match key {
-            "escape" if dock.query.is_empty() => self.close_child_dock(),
-            "escape" | "backspace" => {
-                if key == "escape" {
-                    dock.query.clear();
-                } else {
-                    dock.query.pop();
-                }
-                dock.lit = if dock.query.is_empty() {
-                    dock.shown.clone()
-                } else {
-                    None
-                };
-                dock.revealed = None;
-            }
-            _ if matches.is_empty() => {}
-            _ => {
-                let at = matches
-                    .iter()
-                    .position(|&i| Some(&self.screens[i].info.id) == dock.lit.as_ref())
-                    .unwrap_or(0);
-                let cols = dock.cols.max(1);
-                let next = match key {
-                    "enter" => {
-                        let id = self.screens[matches[at]].info.id.clone();
-                        return self.pick_child(&id);
-                    }
-                    "up" => at.checked_sub(cols).unwrap_or(at),
-                    "down" if at / cols < (matches.len() - 1) / cols => {
-                        (at + cols).min(matches.len() - 1)
-                    }
-                    "left" => at.saturating_sub(1),
-                    "right" => (at + 1).min(matches.len() - 1),
-                    _ => return,
-                };
-                dock.lit = Some(self.screens[matches[next]].info.id.clone());
-                dock.revealed = None;
-            }
-        }
-    }
-
-    pub(crate) fn child_dock(
-        &mut self,
-        w: f32,
-        h: f32,
-        cx: &Context<Self>,
-    ) -> (f32, Option<AnyElement>) {
-        let shown = self.ledger_split_child();
-        let Some(mut dock) = self.ledger.dock.take() else {
-            return (0., None);
-        };
-        let z = self.font_px / crate::screen::FONT_SIZE;
-        let (cols, width) = if w >= 1120. * z {
-            (2, 530. * z)
-        } else {
-            // Leave most of a small split to its two terminals.
-            (1, (265. * z).min(w * 0.4))
-        };
-        let focused = self.keys == Keys::Children;
-        if dock.shown != shown || !focused {
-            dock.query.clear();
-            dock.lit = shown.clone();
-            dock.shown = shown.clone();
-        }
-        let matches = self.child_matches(&dock.query);
-        let at = matches
+    pub(crate) fn child_list_key(&mut self, key: &str) {
+        let rows: Vec<String> = self
+            .child_sections()
             .iter()
-            .position(|&i| Some(&self.screens[i].info.id) == dock.lit.as_ref())
-            .unwrap_or(0);
-        dock.lit = matches.get(at).map(|&i| self.screens[i].info.id.clone());
-        let reveal = (at / cols, h, z);
-        if dock.cols != cols || dock.revealed != Some(reveal) {
-            dock.cols = cols;
-            dock.revealed = Some(reveal);
-            dock.scroll.scroll_to_item(at / cols);
+            .flatten()
+            .map(|&i| self.screens[i].info.id.clone())
+            .collect();
+        let Some(list) = &mut self.ledger.children else {
+            return;
+        };
+        if key == "escape" {
+            return self.close_child_list();
         }
-        let grid = self.child_grid(&dock, &matches, width, z, cx);
-        self.ledger.dock = Some(dock);
-        (width, Some(grid))
+        if rows.is_empty() {
+            return;
+        }
+        let at = rows
+            .iter()
+            .position(|id| Some(id) == list.lit.as_ref())
+            .unwrap_or(0);
+        let last = rows.len() - 1;
+        let next = match key {
+            "enter" => {
+                let id = rows[at].clone();
+                return self.pick_child(&id);
+            }
+            "up" => at.saturating_sub(1),
+            "down" => (at + 1).min(last),
+            "home" => 0,
+            "end" => last,
+            _ => return,
+        };
+        list.lit = Some(rows[next].clone());
     }
 
-    fn child_grid(
-        &self,
-        dock: &Dock,
-        matches: &[usize],
-        width: f32,
-        z: f32,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let t = self.tokens;
-        let u = |n| px(n * z);
-        let cols = dock.cols;
-        let mut caption = dock.query.clone();
-        if caption.is_empty()
-            && let Some(id) = &dock.shown
-            && let Some(i) = self.find(id)
-            && !matches.contains(&i)
-        {
-            caption = i18n::arg("pane.splitShown", "name", &self.screens[i].name());
+    /// Each frame, before the panes draw: the highlight starts on the shown
+    /// child, and the list scrolls the least distance that shows the highlight.
+    pub(crate) fn settle_child_list(&mut self) {
+        if self.ledger.children.is_none() {
+            return;
         }
-        let close = self
-            .icon_btn(
-                "children-close",
-                "x",
-                i18n::tr("dialog.close"),
-                14. * z,
-                (28. * z, 28. * z),
-            )
-            .size(u(32.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.close_child_dock();
-                cx.notify();
-            }));
-        let head = div()
-            .h(u(40.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .pl(u(14.))
-            .pr(u(4.))
-            .gap(u(8.))
-            .bg(rgb(t.head))
-            .border_b_1()
-            .border_color(rgb(t.rule))
-            .text_size(u(12.))
-            .text_color(rgb(t.text_3))
-            .child(
+        let shown = self.ledger_split_child();
+        if shown.is_none() || self.maximized.is_some() {
+            return self.close_child_list();
+        }
+        // The keys went to another place: a press outside the list closes it.
+        if self.keys != Keys::Children {
+            return self.close_child_list();
+        }
+        let sections = self.child_sections();
+        let Some(list) = &mut self.ledger.children else {
+            return;
+        };
+        if list.shown != shown {
+            list.lit = shown.clone();
+            list.shown = shown;
+        }
+        // A section with no child has no head.
+        let mut line = 0;
+        let mut found = None;
+        for rows in sections.iter().filter(|rows| !rows.is_empty()) {
+            line += 1;
+            for &i in rows {
+                if Some(&self.screens[i].info.id) == list.lit.as_ref() {
+                    found = Some(line);
+                }
+                line += 1;
+            }
+        }
+        if list.revealed != list.lit {
+            list.revealed = list.lit.clone();
+            if let Some(line) = found {
+                list.scroll.scroll_to_item(line);
+            }
+        }
+    }
+
+    /// The list over the terminal of the split's child `id`. It fills the
+    /// room under the header: a press outside the rows closes it.
+    pub(crate) fn child_overlay(&self, id: &str, cx: &Context<Self>) -> Option<AnyElement> {
+        let list = self.ledger.children.as_ref()?;
+        if self.ledger_split_child().as_deref() != Some(id) {
+            return None;
+        }
+        let t = self.tokens;
+        let titles = [
+            i18n::tr("skippers.wordNeeds"),
+            i18n::tr("skippers.wordWorking"),
+            i18n::tr("skippers.wordIdle"),
+        ];
+        let mut lines: Vec<AnyElement> = Vec::new();
+        for (rows, title) in self.child_sections().iter().zip(titles) {
+            if rows.is_empty() {
+                continue;
+            }
+            lines.push(
                 div()
-                    .min_w_0()
-                    .truncate()
+                    .h(px(HEAD_H))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .pl(px(14.))
+                    .text_size(px(11.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(i18n::tr("pane.children")),
-            )
-            .child(
-                div()
-                    .text_color(rgb(t.text_dim))
-                    .child(matches.len().to_string()),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(rgb(t.text))
-                    .child(caption),
-            )
-            .child(self.tip(close, i18n::tr("dialog.close")));
-        let rows = matches.chunks(cols).map(|row| {
-            div()
-                .flex()
-                .h(u(50.))
-                .flex_none()
-                .border_b_1()
-                .border_color(rgb(t.rule))
-                .children(
-                    row.iter()
-                        .enumerate()
-                        .map(|(col, &i)| self.child_card(dock, i, col, z, cx)),
-                )
-        });
-        let grid = div()
-            .id("children-grid")
-            .size_full()
+                    .text_color(rgb(t.text_3))
+                    .child(title)
+                    .child(
+                        div()
+                            .text_color(rgb(t.text_dim))
+                            .child(rows.len().to_string()),
+                    )
+                    .into_any_element(),
+            );
+            lines.extend(rows.iter().map(|&i| self.child_row(list, i, cx)));
+        }
+        let rows = div()
+            .id("children-list")
+            .role(gpui::Role::ListBox)
+            .aria_label(i18n::tr("pane.children"))
+            .w_full()
+            .min_h_0()
             .flex()
             .flex_col()
             .overflow_y_scroll()
-            .track_scroll(&dock.scroll)
-            .children(rows);
+            .track_scroll(&list.scroll)
+            .children(lines);
         let panel = div()
-            .w(px(width))
-            .h_full()
-            .flex_none()
+            .relative()
+            .w_full()
+            .max_h_full()
             .flex()
             .flex_col()
-            .overflow_hidden()
-            .bg(rgb(t.head))
-            .border_r_1()
+            .bg(rgb(t.item))
+            .border_b_1()
             .border_color(rgb(t.rule_strong))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    this.keys = Keys::Children;
-                    window.focus(&this.focus, cx);
-                    cx.notify();
-                }),
-            )
-            .child(head)
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .child(grid)
-                    .child(self.overlay_scrollbar(&dock.scroll)),
-            );
-        panel.into_any_element()
+            // A press on the list does not reach the terminal under it.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(rows)
+            .child(self.overlay_scrollbar(&list.scroll));
+        Some(
+            div()
+                .id("children-overlay")
+                .size_full()
+                .flex()
+                .flex_col()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.close_child_list();
+                        window.focus(&this.focus, cx);
+                        cx.notify();
+                    }),
+                )
+                .child(panel)
+                .into_any_element(),
+        )
     }
 
-    fn child_card(
-        &self,
-        dock: &Dock,
-        index: usize,
-        col: usize,
-        z: f32,
-        cx: &Context<Self>,
-    ) -> AnyElement {
+    fn child_row(&self, list: &List, index: usize, cx: &Context<Self>) -> AnyElement {
         let t = self.tokens;
-        let u = |n| px(n * z);
         let s = &self.screens[index];
         let id = s.info.id.as_str();
-        let selected = dock.shown.as_deref() == Some(id);
-        let lit = if self.keys == Keys::Children {
-            dock.lit.as_deref() == Some(id)
-        } else {
-            selected
-        };
+        let shown = list.shown.as_deref() == Some(id);
+        let lit = list.lit.as_deref() == Some(id);
         let kind = icons::agent_kind(&s.info);
         let waiting = s.info.state == SessionState::Waiting;
         let name = s.name();
         let task = self.pane_task(id);
         let own = id.to_owned();
-        let label = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .h(u(20.))
-                    .flex()
-                    .items_center()
-                    .gap(u(6.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(u(13.))
-                            .font_weight(if selected {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::MEDIUM
-                            })
-                            .text_color(rgb(if waiting { t.waiting_text } else { t.text }))
-                            .child(name.clone()),
-                    )
-                    .children(self.state_mark(&s.info)),
-            )
-            .when(!task.is_empty(), |d| {
-                d.child(
-                    div()
-                        .truncate()
-                        .line_height(u(19.))
-                        .text_size(u(12.))
-                        .text_color(rgb(if waiting { t.waiting_text } else { t.text_3 }))
-                        .child(task),
-                )
-            });
         Button::new(SharedString::from(format!("child:{id}")))
             .focusable(false)
-            .accessibility_label(name)
+            .role(gpui::Role::ListBoxOption)
+            .accessibility_label(if task.is_empty() {
+                name.clone()
+            } else {
+                format!("{name} · {task}")
+            })
             .relative()
-            .w(gpui::relative(1. / dock.cols as f32))
+            .w_full()
+            .h(px(ROW_H))
             .flex_none()
-            .min_w_0()
-            .h_full()
             .overflow_hidden()
             .flex()
-            .items_start()
-            .pl(u(14.))
-            .pr(u(12.))
-            .pt(u(5.))
-            .gap(u(9.))
+            .items_center()
+            .justify_start()
+            .pl(px(14.))
+            .pr(px(14.))
+            .gap(px(9.))
             .cursor_pointer()
-            .when(col + 1 < dock.cols, |d| {
-                d.border_r_1().border_color(rgb(t.rule))
-            })
-            .bg(rgb(if waiting { t.waiting_bg } else { t.item }))
+            .when(waiting, |d| d.bg(rgb(t.waiting_bg)))
             .when(lit && !waiting, |d| d.bg(t.row_sel()))
             .when(!lit && !waiting, |d| d.hover(|s| s.bg(t.hover())))
             .child(
                 svg()
                     .path(icons::path(kind))
-                    .mt(u(3.))
-                    .size(u(14.))
+                    .size(px(14.))
                     .flex_none()
                     .text_color(rgb(t.ink(icons::agent_color(kind)))),
             )
-            .child(label)
-            .when(selected || lit, |d| {
+            .child(
+                div()
+                    .flex_none()
+                    .max_w(gpui::relative(0.6))
+                    .truncate()
+                    .text_size(px(13.))
+                    .font_weight(if shown {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(rgb(if waiting { t.waiting_text } else { t.text }))
+                    .child(name),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.))
+                    .text_color(rgb(if waiting { t.waiting_text } else { t.text_3 }))
+                    .child(task),
+            )
+            .children(self.state_mark(&s.info))
+            .when(lit, |d| {
                 d.child(
                     div()
                         .absolute()

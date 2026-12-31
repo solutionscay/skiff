@@ -718,32 +718,19 @@ impl Workspace {
         if let Some(preview) = self.peek_view(cx) {
             return preview;
         }
+        self.settle_child_list();
         if let Some(i) = self.maximized.as_deref().and_then(|id| self.find(id)) {
             return self.pane(i, cx);
         }
         // A Skipper group: one region for each Skipper, all of the shown Host.
         if let Some(group) = self.skipper_group_layout() {
-            let at = self.pane_bounds(window);
-            let mut dock = None;
-            if let Some((path, room)) = self.skipper_group_region(at) {
-                let (width, grid) = self.child_dock(
-                    f32::from(room.size.width),
-                    f32::from(room.size.height),
-                    cx,
-                );
-                dock = grid.map(|grid| (path, width, grid));
-            }
-            return self.layout(&group, "", at, dock, cx);
+            return self.layout(&group, "", self.pane_bounds(window), cx);
         }
         if let Some(split) = self.ledger_split() {
-            let at = self.pane_bounds(window);
-            let (w, h) = (f32::from(at.size.width), f32::from(at.size.height));
-            let (width, dock) = self.child_dock(w, h, cx);
-            let dock = dock.map(|dock| (String::new(), width, dock));
-            return self.layout(&split, "", at, dock, cx);
+            return self.layout(&split, "", self.pane_bounds(window), cx);
         }
         if let Some(group) = self.shown_group() {
-            return self.layout(&group.layout, "", self.pane_bounds(window), None, cx);
+            return self.layout(&group.layout, "", self.pane_bounds(window), cx);
         }
         match self.active_index() {
             Some(i) => self.pane(i, cx),
@@ -1128,7 +1115,7 @@ impl Workspace {
             .as_deref()
             .is_some_and(|c| c.starts_with("group:"))
             || self.keys == Keys::Tree && self.current_skipper_group().is_some();
-        // The pane drops its line while the Ledger or child grid has the keys.
+        // The pane drops its line while the Ledger or the Children list has the keys.
         let line = if active && !group_picked && !matches!(self.keys, Keys::Ledger | Keys::Children) {
             Some(pc)
         } else if waiting {
@@ -1190,6 +1177,16 @@ impl Workspace {
                     }))
                     .child(surface),
             )
+            // The Children list lies over the terminal. The terminal keeps its size.
+            .children(self.child_overlay(&id, cx).map(|list| {
+                div()
+                    .absolute()
+                    .top(px(HEAD))
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .child(list)
+            }))
             .children(self.upload_status(i))
             .children(self.file_drop_preview(i, HEAD, cx))
             .when(active, |d| d.children(self.trace_hud(&id)))
@@ -1592,51 +1589,9 @@ impl Workspace {
         layout: &Layout,
         path: &str,
         at: Bounds<Pixels>,
-        dock: Option<(String, f32, AnyElement)>,
         cx: &Context<Self>,
     ) -> AnyElement {
         let t = self.tokens;
-        // The child dock sits in the split at its path. The saved divider
-        // ratio and the drag bounds of that split exclude the dock.
-        let (dock, pass) = match dock {
-            Some(d) if d.0 == path && matches!(layout, Layout::Split { .. }) => (Some(d), None),
-            other => (None, other),
-        };
-        let at = match &dock {
-            Some(d) => Bounds::new(
-                at.origin,
-                size(px((f32::from(at.size.width) - d.1).max(0.)), at.size.height),
-            ),
-            None => at,
-        };
-        // The dock is a column. A top/bottom child split shares the
-        // remaining width, with both panes beside the dock.
-        if matches!(
-            layout,
-            Layout::Split {
-                dir: SplitDir::Col,
-                ..
-            }
-        ) && let Some((_, _, grid)) = dock
-        {
-            return div()
-                .size_full()
-                .flex()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .child(self.layout(layout, path, at, None, cx)),
-                )
-                .child(grid)
-                .into_any_element();
-        }
-        let (pass_a, pass_b) = match pass {
-            Some(d) if d.0.starts_with(&format!("{path}a")) => (Some(d), None),
-            other => (None, other),
-        };
-        let dock = dock.map(|d| d.2);
         let (w, h) = (f32::from(at.size.width), f32::from(at.size.height));
         match layout {
             Layout::Pane { session } => match self.find(session) {
@@ -1663,23 +1618,16 @@ impl Workspace {
                         div()
                             .flex_none()
                             .when(row, |d| {
-                                let d = if dock.is_some() {
-                                    d.w(px(aw))
-                                } else {
-                                    d.w(relative(*ratio))
-                                };
-                                d.h_full().border_r_1()
+                                d.w(relative(*ratio)).h_full().border_r_1()
                             })
                             .when(!row, |d| d.h(relative(*ratio)).w_full().border_b_1())
                             .border_color(rgb(if dragged { t.text_dim } else { t.rule }))
-                            .child(self.layout(a, &format!("{path}a"), a_at, pass_a, cx)),
+                            .child(self.layout(a, &format!("{path}a"), a_at, cx)),
                     )
-                    .children(dock)
                     .child(div().flex_1().min_w_0().min_h_0().child(self.layout(
                         b,
                         &format!("{path}b"),
                         b_at,
-                        pass_b,
                         cx,
                     )))
                     .child(

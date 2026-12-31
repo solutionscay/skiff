@@ -1044,7 +1044,7 @@ impl Workspace {
     }
 
     /// Use the outer tree before substituting the child split. Its entire
-    /// rectangle belongs to the owner, including the child dock.
+    /// rectangle belongs to the owner.
     pub fn skipper_group_region(&self, at: Bounds<Pixels>) -> Option<(String, Bounds<Pixels>)> {
         let regions = self.skipper_regions()?.regions()?;
         drag::region_bounds(&regions, self.ledger_view()?, at)
