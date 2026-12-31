@@ -126,7 +126,7 @@ pub fn name_of(path: &Path) -> String {
 /// Skiff's own workspace folder, beside its config. New workspaces go here.
 pub fn own_dir() -> Result<PathBuf, String> {
     let dir = workspace_dir()?;
-    std::fs::create_dir_all(&dir).map_err(|e| i18n::fill(i18n::tr("gpui.createFolder"), &[("path", &dir.display().to_string()), ("e", &e.to_string())]))?;
+    skiff_core::private_file::create_dir_all(&dir).map_err(|e| i18n::fill(i18n::tr("gpui.createFolder"), &[("path", &dir.display().to_string()), ("e", &e.to_string())]))?;
     Ok(dir)
 }
 
@@ -290,11 +290,7 @@ fn lock_workspace(path: &Path) -> Result<std::fs::File, String> {
     if path.extension().and_then(|e| e.to_str()) != Some(EXT) {
         return Err(i18n::arg("gpui.workspaceExtension", "EXT", &EXT));
     }
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(path.with_extension("skiffw.lock"))
+    let lock = skiff_core::private_file::open_lock(&path.with_extension("skiffw.lock"))
         .map_err(|e| save_error(path, e))?;
     lock.lock().map_err(|e| save_error(path, e))?;
     Ok(lock)
@@ -326,21 +322,10 @@ fn write(
     }
     let target = if old.is_some() { None } else { expect };
     validate(path, target)?;
-    let tmp = path.with_extension(format!("skiffw.{}.tmp", std::process::id()));
-    let mut file = std::fs::File::create_new(&tmp).map_err(|e| save_error(path, e))?;
-    let done = (|| {
-        use std::io::Write;
-        file.write_all(text.as_bytes())
-            .map_err(|e| save_error(path, e))?;
-        drop(file);
-        // External editors need not take our lock.
-        validate(path, target)?;
-        std::fs::rename(&tmp, path).map_err(|e| save_error(path, e))
-    })();
-    if let Err(e) = done {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
+    let tmp = skiff_core::private_file::stage(path, &text).map_err(|e| save_error(path, e))?;
+    // External editors need not take our lock.
+    validate(path, target)?;
+    tmp.persist(path).map_err(|e| save_error(path, e.error))?;
     if let Some(source) = old {
         validate(source, expect)?;
         if expect.is_some() {

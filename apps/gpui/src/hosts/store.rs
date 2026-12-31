@@ -15,24 +15,14 @@ use skiff_host_api::HostId;
 /// lock on `hosts.toml.lock`, beside it, is held from the read to the rename.
 /// Nothing is written when `change` fails or changes nothing.
 pub fn update<T>(path: &Path, change: impl FnOnce(&mut Hosts) -> Result<T>) -> Result<T> {
-    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::create_dir_all(dir)?;
-    }
-    let lock = std::fs::File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(path.with_extension("toml.lock"))?;
+    let lock = skiff_core::private_file::open_lock(&path.with_extension("toml.lock"))?;
     // Released when `lock` closes, or when the process ends.
     lock.lock()?;
     let before = load(path)?;
     let mut hosts = before.clone();
     let out = change(&mut hosts)?;
     if hosts != before {
-        // A complete file or none: written beside, then renamed over.
-        let temp = path.with_extension(format!("toml.{}.tmp", std::process::id()));
-        std::fs::write(&temp, toml::to_string(&hosts)?)?;
-        std::fs::rename(&temp, path)?;
+        skiff_core::private_file::write(path, toml::to_string(&hosts)?)?;
     }
     Ok(out)
 }

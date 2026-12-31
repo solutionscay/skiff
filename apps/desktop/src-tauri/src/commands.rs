@@ -159,7 +159,7 @@ pub(crate) async fn import_themes(paths: Vec<PathBuf>) -> Result<Vec<String>, St
 #[tauri::command]
 pub(crate) async fn open_theme_folder() -> Result<(), String> {
     let path = skiff_core::theme::theme_dir().ok_or("Cannot find the theme folder")?;
-    std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+    skiff_core::private_file::create_dir_all(&path).map_err(|e| e.to_string())?;
     blocking(move || skiff_core::open::open_default(&path)).await
 }
 

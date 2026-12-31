@@ -161,7 +161,7 @@ fn write_choice(scope: &str, save: Save) -> anyhow::Result<Choice> {
         Some(fleet) => skipper::fleet_folder(&cfg, fleet)?,
         None => skipper::project_folder(&cfg, scope)?,
     };
-    std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
+    skiff_core::private_file::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
     let old = read_avatar(&dir);
     let (seed, color) = match save {
         Save::Face(seed) => (seed, old.and_then(|o| o.1)),
@@ -180,7 +180,7 @@ fn write_choice(scope: &str, save: Save) -> anyhow::Result<Choice> {
         .map(|c| format!("color = \"{c}\"\n"))
         .unwrap_or_default();
     let file = dir.join(skipper::AVATAR_FILE);
-    std::fs::write(&file, format!("avatar = \"gen:{seed}\"\n{line}"))
+    skiff_core::private_file::write(&file, format!("avatar = \"gen:{seed}\"\n{line}"))
         .with_context(|| format!("{} {}", i18n::local("write", "escribir", "写入"), file.display()))?;
     Ok((seed, color))
 }

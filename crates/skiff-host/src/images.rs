@@ -51,10 +51,11 @@ pub(super) fn drop_put(name: String, bytes: Vec<u8>, upload: Option<String>, tot
             return Err(Error::Invalid { message: "the upload chunks are not in order".into() });
         }
         let dir = skiff_client::cache::ensure(&cfg).map_err(failed)?.join(UPLOADS_DIR);
-        std::fs::create_dir_all(&dir).map_err(failed)?;
+        skiff_core::private_file::create_dir_all(&dir).map_err(failed)?;
         clear_stale(&dir);
         let tmp = dir.join(uuid::Uuid::new_v4().to_string());
-        let file = std::fs::File::create(&tmp).map_err(failed)?;
+        use std::os::unix::fs::OpenOptionsExt;
+        let file = std::fs::File::options().write(true).create_new(true).mode(0o600).open(&tmp).map_err(failed)?;
         uploads.insert(upload.clone(), Upload { name: name.clone(), total, received: 0, tmp, file });
     }
     let entry = uploads.get_mut(&upload).expect("present");

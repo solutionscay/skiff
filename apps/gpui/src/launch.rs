@@ -420,13 +420,7 @@ fn mirror_agents(real: &Path, private: &Path) -> Result<()> {
     }
     let new = doc.to_string();
     if new != old {
-        if let Some(parent) = private.parent() {
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(parent)?;
-        }
-        std::fs::write(private, new)?;
+        skiff_core::private_file::write(private, new)?;
     }
     Ok(())
 }

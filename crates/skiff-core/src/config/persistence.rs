@@ -62,11 +62,7 @@ pub(super) fn edit_lock_for(file: &Path) -> Result<EditLock> {
     let mut path = file.as_os_str().to_owned();
     path.push(".lock");
     let path = PathBuf::from(path);
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&path)
+    let lock = crate::private_file::open_lock(&path)
         .with_context(|| format!("open the edit lock {}", path.display()))?;
     lock.lock().with_context(|| format!("take the edit lock {}", path.display()))?;
     HELD.with(|h| h.borrow_mut().push(file));
@@ -97,7 +93,7 @@ pub(super) fn target(file: &Path) -> Result<PathBuf> {
         Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
         _ => PathBuf::from("."),
     };
-    std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
+    crate::private_file::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
     let dir = dir.canonicalize().with_context(|| format!("resolve {}", dir.display()))?;
     Ok(dir.join(name))
 }
@@ -212,16 +208,7 @@ pub fn edit_agents_at<T>(revision: &str, edit: impl FnOnce() -> Result<T>) -> Re
 /// the file whose edit lock [`edit_lock_for`] takes.
 pub fn write_atomic(file: &Path, text: &str) -> Result<()> {
     let file = target(file)?;
-    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let tmp = file.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
-    let done = std::fs::write(&tmp, text)
-        .with_context(|| format!("write {}", tmp.display()))
-        .and_then(|_| std::fs::rename(&tmp, &file).with_context(|| format!("write {}", file.display())));
-    if done.is_err() {
-        // A half-written temp file never stays beside the config.
-        let _ = std::fs::remove_file(&tmp);
-    }
-    done
+    crate::private_file::write(&file, text).with_context(|| format!("write {}", file.display()))
 }
 
 /// A missing file is an empty config, not an error.
@@ -315,9 +302,6 @@ pub(super) fn edit_table_in(file: &Path, name: &str, f: impl FnOnce(&mut toml_ed
         // A new table goes above the [[project]] list, not after it.
         table.set_position(Some(-1));
     }
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
     write_doc(&file, &mut doc)
 }
 
@@ -334,6 +318,22 @@ pub(super) fn expand_home(p: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_are_private_on_creation_and_replacement() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("config");
+        let path = dir.join("projects.toml");
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        write_atomic(&path, "one").unwrap();
+        assert_eq!(mode(&dir), 0o700);
+        assert_eq!(mode(&path), 0o600);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o664)).unwrap();
+        write_atomic(&path, "two").unwrap();
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "two");
+    }
 
     /// Every spelling of one file is one lock, taken again on this thread
     /// without waiting on itself. Separate processes: tests/config_lock.rs.

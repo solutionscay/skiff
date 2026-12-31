@@ -147,9 +147,6 @@ pub fn add_project(
         .as_array_of_tables_mut()
         .ok_or_else(|| anyhow::anyhow!("`project` in {} is not [[project]] tables", file.display()))?
         .push(table);
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
     write_doc(&file, &mut doc)?;
 
     Ok(ProjectConfig {

@@ -243,12 +243,7 @@ impl Routes {
             return Ok(());
         }
         let path = crate::hosts::path().with_file_name("connected-hosts.json");
-        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        }
-        std::fs::write(&tmp, serde_json::to_vec(&ids).unwrap())
-            .and_then(|_| std::fs::rename(tmp, path))
+        skiff_core::private_file::write(&path, serde_json::to_vec(&ids).unwrap())
             .map_err(|e| e.to_string())
     }
 

@@ -521,9 +521,7 @@ impl Workspace {
         let bytes = serde_json::to_vec(&self.endpoints()).unwrap();
         let (tx, rx) = tokio::sync::oneshot::channel();
         if !crate::store::DOCUMENTS.submit(move || {
-            let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-            if let Err(e) = std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, path)) {
-                let _ = std::fs::remove_file(&tmp);
+            if let Err(e) = skiff_core::private_file::write(&path, bytes) {
                 if tx.send(e.to_string()).is_err() {
                     eprintln!("skiff-gpui: save connected Hosts: {e}");
                 }

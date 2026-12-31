@@ -255,9 +255,8 @@ impl Request {
                 let dir = dirs::cache_dir()
                     .ok_or(i18n::tr("gpui.noCache"))?
                     .join("skiff");
-                std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
                 let path = dir.join("public-key.pub");
-                std::fs::write(&path, format!("{line}\n")).map_err(|e| e.to_string())?;
+                skiff_core::private_file::write(&path, format!("{line}\n")).map_err(|e| e.to_string())?;
                 return Ok(Done::Reveal(path));
             }
             let cause = |e| match e {

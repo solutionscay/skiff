@@ -8,7 +8,7 @@
 //! No `unwrap`, `expect` or slice index on what the file holds: skiffd is
 //! built with `panic = "abort"`.
 
-use std::{os::unix::fs::OpenOptionsExt, path::Path};
+use std::path::Path;
 
 use rusqlite::{params, Connection, ErrorCode, OptionalExtension};
 use skiff_core::events::{LogEvent, V};
@@ -124,11 +124,7 @@ impl Db {
                 return Err(OpenError::Newer(v));
             }
         }
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| OpenError::Cannot(format!("create {}: {e}", dir.display())))?;
-        }
-        // An event can hold a folder and a task's text: this account only.
-        std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(path).map_err(|e| OpenError::Cannot(format!("open {}: {e}", path.display())))?;
+        skiff_core::private_file::prepare_database(path).map_err(|e| OpenError::Cannot(format!("open {}: {e}", path.display())))?;
         let conn = Connection::open(path).map_err(classify)?;
         // Before the first read: the file is this process's alone, and the
         // WAL's index stays in memory.

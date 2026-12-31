@@ -335,6 +335,7 @@ fn add_column(db: &mut Connection, name: &str, fill: impl FnOnce(&Connection) ->
 }
 
 fn connect(file: &Path) -> Result<Connection> {
+    skiff_core::private_file::prepare_database(file).with_context(|| format!("prepare {}", file.display()))?;
     let db = Connection::open(file).with_context(|| format!("open {}", file.display()))?;
     db.busy_timeout(std::time::Duration::from_secs(5))?;
     db.pragma_update(None, "journal_mode", "WAL")?;

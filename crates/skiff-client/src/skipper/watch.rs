@@ -64,7 +64,7 @@ pub enum WatchOutcome {
 /// `--no-notify`: the app sends the desktop notifications itself.
 pub fn start_watch(socket: &Path, cli: &Path, session: &str, notify: bool) -> Result<bool> {
     let lock = watch_lock(socket);
-    if let Ok(f) = std::fs::File::options().create(true).truncate(false).write(true).open(&lock) {
+    if let Ok(f) = skiff_core::private_file::open_lock(&lock) {
         if f.try_lock().is_err() {
             return Ok(false);
         }

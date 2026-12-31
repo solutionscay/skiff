@@ -415,9 +415,8 @@ pub(crate) async fn show_public_key(id: String) -> Result<(), String> {
         Some(f) => f,
         None => {
             let dir = dirs::cache_dir().ok_or("This computer has no cache folder.")?.join("skiff");
-            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
             let f = dir.join("public-key.pub");
-            std::fs::write(&f, format!("{line}\n")).map_err(|e| e.to_string())?;
+            skiff_core::private_file::write(&f, format!("{line}\n")).map_err(|e| e.to_string())?;
             f
         }
     };

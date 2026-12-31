@@ -98,8 +98,5 @@ pub fn load(file: &Path) -> Result<Workspace> {
 }
 
 pub fn save(file: &Path, ws: &Workspace) -> Result<()> {
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
-    }
     skiff_core::config::write_atomic(file, &serde_json::to_string_pretty(ws)?)
 }

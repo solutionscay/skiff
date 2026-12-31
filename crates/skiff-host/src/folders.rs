@@ -324,11 +324,7 @@ pub mod recent {
         if bytes == before {
             return;
         }
-        // Whole or not at all: a crash never leaves half a list.
-        let tmp = file.with_extension(format!("json.{}", std::process::id()));
-        if fs::write(&tmp, &bytes).and_then(|()| fs::rename(&tmp, &file)).is_err() {
-            let _ = fs::remove_file(&tmp);
-        }
+        let _ = skiff_core::private_file::write(&file, bytes);
     }
 }
 

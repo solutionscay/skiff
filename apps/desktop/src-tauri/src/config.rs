@@ -225,7 +225,7 @@ fn skipper_dir(cfg: &config::Config, scope: &str) -> anyhow::Result<PathBuf> {
 
 fn write_avatar(dir: &Path, seed: u32, color: Option<&str>) -> std::io::Result<()> {
     let color = color.map(|c| format!("color = \"{c}\"\n")).unwrap_or_default();
-    std::fs::write(dir.join(AVATAR_FILE), format!("avatar = \"gen:{seed}\"\n{color}"))
+    skiff_core::private_file::write(&dir.join(AVATAR_FILE), format!("avatar = \"gen:{seed}\"\n{color}"))
 }
 
 /// The seed and the picked color. A color that is not `#rrggbb` reads as none.
@@ -289,7 +289,7 @@ pub(crate) async fn set_skipper_avatar(app: Routed, handle: AppHandle, scope: St
     local_edit(&handle, &app, move || {
         use anyhow::Context;
         let dir = skipper_dir(&config::load()?, &scope)?;
-        std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
+        skiff_core::private_file::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
         let color = read_avatar(&dir).and_then(|(_, c)| c);
         write_avatar(&dir, seed, color.as_deref()).with_context(|| format!("write {}", dir.join(AVATAR_FILE).display()))
     })
@@ -307,7 +307,7 @@ pub(crate) async fn set_skipper_avatar_color(app: Routed, handle: AppHandle, sco
             Some(c) => Some(avatar_color(c).with_context(|| format!("not a #rrggbb color: {c}"))?),
         };
         let dir = skipper_dir(&config::load()?, &scope)?;
-        std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
+        skiff_core::private_file::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
         let seed = read_avatar(&dir).map_or_else(|| random_seed(&scope), |(s, _)| s);
         write_avatar(&dir, seed, color.as_deref()).with_context(|| format!("write {}", dir.join(AVATAR_FILE).display()))
     })

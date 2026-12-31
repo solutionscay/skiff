@@ -35,7 +35,7 @@ pub fn load(path: &Path) -> anyhow::Result<String> {
     // A bare SKIFF_CONFIG filename yields an empty parent, which is valid
     // for path joins but not for opening the directory to sync publication.
     let parent = if parent.as_os_str().is_empty() { Path::new(".") } else { parent };
-    fs::create_dir_all(parent)?;
+    crate::private_file::create_dir_all(parent)?;
     let id = uuid::Uuid::new_v4();
     let temp = parent.join(format!(".local-host-id-{id}.tmp"));
     let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temp)?;

@@ -15,7 +15,6 @@
 
 use std::{
     collections::HashSet,
-    io::Write,
     path::{Path, PathBuf},
     sync::Mutex,
     time::{SystemTime, UNIX_EPOCH},
@@ -163,7 +162,7 @@ fn keep_file(dir: &Path, name: &str, src: &Path) -> Result<PathBuf> {
         Some(ext) => dir.join(format!("{hash}.{ext}")),
         None => {
             let sub = dir.join(FILES).join(&hash);
-            std::fs::create_dir_all(&sub).with_context(|| format!("create {}", sub.display()))?;
+            skiff_core::private_file::create_dir_all(&sub).with_context(|| format!("create {}", sub.display()))?;
             sub.join(name)
         }
     };
@@ -174,7 +173,11 @@ fn keep_file(dir: &Path, name: &str, src: &Path) -> Result<PathBuf> {
         return Ok(path);
     }
     if std::fs::rename(src, &path).is_err() {
-        std::fs::copy(src, &path).with_context(|| format!("write {}", path.display()))?;
+        use std::io::Seek;
+        f.rewind()?;
+        let mut tmp = skiff_core::private_file::stage(&path, [])?;
+        std::io::copy(&mut f, &mut tmp)?;
+        tmp.persist(&path).with_context(|| format!("write {}", path.display()))?;
         let _ = std::fs::remove_file(src);
     }
     Ok(path)
@@ -193,7 +196,7 @@ pub fn keep(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf> {
         return store(dir, bytes, ext);
     }
     let sub = dir.join(FILES).join(hash16(bytes));
-    std::fs::create_dir_all(&sub).with_context(|| format!("create {}", sub.display()))?;
+    skiff_core::private_file::create_dir_all(&sub).with_context(|| format!("create {}", sub.display()))?;
     write_once(&sub.join(name), bytes)
 }
 
@@ -204,23 +207,14 @@ const FILES: &str = "files";
 /// file gets a new mtime instead.
 fn write_once(path: &Path, bytes: &[u8]) -> Result<PathBuf> {
     let path = path.to_path_buf();
-    let dir = path.parent().unwrap_or(Path::new("."));
     if path.is_file() {
         let f = std::fs::File::options().write(true).open(&path).with_context(|| format!("open {}", path.display()))?;
         f.set_modified(std::time::SystemTime::now()).with_context(|| format!("touch {}", path.display()))?;
         return Ok(path);
     }
-    let tmp = dir.join(format!("{}.tmp-{}", path.file_name().unwrap_or_default().to_string_lossy(), std::process::id()));
-    let write = || -> std::io::Result<()> {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        std::fs::rename(&tmp, &path)
-    };
-    if let Err(e) = write() {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e).with_context(|| format!("write {}", path.display()));
-    }
+    let tmp = skiff_core::private_file::stage(&path, bytes).with_context(|| format!("write {}", path.display()))?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(&path).with_context(|| format!("write {}", path.display()))?;
     Ok(path)
 }
 
@@ -336,7 +330,7 @@ pub fn is_index_file(p: &Path) -> bool {
 
 fn lock(dir: &Path) -> Locked {
     let here = INDEX_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let file = std::fs::File::options().create(true).truncate(false).write(true).open(dir.join(LOCK_FILE)).ok();
+    let file = skiff_core::private_file::open_lock(&dir.join(LOCK_FILE)).ok();
     // Without the lock file the change still runs, as before.
     let file = file.filter(|f| f.lock().is_ok());
     Locked { _file: file, _here: here }

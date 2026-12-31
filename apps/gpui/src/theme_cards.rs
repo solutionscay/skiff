@@ -524,7 +524,7 @@ impl Workspace {
                 let open = || -> Result<(), String> {
                     let path: PathBuf = skiff_core::theme::theme_dir()
                         .ok_or_else(|| "Cannot find the theme folder".to_owned())?;
-                    std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+                    skiff_core::private_file::create_dir_all(&path).map_err(|e| e.to_string())?;
                     skiff_core::open::open_default(&path).map_err(|e| format!("{e:#}"))
                 };
                 open().err()

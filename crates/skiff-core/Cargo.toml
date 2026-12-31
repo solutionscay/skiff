@@ -17,6 +17,7 @@ toml = { workspace = true, features = ["preserve_order"] }
 anyhow.workspace = true
 toml_edit = "0.25.15"
 uuid.workspace = true
+tempfile = "3.27"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

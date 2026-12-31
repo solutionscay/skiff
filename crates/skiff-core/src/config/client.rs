@@ -90,19 +90,7 @@ pub fn migrate(projects: &Path, client: &Path) -> Result<Migration> {
     let _edit = edit_lock_for(client)?;
     let step = plan(projects, client)?;
     if let Migration::Copy { text, .. } = &step {
-        if let Some(dir) = client.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        // A link, not a rename: it fails rather than replace a file that
-        // another writer put there meanwhile.
-        let name = client.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let tmp = client.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
-        let linked = std::fs::write(&tmp, text)
-            .with_context(|| format!("write {}", tmp.display()))
-            .and_then(|_| std::fs::hard_link(&tmp, client).with_context(|| format!("create {}", client.display())));
-        // Gone on every path: a half-written temp file never stays.
-        let _ = std::fs::remove_file(&tmp);
-        linked?;
+        crate::private_file::create(client, text).with_context(|| format!("create {}", client.display()))?;
     }
     Ok(step)
 }

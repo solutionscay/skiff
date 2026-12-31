@@ -419,9 +419,8 @@ pub(super) fn pane_lock(file: &Path, pane: &str) -> Result<std::fs::File> {
     // FNV-1a: the same slot in every build.
     let hash = pane.bytes().fold(0x811c_9dc5_u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193));
     let dir = file.parent().context("the ledger has no folder")?.join(".locks");
-    std::fs::create_dir_all(&dir).with_context(|| format!("make {}", dir.display()))?;
     let lock = dir.join(format!("pane-{}.lock", hash % PANE_LOCKS));
-    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock).with_context(|| format!("open {}", lock.display()))?;
+    let f = skiff_core::private_file::open_lock(&lock).with_context(|| format!("open {}", lock.display()))?;
     // SAFETY: the descriptor is open for the call.
     if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
         return Err(std::io::Error::last_os_error()).with_context(|| format!("lock {}", lock.display()));

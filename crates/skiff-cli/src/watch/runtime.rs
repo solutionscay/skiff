@@ -80,11 +80,7 @@ pub(super) async fn run(socket: &Path, o: Options) -> Result<i32> {
 /// it ends. `None` when another watcher keeps it past [`LOCK_WAIT`].
 pub(super) async fn lock(socket: &Path) -> Result<Option<File>> {
     let path = socket.with_extension("watch.lock");
-    let f = File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&path)
+    let f = skiff_core::private_file::open_lock(&path)
         .with_context(|| format!("open {}", path.display()))?;
     let until = Instant::now() + LOCK_WAIT;
     loop {

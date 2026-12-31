@@ -10,6 +10,7 @@ pub mod group;
 #[cfg(unix)]
 pub mod host_identity;
 pub mod open;
+pub mod private_file;
 pub mod project;
 pub mod protocol;
 pub mod session;

@@ -1,7 +1,7 @@
 //! `session-log.db`: the schema, the batched writes, the reads at start and
 //! the prune. skiffd is its only writer.
 
-use std::{os::unix::fs::OpenOptionsExt, path::Path};
+use std::path::Path;
 
 use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -67,16 +67,7 @@ impl Db {
     /// Opens the log, made private to this account, with the schema. A new
     /// file gets incremental vacuum before its tables, so a prune shrinks it.
     pub fn open(path: &Path) -> Result<Self> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
-        }
-        // Wait messages can hold what a program printed: this account only.
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(0o600)
-            .open(path)
-            .with_context(|| format!("open {}", path.display()))?;
+        skiff_core::private_file::prepare_database(path).with_context(|| format!("open {}", path.display()))?;
         let conn = Connection::open(path).with_context(|| format!("open {}", path.display()))?;
         conn.busy_timeout(std::time::Duration::from_secs(2))?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;

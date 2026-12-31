@@ -28,7 +28,7 @@ struct Owner {
 }
 
 fn claim(path: &std::path::Path) -> Option<File> {
-    let file = File::options().create(true).write(true).open(path).ok()?;
+    let file = skiff_core::private_file::open_lock(path).ok()?;
     file.try_lock().ok()?;
     Some(file)
 }
@@ -38,7 +38,6 @@ impl Owner {
         let mut hash = DefaultHasher::new();
         (host, id).hash(&mut hash);
         let dir = skiff_core::socket::runtime_dir().join("skiff/terminals");
-        let _ = std::fs::create_dir_all(&dir);
         Self {
             path: dir.join(format!("{:016x}", hash.finish())),
             front: None,

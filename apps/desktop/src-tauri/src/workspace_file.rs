@@ -37,7 +37,6 @@
 use std::{
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
-    io::Write,
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -203,8 +202,6 @@ pub(crate) async fn workspace_write(path: String, profile: Profile, expect: Opti
 /// Held from the revision check to the rename: one save at a time, so two
 /// saves cannot both pass the check and replace each other's file.
 static SAVES: std::sync::Mutex<()> = std::sync::Mutex::new(());
-/// Makes each save's temporary file name its own.
-static TMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn write(path: &Path, profile: &Profile, expect: Option<&str>) -> Result<String, String> {
     if path.extension().and_then(|e| e.to_str()) != Some(EXT) {
@@ -218,26 +215,20 @@ fn write(path: &Path, profile: &Profile, expect: Option<&str>) -> Result<String,
         return Err(format!("conflict: {} changed on disk", path.display()));
     }
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let n = TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp = dir.join(format!(".{name}.{}.{n}.tmp", std::process::id()));
     let done = (|| -> std::io::Result<()> {
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-        f.write_all(text.as_bytes())?;
-        f.sync_all()?;
-        drop(f);
+        let tmp = skiff_core::private_file::stage(path, &text)?;
+        tmp.as_file().sync_all()?;
         // A last look: the file must still be what the page saw.
         if current_revision(path).ok().flatten().as_deref() != expect {
             return Err(std::io::Error::other("changed on disk"));
         }
-        std::fs::rename(&tmp, path)?;
+        tmp.persist(path)?;
         if let Ok(d) = std::fs::File::open(dir) {
             let _ = d.sync_all();
         }
         Ok(())
     })();
     if let Err(e) = done {
-        let _ = std::fs::remove_file(&tmp);
         if e.to_string() == "changed on disk" {
             return Err(format!("conflict: {} changed on disk", path.display()));
         }
@@ -252,7 +243,7 @@ fn own_dir() -> Result<PathBuf, String> {
         .parent()
         .map(|d| d.join("workspaces"))
         .ok_or("Skiff has no config folder")?;
-    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    skiff_core::private_file::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     Ok(dir)
 }
 

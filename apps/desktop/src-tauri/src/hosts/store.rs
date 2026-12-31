@@ -8,10 +8,7 @@ use super::*;
 /// still holds when the change is written. Nothing is written when `change`
 /// fails or changes nothing. Every write of the file goes through here.
 pub(super) fn update<T>(path: &Path, change: impl FnOnce(&mut Hosts) -> anyhow::Result<T>) -> anyhow::Result<T> {
-    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::create_dir_all(dir)?;
-    }
-    let lock = std::fs::File::options().create(true).truncate(false).write(true).open(path.with_extension("toml.lock"))?;
+    let lock = skiff_core::private_file::open_lock(&path.with_extension("toml.lock"))?;
     // Released when `lock` closes, or when the process ends.
     lock.lock()?;
     let before = load(path)?;
@@ -26,12 +23,7 @@ pub(super) fn update<T>(path: &Path, change: impl FnOnce(&mut Hosts) -> anyhow::
 /// A complete file or none: written beside, then renamed over. Only under
 /// [`update`]'s lock.
 pub(super) fn save(path: &Path, hosts: &Hosts) -> anyhow::Result<()> {
-    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::create_dir_all(dir)?;
-    }
-    let temp = path.with_extension(format!("toml.{}.tmp", std::process::id()));
-    std::fs::write(&temp, toml::to_string(hosts)?)?;
-    std::fs::rename(&temp, path)?;
+    skiff_core::private_file::write(path, toml::to_string(hosts)?)?;
     Ok(())
 }
 

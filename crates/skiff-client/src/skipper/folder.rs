@@ -172,7 +172,6 @@ pub fn no_folder(dir: &Path) -> String {
 /// files is refused, as [`setup`] refuses it. Every failure is the one line
 /// of [`no_folder`]; the log keeps the cause. Returns the folder.
 pub fn make_folder(cfg: &Config) -> Result<PathBuf> {
-    use std::os::unix::fs::DirBuilderExt;
     let dir = match folder(cfg) {
         Ok(d) => d,
         Err(e) => {
@@ -188,10 +187,9 @@ pub fn make_folder(cfg: &Config) -> Result<PathBuf> {
         eprintln!("skiff: {} holds other files", dir.display());
         bail!(no_folder(&dir));
     }
-    let made = std::fs::create_dir_all(&dir)
-        .and_then(|_| std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&cache))
-        .and_then(|_| match std::fs::OpenOptions::new().write(true).create_new(true).open(dir.join(MARKER)) {
-            Ok(mut f) => std::io::Write::write_all(&mut f, b"1\n"),
+    let made = skiff_core::private_file::create_dir_all(&cache)
+        .and_then(|_| match skiff_core::private_file::create(&dir.join(MARKER), "1\n") {
+            Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
             Err(e) => Err(e),
         });
@@ -406,12 +404,12 @@ pub(super) fn check_setup(dir: &Path) -> Result<()> {
 /// [`setup`] for a caller that holds the lock. `skill` is the skill's copy.
 pub(crate) fn setup_in(dir: &Path, name: &str, skill: &Path) -> Result<PathBuf> {
     check_setup(dir)?;
-    std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+    skiff_core::private_file::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
     let dir = dir.canonicalize().with_context(|| format!("find {}", dir.display()))?;
     // A broken link counts as there: setup does not replace what the user made.
     let missing = |p: &Path| p.symlink_metadata().is_err();
     if missing(&dir.join(MARKER)) {
-        write_new(&dir.join(MARKER), "1\n")?;
+        skiff_core::private_file::create(&dir.join(MARKER), "1\n")?;
     }
     refresh(&dir, AGENTS_FILE, &template(name))?;
     for f in ["CLAUDE.md", "GEMINI.md"] {
@@ -510,27 +508,11 @@ pub(super) fn refresh(dir: &Path, rel: &str, text: &str) -> Result<()> {
 pub(crate) fn lock() -> Result<std::fs::File> {
     let config = config::config_path();
     let dir = config.parent().context("find the config folder")?;
-    std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
     let path = dir.join(".skiff-agent.lock");
-    let f = std::fs::File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&path)
+    let f = skiff_core::private_file::open_lock(&path)
         .with_context(|| format!("open {}", path.display()))?;
     f.lock().with_context(|| format!("lock {}", path.display()))?;
     Ok(f)
-}
-
-/// Writes a new file. Refuses one that is there, so setup never overwrites.
-fn write_new(path: &Path, text: &str) -> Result<()> {
-    use std::io::Write;
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .with_context(|| format!("create {}", path.display()))?;
-    f.write_all(text.as_bytes()).with_context(|| format!("write {}", path.display()))
 }
 
 #[cfg(test)]

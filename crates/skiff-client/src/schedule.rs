@@ -202,17 +202,9 @@ pub fn edit_prompt_file(dir: &Path, uid: &str, name: &str) -> Result<PathBuf> {
 /// Empty text leaves the stub alone: no prompt.
 pub fn write_prompt(dir: &Path, uid: &str, name: &str, text: &str) -> Result<PathBuf> {
     let f = prompt_file(dir, uid)?;
-    let folder = dir.join(PROMPTS);
-    std::fs::create_dir_all(&folder).with_context(|| format!("make {}", folder.display()))?;
     let body = text.trim();
     let all = if body.is_empty() { stub(name) } else { format!("{}\n{body}\n", stub(name)) };
-    // A whole new file, then a rename: a failed write leaves the old prompt whole.
-    let tmp = folder.join(format!(".{uid}.md.{}.tmp", std::process::id()));
-    let written = std::fs::write(&tmp, all).and_then(|()| std::fs::rename(&tmp, &f));
-    if let Err(e) = written {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e).with_context(|| format!("write {}", f.display()));
-    }
+    skiff_core::private_file::write(&f, all).with_context(|| format!("write {}", f.display()))?;
     Ok(f)
 }
 

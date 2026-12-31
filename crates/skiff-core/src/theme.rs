@@ -140,7 +140,7 @@ pub fn theme_dir() -> Option<PathBuf> {
 /// Return errors per file so one bad file does not stop a bulk import.
 pub fn import_files(paths: &[PathBuf]) -> Vec<String> {
     let Some(dir) = theme_dir() else { return vec!["Cannot find the theme folder".into()] };
-    if let Err(e) = std::fs::create_dir_all(&dir) {
+    if let Err(e) = crate::private_file::create_dir_all(&dir) {
         return vec![e.to_string()];
     }
     paths.iter().filter_map(|path| {
@@ -149,7 +149,6 @@ pub fn import_files(paths: &[PathBuf]) -> Vec<String> {
 }
 
 fn import_file(path: &Path, dir: &Path) -> Result<(), String> {
-    use std::io::Write;
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let valid = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")) {
         from_json(path, &text).is_some()
@@ -161,14 +160,10 @@ fn import_file(path: &Path, dir: &Path) -> Result<(), String> {
     }
     let name = path.file_name().ok_or("Missing file name")?;
     let target = dir.join(name);
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&target)
+    crate::private_file::create(&target, text)
         .map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists {
             "A theme file with this name already exists".into()
         } else { e.to_string() })?;
-    if let Err(e) = file.write_all(text.as_bytes()) {
-        let _ = std::fs::remove_file(target);
-        return Err(e.to_string());
-    }
     Ok(())
 }
 

@@ -105,9 +105,9 @@ pub fn edit_file(dir: &Path, name: &str) -> Result<PathBuf> {
 
 /// Create an instruction file with a stub, unless it already exists.
 pub fn edit_stub_file(folder: &Path, f: PathBuf, text: &str) -> Result<PathBuf> {
-    std::fs::create_dir_all(folder).with_context(|| format!("make {}", folder.display()))?;
-    match std::fs::OpenOptions::new().write(true).create_new(true).open(&f) {
-        Ok(mut out) => std::io::Write::write_all(&mut out, text.as_bytes()).with_context(|| format!("write {}", f.display()))?,
+    crate::private_file::create_dir_all(folder).with_context(|| format!("make {}", folder.display()))?;
+    match crate::private_file::create(&f, text) {
+        Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(e) => return Err(e).with_context(|| format!("make {}", f.display())),
     }
@@ -128,7 +128,7 @@ pub fn rename_file(dir: &Path, from: &str, to: &str) -> Result<()> {
     }
     let stubbed = std::fs::read_to_string(&src).is_ok_and(|t| t.trim() == stub(from).trim());
     if stubbed {
-        std::fs::write(&dst, stub(to)).with_context(|| format!("write {}", dst.display()))?;
+        crate::private_file::create(&dst, stub(to)).with_context(|| format!("write {}", dst.display()))?;
         std::fs::remove_file(&src).with_context(|| format!("remove {}", src.display()))
     } else {
         std::fs::rename(&src, &dst).with_context(|| format!("move {} to {}", src.display(), dst.display()))
@@ -225,10 +225,7 @@ pub fn instruction_args(agent: &AgentInfo, dir: &Path, name: &str, text: &str) -
         }
         Delivery::Kimi => {
             let wrapper = kimi_wrapper(dir, name);
-            if let Some(d) = wrapper.parent() {
-                std::fs::create_dir_all(d).with_context(|| format!("make {}", d.display()))?;
-            }
-            std::fs::write(&wrapper, kimi_agent(name, text)).with_context(|| format!("write {}", wrapper.display()))?;
+            crate::private_file::write(&wrapper, kimi_agent(name, text)).with_context(|| format!("write {}", wrapper.display()))?;
             Added { words: words(&["--agent-file", &wrapper.display().to_string()]), env: vec![] }
         }
         Delivery::Pi => Added { words: words(&["--append-system-prompt", &path]), env: vec![] },

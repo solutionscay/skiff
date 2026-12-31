@@ -256,7 +256,7 @@ pub fn auto_prune() {
                     Ok(p) => eprintln!("ledger auto prune: removed {} rows of work closed more than {days} days ago", p.rows),
                     Err(e) => eprintln!("ledger auto prune: {e:#}"),
                 }
-                let _ = std::fs::write(&stamp, "");
+                let _ = skiff_core::private_file::write(&stamp, "");
             }
         }
         std::thread::sleep(std::time::Duration::from_secs(60 * 60));
