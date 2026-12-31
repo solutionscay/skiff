@@ -397,16 +397,6 @@ impl Target {
         self.peek || self.retiring || self.coordinator
     }
 
-    fn disposition(&self) -> &'static str {
-        i18n::tr(if self.protected() {
-            "gpui.protected"
-        } else if self.running() {
-            "gpui.endLive"
-        } else {
-            "gpui.removeExited"
-        })
-    }
-
     fn of(s: &SessionInfo) -> Self {
         Self {
             id: s.id.clone(),
@@ -438,9 +428,12 @@ pub struct Batch {
 
 #[derive(Clone, PartialEq)]
 struct Preview {
-    summary: String,
-    lines: Vec<String>,
-    warnings: Vec<(String, String)>,
+    // Compare per-target details at confirmation even when the totals match.
+    host: String,
+    full_groups: Vec<bool>,
+    panes: Vec<(String, bool)>,
+    skipper_tasks: Vec<usize>,
+    task_panes: Vec<String>,
 }
 
 struct Plan {
@@ -489,16 +482,59 @@ impl Batch {
         !self.empty.is_empty() || self.targets.iter().any(|t| !t.protected())
     }
 
-    pub fn announcement(&self) -> String {
-        let Some(preview) = &self.preview else {
-            return String::new();
+    fn end_confirm(mut self, preview: Preview) -> Confirm {
+        let (live, exited, protected) = self.counts();
+        let (title, button) = if self.empty_only() {
+            (
+                i18n::tr("gpui.removeEmptyTitle").into(),
+                "gpui.removeExited",
+            )
+        } else if !self.empty.is_empty() {
+            (i18n::tr("gpui.mixedTitle").into(), "gpui.mixedAction")
+        } else if !self.eligible() {
+            (i18n::tr("endSessions.protectedOnly").into(), "gpui.endLive")
+        } else if live == 0 {
+            (
+                i18n::tn("endSessions.remove", exited, &[]),
+                "gpui.removeExited",
+            )
+        } else {
+            (i18n::tn("endSessions.title", live, &[]), "gpui.endLive")
         };
-        std::iter::once(&preview.summary)
-            .chain(&preview.lines)
-            .chain(preview.warnings.iter().map(|(_, text)| text))
-            .cloned()
+        let mut counts = Vec::new();
+        if live > 0 {
+            counts.push(i18n::tn("endSessions.live", live, &[]));
+        }
+        if exited > 0 {
+            counts.push(i18n::tn("endSessions.exited", exited, &[]));
+        }
+        if live > 0 {
+            counts.push(i18n::tr("gpui.unsavedWork").into());
+        }
+        let mut details = Vec::new();
+        for (key, n) in [
+            ("endSessions.skippers", preview.skipper_tasks.len()),
+            ("endSessions.tasks", preview.task_panes.len()),
+            ("endSessions.protected", protected),
+            ("endSessions.empty", self.empty.len()),
+        ] {
+            if n > 0 {
+                details.push(i18n::tn(key, n, &[]));
+            }
+        }
+        let body = [counts, details]
+            .into_iter()
+            .filter(|line| !line.is_empty())
+            .map(|line| line.join(" · "))
             .collect::<Vec<_>>()
-            .join("\n")
+            .join("\n");
+        self.preview = Some(preview);
+        Confirm {
+            title,
+            body,
+            action: i18n::tr(button).into(),
+            act: Act::Selection(Action::End, Box::new(self)),
+        }
     }
 
     fn counts(&self) -> (usize, usize, usize) {
@@ -648,43 +684,6 @@ impl Workspace {
         })
     }
 
-    fn skipper_warnings(&self, targets: &[Target]) -> Vec<(String, String)> {
-        let mut warnings = Vec::new();
-        for scope in targets
-            .iter()
-            .filter(|t| t.running() && !t.protected())
-            .filter_map(|t| t.scope.as_deref())
-        {
-            let name = if scope == "grand" {
-                i18n::arg("endSkipper.agent", "name", &self.main_name)
-            } else if let Some(fleet) = scope.strip_prefix("fleet:") {
-                i18n::fill(
-                    i18n::tr("endSkipper.fleet"),
-                    &[
-                        ("name", &fleet.to_string()),
-                        ("word", &(self.skipper_word).to_string()),
-                    ],
-                )
-            } else {
-                i18n::fill(
-                    i18n::tr("endSkipper.project"),
-                    &[
-                        ("name", &scope.to_string()),
-                        ("word", &(self.skipper_word).to_string()),
-                    ],
-                )
-            };
-            let mut line = i18n::arg("endSkipper.line", "name", &name);
-            let count = self.skipper_open_tasks(scope);
-            if count > 0 {
-                line.push_str(i18n::tr("sentence.join"));
-                line.push_str(&i18n::tn("endSkipper.tasks", count as usize, &[]));
-            }
-            warnings.push((scope.to_owned(), line));
-        }
-        warnings
-    }
-
     pub(crate) fn end_allowed(&self, batch: &Batch) -> bool {
         self.selection_allowed(Capability::session_groups())
             && (batch.empty_only() || self.selection_allowed(Capability::session_lifecycle()))
@@ -762,73 +761,49 @@ impl Workspace {
 
     fn preview(&self, batch: &Batch) -> Preview {
         let visible = self.visible_picks();
-        let mut hidden = 0;
-        let mut lines = Vec::new();
-        for group in &batch.empty {
-            lines.push(i18n::arg("gpui.removeEmpty", "name", &group.name));
-        }
-        for group in &batch.groups {
-            let full = self
-                .members(&group.id)
-                .iter()
-                .all(|id| batch.targets.iter().any(|t| &t.id == id));
-            lines.push(i18n::arg(
-                if full {
-                    "gpui.fullGroup"
-                } else {
-                    "gpui.partialGroup"
-                },
-                "name",
-                &group.name,
-            ));
-        }
-        for target in &batch.targets {
-            let key = format!("session:{}", target.id);
-            let mut parts = vec![
-                self.session_label(self.find(&target.id).expect("batch from current screens")),
-                target.id.clone(),
-            ];
-            for group in &batch.groups {
-                if group.layout.sessions().contains(&target.id) {
-                    parts.push(group.name.clone());
-                }
+        let full_groups = batch
+            .groups
+            .iter()
+            .map(|group| {
+                self.members(&group.id)
+                    .iter()
+                    .all(|id| batch.targets.iter().any(|t| &t.id == id))
+            })
+            .collect();
+        let panes = batch
+            .targets
+            .iter()
+            .map(|target| {
+                let i = self.find(&target.id).expect("batch from current screens");
+                (
+                    self.session_label(i),
+                    visible.contains(&format!("session:{}", target.id)),
+                )
+            })
+            .collect();
+        let tasks: Vec<_> = self.open_ledger_tasks().collect();
+        let mut skipper_tasks = Vec::new();
+        let mut task_panes = Vec::new();
+        for target in batch.targets.iter().filter(|t| !t.protected()) {
+            if target.running()
+                && let Some(scope) = &target.scope
+            {
+                skipper_tasks.push(tasks.iter().filter(|r| &r.owner == scope).count());
             }
-            if !visible.contains(&key) {
-                hidden += 1;
-                parts.push(i18n::tr("gpui.hiddenPane").into());
+            if tasks.iter().any(|r| r.pane_id.as_ref() == Some(&target.id)) {
+                task_panes.push(target.id.clone());
             }
-            parts.push(target.disposition().into());
-            lines.push(parts.join(" · "));
-        }
-        let (live, exited, protected) = batch.counts();
-        let n = batch.targets.len();
-        let mut summary = i18n::fill(
-            i18n::tr("gpui.endTotals"),
-            &[
-                ("host", &self.shown_host_name()),
-                ("panes", &n.to_string()),
-                ("hidden", &hidden.to_string()),
-                ("live", &live.to_string()),
-                ("exited", &exited.to_string()),
-                ("protected", &protected.to_string()),
-            ],
-        );
-        if !batch.empty.is_empty() {
-            summary.push('\n');
-            summary.push_str(&i18n::arg("gpui.emptyTotal", "n", batch.empty.len()));
-        }
-        if live > 0 {
-            summary.push('\n');
-            summary.push_str(i18n::tr("gpui.unsavedWork"));
         }
         Preview {
-            summary,
-            lines,
-            warnings: self.skipper_warnings(&batch.targets),
+            host: self.shown_host_name(),
+            full_groups,
+            panes,
+            skipper_tasks,
+            task_panes,
         }
     }
 
-    pub fn run_selection(&mut self, action: Action, mut batch: Batch) {
+    pub fn run_selection(&mut self, action: Action, batch: Batch) {
         let current = match &batch.group_row {
             Some(gid) => self.group_batch(gid),
             None => self.selection_batch(),
@@ -852,21 +827,7 @@ impl Workspace {
                 }
                 if action == Action::AskEnd {
                     let preview = self.preview(&batch);
-                    let body = preview.summary.clone();
-                    batch.preview = Some(preview);
-                    let (title, button) = if batch.empty_only() {
-                        ("gpui.removeEmptyTitle", "gpui.removeExited")
-                    } else if !batch.empty.is_empty() {
-                        ("gpui.mixedTitle", "gpui.mixedAction")
-                    } else {
-                        ("gpui.endTitle", "endSessions.action")
-                    };
-                    self.confirm = Some(Confirm {
-                        title: i18n::tr(title).into(),
-                        body,
-                        action: i18n::tr(button).into(),
-                        act: Act::Selection(Action::End, Box::new(batch)),
-                    });
+                    self.confirm = Some(batch.end_confirm(preview));
                     return;
                 }
                 if !batch.eligible() {
@@ -1331,35 +1292,13 @@ impl Workspace {
                 .into_any_element(),
         )
     }
-
-    pub fn selection_warnings(&self, batch: &Batch) -> Vec<AnyElement> {
-        let Some(preview) = &batch.preview else {
-            return Vec::new();
-        };
-        let details = preview
-            .lines
-            .iter()
-            .map(|line| div().child(line.clone()).into_any_element());
-        details
-            .chain(preview.warnings.iter().map(|(scope, line)| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .py(px(4.))
-                    .child(self.face((scope != "grand").then_some(scope.as_str()), 20.))
-                    .child(div().flex_1().min_w_0().child(line.clone()))
-                    .into_any_element()
-            }))
-            .collect()
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        Batch, Picks, Selection, Target, build, empty_unchanged, range_picks, touched, unchanged,
-        vacate,
+        Batch, Picks, Preview, Selection, Target, build, empty_unchanged, range_picks, touched,
+        unchanged, vacate,
     };
     use skiff_core::{
         group::{Group, is_slot},
@@ -1453,6 +1392,40 @@ mod tests {
         selection.groups_changed(&[filled]);
         assert_eq!(selection.session_ids(), ["a"]);
         assert!(!selection.has_empty_groups());
+    }
+
+    #[test]
+    fn end_summary_stays_short_for_a_large_selection() {
+        let mut batch = Batch {
+            route: 1,
+            targets: (0..40)
+                .map(|n| Target::of(&session(&format!("pane-{n}"))))
+                .collect(),
+            groups: Vec::new(),
+            empty: Vec::new(),
+            group_row: None,
+            preview: None,
+        };
+        let mut preview = Preview {
+            host: "host".into(),
+            full_groups: vec![true; 20],
+            panes: vec![("private name".into(), false); 40],
+            skipper_tasks: vec![],
+            task_panes: vec![],
+        };
+        let dialog = batch.clone().end_confirm(preview.clone());
+        assert_eq!(dialog.title, "End 40 sessions?");
+        assert_eq!(dialog.body, "40 running · Unsaved terminal work is lost.");
+        batch.targets[0].retiring = true;
+        batch.targets[1].state = SessionState::Done;
+        preview.skipper_tasks.push(3);
+        preview.task_panes.push("pane-2".into());
+        let dialog = batch.end_confirm(preview);
+        assert_eq!(dialog.title, "End 38 sessions?");
+        assert_eq!(
+            dialog.body,
+            "38 running · 1 exited to remove · Unsaved terminal work is lost.\n1 Skipper · 1 pane with an open Ledger task · 1 protected session stays"
+        );
     }
 
     #[test]

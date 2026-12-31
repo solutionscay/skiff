@@ -733,21 +733,18 @@ impl Workspace {
         );
     }
 
-    pub(crate) fn skipper_open_tasks(&self, scope: &str) -> usize {
-        self.mission_rows()
-            .iter()
-            .filter(|r| {
-                r.kind != "plan"
-                    && r.owner == scope
-                    && r.state != "done"
-                    && r.closed_at.is_none()
-                    && r.bucket != Some("finished")
-            })
-            .count()
+    pub(crate) fn open_ledger_tasks(&self) -> impl Iterator<Item = skiff_client::ledger::Row> {
+        self.mission_rows().into_iter().filter(|r| {
+            r.kind != "plan"
+                && r.state != "done"
+                && r.closed_at.is_none()
+                && r.bucket != Some("finished")
+        })
     }
 
     pub(crate) fn skipper_end_body(&self, s: &SessionInfo) -> String {
-        let count = self.skipper_open_tasks(s.skipper.as_deref().unwrap_or("grand"));
+        let scope = s.skipper.as_deref().unwrap_or("grand");
+        let count = self.open_ledger_tasks().filter(|r| r.owner == scope).count();
         i18n::fill(i18n::local(
             "Stops {agent} and removes its session. Its panes keep running and its Ledger rows stay. Open tasks: {count}.",
             "Detiene {agent} y elimina su sesión. Sus paneles siguen activos y sus filas del Ledger se conservan. Tareas abiertas: {count}.",

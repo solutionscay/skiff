@@ -42,7 +42,7 @@ struct Panel {
     go: bool,
     cancel_first: bool,
     disabled: bool,
-    announcement: Option<String>,
+    selection: bool,
     restart: bool,
     when_idle: bool,
     host: crate::hosts::recovery::Dialog,
@@ -117,12 +117,17 @@ impl RenderOnce for Panel {
                 });
             self.view.read(cx).tip(button, crate::i18n::tr("daemon.whenIdleTitle"))
         });
+        let announcement = if self.selection {
+            format!("{}\n{}", self.title, self.body)
+        } else {
+            self.title.clone()
+        };
         AlertDialog::new(cx)
             .pt(top)
             // The dialog's own focus handle: the Kit keeps Tab between the
             // two buttons under it.
             .focus_handle(self.focus)
-            .accessibility_label(self.announcement.unwrap_or_else(|| self.title.clone()))
+            .accessibility_label(announcement)
             // The app closes the dialog.
             .on_cancel(move |e, window, cx| {
                 escape(e, window, cx);
@@ -191,6 +196,7 @@ impl RenderOnce for Panel {
                     .children(self.host.progress)
                     .child(
                         DialogDescription::new()
+                            .when(self.selection, |d| d.min_h_0())
                             .px(px(20.))
                             .py(px(if running { 0. } else { 16. }))
                             .border_b_1()
@@ -199,11 +205,17 @@ impl RenderOnce for Panel {
                             .text_color(rgb(t.text_2))
                             .flex()
                             .flex_col()
-                            .children(
-                                self.body
-                                    .lines()
-                                    .map(|l| div().min_h(px(21.)).child(l.to_owned())),
-                            )
+                            .map(|d| {
+                                let lines = self.body.lines()
+                                    .map(|l| div().min_h(px(21.)).child(l.to_owned()));
+                                if self.selection {
+                                    // Only the summary can scroll in a short window.
+                                    d.child(div().id("end-summary").min_h_0()
+                                        .overflow_y_scroll().children(lines))
+                                } else {
+                                    d.children(lines)
+                                }
+                            })
                             .children((!self.warnings.is_empty()).then(|| {
                                 let scroll = crate::prompt::scroll("confirm-skippers");
                                 let list = div()
@@ -335,7 +347,6 @@ impl Workspace {
                 body = self.restart_summary();
                 self.restart_rows()
             }
-            Act::Selection(_, batch) => self.selection_warnings(batch),
             _ => Vec::new(),
         };
         if host && !body.is_empty() {
@@ -362,10 +373,7 @@ impl Workspace {
                 go: matches!(c.act, Act::InstallCli | Act::SkipperRun(..) | Act::JoinFleet(..)),
                 cancel_first,
                 disabled: matches!(&c.act, Act::Selection(_, batch) if !batch.eligible()),
-                announcement: match &c.act {
-                    Act::Selection(_, batch) => Some(format!("{}\n{}", c.title, batch.announcement())),
-                    _ => None,
-                },
+                selection: matches!(c.act, Act::Selection(..)),
                 restart,
                 when_idle: restart && self.daemon_working() > 0,
                 field: self.input_focus.is_some() && !cancel_first,
