@@ -16,6 +16,7 @@ function page(o: { remote: boolean; caps: string[]; fail?: string; capsFail?: st
     "../src/app/daemon.ts",
     {
       "./badge": { linkLost() {}, listRead() {} },
+      "./notify": { watchMoved() {}, stateMoved() {}, sessionGone() {} },
       "../workspace/status": { waitingNow: () => 0 },
       "./connectPanel": { connectAttempt() {}, connectDone() {}, connectFailed() {}, connectWait: async () => {} },
       "@tauri-apps/api/core": {
