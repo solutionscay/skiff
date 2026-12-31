@@ -485,8 +485,11 @@ impl Workspace {
             .as_ref()
             .map_or(0., |(label, _)| 6. + width(label, "Inter"));
         let workspace_width = (width(&name, "Inter") + mark_width).min(200.);
-        // Left padding, daemon dot and gap, daemon label, then the first gap.
-        let left = 16. + 7. + 6. + width(&daemon, "Inter") + 20.;
+        // The debug badge and its gap replace the usual left padding.
+        const DEV_WIDTH: f32 = 72.;
+        let dev = cfg!(debug_assertions);
+        let inset = if dev { DEV_WIDTH + 20. } else { 16. };
+        let left = inset + 7. + 6. + width(&daemon, "Inter") + 20.;
         let at = point(px(left), window.viewport_size().height - px(24.));
         // The spacer always has a gap before it. Each optional item adds one gap.
         let room = f32::from(window.viewport_size().width) - left - workspace_width - 20. - 16.;
@@ -543,13 +546,36 @@ impl Workspace {
             .flex()
             .items_center()
             .gap(px(20.))
-            .px(px(16.))
+            .pl(px(if dev { 0. } else { 16. }))
+            .pr(px(16.))
             .overflow_hidden()
             .bg(self.panel(t.frame))
             .border_t_1()
             .border_color(rgb(t.rule))
             .text_size(px(12.))
             .text_color(rgb(t.text_3))
+            .when(dev, |bar| {
+                let badge = div()
+                    .id("dev-badge")
+                    .relative()
+                    .flex_none()
+                    .self_stretch()
+                    .w(px(DEV_WIDTH))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(rgb(t.waiting_bg))
+                    .border_r_1()
+                    .border_color(rgb(t.rule))
+                    .text_color(rgb(t.waiting_text))
+                    .font_family("JetBrains Mono")
+                    .font_weight(FontWeight::BOLD)
+                    .text_size(px(11.))
+                    .gap(px(11. * 0.08))
+                    .aria_label("DEV")
+                    .children(["D", "E", "V"]);
+                bar.child(self.tip(badge, "Development build"))
+            })
             .child(
                 item()
                     .child(div().size(px(7.)).rounded_full().bg(rgb(if self.hosts.down || self.connection.hung { t.error } else { t.working })))
