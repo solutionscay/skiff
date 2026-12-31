@@ -730,10 +730,7 @@ impl Workspace {
         let listed = |key: &str| {
             key.starts_with(groups::ROW)
                 || key == AGENT_KEY && self.admiral().is_none()
-                || key.starts_with("pin:") && self.hosts.skippers.pins.iter().any(|pin| {
-                    pin.0 == self.hosts.shown && skippers::row_key(pin, None) == key
-                        && pin.1.as_deref().is_some_and(|s| self.skipper_of(s).is_none())
-                })
+                || self.skipper_without_session(key).is_some()
                 || key.strip_prefix("session:").is_some_and(|id| {
                     self.admiral()
                         .is_some_and(|i| self.screens[i].info.id == id)

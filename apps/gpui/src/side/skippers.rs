@@ -135,7 +135,10 @@ impl Workspace {
         }
     }
 
-    pub fn skipper_menu(&mut self, pin: Pin, at: Point<Pixels>) {
+    fn skipper_menu(&mut self, pin: Pin, pinned: bool, at: Point<Pixels>) {
+        if !pinned && self.skipper_selection_menu(&pin, at) {
+            return;
+        }
         let on = !self.hosts.skippers.pins.contains(&pin);
         let label = i18n::tr(if on { "skippers.pin" } else { "skippers.unpin" });
         let action = Entry::Item(item("view-pin", label, None, Act::Pin(pin.clone(), on)));
@@ -159,6 +162,17 @@ impl Workspace {
         }
     }
 
+    /// A selected group member can have no session and no pin of its own.
+    pub(super) fn skipper_without_session(&self, key: &str) -> Option<&Pin> {
+        key.strip_prefix("pin:")?;
+        let list = &self.hosts.skippers;
+        list.pins.iter().chain(&list.groups.picks).find(|pin| {
+            pin.0 == self.hosts.shown
+                && row_key(pin, None) == key
+                && pin.1.as_deref().is_some_and(|s| self.skipper_of(s).is_none())
+        })
+    }
+
     pub fn skipper_menu_key(&mut self, key: &str, at: Point<Pixels>) -> bool {
         let scope = if let Some(i) = key.strip_prefix("session:").and_then(|id| self.find(id)) {
             let s = &self.screens[i].info;
@@ -168,18 +182,12 @@ impl Workspace {
             Self::skipper_scope(s).map(str::to_owned)
         } else if key == AGENT_KEY {
             None
-        } else if let Some(pin) = self
-            .hosts
-            .skippers
-            .pins
-            .iter()
-            .find(|p| p.0 == self.hosts.shown && row_key(p, None) == key)
-        {
+        } else if let Some(pin) = self.skipper_without_session(key) {
             pin.1.clone()
         } else {
             return false;
         };
-        self.skipper_menu((self.hosts.shown.clone(), scope), at);
+        self.skipper_menu((self.hosts.shown.clone(), scope), false, at);
         true
     }
 
@@ -443,7 +451,7 @@ impl Workspace {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                    this.skipper_menu(menu.clone(), e.position);
+                    this.skipper_menu(menu.clone(), pinned, e.position);
                     cx.notify();
                 }),
             )
