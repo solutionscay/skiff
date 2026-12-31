@@ -157,7 +157,7 @@ impl Workspace {
         if old.is_none_or(|s| line != s.cron) {
             args.push(format!("--cron={line}"));
         }
-        if old.is_none_or(|s| l.continuous != s.continuous) {
+        if old.is_some_and(|s| s.continuous) != l.continuous {
             args.push(format!("--continuous={}", l.continuous));
         }
         if old.and_then(|s| s.max_runs) != cap {

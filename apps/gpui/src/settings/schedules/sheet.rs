@@ -72,7 +72,9 @@ impl Workspace {
                 )
                 .children(self.schedule_acts(s, st, cx));
         } else {
-            header = header.child(tr("schedules.add"));
+            header = header
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(tr("schedules.new"));
         }
         let mut content = div()
             .id("mission-schedule-fields")
@@ -87,32 +89,32 @@ impl Workspace {
                 div()
                     .flex_none()
                     .px(px(16.))
-                    .py(px(6.))
-                    .child(self.series_state(s)),
-            );
-            let progress = if let Some(max) = s.schedule.max_runs {
-                i18n::fill(
-                    local(
-                        "Run {n} of {max}",
-                        "Ejecución {n} de {max}",
-                        "第 {n} 次，共 {max} 次",
-                    ),
-                    &[
-                        ("n", &s.schedule.run_count.to_string()),
-                        ("max", &max.to_string()),
-                    ],
-                )
-            } else {
-                i18n::fill(
-                    local("Runs · {n}", "Ejecuciones · {n}", "运行次数 · {n}"),
-                    &[("n", &s.schedule.run_count.to_string())],
-                )
-            };
-            content = content.child(
-                div()
-                    .flex_none()
-                    .px(px(16.))
-                    .child(self.schedule_note(progress)),
+                    .py(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .border_b_1()
+                    .border_color(rgb(t.rule))
+                    .child(self.series_state(s))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(t.text_3))
+                            .child(super::run_progress(s)),
+                    )
+                    .when_some(self.schedule_open_pick(s), |row, (label, pick)| {
+                        let open = self.schedule_button(
+                            format!("sched-open:{}", s.schedule.uid),
+                            label,
+                            Btn::Std,
+                            !f.making,
+                            cx,
+                            move |this, cx| this.pick_mission_schedule(pick.clone(), cx),
+                        );
+                        row.flex_wrap()
+                            .child(div().flex_1())
+                            .child(open.when(!f.making, |d| d.children(self.sheet_marker())))
+                    }),
             );
             if st.failed_uid == f.uid
                 && let Some(error) = &st.error
@@ -152,6 +154,9 @@ impl Workspace {
             cx,
             press,
         )
+        .when(!self.ledger.editor.making(), |d| {
+            d.children(self.sheet_marker())
+        })
         .selected(selected)
         .accessibility_label(label.to_owned())
         .px(px(8.))
@@ -361,6 +366,8 @@ impl Workspace {
                 div()
                     .h(px(40.))
                     .flex_none()
+                    .relative()
+                    .children(self.sheet_marker())
                     .child(self.set_field(K_CHECK, tr("schedules.command"), true, window, cx))
                     .into_any_element(),
             );
@@ -396,6 +403,7 @@ impl Workspace {
                         Some(Box::new(move |this, _, cx| toggle(this, cx))),
                         cx,
                     )
+                    .children(self.sheet_marker())
                     .accessibility_label(after)
                     .when(lit, |d| d.border_1().border_color(rgb(self.tokens.text_3)));
                 parts.push(div().w(px(40.)).h(px(40.)).child(switch).into_any_element());
@@ -409,6 +417,8 @@ impl Workspace {
                     div()
                         .w(px(96.))
                         .h(px(40.))
+                        .relative()
+                        .children(self.sheet_marker())
                         .child(self.set_field(K_COUNT, "", true, window, cx))
                         .into_any_element(),
                 );

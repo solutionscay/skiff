@@ -166,7 +166,7 @@ impl Stops {
 }
 
 /// `list` scrolls so what is at `bounds` shows.
-fn show(list: &ScrollHandle, bounds: Bounds<Pixels>) {
+pub(super) fn show(list: &ScrollHandle, bounds: Bounds<Pixels>) {
     let view = list.bounds();
     let (top, bottom) = (f32::from(view.origin.y), f32::from(view.bottom()));
     let (a, z) = (f32::from(bounds.origin.y), f32::from(bounds.bottom()));

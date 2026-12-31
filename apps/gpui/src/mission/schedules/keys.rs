@@ -17,6 +17,12 @@ impl Workspace {
         self.mission.schedules.sheet_stop
     }
 
+    pub(crate) fn clear_sheet_stop(&mut self, cx: &mut Context<Self>) {
+        if self.mission.schedules.sheet_stop.take().is_some() {
+            cx.notify();
+        }
+    }
+
     pub(crate) fn pick_mission_schedule(&mut self, pick: SchedulePick, cx: &mut Context<Self>) {
         if self.mission.open && self.mission.which == Which::Schedules {
             self.activate_schedule(&pick.0, pick.1, false, cx);
@@ -213,9 +219,13 @@ impl Workspace {
             let heads = rows[..=index]
                 .chunk_by(|a, b| a.section == b.section)
                 .count();
-            board
-                .scroll
-                .scroll_to_item(index + heads + board.faults.len());
+            if index == 0 {
+                board.scroll.scroll_to_top_of_item(0);
+            } else {
+                board
+                    .scroll
+                    .scroll_to_item(index + heads + board.faults.len());
+            }
         }
         true
     }
@@ -274,6 +284,7 @@ impl Workspace {
                 at.map_or(0, |i| (i + 1) % n)
             };
             self.mission.schedules.sheet_stop = Some(stops[to]);
+            self.ledger.editor.reveal_sheet_stop(stops[to]);
             if let Stop::Field(name) = stops[to] {
                 self.input_focus = Some(name.to_owned());
                 self.input_tabbed = true;

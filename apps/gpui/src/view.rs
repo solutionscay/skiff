@@ -2096,6 +2096,7 @@ impl Render for Workspace {
             // A press away from the row in rename ends the rename with its name.
             .capture_any_mouse_down(cx.listener(|this, e: &MouseDownEvent, window, cx| {
                 this.tips.hide(cx);
+                this.clear_sheet_stop(cx);
                 this.input_press_away(e.position, window, cx);
             }))
             // A key takes the tooltip away, as a press does. The key goes on to its owner.

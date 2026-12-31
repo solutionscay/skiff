@@ -605,10 +605,21 @@ impl Workspace {
             .as_deref()
             .and_then(super::series::countdown)
             .or_else(|| s.next.clone());
-        let (state, color, icon) = if s.schedule.paused_at.is_some() {
-            (i18n::tr("schedules.statePaused").to_owned(), t.text_dim, "pause")
-        } else if s.last == Some("running") {
+        let waiting = self.schedule_session(s).is_some_and(|(_, state)| {
+            state == skiff_core::session::SessionState::Waiting
+        });
+        let (state, color, icon) = if waiting {
+            (i18n::tr("topbar.waiting").to_owned(), t.waiting_text, "bell")
+        } else if s.open {
             (i18n::tr("schedules.stateRunning").to_owned(), t.working, "working")
+        } else if matches!(s.schedule.stop_reason.as_deref(), Some("goal" | "limit")) {
+            (i18n::local("Completed", "Finalizadas", "已完成").to_owned(), t.text_3, "ok")
+        } else if matches!(s.schedule.stop_reason.as_deref(), Some("failures" | "error")) {
+            (i18n::tr("schedules.stateFailed").to_owned(), t.error_text, "failed")
+        } else if s.schedule.paused_at.is_some() {
+            (i18n::tr("schedules.statePaused").to_owned(), t.text_dim, "pause")
+        } else if s.schedule.continuous && s.last != Some("failed") {
+            (i18n::local("Continuous", "Continua", "连续运行").to_owned(), t.text_3, "none")
         } else if s.last == Some("failed") {
             (
                 next.map_or_else(|| i18n::tr("schedules.stateFailed").to_owned(), |at| format!("{} · {}", i18n::tr("schedules.stateFailed"), i18n::arg("schedules.nextAt", "at", at))),

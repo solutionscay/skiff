@@ -77,6 +77,7 @@ struct Item {
     detail: String,
     next: String,
     time: Option<i64>,
+    continuous: bool,
     waiting: bool,
     paused: bool,
     running: bool,
@@ -126,7 +127,7 @@ impl Workspace {
 
     /// A run can have several children. Prefer the one waiting for input.
     /// A reused pane id, or a row on another daemon, is never a target.
-    fn schedule_session(&self, s: &Summary) -> Option<(String, SessionState)> {
+    pub(crate) fn schedule_session(&self, s: &Summary) -> Option<(String, SessionState)> {
         // A previous run can still point to a pane doing unrelated work.
         let run = s.runs.first().filter(|_| s.open)?;
         run.kids
@@ -152,6 +153,15 @@ impl Workspace {
                 SessionState::Working => 1,
                 _ => 0,
             })
+    }
+
+    pub(crate) fn schedule_open_pick(&self, s: &Summary) -> Option<(&'static str, SchedulePick)> {
+        self.schedule_session(s)?;
+        let key = Key {
+            route: self.hosts.generation,
+            uid: s.schedule.uid.clone(),
+        };
+        Some((Action::Open.label(), SchedulePick(key, Action::Open)))
     }
 
     fn schedule_item(&self, summary: &Summary, host: &str) -> Item {
@@ -192,17 +202,17 @@ impl Workspace {
         } else {
             Action::Edit
         };
-        let project = s
-            .project
-            .as_deref()
-            .or(s.owner.as_deref())
+        // A Skipper can check the goal in a different project.
+        let skipper =
+            (s.target.as_deref() == Some("skipper")).then(|| s.owner.as_deref().unwrap_or("grand"));
+        let project = skipper
+            .or(s.project.as_deref())
             .or(s.pane.as_deref())
             .unwrap_or(tr("schedules.targetCommand"));
-        let project = if s.owner.as_deref() == Some("grand") && s.project.is_none() {
-            &self.main_name
-        } else {
-            project
-        };
+        let target = skipper.map_or_else(
+            || project.to_owned(),
+            |owner| self.sched_skipper_name(owner),
+        );
         let clock24 = !crate::timeset::hour12();
         let mut detail = Vec::new();
         let stop = match reason {
@@ -223,27 +233,36 @@ impl Workspace {
         if let Some(message) = error.or(stop) {
             detail.push(message.to_owned());
         }
-        if let Some(max) = s.max_runs {
-            detail.push(format!("{} {}/{}", tr("schedules.runs"), s.run_count, max));
+        if s.max_runs.is_some() || s.goal_check.is_some() {
+            detail.push(crate::settings::schedules::run_progress(summary));
         }
         if let Some(check) = &s.goal_check {
-            if s.max_runs.is_none() {
-                detail.push(format!("{} {}", tr("schedules.runs"), s.run_count));
-            }
-            detail.push(i18n::fill(
+            let label = if skipper.is_some() && s.project.as_deref().is_some_and(|p| p != project) {
+                local(
+                    "Until {check} passes in {project}",
+                    "Hasta que pase {check} en {project}",
+                    "直到 {check} 在 {project} 中通过",
+                )
+            } else {
                 local(
                     "Until {check} passes",
                     "Hasta que pase {check}",
                     "直到 {check} 通过",
-                ),
-                &[("check", check)],
+                )
+            };
+            detail.push(i18n::fill(
+                label,
+                &[
+                    ("check", check),
+                    ("project", s.project.as_deref().unwrap_or_default()),
+                ],
             ));
         }
-        detail.push(if s.continuous {
-            local("Continuous", "Continua", "连续运行").to_owned()
-        } else {
-            when_words(&s.cron, &summary.when, clock24)
-        });
+        if !s.continuous {
+            detail.push(when_words(&s.cron, &summary.when, clock24));
+        } else if section != Section::Next {
+            detail.push(local("Continuous", "Continua", "连续运行").to_owned());
+        }
         if let Some(check) = &s.last_check {
             detail.push(check.lines().next().unwrap_or_default().to_owned());
         }
@@ -262,7 +281,7 @@ impl Workspace {
                 uid: s.uid.clone(),
             },
             name: s.name.clone(),
-            scope: format!("{project} · {host}"),
+            scope: format!("{target} · {host}"),
             badge: self
                 .projects
                 .iter()
@@ -273,6 +292,7 @@ impl Workspace {
             paused,
             running,
             action,
+            continuous: s.continuous,
             time: s.next_at.as_deref().and_then(cron::parse_utc),
             next,
             detail: detail.join(" · "),
@@ -321,6 +341,11 @@ impl Workspace {
             a.section
                 .cmp(&b.section)
                 .then_with(|| b.waiting.cmp(&a.waiting))
+                // Continuous work has no timestamp. It is due on the next tick.
+                .then_with(|| {
+                    (b.section == Section::Next && b.continuous)
+                        .cmp(&(a.section == Section::Next && a.continuous))
+                })
                 .then_with(|| a.time.unwrap_or(i64::MAX).cmp(&b.time.unwrap_or(i64::MAX)))
                 .then_with(|| a.name.cmp(&b.name))
         });

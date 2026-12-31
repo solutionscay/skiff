@@ -157,6 +157,8 @@ pub struct State {
     pub(crate) list: Vec<Summary>,
     // Controls in display order. Both Enter and a click use the same callback.
     controls: RefCell<Vec<(Stop, Option<Press>)>>,
+    // Only the sheet body scrolls. The header and footer stay in place.
+    sheet_bounds: RefCell<Vec<(Stop, Rc<Cell<Bounds<Pixels>>>)>>,
     /// Host socket and schedule uid. None is the Host's New draft.
     drafts: HashMap<(String, Option<String>), Form>,
     failed_uid: Option<String>,
@@ -203,7 +205,16 @@ impl State {
 
     pub(crate) fn begin_controls(&self) {
         self.controls.borrow_mut().clear();
+        self.sheet_bounds.borrow_mut().clear();
     }
+    pub(crate) fn reveal_sheet_stop(&self, stop: Stop) {
+        if let Some(f) = &self.form
+            && let Some((_, bounds)) = self.sheet_bounds.borrow().iter().find(|(s, _)| *s == stop)
+        {
+            super::stops::show(&f.scroll, bounds.get());
+        }
+    }
+
     pub(crate) fn stops(&self) -> Vec<Stop> {
         self.controls.borrow().iter().map(|(s, _)| *s).collect()
     }
@@ -618,6 +629,9 @@ fn list_words(words: &[String]) -> String {
 /// `whenWords`: when a cron line runs, in the app's words and clock.
 /// `other`: skiff's own words, for a cron line no words here show.
 pub(crate) fn when_words(line: &str, other: &str, c24: bool) -> String {
+    if line == "@hourly" {
+        return tr("schedules.runs.hourly").to_owned();
+    }
     match When::from_cron(line) {
         When::Day { at } => fill(tr("schedules.runs.day"), &[("at", &hhmm(at, c24))]),
         When::Weekday { at } => fill(tr("schedules.runs.weekday"), &[("at", &hhmm(at, c24))]),
@@ -847,6 +861,26 @@ fn minute_choices(hour: u8, at: (u8, u8), c24: bool) -> Vec<Choice> {
             )
         })
         .collect()
+}
+
+pub(crate) fn run_progress(s: &Summary) -> String {
+    let runs = tr("schedules.runs");
+    let count = s.schedule.run_count;
+    match s.schedule.max_runs {
+        Some(max) => format!("{runs} {count}/{max}"),
+        None => format!("{runs} {count}"),
+    }
+}
+
+fn can_run(s: &Summary) -> bool {
+    !s.open && s.schedule.paused_at.is_none() && s.schedule.stop_reason.is_none()
+}
+
+fn can_resume(s: &Summary) -> bool {
+    s.open
+        || s.schedule
+            .max_runs
+            .is_none_or(|max| s.schedule.run_count < max)
 }
 
 /// The rule of `skiff schedule` for a name.
@@ -1233,11 +1267,14 @@ impl Workspace {
         if st.acting.iter().any(|u| u == uid) {
             return;
         }
-        if !st
-            .list
-            .iter()
-            .any(|s| s.schedule.uid == uid && (act != Do::RunNow || !s.open))
-        {
+        if !st.list.iter().any(|s| {
+            s.schedule.uid == uid
+                && match act {
+                    Do::RunNow => can_run(s),
+                    Do::Resume => can_resume(s),
+                    _ => true,
+                }
+        }) {
             return;
         }
         st.socket = self.socket.clone();
@@ -1345,7 +1382,7 @@ impl Workspace {
     }
 
     /// A Skipper by its owner key, as its session is named.
-    fn sched_skipper_name(&self, owner: &str) -> String {
+    pub(crate) fn sched_skipper_name(&self, owner: &str) -> String {
         if owner == "grand" {
             return self.main_name.clone();
         }
@@ -1682,7 +1719,7 @@ impl Workspace {
                 format!("sched-run:{uid}"),
                 tr("schedules.runNow"),
                 Btn::Std,
-                !s.open && !busy,
+                can_run(s) && !busy,
                 cx,
                 move |this, cx| this.schedule_act(&run, Do::RunNow, cx),
             ),
@@ -1694,7 +1731,7 @@ impl Workspace {
                     tr("schedules.pause")
                 },
                 Btn::Std,
-                !busy,
+                !busy && (!paused || can_resume(s)),
                 cx,
                 move |this, cx| {
                     this.schedule_act(&pause, if paused { Do::Resume } else { Do::Pause }, cx)
@@ -1854,6 +1891,23 @@ impl Workspace {
 
     // ---- The page of one schedule ----
 
+    /// Record the bounds of the last registered control in the Mission sheet.
+    fn sheet_marker(&self) -> Option<AnyElement> {
+        if !self.mission.open || self.settings.is_some() {
+            return None;
+        }
+        let st = &self.ledger.editor;
+        let stop = st.controls.borrow().last()?.0;
+        let bounds = Rc::new(Cell::new(Bounds::default()));
+        st.sheet_bounds.borrow_mut().push((stop, bounds.clone()));
+        Some(
+            gpui::canvas(move |at, _, _| bounds.set(at), |_, _, _, _| {})
+                .absolute()
+                .size_full()
+                .into_any_element(),
+        )
+    }
+
     /// `.pk`: a picker in a sentence, a soft button with its value. A press opens its menu.
     fn schedule_pk(
         &self,
@@ -1888,6 +1942,7 @@ impl Workspace {
         let run = Self::press(cx, move |this, _, _, cx| pick(this, cx));
         self.stop_btn(format!("sched-pk:{id}"), Some(run), (0., 6.), cx)
             .when(lit, |d| d.border_1().border_color(rgb(t.text_3)))
+            .children(self.sheet_marker())
             .role(gpui::Role::ComboBox)
             .accessibility_label(title)
             .min_h(px(28.))
@@ -2003,6 +2058,7 @@ impl Workspace {
                             d.border_1().border_color(rgb(t.text_3)).px(px(9.))
                         })
                         .relative()
+                        .children(self.sheet_marker())
                         .child(self.stop(K_CRON, Kind::Field, 0., 6., cx))
                         .child(self.input_el(K_CRON, look, t.text, "", window, cx))
                         .into_any_element(),
@@ -2297,14 +2353,14 @@ impl Workspace {
         let mut choices = Vec::new();
         if all {
             let mut run = choice("set.schedules.run-now", uid, tr("schedules.runNow"), false);
-            run.off = busy || s.open;
+            run.off = busy || !can_run(s);
             choices.push(run);
             let mut pause = if s.schedule.paused_at.is_some() {
                 choice("set.schedules.resume", uid, tr("schedules.resume"), false)
             } else {
                 choice("set.schedules.pause", uid, tr("schedules.pause"), false)
             };
-            pause.off = busy;
+            pause.off = busy || (s.schedule.paused_at.is_some() && !can_resume(s));
             choices.push(pause);
         }
         if st.page().is_none() {
@@ -2422,10 +2478,13 @@ impl Workspace {
         if self.settings.is_none() {
             st.stop(Stop::Field(K_NAME));
         }
+        if self.mission.open {
+            body.push(self.schedule_label(tr("schedules.colName")));
+        }
         let name_on = self.input_focused(K_NAME);
         let name_look = Look {
             mono: false,
-            size: 18.,
+            size: if self.mission.open { 14. } else { 18. },
             medium: true,
         };
         body.push(
@@ -2437,9 +2496,10 @@ impl Workspace {
                 .py(px(4.))
                 .rounded(px(6.))
                 .mx(px(-10.))
-                .when(name_on || self.input_text(K_NAME).is_empty(), |d| {
-                    d.bg(rgba_of(t.text, 0.06))
-                })
+                .when(
+                    self.mission.open || name_on || self.input_text(K_NAME).is_empty(),
+                    |d| d.bg(rgba_of(t.text, 0.06)),
+                )
                 .when(name_on, |d| {
                     d.border_1()
                         .border_color(rgb(t.text_3))
@@ -2447,6 +2507,16 @@ impl Workspace {
                         .py(px(3.))
                 })
                 .relative()
+                .cursor_text()
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.input_focus = Some(K_NAME.to_owned());
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+                .children(self.sheet_marker())
                 .child(self.stop(K_NAME, Kind::Field, 0., 6., cx))
                 .child(self.input_el(
                     K_NAME,
@@ -2571,9 +2641,12 @@ impl Workspace {
                         .py(px(8.))
                         .rounded(px(6.))
                         .mx(px(-10.))
-                        .when(!empty, |d| d.mt(px(-8.)))
-                        .when(empty, |d| d.min_h(px(80.)))
-                        .when(text_on || empty, |d| d.bg(rgba_of(t.text, 0.06)))
+                        .when(!empty && !self.mission.open, |d| d.mt(px(-8.)))
+                        .when(self.mission.open, |d| d.min_h(px(48.)))
+                        .when(empty && !self.mission.open, |d| d.min_h(px(80.)))
+                        .when(self.mission.open || text_on || empty, |d| {
+                            d.bg(rgba_of(t.text, 0.06))
+                        })
                         .when(text_on, |d| {
                             d.border_1()
                                 .border_color(rgb(t.text_3))
@@ -2581,6 +2654,16 @@ impl Workspace {
                                 .py(px(7.))
                         })
                         .relative()
+                        .cursor_text()
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.input_focus = Some(K_TEXT.to_owned());
+                                cx.stop_propagation();
+                                cx.notify();
+                            }),
+                        )
+                        .children(self.sheet_marker())
                         .child(self.stop(K_TEXT, Kind::Field, 0., 6., cx))
                         .child(self.input_el(K_TEXT, text_look, t.text, "", window, cx))
                         .into_any_element(),

@@ -21,6 +21,9 @@ impl Workspace {
             Section::Running => (tr("schedules.stateRunning"), Some("working"), t.working),
             Section::Paused => (tr("schedules.statePaused"), None, t.text_dim),
             Section::Completed => (row.section.title(), Some("ok"), t.text_3),
+            Section::Next if row.continuous => {
+                (local("Continuous", "Continua", "连续运行"), None, t.text_2)
+            }
             Section::Next if row.next.is_empty() => (row.section.title(), None, t.text_3),
             Section::Next => (row.next.as_str(), None, t.text_2),
         };
@@ -90,19 +93,26 @@ impl Workspace {
                 .items_center()
                 .gap(px(12.))
                 .child(status)
-                .when_some(row.badge.clone(), |d, (short, color)| {
-                    d.child(
-                        div()
-                            .flex_none()
-                            .px(px(6.))
-                            .rounded(px(4.))
-                            .bg(rgba_of(color, 0.14))
-                            .text_color(rgb(color))
-                            .font_family("JetBrains Mono")
-                            .text_size(px(11.))
-                            .child(short),
-                    )
-                })
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(38.))
+                        .flex()
+                        .items_center()
+                        .when_some(row.badge.clone(), |d, (short, color)| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .px(px(6.))
+                                    .rounded(px(4.))
+                                    .bg(rgba_of(color, 0.14))
+                                    .text_color(rgb(color))
+                                    .font_family("JetBrains Mono")
+                                    .text_size(px(11.))
+                                    .child(short),
+                            )
+                        }),
+                )
                 .child(
                     div()
                         .w(px((width * 0.24).min(320.)))
