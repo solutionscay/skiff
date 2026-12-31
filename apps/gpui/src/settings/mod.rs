@@ -333,7 +333,7 @@ impl Workspace {
     /// A field of a page gave up the keys: Enter, Tab or a press elsewhere. `by_key`: by a key.
     pub fn settings_commit(&mut self, key: &str, text: &str, by_key: bool, cx: &mut Context<Self>) {
         if self.settings.is_none() {
-            if self.ledger_shown() && Tab::of_key(key) == Some(Tab::Schedules) {
+            if (self.ledger_shown() || self.mission.open) && Tab::of_key(key) == Some(Tab::Schedules) {
                 self.commit_schedules(key, text, cx);
             }
             return;
@@ -360,7 +360,9 @@ impl Workspace {
 
     /// Escape in a field: the page puts the field's own text back.
     pub fn settings_cancel(&mut self, key: &str, cx: &mut Context<Self>) {
-        if self.settings.is_none() && Tab::of_key(key) == Some(Tab::Schedules) {
+        if self.mission.open && Tab::of_key(key) == Some(Tab::Schedules) {
+            self.dismiss_schedule_sheet(cx);
+        } else if self.settings.is_none() && Tab::of_key(key) == Some(Tab::Schedules) {
             let text = self.input_text(key).to_owned();
             self.commit_schedules(key, &text, cx);
             self.back_series();
@@ -372,6 +374,10 @@ impl Workspace {
     /// A field's text changed: a page that filters by it draws again.
     pub fn settings_typed(&mut self, key: &str, cx: &mut Context<Self>) {
         match Tab::of_key(key) {
+            Some(Tab::Schedules) => {
+                let text = self.input_text(key).to_owned();
+                self.commit_schedules(key, &text, cx);
+            }
             Some(Tab::Appearance) => self.typed_appearance(key, cx),
             Some(Tab::Files) => self.typed_files(key, cx),
             Some(Tab::Hosts) => self.typed_hosts(key, cx),
@@ -383,7 +389,7 @@ impl Workspace {
     pub fn settings_pick(&mut self, key: &str, value: &str, cx: &mut Context<Self>) {
         // The Files dialog has the gallery's picks with Settings closed.
         if self.settings.is_none() && self.images.is_none() {
-            if self.ledger_shown() && Tab::of_key(key) == Some(Tab::Schedules) {
+            if (self.ledger_shown() || self.mission.open) && Tab::of_key(key) == Some(Tab::Schedules) {
                 self.pick_schedules(key, value, cx);
             }
             return;
