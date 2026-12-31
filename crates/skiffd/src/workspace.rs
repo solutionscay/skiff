@@ -98,5 +98,15 @@ pub fn load(file: &Path) -> Result<Workspace> {
 }
 
 pub fn save(file: &Path, ws: &Workspace) -> Result<()> {
+    // The disk test accepts this connection while the saver owns the write.
+    // Closing it releases the saver, including when the test unwinds.
+    #[cfg(debug_assertions)]
+    if let Some(socket) = std::env::var_os("SKIFF_TEST_PAUSE_SAVE") {
+        if let Ok(mut pause) = std::os::unix::net::UnixStream::connect(socket) {
+            use std::io::Read;
+            pause.set_read_timeout(Some(std::time::Duration::from_secs(30)))?;
+            let _ = pause.read(&mut [0])?;
+        }
+    }
     skiff_core::config::write_atomic(file, &serde_json::to_string_pretty(ws)?)
 }

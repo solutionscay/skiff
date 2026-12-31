@@ -255,7 +255,7 @@ mod tests {
     }
 
     /// Residual P1, failure injection: the first identity's store fails (a
-    /// directory sits where the new hosts.toml is written). The connection is
+    /// directory blocks the store's lock file). The connection is
     /// refused and the selection stays unpinned, on a retry too; once the
     /// store works, the retry stores the pin before it connects. A Host that
     /// then answers as B is refused here and by a selection rebuilt from the
@@ -307,12 +307,15 @@ mod tests {
         tokio::runtime::Runtime::new().unwrap().block_on(async {
             let app = HostState::default();
             let first = selection(None);
-            // Only the store fails: the new file cannot be written beside.
-            let obstruction = file.with_extension(format!("toml.{}.tmp", std::process::id()));
+            // Leave hosts.toml readable, but prevent pin_first from taking
+            // its write lock. This works even when the test runs as root.
+            let obstruction = file.with_extension("toml.lock");
             std::fs::create_dir(&obstruction).unwrap();
             for attempt in 0..2 {
                 let r = try_remote(&app, &first, "fixture", None, file.clone()).await;
-                assert!(r.is_err(), "attempt {attempt} connected with no stored pin");
+                let err = r.err().expect("connected with no stored pin");
+                assert_eq!(err.downcast_ref::<std::io::Error>().map(|e| e.kind()),
+                    Some(std::io::ErrorKind::IsADirectory), "attempt {attempt}: {err:#}");
                 assert_eq!(first.pinned(), None, "attempt {attempt} pinned an unstored identity");
                 assert_eq!(disk_pin(), None);
             }

@@ -206,18 +206,24 @@ async fn a_full_log_spends_its_reserve_then_is_degraded_and_one_gap_says_the_cou
 /// write, the reload waited for the gate, and each request waited behind it.
 #[tokio::test]
 async fn a_workspace_write_that_stalls_holds_no_request_while_a_reload_waits() {
+    tokio::time::timeout(Duration::from_secs(30), stalled_save()).await.expect("stalled save or reload timed out");
+}
+
+async fn stalled_save() {
     let dir = scratch("stalled-save");
-    let (daemon, c) = start_with(&dir, &[], Stdio::null()).await;
+    let pause = dir.join("pause.sock");
+    let env = [("SKIFF_TEST_PAUSE_SAVE", pause.display().to_string())];
+    let (_daemon, c) = start_with(&dir, &env, Stdio::null()).await;
     let s = c.create_session(sleeper(&dir)).await.unwrap();
-    // The save of the new session ends.
-    tokio::time::sleep(Duration::from_millis(1500)).await;
-    // The next save opens this FIFO in place of its temp file, and waits for a reader.
-    let fifo = dir.join(format!(".workspace.json.{}.tmp", daemon.child.id()));
-    let path = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
-    // SAFETY: `path` is a NUL-terminated path in this test's own folder.
-    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    let file = dir.join("workspace.json");
+    while !std::fs::read_to_string(&file).is_ok_and(|text| text.contains(&s.id)) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // Pause only the next save. Accept confirms the saver reached the write.
+    let listener = tokio::net::UnixListener::bind(&pause).unwrap();
     c.rename_session(&s.id, "stalls").await.unwrap();
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let (held, _) = listener.accept().await.unwrap();
+    drop(listener);
     let socket = dir.join("skiffd.sock");
     let reload = {
         let socket = socket.clone();
@@ -234,16 +240,15 @@ async fn a_workspace_write_that_stalls_holds_no_request_while_a_reload_waits() {
         assert_eq!(n, 1);
         tokio::time::sleep(Duration::from_millis(300)).await;
     }
-    // The stalled write ends: a reader takes what the saver writes.
-    let drained = std::thread::spawn(move || std::fs::read(&fifo).map(|b| b.len()));
-    assert!(drained.join().unwrap().unwrap() > 0, "the saver was in the write");
-    let _ = tokio::time::timeout(Duration::from_secs(20), reload).await;
+    assert!(!reload.is_finished(), "reload did not wait for the stalled save");
+    drop(held);
+    let _ = reload.await.unwrap();
     // The reload went through, or failed and left the daemon as it was: the session is there.
     for _ in 0..100 {
         if let Ok(c) = Client::connect(&socket).await {
             if let Ok(list) = c.session_list().await {
                 assert_eq!(list.sessions.iter().map(|i| i.name.clone()).collect::<Vec<_>>(), [Some("stalls".to_string())]);
-                let saved = std::fs::read_to_string(dir.join("workspace.json")).unwrap();
+                let saved = std::fs::read_to_string(&file).unwrap();
                 assert!(saved.contains("stalls"), "the workspace file is whole, with the last change");
                 return;
             }
