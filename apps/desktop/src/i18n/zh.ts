@@ -712,6 +712,8 @@ export const zh = {
   "switcher.kind.session": "会话",
   "status.permission": "请求权限",
   "status.question": "提出问题",
+  "notify.overdue#one": "{count} 条逾期通知",
+  "notify.overdue#other": "{count} 条逾期通知",
   "notify.waiting": "等待你的回答。",
   "status.auth": "请求登录",
   "status.done": "已完成",

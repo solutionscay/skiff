@@ -263,6 +263,8 @@ pub enum Request {
     Watching {
         session: SessionId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        overdue: Option<crate::session::WatchOverdue>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         failure: Option<WatchFailure>,
         /// The live panes with an open ledger task that the watcher follows.
         /// `None` before its first ledger read, and from an older watcher.

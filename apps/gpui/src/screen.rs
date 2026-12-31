@@ -70,6 +70,10 @@ pub struct Screen {
     pub info: SessionInfo,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) wait: Option<crate::notify::Wait>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) watch_alert: Option<crate::notify::Wait>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) watch_key: String,
     pub term: Term<Replies>,
     parser: Processor,
     framing: alacritty_terminal::vte::Parser,
@@ -296,6 +300,10 @@ impl Screen {
             exited: info.state == skiff_core::session::SessionState::Done,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             wait: None,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            watch_alert: None,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            watch_key: String::new(),
             info,
             replies,
             parser: Processor::new(),

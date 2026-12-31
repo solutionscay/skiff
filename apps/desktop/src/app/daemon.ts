@@ -37,7 +37,7 @@ import { includeNew } from "../workspace/profile";
 import { muteInput } from "../terminal/terminalRuntime";
 import { connectAttempt, connectDone, connectFailed, connectWait } from "./connectPanel";
 import { dropSession } from "./sessionRemoval";
-import { sessionGone, stateMoved } from "./notify";
+import { watchMoved, sessionGone, stateMoved } from "./notify";
 
 export { newSession };
 
@@ -523,7 +523,7 @@ export async function refreshSessions(): Promise<boolean> {
     if (!accepts(route)) return false;
     list = list.filter((s) => !s.peek);
     const listed = new Set(list.map((s) => s.id));
-    for (const s of list) if (!gone.has(s.id)) upsert(s);
+    for (const s of list) if (!gone.has(s.id)) { upsert(s); watchMoved(s); }
     for (const id of [...sessions.keys()]) if (!listed.has(id) && !fresh.has(id)) dropSession(id);
     if (reads.size === 1) for (const id of removedBefore) if (!listed.has(id)) gone.delete(id);
     return shownSessions() !== before;
@@ -586,6 +586,7 @@ export function onEvent(e: DaemonEvent) {
       const before = shownSession(sessions.get(e.session.id));
       for (const b of born) b.add(e.session.id);
       upsert(e.session);
+      watchMoved(e.session);
       // A restore brings the id back with the size the daemon saved.
       ptySized(e.session);
       skipperCreated(e.session);
@@ -598,6 +599,7 @@ export function onEvent(e: DaemonEvent) {
       if (!sessions.has(e.session.id)) return;
       const before = shownSession(sessions.get(e.session.id));
       upsert(e.session);
+      watchMoved(e.session);
       ptySized(e.session);
       // A turn that ends in the pane with the keys leaves nothing to read.
       if (hasKeys(e.session.id)) markSeen(e.session.id);

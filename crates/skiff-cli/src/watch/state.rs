@@ -5,7 +5,7 @@ use crate::{ledger, resolve};
 use anyhow::Result;
 use skiff_client::Client;
 use skiff_core::protocol::{Request, Response};
-use skiff_core::session::{now_ms, SessionInfo, SessionState, WatchFailure};
+use skiff_core::session::{now_ms, SessionInfo, SessionState, WatchFailure, WatchOverdue};
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -18,13 +18,14 @@ pub(super) struct Watcher {
     pub(super) skipper: Option<String>,
     /// The failure to show in the app, sent with `Watching`.
     pub(super) failure: Option<WatchFailure>,
+    pub(super) overdue: Option<WatchOverdue>,
     /// Failed ledger reads in a row.
     bad_reads: u32,
     /// The live panes with an open task, from the last good ledger read.
     /// `None` before the first one.
     pub(super) follows: Option<Vec<String>>,
     /// What this connection registered last. `None`: nothing yet.
-    pub(super) sent: Option<(Option<WatchFailure>, Option<Vec<String>>)>,
+    pub(super) sent: Option<(Option<WatchFailure>, Option<Vec<String>>, Option<WatchOverdue>)>,
     /// skiffd refused `Watching` on this connection: it is older than 27.
     pub(super) unregistered: bool,
     /// What the log last said of tasks on other sockets.
@@ -560,15 +561,15 @@ impl Watcher {
         }
     }
 
-    /// Tells skiffd this connection watches `skipper`, with the failure and
-    /// the panes it follows, when that changed since the last report on this
+    /// Tells skiffd this connection watches `skipper`, with the failure,
+    /// overdue notices and panes it follows, when that changed since the last report on this
     /// connection.
     pub(super) async fn register(&mut self, c: &Client, skipper: &str) -> Result<()> {
-        let now = (self.failure.clone(), self.follows.clone());
+        let now = (self.failure.clone(), self.follows.clone(), self.overdue.clone());
         if self.unregistered || self.sent.as_ref() == Some(&now) {
             return Ok(());
         }
-        let req = Request::Watching { session: skipper.to_string(), failure: now.0.clone(), follows: now.1.clone() };
+        let req = Request::Watching { session: skipper.to_string(), failure: now.0.clone(), follows: now.1.clone(), overdue: now.2.clone() };
         match c.request(req).await? {
             Response::Ok => self.sent = Some(now),
             Response::Error { message } if message.starts_with("bad request") => {

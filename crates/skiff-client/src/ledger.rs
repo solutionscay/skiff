@@ -345,13 +345,13 @@ pub fn gen(s: &SessionInfo) -> Option<i64> {
 /// - `delivered_at` is set when a turn started after the message that
 ///   carried the row, or when `skiff inbox` printed it. A row without it
 ///   still waits: it is queued.
-/// - `inbox_only` keeps a note whose paste started no turn available to
+/// - `inbox_only` keeps a notice with unconfirmed input available to
 ///   `skiff inbox` without typing it again, even across watcher restarts.
 /// - `processed_at` is set by `skiff inbox ack`: the Skipper acted. A fact
 ///   that is no longer true needs no ack: its row goes.
 /// - `repeats` counts how often a delivered row that is not processed went
 ///   in again, and `next_at` (Unix ms) is when it is due again.
-/// - `escalated_at` is set when the person was told of the row.
+/// - `escalated_at` marks an overdue notice until delivery or resolution.
 /// - `told_gen` is the generation of the Skipper's session that took the
 ///   row. A Skipper of another generation lost it with its context.
 ///
@@ -420,7 +420,7 @@ pub fn open_write(file: &Path) -> Result<Connection> {
 /// A new agent started in the same shell has lost even those, so pass None.
 pub fn requeue_notices(db: &Connection, owner: &str, gen: Option<i64>) -> Result<usize> {
     Ok(db.execute(
-        "UPDATE outbox SET delivered_at = NULL, repeats = NULL, next_at = NULL, told_gen = NULL
+        "UPDATE outbox SET at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), delivered_at = NULL, escalated_at = NULL, repeats = NULL, next_at = NULL, told_gen = NULL
          WHERE owner = ?1 AND delivered_at IS NOT NULL AND processed_at IS NULL AND (?2 IS NULL OR told_gen <> ?2)",
         params![owner, gen],
     )?)

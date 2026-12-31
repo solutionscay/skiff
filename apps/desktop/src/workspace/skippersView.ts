@@ -138,6 +138,7 @@ function wordOf(e: Entry, watch: { state: WatchState } | null): Word {
   const s = e.s;
   if (!s) return { key: "off", text: t("skippers.wordOff"), mark: () => null };
   if (s.state === "waiting") return { key: "needs", text: t("skippers.wordNeeds"), mark: mark(BELL) };
+  if (s.watch?.overdue) return { key: "waiting-on", text: tn("notify.overdue", s.watch.overdue.count), mark: mark(CLOCK) };
   if (watcherFailed(s)) return { key: "watch-failed", text: t("skippers.wordWatchFailed"), mark: mark(FAILED) };
   if (s.state === "working") return { key: "working", text: t("skippers.wordWorking"), mark: workingIcon };
   const exited = s.state === "done" || s.agent_exit != null;

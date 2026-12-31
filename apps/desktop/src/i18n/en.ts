@@ -777,6 +777,8 @@ export const en = {
   "status.question": "asks a question",
   "notify.title": "{name} · {project}",
   "notify.subtitle": "{project} · {dir}",
+  "notify.overdue#one": "{count} overdue notice",
+  "notify.overdue#other": "{count} overdue notices",
   "notify.waiting": "Waits for your answer.",
   "status.auth": "asks to sign in",
   "status.done": "finished",

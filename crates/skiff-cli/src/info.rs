@@ -217,7 +217,7 @@ fn notices(all: &[SessionInfo]) -> (Vec<String>, bool) {
         }
         let told = list.iter().filter(|n| n.escalated).count();
         if told > 0 {
-            parts.push(format!("{told} told to the person"));
+            parts.push(format!("{told} overdue"));
             stuck = true;
         }
         rows.push((name, parts.join("; ")));

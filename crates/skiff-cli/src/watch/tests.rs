@@ -611,6 +611,9 @@ fn a_new_generation_requeues_delivered_notices_once() {
     outbox::sync(&mut db, "grand", &tell, &keep).unwrap();
     let id = outbox::waiting(&db, "grand").unwrap()[0].id;
     outbox::delivered(&mut db, "grand", &[id], Some(100)).unwrap();
+    db.execute("UPDATE outbox SET at = datetime('now','-601 seconds'), repeats = 3", []).unwrap();
+    outbox::escalated(&db, &[id]).unwrap();
+    assert!(outbox::overdue(&db, "grand").unwrap().is_some());
     // The same generation, as after a watcher restart or a daemon reload.
     assert_eq!(outbox::requeue(&db, "grand", 100).unwrap(), 0);
     assert!(waiting(&db).is_empty());
@@ -618,6 +621,8 @@ fn a_new_generation_requeues_delivered_notices_once() {
     assert_eq!(outbox::requeue(&db, "grand", 200).unwrap(), 1);
     assert_eq!(waiting(&db), ["pane a is idle."]);
     assert_eq!(times(&db, id), (None, None));
+    assert!(outbox::overdue(&db, "grand").unwrap().is_none());
+    assert!(outbox::to_escalate(&db, "grand", 0).unwrap().is_empty());
     assert_eq!(outbox::requeue(&db, "grand", 200).unwrap(), 0);
     // The recovery row: none, then one that waits, then told; never a second.
     assert_eq!(outbox::recovery(&db, "grand", 200).unwrap(), None);
@@ -714,53 +719,167 @@ fn an_older_outbox_gets_the_columns_and_older_statements_still_run() {
     assert_eq!(ledger::outbox::open_notices(&db, "grand").unwrap().len(), 2);
 }
 
+/// Exercise the real command, including preflight, the reader, registrations,
+/// the two gated writes and repeat scheduling. Only the socket peer is fake.
 #[tokio::test]
-async fn escalation_preserves_the_recipient_and_delivers_once_after_clearance() {
+async fn overdue_on_the_watch_socket() {
+    use clap::Parser;
     use ledger::outbox;
-    use skiff_client::Client;
-    use skiff_core::protocol::{Envelope, Reply, Request, Response};
+    use skiff_core::protocol::{Envelope, Event, Reply, Request, Response, WorkspaceLoad};
+    use skiff_core::session::{Gate, WatchInfo};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-    use tokio::net::UnixStream;
+    use tokio::net::UnixListener;
 
-    for state in ["idle", "working", "waiting"] {
-        let mut s = info("synthetic", state, false);
-        s.foreground_program = Some("custom-program".into());
-        s.draft = state == "idle";
-        s.waiting_cause = (state == "waiting").then(|| "approval".into());
-        let o = Options { skipper: s.id.clone(), notify: false };
-        let mut db = outbox();
-        outbox::note(&db, "grand", "synthetic notice").unwrap();
-        db.execute("UPDATE outbox SET at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-601 seconds')", []).unwrap();
-        let (client, peer) = UnixStream::pair().unwrap();
-        let c = Client::from_stream(client);
-        let server = tokio::spawn(async move {
-            let mut peer = BufReader::new(peer);
-            let mut line = String::new();
-            peer.read_line(&mut line).await.unwrap();
-            let Envelope { id, request } = serde_json::from_str(&line).unwrap();
-            let Request::Submit { data, gate: skiff_core::session::Gate::Ready, expect: 7, enter: true, .. } = request else {
-                panic!("expected one gated submit");
-            };
-            assert!(String::from_utf8(data).unwrap().contains("synthetic notice"));
-            let reply = Reply { id, response: Response::Ok };
-            peer.get_mut().write_all(format!("{}\n", serde_json::to_string(&reply).unwrap()).as_bytes()).await.unwrap();
-        });
-        let mut w = Watcher::default();
-        let file = std::path::Path::new(":memory:");
-        escalate(&o, &db, "grand", Some(&s));
-        deliver(&c, &mut w, &mut db, file, "grand", &s).await.unwrap();
-        let notices = outbox::open_notices(&db, "grand").unwrap();
-        assert!(notices[0].escalated && !notices[0].delivered);
-        assert!(outbox::to_escalate(&db, "grand", 0).unwrap().is_empty());
-
-        // A later session snapshot reports the original hold has ended.
-        let mut ready = info("synthetic", "idle", false);
-        ready.foreground_program = s.foreground_program;
-        ready.input_gen = 7;
-        deliver(&c, &mut w, &mut db, file, "grand", &ready).await.unwrap();
-        assert!(outbox::open_notices(&db, "grand").unwrap().is_empty());
-        server.await.unwrap();
-        // The peer has closed. A second submit would fail.
-        deliver(&c, &mut w, &mut db, file, "grand", &ready).await.unwrap();
+    // Keep process-wide socket, config and ledger selection private to this test.
+    if std::env::var_os("WATCH_TEST_CHILD").is_none() {
+        let dir = std::env::temp_dir().join(format!("watch-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "watch::tests::overdue_on_the_watch_socket", "--nocapture"])
+            .current_dir(&dir).env_clear().env("WATCH_TEST_CHILD", "1")
+            .env("HOME", &dir).env("TMPDIR", &dir).env("SKIFF_SOCKET", "private.sock")
+            .env("SKIFF_LEDGER", dir.join("ledger.db")).status();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(result.unwrap().success());
+        return;
     }
+
+    assert_eq!(std::env::var("SKIFF_SOCKET").unwrap(), "private.sock");
+    assert_eq!(ledger::path().unwrap(), std::env::current_dir().unwrap().join("ledger.db"));
+    let listener = UnixListener::bind("private.sock").unwrap();
+    let mut db = ledger::open_at(&ledger::path().unwrap()).unwrap();
+    outbox::note(&db, "grand", "synthetic notice").unwrap();
+    db.execute("UPDATE outbox SET at = datetime('now', '-601 seconds')", []).unwrap();
+    let cli = crate::args::Cli::parse_from(["skiff", "watch", "synthetic", "--no-notify"]);
+    let peer = async {
+        let mut s = pane_at("synthetic", "idle", 0);
+        s.coordinator = true;
+        s.foreground_program = Some("claude".into());
+        let mut screen = Vec::new();
+        let mut step = 0;
+        let mut alerts = Vec::new();
+        let mut submits = Vec::new();
+        let mut pastes = Vec::new();
+        // CLI version check, watcher preflight, then follow().
+        for connection in 0..3 {
+            let mut socket = BufReader::new(listener.accept().await.unwrap().0);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                if socket.read_line(&mut line).await.unwrap() == 0 { break }
+                let Envelope { id, request } = serde_json::from_str(&line).unwrap();
+                let mut event = None;
+                let response = match request {
+                    Request::Ping => Response::Pong {
+                        protocol: skiff_core::PROTOCOL, version: skiff_core::VERSION.into(),
+                        identity: None, features: vec![], debug: None, pid: None, reload_state: None,
+                    },
+                    Request::ListSessions => {
+                        if connection == 2 {
+                            step += 1;
+                            if step == 5 || step == 13 {
+                                assert!(s.watch.as_ref().unwrap().overdue.is_none());
+                            }
+                            s.draft = step == 1;
+                            s.turn.open = step == 2;
+                            s.state = match step {
+                                2 => SessionState::Working,
+                                3 => SessionState::Waiting,
+                                _ => SessionState::Idle,
+                            };
+                            s.waiting_cause = (step == 3).then(|| "approval".into());
+                            // Wake the next step without waiting for the two-second tick.
+                            event = Some(Event::SessionUpdated { session: s.clone() });
+                        }
+                        match step {
+                            5 => assert!(outbox::open_notices(&db, "grand").unwrap().is_empty()),
+                            6 => {
+                                db.execute("INSERT INTO tasks(uid,pane_id,task,sent_at,state,updated_at)
+                                    VALUES ('unit','a','synthetic','','sent','')", []).unwrap();
+                                // Already overdue, but ready on this very step.
+                                db.execute("INSERT INTO outbox(owner,key,text,at) VALUES
+                                    ('grand','turn:a:5:1','idle',datetime('now','-601 seconds'))", []).unwrap();
+                            }
+                            7..=9 => {
+                                assert!(outbox::overdue(&db, "grand").unwrap().is_none());
+                                db.execute("UPDATE outbox SET next_at = 0 WHERE key = 'turn:a:5:1'", []).unwrap();
+                            }
+                            12 => {
+                                let n = &outbox::open_notices(&db, "grand").unwrap()[0];
+                                assert!(n.delivered && n.escalated);
+                                outbox::ack(&mut db, "grand", &[n.id]).unwrap();
+                            }
+                            _ => {}
+                        }
+                        let mut sessions = vec![s.clone()];
+                        if step >= 6 {
+                            sessions.push(pane_at("a", "idle", if step >= 13 { 2 } else { 1 }));
+                        }
+                        if step >= 16 { sessions.clear(); event = None; }
+                        Response::Sessions { sessions, workspace_load: Some(WorkspaceLoad::Loaded) }
+                    }
+                    Request::Watching { session, failure, follows, overdue } => {
+                        assert_eq!(session, s.id);
+                        if let Some(item) = &overdue {
+                            assert_eq!(item.count, 1);
+                            if step == 1 { assert_eq!(follows, Some(vec![])); }
+                            alerts.push((step, item.alert.clone().unwrap()));
+                        }
+                        s.watch = Some(WatchInfo { since: 1, pids: vec![], failure, follows, overdue });
+                        Response::Ok
+                    }
+                    Request::Subscribe { session } => {
+                        event = Some(Event::Snapshot { session, data: screen.clone(), cols: 180, rows: 24 });
+                        Response::Ok
+                    }
+                    Request::Unsubscribe { .. } => Response::Ok,
+                    Request::Submit { session, data, paste, enter, expect, gate } => {
+                        assert_eq!(session, s.id);
+                        assert_eq!(expect, s.input_gen);
+                        assert!(!enter && !s.draft && s.state == SessionState::Idle);
+                        if !paste && step == 13 {
+                            // A prompt appears between the paste and Enter. The next
+                            // idle snapshot must not cause a second paste or Enter.
+                            s.state = SessionState::Waiting;
+                            s.waiting_cause = Some("approval".into());
+                            Response::Refused { why: s.refuses(gate).unwrap() }
+                        } else {
+                            assert_eq!(s.refuses(gate), None);
+                            s.input_gen += 1;
+                            if paste {
+                                assert!(matches!(gate, Gate::Ready) && screen.is_empty());
+                                pastes.push(step);
+                                screen = data;
+                            } else {
+                                assert!(matches!(gate, Gate::NoPrompt) && !screen.is_empty());
+                                assert_eq!(data, b"\r");
+                                submits.push(step);
+                                screen.clear();
+                                event = Some(Event::State { session, state: SessionState::Working });
+                            }
+                            Response::Ok
+                        }
+                    }
+                    other => panic!("unexpected watcher request {other:?}"),
+                };
+                let mut reply = serde_json::to_string(&Reply { id, response }).unwrap() + "\n";
+                if let Some(e) = event { reply += &(serde_json::to_string(&e).unwrap() + "\n"); }
+                socket.get_mut().write_all(reply.as_bytes()).await.unwrap();
+                if step == 16 { break }
+            }
+        }
+        assert_eq!(pastes, [4, 6, 7, 8, 9, 13]);
+        assert_eq!(submits, [4, 6, 7, 8, 9]);
+        assert!(outbox::waiting(&db, "grand").unwrap().is_empty());
+        let held = outbox::open_notices(&db, "grand").unwrap();
+        assert_eq!(held.len(), 1);
+        assert!(!held[0].delivered);
+        assert_eq!(alerts.iter().map(|a| a.0).collect::<Vec<_>>(), [1, 10]);
+        assert!(alerts[0].1 < alerts[1].1);
+        assert!(s.watch.unwrap().overdue.is_none());
+    };
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let (result, ()) = tokio::join!(crate::run(cli), peer);
+        assert_eq!(result.unwrap(), 0);
+    }).await.unwrap();
 }

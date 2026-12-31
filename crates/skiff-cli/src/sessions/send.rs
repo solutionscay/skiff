@@ -214,7 +214,7 @@ pub async fn send_to_outcome(c: &Client, s: &SessionInfo, o: Send<'_>) -> Result
         }
     }
     if agent {
-        return agent_send_outcome(c, s, data, &text, enter).await;
+        return agent_send_outcome(c, s, data, &text, enter, true).await;
     }
     // A paste, so the program keeps the text's newlines as text. skiffd
     // types it only if the session took no input since the list.
@@ -232,12 +232,12 @@ pub async fn send_to_outcome(c: &Client, s: &SessionInfo, o: Send<'_>) -> Result
 /// same path. Returns `send`'s exit code: 0, a refusal by skiffd (3, 4, 6
 /// or 9: see [`refused`]), [`PASTE_UNSEEN`] or [`NO_TURN`]. The last two set
 /// the pane to need the person.
-pub async fn agent_send(c: &Client, s: &SessionInfo, data: Vec<u8>, text: &str, enter: bool) -> Result<i32> {
-    Ok(agent_send_outcome(c, s, data, text, enter).await?.code)
+pub async fn agent_send(c: &Client, s: &SessionInfo, data: Vec<u8>, text: &str, enter: bool, notify: bool) -> Result<i32> {
+    Ok(agent_send_outcome(c, s, data, text, enter, notify).await?.code)
 }
 
 /// [`agent_send`], with what its screen checks found.
-pub async fn agent_send_outcome(c: &Client, s: &SessionInfo, data: Vec<u8>, text: &str, enter: bool) -> Result<Outcome> {
+pub async fn agent_send_outcome(c: &Client, s: &SessionInfo, data: Vec<u8>, text: &str, enter: bool, notify: bool) -> Result<Outcome> {
     let who = format!("{} ({})", resolve::display_name(s), print::short_id(&s.id));
     let (data_before, cols, rows) = peek::snapshot(c, &s.id).await?;
     let before = watch::rows_of(&data_before, cols, rows);
@@ -262,7 +262,7 @@ pub async fn agent_send_outcome(c: &Client, s: &SessionInfo, data: Vec<u8>, text
                 };
                 eprintln!("skiff: {who}: {what}. Enter was not pressed. Check its pane.");
                 let step = Unconfirmed::Paste(miss);
-                not_delivered(c, s, &who, step).await;
+                not_delivered(c, s, &who, notify, step).await;
                 return Ok(Outcome { code: PASTE_UNSEEN, unconfirmed: Some(step), exact: None });
             }
         }
@@ -288,7 +288,7 @@ pub async fn agent_send_outcome(c: &Client, s: &SessionInfo, data: Vec<u8>, text
         }
         Some(Refusal::Input) => {
             eprintln!("skiff: {who} took input after the paste. Enter was not pressed. The text can be in its input box. Check its pane.");
-            not_delivered(c, s, &who, Unconfirmed::Enter).await;
+            not_delivered(c, s, &who, notify, Unconfirmed::Enter).await;
             return Ok(sent(NO_TURN, Some(Unconfirmed::Enter)));
         }
         // The pane's own wait or exit says why: a send's cause does not replace it.
@@ -306,7 +306,7 @@ pub async fn agent_send_outcome(c: &Client, s: &SessionInfo, data: Vec<u8>, text
     }
     // Never press Enter again: it can submit twice or answer a menu.
     eprintln!("skiff: {who}: text sent, but no turn started. It can be in the input box. Check its pane.");
-    not_delivered(c, s, &who, Unconfirmed::Enter).await;
+    not_delivered(c, s, &who, notify, Unconfirmed::Enter).await;
     Ok(sent(NO_TURN, Some(Unconfirmed::Enter)))
 }
 
@@ -603,11 +603,13 @@ pub(super) fn paste_left(after: &[String], now: &[String], pasted: &[String]) ->
 /// A send that did not deliver: the pane waits for the person with the
 /// failed step as its cause, and the desktop says so. Best effort: an older
 /// skiffd has no request for it.
-async fn not_delivered(c: &Client, s: &SessionInfo, who: &str, step: Unconfirmed) {
+async fn not_delivered(c: &Client, s: &SessionInfo, who: &str, notify: bool, step: Unconfirmed) {
     if let Err(e) = c.needs_you(&s.id, step.cause()).await {
         eprintln!("skiff: cannot set {who} to need you: {e:#}");
     }
-    watch::desktop_notify(&format!("{who} needs you"), &format!("{}. Check its pane.", upper_first(step.cause())));
+    if notify {
+        watch::desktop_notify(&format!("{who} needs you"), &format!("{}. Check its pane.", upper_first(step.cause())));
+    }
 }
 
 fn upper_first(s: &str) -> String {

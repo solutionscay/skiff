@@ -929,6 +929,9 @@ impl Workspace {
     /// its ledger tasks are sent or pending. `owner`: `grand`, or its scope.
     fn skipper_word(&self, s: &SessionInfo, owner: &str) -> (&'static str, String, Option<String>) {
         let exited = s.state == SessionState::Done || s.agent_exit.is_some();
+        if s.state != SessionState::Waiting && let Some(word) = crate::side::overdue_word(s) {
+            return ("watching", word, None);
+        }
         let watching = self.watching_status(s, owner);
         match (s.state, watching) {
             (SessionState::Waiting, _) => ("needs", i18n::tr("skippers.wordNeeds").into(), None),

@@ -45,7 +45,7 @@ pub struct Notice {
     pub text: String,
     /// It reached the Skipper. Else it is queued.
     pub delivered: bool,
-    /// The person was told of it.
+    /// The watcher marked it overdue.
     pub escalated: bool,
     /// Seconds since it was queued, or since it was delivered.
     pub age_s: i64,
@@ -118,20 +118,23 @@ pub fn delivered(db: &mut Connection, owner: &str, ids: &[i64], gen: Option<i64>
 }
 
 /// A paste without a confirmed turn can still be in the input box. Keep
-/// notes for the inbox alone. Facts retain their normal repeat schedule.
+/// both notes and facts for the inbox alone until read or acknowledged.
 pub fn settle(db: &mut Connection, owner: &str, ids: &[i64], gen: Option<i64>, confirmed: bool) -> Result<()> {
     let tx = db.transaction()?;
     for id in ids {
-        let note = if confirmed {
-            "DELETE FROM outbox WHERE id = ?1 AND owner = ?2 AND key IS NULL"
-        } else {
-            "UPDATE outbox SET inbox_only = 1 WHERE id = ?1 AND owner = ?2 AND key IS NULL"
-        };
-        if tx.execute(note, params![id, owner])? != 0 {
+        if !confirmed {
+            tx.execute(
+                "UPDATE outbox SET inbox_only = 1, delivered_at = NULL, next_at = NULL
+                 WHERE id = ?1 AND owner = ?2 AND processed_at IS NULL",
+                params![id, owner],
+            )?;
+            continue;
+        }
+        if tx.execute("DELETE FROM outbox WHERE id = ?1 AND owner = ?2 AND key IS NULL", params![id, owner])? != 0 {
             continue;
         }
         tx.execute(
-            &format!("UPDATE outbox SET repeats = CASE WHEN delivered_at IS NULL THEN repeats ELSE coalesce(repeats, 0) + 1 END, delivered_at = {NOW}, next_at = NULL, told_gen = ?3 WHERE id = ?1 AND owner = ?2"),
+            &format!("UPDATE outbox SET inbox_only = NULL, repeats = CASE WHEN delivered_at IS NULL THEN repeats ELSE coalesce(repeats, 0) + 1 END, delivered_at = {NOW}, escalated_at = NULL, next_at = NULL, told_gen = ?3 WHERE id = ?1 AND owner = ?2 AND processed_at IS NULL"),
             params![id, owner, gen],
         )?;
     }
@@ -178,12 +181,25 @@ pub fn to_escalate(db: &Connection, owner: &str, now: i64) -> Result<Vec<Entry>>
     Ok(it.collect::<rusqlite::Result<_>>()?)
 }
 
-/// The person was told of the rows `ids`.
+/// Keep the same alert key through registration retries and watcher restarts.
 pub fn escalated(db: &Connection, ids: &[i64]) -> Result<()> {
     for id in ids {
-        db.execute(&format!("UPDATE outbox SET escalated_at = {NOW} WHERE id = ?1"), [id])?;
+        db.execute("UPDATE outbox SET escalated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                    WHERE id = ?1 AND escalated_at IS NULL AND processed_at IS NULL", [id])?;
     }
     Ok(())
+}
+
+/// Only the count and a sortable key leave the ledger, never notice text.
+pub fn overdue(db: &Connection, owner: &str) -> Result<Option<skiff_core::session::WatchOverdue>> {
+    let status = db.query_row(
+        "SELECT count(*), max(escalated_at || printf('-%020d', id)) FROM outbox
+         WHERE owner = ?1 AND processed_at IS NULL AND escalated_at IS NOT NULL
+           AND (delivered_at IS NULL OR repeats >= ?2)",
+        params![owner, REPEATS],
+        |r| Ok(skiff_core::session::WatchOverdue { count: r.get::<_, i64>(0)? as u64, alert: r.get(1)? }),
+    )?;
+    Ok((status.count > 0).then_some(status))
 }
 
 /// The Skipper of `owner` now has generation `gen`: each delivered notice
@@ -261,7 +277,7 @@ pub fn ack(db: &mut Connection, owner: &str, ids: &[i64]) -> Result<Vec<i64>> {
     let mut unknown = Vec::new();
     for id in ids {
         let n = tx.execute("DELETE FROM outbox WHERE id = ?1 AND owner = ?2 AND key IS NULL", params![id, owner])?
-            + tx.execute(&format!("UPDATE outbox SET processed_at = {NOW}, delivered_at = coalesce(delivered_at, {NOW}) WHERE id = ?1 AND owner = ?2 AND processed_at IS NULL"), params![id, owner])?;
+            + tx.execute(&format!("UPDATE outbox SET processed_at = {NOW}, escalated_at = NULL, delivered_at = coalesce(delivered_at, {NOW}) WHERE id = ?1 AND owner = ?2 AND processed_at IS NULL"), params![id, owner])?;
         if n == 0 {
             unknown.push(*id);
         }

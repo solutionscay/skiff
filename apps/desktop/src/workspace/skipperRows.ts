@@ -28,8 +28,9 @@ function unreadMark(row: HTMLElement, s: SessionInfo): HTMLElement {
 
 /** Show the watcher's state on a Skipper row. */
 function watchStyle(row: HTMLElement, s: SessionInfo, watch: ReturnType<typeof skiffWatch>, missingIsError: boolean) {
-  if (watch.state === "runs") row.classList.add("watch-on");
-  if (watch.state === "runs" && s.state === "idle" && (s.watch?.follows?.length ?? 0) > 0) {
+  if (s.watch?.overdue) row.classList.add("watch-error");
+  else if (watch.state === "runs") row.classList.add("watch-on");
+  if (!s.watch?.overdue && watch.state === "runs" && s.state === "idle" && (s.watch?.follows?.length ?? 0) > 0) {
     row.classList.add("watch-turn");
     // Keep the animation phase when the row is rebuilt.
     row.style.setProperty("--turn-delay", `${-(performance.now() % 8000)}ms`);
@@ -83,7 +84,7 @@ export function skiffAgentRow(): HTMLElement {
   const vars = { name, title: s.title ?? agentName(s), state: t(`state.${s.state}`), watch: watch.text };
   row.setAttribute("aria-label", watch.text ? t("sidebar.agentLabelWatch", vars) : t("sidebar.agentLabel", vars));
   // Its face, 24 px and centered on the row, then the agent icon with the watcher. The state mark is at the row's end.
-  row.append(skipperFace(null, 24), agentIcon(s), h("span", "skiff-agent-name", name), h("span", "title", s.title?.replace(/^[^\p{L}\p{N}]+/u, "") ?? ""));
+  row.append(skipperFace(null, 24), agentIcon(s), h("span", "skiff-agent-name", name), h("span", "title", s.watch?.overdue ? watch.text : s.title?.replace(/^[^\p{L}\p{N}]+/u, "") ?? ""));
   // One amber count, only while ledger tasks need the person.
   const needs = ledgerNeeds();
   appendNeeds(row, needs);
@@ -139,7 +140,7 @@ export function projectSkipperRow(scope: string, s: SessionInfo): HTMLElement {
   // task of this project, red when its last line failed.
   const watch = projectWatch(s);
   watchStyle(row, s, watch, false);
-  const title = ledgerWorkTitle(scope) ?? s.title?.replace(/^[^\p{L}\p{N}]+/u, "") ?? "";
+  const title = s.watch?.overdue ? watch.text : ledgerWorkTitle(scope) ?? s.title?.replace(/^[^\p{L}\p{N}]+/u, "") ?? "";
   const { need, working } = ledgerCounts(scope);
   const vars = { scope: scopeName(scope), skipper: name, title: title || t(`state.${s.state}`), watch: watch.text };
   row.setAttribute("aria-label", watch.text ? t("sidebar.skipperLabelWatch", vars) : t("sidebar.skipperLabel", vars));

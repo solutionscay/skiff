@@ -588,6 +588,7 @@ const clock = (ms: number) => clockTime(ms);
 
 /** The tooltip text for a state. Empty for starting and unknown. */
 export function watchText(state: WatchState, s: SessionInfo, name: string, error: string | null): string {
+  if (s.watch?.overdue) return tn("notify.overdue", s.watch.overdue.count);
   const f = s.watch?.failure;
   switch (state) {
     case "runs":

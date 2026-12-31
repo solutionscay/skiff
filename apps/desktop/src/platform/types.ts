@@ -110,6 +110,7 @@ export interface DaemonMetrics {
 
 /** The watchers registered for a session. */
 interface WatchInfo {
+  overdue?: { count: number; alert?: string | null } | null;
   /** Unix ms of the oldest live registration. */
   since: number;
   pids: number[];

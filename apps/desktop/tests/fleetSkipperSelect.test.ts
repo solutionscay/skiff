@@ -60,7 +60,7 @@ function app(projects: { name: string; path: string; fleet: string | null }[], r
     "../terminal/terminal": { ptySized() {} },
     "./daemonRestart": { restartIfIdle() {} },
     "./render": { render() {}, scheduleRender() {} },
-    "./notify": { stateMoved() {}, sessionGone() {} },
+    "./notify": { watchMoved() {}, stateMoved() {}, sessionGone() {} },
     "./badge": { linkLost() {}, listRead() {} },
     "../workspace/status": { waitingNow: () => 0 },
   }, globals, "");

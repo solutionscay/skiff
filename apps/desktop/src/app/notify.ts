@@ -12,7 +12,7 @@ import { foreground, hostFields, invokeAt, pageRoute, withinHost, type HostRoute
 import { listen } from "@tauri-apps/api/event";
 import { onAction, removeActive, sendNotification } from "@tauri-apps/plugin-notification";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { t } from "../i18n";
+import { t, tn } from "../i18n";
 import type { SessionInfo } from "../platform/types";
 import { isMac } from "./keys";
 import { hasKeys } from "./seen";
@@ -64,12 +64,28 @@ function subtitle(s: SessionInfo): string {
 function send(route: HostRoute, id: string) {
   const s = sessions.get(id);
   if (!s || s.state !== "waiting" || (foreground() && hasKeys(id))) return;
-  const body = question(s) ?? t("notify.waiting");
+  show(route, s, id, question(s) ?? t("notify.waiting"));
+}
+
+// Watch alerts and approval prompts have separate lifetimes and click through to the same pane.
+const watchId = (id: string) => `watch:${id}`;
+
+export function watchMoved(s: SessionInfo) {
+  const item = s.watch?.overdue;
+  const key = watchId(s.id);
+  if (!item?.alert || s.state === "done") return dismiss(key);
+  const route = pageRoute();
+  if (!route || !waits.escalated(s.id, item.alert, foreground() && hasKeys(s.id))) return;
+  dismiss(key);
+  show(route, s, key, tn("notify.overdue", item.count));
+}
+
+function show(route: HostRoute, s: SessionInfo, id: string, body: string) {
   if (!isMac) return sendPlugin(id, s, body);
   shown.set(id, "center");
   const owner = shown;
   const request = notificationId(id);
-  invokeAt(route, "notify_show", { session: request, thread: notificationKey(id), title: nameOf(s), subtitle: subtitle(s), body })
+  invokeAt(route, "notify_show", { session: request, thread: notificationKey(s.id), title: nameOf(s), subtitle: subtitle(s), body })
     .then(() => {
       // The first one waits for the permission answer: the pane may have been seen meanwhile.
       if (owner.get(id) !== "center") invokeAt(route, "notify_remove", { session: request }).catch(console.error);
@@ -79,8 +95,9 @@ function send(route: HostRoute, id: string) {
       if (owner.get(id) !== "center" || !liveRoute(route)) return;
       owner.delete(id);
       withinHost(route, () => {
-        const now = sessions.get(id);
-        if (now?.state === "waiting" && !(foreground() && hasKeys(id))) sendPlugin(id, now, body);
+        const now = sessions.get(s.id);
+        if (!now || (foreground() && hasKeys(s.id))) return;
+        if (id === s.id ? now.state === "waiting" : now.watch?.overdue?.alert) sendPlugin(id, now, body);
       });
     });
 }
@@ -97,7 +114,7 @@ function sendPlugin(id: string, s: SessionInfo, body: string) {
     body,
     // On the desktop the plugin ignores the thread. The session id is kept for a click.
     group: notificationId(id),
-    extra: { session: notificationKey(id) },
+    extra: { session: notificationKey(s.id) },
     ...(isMac ? { sound: "NSUserNotificationDefaultSoundName" } : {}),
   });
 }
@@ -105,6 +122,11 @@ function sendPlugin(id: string, s: SessionInfo, body: string) {
 /** The pane has the keys: its notification goes. The plugin cannot remove a
  *  shown notification on macOS or Windows; there this does nothing. */
 export function paneSeen(id: string) {
+  dismiss(id);
+  dismiss(watchId(id));
+}
+
+function dismiss(id: string) {
   const n = shown.get(id);
   if (n === undefined) return;
   shown.delete(id);

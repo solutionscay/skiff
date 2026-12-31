@@ -156,7 +156,17 @@ fn is_false(b: &bool) -> bool {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchOverdue {
+    pub count: u64,
+    /// Stable key of the latest escalation. Absent when the watcher sends its own alert.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alert: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overdue: Option<WatchOverdue>,
     pub since: u64,
     pub pids: Vec<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

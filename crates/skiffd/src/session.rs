@@ -410,6 +410,7 @@ struct Watcher {
     session: SessionId,
     pid: Option<u32>,
     since: u64,
+    overdue: Option<skiff_core::session::WatchOverdue>,
     failure: Option<WatchFailure>,
     follows: Option<Vec<SessionId>>,
 }

@@ -84,6 +84,7 @@ impl SessionPool {
         session: &str,
         failure: Option<WatchFailure>,
         follows: Option<Vec<SessionId>>,
+        overdue: Option<skiff_core::session::WatchOverdue>,
     ) -> Result<()> {
         if self.get(session).is_none() {
             bail!("no such session: {session}");
@@ -92,7 +93,7 @@ impl SessionPool {
             let mut w = self.watchers.lock().unwrap();
             let key = (conn, session.to_string());
             let since = w.get(&key).map_or_else(now_ms, |o| o.since);
-            w.insert(key, Watcher { session: session.to_string(), pid, since, failure, follows });
+            w.insert(key, Watcher { session: session.to_string(), pid, since, failure, follows, overdue });
         }
         self.publish_watch(session);
         Ok(())
@@ -125,6 +126,7 @@ impl SessionPool {
                     p.sort_unstable();
                     p
                 },
+                overdue: mine.iter().filter_map(|x| x.overdue.as_ref()).max_by_key(|o| (&o.alert, o.count)).cloned(),
                 failure: mine.iter().filter_map(|x| x.failure.clone()).max_by_key(|f| f.at),
                 // The union of what the watchers report. Unknown when none does.
                 follows: mine.iter().any(|x| x.follows.is_some()).then(|| {

@@ -14,7 +14,7 @@ import {
   type HostRoute,
 } from "../platform/invoke";
 import type { DaemonEvent, DaemonStatus, Group, Project, SessionInfo } from "../platform/types";
-import { stateMoved, sessionGone } from "./notify";
+import { watchMoved, stateMoved, sessionGone } from "./notify";
 import { born, gone, S, sessions, stateSince, upsert } from "./state";
 import { reloadDaemon, shownSession, onEvent, loadProjects, setDaemon, subscribeDataEvents } from "./daemon";
 import { setHostConnected, hostLabel, knownHosts, loadHosts } from "./hosts";
@@ -183,6 +183,7 @@ async function inventory(c: Connection, route: HostRoute) {
       for (const s of list) if (!s.peek && !gone.has(s.id) && !touched.has(s.id)) {
         const before = shownSession(sessions.get(s.id));
         upsert(s);
+        watchMoved(s);
         if (before !== shownSession(sessions.get(s.id))) dirty = true;
       }
       const next = groups?.map(g => ({ ...g, hostId: route.host ?? undefined }));
@@ -279,7 +280,7 @@ async function attempt(c: Connection) {
       else
         withinHost(from, () => {
           if (value.event === "session_created" || value.event === "session_updated") {
-            if (!value.session.peek) upsert(value.session);
+            if (!value.session.peek) { upsert(value.session); watchMoved(value.session); }
           } else if (value.event === "session_removed") {
             gone.add(value.session);
             sessions.delete(value.session);

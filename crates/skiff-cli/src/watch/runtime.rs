@@ -529,25 +529,38 @@ async fn step(c: &Client, o: &Options, ws: &mut Watchers, reader: &mut Option<Re
             }
         }
     }
-    // Each watcher reports what it follows, its own coordinator's panes,
-    // on its own coordinator's registration.
+    // An eligible delivery wins over the deadline on the same step.
     for (owner, s) in &targets {
         let w = ws.get_mut(owner).expect("added above");
-        w.register(c, &s.id).await?;
-        escalate(o, db, owner, Some(s));
-        deliver(c, w, db, &reader.file, owner, s).await?;
-        w.register(c, &s.id).await?;
+        deliver(c, w, db, &reader.file, owner, s, o.notify).await?;
     }
-    // An owner with no live session: its notices cannot be delivered.
     let owners = ledger::outbox::owners(db)?;
-    if owners.is_empty() && complete {
-        // Pending notices still need the clock for retries, holds and escalation.
-        reader.idle = Some((all.clone(), config));
-    }
-    for owner in owners {
-        if !targets.iter().any(|(o, _)| *o == owner) {
-            escalate(o, db, &owner, None);
+    // A missing Skipper has no registration. Admiral shows the overdue count
+    // without receiving the notices or taking ownership of them.
+    let mut overdue = HashMap::<String, skiff_core::session::WatchOverdue>::new();
+    for owner in &owners {
+        let recipient = targets.iter().find(|(o, _)| o == owner).map(|(_, s)| *s);
+        if let Err(e) = escalate(o, db, owner, recipient) {
+            log(format!("cannot mark notices overdue: {e:#}"));
         }
+        if let Some(mut status) = ledger::outbox::overdue(db, owner)? {
+            if o.notify {
+                status.alert = None;
+            }
+            let key = if recipient.is_some() { owner.as_str() } else { ledger::GRAND };
+            overdue.entry(key.to_owned()).and_modify(|current| {
+                current.count += status.count;
+                current.alert = current.alert.take().max(status.alert.clone());
+            }).or_insert(status);
+        }
+    }
+    for (owner, s) in &targets {
+        let w = ws.get_mut(owner).expect("added above");
+        w.overdue = overdue.remove(owner);
+        w.register(c, &s.id).await?;
+    }
+    if owners.is_empty() && complete {
+        reader.idle = Some((all.clone(), config));
     }
     Ok(None)
 }
@@ -601,26 +614,28 @@ pub(super) fn recover(db: &mut rusqlite::Connection, owner: &str, s: &SessionInf
 /// Report each overdue notice once in the log, status and optional desktop
 /// notification. Setting the recipient to Waiting would replace a real wait
 /// cause and make the notice fail its own delivery gate.
-pub(super) fn escalate(o: &Options, db: &rusqlite::Connection, owner: &str, s: Option<&SessionInfo>) {
-    let rows = match ledger::outbox::to_escalate(db, owner, now_ms() as i64) {
-        Ok(rows) if !rows.is_empty() => rows,
-        Ok(_) => return,
-        Err(e) => return log(format!("cannot read the outbox: {e:#}")),
-    };
+fn escalate(o: &Options, db: &rusqlite::Connection, owner: &str, s: Option<&SessionInfo>) -> Result<()> {
+    // A concurrent inbox read can settle a notice. Select and mark it in the
+    // same transaction, and notify only after the mark is durable.
+    let tx = db.unchecked_transaction()?;
+    let rows = ledger::outbox::to_escalate(&tx, owner, now_ms() as i64)?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<i64> = rows.iter().map(|r| r.id).collect();
+    ledger::outbox::escalated(&tx, &ids)?;
+    tx.commit()?;
     let who = match s {
         Some(s) => format!("{} ({})", crate::resolve::display_name(s), print::short_id(&s.id)),
         None => format!("the {owner} Skipper, which has no session"),
     };
     let n = rows.len();
     let cause = if n == 1 { "1 watch notice is not handled".to_string() } else { format!("{n} watch notices are not handled") };
-    log(format!("the person is told: {cause} by {who}"));
+    log(format!("overdue: {cause} by {who}"));
     if o.notify {
         desktop_notify(&format!("{who} needs you"), &format!("{cause}. The first: {}", rows[0].text));
     }
-    let ids: Vec<i64> = rows.iter().map(|r| r.id).collect();
-    if let Err(e) = ledger::outbox::escalated(db, &ids) {
-        log(format!("cannot mark the outbox rows escalated: {e:#}"));
-    }
+    Ok(())
 }
 
 /// Gives each coordinator's watcher the rows it owns, and returns each
@@ -657,7 +672,7 @@ pub(super) fn route(
 /// `skipper`, as one message, when it can take one. A row leaves the wait
 /// only when a turn started after the message: until then it is in the
 /// ledger, so a restart, a reload or a long hold loses none.
-pub(super) async fn deliver(c: &Client, w: &mut Watcher, db: &mut rusqlite::Connection, file: &Path, owner: &str, skipper: &SessionInfo) -> Result<()> {
+async fn deliver(c: &Client, w: &mut Watcher, db: &mut rusqlite::Connection, file: &Path, owner: &str, skipper: &SessionInfo, notify: bool) -> Result<()> {
     let rows = match ledger::outbox::waiting(db, owner) {
         Ok(rows) => rows,
         Err(e) => {
@@ -707,26 +722,24 @@ pub(super) async fn deliver(c: &Client, w: &mut Watcher, db: &mut rusqlite::Conn
             Vec::new()
         })
     };
-    let d = match submit(c, skipper, &line).await {
+    let ids: Vec<i64> = sent.iter().chain(repeated).map(|r| r.id).collect();
+    let d = match submit(c, skipper, &line, notify).await {
         Ok(d) => d,
         Err(e) => {
             if let Err(e) = ledger::end_reports_uncertain(file, &attempts, &format!("{e:#}")) {
                 log(format!("cannot record the report delivery: {e:#}"));
             }
+            ledger::outbox::settle(db, owner, &ids, skiff_client::ledger::gen(skipper), false)?;
             return Err(e);
         }
     };
     if let Err(e) = ledger::end_reports(file, &attempts, delivery_evidence(d)) {
         log(format!("cannot record the report delivery: {e:#}"));
     }
-    // Taken: the rows are told. No turn after the Enter: the agent may
-    // still have the message, so the rows are not typed again; the failure
-    // shows it. Refused, or a paste that did not show: the rows wait.
-    if matches!(d, Delivery::Taken | Delivery::NoTurn) {
-        let ids: Vec<i64> = sent.iter().chain(repeated).map(|r| r.id).collect();
-        if let Err(e) = ledger::outbox::settle(db, owner, &ids, skiff_client::ledger::gen(skipper), matches!(d, Delivery::Taken)) {
-            log(format!("cannot record the outbox delivery result: {e:#}"));
-        }
+    // Only a refusal guarantees that nothing entered the pane. Keep
+    // uncertain input in the inbox without automatically pasting again.
+    if !matches!(d, Delivery::Refused) {
+        ledger::outbox::settle(db, owner, &ids, skiff_client::ledger::gen(skipper), matches!(d, Delivery::Taken))?;
     }
     let msg = report(d, &line);
     log(&msg);
@@ -750,10 +763,10 @@ fn delivery_evidence(d: Delivery) -> ledger::Evidence {
 /// any other program, skiffd's gate alone decides. skiffd refuses the
 /// message if the person typed after the list this step read, or the
 /// agent no longer takes one.
-pub(super) async fn submit(c: &Client, skipper: &SessionInfo, line: &str) -> Result<Delivery> {
+pub(super) async fn submit(c: &Client, skipper: &SessionInfo, line: &str, notify: bool) -> Result<Delivery> {
     let data = sessions::enter_keys(line.as_bytes());
     let code = if sessions::is_agent(skipper) {
-        sessions::agent_send(c, skipper, data, line, true).await?
+        sessions::agent_send(c, skipper, data, line, true, notify).await?
     } else {
         match c.submit_gated(&skipper.id, data, true, true, skipper.input_gen, skiff_core::session::Gate::Ready).await? {
             None => 0,

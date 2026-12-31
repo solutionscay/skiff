@@ -57,6 +57,11 @@ pub(crate) fn watcher_error(w: &WatchInfo) -> bool {
     w.failure.is_some() && held_reason(w).is_none()
 }
 
+pub(crate) fn overdue_word(s: &SessionInfo) -> Option<String> {
+    let item = s.watch.as_ref()?.overdue.as_ref()?;
+    (s.state != SessionState::Done).then(|| i18n::tn("notify.overdue", item.count as usize, &[]))
+}
+
 pub(crate) fn held_reason(w: &WatchInfo) -> Option<&str> {
     w.failure.as_ref().filter(|f| f.kind == "held").map(|f| f.message.as_str())
 }
@@ -437,13 +442,13 @@ impl Workspace {
         };
         let title = match s {
             _ if who == Crew::Admiral => self.skipper_work(s, "grand", false),
-            Some(s) => scope
-                .and_then(|scope| self.ledger_work_title(scope))
+            Some(s) => overdue_word(s)
+                .or_else(|| scope.and_then(|scope| self.ledger_work_title(scope)))
                 .unwrap_or_else(|| Self::work_title(s)),
             None => self.start_line(),
         };
         let icon_color = match s.and_then(|s| s.watch.as_ref()) {
-            Some(w) if watcher_error(w) => t.error,
+            Some(w) if w.overdue.is_some() || watcher_error(w) => t.error,
             Some(_) => t.watch_ink(),
             None if who == Crew::Admiral
                 && s.is_some()
@@ -802,6 +807,9 @@ impl Workspace {
             return StateWord::plain(i18n::tr("skippers.wordOff").into(), None, t.text_dim, false);
         };
         let exited = s.state == SessionState::Done || s.agent_exit.is_some();
+        if s.state != SessionState::Waiting && let Some(word) = overdue_word(s) {
+            return StateWord::plain(word, None, t.error, true);
+        }
         let watching = self.watching_status(s, owner);
         match (s.state, watching) {
             (SessionState::Waiting, _) => {
@@ -829,6 +837,9 @@ impl Workspace {
     fn skipper_work(&self, s: Option<&SessionInfo>, owner: &str, pinned: bool) -> String {
         // Admiral owns the grand rows. A program message comes after open work.
         match s {
+            Some(s) if s.state == SessionState::Waiting && s.watch.as_ref().is_some_and(|w| w.overdue.is_some()) => {
+                overdue_word(s).unwrap_or_default()
+            }
             None if pinned => String::new(),
             None => self.start_line(),
             Some(s) => {

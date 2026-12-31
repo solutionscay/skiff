@@ -31,6 +31,7 @@ pub(crate) struct Wait {
 }
 
 pub(crate) struct Target {
+    overdue: bool,
     route: u64,
     id: String,
     started: Instant,
@@ -48,11 +49,11 @@ impl Workspace {
             while let Ok(target) = rx.recv().await {
                 if this
                     .update_in(cx, |view, window, cx| {
-                        let Target { route, id, started } = target;
+                        let Target { route, id, started, overdue } = target;
                         let live = view.with_host(route, |v| {
                             !v.hosts.down
                                 && v.find(&id)
-                                    .and_then(|i| v.screens[i].wait.as_ref())
+                                    .and_then(|i| if overdue { v.screens[i].watch_alert.as_ref() } else { v.screens[i].wait.as_ref() })
                                     .is_some_and(|w| w.started == started && w.shown.is_some())
                         });
                         if live != Some(true) {
@@ -125,6 +126,7 @@ impl Workspace {
             return;
         }
         let target = Target {
+            overdue: false,
             route: self.hosts.generation,
             id: id.to_owned(),
             started: now,
@@ -155,7 +157,6 @@ impl Workspace {
         {
             return;
         }
-        let name = self.task_title(s);
         let body = s
             .program_status
             .as_ref()
@@ -165,6 +166,37 @@ impl Workspace {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| i18n::tr("notify.waiting"))
             .to_owned();
+        self.show_notification(i, target, body);
+    }
+
+    pub(crate) fn watch_moved(&mut self, id: &str) {
+        let Some(i) = self.find(id) else { return };
+        let screen = &mut self.screens[i];
+        let item = screen.info.watch.as_ref().and_then(|w| w.overdue.as_ref());
+        let Some((key, count)) = item.and_then(|o| o.alert.as_ref().map(|key| (key, o.count)))
+            .filter(|_| screen.info.state != SessionState::Done) else {
+            screen.watch_alert = None;
+            return;
+        };
+        // A registration can come back, or a newer notice can clear first.
+        if key <= &screen.watch_key {
+            return;
+        }
+        screen.watch_key.clone_from(key);
+        screen.watch_alert = None;
+        if self.hosts.down || self.notification_seen(id) {
+            return;
+        }
+        let started = Instant::now();
+        self.screens[i].watch_alert = Some(Wait { started, left: None, shown: None });
+        let target = Target { route: self.hosts.generation, id: id.to_owned(), started, overdue: true };
+        self.show_notification(i, target, i18n::tn("notify.overdue", count as usize, &[]));
+    }
+
+    fn show_notification(&mut self, i: usize, target: Target, body: String) {
+        let overdue = target.overdue;
+        let s = &self.screens[i].info;
+        let name = self.task_title(s);
         let clicks = self.notification_clicks.clone();
         let place = self.session_place(s);
         let title = match place {
@@ -193,7 +225,8 @@ impl Workspace {
                 None => dir,
             };
             let request = format!(
-                "session-{}",
+                "{}-{}",
+                if overdue { "watch" } else { "session" },
                 serde_json::json!([self.hosts.shown, target.id])
             );
             macos::show(request, &name, &subtitle, &body, &title, target, clicks)
@@ -211,7 +244,11 @@ impl Workspace {
                 .ok()
                 .map(|_| shown)
         };
-        self.screens[i].wait.as_mut().unwrap().shown = shown;
+        let screen = &mut self.screens[i];
+        let slot = if overdue { &mut screen.watch_alert } else { &mut screen.wait };
+        if let Some(wait) = slot {
+            wait.shown = shown;
+        }
     }
 }
 
@@ -288,7 +325,7 @@ fn show(title: &str, body: &str, cancel: mpsc::Receiver<()>) -> bool {
 
 impl crate::Screen {
     pub(crate) fn dismiss_notification(&mut self) {
-        if let Some(wait) = &mut self.wait {
+        for wait in [&mut self.wait, &mut self.watch_alert].into_iter().flatten() {
             wait.shown = None;
         }
     }

@@ -97,7 +97,7 @@ pub fn spawn(pool: Arc<SessionPool>) {
             // Looked up each time: a reload or an update may bring the CLI.
             let Some(cli) = cli() else { continue };
             // No desktop notification from this watcher: the app sends its
-            // own, and "needs you" shows on the session.
+            // own from the watcher registration.
             let did = tokio::task::spawn_blocking(move || skiff_client::skipper::start_watch(&socket, &cli, &session, false)).await;
             match did {
                 Ok(Ok(true)) => {

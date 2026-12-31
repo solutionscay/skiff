@@ -345,16 +345,20 @@ test("attention walks live Hosts and a background notification opens its own fol
   let settle!: () => void;
   let click!: (action: unknown) => void;
   let payload: any;
+  const sent: any[] = [];
+  const removed: number[] = [];
   const window = { unminimize: async () => {}, show: async () => {}, setFocus: async () => {} };
   const notify = moduleFromSource("../src/app/notify.ts", {
     "../platform/invoke": bridge, "./state": state, "./attention": attention,
+    "../i18n": { t: (key: string) => key, tn: (key: string, n: number) => key + n },
     "./waits": await import("../src/app/waits.ts"), "./seen": {hasKeys: () => true},
     "./flatNames": {namesFor: () => () => "host-2/same"}, "./stateQueries": {place: () => null},
     "../workspace/model": {taskTitle: () => "same"}, "../workspace/programStatus": {reported: () => null},
     "@tauri-apps/api/window": {getCurrentWindow: () => window},
     "@tauri-apps/plugin-notification": {
       onAction: async (handler: typeof click) => { click = handler; },
-      sendNotification: (notification: unknown) => { payload = notification; },
+      sendNotification: (notification: unknown) => { payload = notification; sent.push(notification); },
+      removeActive: async ([item]: {id: number}[]) => { removed.push(item.id); },
     },
   }, { setTimeout: (fn: () => void) => { settle = fn; } }, "");
   hosts[1].folded = true;
@@ -362,6 +366,27 @@ test("attention walks live Hosts and a background notification opens its own fol
   bridge.withinHost(hosts[1], () => notify.stateMoved("same","waiting"));
   settle();
   assert.equal(bridge.pageRoute().entry, 1);
+  notify.watchMoved({ id: "same", state: "idle", watch: { overdue: { count: 1, alert: "001" } } });
+  assert.equal(sent.length, 1, "the foreground pane has the keys");
+  bridge.withinHost(hosts[1], () => {
+    const s = state.sessions.get("same");
+    s.watch = { follows: [], overdue: { count: 1 } };
+    notify.watchMoved(s);
+    assert.equal(sent.length, 1, "the watcher sends its own notification");
+    s.watch = { follows: [], overdue: { count: 1, alert: "001" } };
+    notify.watchMoved(s);
+    notify.watchMoved(s);
+    assert.deepEqual(sent.map(n => n.body), ["notify.waiting", "notify.overdue1"]);
+    s.watch = { follows: [] };
+    notify.watchMoved(s);
+    assert.deepEqual(removed, [sent[1].id], "keep the approval notification");
+    s.watch.overdue = { count: 1, alert: "001" };
+    notify.watchMoved(s);
+    assert.equal(sent.length, 2, "registration replay");
+    s.watch.overdue.alert = "002";
+    notify.watchMoved(s);
+    assert.equal(sent.length, 3, "new escalation");
+  });
   click({notification:payload});
   assert.equal(opened.at(-1), "host-2/same");
   assert.equal(hosts[1].folded, false);

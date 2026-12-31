@@ -362,11 +362,22 @@ fn is_false(b: &bool) -> bool {
     !b
 }
 
+/// Open overdue notices. They do not change whether the session can take input.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct WatchOverdue {
+    pub count: u64,
+    /// Stable key of the latest escalation. Absent when the watcher sends its own alert.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alert: Option<String>,
+}
+
 /// The watchers registered for a session with [`Request::Watching`].
 ///
 /// [`Request::Watching`]: crate::protocol::Request::Watching
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct WatchInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overdue: Option<WatchOverdue>,
     /// Unix ms of the oldest live registration.
     pub since: u64,
     /// Watcher pids, from the connection's peer credentials.

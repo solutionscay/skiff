@@ -12,6 +12,14 @@ type Wait = { left: number | null };
 
 export class Waits {
   private waits = new Map<string, Wait>();
+  private overdue = new Map<string, string>();
+
+  /** Keep the latest key when a registration drops or a newer notice clears. */
+  escalated(id: string, key: string, keys: boolean): boolean {
+    if (key <= (this.overdue.get(id) ?? "")) return false;
+    this.overdue.set(id, key);
+    return !keys;
+  }
 
   /** The session moved to `state` at `now`. `keys` is true when its pane has
    *  the keys. True when this starts a new wait out of sight: notify. */
@@ -32,6 +40,7 @@ export class Waits {
   /** The session is gone. */
   forget(id: string) {
     this.waits.delete(id);
+    this.overdue.delete(id);
   }
 }
 

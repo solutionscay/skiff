@@ -118,11 +118,13 @@ fn project_watch(value: core::WatchInfo) -> api::WatchInfo {
         since,
         pids,
         failure,
+        overdue,
         follows,
     } = value;
     api::WatchInfo {
         since,
         pids,
+        overdue: overdue.map(|o| api::WatchOverdue { count: o.count, alert: o.alert }),
         failure: failure.map(project_failure),
         follows,
     }
@@ -297,11 +299,13 @@ fn restore_watch(value: api::WatchInfo) -> core::WatchInfo {
         since,
         pids,
         failure,
+        overdue,
         follows,
     } = value;
     core::WatchInfo {
         since,
         pids,
+        overdue: overdue.map(|o| core::WatchOverdue { count: o.count, alert: o.alert }),
         failure: failure.map(restore_failure),
         follows,
     }

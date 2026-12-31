@@ -745,6 +745,8 @@ export const es = {
   "switcher.kind.session": "sesión",
   "status.permission": "pide permiso",
   "status.question": "hace una pregunta",
+  "notify.overdue#one": "{count} aviso pendiente",
+  "notify.overdue#other": "{count} avisos pendientes",
   "notify.waiting": "Espera tu respuesta.",
   "status.auth": "pide iniciar sesión",
   "status.done": "terminado",

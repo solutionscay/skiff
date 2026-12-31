@@ -563,6 +563,8 @@ impl Workspace {
         if let Some(id) = info.theme.clone() {
             self.learn_theme(&id);
         }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let id = info.id.clone();
         match self.find(&info.id) {
             Some(i) => {
                 if self.screens[i].info.started_at != info.started_at {
@@ -579,6 +581,8 @@ impl Workspace {
             }
             None => self.screens.push(Screen::new(info)),
         }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        self.watch_moved(&id);
     }
 
     fn remove(&mut self, id: &str) {
