@@ -1,21 +1,22 @@
 //! Help shares the command list with the palette. Sparkle owns the macOS update window.
+#[cfg(target_os = "linux")]
+use super::Info;
 use super::cli_install;
 use crate::i18n;
 #[cfg(target_os = "linux")]
-use super::Info;
+use crate::updater::Choice;
 use crate::{
     Workspace,
     i18n::{fill, tr},
     ui::{Act, Cmd, Confirm},
 };
-use gpui::{AnyElement, AppContext, Context};
 #[cfg(target_os = "linux")]
 use gpui::{
-    Anchor, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Styled,
+    Anchor, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled,
     base::{Button, Popup},
     div, px, rgb,
 };
+use gpui::{AnyElement, AppContext, Context};
 
 impl Workspace {
     pub fn help_commands(&self) -> [Cmd; 8] {
@@ -96,16 +97,16 @@ impl Workspace {
     #[cfg(target_os = "linux")]
     pub fn update_badge(&self, cx: &Context<Self>) -> Option<AnyElement> {
         if self.info != Some(Info::Updates) {
-            return self.updater.has_offer().then(|| {
+            return self.updater.badge().map(|label| {
                 let t = self.tokens;
                 Button::new("update-available")
-                    .accessibility_label(tr("daemon.badgeUpdate"))
+                    .accessibility_label(label)
                     .text_size(px(12.))
                     .hover(move |s| s.bg(t.hover()))
                     .h_full()
                     .px(px(16.))
                     .cursor_pointer()
-                    .child(tr("daemon.badgeUpdate"))
+                    .child(label)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.run(Act::CheckUpdates, window, cx);
                         cx.notify();
@@ -141,31 +142,36 @@ impl Workspace {
     pub(super) fn update_panel(&self, cx: &Context<Self>) -> AnyElement {
         let t = self.tokens;
         let panel = self.updater.panel();
-        let action = panel.action.map(|label| {
-            Button::new("update-action")
-                .focusable(false)
-                .cursor_pointer()
-                .rounded(px(6.))
+        let button = |id: &'static str, label: &'static str, choice| {
+            self.std_btn(id)
+                .accessibility_label(label)
                 .border_1()
-                .border_color(rgb(if self.updater.action_selected { t.text } else { t.rule_strong }))
-                .bg(t.btn_fill())
-                .hover(|s| s.bg(t.hover()))
+                .border_color(rgb(if self.updater.selected == choice {
+                    t.text
+                } else {
+                    t.rule_strong
+                }))
                 .h(px(32.))
                 .px(px(12.))
                 .child(label)
-                .on_click(cx.listener(|this, _, _, cx| this.update_action(cx)))
-        });
-        let close = |id: &'static str| {
-            Button::new(id)
-                .accessibility_label(tr("update.close"))
-                .focusable(false)
-                .cursor_pointer()
-                .hover(|s| s.bg(t.btn_fill()))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.close_info();
-                    cx.notify();
-                }))
+                .on_click(cx.listener(move |this, _, _, cx| this.update_action(choice, cx)))
         };
+        let action = panel
+            .action
+            .map(|label| button("update-action", label, Choice::Primary));
+        let manual = self
+            .updater
+            .manual()
+            .then(|| button("update-manual", tr("gpui.showPackage"), Choice::Folder));
+        let close = Button::new("update-x")
+            .accessibility_label(tr("update.close"))
+            .focusable(false)
+            .cursor_pointer()
+            .hover(|s| s.bg(t.btn_fill()))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.close_info();
+                cx.notify();
+            }));
         div()
             .w(px(420.))
             .max_w_full()
@@ -202,13 +208,7 @@ impl Workspace {
                             .text_size(px(12.))
                             .child(env!("CARGO_PKG_VERSION")),
                     )
-                    .child(
-                        close("update-x")
-                            .h_full()
-                            .w(px(56.))
-                            .text_size(px(18.))
-                            .child("×"),
-                    ),
+                    .child(close.h_full().w(px(56.)).text_size(px(18.)).child("×")),
             )
             .child(
                 div()
@@ -221,19 +221,14 @@ impl Workspace {
                 div()
                     .flex()
                     .justify_end()
+                    .flex_wrap()
                     .gap(px(8.))
                     .p(px(16.))
                     .border_t_1()
                     .border_color(rgb(t.rule))
-                    .child(
-                        close("update-close")
-                            .rounded(px(6.))
-                            .bg(t.btn_fill())
-                            .h(px(32.))
-                            .px(px(16.))
-                            .child(tr("update.close")),
-                    )
-                    .children(action),
+                    .child(button("update-close", tr("update.close"), Choice::Close))
+                    .children(action)
+                    .children(manual),
             )
             .into_any_element()
     }
