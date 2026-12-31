@@ -329,8 +329,6 @@ impl Workspace {
             && (self.tree_selection.anchor.is_some() || !self.tree_selection.is_empty())
         {
             self.tree_selection = Selection::default();
-        } else if matches!(key, "delete" | "backspace") && !self.tree_selection.is_empty() {
-            self.delete_selection();
         } else if !shift && key == "enter" && self.tree_selection.has_empty_groups() {
             // A mixed selection has no grouping operation.
             return true;
@@ -743,7 +741,7 @@ impl Workspace {
         self.open_ctx(batch.status(), entries, at, self.project_color(None));
     }
 
-    pub fn delete_selection(&mut self) {
+    pub fn ask_end_selection(&mut self) {
         if let Some(batch) = self.selection_batch() {
             self.run_selection(Action::AskEnd, batch);
         }

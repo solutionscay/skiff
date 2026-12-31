@@ -774,58 +774,20 @@ impl Workspace {
         self.open_ctx(i18n::arg("menu.group", "name", &g.name), entries, at, pc);
     }
 
-    /// `deleteKeyMenu`: Delete or Backspace on a row. One way to remove it
-    /// runs at once (it asks first). With more, a menu at the row asks which.
-    pub fn delete_key(&mut self, at: Point<Pixels>) {
-        let Some(row) = self.current.clone() else {
+    /// Delete or Backspace on a project row opens its close and remove choices.
+    pub fn project_close_menu(&mut self, name: &str, at: Point<Pixels>) {
+        let Some(p) = self.projects.iter().find(|p| p.name == name) else {
             return;
         };
-        if let Some(name) = row.strip_prefix("project:") {
-            let Some(p) = self.projects.iter().find(|p| p.name == name) else {
-                return;
-            };
-            self.open_ctx(
-                p.name.clone(),
-                self.project_close_entries(name),
-                self.tree_selection.project_menu_at.get().unwrap_or(at),
-                self.project_color(Some(p)),
-            );
-            if let Some(menu) = &mut self.ctx {
-                menu.state.terminal_on_escape = true;
-            }
-            return;
+        self.open_ctx(
+            p.name.clone(),
+            self.project_close_entries(name),
+            self.tree_selection.project_menu_at.get().unwrap_or(at),
+            self.project_color(Some(p)),
+        );
+        if let Some(menu) = &mut self.ctx {
+            menu.state.terminal_on_escape = true;
         }
-        if let Some(gid) = row.strip_prefix("group:") {
-            let Some(g) = self.connection.groups.iter().find(|g| g.id == gid).cloned() else {
-                return;
-            };
-            if crate::tree_selection::empty_layout(&g) {
-                return self.ask_end_group(gid);
-            }
-            let entries = self.group_close_items(&g);
-            let pc = self.project_color(None);
-            return self.open_ctx(i18n::arg("menu.group", "name", &g.name), entries, at, pc);
-        }
-        let Some(id) = row.strip_prefix("session:") else {
-            return;
-        };
-        let Some(i) = self.find(id) else { return };
-        if self.multi_row(id) {
-            return self.delete_selection();
-        }
-        if self.group_of(id).is_none() {
-            return self.ask_end(id);
-        }
-        let entries = vec![
-            Entry::Item(item(
-                "code-ungroup",
-                i18n::tr("cmd.removeFromGroup"),
-                Some("w"),
-                Act::RemoveFromGroup(id.to_owned()),
-            )),
-            Entry::Item(self.end_item(i)),
-        ];
-        self.open_ctx(self.session_label(i), entries, at, self.project_color(None));
     }
 
     /// End session…: a running session asks once more.
@@ -1146,7 +1108,7 @@ impl Workspace {
     /// End the explicit Tree selection first, else the highlighted row.
     pub fn end_key(&mut self) {
         if !self.skippers_view && !self.tree_selection.is_empty() {
-            return self.delete_selection();
+            return self.ask_end_selection();
         }
         let group = self
             .current

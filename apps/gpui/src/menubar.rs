@@ -295,7 +295,7 @@ impl Workspace {
             (i18n::tr("section.sessionList"), i18n::tr("fixed.list.openChangeFile").into(), "Shift+Enter".into()),
             (i18n::tr("section.sessionList"), i18n::tr("gpui.foldGroup").into(), "Space / ← / →".into()),
             (i18n::tr("section.sessionList"), i18n::tr("gpui.togglePick").into(), "Shift+Space".into()),
-            (i18n::tr("section.sessionList"), i18n::tr("gpui.batchKey").into(), format!("Delete / Backspace / {}", label_of("end-session"))),
+            (i18n::tr("section.sessionList"), i18n::tr("gpui.batchKey").into(), label_of("end-session")),
             (i18n::tr("section.sessionList"), i18n::tr("gpui.rangeKey").into(), "Shift+↑ / ↓".into()),
             (i18n::tr("section.sessionList"), i18n::tr("fixed.list.makeGroup").into(), "Enter".into()),
             (
@@ -307,7 +307,7 @@ impl Workspace {
             (i18n::tr("section.sessionList"), i18n::tr("gpui.skipperGroupLeave").into(), label_of("close-pane")),
             (i18n::tr("section.sessionList"), i18n::tr("fixed.list.clearSelection").into(), "Esc".into()),
             (i18n::tr("section.sessionList"), i18n::tr("fixed.list.rename").into(), "F2".into()),
-            (i18n::tr("section.sessionList"), i18n::tr("fixed.list.end").into(), "Delete / Backspace".into()),
+            (i18n::tr("section.sessionList"), i18n::tr("fixed.list.end").into(), label_of("end-session")),
             (i18n::tr("section.sessionList"), i18n::tr("fixed.list.menu").into(), "Menu / Shift+F10".into()),
             ("Ledger", i18n::tr("fixed.ledger.step").into(), "↑ / ↓".into()),
             ("Ledger", i18n::tr("fixed.ledger.open").into(), "Enter".into()),

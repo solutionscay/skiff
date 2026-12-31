@@ -786,7 +786,9 @@ impl Workspace {
             && !m.control
             && !m.alt
             && !m.platform
-            && (listed || row.starts_with("project:"))
+            && !self.skippers_view
+            && self.tree_selection.is_empty()
+            && let Some(name) = row.strip_prefix("project:")
         {
             if !self
                 .hosts
@@ -796,7 +798,7 @@ impl Workspace {
             {
                 return true;
             }
-            self.delete_key(gpui::point(gpui::px(36.), gpui::px(200.)));
+            self.project_close_menu(name, gpui::point(gpui::px(36.), gpui::px(200.)));
             return true;
         }
         // A row of Changes or Files, and a worktree's row: Enter goes into the
