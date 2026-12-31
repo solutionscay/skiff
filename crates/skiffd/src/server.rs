@@ -99,9 +99,21 @@ impl Control {
     }
 }
 
+// Tokio reads kernel credentials from the accepted Unix socket. A missing
+// PID is allowed, but a missing or different user ID is not.
+fn peer_pid(stream: &UnixStream, daemon_uid: libc::uid_t) -> Result<Option<u32>> {
+    let cred = stream.peer_cred()?;
+    anyhow::ensure!(cred.uid() == daemon_uid, "peer user mismatch");
+    Ok(cred.pid().and_then(|p| u32::try_from(p).ok()))
+}
+
 pub async fn handle(stream: UnixStream, pool: Arc<SessionPool>) -> Result<()> {
+    // SAFETY: geteuid takes no arguments and cannot fail.
+    let Ok(peer) = peer_pid(&stream, unsafe { libc::geteuid() }) else {
+        tracing::warn!("connection refused: could not verify a same-user peer");
+        return Ok(());
+    };
     let conn = CONNECTIONS.fetch_add(1, Ordering::Relaxed);
-    let peer = stream.peer_cred().ok().and_then(|c| c.pid()).and_then(|p| u32::try_from(p).ok());
     let _unwatch = Unwatch { pool: pool.clone(), conn };
     let socket = stream.as_fd().try_clone_to_owned()?;
     let (rd, mut wr) = stream.into_split();
@@ -509,5 +521,18 @@ async fn attach(session: &str, s: &Arc<Session>, tx: &mpsc::Sender<(ServerMessag
 fn error(e: anyhow::Error) -> Response {
     Response::Error {
         message: format!("{e:#}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn refuses_a_peer_with_a_different_uid() {
+        let (stream, _peer) = UnixStream::pair().unwrap();
+        let cred = stream.peer_cred().unwrap();
+        assert!(peer_pid(&stream, cred.uid() ^ 1).is_err());
+        assert_eq!(peer_pid(&stream, cred.uid()).unwrap(), cred.pid().map(|p| p as u32));
     }
 }
