@@ -2,6 +2,7 @@ use std::{io::Read, time::Duration};
 
 use anyhow::{bail, Context, Result};
 use skiff_client::Client;
+use skiff_core::watch::{basename, SHELLS};
 use skiff_core::session::{Gate, Refusal, Role, SessionInfo, SessionState};
 
 use crate::{peek, print, resolve, watch};
@@ -84,15 +85,6 @@ pub fn waiting_msg(name: &str, id: &str, cause: Option<&str>) -> String {
         None => "approval prompt or bell",
     };
     format!("{name} ({short}) is waiting: {why}. Check its pane in Skiff.")
-}
-
-const SHELLS: [&str; 9] = ["bash", "zsh", "fish", "sh", "dash", "ksh", "tcsh", "csh", "nu"];
-
-/// A program's file name. A login shell's leading `-` is dropped.
-fn basename(p: &str) -> &str {
-    let p = p.trim();
-    let name = p.rsplit('/').next().unwrap_or(p);
-    name.strip_prefix('-').unwrap_or(name)
 }
 
 pub struct Send<'a> {
@@ -622,20 +614,6 @@ fn upper_first(s: &str) -> String {
 pub fn is_agent(s: &SessionInfo) -> bool {
     let prog = s.foreground_program.as_deref().map(basename).unwrap_or("");
     skiff_core::project::KNOWN_AGENTS.iter().any(|(id, _)| *id == prog)
-}
-
-/// A program that takes typed text is in front of `s`: an agent Skiff
-/// knows, a custom agent under its `sh` launch wrapper, or any other
-/// program that is not a shell. A shell would run the text as a command.
-pub fn takes_text(s: &SessionInfo) -> bool {
-    let prog = s.foreground_program.as_deref().map(basename).unwrap_or("");
-    if prog.is_empty() {
-        return false;
-    }
-    if prog == "sh" {
-        return s.role != Role::Shell;
-    }
-    !SHELLS.contains(&prog)
 }
 
 async fn still_idle(c: &Client, id: &str) -> Result<bool> {

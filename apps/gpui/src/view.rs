@@ -9,7 +9,8 @@ use gpui::{
 };
 use skiff_core::{
     group::{Layout, SplitDir},
-    session::SessionState,
+    session::{SessionInfo, SessionState},
+    watch::{self, Hold},
 };
 
 use crate::{Keys, Workspace, daemon::Command, icons, mission::Counts, tree::rgba_of};
@@ -762,6 +763,59 @@ impl Workspace {
         Bounds::new(origin, size(px(w), px(h)))
     }
 
+    fn watch_input_tag(&self, s: &SessionInfo) -> Option<AnyElement> {
+        if !self.has_own_row(s) || s.retiring || self.hosts.down || self.connection.hung {
+            return None;
+        }
+        // Recent keys can also leave a draft. Show the activity first, but
+        // explain the actual delivery check even while the person types.
+        let recent = s.recent_person_input == Some(true);
+        let hold = watch::hold(s, recent);
+        let label = if recent {
+            "watchInput.typing"
+        } else if s.draft {
+            "watchInput.draft"
+        } else if hold.is_some() {
+            "watchInput.held"
+        } else if s.recent_person_input.is_none() {
+            "watchInput.unknown"
+        } else {
+            "watchInput.ready"
+        };
+        let reason = match hold {
+            Some(Hold::Working) => "watchInput.working",
+            Some(Hold::Waiting) => {
+                let approval = s.waiting_cause.as_deref() == Some("prompt")
+                    || s.program_status.as_ref().is_some_and(|p| {
+                        !p.ended && p.state == "blocked" && p.kind.as_deref() == Some("permission")
+                    });
+                if approval { "watchInput.approval" } else { "watchInput.waiting" }
+            }
+            Some(Hold::Exited) => return None,
+            Some(Hold::OpenTurn) => "watchInput.turn",
+            Some(Hold::Foreground) => "watchInput.foreground",
+            Some(Hold::Draft) => "watchInput.unsent",
+            Some(Hold::RecentInput) => "watchInput.recent",
+            None if s.recent_person_input.is_none() => "watchInput.unavailable",
+            None => "watchInput.clear",
+        };
+        let t = self.tokens;
+        let tag = div()
+            .id(SharedString::from(format!("watch-input:{}:{reason}", s.id)))
+            .relative()
+            .min_w_0()
+            .truncate()
+            .rounded(px(4.))
+            .px(px(6.))
+            .line_height(px(18.))
+            .text_size(px(11.))
+            .font_weight(FontWeight::MEDIUM)
+            .bg(t.hover())
+            .text_color(rgb(t.text_2))
+            .child(i18n::tr(label));
+        Some(self.tip(tag, i18n::tr(reason)).into_any_element())
+    }
+
     fn pane(&self, i: usize, cx: &Context<Self>) -> AnyElement {
         let t = self.tokens;
         let s = &self.screens[i];
@@ -937,6 +991,7 @@ impl Workspace {
                     )),
             )
             .children(self.state_mark(&s.info))
+            .children(self.watch_input_tag(&s.info))
             .when_some(note, |d, n| {
                 d.child(
                     div()

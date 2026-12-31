@@ -111,6 +111,7 @@ impl SessionPool {
             interactive: false,
             input_gen: 0,
             last_person_input_at: None,
+            recent_person_input: (spec.coordinator || spec.skipper.is_some()).then_some(false),
             draft: false,
             // It starts at work, as its state says: the first quiet closes it.
             turn: skiff_core::session::Turn { open: true, started_at: now_ms(), ..Default::default() },

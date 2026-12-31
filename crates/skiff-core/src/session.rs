@@ -173,10 +173,14 @@ pub struct SessionInfo {
     /// Unix ms when skiffd last took keys from a person at a terminal (a
     /// write with origin `terminal`). `None` when no person typed since the
     /// session started. A program's write, a reply to a query and a focus
-    /// or mouse report leave it. It changes no state and sends no update.
+    /// or mouse report leave it. The timestamp alone sends no update.
     /// Defaulted so a reload handover from protocol 27 still reads.
     #[serde(default)]
     pub last_person_input_at: Option<u64>,
+    /// Recent personal input on the Host clock. Only live Skippers and
+    /// Admiral publish transitions. Absent on older peers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recent_person_input: Option<bool>,
     /// The person typed text into the session that no Enter sent yet, as
     /// skiffd reads it from their keys, whatever program is in front. A key
     /// whose effect on the line skiffd cannot know (an arrow, Tab, Ctrl+U, a

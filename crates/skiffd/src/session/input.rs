@@ -7,8 +7,8 @@ use crate::pty::Pty;
 use crate::screen::{Query, MAX_QUERIES};
 use anyhow::Context;
 use anyhow::{anyhow, bail, Result};
-use skiff_core::protocol::InputOrigin;
-use skiff_core::session::{now_ms, Gate, Refusal, SessionState, ENTER_DELAY};
+use skiff_core::protocol::{Event, InputOrigin};
+use skiff_core::session::{now_ms, Gate, Refusal, SessionInfo, SessionState, ENTER_DELAY};
 use std::io::Write;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -127,6 +127,19 @@ impl Session {
 }
 
 impl SessionPool {
+    /// Publish only edges of the quiet period and draft changes. The existing
+    /// idle tick also calls this for expiry, including after a daemon reload.
+    pub(super) fn watch_input(&self, info: &mut SessionInfo, draft_changed: bool, now: u64) {
+        if !(info.coordinator || info.skipper.is_some()) || info.retiring || info.state == SessionState::Done {
+            return;
+        }
+        let recent = Some(skiff_core::watch::recent_input(info, now));
+        if draft_changed || info.recent_person_input != recent {
+            info.recent_person_input = recent;
+            self.emit(Event::SessionUpdated { session: info.clone() });
+        }
+    }
+
     /// Writes `data` to the session. Keys count as input (`input_gen`), and
     /// a person's keys (origin `terminal`) stamp `last_person_input_at` and
     /// move the draft. A reply to an open query and a focus or mouse report
@@ -159,14 +172,17 @@ impl SessionPool {
             if typing(data) {
                 info.input_gen += 1;
                 let mut line = session.draft.lock().unwrap();
+                let now = now_ms();
                 *line = match origin {
                     InputOrigin::Terminal => {
-                        info.last_person_input_at = Some(now_ms());
+                        info.last_person_input_at = Some(now);
                         line.keys(data, paste)
                     }
                     InputOrigin::Program => line.program(data),
                 };
+                let changed = info.draft != line.draft();
                 info.draft = line.draft();
+                self.watch_input(&mut info, changed, now);
             }
         }
         // Input answers a bell. An agent's prompt goes when the screen says so.
@@ -233,6 +249,7 @@ impl SessionPool {
         session.send(id, items)?;
         info.input_gen += 1;
         *line = next;
+        let changed = info.draft != line.draft();
         info.draft = line.draft();
         // A line with Enter at the shell's prompt runs, and the program it
         // starts takes the front a moment after the Enter. Until then the
@@ -244,6 +261,7 @@ impl SessionPool {
             session.line_until.store(until, Ordering::Relaxed);
             session.group.store(0, Ordering::Relaxed);
         }
+        if changed { self.watch_input(&mut info, true, now_ms()); }
         Ok(None)
     }
 
@@ -522,6 +540,44 @@ mod tests {
         session.info.lock().unwrap().last_person_input_at = None;
         pool.paste(&info.id, b"a pasted line", Terminal).unwrap();
         assert!(stamp().is_some(), "a person's paste stamps");
+        pool.kill(&info.id).unwrap();
+    }
+
+    #[test]
+    fn skipper_input_updates_only_on_transitions() {
+        use skiff_core::protocol::InputOrigin::Terminal;
+        use skiff_core::session::SessionSpec;
+        use skiff_core::watch::QUIET_MS;
+
+        let pool = SessionPool::new();
+        let info = pool.create(SessionSpec {
+            skipper: Some("project".into()),
+            command: Some("/bin/sleep".into()),
+            args: vec!["30".into()],
+            ..Default::default()
+        }).unwrap();
+        let session = pool.get(&info.id).unwrap();
+        let mut events = pool.subscribe();
+        let mut updates = || {
+            let mut states = Vec::new();
+            while let Ok(event) = events.try_recv() {
+                if let Event::SessionUpdated { session } = event {
+                    states.push((session.recent_person_input, session.draft));
+                }
+            }
+            states
+        };
+        pool.write(&info.id, b"a", Terminal).unwrap();
+        pool.write(&info.id, b"b", Terminal).unwrap();
+        let expiry = session.info().last_person_input_at.unwrap() + QUIET_MS;
+        pool.status_tick_at(&session, expiry - 1);
+        assert_eq!(updates(), [(Some(true), true)]);
+        pool.status_tick_at(&session, expiry);
+        pool.status_tick_at(&session, expiry + 1);
+        assert_eq!(updates(), [(Some(false), true)]);
+        pool.write(&info.id, b"\r", Terminal).unwrap();
+        pool.status_tick_at(&session, session.info().last_person_input_at.unwrap() + QUIET_MS);
+        assert_eq!(updates(), [(Some(true), false), (Some(false), false)]);
         pool.kill(&info.id).unwrap();
     }
 

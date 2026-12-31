@@ -781,33 +781,16 @@ pub(super) async fn submit(c: &Client, skipper: &SessionInfo, line: &str, notify
     })
 }
 
-/// How long the person's last key in the Skipper's pane holds a message.
-pub(super) const QUIET: Duration = Duration::from_secs(5);
-
-/// Why the Skipper `s` cannot take a message at `now` (Unix ms), as the log
-/// and the app say it. `None`: it is idle, a program that takes text is in
-/// front, the person has no draft in its pane and has not typed there for
-/// [`QUIET`]. skiffd says all of it, from the program's reports and the
-/// person's keys: no screen is read, so the rule is the same for every
-/// agent. A draft holds a message for as long as it is there.
+/// The log text for the first check that holds a watcher message.
 pub fn hold(s: &SessionInfo, now: u64) -> Option<String> {
-    match s.state {
-        SessionState::Working => return Some("it works".into()),
-        SessionState::Waiting => return Some(format!("it waits for the person: {}", s.waiting_cause.as_deref().unwrap_or("no cause"))),
-        SessionState::Done => return Some("its program exited".into()),
-        SessionState::Idle => {}
-    }
-    if s.turn.open {
-        return Some("its turn is open".into());
-    }
-    if !sessions::takes_text(s) {
-        return Some("a shell or an unknown program is in front".into());
-    }
-    if s.draft {
-        return Some("the person has a draft in its pane".into());
-    }
-    if s.last_person_input_at.is_some_and(|t| now.saturating_sub(t) < QUIET.as_millis() as u64) {
-        return Some("the person typed in its pane less than 5 s ago".into());
-    }
-    None
+    use skiff_core::watch::{self, Hold};
+    Some(match watch::hold(s, watch::recent_input(s, now))? {
+        Hold::Working => "it works".into(),
+        Hold::Waiting => format!("it waits for the person: {}", s.waiting_cause.as_deref().unwrap_or("no cause")),
+        Hold::Exited => "its program exited".into(),
+        Hold::OpenTurn => "its turn is open".into(),
+        Hold::Foreground => "a shell or an unknown program is in front".into(),
+        Hold::Draft => "the person has a draft in its pane".into(),
+        Hold::RecentInput => "the person typed in its pane less than 5 s ago".into(),
+    })
 }

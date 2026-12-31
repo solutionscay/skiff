@@ -158,6 +158,7 @@ impl SessionPool {
     pub(super) fn status_tick_at(&self, s: &Session, now: u64) {
         let (state, updated) = {
             let mut info = s.info.lock().unwrap();
+            self.watch_input(&mut info, false, now);
             if info.state == SessionState::Done || !live(&info) {
                 return;
             }

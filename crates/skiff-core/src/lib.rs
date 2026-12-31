@@ -22,6 +22,7 @@ pub mod tasks;
 #[doc(hidden)]
 pub mod test_support;
 pub mod theme;
+pub mod watch;
 
 pub use group::{Group, Layout, SplitDir};
 pub use project::{Project, Worktree};

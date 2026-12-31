@@ -88,6 +88,10 @@ pub struct InventorySession {
     /// Unix ms of the last keys a person typed, on the Host's clock. `None`
     /// when no person typed since the session started.
     pub last_person_input_at: Option<u64>,
+    /// Recent personal input on the Host clock. Only live Skippers and
+    /// Admiral publish transitions. Absent on older peers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recent_person_input: Option<bool>,
     /// The person has typed text into the session that no Enter has sent
     /// yet, or a key whose effect on the line skiffd cannot know.
     #[serde(default)]

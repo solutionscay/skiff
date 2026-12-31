@@ -18,7 +18,7 @@ mod interrupt;
 mod send;
 
 pub use interrupt::{box_text, interrupt, stop_turn, CAUSE_BOX, NOT_STOPPED};
-pub use send::{agent_send, enter_keys, is_agent, refusal_after_stop, takes_text, send, send_to, send_to_outcome, waiting_msg, Miss, Outcome, Send, Unconfirmed, NO_TURN, PASTE_UNSEEN};
+pub use send::{agent_send, enter_keys, is_agent, refusal_after_stop, send, send_to, send_to_outcome, waiting_msg, Miss, Outcome, Send, Unconfirmed, NO_TURN, PASTE_UNSEEN};
 
 /// Sessions in a stable order: oldest first, then by id. Tools in the app's
 /// peek are not sessions to the user, so they are left out.
