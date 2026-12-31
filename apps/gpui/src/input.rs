@@ -662,6 +662,9 @@ impl Workspace {
         let m = k.modifiers;
         let row = self.current.clone().unwrap_or_default();
         let plain = !m.control && !m.alt && !m.platform && !m.shift;
+        if self.skipper_group_key(key, plain) {
+            return true;
+        }
         if !m.control && !m.alt && !m.platform && self.selection_key(key, &row, m.shift) {
             return true;
         }
@@ -864,6 +867,8 @@ impl Workspace {
             "enter" => self.toggle_maximize(),
             // Close pane closes a preview on screen.
             "w" if self.peek_on() => self.close_preview(),
+            // In a Skipper group, Close pane takes the Skipper out of the group.
+            "w" if self.skipper_ungroup_key() => {}
             "w" => self.close_key(),
             // New session: the + menu of the current row's worktree, else the focused pane's.
             "t" => {

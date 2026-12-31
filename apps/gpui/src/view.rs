@@ -700,6 +700,10 @@ impl Workspace {
         if let Some(i) = self.maximized.as_deref().and_then(|id| self.find(id)) {
             return self.pane(i, cx);
         }
+        // A Skipper group: one region for each Skipper, all of the shown Host.
+        if let Some(group) = self.skipper_group_layout() {
+            return self.layout(&group, "", self.pane_bounds(window), None, cx);
+        }
         if let Some(split) = self.ledger_split() {
             let mut at = self.pane_bounds(window);
             let (w, h) = (f32::from(at.size.width), f32::from(at.size.height));
@@ -1163,7 +1167,8 @@ impl Workspace {
                 .collect(),
             // The Skipper split shows two panes with no group.
             None => self
-                .ledger_split_ids()
+                .skipper_group_ids()
+                .or_else(|| self.ledger_split_ids())
                 .unwrap_or_else(|| self.active.iter().cloned().collect()),
         }
     }
@@ -1565,6 +1570,10 @@ impl Workspace {
         let Some((path, at)) = self.divider.clone() else {
             return;
         };
+        // A Skipper group keeps its shares in this client.
+        if self.skipper_group_divider(&path, at, to) {
+            return;
+        }
         // The Skipper split keeps its own tree.
         if self.ledger_drag_divider(&path, at, to) {
             return;
@@ -1597,6 +1606,7 @@ impl Workspace {
         if self.divider.take().is_none() {
             return;
         }
+        self.skipper_group_drop();
         if let Some(g) = self.shown_group().cloned() {
             self.send(Command::SaveGroup(g));
         }

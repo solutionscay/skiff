@@ -48,6 +48,7 @@ pub struct List {
     pub navigation: Vec<usize>,
     rows: std::cell::RefCell<Vec<Row>>,
     press: Option<Press>,
+    pub groups: super::groups::Groups,
     writing: std::collections::HashSet<u64>,
 }
 
@@ -55,8 +56,19 @@ impl List {
     pub fn load() -> Self {
         Self {
             pins: read(store::get(PINS).as_deref()),
+            groups: super::groups::Groups::load(),
             ..Self::default()
         }
+    }
+
+    /// The rows of the Host lists at the last draw, in order.
+    pub(super) fn row_order(&self) -> Vec<Pin> {
+        self.rows
+            .borrow()
+            .iter()
+            .filter(|r| !r.pinned)
+            .map(|r| r.pin.clone())
+            .collect()
     }
 
     pub fn pinned(&self, host: &Option<String>, scope: Option<&str>) -> bool {
@@ -113,7 +125,7 @@ impl Workspace {
         });
     }
 
-    fn pin_session(&self, pin: &Pin) -> Option<usize> {
+    pub(super) fn pin_session(&self, pin: &Pin) -> Option<usize> {
         if pin.0 != self.hosts.shown {
             return None;
         }
@@ -137,8 +149,12 @@ impl Workspace {
             let name = pin.1.as_deref().unwrap_or("Admiral").trim_start_matches("fleet:");
             return self.open_ctx(name.into(), vec![action], at, self.project_color(None));
         }
+        let leave = self.skipper_group_entry(&pin);
         if let Some(menu) = &mut self.ctx {
             menu.entries.insert(0, action);
+            if let Some(leave) = leave {
+                menu.entries.insert(1, leave);
+            }
             menu.lit = 0;
         }
     }
@@ -567,6 +583,9 @@ impl Workspace {
         let Some((anchor, after)) = target else {
             return true;
         };
+        if !p.pinned && self.skipper_group_move(&p.source, &anchor, after) {
+            return true;
+        }
         if p.pinned {
             let mut order = self.hosts.skippers.pins.clone();
             if moved(&mut order, &p.source, &anchor, after) {

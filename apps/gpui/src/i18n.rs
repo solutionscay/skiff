@@ -239,6 +239,8 @@ pub fn unavailable(what: &str, name: &str) -> String {
 // Messages specific to this client. Shared text comes from the desktop catalogs.
 fn gpui_message(key: &str) -> Option<&'static str> {
     Some(match key {
+        "gpui.skipperGroupRename" => local("Rename group…", "Renombrar grupo…", "重命名组…"),
+        "gpui.skipperGroupName" => local("Group name", "Nombre del grupo", "组名称"),
         "gpui.updates" => local("Updates", "Actualizaciones", "更新"),
         "gpui.desktopUpdates" => local("Skiff on this computer", "Skiff en este equipo", "此电脑上的 Skiff"),
         "gpui.autoCheck" => local(
