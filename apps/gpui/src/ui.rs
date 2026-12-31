@@ -1016,6 +1016,9 @@ impl Workspace {
                 self.open_settings_at(tab, cx);
             }
             Act::Admiral => match self.admiral() {
+                Some(i) if self.keys == Keys::Terminal && self.active_index() == Some(i) => {
+                    self.set_skippers_view(!self.skippers_view);
+                }
                 Some(i) => {
                     let id = self.screens[i].info.id.clone();
                     self.show_session(&id);
