@@ -63,8 +63,14 @@ For a newer GPUI version, select
 the matching `linux.x86_64` entry by format (`tar.gz`, `deb`, `rpm` or
 `AppImage`). Check the download from its `url` against its `sha256`.
 
-Use the system package manager for DEB and RPM. Replace the complete
-tarball folder or the original executable AppImage. The AppImage mount is
+For DEB and RPM, automatic downloads stop at **Install update**. A click
+stages the package in a sealed memory file and checks its hash and package
+metadata. The system polkit agent authorizes one call to dpkg or rpm.
+Canceling leaves Skiff open. **Show in folder** opens the download folder
+for manual installation. After the package database confirms the new
+version, **Restart Skiff** starts the updated client and closes the old one.
+
+Replace the complete tarball folder or the original executable AppImage. The AppImage mount is
 temporary. The client cannot use `APPIMAGE` to locate the original file.
 Offer a download if the format or destination is unknown. Leave running
 daemons and sessions alone.

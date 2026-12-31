@@ -1,9 +1,12 @@
 //! Only GitHub's fixed GPUI channel and the matching versioned GPUI asset.
 //! Never surface HTTP errors or redirect URLs in UI or logs.
+mod native;
+pub(super) use native::Install;
+
 use std::{
     fs::{self, File, Permissions},
     io::{Read, Write},
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::Duration,
@@ -47,32 +50,7 @@ impl Package {
         let prefix = exe.ancestors().nth(3).unwrap();
         ensure!(prefix.join("bin/skiff-gpui").is_file());
         if prefix == Path::new("/usr") {
-            // A client left running after a system upgrade must not offer
-            // an older package. Match the installed package and version.
-            let version = env!("CARGO_PKG_VERSION");
-            for (tool, args, expected, package) in [
-                (
-                    "/usr/bin/dpkg-query",
-                    ["-W", "-f=${Status} ${Version}", "skiff-gpui"],
-                    format!("install ok installed {version}"),
-                    Self::Deb,
-                ),
-                (
-                    "/usr/bin/rpm",
-                    ["-q", "--queryformat=%{VERSION}", "skiff-gpui"],
-                    version.to_owned(),
-                    Self::Rpm,
-                ),
-            ] {
-                if Command::new(tool)
-                    .args(args)
-                    .output()
-                    .is_ok_and(|o| o.status.success() && o.stdout == expected.as_bytes())
-                {
-                    return Ok(package);
-                }
-            }
-            anyhow::bail!("unknown system package");
+            return native::installed(env!("CARGO_PKG_VERSION"));
         }
         if crate::launch::is_appimage(&exe) {
             return Ok(Self::AppImage);
@@ -193,14 +171,29 @@ impl Offer {
         Ok(())
     }
 
+    fn downloaded_file(&self, path: &Path) -> Result<File> {
+        ensure!(path.file_name() == Some(self.name.as_ref()));
+        if !self.package.native() {
+            ensure!(path.is_file());
+            return Ok(File::open(path)?);
+        }
+        ensure!(path.is_absolute());
+        let file = File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)?;
+        ensure!(file.metadata()?.is_file());
+        Ok(file)
+    }
+
     /// Reuse a previous automatic download only after verifying it against
-    /// today's signed offer. Opening the installer still requires a click.
+    /// today's signed offer. Installation still requires a click.
     pub fn automatic_download(&self) -> Result<PathBuf> {
         const LAST: &str = "desktop_update_file";
         if let Some(path) = crate::store::get(LAST).map(PathBuf::from)
-            && path.file_name() == Some(self.name.as_ref())
-            && path.is_file()
-            && File::open(&path).is_ok_and(|file| self.verify(file, std::io::sink()).is_ok())
+            && self
+                .downloaded_file(&path)
+                .is_ok_and(|file| self.verify(file, std::io::sink()).is_ok())
         {
             return Ok(path);
         }
@@ -231,12 +224,8 @@ impl Offer {
 
     pub fn open(&self, path: &Path) -> Result<()> {
         ensure!(Package::installed()? == self.package);
-        self.verify(File::open(path)?, std::io::sink())?;
-        let target = if self.package.native() {
-            path
-        } else {
-            path.parent().unwrap()
-        };
+        self.verify(self.downloaded_file(path)?, std::io::sink())?;
+        let target = path.parent().ok_or_else(|| anyhow::anyhow!("Downloads"))?;
         ensure!(
             Command::new("/usr/bin/xdg-open")
                 .arg(target)

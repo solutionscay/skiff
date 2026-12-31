@@ -387,17 +387,11 @@ impl Workspace {
             "f1" if !cfg!(target_os = "macos") || bare && !m.shift => self.close_info(),
             #[cfg(target_os = "linux")]
             "tab" if bare && self.info == Some(Info::Updates) => {
-                if self.updater.panel().action.is_some() {
-                    self.updater.action_selected = !self.updater.action_selected;
-                }
+                self.updater.tab(m.shift);
             }
             #[cfg(target_os = "linux")]
             "enter" | "space" if bare && self.info == Some(Info::Updates) => {
-                if self.updater.action_selected {
-                    self.update_action(cx);
-                } else {
-                    self.close_info();
-                }
+                self.update_action(self.updater.selected, cx);
             }
             // Tab stays in the sheet.
             "tab" if sheet && bare => self.dialog_tab(m.shift, window, cx),
