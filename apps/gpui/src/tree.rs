@@ -290,7 +290,11 @@ impl Workspace {
             }));
         if self.skippers_view {
             list = list.children(self.skipper_rows(window, cx));
-            return list;
+            return if self.endpoints().last() == Some(&self.hosts.shown) {
+                self.skipper_tail(list)
+            } else {
+                list
+            };
         }
         // The Skiff agent: one fixed row above the projects, with or without a session.
         let admiral_row = !self.remote() || self.connection.admiral_folder;

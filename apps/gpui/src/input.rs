@@ -713,9 +713,7 @@ impl Workspace {
             return true;
         }
         if self.skippers_view && row.starts_with("pin:") {
-            if key == "enter" && let Some(pin) = self.hosts.skippers.pins.iter()
-                .find(|p| crate::side::skippers::row_key(p, None) == row).cloned()
-            {
+            if key == "enter" && let Some(pin) = self.skipper_without_session(&row) {
                 self.open_skipper_row(&pin, cx);
             }
             return true;

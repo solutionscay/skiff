@@ -950,10 +950,12 @@ impl Workspace {
         };
         let s = i.map(|i| &self.screens[i].info);
         let key = skippers::row_key(&pin, s.map(|s| s.id.as_str()));
-        if !pinned {
+        // The shortcut owns the keyboard stop even when its member is visible.
+        let duplicate = !pinned && self.hosts.skippers.pins.contains(&pin);
+        if !pinned && !duplicate {
             self.note_row(&key);
         }
-        let focused = !self.hosts.background && !away;
+        let focused = !self.hosts.background && !away && !duplicate;
         let current = focused && self.current.as_deref() == Some(key.as_str());
         let ringed = focused && self.ringed(&key);
         let on_screen = focused && s.is_some_and(|s| self.on_screen(&s.id));
@@ -977,8 +979,11 @@ impl Workspace {
         };
         let face = SKIPPER_FACE;
         let row = div()
-            .id(SharedString::from(format!("sk:{pin:?}")))
+            .id(SharedString::from(format!("sk:{pinned}:{pin:?}")))
             .when(focused, |d| self.row_a11y(d, &key, Self::row_label(&name, &latest, &state.word), None))
+            .when(duplicate, |d| {
+                d.role(gpui::Role::Button).aria_label(Self::row_label(&name, &latest, &state.word))
+            })
             .h(px(SKIPPER_HEIGHT))
             .flex_none()
             .flex()
@@ -988,7 +993,7 @@ impl Workspace {
             .pr(px(16.))
             .cursor_pointer();
         let row = self.crew_highlight(row, who, s, current, waiting, on_screen, ringed);
-        let picked = !pinned && self.hosts.skippers.groups.picked(&pin);
+        let picked = self.hosts.skippers.groups.picked(&pin);
         let row = row.when(picked, |d| d.bg(rgba_of(t.working, 0.16)));
         let life = if offline { Life::Asleep } else { Life::of_session(s.map(|s| s.state)) };
         let mut spec = self.face_spec(scope, face, life);
@@ -1001,11 +1006,11 @@ impl Workspace {
         let row = row.when(offline, |d| d.opacity(0.45));
         let row = self.skipper_gesture(row, &pin, pinned, &name, cx);
         let watch_target = (!offline && !away).then(|| {
-            (pin.0.clone(), pin.1.clone(), format!("watch-sk:{pin:?}"))
+            (pin.0.clone(), pin.1.clone(), format!("watch-sk:{pinned}:{pin:?}"))
         });
         self.selection_cursor(row, current)
             .child(div().size(px(face)).flex_none().relative().child(motion::picture(spec, face)))
-            .when(self.hosts.skippers.numbers && scope.is_some() && number <= 9, |d| {
+            .when(self.hosts.skippers.numbers && (1..=9).contains(&number) && scope.is_some(), |d| {
                 d.child(div().absolute().left(px(CREW_INSET + face - 14.)).bottom(px(14.)).min_w(px(16.)).px(px(3.))
                     .border_1().border_color(rgb(t.rule_strong)).bg(rgb(t.bg_raised))
                     .font_family("JetBrains Mono").text_size(px(11.)).line_height(px(14.)).text_color(rgb(t.text))
@@ -1051,7 +1056,7 @@ impl Workspace {
                 cx,
             ))
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
-                if pinned || !this.skipper_pick(&pin, e.modifiers()) {
+                if !this.skipper_pick(&pin, e.modifiers()) {
                     this.open_skipper_row(&pin, cx);
                 }
                 window.focus(&this.focus, cx);
