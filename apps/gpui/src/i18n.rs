@@ -462,29 +462,6 @@ fn gpui_message(key: &str) -> Option<&'static str> {
             "No hay una versión posterior a Skiff {version}.",
             "没有比 Skiff {version} 更新的版本。",
         ),
-        "gpui.offer" => local(
-            "Download and verify the Skiff {package} file? Sessions keep running.",
-            "¿Descargar y verificar el archivo {package} de Skiff? Las sesiones siguen en ejecución.",
-            "下载并验证 Skiff 的 {package} 文件？会话将继续运行。",
-        ),
-        "gpui.download" => local("Download", "Descargar", "下载"),
-        "gpui.verifying" => local(
-            "Skiff checks the file before saving it to Downloads.",
-            "Skiff verifica el archivo antes de guardarlo en Descargas.",
-            "Skiff 验证文件后将其保存到下载文件夹。",
-        ),
-        "gpui.install" => local("Install update", "Instalar actualización", "安装更新"),
-        "gpui.authorize" => local(
-            "The system asks for permission to install the update.",
-            "El sistema pide permiso para instalar la actualización.",
-            "系统会请求安装更新的权限。",
-        ),
-        "gpui.installing" => local("Installing update…", "Instalando actualización…", "正在安装更新…"),
-        "gpui.cancelled" => local(
-            "Installation canceled.",
-            "Instalación cancelada.",
-            "已取消安装。",
-        ),
         "gpui.authFailed" => local(
             "The system did not authorize the update. Try again or install the package manually.",
             "El sistema no autorizó la actualización. Reintenta o instala el paquete manualmente.",
@@ -495,7 +472,6 @@ fn gpui_message(key: &str) -> Option<&'static str> {
             "Falló la instalación. Reintenta o abre la carpeta de descarga para instalar el paquete manualmente.",
             "安装失败。请重试或打开下载文件夹手动安装软件包。",
         ),
-        "gpui.showPackage" => local("Show in folder", "Ver en carpeta", "在文件夹中显示"),
         "gpui.invalidPackage" => local(
             "Skiff could not verify the package. Download the update again.",
             "Skiff no pudo verificar el paquete. Descarga la actualización de nuevo.",
@@ -512,13 +488,7 @@ fn gpui_message(key: &str) -> Option<&'static str> {
             "Skiff {version} instalado",
             "已安装 Skiff {version}",
         ),
-        "gpui.restartBody" => local(
-            "Restart Skiff to use the update. Sessions keep running.",
-            "Reinicia Skiff para usar la actualización. Las sesiones siguen en ejecución.",
-            "重启 Skiff 以使用新版本。会话将继续运行。",
-        ),
         "gpui.restartApp" => local("Restart Skiff", "Reiniciar Skiff", "重启 Skiff"),
-        "gpui.restarting" => local("Restarting Skiff…", "Reiniciando Skiff…", "正在重启 Skiff…"),
         "gpui.restartFailed" => local(
             "Skiff could not restart. Try again or close and reopen Skiff.",
             "Skiff no pudo reiniciarse. Reintenta o cierra y vuelve a abrir Skiff.",

@@ -153,40 +153,85 @@ impl Workspace {
         )
     }
 
+    /// The update dialog: one title, one line, the link, and the two buttons
+    /// in the confirm dialog's sizes. Progress and failure details show in it.
     #[cfg(target_os = "linux")]
     pub(super) fn update_panel(&self, cx: &Context<Self>) -> AnyElement {
         let t = self.tokens;
         let panel = self.updater.panel();
-        let button = |id: &'static str, label: &'static str, choice| {
-            self.std_btn(id)
-                .accessibility_label(label)
-                .border_1()
-                .border_color(rgb(if self.updater.selected == choice {
-                    t.text
-                } else {
-                    t.rule_strong
-                }))
-                .h(px(32.))
-                .px(px(12.))
-                .child(label)
-                .on_click(cx.listener(move |this, _, _, cx| this.update_action(choice, cx)))
+        // The ring shows after keyboard use, as on the confirm dialog.
+        let ring = |choice| {
+            if self.kbd && self.updater.selected == choice {
+                rgb(t.text_3)
+            } else {
+                gpui::transparent_black().into()
+            }
         };
+        let press = |choice| cx.listener(move |this, _, _, cx| this.update_action(choice, cx));
+        let foot = |button: Button, label: &'static str, choice| {
+            button
+                .accessibility_label(label)
+                .flex_1()
+                .min_w_0()
+                .h(px(32.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .border_1()
+                .border_color(ring(choice))
+                .child(label)
+                .on_click(press(choice))
+        };
+        let link = |id: &'static str, label: &'static str, choice| {
+            Button::new(id)
+                .accessibility_label(label)
+                .focusable(false)
+                .flex_none()
+                .cursor_pointer()
+                .rounded(px(4.))
+                .border_1()
+                .border_color(ring(choice))
+                .text_color(rgb(t.text))
+                .underline()
+                .child(label)
+                .on_click(press(choice))
+        };
+        let notes = panel
+            .notes
+            .is_some()
+            .then(|| link("update-notes", tr("update.whatsNew"), Choice::Notes));
+        let progress = panel.progress.map(|(word, percent)| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .pt(px(4.))
+                .child(self.progress_bar("update-progress", word.into(), percent, t.working))
+                .child(div().text_size(px(12.)).child(word))
+        });
+        let details = (!panel.details.is_empty()).then(|| {
+            let word = if self.updater.details {
+                "update.hideDetails"
+            } else {
+                "update.showDetails"
+            };
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(8.))
+                .child(link("update-details", tr(word), Choice::Details))
+                .children(self.updater.details.then(|| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .text_size(px(12.))
+                        .children(panel.details.iter().cloned())
+                }))
+        });
         let action = panel
             .action
-            .map(|label| button("update-action", label, Choice::Primary));
-        let manual = self
-            .updater
-            .manual()
-            .then(|| button("update-manual", tr("gpui.showPackage"), Choice::Folder));
-        let close = Button::new("update-x")
-            .accessibility_label(tr("update.close"))
-            .focusable(false)
-            .cursor_pointer()
-            .hover(|s| s.bg(t.btn_fill()))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.close_info();
-                cx.notify();
-            }));
+            .map(|label| foot(self.main_btn("update-action"), label, Choice::Primary));
         div()
             .w(px(420.))
             .max_w_full()
@@ -205,45 +250,46 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .h(px(56.))
-                    .pl(px(20.))
-                    .gap(px(12.))
+                    .px(px(20.))
                     .border_b_1()
                     .border_color(rgb(t.rule))
-                    .child(
-                        div()
-                            .flex_1()
-                            .font_weight(FontWeight::BOLD)
-                            .text_size(px(16.))
-                            .child(panel.title),
-                    )
-                    .child(
-                        div()
-                            .text_color(rgb(t.text_3))
-                            .font_family("JetBrains Mono")
-                            .text_size(px(12.))
-                            .child(env!("CARGO_PKG_VERSION")),
-                    )
-                    .child(close.h_full().w(px(56.)).text_size(px(18.)).child("×")),
+                    .font_weight(FontWeight::BOLD)
+                    .text_size(px(16.))
+                    .text_color(rgb(if panel.failed { t.error_text } else { t.text }))
+                    .child(div().flex_1().min_w_0().truncate().child(panel.title)),
+            )
+            .children(
+                (!panel.line.is_empty()
+                    || notes.is_some()
+                    || progress.is_some()
+                    || details.is_some())
+                .then(|| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap(px(8.))
+                        .px(px(20.))
+                        .py(px(16.))
+                        .border_b_1()
+                        .border_color(rgb(t.rule))
+                        .line_height(px(21.))
+                        .text_color(rgb(t.text_2))
+                        .children((!panel.line.is_empty()).then_some(panel.line))
+                        .children(notes)
+                        .children(progress.map(|progress| progress.w_full()))
+                        .children(details)
+                }),
             )
             .child(
                 div()
-                    .px(px(20.))
-                    .py(px(16.))
-                    .text_color(rgb(t.text_2))
-                    .child(panel.body),
-            )
-            .child(
-                div()
+                    .h(px(56.))
                     .flex()
-                    .justify_end()
-                    .flex_wrap()
+                    .items_center()
                     .gap(px(8.))
-                    .p(px(16.))
-                    .border_t_1()
-                    .border_color(rgb(t.rule))
-                    .child(button("update-close", tr("update.close"), Choice::Close))
-                    .children(action)
-                    .children(manual),
+                    .px(px(20.))
+                    .child(foot(self.std_btn("update-close"), panel.close, Choice::Close))
+                    .children(action),
             )
             .into_any_element()
     }

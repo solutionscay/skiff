@@ -68,7 +68,8 @@ pub(super) struct Offer {
     sha256: [u8; 32],
 }
 
-fn get(url: &str, seconds: u64) -> Result<impl Read> {
+/// The body and its length, when the server gives one.
+fn get(url: &str, seconds: u64) -> Result<(impl Read, Option<u64>)> {
     let agent = ureq::AgentBuilder::new()
         .try_proxy_from_env(false)
         .https_only(true)
@@ -94,12 +95,15 @@ fn get(url: &str, seconds: u64) -> Result<impl Read> {
         response = agent.get(location.as_str()).call()?;
     }
     ensure!(response.status() == 200);
-    Ok(response.into_reader())
+    let length = response
+        .header("Content-Length")
+        .and_then(|length| length.parse().ok());
+    Ok((response.into_reader(), length))
 }
 
 fn small(url: &str, limit: u64) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    get(url, 20)?.take(limit + 1).read_to_end(&mut bytes)?;
+    get(url, 20)?.0.take(limit + 1).read_to_end(&mut bytes)?;
     ensure!(bytes.len() as u64 <= limit);
     Ok(bytes)
 }
@@ -153,7 +157,25 @@ fn verified_offer(key: &[u8], bytes: &[u8], sig: &[u8], package: Package) -> Res
 }
 
 impl Offer {
-    fn verify(&self, mut source: impl Read, mut dest: impl Write) -> Result<()> {
+    /// The release notes of this version on GitHub.
+    pub fn notes_url(&self) -> String {
+        format!(
+            "https://github.com/solutionscay/skiff/releases/tag/gpui-v{}",
+            self.version
+        )
+    }
+
+    fn verify(&self, source: impl Read, dest: impl Write) -> Result<()> {
+        self.copy_verified(source, dest, |_| {})
+    }
+
+    /// `seen` gets the byte count after each block.
+    fn copy_verified(
+        &self,
+        mut source: impl Read,
+        mut dest: impl Write,
+        mut seen: impl FnMut(u64),
+    ) -> Result<()> {
         let mut hash = digest::Context::new(&digest::SHA256);
         let mut buffer = [0; 65536];
         let mut total = 0;
@@ -166,6 +188,7 @@ impl Offer {
             ensure!(total <= MAX_PACKAGE);
             hash.update(&buffer[..n]);
             dest.write_all(&buffer[..n])?;
+            seen(total);
         }
         ensure!(total > 0 && hash.finish().as_ref() == self.sha256);
         Ok(())
@@ -197,14 +220,15 @@ impl Offer {
         {
             return Ok(path);
         }
-        let path = self.download()?;
+        let path = self.download(|_, _| {})?;
         if let Some(name) = path.to_str() {
             crate::store::set(LAST, Some(name));
         }
         Ok(path)
     }
 
-    pub fn download(&self) -> Result<PathBuf> {
+    /// `seen` gets the bytes so far and the length, when the server gives one.
+    pub fn download(&self, mut seen: impl FnMut(u64, Option<u64>)) -> Result<PathBuf> {
         let downloads = dirs::download_dir()
             .or_else(|| dirs::home_dir().map(|h| h.join("Downloads")))
             .ok_or_else(|| anyhow::anyhow!("Downloads"))?;
@@ -214,7 +238,8 @@ impl Offer {
             .permissions(Permissions::from_mode(0o700))
             .tempdir_in(downloads)?;
         let mut file = tempfile::NamedTempFile::new_in(folder.path())?;
-        self.verify(get(&self.url, 300)?, &mut file)?;
+        let (body, length) = get(&self.url, 300)?;
+        self.copy_verified(body, &mut file, |done| seen(done, length))?;
         file.as_file().sync_all()?;
         let path = folder.path().join(&self.name);
         file.persist_noclobber(&path)?;

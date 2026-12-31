@@ -1,7 +1,14 @@
 //! GPUI updates belong to the local window, independent of the active Host.
 mod linux;
 
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicU8, AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 
 use gpui::{AppContext, Context};
 
@@ -52,6 +59,8 @@ pub(crate) fn schedule(cx: &mut Context<Workspace>) {
 pub(crate) struct Updater {
     state: State,
     pub selected: Choice,
+    /// The failure dialog shows its details.
+    pub details: bool,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -59,7 +68,53 @@ pub(crate) enum Choice {
     #[default]
     Close,
     Primary,
-    Folder,
+    Notes,
+    Details,
+}
+
+/// What a running update tells the dialog.
+#[derive(Default)]
+struct Run {
+    phase: AtomicU8,
+    done: AtomicU64,
+    total: AtomicU64,
+}
+
+const INSTALLING: u8 = 1;
+const RESTARTING: u8 = 2;
+
+impl Run {
+    fn word(&self) -> &'static str {
+        match self.phase.load(Ordering::Relaxed) {
+            INSTALLING => "update.installing",
+            RESTARTING => "update.restarting",
+            _ => "update.downloading",
+        }
+    }
+
+    /// The download has most of the bar. The two short steps share the rest.
+    fn percent(&self) -> f32 {
+        match self.phase.load(Ordering::Relaxed) {
+            INSTALLING => 90.,
+            RESTARTING => 100.,
+            _ => {
+                let total = self.total.load(Ordering::Relaxed);
+                if total == 0 {
+                    return 0.;
+                }
+                self.done.load(Ordering::Relaxed) as f32 / total as f32 * 80.
+            }
+        }
+    }
+}
+
+/// One failure line. `detail` and the file are behind Show details.
+struct Fault {
+    line: &'static str,
+    detail: &'static str,
+    /// Retry continues this update. Without it, Retry checks again.
+    offer: Option<Offer>,
+    path: Option<PathBuf>,
 }
 
 #[derive(Default)]
@@ -72,22 +127,31 @@ enum State {
     },
     Current,
     Available(Offer),
-    Downloading(String),
+    /// The automatic download of a scheduled check.
+    Downloading(Offer),
     Ready(Offer, PathBuf),
-    Installing,
-    InstallStopped(Offer, PathBuf, &'static str),
-    Installed(Offer, bool),
-    Restarting,
+    Updating(Offer, Arc<Run>),
+    /// The update is installed and Skiff did not restart.
+    Installed(Offer),
+    Restarting(Offer),
     Quit,
-    Opening,
-    Failed(&'static str),
+    Opening(Offer),
+    Failed(Fault),
 }
 
 pub(crate) struct Panel {
     pub tag: &'static str,
     pub title: String,
-    pub body: String,
+    pub line: String,
+    pub failed: bool,
+    /// The release notes address.
+    pub notes: Option<String>,
+    /// The status word and the percent of the bar.
+    pub progress: Option<(&'static str, f32)>,
+    /// The lines under Show details.
+    pub details: Vec<String>,
     pub action: Option<&'static str>,
+    pub close: &'static str,
 }
 
 impl Updater {
@@ -97,20 +161,18 @@ impl Updater {
     }
 
     pub fn badge(&self) -> Option<&'static str> {
-        match self.state {
+        match &self.state {
             State::Checking { automatic: false } => Some(tr("update.tagChecking")),
-            State::Available(_) | State::Ready(..) | State::InstallStopped(..) => {
-                Some(tr("daemon.badgeUpdate"))
-            }
-            State::Installing => Some(tr("gpui.installing")),
-            State::Installed(..) => Some(tr("gpui.updateInstalled")),
-            State::Restarting => Some(tr("gpui.restarting")),
+            State::Available(_) | State::Ready(..) => Some(tr("daemon.badgeUpdate")),
+            State::Updating(_, run) => Some(tr(run.word())),
+            State::Installed(_) => Some(tr("gpui.updateInstalled")),
+            State::Restarting(_) => Some(tr("update.restarting")),
             _ => None,
         }
     }
 
     pub fn dismiss(&mut self) {
-        if !self.busy() && !matches!(self.state, State::Installed(..)) {
+        if !self.busy() && !matches!(self.state, State::Installed(_)) {
             *self = Self::default();
         }
     }
@@ -120,132 +182,196 @@ impl Updater {
             self.state,
             State::Checking { .. }
                 | State::Downloading(_)
-                | State::Opening
-                | State::Installing
-                | State::Restarting
+                | State::Opening(_)
+                | State::Updating(..)
+                | State::Restarting(_)
         )
     }
 
-    pub fn manual(&self) -> bool {
-        matches!(self.state, State::InstallStopped(..))
+    /// The stops of the dialog, in Tab order.
+    fn stops(&self) -> Vec<Choice> {
+        let panel = self.panel();
+        let mut stops = Vec::new();
+        if panel.notes.is_some() {
+            stops.push(Choice::Notes);
+        }
+        if !panel.details.is_empty() {
+            stops.push(Choice::Details);
+        }
+        stops.push(Choice::Close);
+        if panel.action.is_some() {
+            stops.push(Choice::Primary);
+        }
+        stops
     }
 
     pub fn tab(&mut self, back: bool) {
-        use Choice::{Close, Folder, Primary};
-        self.selected = match (self.selected, back) {
-            (Close, true) if self.manual() => Folder,
-            (Close, _) if self.panel().action.is_some() => Primary,
-            (Primary, false) if self.manual() => Folder,
-            (Folder, true) => Primary,
-            _ => Close,
+        let stops = self.stops();
+        let at = stops.iter().position(|stop| *stop == self.selected);
+        let step = if back { stops.len() - 1 } else { 1 };
+        self.selected = stops[at.map_or(0, |at| (at + step) % stops.len())];
+    }
+
+    /// The keys start on the action, or on the one button.
+    fn settle(&mut self) {
+        self.selected = if self.panel().action.is_some() {
+            Choice::Primary
+        } else {
+            Choice::Close
         };
     }
 
     pub fn panel(&self) -> Panel {
         let versioned = |key, version: &str| fill(tr(key), &[("version", version)]);
         let current = env!("CARGO_PKG_VERSION");
-        let (tag, title, body, action) = match &self.state {
-            State::Off(reason) => (
-                "update.tagOff",
-                tr("update.offTitle").into(),
-                tr(reason).into(),
-                None,
-            ),
-            State::Checking { .. } => (
-                "update.tagChecking",
-                tr("update.checkingTitle").into(),
-                versioned("update.checkingBody", current),
-                None,
-            ),
-            State::Current => (
-                "update.tagLatest",
-                tr("update.latestTitle").into(),
-                versioned("gpui.noNewer", current),
-                None,
-            ),
-            State::Available(offer) => (
-                "update.tagUpdate",
-                versioned("update.title", &offer.version.to_string()),
-                fill(tr("gpui.offer"), &[("package", offer.package.extension())]),
-                Some("gpui.download"),
-            ),
-            State::Downloading(version) => (
-                "update.tagUpdate",
-                versioned("update.downloadingTitle", version),
-                tr("gpui.verifying").into(),
-                None,
-            ),
-            State::Ready(offer, path) => {
-                let (body, action) = match offer.package {
-                    Package::Deb | Package::Rpm => (tr("gpui.authorize").into(), "gpui.install"),
-                    Package::AppImage | Package::Archive => {
-                        let key = if offer.package == Package::AppImage {
-                            "gpui.runImage"
-                        } else {
-                            "gpui.extractArchive"
-                        };
-                        (
-                            fill(tr(key), &[("path", &path.display().to_string())]),
-                            "menu.showInFileManager",
-                        )
-                    }
-                };
-                (
-                    "update.tagUpdate",
-                    versioned("update.readyTitle", &offer.version.to_string()),
-                    body,
-                    Some(action),
-                )
-            }
-            State::Installing => (
-                "update.tagUpdate",
-                tr("gpui.installing").into(),
-                tr("gpui.authorize").into(),
-                None,
-            ),
-            State::InstallStopped(offer, _, reason) => (
-                "update.tagUpdate",
-                versioned("update.readyTitle", &offer.version.to_string()),
-                tr(reason).into(),
-                Some("gpui.install"),
-            ),
-            State::Installed(offer, failed) => (
-                "update.tagUpdate",
-                versioned("gpui.installed", &offer.version.to_string()),
-                tr(if *failed {
-                    "gpui.restartFailed"
-                } else {
-                    "gpui.restartBody"
-                })
-                .into(),
-                Some("gpui.restartApp"),
-            ),
-            State::Restarting => (
-                "update.tagUpdate",
-                tr("gpui.restarting").into(),
-                String::new(),
-                None,
-            ),
-            State::Opening => (
-                "update.tagUpdate",
-                tr("gpui.opening").into(),
-                String::new(),
-                None,
-            ),
-            State::Failed(reason) => (
-                "update.failed",
-                tr("update.failed").into(),
-                tr(reason).into(),
-                Some("update.retry"),
-            ),
-            State::Idle | State::Quit => unreachable!(),
+        let mut panel = Panel {
+            tag: "update.tagUpdate",
+            title: String::new(),
+            line: String::new(),
+            failed: false,
+            notes: None,
+            progress: None,
+            details: Vec::new(),
+            action: None,
+            close: "update.close",
         };
-        Panel {
-            tag: tr(tag),
-            title,
-            body,
-            action: action.map(tr),
+        // Each state with an offer has the same title, line and link.
+        let offered = |panel: &mut Panel, offer: &Offer| {
+            panel.title = versioned("update.availableTitle", &offer.version.to_string());
+            panel.line = versioned("update.youHave", current);
+            panel.notes = Some(offer.notes_url());
+            panel.close = "update.later";
+        };
+        match &self.state {
+            State::Off(reason) => {
+                panel.tag = "update.tagOff";
+                panel.title = tr("update.offTitle").into();
+                panel.line = tr(reason).into();
+            }
+            State::Checking { .. } => {
+                panel.tag = "update.tagChecking";
+                panel.title = tr("update.checkingTitle").into();
+            }
+            State::Current => {
+                panel.tag = "update.tagLatest";
+                panel.title = tr("update.latestTitle").into();
+                panel.line = versioned("gpui.noNewer", current);
+            }
+            State::Available(offer) => {
+                offered(&mut panel, offer);
+                panel.action = Some("update.action");
+            }
+            State::Ready(offer, _) if offer.package.native() => {
+                offered(&mut panel, offer);
+                panel.action = Some("update.action");
+            }
+            // Skiff cannot replace an AppImage or an archive. The person does.
+            State::Ready(offer, path) => {
+                let key = if offer.package == Package::AppImage {
+                    "gpui.runImage"
+                } else {
+                    "gpui.extractArchive"
+                };
+                offered(&mut panel, offer);
+                panel.title = versioned("update.readyTitle", &offer.version.to_string());
+                panel.line = fill(tr(key), &[("path", &path.display().to_string())]);
+                panel.action = Some("menu.showInFileManager");
+            }
+            State::Downloading(offer) => {
+                offered(&mut panel, offer);
+                panel.progress = Some(("update.downloading", 0.));
+                panel.close = "update.hide";
+            }
+            State::Updating(offer, run) => {
+                offered(&mut panel, offer);
+                panel.progress = Some((run.word(), run.percent()));
+                panel.close = "update.hide";
+            }
+            State::Restarting(offer) => {
+                offered(&mut panel, offer);
+                panel.progress = Some(("update.restarting", 100.));
+                panel.close = "update.hide";
+            }
+            State::Opening(offer) => {
+                offered(&mut panel, offer);
+                panel.title = versioned("update.readyTitle", &offer.version.to_string());
+                panel.line = tr("gpui.opening").into();
+                panel.close = "update.hide";
+            }
+            State::Installed(offer) => {
+                panel.title = versioned("gpui.installed", &offer.version.to_string());
+                panel.line = tr("gpui.restartFailed").into();
+                panel.action = Some("gpui.restartApp");
+            }
+            State::Failed(fault) => {
+                panel.tag = "update.failed";
+                panel.failed = true;
+                panel.title = tr(fault.line).into();
+                panel.details.push(tr(fault.detail).into());
+                panel
+                    .details
+                    .extend(fault.path.as_ref().map(|path| path.display().to_string()));
+                panel.action = Some("update.retry");
+            }
+            State::Idle | State::Quit => unreachable!(),
         }
+        panel.tag = tr(panel.tag);
+        panel.action = panel.action.map(tr);
+        panel.close = tr(panel.close);
+        if let Some((word, _)) = &mut panel.progress {
+            *word = tr(word);
+        }
+        panel
+    }
+}
+
+/// Download, install and restart, with no question between the steps.
+/// A canceled system prompt returns to the offer.
+fn run_update(offer: Offer, path: Option<PathBuf>, run: &Run, test_socket: bool) -> State {
+    let fault = |line, detail, offer: Option<Offer>, path: Option<PathBuf>| {
+        State::Failed(Fault {
+            line,
+            detail,
+            offer,
+            path,
+        })
+    };
+    let path = match path {
+        Some(path) => path,
+        None => {
+            let seen = |done, total: Option<u64>| {
+                run.done.store(done, Ordering::Relaxed);
+                run.total.store(total.unwrap_or(0), Ordering::Relaxed);
+            };
+            match offer.download(seen) {
+                Ok(path) => path,
+                Err(_) => {
+                    return fault("update.failDownload", "gpui.downloadFailed", Some(offer), None);
+                }
+            }
+        }
+    };
+    if !offer.package.native() {
+        return State::Ready(offer, path);
+    }
+    run.phase.store(INSTALLING, Ordering::Relaxed);
+    let install = "update.failInstall";
+    match offer.install(&path) {
+        Install::Installed => {}
+        Install::Cancelled => return State::Ready(offer, path),
+        Install::Authorization => {
+            return fault(install, "gpui.authFailed", Some(offer), Some(path));
+        }
+        Install::Failed => return fault(install, "gpui.installFailed", Some(offer), Some(path)),
+        // Retry downloads the file again.
+        Install::Invalid => return fault(install, "gpui.invalidPackage", Some(offer), None),
+        Install::Unconfirmed => return fault(install, "gpui.unconfirmed", None, None),
+    }
+    run.phase.store(RESTARTING, Ordering::Relaxed);
+    if offer.restart(test_socket).is_ok() {
+        State::Quit
+    } else {
+        State::Installed(offer)
     }
 }
 
@@ -273,7 +399,7 @@ impl Workspace {
     fn scheduled_check(&mut self, cx: &mut Context<Self>) {
         if !matches!(preferences(), (true, true, _))
             || self.info == Some(Info::Updates)
-            || matches!(self.updater.state, State::Installed(..))
+            || matches!(self.updater.state, State::Installed(_))
             || self.updater.busy()
         {
             return;
@@ -289,14 +415,11 @@ impl Workspace {
         }
         let shown = self.info == Some(Info::Updates);
         let keep = self.updater.busy()
-            || matches!(self.updater.state, State::Installed(..))
+            || matches!(self.updater.state, State::Installed(_))
             || (!shown
                 && matches!(
                     self.updater.state,
-                    State::Available(_)
-                        | State::Ready(..)
-                        | State::InstallStopped(..)
-                        | State::Failed(_)
+                    State::Available(_) | State::Ready(..) | State::Failed(_)
                 ));
         if keep {
             self.show_update();
@@ -314,10 +437,7 @@ impl Workspace {
     /// Open the dialog on the current state. An offer has the keys on its action.
     fn show_update(&mut self) {
         self.open_info(Info::Updates);
-        self.updater.selected = match self.updater.state {
-            State::Available(_) | State::Ready(..) | State::InstallStopped(..) => Choice::Primary,
-            _ => Choice::Close,
-        };
+        self.updater.settle();
     }
 
     fn begin_check(&mut self, automatic: bool, cx: &mut Context<Self>) {
@@ -333,7 +453,12 @@ impl Workspace {
                 match linux::check(key, package) {
                     Ok(Some(offer)) => State::Available(offer),
                     Ok(None) => State::Current,
-                    Err(_) => State::Failed("gpui.checkFailed"),
+                    Err(_) => State::Failed(Fault {
+                        line: "update.failCheck",
+                        detail: "gpui.checkFailed",
+                        offer: None,
+                        path: None,
+                    }),
                 }
             });
         } else {
@@ -342,74 +467,101 @@ impl Workspace {
     }
 
     pub(crate) fn update_action(&mut self, choice: Choice, cx: &mut Context<Self>) {
-        if choice == Choice::Close {
-            self.close_info();
-            cx.notify();
-            return;
-        }
-        let manual = choice == Choice::Folder;
-        if manual && !self.updater.manual() {
-            return;
-        }
-        match &self.updater.state {
-            State::Available(offer) => self.download_update(offer.clone(), false, cx),
-            State::Installed(offer, _) => {
-                let offer = offer.clone();
-                let test_socket = self.mode == crate::launch::Mode::Test;
-                self.update_job(State::Restarting, cx, move || {
-                    if offer.restart(test_socket).is_ok() {
-                        State::Quit
-                    } else {
-                        State::Installed(offer, true)
-                    }
-                });
+        cx.notify();
+        match choice {
+            Choice::Close => return self.close_info(),
+            Choice::Details => {
+                self.updater.details = !self.updater.details;
+                return;
             }
-            State::Ready(offer, path) | State::InstallStopped(offer, path, _)
-                if offer.package.native() && !manual =>
-            {
-                let (offer, path) = (offer.clone(), path.clone());
-                self.update_job(State::Installing, cx, move || match offer.install(&path) {
-                    Install::Installed => State::Installed(offer, false),
-                    Install::Cancelled => State::InstallStopped(offer, path, "gpui.cancelled"),
-                    Install::Authorization => State::InstallStopped(offer, path, "gpui.authFailed"),
-                    Install::Failed => State::InstallStopped(offer, path, "gpui.installFailed"),
-                    Install::Invalid => State::Failed("gpui.invalidPackage"),
-                    Install::Unconfirmed => State::Failed("gpui.unconfirmed"),
-                });
+            Choice::Notes => {
+                if !cfg!(debug_assertions)
+                    && let Some(url) = self.updater.panel().notes
+                {
+                    cx.background_spawn(async move {
+                        let _ = skiff_core::open::open_url(&url);
+                    })
+                    .detach();
+                }
+                return;
             }
-            State::Ready(offer, path) | State::InstallStopped(offer, path, _) => {
-                let (offer, path) = (offer.clone(), path.clone());
-                self.update_job(State::Opening, cx, move || {
-                    if offer.open(&path).is_ok() {
+            Choice::Primary => {}
+        }
+        match std::mem::take(&mut self.updater.state) {
+            State::Available(offer) => self.start_update(offer, None, cx),
+            State::Ready(offer, path) if offer.package.native() => {
+                self.start_update(offer, Some(path), cx);
+            }
+            State::Ready(offer, path) => {
+                let job = offer.clone();
+                self.update_job(State::Opening(offer), cx, move || {
+                    if job.open(&path).is_ok() {
                         State::Idle
                     } else {
-                        State::Failed("gpui.openFailed")
+                        State::Failed(Fault {
+                            line: "update.failOpen",
+                            detail: "gpui.openFailed",
+                            offer: None,
+                            path: Some(path),
+                        })
                     }
                 });
             }
+            State::Installed(offer) => {
+                let job = offer.clone();
+                let test_socket = self.mode == crate::launch::Mode::Test;
+                self.update_job(State::Restarting(offer), cx, move || {
+                    if job.restart(test_socket).is_ok() {
+                        State::Quit
+                    } else {
+                        State::Installed(job)
+                    }
+                });
+            }
+            State::Failed(Fault {
+                offer: Some(offer),
+                path,
+                ..
+            }) => self.start_update(offer, path, cx),
             State::Failed(_) => self.check_for_updates(cx),
-            _ => {}
+            state => self.updater.state = state,
         }
-        cx.notify();
     }
 
-    fn download_update(&mut self, offer: Offer, automatic: bool, cx: &mut Context<Self>) {
-        self.update_job(
-            State::Downloading(offer.version.to_string()),
-            cx,
-            move || {
-                let result = if automatic {
-                    offer.automatic_download()
-                } else {
-                    offer.download()
-                };
-                match result {
-                    Ok(path) => State::Ready(offer, path),
-                    Err(_) if automatic => State::Available(offer),
-                    Err(_) => State::Failed("gpui.downloadFailed"),
+    /// One press runs the whole update. The dialog shows its progress.
+    fn start_update(&mut self, offer: Offer, path: Option<PathBuf>, cx: &mut Context<Self>) {
+        let run = Arc::new(Run::default());
+        let test_socket = self.mode == crate::launch::Mode::Test;
+        let (job, shared) = (offer.clone(), run.clone());
+        self.update_job(State::Updating(offer, run), cx, move || {
+            run_update(job, path, &shared, test_socket)
+        });
+        // The worker moves the bar. The window draws it while the update runs.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(120))
+                    .await;
+                let running = this.update(cx, |this, cx| {
+                    cx.notify();
+                    matches!(this.updater.state, State::Updating(..))
+                });
+                if !running.unwrap_or(false) {
+                    break;
                 }
-            },
-        );
+            }
+        })
+        .detach();
+    }
+
+    fn download_update(&mut self, offer: Offer, cx: &mut Context<Self>) {
+        let job = offer.clone();
+        self.update_job(State::Downloading(offer), cx, move || {
+            match job.automatic_download() {
+                Ok(path) => State::Ready(job, path),
+                Err(_) => State::Available(job),
+            }
+        });
     }
 
     fn update_job(
@@ -420,6 +572,7 @@ impl Workspace {
     ) {
         self.updater.state = state;
         self.updater.selected = Choice::Close;
+        self.updater.details = false;
         let task = cx.background_spawn(async move { work() });
         cx.spawn(async move |this, cx| {
             let state = task.await;
@@ -432,7 +585,7 @@ impl Workspace {
                         && downloads
                         && let State::Available(offer) = state
                     {
-                        this.download_update(offer, true, cx);
+                        this.download_update(offer, cx);
                         cx.notify();
                         return;
                     }
@@ -452,6 +605,10 @@ impl Workspace {
                 this.updater.state = state;
                 if asked {
                     this.show_update();
+                } else if this.info == Some(Info::Updates)
+                    && !matches!(this.updater.state, State::Idle)
+                {
+                    this.updater.settle();
                 }
                 if matches!(this.updater.state, State::Idle) && this.info == Some(Info::Updates) {
                     this.close_info();
