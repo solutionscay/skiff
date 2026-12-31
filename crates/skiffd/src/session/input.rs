@@ -1,6 +1,6 @@
 //! Input to a session: the writer thread, typed keys against terminal replies, paste and submit.
 
-use super::draft::Line;
+use super::draft::{reports_only, Line};
 use super::output::now_us;
 use super::{Front, Session, SessionPool, ECHO_MS, REPLY_WINDOW_MS};
 use crate::pty::Pty;
@@ -156,6 +156,9 @@ impl SessionPool {
         {
             return Ok(());
         }
+        if data.is_empty() {
+            return Ok(());
+        }
         let wrapped;
         let data = if paste && session.screen.lock().unwrap().screen.bracketed_paste() {
             wrapped = bracketed(data);
@@ -166,24 +169,26 @@ impl SessionPool {
         {
             // The info lock orders this write against a submit's check.
             let mut info = session.info.lock().unwrap();
-            // Focus and mouse reports are not keys: they cannot change the
-            // input box, so they must not refuse a send's Enter.
-            session.send(id, vec![Input::Bytes(data.to_vec())])?;
-            if typing(data) {
-                info.input_gen += 1;
-                let mut line = session.draft.lock().unwrap();
-                let now = now_ms();
-                *line = match origin {
-                    InputOrigin::Terminal => {
-                        info.last_person_input_at = Some(now);
-                        line.keys(data, paste)
-                    }
-                    InputOrigin::Program => line.program(data),
-                };
-                let changed = info.draft != line.draft();
-                info.draft = line.draft();
-                self.watch_input(&mut info, changed, now);
+            let mut line = session.draft.lock().unwrap();
+            // Reports cannot answer a bell or open an echo window. The
+            // same bytes inside a paste can be part of the person's text.
+            if !paste && !line.in_paste() && reports_only(data) {
+                return session.reply(data);
             }
+            session.send(id, vec![Input::Bytes(data.to_vec())])?;
+            info.input_gen += 1;
+            let now = now_ms();
+            *line = match origin {
+                InputOrigin::Terminal => {
+                    info.last_person_input_at = Some(now);
+                    line.keys(data, paste)
+                }
+                InputOrigin::Program if paste => *line,
+                InputOrigin::Program => line.program(data),
+            };
+            let changed = info.draft != line.draft();
+            info.draft = line.draft();
+            self.watch_input(&mut info, changed, now);
         }
         // Input answers a bell. An agent's prompt goes when the screen says so.
         if session.belled.swap(false, Ordering::Relaxed) {
@@ -241,7 +246,7 @@ impl SessionPool {
             return Ok(Some(Refusal::Input));
         }
         let mut line = session.draft.lock().unwrap();
-        let next = if enter { Line::EMPTY } else { line.program(&data) };
+        let next = if enter { Line::EMPTY } else if paste { *line } else { line.program(&data) };
         let mut items = vec![Input::Bytes(data)];
         if enter {
             items.extend([Input::Pause(ENTER_DELAY), Input::Bytes(b"\r".to_vec())]);
@@ -271,29 +276,6 @@ impl SessionPool {
         self.client_input(id, data, origin, true, None)
     }
 
-}
-
-/// `data` is keys a person typed: not only focus reports (`ESC [ I`,
-/// `ESC [ O`) or mouse reports (SGR `ESC [ < … M/m`, X10 `ESC [ M` and three
-/// bytes), which the terminal sends without a key.
-fn typing(data: &[u8]) -> bool {
-    let mut rest = data;
-    while !rest.is_empty() {
-        let len = if rest.starts_with(b"\x1b[I") || rest.starts_with(b"\x1b[O") {
-            3
-        } else if rest.starts_with(b"\x1b[<") {
-            match rest.iter().position(|&b| b == b'M' || b == b'm') {
-                Some(end) if rest[3..end].iter().all(|b| b.is_ascii_digit() || *b == b';') => end + 1,
-                _ => return true,
-            }
-        } else if rest.starts_with(b"\x1b[M") && rest.len() >= 6 {
-            6
-        } else {
-            return true;
-        };
-        rest = &rest[len..];
-    }
-    false
 }
 
 /// One item for the writer thread. A pause holds the input behind it, so a
@@ -578,6 +560,81 @@ mod tests {
         pool.write(&info.id, b"\r", Terminal).unwrap();
         pool.status_tick_at(&session, session.info().last_person_input_at.unwrap() + QUIET_MS);
         assert_eq!(updates(), [(Some(true), false), (Some(false), false)]);
+        pool.kill(&info.id).unwrap();
+    }
+
+    #[test]
+    fn terminal_controls_and_paste_boundaries() {
+        use skiff_core::protocol::InputOrigin::Terminal;
+        use skiff_core::session::{SessionSpec, SessionState};
+        let pool = SessionPool::new();
+        let info = pool.create(SessionSpec {
+            command: Some("/bin/sleep".into()),
+            args: vec!["30".into()],
+            ..Default::default()
+        }).unwrap();
+        let session = pool.get(&info.id).unwrap();
+        let key = |data: &[u8]| pool.write(&info.id, data, Terminal).unwrap();
+        let draft = || session.info().draft;
+        let reports = b"\x1b[I\x1b[<0;2;3M\x1b[<0;2;3m\x1b[<65;2;3M\x1b[M !!\x1b[O";
+        pool.on_output(&session, &info.id, b"\x07");
+        key(reports);
+        assert_eq!(session.info().state, SessionState::Waiting);
+        assert_eq!(session.info().input_gen, 0);
+        assert!(!draft());
+        key(b"x");
+        key(reports);
+        assert!(draft());
+        key(b"\x7f");
+        assert!(!draft());
+
+        for (name, data) in [
+            ("home", &b"\x01"[..]), ("end", b"\x05"), ("redraw", b"\x0c"),
+            ("insert", b"\x1b[2~"), ("empty paste", b"\x1b[200~\x1b[201~"),
+            ("release", b"\x1b[97;1:3u"), ("modifier", b"\x1b[57441;2:1u"),
+        ] {
+            key(data);
+            assert!(!draft(), "{name} created a draft");
+            key(b"\x03");
+            key(b"x");
+            key(data);
+            assert!(draft(), "{name} cleared a draft");
+            key(b"\x03");
+        }
+        key(b"x\x1b[13;1:3u");
+        assert!(draft(), "Enter release");
+        key(b"\x03");
+        pool.paste(&info.id, b"x\n", Terminal).unwrap();
+        assert!(draft(), "marked paste");
+        key(b"\x03");
+        key(b"\x1b[200~x");
+        key(b"\r");
+        assert!(draft(), "split paste");
+        key(b"\x1b[20");
+        key(b"1~");
+        assert!(draft());
+        key(b"\r");
+        assert!(!draft());
+        key(b"\x1b[200~");
+        key(b"\x1b[201~");
+        assert!(!draft(), "empty paste across writes");
+        key(b"\x1b[20");
+        key(b"0~x\r");
+        assert!(draft(), "split opening marker");
+        key(b"\x1b[201~\r");
+        assert!(!draft());
+        key(b"\x1b[200~");
+        key(reports);
+        key(b"\x1b[201~");
+        assert!(draft(), "report bytes inside a paste");
+        pool.paste(&info.id, b"\r", InputOrigin::Program).unwrap();
+        assert!(draft(), "a program paste cannot submit a draft");
+        let gen = session.info().input_gen;
+        assert_eq!(pool.submit_gated(&info.id, b"\r", false, false, gen, Gate::NoPrompt).unwrap(), Some(Refusal::Input));
+        assert_eq!(session.info().input_gen, gen);
+        key(b"\x03");
+        key(b"\x1b[57352u\x7f");
+        assert!(draft(), "history recall has no known length");
         pool.kill(&info.id).unwrap();
     }
 
