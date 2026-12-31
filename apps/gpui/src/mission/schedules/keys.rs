@@ -230,6 +230,24 @@ impl Workspace {
         true
     }
 
+    pub(crate) fn schedule_board_focus(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.mission.which != Which::Schedules || self.ledger.editor.page().is_some() {
+            return false;
+        }
+        let board = &self.mission.schedules;
+        let handle = if board.add && self.schedule_unavailable().is_none() {
+            &board.add_focus
+        } else {
+            &board.list_focus
+        };
+        window.focus(handle.get_or_init(|| cx.focus_handle()), cx);
+        true
+    }
+
+    pub(crate) fn take_sheet_stop(&mut self, stop: Stop) {
+        self.mission.schedules.sheet_stop = Some(stop);
+    }
+
     pub(in crate::mission) fn schedule_key(
         &mut self,
         key: &str,
@@ -241,6 +259,18 @@ impl Workspace {
         if self.ledger.editor.page().is_none() {
             if matches!(key, "menu" | "contextmenu") || key == "f10" && mods.shift {
                 return Some(self.schedule_command(C::Menu, window, cx));
+            }
+            if self.mission.schedules.add
+                && matches!(key, "enter" | "space")
+                && !mods.modified()
+                && self
+                    .mission
+                    .schedules
+                    .add_focus
+                    .get()
+                    .is_some_and(|h| h.is_focused(window))
+            {
+                return Some(false);
             }
             if !tab {
                 return None;
@@ -295,11 +325,7 @@ impl Workspace {
             self.mission.schedules.sheet_stop = None;
             return Some(self.input_key(key, mods, window, cx));
         }
-        if matches!(key, "enter" | "space")
-            && let Some(Stop::Control(i)) = self.mission.schedules.sheet_stop
-        {
-            self.press_series_control(i, cx);
-        }
-        Some(true)
+        // Base activates the focused button or group member on key release.
+        Some(!matches!(key, "enter" | "space"))
     }
 }

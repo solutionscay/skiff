@@ -6,7 +6,8 @@ use crate::{
     tree::rgba_of,
 };
 use gpui::{
-    AnyElement, Context, FontWeight, SharedString, Window, div, phi, prelude::*, px, rgb, svg,
+    AnyElement, Context, FontWeight, SharedString, Window, base::Button, div, phi, prelude::*, px,
+    rgb, svg,
 };
 
 impl Workspace {
@@ -139,38 +140,65 @@ impl Workspace {
         let menu_key = key.clone();
         let line = div()
             .id(SharedString::from(id.clone()))
+            .role(gpui::Role::ListBoxOption)
+            .aria_label(format!(
+                "{} · {} · {} · {}",
+                row.name, row.scope, state, row.detail
+            ))
+            .aria_selected(lit)
+            .when(lit, |d| d.aria_active_descendant())
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(8.))
             .h(px(if compact { 92. } else { 56. }))
-            .px(px(12.))
             .line_height(px(18.))
             .cursor_pointer()
             .bg(rgb(if row.waiting { t.waiting_bg } else { t.item }))
             .when(lit, |d| {
                 d.border_l_2()
                     .border_color(rgb(t.sel_bar))
-                    .pl(px(10.))
                     .when(!row.waiting, |d| d.bg(t.row_sel()))
             })
             .when(!lit && !row.waiting, |d| d.hover(|s| s.bg(t.hover())))
-            .child(content)
-            .when(action == Action::Edit, |d| {
-                d.child(
-                    svg()
-                        .path(icons::path("chevron"))
-                        .size(px(14.))
-                        .flex_none()
-                        .text_color(rgb(t.text_3))
-                        .with_transformation(gpui::Transformation::rotate(gpui::radians(
-                            -std::f32::consts::FRAC_PI_2,
-                        ))),
-                )
-            })
+            .child(
+                Button::new(format!("{id}:edit"))
+                    .focusable(false)
+                    .accessibility_label(format!(
+                        "{} {} · {}",
+                        Action::Edit.label(),
+                        row.name,
+                        row.scope
+                    ))
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .pl(px(if lit { 10. } else { 12. }))
+                    .pr(px(if action == Action::Edit { 12. } else { 8. }))
+                    .gap(px(8.))
+                    .line_height(px(18.))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.activate_schedule(&key, Action::Edit, false, cx);
+                        cx.notify();
+                    }))
+                    .child(content)
+                    .when(action == Action::Edit, |d| {
+                        d.child(
+                            svg()
+                                .path(icons::path("chevron"))
+                                .size(px(14.))
+                                .flex_none()
+                                .text_color(rgb(t.text_3))
+                                .with_transformation(gpui::Transformation::rotate(gpui::radians(
+                                    -std::f32::consts::FRAC_PI_2,
+                                ))),
+                        )
+                    }),
+            )
             .when(action != Action::Edit, |d| {
                 d.child(
                     self.std_btn(format!("{id}:action"))
+                        .accessibility_label(format!("{} · {}", action.label(), row.name))
+                        .mr(px(12.))
                         .h(px(28.))
                         .px(px(10.))
                         .flex()
@@ -191,11 +219,7 @@ impl Workspace {
                     cx.stop_propagation();
                     cx.notify();
                 }),
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.activate_schedule(&key, Action::Edit, false, cx);
-                cx.notify();
-            }));
+            );
         self.tip(
             line,
             format!("{} · {} · {} · {}", row.name, row.scope, state, row.detail),
@@ -211,6 +235,9 @@ impl Workspace {
         let title = tr("schedules.new");
         let add = self
             .std_btn("mission-schedule-add")
+            .focusable(true)
+            .track_focus(board.add_focus.get_or_init(|| cx.focus_handle()))
+            .tab_stop(false)
             .h(px(32.))
             .px(px(12.))
             .flex()
@@ -262,6 +289,31 @@ impl Workspace {
             });
         let mut list = div()
             .id("mission-schedule-list")
+            .role(gpui::Role::ListBox)
+            .when_some(
+                board
+                    .rows
+                    .iter()
+                    .position(|row| !board.add && Some(&row.key) == board.lit.as_ref()),
+                |list, index| {
+                    // Only schedule rows contribute direct option nodes.
+                    list.a11y_synthetic_children(move |builder| {
+                        let list = builder.parent_node();
+                        if let Some(&row) = list.children().get(index) {
+                            list.set_active_descendant(row);
+                        }
+                    })
+                },
+            )
+            .aria_label(tr("ledger.tabSchedules"))
+            .track_focus(board.list_focus.get_or_init(|| cx.focus_handle()))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.mission.schedules.add = false;
+                    cx.notify();
+                }),
+            )
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -328,6 +380,7 @@ impl Workspace {
             .line_height(phi())
             .text_size(px(13.))
             .text_color(rgb(t.text))
+            .map(|d| self.schedule_keys(d, cx))
             .child(head)
             .child(
                 div()

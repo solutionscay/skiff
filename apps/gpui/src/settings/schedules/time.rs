@@ -19,6 +19,7 @@ struct Clock {
     at: (u8, u8),
     cycle: HourCycle,
     focused: bool,
+    disabled: bool,
     tokens: Tokens,
 }
 
@@ -64,6 +65,7 @@ impl RenderOnce for Clock {
         });
         let t = self.tokens;
         TimeField::new(KEY, &field)
+            .disabled(self.disabled)
             .flex()
             .items_center()
             .h(px(28.))
@@ -87,18 +89,21 @@ impl RenderOnce for Clock {
 
 impl Workspace {
     pub(super) fn schedule_clock(&self, at: (u8, u8), c24: bool, cx: &Context<Self>) -> AnyElement {
-        if self.settings.is_none() {
+        let disabled = self.ledger.editor.making();
+        if !disabled && self.settings.is_none() {
             self.ledger.editor.stop(Stop::Field(KEY));
         }
         div()
             .relative()
             .flex_none()
-            .child(self.stop(KEY, Kind::Field, 0., 6., cx))
-            .children(self.sheet_marker())
-            .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
-                this.input_focus = Some(KEY.into());
-                cx.notify();
-            }))
+            .when(!disabled, |d| {
+                d.child(self.stop(KEY, Kind::Field, 0., 6., cx))
+                    .children(self.sheet_marker())
+                    .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                        this.input_focus = Some(KEY.into());
+                        cx.notify();
+                    }))
+            })
             // Kit propagates Tab only after the last segment (Shift+Tab before the first).
             // Resume the same focus order as a text field in the owning surface.
             .on_action(cx.listener(|this, _: &SelectNextColumn, window, cx| {
@@ -114,7 +119,11 @@ impl Workspace {
                 route: self.hosts.generation,
                 at,
                 cycle: if c24 { HourCycle::H23 } else { HourCycle::H12 },
-                focused: self.input_focused(KEY) && self.ctx.is_none() && self.confirm.is_none(),
+                disabled,
+                focused: !disabled
+                    && self.input_focused(KEY)
+                    && self.ctx.is_none()
+                    && self.confirm.is_none(),
                 tokens: self.tokens,
             })
             .into_any_element()

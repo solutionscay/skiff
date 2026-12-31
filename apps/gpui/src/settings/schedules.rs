@@ -1,6 +1,7 @@
 //! One draft per Host and schedule, shared by Settings, Ledger and Mission.
 //! Only Save submits the draft to the Host.
 mod draft;
+mod focus;
 mod sheet;
 mod time;
 use crate::i18n;
@@ -13,8 +14,9 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, Bounds, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Pixels, Point, Styled, Window, base::Button, div, phi, prelude::FluentBuilder, px, rgb, svg,
+    AnyElement, Bounds, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Pixels, Point, Styled, Window, base::Button, div, phi, prelude::FluentBuilder,
+    px, rgb, svg,
 };
 use skiff_client::{
     host::{HostConnection, data},
@@ -34,7 +36,7 @@ use skiff_core::{
 use skiff_host_api::{Capability, HostFileScope, HostSchedule};
 
 use super::{
-    kit::{Btn, Col},
+    kit::{Btn, Col, SelectOption},
     stops::Kind,
 };
 use crate::i18n::{fill, tr};
@@ -144,8 +146,6 @@ impl Form {
     }
 }
 
-type Press = Rc<dyn Fn(&mut Workspace, &mut Context<Workspace>)>;
-
 enum Source {
     Local(String),
     Host(Arc<HostConnection>),
@@ -156,8 +156,9 @@ enum Source {
 #[derive(Default)]
 pub struct State {
     pub(crate) list: Vec<Summary>,
-    // Controls in display order. Both Enter and a click use the same callback.
-    controls: RefCell<Vec<(Stop, Option<Press>)>>,
+    controls: RefCell<Vec<(Stop, Option<FocusHandle>)>>,
+    members: RefCell<Vec<(Stop, FocusHandle)>>,
+    handles: RefCell<HashMap<String, (Stop, FocusHandle)>>,
     // Only the sheet body scrolls. The header and footer stay in place.
     sheet_bounds: RefCell<Vec<(Stop, Rc<Cell<Bounds<Pixels>>>)>>,
     /// Host socket and schedule uid. None is the Host's New draft.
@@ -205,6 +206,7 @@ impl State {
 
     pub(crate) fn begin_controls(&self) {
         self.controls.borrow_mut().clear();
+        self.members.borrow_mut().clear();
         self.sheet_bounds.borrow_mut().clear();
     }
     pub(crate) fn reveal_sheet_stop(&self, stop: Stop) {
@@ -217,12 +219,6 @@ impl State {
 
     pub(crate) fn stops(&self) -> Vec<Stop> {
         self.controls.borrow().iter().map(|(s, _)| *s).collect()
-    }
-    fn control(&self, press: Press) -> Stop {
-        let mut controls = self.controls.borrow_mut();
-        let stop = Stop::Control(controls.len());
-        controls.push((stop, Some(press)));
-        stop
     }
     fn stop(&self, stop: Stop) {
         self.controls.borrow_mut().push((stop, None));
@@ -903,19 +899,6 @@ fn target_project(s: &Summary) -> Option<&str> {
 }
 
 impl Workspace {
-    pub(crate) fn press_series_control(&mut self, i: usize, cx: &mut Context<Self>) {
-        let run = self
-            .ledger
-            .editor
-            .controls
-            .borrow()
-            .get(i)
-            .and_then(|(_, r)| r.clone());
-        if let Some(run) = run {
-            run(self, cx);
-        }
-    }
-
     pub(crate) fn park_schedule(&mut self) -> Option<Option<String>> {
         let f = self.ledger.editor.form.take()?;
         let st = &mut self.ledger.editor;
@@ -1049,6 +1032,8 @@ impl Workspace {
             None
         };
         let st = &mut self.ledger.editor;
+        st.begin_controls();
+        st.handles.borrow_mut().clear();
         st.socket = self.socket.clone();
         st.prompt_read += 1;
         let mut form = match &uid {
@@ -1697,20 +1682,28 @@ impl Workspace {
         run: impl Fn(&mut Self, &mut Context<Self>) + 'static,
     ) -> Button {
         let route = self.hosts.generation;
-        let run: Press = Rc::new(move |this, cx| {
-            if this.hosts.generation == route {
-                run(this, cx);
-            }
-        });
-        let lit =
-            on && self.settings.is_none() && self.stop_on(self.ledger.editor.control(run.clone()));
+        let draft = self.ledger.editor.prompt_read;
+        let control = (on && self.settings.is_none()).then(|| self.ledger.editor.control(&id, cx));
+        let lit = control
+            .as_ref()
+            .is_some_and(|(stop, _)| self.stop_on(*stop));
         let run = on.then(|| {
             Self::press(cx, move |this, _, _, cx| {
-                run(this, cx);
-                cx.notify();
+                if this.hosts.generation == route
+                    && this.ledger.editor.prompt_read == draft
+                    && !this.ledger.editor.making()
+                {
+                    run(this, cx);
+                    cx.notify();
+                }
             })
         });
         self.set_btn(id, word, kind, run, cx)
+            .when_some(control, |d, (stop, handle)| {
+                d.track_focus(&handle)
+                    .map(|d| self.schedule_pointer(d, stop, cx))
+                    .map(|d| self.schedule_keys(d, cx))
+            })
             .when(self.settings.is_none() && self.ledger_width() < 310., |d| {
                 d.px(px(6.))
             })
@@ -1917,7 +1910,7 @@ impl Workspace {
         )
     }
 
-    /// `.pk`: a picker in a sentence, a soft button with its value. A press opens its menu.
+    /// Inline Select with the same options and Host routing as Settings.
     fn schedule_pk(
         &self,
         id: &str,
@@ -1927,30 +1920,40 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> AnyElement {
         let t = self.tokens;
-        // The list opens under the picker, from its left edge.
-        let place = Rc::new(Cell::new(Bounds::default()));
-        let under = place.clone();
         let face = (id == "owner")
             .then(|| choices.iter().find(|c| c.on))
             .flatten()
             .map(|c| self.face((c.value != "grand").then_some(c.value.as_str()), 20.));
-        let route = self.hosts.generation;
-        let pick: Press = Rc::new(move |this, cx| {
-            if this.hosts.generation != route || this.ledger.editor.making() {
-                return;
-            }
-            let at = under.get().bottom_left();
-            let pc = this.project_color(None);
-            this.ctx = Some(menu_of(title, &choices, at, pc));
-            cx.notify();
-        });
-        let lit = self.settings.is_none() && self.stop_on(self.ledger.editor.control(pick.clone()));
-        let run = Self::press(cx, move |this, _, _, cx| pick(this, cx));
-        self.stop_btn(format!("sched-pk:{id}"), Some(run), (0., 6.), cx)
-            .when(lit, |d| d.border_1().border_color(rgb(t.text_3)))
-            .children(self.sheet_marker())
-            .role(gpui::Role::ComboBox)
-            .accessibility_label(title)
+        let st = &self.ledger.editor;
+        let id = format!("sched-pk:{id}:{}", st.prompt_read);
+        let enabled = !st.making() && !choices.is_empty();
+        let options = if enabled {
+            choices
+                .into_iter()
+                .map(|choice| SelectOption {
+                    key: choice.key.to_owned(),
+                    value: choice.value,
+                    label: choice.label,
+                    selected: choice.on,
+                    disabled: choice.off,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let stop = (enabled && self.settings.is_none()).then(|| st.control(&id, cx).0);
+        let face = div()
+            .id("schedule-value")
+            .relative()
+            .flex()
+            .items_center()
+            .when_some(stop, |d, stop| {
+                d.when(self.stop_on(stop), |d| {
+                    d.border_1().border_color(rgb(t.text_3))
+                })
+                .children(self.sheet_marker())
+                .map(|d| self.schedule_pointer(d, stop, cx))
+            })
             .min_h(px(28.))
             .max_w_full()
             .flex_none()
@@ -1962,14 +1965,9 @@ impl Workspace {
             .font_weight(FontWeight::MEDIUM)
             .text_color(rgb(t.text))
             .whitespace_nowrap()
-            .hover(|s| s.bg(rgba_of(t.text, 0.14)))
-            .child(
-                gpui::canvas(move |at, _, _| place.set(at), |_, _, _, _| {})
-                    .absolute()
-                    .size_full(),
-            )
+            .when(enabled, |d| d.hover(|s| s.bg(rgba_of(t.text, 0.14))))
             .children(face)
-            .child(div().min_w_0().truncate().child(shows))
+            .child(div().min_w_0().truncate().child(shows.clone()))
             .child(
                 svg()
                     .path(icons::path("pick"))
@@ -1978,7 +1976,8 @@ impl Workspace {
                     .flex_none()
                     .text_color(rgb(t.text_dim)),
             )
-            .into_any_element()
+            .into_any_element();
+        self.select_picker(id, title, &shows, options, face, false, cx)
     }
 
     /// `.sent`: the words and pickers of a sentence, on one line that can wrap.
@@ -2166,7 +2165,7 @@ impl Workspace {
                                 }
                             },
                         )
-                        .children(self.sheet_marker())
+                        .when(!f.making, |d| d.children(self.sheet_marker()))
                         .into_any_element(),
                     );
                 }
@@ -2200,7 +2199,7 @@ impl Workspace {
         kinds[1].off = !fresh && !is_type;
         let mut parts = vec![
             self.schedule_pk(
-                "to",
+                "kind",
                 tr("schedules.for"),
                 if is_type {
                     tr("schedules.freshPane")
@@ -2430,11 +2429,43 @@ impl Workspace {
             return self.set_head(tr("settings.tab.schedules"), acts, cx);
         }
         if let Some(s) = s {
-            st.stop(Stop::More);
-            acts.push(self.series_more(&s.schedule.uid, false, cx));
+            let uid = s.schedule.uid.clone();
+            let more = st.handle("lg-more", cx);
+            if !f.making {
+                st.controls
+                    .borrow_mut()
+                    .push((Stop::More, Some(more.clone())));
+            }
+            let route = self.hosts.generation;
+            acts.push(
+                self.icon_btn(
+                    format!("lg-more:{uid}"),
+                    "more",
+                    tr("gpui.scheduleMenu"),
+                    16.,
+                    (24., 24.),
+                )
+                .focusable(true)
+                .track_focus(&more)
+                .when(!f.making, |d| self.schedule_pointer(d, Stop::More, cx))
+                .disabled(f.making)
+                .when(self.stop_on(Stop::More), |d| {
+                    d.border_1().border_color(rgb(self.tokens.text_3))
+                })
+                .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    if this.hosts.generation == route && !this.ledger.editor.making() {
+                        this.schedule_menu(&uid, e.position(), false);
+                    }
+                    cx.notify();
+                }))
+                .into_any_element(),
+            );
         }
+        let route = self.hosts.generation;
+        let back_handle = st.handle("lg-back", cx);
         let back = Button::new("lg-back")
-            .focusable(false)
+            .track_focus(&back_handle)
             .accessibility_label(tr("schedules.back"))
             .disabled(f.making)
             .line_height(phi())
@@ -2453,9 +2484,12 @@ impl Workspace {
             })
             .when(!f.making, |d| d.cursor_pointer())
             .hover(|s| s.bg(self.tokens.hover()))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.back_series();
-                cx.notify();
+            .when(!f.making, |d| self.schedule_pointer(d, Stop::Back, cx))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if this.hosts.generation == route && !this.ledger.editor.making() {
+                    this.back_series();
+                    cx.notify();
+                }
             }));
         div()
             .h(px(40.))
@@ -2464,6 +2498,12 @@ impl Workspace {
             .items_center()
             .justify_between()
             .px(px(8.))
+            .map(|d| self.schedule_keys(d, cx))
+            .on_key_down(|event, _, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    cx.stop_propagation();
+                }
+            })
             .child(back)
             .child(div().flex().items_center().gap(px(6.)).children(acts))
             .into_any_element()
@@ -2697,6 +2737,7 @@ impl Workspace {
             .py(px(12.))
             .text_color(rgb(t.text_2))
             .when(f.making, |d| d.opacity(0.6))
+            .when(self.settings.is_none(), |d| self.schedule_keys(d, cx))
             .children(body)
             .into_any_element()
     }

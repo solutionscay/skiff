@@ -6,13 +6,14 @@ use crate::{
     i18n::{self, local, tr},
     settings::schedules::{date_time, when_words},
 };
-use gpui::{Context, ScrollHandle};
+use gpui::{Context, FocusHandle, ScrollHandle};
 use skiff_client::{
     ledger,
     schedule::{Summary, cron},
 };
 use skiff_core::session::SessionState;
 use skiff_host_api::Capability;
+use std::cell::OnceCell;
 
 mod keys;
 mod view;
@@ -92,6 +93,8 @@ pub(super) struct Board {
     lit: Option<Key>,
     scroll: ScrollHandle,
     add: bool,
+    add_focus: OnceCell<FocusHandle>,
+    list_focus: OnceCell<FocusHandle>,
     query: String,
     sheet_stop: Option<crate::ledger::Stop>,
 }
@@ -350,6 +353,7 @@ impl Workspace {
                 .then_with(|| a.name.cmp(&b.name))
         });
         self.mission.board.blocks = blocks;
+        let unavailable = self.schedule_unavailable().is_some();
         let board = &mut self.mission.schedules;
         if board.query != query {
             board.query = query;
@@ -365,6 +369,9 @@ impl Workspace {
             });
         } else {
             board.sheet_stop = None;
+            if unavailable {
+                board.add = false;
+            }
             if !rows.iter().any(|r| Some(&r.key) == board.lit.as_ref()) {
                 board.lit = rows.first().map(|r| r.key.clone());
             }
