@@ -160,18 +160,22 @@ impl Workspace {
             .selected(on)
             .group(id)
             .h_full()
-            .flex_none()
+            .flex_initial()
+            .min_w_0()
+            .overflow_hidden()
             .px(px(2.))
             .line_height(phi())
             .cursor_pointer()
             .child(
                 div()
                     .h(px(28.))
-                    .px(px(8.))
+                    .min_w_0()
+                    .overflow_hidden()
+                    .px(px(4.))
                     .flex()
                     .items_center()
-                    .gap(px(6.))
-                    .rounded(px(6.))
+                    .gap(px(4.))
+                    .rounded(px(theme::CONTROL_RADIUS))
                     .text_size(px(13.))
                     .text_color(rgb(if on { t.text } else { t.text_3 }))
                     .when(on, |d| d.bg(fill).font_weight(FontWeight::SEMIBOLD))
@@ -188,9 +192,10 @@ impl Workspace {
                             .flex_none()
                             .text_color(rgb(if on { t.text } else { t.text_3 })),
                     )
-                    .child(word)
+                    .child(div().min_w_0().truncate().child(word))
                     .child(
                         div()
+                            .flex_none()
                             .font_family("JetBrains Mono")
                             .font_weight(FontWeight::NORMAL)
                             .text_size(px(11.))
@@ -210,10 +215,14 @@ impl Workspace {
         let t = self.tokens;
         let schedules = self.ledger.tab == Tab::Schedules;
         let need = view.need;
+        // Start at the tabs' natural widths. The scope takes the remaining
+        // space down to one ellipsis, then the tab labels can shrink.
         let tabs = Tabs::new("lg-tabs")
             .tab_stop(false)
-            .flex_1()
+            .flex_initial()
+            .when(self.workspace.is_none(), |tabs| tabs.flex_auto())
             .min_w_0()
+            .overflow_hidden()
             .h_full()
             .flex()
             .ml(px(-6.))
@@ -226,7 +235,7 @@ impl Workspace {
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(px(4.))
             .pl(px(16.))
             .text_size(px(13.))
             .child(tabs);
@@ -244,11 +253,11 @@ impl Workspace {
                 .line_height(phi())
                 .h(px(24.))
                 .px(px(8.))
-                .flex_none()
+                .min_w_0()
                 .max_w(px(96.))
                 .flex()
                 .items_center()
-                .rounded(px(6.))
+                .rounded(px(theme::CONTROL_RADIUS))
                 .cursor_pointer()
                 .text_size(px(12.))
                 .text_color(rgb(t.text_2))
@@ -256,6 +265,7 @@ impl Workspace {
                 .hover(|s| s.bg(rgba_of(t.text, 0.14)))
                 .child(
                     div()
+                        .min_w_0()
                         .truncate()
                         .child(if all { i18n::tr("ledger.allWork").to_owned() } else { name }),
                 )
@@ -263,7 +273,14 @@ impl Workspace {
                     this.ledger_press(Stop::Scope, window, cx);
                     cx.notify();
                 }));
-            head = head.child(self.tip(button, tip));
+            head = head.child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w(px(32.))
+                    .justify_end()
+                    .child(self.tip(button, tip)),
+            );
         }
         if need > 0 {
             let words = i18n::tn("ledger.needsYou", need as usize, &[]);
@@ -272,7 +289,8 @@ impl Workspace {
                 .focusable(false)
                 .line_height(phi())
                 .h(px(28.))
-                .flex_none()
+                .min_w(px(24.))
+                .overflow_hidden()
                 .flex()
                 .items_center()
                 .gap(px(5.))
@@ -281,10 +299,13 @@ impl Workspace {
                 .text_color(rgb(t.waiting_text))
                 .hover(|s| s.underline())
                 .when(schedules, |d| {
-                    d.child(div().size(px(6.)).rounded_full().bg(rgb(t.waiting)))
-                        .child(need.to_string())
+                    d.child(div().size(px(6.)).flex_none().rounded_full().bg(rgb(t.waiting)))
                 })
-                .when(!schedules, |d| d.child(words.clone()))
+                .child(div().min_w_0().truncate().child(if schedules {
+                    need.to_string()
+                } else {
+                    words.clone()
+                }))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.ledger_press(Stop::Need, window, cx);
                     cx.notify();
