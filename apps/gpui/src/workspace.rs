@@ -417,6 +417,8 @@ pub(crate) fn watch(cx: &mut Context<Workspace>) {
 
     // The native menu asks for this list during render, even with no document open.
     cx.spawn(async move |this, cx| {
+        #[cfg(target_os = "macos")]
+        let mut reminder = false;
         loop {
             let (files, recent_changed) = cx
                 .background_executor()
@@ -424,6 +426,14 @@ pub(crate) fn watch(cx: &mut Context<Workspace>) {
                 .await;
             if this
                 .update(cx, |view, cx| {
+                    #[cfg(target_os = "macos")]
+                    {
+                        let available = crate::macos_update::update_available();
+                        if available != reminder {
+                            reminder = available;
+                            cx.notify();
+                        }
+                    }
                     if recent_changed || files != view.workspace_files {
                         view.workspace_files = files;
                         cx.notify();

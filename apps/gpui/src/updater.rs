@@ -15,15 +15,22 @@ use linux::{Install, Offer, Package};
 const CHECKS: &str = "desktop_update_checks";
 const DOWNLOADS: &str = "desktop_update_downloads";
 
+fn switches(checks: Option<&str>, downloads: Option<&str>) -> (bool, bool) {
+    (checks != Some("false"), downloads == Some("true"))
+}
+
 pub(crate) fn preferences() -> (bool, bool, bool) {
     let available = !cfg!(any(test, debug_assertions))
         && cfg!(target_arch = "x86_64")
         && linux::public_key().is_some();
-    let on = |key| crate::store::get(key).as_deref() == Some("true");
-    (available, on(CHECKS), on(DOWNLOADS))
+    let (checks, downloads) = switches(
+        crate::store::get(CHECKS).as_deref(),
+        crate::store::get(DOWNLOADS).as_deref(),
+    );
+    (available, checks, downloads)
 }
 
-/// One check after launch and then daily. Never open a dialog on a timer.
+/// One check after launch and then hourly. Never open a dialog on a timer.
 pub(crate) fn schedule(cx: &mut Context<Workspace>) {
     cx.spawn(async move |this, cx| {
         loop {
@@ -34,7 +41,7 @@ pub(crate) fn schedule(cx: &mut Context<Workspace>) {
                 break;
             }
             cx.background_executor()
-                .timer(std::time::Duration::from_secs(86400))
+                .timer(std::time::Duration::from_secs(3600))
                 .await;
         }
     })
@@ -243,8 +250,12 @@ impl Workspace {
         on: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        let key = if checks { CHECKS } else { DOWNLOADS };
-        if crate::store::try_set(key, on.then_some("true")).is_err() {
+        let (key, value) = if checks {
+            (CHECKS, Some(if on { "true" } else { "false" }))
+        } else {
+            (DOWNLOADS, on.then_some("true"))
+        };
+        if crate::store::try_set(key, value).is_err() {
             return false;
         }
         if on {
@@ -413,5 +424,18 @@ impl Workspace {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::switches;
+
+    #[test]
+    fn checks_default_on_and_downloads_require_opt_in() {
+        assert_eq!(switches(None, None), (true, false));
+        assert_eq!(switches(Some("false"), Some("true")), (false, true));
+        assert_eq!(switches(Some("true"), Some("false")), (true, false));
+        assert_eq!(switches(Some(""), None), (true, false));
     }
 }

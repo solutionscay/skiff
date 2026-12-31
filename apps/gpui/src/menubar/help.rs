@@ -11,12 +11,11 @@ use crate::{
     ui::{Act, Cmd, Confirm},
 };
 #[cfg(target_os = "linux")]
+use gpui::{Anchor, FontWeight, MouseButton, base::Popup, div, rgb};
 use gpui::{
-    Anchor, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled,
-    base::{Button, Popup},
-    div, px, rgb,
+    AnyElement, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Styled,
+    base::Button, px,
 };
-use gpui::{AnyElement, AppContext, Context};
 
 impl Workspace {
     pub fn help_commands(&self) -> [Cmd; 8] {
@@ -89,30 +88,36 @@ impl Workspace {
         .detach();
     }
 
-    #[cfg(not(target_os = "linux"))]
-    pub fn update_badge(&self, _: &Context<Self>) -> Option<AnyElement> {
-        None
+    fn update_button(&self, label: &'static str, cx: &Context<Self>) -> AnyElement {
+        let t = self.tokens;
+        Button::new("update-available")
+            .accessibility_label(label)
+            .text_size(px(12.))
+            .hover(move |s| s.bg(t.hover()))
+            .h_full()
+            .px(px(16.))
+            .cursor_pointer()
+            .child(label)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.run(Act::CheckUpdates, window, cx);
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn update_badge(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        crate::macos_update::update_available()
+            .then(|| self.update_button(tr("daemon.badgeUpdate"), cx))
     }
 
     #[cfg(target_os = "linux")]
     pub fn update_badge(&self, cx: &Context<Self>) -> Option<AnyElement> {
         if self.info != Some(Info::Updates) {
-            return self.updater.badge().map(|label| {
-                let t = self.tokens;
-                Button::new("update-available")
-                    .accessibility_label(label)
-                    .text_size(px(12.))
-                    .hover(move |s| s.bg(t.hover()))
-                    .h_full()
-                    .px(px(16.))
-                    .cursor_pointer()
-                    .child(label)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.run(Act::CheckUpdates, window, cx);
-                        cx.notify();
-                    }))
-                    .into_any_element()
-            });
+            return self
+                .updater
+                .badge()
+                .map(|label| self.update_button(label, cx));
         }
         let t = self.tokens;
         let badge = Button::new("update-badge")

@@ -34,6 +34,7 @@ def info(version, mode):
             SUFeedURL=BASE + "gpui-channel/appcast.xml",
             SUPublicEDKey=public_key(),
             SUEnableAutomaticChecks=True,
+            SUScheduledCheckInterval=3600,
             SUAutomaticallyUpdate=True,
         )
     else:
