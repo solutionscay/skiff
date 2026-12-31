@@ -232,6 +232,7 @@ impl Workspace {
 
     pub fn pinned_section(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.hosts.skippers.rows.borrow_mut().clear();
+        self.hosts.skippers.groups.begin_draw();
         self.hosts.skippers.navigation.clear();
         if !self.skippers_view || self.hosts.skippers.pins.is_empty() {
             return None;
@@ -508,6 +509,9 @@ impl Workspace {
     }
 
     pub fn move_skipper_pointer(&mut self, e: &MouseMoveEvent) -> bool {
+        if self.move_group_head(e) {
+            return true;
+        }
         let Some(p) = &self.hosts.skippers.press else {
             return false;
         };
@@ -527,10 +531,14 @@ impl Workspace {
     }
 
     pub fn clear_skipper_press(&mut self) -> bool {
-        self.hosts.skippers.press.take().is_some()
+        let head = self.clear_group_head();
+        self.hosts.skippers.press.take().is_some() || head
     }
 
     pub fn cancel_skipper_drag(&mut self) -> bool {
+        if self.cancel_group_head() {
+            return true;
+        }
         let Some(p) = &mut self.hosts.skippers.press else {
             return false;
         };
@@ -540,11 +548,16 @@ impl Workspace {
     }
 
     pub fn skipper_ghost(&self) -> Option<Div> {
-        let p = self.hosts.skippers.press.as_ref()?;
-        let pos = p.pointer?;
-        if p.cancelled {
-            return None;
-        }
+        let (pos, name) = match self.group_head_ghost() {
+            Some(ghost) => ghost,
+            None => {
+                let p = self.hosts.skippers.press.as_ref()?;
+                if p.cancelled {
+                    return None;
+                }
+                (p.pointer?, p.name.clone())
+            }
+        };
         let t = self.tokens;
         Some(
             div()
@@ -562,11 +575,14 @@ impl Workspace {
                 .text_size(px(12.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .shadow_lg()
-                .child(p.name.clone()),
+                .child(name),
         )
     }
 
     pub fn release_skipper(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        if let Some(done) = self.release_group_head(pos) {
+            return done;
+        }
         if self.hosts.skippers.press.is_none() {
             return false;
         }
@@ -740,6 +756,9 @@ impl Workspace {
             self.latency.cancel_sidebar_frame();
         }
         self.skippers_view = on;
+        if on {
+            self.reload_skipper_groups();
+        }
         store::save_sidebar_view(on);
     }
 

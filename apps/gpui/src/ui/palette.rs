@@ -134,6 +134,8 @@ impl Workspace {
             .active
             .as_ref()
             .is_some_and(|a| self.shown_group().is_some() && self.shown_ids().contains(a));
+        // In a Skipper group, the same command takes the Skipper out of the group.
+        let grouped = grouped || self.skipper_group_ids().is_some();
         // `currentProject`: the project the keys act on.
         let project = self
             .key_project()

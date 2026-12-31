@@ -240,6 +240,21 @@ pub fn unavailable(what: &str, name: &str) -> String {
 fn gpui_message(key: &str) -> Option<&'static str> {
     Some(match key {
         "gpui.skipperGroupRename" => local("Rename group…", "Renombrar grupo…", "重命名组…"),
+        "gpui.skipperGroupPick" => local(
+            "Select Skippers of one Host in the Skippers list",
+            "Seleccionar Skippers de un Host en la lista de Skippers",
+            "在 Skippers 列表中选择同一 Host 的 Skipper",
+        ),
+        "gpui.skipperGroupMake" => local(
+            "Make a group from the selected Skippers",
+            "Crear un grupo con los Skippers seleccionados",
+            "将所选 Skipper 组成一组",
+        ),
+        "gpui.skipperGroupLeave" => local(
+            "On a Skipper group head, ungroup. On a member, take it out of the group",
+            "En la cabecera de un grupo de Skippers, desagrupar. En un miembro, quitarlo del grupo",
+            "在 Skipper 组标题上取消分组；在成员上将其移出该组",
+        ),
         "gpui.skipperGroupName" => local("Group name", "Nombre del grupo", "组名称"),
         "gpui.updates" => local("Updates", "Actualizaciones", "更新"),
         "gpui.desktopUpdates" => local("Skiff on this computer", "Skiff en este equipo", "此电脑上的 Skiff"),

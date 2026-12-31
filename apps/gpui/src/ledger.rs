@@ -292,8 +292,9 @@ pub struct Ledger {
     view: Option<String>,
     /// Each Skipper's split.
     splits: HashMap<String, Split>,
-    /// Each Skipper's tab, scroll place and lit row, for when its view comes back.
-    views: HashMap<String, (Tab, gpui::Point<gpui::Pixels>, Option<String>)>,
+    /// Each Skipper's tab, scroll places and lit row, by Host and scope, for
+    /// when its view comes back.
+    views: HashMap<String, (Tab, Point<Pixels>, Option<Point<Pixels>>, Option<String>)>,
     dock: Option<children::Dock>,
     /// The split of the last run is back, or there was none.
     restored: bool,
@@ -1020,19 +1021,27 @@ impl Workspace {
         };
         // The one Ledger follows the focused Skipper. Each Skipper keeps its own place in it.
         if self.ledger.view != view {
-            if let Some(old) = &view {
-                let kept = (self.ledger.tab, self.ledger.scroll.offset(), self.ledger.lit.clone());
-                self.ledger.views.insert(old.clone(), kept);
+            if let Some(key) = view.as_deref().and_then(|sk| self.ledger_view_key(sk)) {
+                let kept = (
+                    self.ledger.tab,
+                    self.ledger.scroll.offset(),
+                    self.ledger.list_scroll.as_ref().map(|s| s.offset()),
+                    self.ledger.lit.clone(),
+                );
+                self.ledger.views.insert(key, kept);
             }
             let back = self
                 .ledger
                 .view
-                .as_ref()
-                .and_then(|sk| self.ledger.views.get(sk))
-                .cloned();
-            if let Some((tab, offset, lit)) = back {
+                .as_deref()
+                .and_then(|sk| self.ledger_view_key(sk))
+                .and_then(|key| self.ledger.views.get(&key).cloned());
+            if let Some((tab, offset, list, lit)) = back {
                 self.ledger.tab = tab;
                 self.ledger.scroll.set_offset(offset);
+                if let (Some(scroll), Some(offset)) = (&self.ledger.list_scroll, list) {
+                    scroll.set_offset(offset);
+                }
                 self.ledger.lit = lit;
             }
         }
@@ -1043,9 +1052,6 @@ impl Workspace {
         }
         self.ledger
             .splits
-            .retain(|sk, _| self.screens.iter().any(|s| s.info.id == *sk));
-        self.ledger
-            .views
             .retain(|sk, _| self.screens.iter().any(|s| s.info.id == *sk));
         if !self.peek_on() || self.peek.as_ref().map(|p| p.gen_id) != self.ledger.ours {
             self.ledger.preview = None;
@@ -1085,6 +1091,14 @@ impl Workspace {
         let sk = self.split_skipper()?;
         let child = self.ledger.splits.get(&sk)?.child.clone()?;
         (self.find(&child).is_some() && !self.peek_on()).then_some((sk, child))
+    }
+
+    /// The key of a Skipper's place in the Ledger: its Host and scope. A new
+    /// session of the same Skipper keeps the place.
+    fn ledger_view_key(&self, sk: &str) -> Option<String> {
+        let s = &self.screens[self.find(sk)?].info;
+        let scope = if s.coordinator { GRAND } else { Self::skipper_scope(s)? };
+        Some(format!("{:?}|{scope}", self.hosts.shown))
     }
 
     /// The Skipper whose view is on screen, by session.

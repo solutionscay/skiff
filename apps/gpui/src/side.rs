@@ -748,7 +748,15 @@ impl Workspace {
                 continue;
             }
             for pin in members {
-                let number = list.iter().find(|(p, _)| *p == pin).map_or(0, |(_, n)| *n);
+                // A member with its own pin keeps the number of its pin.
+                let number = list
+                    .iter()
+                    .find(|(p, _)| *p == pin)
+                    .map(|(_, n)| *n)
+                    .unwrap_or_else(|| {
+                        let mut scoped = pins.pins.iter().filter(|p| p.1.is_some());
+                        scoped.position(|p| *p == pin).map_or(0, |i| i + 1)
+                    });
                 let i = match &pin.1 {
                     Some(scope) => self.skipper_of(scope),
                     None => self.admiral(),
