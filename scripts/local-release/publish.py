@@ -22,9 +22,16 @@ def verify_build(component, out, sha):
     expected = Path.home() / ".cache/skiff/local-release" / sha / component / "artifacts"
     require(out == expected and out.is_dir() and not any(
         p.is_symlink() for p in (out, state, state.parent)), "Expected the pinned release directory")
-    for test in ("workspace", "pages", "boundary"):
-        marker = state.parent / test
-        require(not marker.is_symlink() and marker.read_text() == sha, f"Missing {test} result for {sha}")
+    skip = state / "skipped-tests"
+    if component == "gpui" and (skip.exists() or skip.is_symlink()):
+        require(not skip.is_symlink() and skip.is_file() and skip.read_text() == sha,
+                f"Invalid skip record: {skip}")
+        print(f"Skipped GPUI release tests by request (--skip-tests) for {sha}.", flush=True)
+    else:
+        for test in ("workspace", "pages", "boundary"):
+            marker = state.parent / test
+            require(not marker.is_symlink() and marker.is_file() and marker.read_text() == sha,
+                    f"Missing {test} result for {sha}")
     hashes = {}
     for platform in ("linux", "macos"):
         record = state / platform / "checksums.json"

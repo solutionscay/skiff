@@ -155,9 +155,11 @@ out="$HOME/.cache/skiff/local-release/$(git rev-parse HEAD)/gpui/artifacts"
 ```
 
 For a quick GPUI-only release at the operator's request, run
-`scripts/local-release/run.py build gpui --skip-tests`. This skips the local
-test suite. Package verification and the host-boundary check on pushes to
-`main` still run.
+`scripts/local-release/run.py build gpui --skip-tests`. The driver records
+the commit in `gpui/skipped-tests` under the release cache for that commit.
+Verify, draft and publish report the skipped tests. A normal GPUI build
+clears the record. Server and joint releases require all three test results.
+Package verification and the host-boundary check on pushes to `main` still run.
 
 By default, build runs `cargo test --workspace --no-fail-fast`, `pnpm test` in
 `apps/desktop` and `python3 scripts/host-boundary/check.py` once per commit.

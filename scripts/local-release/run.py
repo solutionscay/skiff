@@ -173,6 +173,17 @@ def pnpm_command():
     return ["env", "COREPACK_ENABLE_NETWORK=0", "corepack", "pnpm"]
 
 
+def record_skipped_tests(state, sha):
+    pinned(sha)
+    marker = state / "skipped-tests"
+    if marker.exists():
+        require(not marker.is_symlink() and marker.is_file() and marker.read_text() == sha,
+                f"Invalid skip record: {marker}")
+        return
+    with marker.open("x") as record:
+        record.write(sha)
+
+
 def release_tests(state, sha):
     scope = []
     if "skiff-sessions.slice" in Path("/proc/self/cgroup").read_text():
@@ -351,14 +362,17 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if action == "build":
             prerequisites(component, out, sha, [p for p in platforms if not (state / p).exists()])
-            if args.skip_tests:
-                print("Skipped release tests by request (--skip-tests).", flush=True)
-            else:
+            if not args.skip_tests:
+                if component == "gpui":
+                    # A normal retry must not inherit a previous test exemption.
+                    (state / "skipped-tests").unlink(missing_ok=True)
                 release_tests(root, sha)
             out.mkdir(exist_ok=True)
         require(out.is_dir() and not out.is_symlink(), f"Missing artifact directory: {out}")
         if action == "build":
             hashes = build_platforms(platforms, component, state, sha)
+            if args.skip_tests:
+                record_skipped_tests(state, sha)
         else:
             hashes = {}
             for platform in platforms:
