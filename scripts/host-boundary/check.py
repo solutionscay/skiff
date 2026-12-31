@@ -56,6 +56,12 @@ def regex_end(source, start):
     return None
 
 
+# Match at the cursor without copying the rest of a large source file per token.
+WORD = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
+RAW = re.compile(r'r(#+)?"')
+CHAR = re.compile(r"'(?:\\.|[^'\\])'")
+
+
 def tokens(source, rust=False, _expression=False):
     """Keep string import specifiers; skip comments, including nested Rust ones."""
     out, i = [], 0
@@ -73,7 +79,7 @@ def tokens(source, rust=False, _expression=False):
                 elif source.startswith("*/", i): depth, i = depth - 1, i + 2
                 else: i += 1
         else:
-            raw = re.match(r'r(#+)?"', source[i:]) if rust else None
+            raw = RAW.match(source, i) if rust else None
             if raw:
                 start = i + len(raw[0])
                 end = source.find('"' + (raw[1] or ''), start)
@@ -103,7 +109,7 @@ def tokens(source, rust=False, _expression=False):
                         i += 1
                 out.append(("string", source[start:i]))
                 i += 1
-            elif source[i] in '\"\'`' and not (rust and source[i] == "'" and not re.match(r"'(?:\\.|[^'\\])'", source[i:])):
+            elif source[i] in '\"\'`' and not (rust and source[i] == "'" and not CHAR.match(source, i)):
                 quote, start = source[i], i + 1
                 i += 1
                 while i < len(source) and source[i] != quote:
@@ -111,7 +117,7 @@ def tokens(source, rust=False, _expression=False):
                 out.append(("string", source[start:i]))
                 i += 1
             else:
-                word = re.match(r"[A-Za-z_][A-Za-z_0-9]*", source[i:])
+                word = WORD.match(source, i)
                 if word:
                     out.append(("word", word[0])); i += len(word[0])
                 else:
@@ -125,18 +131,25 @@ def tokens(source, rust=False, _expression=False):
 
 
 def risks(source, suffix):
+    return token_risks(tokens(source, rust=suffix == ".rs"), suffix)
+
+
+def token_risks(ts, suffix):
     found = set()
-    ts = tokens(source, rust=suffix == ".rs")
     for i, (kind, value) in enumerate(ts):
         if suffix == ".rs" and kind == "word":
-            if value in RUST_HOST or value in RUST_IO:
-                found.add(value)
-            if value == "skiff_client":
-                # The new connection is the sanctioned seam; grouped/aliased
-                # legacy imports remain frozen rather than guessing resolution.
-                following = [v for _, v in ts[i + 1:i + 4]]
-                if following != [":", ":", "host"]:
-                    found.add(value)
+            if value not in RUST_HOST and value not in RUST_IO and value != "skiff_client":
+                continue
+            # Keep the operation when a path names it. A local read does
+            # not grant every other fs operation in a classified module.
+            if (i + 3 < len(ts) and ts[i + 1:i + 3] == [("punct", ":"), ("punct", ":")]
+                    and ts[i + 3][0] == "word"):
+                member = ts[i + 3][1]
+                if value == "skiff_client" and member == "host":
+                    continue
+                if value in {"skiff_core", "skiff_client", "fs", "net", "process", "env"}:
+                    value += "::" + member
+            found.add(value)
         elif suffix != ".rs":
             if kind == "word" and value in JS_IO:
                 found.add(value)
@@ -193,14 +206,14 @@ def local_edges(file, lexed, files, modules):
     return edges - {file}
 
 
-def inventory(root):
+def source_inventory(root, folders):
     result, sources = {}, {}
-    for folder in ["apps/desktop/src", "apps/desktop/src-tauri/src"]:
+    for folder in folders:
         for file in sorted((root / folder).rglob("*")):
             if file.suffix in {".rs", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"}:
                 sources[file.relative_to(root)] = file.read_text()
-    reasons = {p: risks(source, p.suffix) for p, source in sources.items()}
     lexed = {p: tokens(source, rust=p.suffix == ".rs") for p, source in sources.items()}
+    reasons = {p: token_risks(ts, p.suffix) for p, ts in lexed.items()}
     modules = rust_modules(lexed)
     edges = {p: local_edges(p, ts, sources, modules) for p, ts in lexed.items()}
     flagged = {p for p, found in reasons.items() if found}
@@ -214,15 +227,24 @@ def inventory(root):
             "sha256": hashlib.sha256((root / file).read_bytes()).hexdigest(),
             "reasons": reasons[file] or ["local provider: " + p for p in providers],
         }
-    for name in ["apps/desktop/src-tauri/Cargo.toml", "apps/desktop/package.json"]:
+    return result
+
+
+def inventory(root):
+    # Rust module names and re-exports resolve within one client crate.
+    result = source_inventory(root, ["apps/desktop/src", "apps/desktop/src-tauri/src"])
+    manifests = ["apps/desktop/src-tauri/Cargo.toml", "apps/desktop/package.json"]
+    if (root / "apps/gpui").is_dir():
+        result.update(source_inventory(root, ["apps/gpui/src"]))
+        manifests.extend(["apps/gpui/Cargo.toml", "apps/gpui/Cargo.lock"])
+    for name in manifests:
         result[name] = {"sha256": hashlib.sha256((root / name).read_bytes()).hexdigest(), "reasons": ["dependency surface"]}
     return result
 
 
 def compare(actual, policy):
     # The dictionary form is retained for the scanner's historical unit tests.
-    # Production passes the string-only client policy below.
-    if policy and isinstance(next(iter(policy.values())), dict):
+    if policy and all(isinstance(v, dict) and "sha256" in v for v in policy.values()):
         errors = []
         for file, entry in actual.items():
             old = policy.get(file)
@@ -234,6 +256,13 @@ def compare(actual, policy):
         if entry["reasons"][0].startswith("local provider:") or entry["reasons"] == ["dependency surface"]:
             continue
         reason = policy.get(file)
+        if isinstance(reason, dict):
+            # A model reference such as skiff_core::session must not also
+            # authorize a new filesystem, process or network dependency.
+            extra = set(entry["reasons"]) - set(reason["access"].split())
+            if extra:
+                errors.append(f"{file}: unclassified local access ({', '.join(sorted(extra))})")
+            reason = reason["reason"]
         if not reason:
             errors.append(f"{file}: unclassified local access ({', '.join(entry['reasons'])}); move Host data through HostConnection or add a one-line client-owned reason to local.toml")
     for file in policy.keys() - actual.keys():
@@ -256,6 +285,29 @@ def local_policy(root):
     return tomllib.loads((root / POLICY.relative_to(ROOT)).read_text()).get("local", {})
 
 
+def gpui_dependency_errors(root):
+    # Check direct dependencies only. Transitive I/O crates are expected in GPUI.
+    folder = root / "apps/gpui"
+    manifest = tomllib.loads((folder / "Cargo.toml").read_text())
+    lock = tomllib.loads((folder / "Cargo.lock").read_text())
+    declared = set()
+    for section in [manifest, *manifest.get("target", {}).values()]:
+        for kind in ("dependencies", "build-dependencies", "dev-dependencies"):
+            for name, spec in section.get(kind, {}).items():
+                declared.add(spec.get("package", name) if isinstance(spec, dict) else name)
+    clients = [p for p in lock["package"] if p["name"] == "skiff-gpui"]
+    if len(clients) != 1 or manifest["package"]["name"] != "skiff-gpui":
+        return ["apps/gpui: expected one skiff-gpui package in Cargo.toml and Cargo.lock"]
+    locked = {dep.split()[0] for dep in clients[0].get("dependencies", [])}
+    errors = []
+    if declared != locked:
+        errors.append(f"apps/gpui: Cargo.toml and Cargo.lock disagree on {sorted(declared ^ locked)}")
+    for name in (declared | locked) - {"skiff-core", "skiff-client", "skiff-host-api"}:
+        if name.startswith("skiff"):
+            errors.append(f"apps/gpui: unclassified direct Skiff dependency: {name}")
+    return errors
+
+
 def api_errors(root):
     manifest = tomllib.loads((root / "crates/skiff-host-api/Cargo.toml").read_text())
     errors = []
@@ -272,10 +324,10 @@ def main():
     parser.parse_args()
     actual = inventory(ROOT)
     policy = local_policy(ROOT)
-    errors = compare(actual, policy) + api_errors(ROOT)
+    errors = compare(actual, policy) + gpui_dependency_errors(ROOT) + api_errors(ROOT)
     if errors:
         print("\n".join(errors)); return 1
-    print(f"Host boundary passed: no legacy allowlist; {len(policy)} explicit client-owned operations; Host API dependencies remain I/O-free")
+    print(f"Host boundary passed: Classic and GPUI; {len(policy)} classified files; Host API dependencies remain I/O-free")
     return 0
 
 if __name__ == "__main__":
