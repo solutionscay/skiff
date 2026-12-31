@@ -4,14 +4,18 @@
 //! The keys are with one menu at a time. A flyout that the pointer opened
 //! shows, and the keys stay with the menu under it until the pointer or a key
 //! goes into the flyout.
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, OnceCell},
+    rc::Rc,
+    time::Duration,
+};
 
 use gpui::{
-    Anchor, AnyElement, Bounds, BoxShadow, Context, ElementId, FontWeight, InteractiveElement,
-    IntoElement, MouseMoveEvent, ParentElement, Pixels, Point, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Task, Window,
+    Anchor, AnyElement, Bounds, BoxShadow, ClickEvent, Context, Div, ElementId, FocusHandle,
+    FontWeight, InteractiveElement, IntoElement, MouseMoveEvent, ParentElement, Pixels, Point,
+    Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, Task, Window,
     base::{Button, Positioner},
-    deferred, div, phi, point,
+    canvas, deferred, div, phi, point,
     prelude::FluentBuilder,
     px, rgb, svg,
 };
@@ -39,6 +43,7 @@ pub(crate) struct State {
     pub(super) terminal_on_escape: bool,
     /// Only the worktree launch menu draws its presets inline.
     pub(crate) launch_layouts: Option<Vec<skiff_core::group::Layout>>,
+    focus: OnceCell<FocusHandle>,
     scroll: ScrollHandle,
     /// Where the menu shows, after the window's edges moved it.
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -73,6 +78,7 @@ impl CtxMenu {
             state: State {
                 terminal_on_escape: self.state.terminal_on_escape,
                 launch_layouts: self.state.launch_layouts.clone(),
+                focus: self.state.focus.clone(),
                 scroll: self.state.scroll.clone(),
                 bounds: self.state.bounds.clone(),
                 shown: self.state.shown.clone(),
@@ -152,7 +158,67 @@ impl CtxMenu {
 }
 
 impl Workspace {
-    /// The open menu handles keys and keeps focus with the control that opened it.
+    /// Deferred menus have no focused ancestor in the accessibility tree.
+    /// Give the level that handles keys its own focus without changing the selection.
+    pub(crate) fn menu_focus(&self, cx: &Context<Self>) -> Option<&FocusHandle> {
+        if let Some(bar) = &self.bar {
+            return Some(&bar.focus);
+        }
+        let menu = self.ctx.as_ref()?;
+        let owner = menu.under(usize::from(menu.held()))?;
+        Some(owner.state.focus.get_or_init(|| cx.focus_handle()))
+    }
+
+    /// Only buttons contribute child nodes. Each level names its active button,
+    /// but only the focused level reports that button as keyboard focus.
+    pub(crate) fn menu_surface(
+        panel: Stateful<Div>,
+        role: Role,
+        focus: Option<&FocusHandle>,
+        active: Option<usize>,
+    ) -> Stateful<Div> {
+        panel
+            .role(role)
+            .when_some(focus, |d, focus| {
+                d.track_focus(focus)
+                    .on_action(|_: &crate::input::TabKey, _, _| {})
+                    .on_action(|_: &crate::input::TabBackKey, _, _| {})
+            })
+            .when_some(active, |d, index| {
+                d.a11y_synthetic_children(move |builder| {
+                    let menu = builder.parent_node();
+                    if let Some(&item) = menu.children().get(index) {
+                        menu.set_active_descendant(item);
+                    }
+                })
+            })
+    }
+
+    /// The menu bar handles mouse presses and drag releases separately. AccessKit's
+    /// default Click synthesizes both at the item's center, which can be
+    /// clipped or covered. Dispatch it directly to the requested button.
+    pub(crate) fn menu_activation(
+        button: Button,
+        handle_mouse_click: bool,
+        cx: &Context<Self>,
+        activate: impl Fn(&mut Self, bool, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Button {
+        let activate = Rc::new(cx.listener(move |this, keys: &bool, window, cx| {
+            activate(this, *keys, window, cx);
+        }));
+        let accessible = activate.clone();
+        button
+            .on_a11y_action(gpui::AccessibleAction::Click, move |_, window, cx| {
+                accessible(&true, window, cx);
+            })
+            .on_click(move |event, window, cx| {
+                if handle_mouse_click || !matches!(event, ClickEvent::Mouse(_)) {
+                    activate(&matches!(event, ClickEvent::Keyboard(_)), window, cx);
+                }
+            })
+    }
+
+    /// The menu handles keys. Its buttons leave keyboard focus on the list.
     pub(crate) fn menu_item_button(
         id: impl Into<ElementId>,
         label: impl Into<SharedString>,
@@ -279,19 +345,29 @@ impl Workspace {
     }
 
     /// A click on item `n` of the menu `depth` flyouts under the one on top.
-    fn menu_click(&mut self, depth: usize, n: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.menu_pop(depth);
-        let Some(menu) = &mut self.ctx else { return };
+    fn menu_click(
+        &mut self,
+        depth: usize,
+        n: usize,
+        keys: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(menu) = self.ctx.as_ref().and_then(|top| top.under(depth)) else {
+            return;
+        };
         let Some((act, fly)) = menu
             .item(n)
-            .filter(|i| !i.disabled)
+            .filter(|i| !i.disabled && menu.shows(i))
             .map(|i| (i.act.clone(), i.act.flyout()))
         else {
             return;
         };
+        self.menu_pop(depth);
+        let Some(menu) = &mut self.ctx else { return };
         menu.lit = n;
         if fly {
-            self.menu_fly(n, false, window, cx);
+            self.menu_fly(n, keys, window, cx);
         } else {
             let launch = matches!(
                 act,
@@ -443,8 +519,42 @@ impl Workspace {
         if menu.state.shown.replace(Some(menu.lit)) != Some(menu.lit) {
             menu.state.scroll.scroll_to_item(menu.before(menu.lit).0);
         }
-        let list = div()
-            .id(("ctx-menu", level))
+        let owns_keys = self
+            .ctx
+            .as_ref()
+            .is_some_and(|top| depth == usize::from(top.held()));
+        let focus = owns_keys.then(|| menu.state.focus.get_or_init(|| cx.focus_handle()));
+        let active = menu
+            .item(menu.lit)
+            .filter(|i| !i.disabled && menu.shows(i) && !(depth == 0 && menu.held()))
+            .map(|_| {
+                menu.entries[..menu.lit]
+                    .iter()
+                    .filter(|e| matches!(e, Entry::Item(i) if menu.shows(i)))
+                    .count()
+            });
+        let list = Self::menu_surface(div().id(("ctx-menu", level)), Role::Menu, focus, active)
+            .aria_label(menu.title.clone())
+            // The window's input handler only receives text while it owns focus.
+            // Register the same handler for a focused, filterable menu.
+            .when_some(focus.filter(|_| menu.filter), |d, focus| {
+                let focus = focus.clone();
+                let view = cx.entity();
+                d.child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, cx| {
+                            window.handle_input(
+                                &focus,
+                                gpui::ElementInputHandler::new(bounds, view.clone()),
+                                cx,
+                            );
+                        },
+                    )
+                    .absolute()
+                    .size_0(),
+                )
+            })
             .w(px(wide))
             .flex()
             .flex_col()
@@ -553,6 +663,8 @@ impl Workspace {
                     let id = SharedString::from(format!("ctx-item-{level}-{n}"));
                     body = body.child(
                         Self::menu_item_button(id, i.label.clone(), i.disabled)
+                            .when(lit && owns_keys, |d| d.aria_active_descendant())
+                            .when(flyout, |d| d.aria_expanded(depth > 0 && n == menu.lit))
                             .h(px(ROW))
                             .flex_none()
                             .gap(px(12.))
@@ -635,10 +747,10 @@ impl Workspace {
                                 },
                             ))
                             .when(!i.disabled, |d| {
-                                d.on_click(cx.listener(move |this, _, window, cx| {
-                                    this.menu_click(depth, n, window, cx);
+                                Self::menu_activation(d, true, cx, move |this, keys, window, cx| {
+                                    this.menu_click(depth, n, keys, window, cx);
                                     cx.notify();
-                                }))
+                                })
                             }),
                     );
                 }

@@ -137,6 +137,8 @@ pub struct State {
     memo: HashMap<String, Memo>,
     /// The Hosts panel is open.
     pub panel: bool,
+    cell_focus: std::cell::OnceCell<gpui::FocusHandle>,
+    panel_focus: std::cell::OnceCell<gpui::FocusHandle>,
     panel_timer: Option<gpui::Task<()>>,
     pub page: Page,
     /// The aliases of this computer's ssh config, for the Add list.
@@ -180,6 +182,8 @@ impl State {
             generation: 0,
             memo: HashMap::new(),
             panel: false,
+            cell_focus: Default::default(),
+            panel_focus: Default::default(),
             panel_timer: None,
             page: Page::List,
             aliases: Vec::new(),

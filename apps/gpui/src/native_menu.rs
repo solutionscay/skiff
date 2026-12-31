@@ -19,7 +19,7 @@ use std::{
 
 use gpui::{
     Action, Anchor, AnyElement, Bounds, Context, Div, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, ScrollHandle,
+    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Role, ScrollHandle,
     SharedString, Stateful, StatefulInteractiveElement, Styled, Task, Window,
     base::{Align, Placement, Popup, Positioner},
     canvas, deferred, div,
@@ -94,6 +94,7 @@ pub enum Node {
 
 /// The open menu. The root holds File, Edit, View and Help.
 pub struct Open {
+    pub(crate) focus: gpui::FocusHandle,
     root: Vec<Node>,
     /// The Settings field whose selection the Edit menu acts on.
     field: Option<(String, gpui::FocusHandle)>,
@@ -468,6 +469,7 @@ impl Workspace {
             self.input_focus = None;
         }
         let mut open = Open {
+            focus: cx.focus_handle(),
             field,
             root,
             list,
@@ -630,6 +632,48 @@ impl Workspace {
         }
     }
 
+    fn bar_toggle(
+        &mut self,
+        menu: Option<usize>,
+        first: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let same = self.bar.as_ref().is_some_and(|o| match menu {
+            Some(n) => !o.list && o.path.first() == Some(&n),
+            None => o.list,
+        });
+        if same {
+            self.bar_close(window, cx);
+        } else if self.bar.is_some() || self.bar_free() {
+            self.bar_open(menu, first, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Resolve against the open menu so a second release cannot repeat a command.
+    fn bar_pick(&mut self, depth: usize, n: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.bar else { return };
+        if depth > open.path.len() {
+            return;
+        }
+        let Some(Node::Item(item)) = open.list_at(depth).get(n) else {
+            return;
+        };
+        if !item.on {
+            return;
+        }
+        if item.sub.is_none() {
+            let run = item.run.clone();
+            return self.bar_run(run, window, cx);
+        }
+        open.rest = None;
+        open.point_at(depth, n);
+        open.first();
+        open.reveal.set(true);
+        cx.notify();
+    }
+
     /// One list of the open menu, with its open submenu beside its item.
     fn bar_list(&self, open: &Open, depth: usize, cx: &Context<Self>) -> AnyElement {
         let t = self.tokens;
@@ -658,6 +702,9 @@ impl Workspace {
             .max_h(px(room))
             .track_scroll(handle)
             .overflow_y_scroll();
+        let owns_keys = depth == open.path.len();
+        let mut active = None;
+        let mut buttons = 0;
         for (n, node) in open.list_at(depth).iter().enumerate() {
             let i = match node {
                 Node::Sep => {
@@ -668,11 +715,21 @@ impl Workspace {
             };
             let is_lit = lit == Some(n) && i.on;
             let has_sub = i.sub.is_some();
-            let run = (i.on && !has_sub).then(|| i.run.clone());
+            if is_lit {
+                active = Some(buttons);
+            }
+            buttons += 1;
             let shows = open.path.get(depth) == Some(&n) && has_sub;
             let id = SharedString::from(format!("bar-item-{depth}-{n}"));
             rows = rows.child(
                 Self::menu_item_button(id, i.label.clone(), !i.on)
+                    .when(has_sub, |d| d.aria_expanded(shows))
+                    .when(is_lit && owns_keys, |d| d.aria_active_descendant())
+                    .when(i.on, |d| {
+                        Self::menu_activation(d, false, cx, move |this, _, window, cx| {
+                            this.bar_pick(depth, n, window, cx);
+                        })
+                    })
                     .relative()
                     .h(px(ROW))
                     .flex_none()
@@ -742,16 +799,21 @@ impl Workspace {
                     .on_mouse_up(
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {
-                            if let Some(run) = run.clone() {
-                                this.bar_run(run, window, cx);
+                            if !has_sub {
+                                this.bar_pick(depth, n, window, cx);
                             }
                         }),
                     ),
             );
         }
         let high = open.high.clone();
-        let panel = div()
-            .id(("bar-list", depth))
+        let panel = Self::menu_surface(
+            div().id(("bar-list", depth)),
+            Role::Menu,
+            owns_keys.then_some(&open.focus),
+            active,
+        );
+        let panel = panel
             .relative()
             .min_w(px(220.))
             .rounded(px(8.))
@@ -813,8 +875,7 @@ impl Workspace {
         let t = self.tokens;
         let open = self.bar.as_ref().filter(|o| !o.list);
         let at = open.and_then(|o| o.path.first().copied());
-        div()
-            .id("menu-bar")
+        Self::menu_surface(div().id("menu-bar"), Role::MenuBar, None, at)
             .h(px(BAR_H))
             .flex_none()
             .flex()
@@ -846,7 +907,14 @@ impl Workspace {
                 .enumerate()
                 .map(|(n, name)| {
                     let lit = at == Some(n);
-                    let name = Self::menu_item_button(("bar-menu", n), name, false)
+                    let name = Self::menu_activation(
+                        Self::menu_item_button(("bar-menu", n), name, false),
+                        false,
+                        cx,
+                        move |this, keys, window, cx| this.bar_toggle(Some(n), keys, window, cx),
+                    );
+                    let name = name
+                        .aria_expanded(lit)
                         .h_full()
                         // GTK's menu bar: 8px at each side of a name, from the window's edge.
                         .px(px(8.))
@@ -858,16 +926,7 @@ impl Workspace {
                             MouseButton::Left,
                             cx.listener(move |this, _: &MouseDownEvent, window, cx| {
                                 cx.stop_propagation();
-                                let same = this
-                                    .bar
-                                    .as_ref()
-                                    .is_some_and(|o| !o.list && o.path.first() == Some(&n));
-                                if same {
-                                    this.bar_close(window, cx);
-                                } else if this.bar.is_some() || this.bar_free() {
-                                    this.bar_open(Some(n), false, window, cx);
-                                }
-                                cx.notify();
+                                this.bar_toggle(Some(n), false, window, cx);
                             }),
                         )
                         // With a menu open, the pointer on another name opens that menu.
@@ -906,18 +965,17 @@ impl Workspace {
                     .h_full(),
                 i18n::tr("gpui.mainMenu"),
             )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    cx.stop_propagation();
-                    if this.bar.is_some() {
-                        this.bar_close(window, cx);
-                    } else if this.bar_free() {
-                        this.bar_open(None, false, window, cx);
-                    }
-                    cx.notify();
-                }),
-            );
+            .aria_expanded(open.is_some());
+        let button = Self::menu_activation(button, false, cx, |this, keys, window, cx| {
+            this.bar_toggle(None, keys, window, cx);
+        })
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.bar_toggle(None, false, window, cx);
+            }),
+        );
         // The main menu hangs under the button, from the button's right edge.
         div().id("open-menu-at").h_full().flex_none().child(
             Popup::new("open-menu-list", button)

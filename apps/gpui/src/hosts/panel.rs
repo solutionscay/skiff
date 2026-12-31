@@ -7,9 +7,13 @@ use crate::i18n;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, ClipboardItem, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, base::Button, deferred, div,
-    phi, prelude::FluentBuilder, px, rgb, svg,
+    Anchor, AnyElement, ClickEvent, ClipboardItem, Context, FontWeight, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Window,
+    base::{Button, FocusTrapElement, Popover},
+    div, phi,
+    prelude::FluentBuilder,
+    px, rgb, svg,
 };
 
 use super::{Page, Phase};
@@ -31,8 +35,11 @@ enum RowAct {
 impl Workspace {
     /// Opens or closes the panel. While it is open with a try in it, the
     /// times in it follow the clock.
-    pub fn hosts_panel_toggle(&mut self, cx: &mut Context<Self>) {
-        if self.hosts.panel {
+    fn set_hosts_panel(&mut self, open: bool, cx: &mut Context<Self>) {
+        if open == self.hosts.panel {
+            return;
+        }
+        if !open {
             self.close_hosts_panel();
         } else {
             self.hosts.panel = true;
@@ -83,6 +90,25 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Keep keyboard focus on the trigger or in the open panel. A connection
+    /// change can replace the focused action while the panel stays open.
+    pub(crate) fn hosts_focus_sync(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.hosts.panel {
+            return self
+                .hosts
+                .cell_focus
+                .get()
+                .is_some_and(|cell| cell.is_focused(window));
+        }
+        if let Some(panel) = self.hosts.panel_focus.get()
+            && panel.is_rendered(window)
+            && !panel.contains_focused(window, cx)
+        {
+            panel.focus(window, cx);
+        }
+        true
+    }
+
     /// `.host-cell`: the Host this window shows. A dot shows only while its
     /// link is down. A press opens the Hosts panel under it.
     pub fn host_cell(&self, cx: &Context<Self>) -> AnyElement {
@@ -90,9 +116,24 @@ impl Workspace {
         let remote = self.remote();
         let down = self.hosts.down;
         let name = self.shown_host_name();
-        Button::new("host-cell")
-            .focusable(false)
-            .accessibility_label(SharedString::from(format!("{} · {name}", i18n::tr("settings.tab.hosts"))))
+        let open = self.hosts.panel;
+        let cell = self.hosts.cell_focus.get_or_init(|| cx.focus_handle());
+        let trigger = Button::new("host-cell")
+            .track_focus(cell)
+            .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
+                if e.keystroke.key == "escape" {
+                    window.focus(&this.focus, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .aria_expanded(open)
+            // Keep the opener focused until PopoverState captures its return handle.
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .focus_visible(|s| s.bg(t.hover()))
+            .accessibility_label(SharedString::from(format!(
+                "{} · {name}",
+                i18n::tr("settings.tab.hosts")
+            )))
             .h_full()
             .min_w_0()
             .relative()
@@ -127,25 +168,36 @@ impl Workspace {
                     .when(down, |d| d.text_color(rgb(t.text_dim)))
                     .child(name),
             )
-            .on_click(cx.listener(|this, _, _, cx| this.hosts_panel_toggle(cx)))
-            .when(self.hosts.panel, |d| {
-                d.child(deferred(self.hosts_panel(cx)).with_priority(2))
-            })
+            // Popover handles mouse down. A second toggle on release would close it.
+            .on_click(cx.listener(move |this, event, _, cx| {
+                if !matches!(event, ClickEvent::Mouse(_)) {
+                    this.set_hosts_panel(!open, cx);
+                }
+            }));
+        let focus = self.hosts.panel_focus.get_or_init(|| cx.focus_handle());
+        let panel = open.then(|| self.hosts_panel(focus, cx));
+        Popover::new("hosts-popover")
+            .h_full()
+            .min_w_0()
+            .anchor(Anchor::TopRight)
+            .offset(px(4.))
+            .open(open)
+            .track_focus(focus)
+            .trigger(trigger)
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| this.set_hosts_panel(*open, cx)))
+            .content(move |_, _, _| div().children(panel))
             .into_any_element()
     }
 
-    /// A press outside the open panel closes it.
-    pub fn hosts_scrim(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    /// Block clicks through to the workspace. Popover owns outside dismissal.
+    pub fn hosts_scrim(&self, _: &Context<Self>) -> Option<AnyElement> {
         self.hosts.panel.then(|| {
             div()
                 .id("hosts-scrim")
                 .absolute()
                 .inset_0()
                 .occlude()
-                .on_any_mouse_down(cx.listener(|this, _, _, cx| {
-                    this.close_hosts_panel();
-                    cx.notify();
-                }))
+                .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
                 .into_any_element()
         })
     }
@@ -165,12 +217,13 @@ impl Workspace {
             .text_color(rgb(t.text))
             .cursor_pointer()
             .hover(|s| s.bg(t.hover()))
+            .focus_visible(|s| s.bg(t.hover()))
             .styles(|s| s.disabled(|s| s.opacity(0.45)))
             .child(words.to_owned())
     }
 
     /// `.hosts-panel`.
-    fn hosts_panel(&self, cx: &Context<Self>) -> AnyElement {
+    fn hosts_panel(&self, focus: &gpui::FocusHandle, cx: &Context<Self>) -> AnyElement {
         let t = self.tokens;
         let ids = std::iter::once(None).chain(self.hosts.known.iter().map(|h| Some(h.id.clone())));
         let rows: Vec<AnyElement> = ids.map(|id| self.hp_host(id, cx)).collect();
@@ -183,11 +236,9 @@ impl Workspace {
             .overflow_y_scroll()
             .track_scroll(&scroll);
         div()
-            .id("hosts-panel")
-            .absolute()
-            .top_full()
-            .right_0()
-            .mt(px(4.))
+            .focus_trap("hosts-panel", focus)
+            .role(gpui::Role::Group)
+            .aria_label(i18n::tr("settings.tab.hosts"))
             .w(px(420.))
             .max_h(px(560.))
             .occlude()
@@ -204,7 +255,8 @@ impl Workspace {
             .text_color(rgb(t.text))
             .font_weight(FontWeight::NORMAL)
             // A press in the panel is the panel's: the cell under it stays as it is.
-            .on_click(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_key_down(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .relative()
