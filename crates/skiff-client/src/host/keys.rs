@@ -472,7 +472,7 @@ mod tests {
 
     #[test]
     fn only_a_plain_public_key_line_is_sent() {
-        let k = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB1x jose@thr0w-deb (Skiff)";
+        let k = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB1x alice@devbox (Skiff)";
         assert_eq!(public_line(k).as_deref(), Some(k));
         assert_eq!(public_line("ssh-ed25519 AAAA\n").as_deref(), Some("ssh-ed25519 AAAA"));
         for bad in ["ssh-ed25519 AAAA'; rm -rf ~", "ssh-ed25519 AA$(x)", "command=\"x\" ssh-ed25519 AAAA", "ssh-dss AAAA", "ssh-ed25519 AAAA a'b", ""] {

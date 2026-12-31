@@ -88,7 +88,7 @@ def require(ok, reason):
 
 
 def mac_ssh(command):
-    host = os.environ.get("SKIFF_MAC_HOST", "mac-mini.local")
+    host = os.environ.get("SKIFF_MAC_HOST", "")
     label = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
     require(len(host) <= 253 and all(re.fullmatch(label, part) for part in host.split(".")),
             "Set SKIFF_MAC_HOST to a hostname, IPv4 address or SSH host alias")

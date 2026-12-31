@@ -651,7 +651,7 @@ mod tests {
     #[test]
     fn a_skipper_whose_agent_crashed_at_start_is_bare_once_seen() {
         let pane = |fg: &str, at_prompt: Option<bool>, agent_exit: Option<i32>, draft: bool| -> SessionInfo {
-            serde_json::from_value(serde_json::json!({"id":"s1","label":"Halo Skipper","role":"agent","cwd":"/p","command":"bash",
+            serde_json::from_value(serde_json::json!({"id":"s1","label":"Demo Skipper","role":"agent","cwd":"/p","command":"bash",
                 "foreground_program":fg,"args":[],"state":"idle","cols":120,"rows":40,"pid":7,"exit_code":null,
                 "agent_exit":agent_exit,"at_prompt":at_prompt,"draft":draft,"input_gen":4}))
             .unwrap()

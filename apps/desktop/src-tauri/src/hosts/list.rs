@@ -117,7 +117,7 @@ pub(super) fn host_list(hosts: Hosts, selected: Option<String>, identity: Option
     HostList { selected, local_name: local_hostname(), server_version: VERSION, hosts, clipboard, removed: None }
 }
 
-/// The short hostname (`thr0w-deb`, not `thr0w-deb.local`), or empty.
+/// The short hostname (`devbox`, not `devbox.local`), or empty.
 pub(super) fn local_hostname() -> String {
     let mut buf = [0u8; 256];
     // SAFETY: the buffer and its length are valid; gethostname writes at most that.

@@ -188,13 +188,13 @@ test("the connectors keep to the lanes: none crosses a card, a face or a name, a
   const g: G.Graph = {
     admiral: "ad",
     fleets: [
-      { key: "fleet:Cay", name: "Cay", skipper: null, projects: [project("vault", ["qa1", "qa2", "qa3"], { skipper: "sk-vault" })] },
-      { key: "fleet:Web", name: "Web", skipper: null, projects: [project("site", ["qb1"]), project("deals", ["qc1"]), project("skiff-web", ["qd1"])] },
-      { key: "fleet:Sage", name: "Sage", skipper: "sk-sage", projects: [project("tool", ["qe1"], { skipper: "sk-tool" })] },
+      { key: "fleet:Lab", name: "Lab", skipper: null, projects: [project("vault", ["qa1", "qa2", "qa3"], { skipper: "sk-vault" })] },
+      { key: "fleet:Web", name: "Web", skipper: null, projects: [project("site", ["qb1"]), project("deals", ["qc1"]), project("atlas-web", ["qd1"])] },
+      { key: "fleet:Core", name: "Core", skipper: "sk-core", projects: [project("tool", ["qe1"], { skipper: "sk-tool" })] },
     ],
-    projects: [project("halo", [], { skipper: "sk-halo" }), project("skiff", ["qf1", "qf2"], { skipper: "sk-skiff" }), project("forms", ["qg1"]), project("other", ["qh1"]), project("quiet", [])],
+    projects: [project("demo", [], { skipper: "sk-demo" }), project("skiff", ["qf1", "qf2"], { skipper: "sk-skiff" }), project("forms", ["qg1"]), project("other", ["qh1"]), project("quiet", [])],
   };
-  const five: [string, string][] = [["ad", "sk-skiff"], ["sk-skiff", "qd1"], ["sk-halo", "qg1"], ["sk-vault", "qh1"], ["sk-tool", "qf2"]];
+  const five: [string, string][] = [["ad", "sk-skiff"], ["sk-skiff", "qd1"], ["sk-demo", "qg1"], ["sk-vault", "qh1"], ["sk-tool", "qf2"]];
   for (const w of [2400, 1920, 1000, 700]) for (const n of [1, 2, 5]) {
     const ledger = five.slice(0, n);
     const plan = Grid.planGraph(g, w, ledger);

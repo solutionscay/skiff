@@ -65,11 +65,11 @@ function dispatch(target: El, type: string, init: Record<string, unknown> = {}) 
 const { keepPressedClick } = moduleFromSource("../src/workspace/pressClick.ts", {}, {}, "");
 
 /**
- * The Mac-Mini tree in the side panel: the Admiral's row opens its pane. A
- * press on it switches to Mac-Mini, and the switch draws the row again (its
- * watcher state now reads Mac-Mini's daemon), all before the release.
+ * The devbox tree in the side panel: the Admiral's row opens its pane. A
+ * press on it switches to devbox, and the switch draws the row again (its
+ * watcher state now reads devbox's daemon), all before the release.
  */
-function macMini() {
+function remoteTree() {
   const body = new El("body", true);
   const tree = new El("div");
   body.append(tree);
@@ -87,8 +87,8 @@ function macMini() {
   // sidebar.ts: a press on the tree switches the Host, then a frame draws it.
   for (const type of ["pointerdown", "click"]) {
     tree.addEventListener(type, () => {
-      if (host === "Mac-Mini") return;
-      host = "Mac-Mini";
+      if (host === "devbox") return;
+      host = "devbox";
       draw();
     }, true);
   }
@@ -97,26 +97,26 @@ function macMini() {
 }
 
 test("one click on a remote Admiral opens its pane, though the Host switch draws the row again during the press", () => {
-  const m = macMini();
+  const m = remoteTree();
   const pressed = m.row().kids[0];
   dispatch(pressed, "pointerdown");
   assert.notEqual(m.row(), pressed.parent, "the switch drew a new row");
   dispatch(m.row().kids[0], "pointerup");
   // The browser sends the click to what both rows share: the tree.
   dispatch(m.tree, "click");
-  assert.deepEqual(m.opened, ["admiral on Mac-Mini"]);
+  assert.deepEqual(m.opened, ["admiral on devbox"]);
 });
 
 test("a click the browser still sends to the new row opens the pane once", () => {
-  const m = macMini();
+  const m = remoteTree();
   dispatch(m.row().kids[0], "pointerdown");
   dispatch(m.row(), "pointerup");
   dispatch(m.row(), "click");
-  assert.deepEqual(m.opened, ["admiral on Mac-Mini"]);
+  assert.deepEqual(m.opened, ["admiral on devbox"]);
 });
 
 test("a press that moves off as a drag does not click", () => {
-  const m = macMini();
+  const m = remoteTree();
   dispatch(m.row(), "pointerdown");
   dispatch(m.row(), "pointerup", { clientX: 40 });
   dispatch(m.tree, "click");
@@ -124,10 +124,10 @@ test("a press that moves off as a drag does not click", () => {
 });
 
 test("a row that stays during the press gets the one native click", () => {
-  const m = macMini();
+  const m = remoteTree();
   dispatch(m.row(), "pointerdown");
   dispatch(m.row(), "pointerdown");
   dispatch(m.row(), "pointerup");
   dispatch(m.row(), "click");
-  assert.deepEqual(m.opened, ["admiral on Mac-Mini"]);
+  assert.deepEqual(m.opened, ["admiral on devbox"]);
 });

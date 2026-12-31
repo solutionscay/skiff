@@ -3,7 +3,7 @@
     {
       "host_id": "host-1",
       "os": "linux",
-      "account": "jose"
+      "account": "alice"
     }
   ],
   "endpoints": [
@@ -14,7 +14,7 @@
     {
       "kind": "ssh",
       "hostname": "build",
-      "account": "jose",
+      "account": "alice",
       "port": 22,
       "socket": "/run/user/501/skiff/skiffd.sock"
     }
@@ -23,7 +23,7 @@
     {
       "host_id": "host-1",
       "os": "linux",
-      "account": "jose",
+      "account": "alice",
       "instance_id": "instance-1",
       "service_versions": {
         "skiff-host": "2.0.0",
@@ -82,7 +82,7 @@
       "hello": {
         "host_id": "host-1",
         "os": "linux",
-        "account": "jose",
+        "account": "alice",
         "instance_id": "instance-1",
         "service_versions": {
           "skiff-host": "2.0.0",
@@ -159,7 +159,7 @@
           "hello": {
             "host_id": "host-1",
             "os": "linux",
-            "account": "jose",
+            "account": "alice",
             "instance_id": "instance-1",
             "service_versions": {
               "skiff-host": "2.0.0",

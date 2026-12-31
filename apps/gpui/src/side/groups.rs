@@ -1381,12 +1381,12 @@ mod tests {
     #[test]
     fn cross_host_skipper_selection_keeps_the_pressed_rows() {
         let mac = Some("mac".to_owned());
-        let deb = Some("thr0w-deb".to_owned());
+        let remote = Some("devbox".to_owned());
         let order = [
             (mac.clone(), None),
             (mac, Some("skiff".to_owned())),
-            (deb.clone(), None),
-            (deb, Some("skiff".to_owned())),
+            (remote.clone(), None),
+            (remote, Some("skiff".to_owned())),
         ];
         let mut groups = Groups::default();
         groups.pick(&order[3], Some(order[0].clone()), &order, false);

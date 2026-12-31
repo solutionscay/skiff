@@ -35,7 +35,7 @@ function hosts(answer: Answer, live = { clipboard: answer.clipboard }) {
   return { mod, calls, listeners, document, reloads: () => reloads };
 }
 
-const devbox: Host = { id: "h_dev", name: "devbox", destination: "jose@devbox.lan", user: null, port: null, socket: "/run/user/1000/skiff/skiffd.sock", state: "ok" };
+const devbox: Host = { id: "h_dev", name: "devbox", destination: "alice@devbox.lan", user: null, port: null, socket: "/run/user/1000/skiff/skiffd.sock", state: "ok" };
 
 /** The real osc52 module over the given hosts module; returns the texts it
  *  put on the clipboard and a way to feed it an OSC 52 sequence. */
@@ -58,12 +58,12 @@ function osc52(hostsMod: unknown) {
 }
 
 test("this Mac writes the clipboard; a remote Host only after it is allowed", async () => {
-  const local = hosts({ selected: null, localName: "thr0w-deb", hosts: [devbox], clipboard: false });
+  const local = hosts({ selected: null, localName: "workstation", hosts: [devbox], clipboard: false });
   await local.mod.loadHosts();
   assert.equal(local.mod.isRemote(), false);
   assert.equal(await local.mod.clipboardWrites(), true);
   assert.equal(local.mod.clipboardAllowed(), true);
-  assert.equal(local.document.title, "Skiff Classic — This computer (thr0w-deb)");
+  assert.equal(local.document.title, "Skiff Classic — This computer (workstation)");
   assert.equal(local.calls.filter(([c]) => c === "host_clipboard").length, 0);
 
   const remote = hosts({ selected: "h_dev", hosts: [devbox, { ...devbox, id: "h_other", name: "other", destination: "other" }], clipboard: false });

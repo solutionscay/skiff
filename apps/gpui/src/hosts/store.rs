@@ -262,16 +262,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("hosts.toml");
-        let id = add(&file, &form("jose@devbox", "")).unwrap();
+        let id = add(&file, &form("alice@devbox", "")).unwrap();
         let hosts = load(&file).unwrap();
         assert_eq!(hosts.hosts[0].name, "devbox");
         assert!(hosts.hosts[0].auto_update);
-        assert!(add(&file, &form("jose@devbox", "other")).is_err());
+        assert!(add(&file, &form("alice@devbox", "other")).is_err());
         assert!(add(&file, &form("lab", "DEVBOX")).is_err());
         assert!(add(&file, &form("-oProxyCommand=x", "")).is_err());
         // The shown Host keeps its server.
         assert!(edit(&file, &id, &form("lab", "devbox"), true).is_err());
-        assert!(edit(&file, &id, &form("jose@devbox", "box"), true).is_ok());
+        assert!(edit(&file, &id, &form("alice@devbox", "box"), true).is_ok());
         let a = HostId::try_from("A".to_owned()).unwrap();
         let b = HostId::try_from("B".to_owned()).unwrap();
         pin_first(&file, &id, &a).unwrap();

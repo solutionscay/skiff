@@ -226,7 +226,7 @@ mod tests {
         std::fs::create_dir_all(home.join(".ssh/conf.d")).unwrap();
         std::fs::write(
             home.join(".ssh/config"),
-            "Include conf.d/*.conf\n\nHost devbox build-01\n  HostName devbox.lan\n  User jose\n\nHost *.internal !bad\n  User x\n\nHost pi\n  Hostname=10.0.0.9\nMatch all\n  User y\n",
+            "Include conf.d/*.conf\n\nHost devbox build-01\n  HostName devbox.lan\n  User alice\n\nHost *.internal !bad\n  User x\n\nHost pi\n  Hostname=10.0.0.9\nMatch all\n  User y\n",
         )
         .unwrap();
         std::fs::write(home.join(".ssh/conf.d/work.conf"), "Host staging\n  HostName staging.example.net\n").unwrap();
@@ -234,15 +234,15 @@ mod tests {
         let names: Vec<_> = got.iter().map(|a| (a.name.as_str(), a.goes_to.as_str())).collect();
         assert_eq!(
             names,
-            [("staging", "staging.example.net"), ("devbox", "jose@devbox.lan"), ("build-01", "jose@devbox.lan"), ("pi", "10.0.0.9")]
+            [("staging", "staging.example.net"), ("devbox", "alice@devbox.lan"), ("build-01", "alice@devbox.lan"), ("pi", "10.0.0.9")]
         );
         std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]
     fn ssh_g_gives_the_resolve_line() {
-        let r = parse_full("user jose\nhostname 10.0.0.5\nport 2222\nproxyjump me@bastion:22,other\n").shown();
-        assert_eq!(r, Resolved { hostname: "10.0.0.5".into(), user: "jose".into(), port: 2222, jump: "bastion".into() });
+        let r = parse_full("user alice\nhostname 10.0.0.5\nport 2222\nproxyjump me@bastion:22,other\n").shown();
+        assert_eq!(r, Resolved { hostname: "10.0.0.5".into(), user: "alice".into(), port: 2222, jump: "bastion".into() });
         assert_eq!(parse_full("hostname x\nproxyjump none\n").shown().jump, "");
         let f = parse_full("hostname 10.0.0.5\nport 2222\nuserknownhostsfile ~/.ssh/known_hosts ~/.ssh/known_hosts2\nidentityfile ~/.ssh/id_rsa\nidentityfile ~/.ssh/id_ed25519\n");
         assert_eq!(f.key_name(), "[10.0.0.5]:2222");

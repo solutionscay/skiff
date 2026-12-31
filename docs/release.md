@@ -66,11 +66,11 @@ upstream `main`. It uses the existing Actions secrets. Server uses
 `APPLE_PASSWORD`, `APPLE_TEAM_ID` and `SPARKLE_PRIVATE_KEY`. Keep these
 values in GitHub. Do not put credentials in notes or package inputs.
 
-SSH defaults to `mac-mini.local`. On this LAN, use the verified address
-when mDNS fails. Set it in the Linux shell that runs the driver.
+Set the Mac build host in the Linux shell that runs the driver. Replace
+`<mini address>` with the SSH destination.
 
 ```sh
-export SKIFF_MAC_HOST=192.168.1.55
+export SKIFF_MAC_HOST='<mini address>'
 ```
 
 Use a hostname, IPv4 address or SSH host alias. Configure the user and

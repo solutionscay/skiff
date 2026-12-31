@@ -589,7 +589,7 @@ mod tests {
     #[test]
     fn the_form_keeps_id_name_user_and_port_and_refuses_duplicates() {
         let form = |name: &str, d: &str, user: &str, port: &str| HostForm { name: name.into(), destination: d.into(), user: user.into(), port: port.into() };
-        let (name, t) = form("", "jose@devbox.lan", "", "").parse().unwrap();
+        let (name, t) = form("", "alice@devbox.lan", "", "").parse().unwrap();
         assert_eq!((name.as_str(), t.user, t.port), ("devbox.lan", None, None));
         let (name, t) = form(" Dev ", "devbox", "me", "2222").parse().unwrap();
         assert_eq!((name.as_str(), t.user.as_deref(), t.port), ("Dev", Some("me"), Some(2222)));
@@ -618,7 +618,7 @@ mod tests {
         assert!(check_unique(&hosts, "other", &SshTarget::new("devbox", "/s.sock"), None).is_ok());
         // No socket is stored: one Host has one skiffd, and the probe finds
         // its socket. A line from an unreleased build is dropped on the next write.
-        let old = "[[host]]\nid = \"h_p0p\"\nname = \"p0p-deb\"\ndestination = \"p0p-deb\"\nsocket = \"/run/user/1000/skiff/skiffd.sock\"\n";
+        let old = "[[host]]\nid = \"h_devbox\"\nname = \"devbox\"\ndestination = \"devbox\"\nsocket = \"/run/user/1000/skiff/skiffd.sock\"\n";
         let text = toml::to_string(&toml::from_str::<Hosts>(old).unwrap()).unwrap();
         assert!(!text.contains("socket"), "{text}");
         // A file without an id is not a shape any release wrote: it does not load.

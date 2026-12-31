@@ -104,7 +104,7 @@ impl SshTarget {
             .as_deref()
             .is_some_and(|u| !word(u) || u.contains('@'))
         {
-            return Err("Type one user name, such as jose.".into());
+            return Err("Type one user name, such as alice.".into());
         }
         if self.port == Some(0) {
             return Err("Type a port from 1 to 65535.".into());

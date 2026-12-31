@@ -342,7 +342,7 @@ impl Workspace {
             })
     }
 
-    /// This computer's label: "This computer (thr0w-deb)".
+    /// This computer's label: "This computer (devbox)".
     pub fn local_host_name(&self) -> String {
         if self.host.is_empty() {
             i18n::tr("hosts.thisComputer").to_owned()

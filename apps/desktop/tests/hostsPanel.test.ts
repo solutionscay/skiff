@@ -62,7 +62,7 @@ test("hosts panel timer updates countdown in place without replacing buttons or 
   const disconnected: string[] = [];
   const conns = [
     { entry: 0, endpoint: null, phase: "up" as const, lines: [] as string[], since: 0, next: 0 },
-    { entry: 1, endpoint: "think", phase: "failed" as const, lines: ["Cannot reach skiffd"], since: 0, next: 32_000 },
+    { entry: 1, endpoint: "devbox", phase: "failed" as const, lines: ["Cannot reach skiffd"], since: 0, next: 32_000 },
   ];
   const mod = moduleFromSource(
     "../src/app/hostsPanel.ts",
@@ -85,8 +85,8 @@ test("hosts panel timer updates countdown in place without replacing buttons or 
         retry: (c: (typeof conns)[number]) => retried.push(String(c.endpoint)),
       },
       "./hosts": {
-        hostLabel: (id: string | null) => (id === null ? "This computer" : "think-deb.local"),
-        knownHosts: () => [{ id: "think", name: "think-deb.local" }],
+        hostLabel: (id: string | null) => (id === null ? "This computer" : "devbox.lan"),
+        knownHosts: () => [{ id: "devbox", name: "devbox.lan" }],
       },
     },
     {
@@ -137,7 +137,7 @@ test("hosts panel timer updates countdown in place without replacing buttons or 
   const press = (kind: string) => cancelBtn.listeners[kind]!.forEach((fn) => fn());
   const row = cancelBtn.parent!;
   press("click");
-  assert.deepEqual(disconnected, ["think"], "Cancel stops a host that still connects");
+  assert.deepEqual(disconnected, ["devbox"], "Cancel stops a host that still connects");
   disconnected.length = 0;
 
   // The host is up, but its refresh is slow: no panel event comes yet.
@@ -162,5 +162,5 @@ test("hosts panel timer updates countdown in place without replacing buttons or 
   assert.deepEqual(disconnected, [], "a press that started on Cancel does not disconnect");
   press("pointerdown");
   press("click");
-  assert.deepEqual(disconnected, ["think"], "Disconnect works on the next press");
+  assert.deepEqual(disconnected, ["devbox"], "Disconnect works on the next press");
 });

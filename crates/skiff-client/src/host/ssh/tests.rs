@@ -86,7 +86,7 @@ fn the_forward_keeps_strict_trust_and_never_takes_the_destination_as_an_option()
     );
     // User and port go before `--`, and only when set.
     let set = SshTarget {
-        user: Some("jose".into()),
+        user: Some("alice".into()),
         port: Some(2222),
         ..target()
     };
@@ -95,7 +95,7 @@ fn the_forward_keeps_strict_trust_and_never_takes_the_destination_as_an_option()
         .map(|a| a.into_string().unwrap())
         .collect();
     let n = args.len();
-    assert_eq!(&args[n - 9..n - 5], ["-l", "jose", "-p", "2222"]);
+    assert_eq!(&args[n - 9..n - 5], ["-l", "alice", "-p", "2222"]);
     assert!(SshTarget {
         user: Some("-oX".into()),
         ..target()
@@ -138,18 +138,18 @@ fn the_typing_forward_is_a_pty_session_and_the_data_forward_a_bulk_session() {
 fn only_allowlisted_ssh_lines_show_and_never_a_key_path() {
     let shown = |l: &str| shown_line(l);
     assert_eq!(
-        shown("debug1: Connecting to p0p [192.168.1.40] port 22.").as_deref(),
-        Some("Connecting to p0p [192.168.1.40] port 22.")
+        shown("debug1: Connecting to devbox [192.0.2.40] port 22.").as_deref(),
+        Some("Connecting to devbox [192.0.2.40] port 22.")
     );
     assert_eq!(
         shown("debug1: Connection established.").as_deref(),
         Some("Connection established.")
     );
-    assert!(shown("debug1: Host 'p0p' is known and matches the ED25519 host key.").is_some());
+    assert!(shown("debug1: Host 'devbox' is known and matches the ED25519 host key.").is_some());
     assert!(
-        shown("debug1: Authenticated to p0p ([192.168.1.40]:22) using \"publickey\".").is_some()
+        shown("debug1: Authenticated to devbox ([192.0.2.40]:22) using \"publickey\".").is_some()
     );
-    assert!(shown("ssh: connect to host p0p port 22: Connection timed out").is_some());
+    assert!(shown("ssh: connect to host devbox port 22: Connection timed out").is_some());
     for hidden in [
         "debug1: Will attempt key: /home/me/.ssh/id_ed25519 ED25519 SHA256:abc",
         "debug1: Offering public key: /home/me/.ssh/id_ed25519",

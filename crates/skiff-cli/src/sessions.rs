@@ -964,7 +964,7 @@ mod tests {
             s.extend(screen(&[&rule, "  ⏵⏵ bypass permissions on (shift+tab to cycle)"]));
             s
         };
-        let path = "/Users/jose/skiff-agent/projects/fm-object-clip/results/a6ce6db0-build-the-wiki/efb826cc-build-wiki-and-docs-branch";
+        let path = "/Users/alice/skiff-agent/projects/sample-portal/results/a1234567-build-the-wiki/b1234567-build-wiki-and-docs-branch";
         // A placeholder whose line count does not fit: confirmed, not exact.
         assert_eq!(exact(&paste_seen(&empty, &placeholder, "Line one of two.\nLine two of two.")), Some(false));
         // The text higher on the screen, the box empty: the program took the
@@ -1007,8 +1007,8 @@ mod tests {
             s
         };
         let before = agy(&["> "]);
-        let after = agy(&["> Do the task in", "  /Users/jose/skiff-agent/projects/fm-object-clip/results/a6ce6db0-build-the-", "  wiki/brief-build.md."]);
-        let text = "Do the task in /Users/jose/skiff-agent/projects/fm-object-clip/results/a6ce6db0-build-the-wiki/brief-build.md.";
+        let after = agy(&["> Do the task in", "  /Users/alice/skiff-agent/projects/sample-portal/results/a1234567-build-the-", "  wiki/brief-build.md."]);
+        let text = "Do the task in /Users/alice/skiff-agent/projects/sample-portal/results/a1234567-build-the-wiki/brief-build.md.";
         assert_eq!(exact(&paste_seen(&before, &after, text)), Some(true));
     }
 

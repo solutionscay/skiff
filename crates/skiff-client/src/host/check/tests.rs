@@ -100,7 +100,7 @@ fn versions_compare_by_number() {
 #[test]
 fn keeping_it_running_is_a_warning_with_one_fix() {
     let ours = Probe { managed: Some(Managed { version: "2.0.0".into(), protocol: 27, running: String::new(), build: "e8368d7".into(), running_build: "e8368d7".into() }), unit_enabled: true, host_unit_enabled: true, ..probe() };
-    let k = |p: &Probe, refused| { let l = keep_running(p, "devbox", "jose", refused); (l.state, l.fix) };
+    let k = |p: &Probe, refused| { let l = keep_running(p, "devbox", "alice", refused); (l.state, l.fix) };
     assert_eq!(k(&ours, false), (State::Warning, Some(Fix::TurnOnLinger)));
     assert_eq!(k(&ours, true), (State::Warning, None), "refused: plain words only");
     assert_eq!(k(&Probe { linger: "yes".into(), ..ours.clone() }, false), (State::Passed, None));
@@ -118,7 +118,7 @@ fn keeping_it_running_is_a_warning_with_one_fix() {
     for row in Row::ALL.into_iter().take(9) {
         list.pass(row, String::new());
     }
-    list.rows.push(keep_running(&ours, "devbox", "jose", false));
+    list.rows.push(keep_running(&ours, "devbox", "alice", false));
     assert!(list.finish(None, None).ok);
 }
 
@@ -172,8 +172,8 @@ fn failed(stderr: &str) -> (Row, String) {
 fn each_ssh_failure_names_one_row_and_one_plain_cause() {
     let cases = [
         ("ssh: Could not resolve hostname devbox.lann: Name or service not known\n", Row::Reach, "cannot find devbox.lan"),
-        ("ssh: connect to host 10.0.4.21 port 22: Connection timed out\n", Row::Reach, "in 15 s"),
-        ("ssh: connect to host 10.0.4.21 port 22: No route to host\n", Row::Reach, "does not answer"),
+        ("ssh: connect to host 192.0.2.21 port 22: Connection timed out\n", Row::Reach, "in 15 s"),
+        ("ssh: connect to host 192.0.2.21 port 22: No route to host\n", Row::Reach, "does not answer"),
         ("@@@\n@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @\nHost key verification failed.\n", Row::HostKey, "host key changed"),
         ("No ED25519 host key is known for devbox.lan and you have requested strict checking.\nHost key verification failed.\n", Row::HostKey, "Not known yet"),
         ("me@devbox.lan: Permission denied (publickey).\n", Row::Login, "known keys only"),

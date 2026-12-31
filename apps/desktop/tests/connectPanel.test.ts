@@ -39,7 +39,7 @@ function panel() {
       "../ui/dom": { $: () => label, h: (t: string, c?: string, x?: string) => new El(t, c, x), button: (c: string, x: string, f: () => void) => { const b = new El("button", c, x); b.addEventListener("click", f); return b; } },
       "../ui/runes": { rune: () => new El("svg") },
       "../platform/clipboard": { copyText: async (t: string) => void calls.push(`copy ${t}`) },
-      "./hosts": { hostName: () => "p0p", checkShownHost: () => void calls.push("check") },
+      "./hosts": { hostName: () => "devbox", checkShownHost: () => void calls.push("check") },
     },
     {
       Date: { now: () => now },
@@ -58,24 +58,24 @@ test("the connecting panel shows after 1 s, keeps the newest lines, and fails wi
   const p = panel();
   p.mod.connectAttempt();
   await Promise.resolve();
-  p.line("Connecting to p0p [10.0.0.4] port 22.");
+  p.line("Connecting to devbox [192.0.2.4] port 22.");
   assert.equal(main.children.length, 0, "a fast connect shows nothing");
-  assert.match(label.textContent, /^Connecting to p0p \[10.0.0.4\] port 22\. · 0 s$/);
+  assert.match(label.textContent, /^Connecting to devbox \[192\.0\.2\.4\] port 22\. · 0 s$/);
   p.tick(1500);
-  p.line("Authenticated to p0p ([10.0.0.4]:22) using \"publickey\".");
+  p.line("Authenticated to devbox ([192.0.2.4]:22) using \"publickey\".");
   const shown = main.all().find((e) => e.id === "connect-panel")!;
   assert.ok(shown, "after 1 s it shows");
-  assert.ok(shown.all().some((e) => e.textContent === "Connecting to p0p"));
+  assert.ok(shown.all().some((e) => e.textContent === "Connecting to devbox"));
   assert.ok(shown.all().some((e) => e.className === "cp-line now" && e.all().some((c) => c.textContent.startsWith("Authenticated"))));
-  p.mod.connectFailed("p0p did not answer in 15 s. Check the network.", 20_000);
+  p.mod.connectFailed("devbox did not answer in 15 s. Check the network.", 20_000);
   const failed = main.all().find((e) => e.id === "connect-panel")!;
   const words = failed.all().map((e) => e.textContent);
-  assert.ok(words.includes("Cannot connect to p0p") && words.includes("Next try in 20 s"));
-  assert.ok(words.includes("p0p did not answer in 15 s. Check the network."));
-  assert.equal(label.textContent, "p0p needs attention");
+  assert.ok(words.includes("Cannot connect to devbox") && words.includes("Next try in 20 s"));
+  assert.ok(words.includes("devbox did not answer in 15 s. Check the network."));
+  assert.equal(label.textContent, "devbox needs attention");
   for (const b of ["Check…", "Copy output"]) for (const f of failed.all().find((e) => e.textContent === b)!.listeners.click) f();
   assert.equal(p.calls[0], "check");
-  assert.match(p.calls[1], /^copy 0\.0  Connecting to p0p .*\n1\.5  Authenticated.*\np0p did not answer/);
+  assert.match(p.calls[1], /^copy 0\.0  Connecting to devbox .*\n1\.5  Authenticated.*\ndevbox did not answer/);
   p.mod.connectDone();
   assert.equal(main.children.length, 0, "success: the panel goes");
 });

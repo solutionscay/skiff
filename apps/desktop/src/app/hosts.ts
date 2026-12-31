@@ -68,7 +68,7 @@ export function watchHosts() {
  *  Skipper are not its data, and are not shown. */
 export const isRemote = () => shownHost() !== null;
 
-/** The local Host's label, on every OS: "This computer (thr0w-deb)". */
+/** The local Host's label, on every OS: "This computer (devbox)". */
 export const localHostName = () => (list.localName ? t("hosts.thisComputerName", { name: list.localName }) : t("hosts.thisComputer"));
 
 export const hostLabel = (endpoint: string | null) => list.hosts.find((h) => h.id === endpoint)?.name ?? endpoint ?? localHostName();
