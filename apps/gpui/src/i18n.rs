@@ -183,6 +183,15 @@ pub fn local(en: &'static str, es: &'static str, zh: &'static str) -> &'static s
     }
 }
 
+pub fn watching_count(count: usize) -> String {
+    let text = local("Watching {count}", "Vigilando {count}", "监视 {count} 项");
+    fill(text, &[("count", &count.to_string())])
+}
+
+pub fn watching_word() -> &'static str {
+    local("Watching", "Vigilando", "监视中")
+}
+
 pub fn state_word(state: SessionState) -> &'static str {
     match state {
         SessionState::Working => tr("state.working"),

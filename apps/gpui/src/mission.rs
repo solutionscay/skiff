@@ -169,6 +169,8 @@ pub struct Face {
     pub look: i8,
     /// The lines its title and its work take, as measured.
     pub lines: (usize, usize),
+    /// Hover tooltip of watched task names when `state.key == "watching"`.
+    pub watched_tip: Option<String>,
 }
 
 /// The name of a column or a fleet's ground that no Skipper names.
@@ -916,23 +918,24 @@ impl Workspace {
     }
 
     /// A Skipper's state word, as the Skippers list has it. The most urgent
-    /// wins: Needs you, Watcher failed, Working, Waiting on N, Done, Idle,
-    /// Agent exited. Waiting on N: its watcher runs, it is idle, and N of
+    /// wins: Needs you, Watcher failed, Working, Watching N, Done, Idle,
+    /// Agent exited. Watching N: its watcher runs, it is idle, and N of
     /// its ledger tasks are sent or pending. `owner`: `grand`, or its scope.
-    fn skipper_word(&self, s: &SessionInfo, owner: &str) -> (&'static str, String) {
+    fn skipper_word(&self, s: &SessionInfo, owner: &str) -> (&'static str, String, Option<String>) {
         let exited = s.state == SessionState::Done || s.agent_exit.is_some();
-        // With the link down, the Host's Admiral watcher is unknown.
-        let watched = s.watch.as_ref().is_some_and(|w| w.failure.is_none())
-            && !(owner == ledger::GRAND && self.hosts.down);
-        let waits = if exited || !watched { 0 } else { self.mission_waiting(owner) };
+        let watched = self.watched_tasks_for(s, owner);
         match s.state {
-            SessionState::Waiting => ("needs", i18n::tr("skippers.wordNeeds").into()),
-            _ if self.watch_failed(s) => ("watch-failed", i18n::tr("skippers.wordWatchFailed").into()),
-            SessionState::Working => ("working", i18n::tr("skippers.wordWorking").into()),
-            _ if waits > 0 => ("waiting-on", i18n::tn("skippers.wordWaitingOn", waits as usize, &[])),
-            _ if s.unread => ("done", i18n::tr("skippers.wordDone").into()),
-            _ if !exited => ("idle", i18n::tr("skippers.wordIdle").into()),
-            _ => ("exited", i18n::tr("skippers.wordExited").into()),
+            SessionState::Waiting => ("needs", i18n::tr("skippers.wordNeeds").into(), None),
+            _ if self.watch_failed(s) => ("watch-failed", i18n::tr("skippers.wordWatchFailed").into(), None),
+            SessionState::Working => ("working", i18n::tr("skippers.wordWorking").into(), None),
+            _ if !watched.is_empty() => (
+                "watching",
+                i18n::watching_count(watched.len()),
+                Some(ledger::watched_tooltip(&watched)),
+            ),
+            _ if s.unread => ("done", i18n::tr("skippers.wordDone").into(), None),
+            _ if !exited => ("idle", i18n::tr("skippers.wordIdle").into(), None),
+            _ => ("exited", i18n::tr("skippers.wordExited").into(), None),
         }
     }
 
@@ -1047,7 +1050,7 @@ impl Workspace {
             if tasks.is_empty() { String::new() } else { i18n::tn("mission.win.tasks", tasks.len(), &[]) },
             if waits > 0 { i18n::tn("mission.win.waiting", waits as usize, &[]) } else { String::new() },
         ];
-        let (key, word) = self.skipper_word(s, owner);
+        let (key, word, watched_tip) = self.skipper_word(s, owner);
         let unfound = m.found.as_ref().is_some_and(|f| !f.contains(&s.id));
         Face {
             coordinator: s.coordinator,
@@ -1076,6 +1079,7 @@ impl Workspace {
             dim: if failed(s) { unfound } else { s.state == SessionState::Done || unfound },
             look: 1,
             lines: (1, 1),
+            watched_tip,
             scope,
             work,
             ask: asks,
@@ -1694,6 +1698,32 @@ impl Workspace {
                 self.mission.max_return = Some(id);
             }
         }
+    }
+
+    /// Closes Mission Control and reveals the matching watched Tasks for `(route, scope)`.
+    pub(super) fn mission_reveal_watched(
+        &mut self,
+        route: u64,
+        scope: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let host = if route == self.hosts.generation {
+            self.hosts.shown.clone()
+        } else {
+            let Some(host) = self
+                .mission
+                .board
+                .blocks
+                .iter()
+                .find(|b| b.route == Some(route))
+                .map(|b| b.host.clone())
+            else {
+                return;
+            };
+            host
+        };
+        self.close_mission(None, false);
+        self.reveal_watched_tasks(host, scope, cx);
     }
 
     /// To a session of the Host with connection `route`. Another Host than

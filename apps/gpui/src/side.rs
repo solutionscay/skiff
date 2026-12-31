@@ -6,7 +6,7 @@ use crate::i18n;
 use gpui::{
     AnyElement, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
     Stateful, StatefulInteractiveElement, Styled,
-    base::{Tab, Tabs},
+    base::{Button, Tab, Tabs},
     div, phi,
     prelude::FluentBuilder,
     px, rgb, svg,
@@ -30,6 +30,26 @@ pub(crate) mod folders;
 pub(crate) mod skippers;
 
 const WATCH_GRACE: Duration = Duration::from_secs(5);
+
+struct StateWord {
+    word: String,
+    mark: Option<&'static str>,
+    color: u32,
+    strong: bool,
+    watch_tip: Option<String>,
+}
+
+impl StateWord {
+    fn plain(word: String, mark: Option<&'static str>, color: u32, strong: bool) -> Self {
+        Self {
+            word,
+            mark,
+            color,
+            strong,
+            watch_tip: None,
+        }
+    }
+}
 
 /// A held line waits for the pane to accept input. Restarting the watcher cannot clear it.
 pub(crate) fn watcher_error(w: &WatchInfo) -> bool {
@@ -512,10 +532,17 @@ impl Workspace {
             .child(self.face_as(scope, face, Life::of_session(s.map(|s| s.state))))
             .map(|row| {
                 if who == Crew::Admiral {
-                    row.child(Self::skipper_text(
+                    let watch_target = Some((
+                        self.hosts.shown.clone(),
+                        None,
+                        format!("watch-tree:{:?}", self.hosts.shown),
+                    ));
+                    row.child(self.skipper_text(
                         Self::skipper_heading(name).child(icon),
                         title,
                         self.state_word(s, "grand"),
+                        watch_target,
+                        cx,
                     ))
                 } else {
                     row.child(icon).child(name.flex_none()).child(title.flex_1())
@@ -523,7 +550,7 @@ impl Workspace {
             })
             .children(
                 scope
-                    .map(|owner| self.skipper_counts(owner).1)
+                    .map(|owner| self.skipper_sent(owner))
                     .filter(|&n| n > 0)
                     .map(|n| {
                         div()
@@ -739,34 +766,30 @@ impl Workspace {
     }
 
     /// The state word of a Skippers list row: the most urgent wins.
-    fn state_word(
-        &self,
-        s: Option<&SessionInfo>,
-        owner: &str,
-    ) -> (String, Option<&'static str>, u32, bool) {
+    fn state_word(&self, s: Option<&SessionInfo>, owner: &str) -> StateWord {
         let t = self.tokens;
         let Some(s) = s else {
-            return (i18n::tr("skippers.wordOff").into(), None, t.text_dim, false);
+            return StateWord::plain(i18n::tr("skippers.wordOff").into(), None, t.text_dim, false);
         };
         let exited = s.state == SessionState::Done || s.agent_exit.is_some();
-        // With the link down, the Host's Admiral watcher is unknown.
-        let waits = if owner == "grand" && self.hosts.down {
-            0
-        } else {
-            self.skipper_counts(owner).0
-        };
+        let watched = self.watched_tasks_for(s, owner);
         match s.state {
-            SessionState::Waiting => (i18n::tr("skippers.wordNeeds").into(), Some("bell"), t.waiting_text, true),
-            SessionState::Working => (i18n::tr("skippers.wordWorking").into(), Some("working"), t.working, true),
-            _ if !exited && s.watch.as_ref().is_some_and(|w| w.failure.is_none()) && waits > 0 => (
-                i18n::tn("skippers.wordWaitingOn", waits as usize, &[]),
-                Some("waiting-on"),
-                t.text_2,
-                true,
-            ),
-            _ if s.unread => (i18n::tr("skippers.wordDone").into(), Some("flag"), t.text_2, true),
-            _ if !exited => (i18n::tr("skippers.wordIdle").into(), None, t.text_dim, false),
-            _ => (i18n::tr("skippers.wordExited").into(), Some("shell"), t.text_3, true),
+            SessionState::Waiting => {
+                StateWord::plain(i18n::tr("skippers.wordNeeds").into(), Some("bell"), t.waiting_text, true)
+            }
+            SessionState::Working => {
+                StateWord::plain(i18n::tr("skippers.wordWorking").into(), Some("working"), t.working, true)
+            }
+            _ if !watched.is_empty() => StateWord {
+                word: i18n::watching_count(watched.len()),
+                mark: Some("waiting-on"),
+                color: t.watch_ink(),
+                strong: true,
+                watch_tip: Some(crate::ledger::watched_tooltip(&watched)),
+            },
+            _ if s.unread => StateWord::plain(i18n::tr("skippers.wordDone").into(), Some("flag"), t.text_2, true),
+            _ if !exited => StateWord::plain(i18n::tr("skippers.wordIdle").into(), None, t.text_dim, false),
+            _ => StateWord::plain(i18n::tr("skippers.wordExited").into(), Some("shell"), t.text_3, true),
         }
     }
 
@@ -804,10 +827,66 @@ impl Workspace {
 
     // Keep the work slot even for an offline pin so names and states stay aligned.
     fn skipper_text(
+        &self,
         heading: Div,
         work: Div,
-        (word, mark, color, strong): (String, Option<&'static str>, u32, bool),
+        state: StateWord,
+        watch_target: Option<(Option<String>, Option<String>, String)>,
+        cx: &Context<Self>,
     ) -> Div {
+        let line = if let (Some(tip), Some((host, scope, btn_id))) = (state.watch_tip, watch_target) {
+            let btn = Button::new(SharedString::from(btn_id))
+                .focusable(false)
+                .accessibility_label(state.word.clone())
+                .line_height(phi())
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .h(px(16.))
+                .text_size(px(12.))
+                .text_color(rgb(state.color))
+                .when(state.strong, |d| d.font_weight(FontWeight::MEDIUM))
+                .cursor_pointer()
+                .hover(|s| s.underline())
+                .children(state.mark.map(|m| {
+                    svg()
+                        .path(icons::path(m))
+                        .size(px(12.))
+                        .flex_none()
+                        .text_color(rgb(state.color))
+                }))
+                .child(state.word)
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.reveal_watched_tasks(host.clone(), scope.clone(), cx);
+                    window.focus(&this.focus, cx);
+                    cx.notify();
+                }));
+            div()
+                .flex()
+                .items_center()
+                .h(px(16.))
+                .child(self.tip(btn, tip))
+        } else {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .text_size(px(12.))
+                .h(px(16.))
+                .line_height(px(16.))
+                .text_color(rgb(state.color))
+                .when(state.strong, |d| d.font_weight(FontWeight::MEDIUM))
+                .children(state.mark.map(|m| {
+                    svg()
+                        .path(icons::path(m))
+                        .size(px(12.))
+                        .flex_none()
+                        .text_color(rgb(state.color))
+                }))
+                .child(state.word)
+        };
         div()
             .flex_1()
             .min_w_0()
@@ -816,25 +895,7 @@ impl Workspace {
             .gap(px(1.))
             .child(heading.h(px(21.)))
             .child(work.h(px(18.)).line_height(px(18.)))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .text_size(px(12.))
-                    .h(px(16.))
-                    .line_height(px(16.))
-                    .text_color(rgb(color))
-                    .when(strong, |d| d.font_weight(FontWeight::MEDIUM))
-                    .children(mark.map(|m| {
-                        svg()
-                            .path(icons::path(m))
-                            .size(px(12.))
-                            .flex_none()
-                            .text_color(rgb(color))
-                    }))
-                    .child(word),
-            )
+            .child(line)
     }
 
     fn skipper_row(
@@ -878,13 +939,13 @@ impl Workspace {
         };
         let latest = self.skipper_work(s, scope.unwrap_or("grand"), pinned);
         let state = match self.pin_status(&pin) {
-            Some(status) => (status.to_owned(), None, t.text_dim, false),
+            Some(status) => StateWord::plain(status.to_owned(), None, t.text_dim, false),
             None => self.state_word(s, scope.unwrap_or("grand")),
         };
         let face = SKIPPER_FACE;
         let row = div()
             .id(SharedString::from(format!("sk:{pin:?}")))
-            .when(focused, |d| self.row_a11y(d, &key, Self::row_label(&name, &latest, &state.0), None))
+            .when(focused, |d| self.row_a11y(d, &key, Self::row_label(&name, &latest, &state.word), None))
             .h(px(SKIPPER_HEIGHT))
             .flex_none()
             .flex()
@@ -904,6 +965,9 @@ impl Workspace {
         let host = (pinned && !self.hosts.known.is_empty()).then(|| self.host_label(pin.0.as_deref()));
         let row = row.when(offline, |d| d.opacity(0.45));
         let row = self.skipper_gesture(row, &pin, pinned, &name, cx);
+        let watch_target = (!offline && !away).then(|| {
+            (pin.0.clone(), pin.1.clone(), format!("watch-sk:{pin:?}"))
+        });
         self.selection_cursor(row, current)
             .child(div().size(px(face)).flex_none().relative().child(motion::picture(spec, face)))
             .when(self.hosts.skippers.numbers && scope.is_some() && number <= 9, |d| {
@@ -912,7 +976,7 @@ impl Workspace {
                     .font_family("JetBrains Mono").text_size(px(11.)).line_height(px(14.)).text_color(rgb(t.text))
                     .child(number.to_string()))
             })
-            .child(Self::skipper_text(
+            .child(self.skipper_text(
                 Self::skipper_heading(
                     div()
                         .text_size(px(16.))
@@ -948,6 +1012,8 @@ impl Workspace {
                     .text_color(rgb(if current { t.text_2 } else { t.text_3 }))
                     .child(latest),
                 state,
+                watch_target,
+                cx,
             ))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open_skipper_row(&pin, cx);

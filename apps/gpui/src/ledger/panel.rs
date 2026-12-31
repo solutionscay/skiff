@@ -3,6 +3,7 @@
 //! the fold chevron, then one 28px line for each row. Folded, it is a 28px
 //! rail with the chevron and the amber count.
 use crate::i18n;
+use std::collections::HashSet;
 use gpui::{
     Animation, AnimationExt, AnyElement, Context, Div, FontWeight, InteractiveElement, IntoElement,
     MouseButton, ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled,
@@ -390,6 +391,7 @@ impl Workspace {
         &self,
         l: &Line,
         child: Option<&str>,
+        watched: bool,
         ghost: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -480,6 +482,25 @@ impl Workspace {
                     .when(l.head, |d| d.font_weight(FontWeight::SEMIBOLD))
                     .child(l.title.clone()),
             );
+        if watched {
+            let clock = div()
+                .id(SharedString::from(format!("lg-watch:{}", l.uid)))
+                .flex_none()
+                .flex()
+                .items_center()
+                .child(
+                    svg()
+                        .path(icons::path("waiting-on"))
+                        .size(px(12.))
+                        .flex_none()
+                        .text_color(rgb(t.watch_ink())),
+                );
+            body = body.child(if ghost {
+                clock.into_any_element()
+            } else {
+                self.tip(clock, i18n::watching_word()).into_any_element()
+            });
+        }
         if !l.label.is_empty() {
             // The pane name gives way first. A word that says what the row needs stays whole.
             body = body.child(
@@ -930,7 +951,7 @@ impl Workspace {
                         if self.lit_ledger_row() == Some(l.uid.as_str()) {
                             active = Some(keyed.len());
                         }
-                        keyed.push((None, self.ledger_line(&l, child.as_deref(), false, cx)));
+                        keyed.push((None, self.ledger_line(&l, child.as_deref(), false, false, cx)));
                     }
                 }
             } else {
@@ -972,6 +993,16 @@ impl Workspace {
                 }
             }
         } else {
+            let watched_uids: HashSet<String> = self
+                .ledger_owner()
+                .filter(|owner| self.owner_watching(owner))
+                .map(|owner| {
+                    self.watched_tasks(&owner)
+                        .into_iter()
+                        .map(|w| w.uid)
+                        .collect()
+                })
+                .unwrap_or_default();
             let mut y = 0.;
             for (i, item) in view.items.iter().enumerate() {
                 match item {
@@ -989,7 +1020,8 @@ impl Workspace {
                         }
                         tops.push((l.uid.clone(), y));
                         y += 28.;
-                        let line = self.ledger_line(l, child.as_deref(), false, cx);
+                        let watched = watched_uids.contains(&l.uid);
+                        let line = self.ledger_line(l, child.as_deref(), watched, false, cx);
                         keyed.push((Some(l.uid.clone()), line));
                     }
                 }
@@ -1050,7 +1082,7 @@ impl Workspace {
                         .left_0()
                         .top(px(*top))
                         .w_full()
-                        .child(self.ledger_line(line, None, true, cx))
+                        .child(self.ledger_line(line, None, false, true, cx))
                         .with_animation(
                             SharedString::from(format!("lg-out:{key}:{seq}")),
                             Animation::new(FADE).with_easing(ease),
