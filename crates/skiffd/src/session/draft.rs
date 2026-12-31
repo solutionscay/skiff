@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Default, Serialize, Deserialize)]
 pub(super) struct Draft {
     chars: usize,
+    #[serde(default)]
+    last_esc: bool,
     paste: Paste,
 }
 
@@ -29,6 +31,7 @@ impl Draft {
     /// None means the entire write consisted of terminal reports.
     pub(super) fn input(mut self, mut data: &[u8], paste: bool) -> Option<Self> {
         if paste {
+            self.last_esc = false;
             self.chars += characters(data);
             return Some(self);
         }
@@ -82,6 +85,7 @@ impl Draft {
                     (START.len(), Action::Ignore)
                 }
                 27 if data.len() >= 2 && START.starts_with(data) => {
+                    self.last_esc = false;
                     self.paste = Paste::Opening(data.len());
                     return Some(self);
                 }
@@ -95,11 +99,13 @@ impl Draft {
             data = &data[len..];
             match action {
                 Action::Report => continue,
+                Action::Esc if self.last_esc => self.chars = 0,
                 Action::Clear => self.chars = 0,
                 Action::Backspace => self.chars = self.chars.saturating_sub(1),
                 Action::Add(n) => self.chars += n,
-                Action::Ignore => {}
+                Action::Esc | Action::Ignore => {}
             }
+            self.last_esc = matches!(action, Action::Esc);
             person = true;
         }
         person.then_some(self)
@@ -114,6 +120,7 @@ fn characters(data: &[u8]) -> usize {
 enum Action {
     Add(usize),
     Backspace,
+    Esc,
     Clear,
     Ignore,
     Report,
@@ -121,6 +128,10 @@ enum Action {
 
 fn escape(data: &[u8]) -> (usize, Action) {
     match data.get(1) {
+        None => (1, Action::Esc),
+        // Two presses can arrive together. Leave sequence prefixes intact.
+        Some(27) if data.len() == 2 => (1, Action::Esc),
+        Some(27) => (1, Action::Ignore),
         Some(b'[') if data.starts_with(b"\x1b[M") && data.len() >= 6 => (6, Action::Report),
         Some(b'[') => {
             let (len, action) = sequence(&data[2..]);
@@ -179,6 +190,30 @@ fn kitty(params: &[u8]) -> Option<Action> {
 #[cfg(test)]
 mod tests {
     use super::Draft;
+
+    #[test]
+    fn consecutive_esc_clears_the_draft() {
+        let draft = Draft::default().input(b"text", false).unwrap();
+        let first = draft.input(b"\x1b", false).unwrap();
+        assert!(!first.input(b"\x1b", false).unwrap().active());
+        assert!(!draft.input(b"\x1b\x1b", false).unwrap().active());
+        // A key release between presses is a report, not a person key.
+        assert!(!first.input(b"\x1b[27;1:3u\x1b", false).unwrap().active());
+    }
+
+    #[test]
+    fn single_esc_keeps_the_draft() {
+        let draft = Draft::default().input(b"text", false).unwrap();
+        let first = draft.input(b"\x1b", false).unwrap();
+        assert_eq!(first.chars, 4);
+        assert_eq!(first.input(b"\x1b[3;1R", false).unwrap().chars, 4);
+        for key in [&b"\x1b[A"[..], b"\x1bOH", b"\x1b[27u", b"\t", b"x"] {
+            let edited = first.input(key, false).unwrap();
+            assert!(edited.input(b"\x1b", false).unwrap().active(), "{key:?}");
+        }
+        let pasted = first.input(b"x", true).unwrap();
+        assert_eq!(pasted.input(b"\x1b", false).unwrap().chars, 5);
+    }
 
     #[test]
     fn count_person_characters() {
