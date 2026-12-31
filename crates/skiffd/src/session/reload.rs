@@ -135,6 +135,8 @@ struct SessionMeta {
     #[serde(default)]
     processes: Option<super::cleanup::Pending>,
     info: SessionInfo,
+    #[serde(default)]
+    draft: Option<Draft>,
     /// The PTY master, inherited at this number.
     fd: i32,
     /// The child is reaped and its exit recorded.
@@ -302,6 +304,7 @@ impl SessionPool {
                 processes: s.processes.lock().unwrap().clone(),
                 // Watchers register again on the new process.
                 info: SessionInfo { watch: None, ..s.info() },
+                draft: Some(*s.draft.lock().unwrap()),
                 fd: s.pty.raw_fd(),
                 done: s.reader_done(),
                 last_output: s.last_output.load(Ordering::Relaxed),
@@ -465,7 +468,7 @@ impl SessionPool {
             last_output: AtomicU64::new(m.last_output),
             last_work: AtomicU64::new(m.last_work),
             last_input: AtomicU64::new(m.last_input),
-            draft: Mutex::new(Draft::restored(info.draft)),
+            draft: Mutex::new(m.draft.unwrap_or_else(|| Draft::from_flag(info.draft))),
             key_pending: AtomicBool::new(false),
             work_started: AtomicU64::new(m.work_started),
             fresh: AtomicBool::new(m.fresh),

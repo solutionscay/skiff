@@ -158,13 +158,7 @@ impl SessionPool {
     pub(super) fn status_tick_at(&self, s: &Session, now: u64) {
         let (state, updated) = {
             let mut info = s.info.lock().unwrap();
-            // Resize takes screen before info. Retry on the next tick if busy.
-            let cleared = info.draft && !skiff_core::watch::recent_input(&info, now)
-                && s.screen.try_lock().is_ok_and(|st| s.draft.lock().unwrap().settle(&st.screen));
-            if cleared {
-                info.draft = false;
-            }
-            self.watch_input(&mut info, cleared, now);
+            self.watch_input(&mut info, false, now);
             if info.state == SessionState::Done || !live(&info) {
                 return;
             }

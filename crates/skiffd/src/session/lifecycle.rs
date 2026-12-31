@@ -140,7 +140,7 @@ impl SessionPool {
             output,
             last_output: AtomicU64::new(info.last_output_at),
             last_input: AtomicU64::new(0),
-            draft: Mutex::new(Draft::restored(false)),
+            draft: Mutex::new(Draft::default()),
             key_pending: AtomicBool::new(false),
             last_work: AtomicU64::new(info.last_output_at),
             work_started: AtomicU64::new(info.last_output_at),
