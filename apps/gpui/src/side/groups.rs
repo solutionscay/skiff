@@ -65,6 +65,8 @@ pub enum Op {
     Pin(bool),
     Ungroup,
     Remove(Pin),
+    /// A member selection must still name the group when the menu action runs.
+    Selected(Vec<Pin>, Box<Op>),
 }
 
 #[derive(Default)]
@@ -232,7 +234,12 @@ impl Groups {
     }
 
     fn can_group(&self) -> bool {
-        self.picks.len() >= 2 && self.picks.iter().all(|p| p.0 == self.picks[0].0)
+        self.picks.len() >= 2
+            && self
+                .picks
+                .iter()
+                .enumerate()
+                .all(|(i, pin)| pin.0 == self.picks[0].0 && !self.picks[..i].contains(pin))
     }
 
     fn clear_picks(&mut self) {
@@ -250,6 +257,12 @@ impl Groups {
     pub(super) fn begin_draw(&self) {
         self.heads.borrow_mut().clear();
     }
+}
+
+/// Compare saved scopes, including Admiral and stopped members, in any pick order.
+fn exact_group<'a>(list: &'a [Group], picks: &[Pin]) -> Option<&'a Group> {
+    list.iter()
+        .find(|g| g.members.len() == picks.len() && picks.iter().all(|pin| g.has(pin)))
 }
 
 fn pin_name(pin: &Pin) -> String {
@@ -344,6 +357,13 @@ impl Workspace {
         if !groups.picked(pin) || !groups.can_group() {
             return false;
         }
+        self.reload_skipper_groups();
+        let groups = &self.hosts.skippers.groups;
+        if let Some(g) = exact_group(&groups.list, &groups.picks) {
+            let id = g.id.clone();
+            self.skipper_group_menu(&id, at);
+            return true;
+        }
         let title = i18n::arg("gpui.skippersSelected", "count", groups.picks.len());
         let action = Entry::Item(item(
             "code-group",
@@ -357,12 +377,19 @@ impl Workspace {
 
     /// Enter uses the current selection. A menu must still target the same rows.
     pub(crate) fn group_picked(&mut self, expected: Option<&[Pin]>) {
-        let groups = &mut self.hosts.skippers.groups;
-        if !groups.can_group() || expected.is_some_and(|pins| pins != groups.picks.as_slice()) {
+        let groups = &self.hosts.skippers.groups;
+        let picks = &groups.picks;
+        if !groups.can_group() || expected.is_some_and(|pins| pins != picks.as_slice()) {
             return;
         }
-        let picks = std::mem::take(&mut groups.picks);
-        groups.anchor = None;
+        if exact_group(&groups.list, picks).is_some() {
+            if expected.is_none() {
+                // If another window removed the group, do not recreate it.
+                self.reload_skipper_groups();
+                self.focus_picked_group();
+            }
+            return;
+        }
         let host = picks[0].0.clone();
         let name = picks.iter().map(pin_name).collect::<Vec<_>>().join(" + ");
         let stamp = std::time::SystemTime::now()
@@ -371,18 +398,46 @@ impl Workspace {
             .unwrap_or_default();
         let id = format!("{stamp:x}");
         let group = Group {
-            id: id.clone(),
+            id,
             name,
             host,
             members: picks.iter().map(|p| (p.1.clone(), 1.)).collect(),
             collapsed: false,
             pinned: false,
         };
-        self.edit_skipper_groups(|list| {
-            leave(list, &picks);
+        let mut created = false;
+        let result = edit(|list| {
+            // Check the affected groups under the lock before moving any member.
+            if exact_group(list, picks).is_some()
+                || picks
+                    .iter()
+                    .any(|pin| groups.of(pin) != list.iter().find(|g| g.has(pin)))
+            {
+                return;
+            }
+            leave(list, picks);
             list.push(group);
+            created = true;
         });
-        self.show_skipper_group(&id);
+        match result {
+            Ok(list) => self.hosts.skippers.groups.list = list,
+            Err(e) => {
+                self.error = Some(e.to_string());
+                return;
+            }
+        }
+        if created || expected.is_none() {
+            self.focus_picked_group();
+        }
+    }
+
+    fn focus_picked_group(&mut self) {
+        let groups = &mut self.hosts.skippers.groups;
+        if let Some(g) = exact_group(&groups.list, &groups.picks) {
+            let id = g.id.clone();
+            groups.clear_picks();
+            self.show_skipper_group(&id);
+        }
     }
 
     /// The group's first live Skipper takes the focus. The head row keeps the keys.
@@ -439,18 +494,44 @@ impl Workspace {
     }
 
     pub fn skipper_group_op(&mut self, id: String, op: Op) {
-        if !self.hosts.skippers.groups.list.iter().any(|g| g.id == id) {
+        let (op, selection) = match op {
+            Op::Selected(picks, op) => {
+                if self.hosts.skippers.groups.picks != picks {
+                    return;
+                }
+                self.reload_skipper_groups();
+                (*op, Some(picks))
+            }
+            op => (op, None),
+        };
+        let valid = |list: &[Group]| match &selection {
+            Some(picks) => exact_group(list, picks).is_some_and(|g| g.id == id),
+            None => list.iter().any(|g| g.id == id),
+        };
+        if !valid(&self.hosts.skippers.groups.list) {
             return;
         }
         match op {
+            Op::Selected(..) => return,
             Op::Rename => self.start_rename(Renaming::SkipperGroup(id)),
             Op::Pin(on) => self.edit_skipper_groups(|list| {
-                if let Some(g) = find(list, &id) {
+                if valid(list)
+                    && let Some(g) = find(list, &id)
+                {
                     g.pinned = on;
                 }
             }),
             Op::Ungroup => {
-                self.edit_skipper_groups(|list| list.retain(|g| g.id != id));
+                self.edit_skipper_groups(|list| {
+                    if valid(list) {
+                        list.retain(|g| g.id != id);
+                    }
+                });
+                if selection.is_some()
+                    && !self.hosts.skippers.groups.list.iter().any(|g| g.id == id)
+                {
+                    self.hosts.skippers.groups.clear_picks();
+                }
                 self.leave_skipper_head(&id);
             }
             Op::Remove(pin) => {
@@ -476,7 +557,17 @@ impl Workspace {
         let Some(g) = self.hosts.skippers.groups.list.iter().find(|g| g.id == id).cloned() else {
             return;
         };
-        let act = |op: Op| Act::SkipperGroup(g.id.clone(), op);
+        let groups = &self.hosts.skippers.groups;
+        let selected = groups.can_group()
+            && exact_group(&groups.list, &groups.picks).is_some_and(|group| group.id == id);
+        let act = |op: Op| {
+            let op = if selected {
+                Op::Selected(groups.picks.clone(), Box::new(op))
+            } else {
+                op
+            };
+            Act::SkipperGroup(g.id.clone(), op)
+        };
         let pin = if g.pinned { "skippers.unpin" } else { "skippers.pin" };
         let entries = vec![
             Entry::Item(item(
