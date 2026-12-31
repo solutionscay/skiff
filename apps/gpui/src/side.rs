@@ -5,7 +5,7 @@
 use crate::i18n;
 use gpui::{
     AnyElement, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    Stateful, StatefulInteractiveElement, Styled,
+    Stateful, StatefulInteractiveElement, Styled, Window,
     base::{Button, Tab, Tabs},
     div, phi,
     prelude::FluentBuilder,
@@ -725,7 +725,7 @@ impl Workspace {
     }
 
     /// Admiral first. Stored scopes precede the remaining scopes in tree order.
-    pub fn skipper_rows(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub fn skipper_rows(&mut self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         // A roved tree key may have no row in this view. Fall back to the focused session.
         let listed = |key: &str| {
             key.starts_with(groups::ROW)
@@ -770,7 +770,7 @@ impl Workspace {
         for (group, members) in blocks {
             let folded = group.as_ref().is_some_and(|g| g.collapsed);
             if let Some(g) = &group {
-                rows.push(self.skipper_group_head(g, cx));
+                rows.push(self.skipper_group_head(g, window, cx));
             }
             if folded {
                 continue;

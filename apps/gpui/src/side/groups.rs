@@ -11,15 +11,13 @@ use std::{cell::Cell, rc::Rc};
 use super::skippers::{Pin, row_key};
 use crate::{
     Keys, Workspace, i18n, icons,
-    prompt::{Ask, Prompt},
     store,
-    ui::{Act, Entry, item},
+    ui::{Act, Entry, Renaming, item},
 };
 
 const KEY: &str = "skipper_groups";
 /// The row key of a group head.
 pub const ROW: &str = "skgroup:";
-const HEAD_HEIGHT: f32 = 26.;
 
 /// One group: its Host, and each member's scope with its share of the width.
 /// A scope of None is Admiral.
@@ -434,19 +432,11 @@ impl Workspace {
     }
 
     pub fn skipper_group_op(&mut self, id: String, op: Op) {
-        let Some(g) = self.hosts.skippers.groups.list.iter().find(|g| g.id == id).cloned() else {
+        if !self.hosts.skippers.groups.list.iter().any(|g| g.id == id) {
             return;
-        };
+        }
         match op {
-            Op::Rename => self.open_prompt(Prompt {
-                ask: Ask::SkipperGroup(id),
-                title: i18n::tr("gpui.skipperGroupRename").into(),
-                placeholder: i18n::tr("gpui.skipperGroupName").into(),
-                action: i18n::tr("menu.rename").into(),
-                value: g.name,
-                max: Some(60),
-                ..Default::default()
-            }),
+            Op::Rename => self.start_rename(Renaming::SkipperGroup(id)),
             Op::Pin(on) => self.edit_skipper_groups(|list| {
                 if let Some(g) = find(list, &id) {
                     g.pinned = on;
@@ -894,8 +884,12 @@ impl Workspace {
         out
     }
 
-    /// The 26px head of a group: the fold, the name and the count.
-    pub(super) fn skipper_group_head(&self, g: &Group, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn skipper_group_head(
+        &self,
+        g: &Group,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = self.tokens;
         let key = format!("{ROW}{}", g.id);
         self.note_row(&key);
@@ -919,30 +913,17 @@ impl Workspace {
             .and_then(|p| p.mark.as_ref())
             .filter(|(id, _)| *id == g.id)
             .map(|(_, after)| *after);
+        let index = groups.list.iter().position(|group| group.id == g.id).unwrap_or_default();
+        // Include stopped members, with the same weights used for the pane split.
+        let members = g.members.iter().enumerate()
+            .map(|(i, (_, weight))| (i, String::new(), *weight))
+            .collect();
+        let layout = Self::region_layout(members, None, None);
         let row = div()
             .id(SharedString::from(format!("skg:{}", g.id)))
             .when(focused, |d| self.row_a11y(d, &key, g.name.clone(), Some(open)))
             .relative()
-            .h(px(HEAD_HEIGHT))
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .pl(px(12.))
-            .pr(px(16.))
-            .cursor_pointer()
-            .when(current, |d| {
-                d.bg(t.row_sel()).child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top_0()
-                        .bottom_0()
-                        .w(px(2.))
-                        .bg(rgb(t.sel_bar)),
-                )
-            })
-            .when(!current, |d| d.hover(|st| st.bg(t.hover())))
+            .map(|d| self.group_row_style(d, crate::tree::EDGE, current, focused && self.ringed(&key)))
             .when(dragged, |d| d.opacity(0.4))
             .child(
                 canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {})
@@ -964,46 +945,10 @@ impl Workspace {
                     this.arm_group_head(&arm, e.position.y);
                 }),
             );
-        row.child(
-            div()
-                .id(SharedString::from(format!("skg-fold:{}", g.id)))
-                .w(px(14.))
-                .flex_none()
-                .child(
-                    svg()
-                        .path(icons::path("chevron"))
-                        .size(px(14.))
-                        .text_color(rgb(t.text_dim))
-                        .when(!open, |s| {
-                            s.with_transformation(Transformation::rotate(gpui::radians(
-                                -std::f32::consts::FRAC_PI_2,
-                            )))
-                        }),
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.fold_skipper_group(&fold, None);
-                    window.focus(&this.focus, cx);
-                    cx.notify();
-                })),
-        )
-        .child(
-            svg()
-                .path(icons::path("group"))
-                .size(px(14.))
-                .flex_none()
-                .text_color(rgb(t.text_3)),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(px(13.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(t.text))
-                .child(g.name.clone()),
-        )
+        row.when_some(layout, |d, layout| {
+            d.child(crate::tree::layout_glyph(&layout, t.group_ink_at(index), 14., 11.))
+        })
+        .child(self.group_label(&Renaming::SkipperGroup(g.id.clone()), &g.name, current, window, cx))
         .when(waiting, |d| {
             d.child(
                 svg()
@@ -1014,11 +959,16 @@ impl Workspace {
             )
         })
         .child(
-            div()
-                .flex_none()
-                .text_size(px(11.))
-                .text_color(rgb(t.text_dim))
-                .child(g.members.len().to_string()),
+            self.group_disclosure(&g.name, open)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.hosts.skippers.groups.clear_picks();
+                    this.current = Some(key.clone());
+                    this.keys = Keys::Tree;
+                    this.fold_skipper_group(&fold, None);
+                    window.focus(&this.focus, cx);
+                    cx.notify();
+                })),
         )
         .on_mouse_down(
             MouseButton::Right,
@@ -1027,8 +977,12 @@ impl Workspace {
                 cx.notify();
             }),
         )
-        .on_click(cx.listener(move |this, _, window, cx| {
+        .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
             this.hosts.skippers.groups.clear_picks();
+            if e.click_count() >= 2 {
+                this.start_rename(Renaming::SkipperGroup(show.clone()));
+                return cx.notify();
+            }
             this.show_skipper_group(&show);
             window.focus(&this.focus, cx);
             cx.notify();

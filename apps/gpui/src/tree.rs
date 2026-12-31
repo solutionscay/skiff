@@ -19,7 +19,7 @@ const ROW: f32 = 26.;
 const PROJECT_ROW: f32 = 40.;
 /// The tree's indent grid: a project's badge at 12, its name and loose
 /// sessions at 40, a worktree's sessions at 62.
-const EDGE: f32 = 12.;
+pub(crate) const EDGE: f32 = 12.;
 const IN_PROJECT: f32 = 40.;
 const IN_WORKTREE: f32 = 62.;
 const NESTED: f32 = 22.;
@@ -289,7 +289,7 @@ impl Workspace {
                 }
             }));
         if self.skippers_view {
-            list = list.children(self.skipper_rows(cx));
+            list = list.children(self.skipper_rows(window, cx));
             return list;
         }
         // The Skiff agent: one fixed row above the projects, with or without a session.
@@ -965,6 +965,76 @@ impl Workspace {
             .into_any_element()
     }
 
+    pub(crate) fn group_row_style(
+        &self,
+        row: Stateful<Div>,
+        indent: f32,
+        current: bool,
+        ringed: bool,
+    ) -> Stateful<Div> {
+        let t = self.tokens;
+        row.h(px(ROW))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .pl(px(indent))
+            .cursor_pointer()
+            .when(current, |d| {
+                d.bg(t.row_sel())
+                    .border_l_2()
+                    .border_color(rgb(t.sel_bar))
+                    .pl(px(indent - 2.))
+            })
+            .when(ringed, |d| d.border_t_1().border_b_1())
+            .when(!current, |d| d.hover(|s| s.bg(t.hover())))
+            .map(|d| self.selection_cursor(d, current))
+    }
+
+    pub(crate) fn group_label(
+        &self,
+        what: &crate::ui::Renaming,
+        name: &str,
+        current: bool,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        if let Some(field) = self.rename_field(what, true, window, cx) {
+            return field.into_any_element();
+        }
+        let t = self.tokens;
+        div()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .text_size(px(13.))
+            .text_color(rgb(if current { t.text } else { t.text_3 }))
+            .child(name.to_owned())
+            .into_any_element()
+    }
+
+    pub(crate) fn group_disclosure(&self, name: &str, open: bool) -> gpui::base::Button {
+        let t = self.tokens;
+        gpui::base::Button::new("group-fold")
+            .focusable(false)
+            .accessibility_label(format!(
+                "{} {}",
+                i18n::tr(if open { "gpui.fold" } else { "gpui.unfold" }),
+                name
+            ))
+            .aria_expanded(open)
+            .px(px(8.))
+            .h_full()
+            .cursor_pointer()
+            .child(
+                svg().path(icons::path("chevron")).size(px(14.))
+                    .text_color(rgb(t.text_dim))
+                    .when(!open, |s| s.with_transformation(Transformation::rotate(
+                        gpui::radians(-std::f32::consts::FRAC_PI_2)))),
+            )
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+    }
+
     fn group_rows(
         &self,
         group: &GroupRows,
@@ -1002,22 +1072,7 @@ impl Workspace {
                     self.row_a11y(d, &key, label, kids.then_some(open))
                         .aria_selected(mark == Some(true))
                 })
-                .h(px(ROW))
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .pl(px(indent))
-                .cursor_pointer()
-                .when(current, |d| {
-                    d.bg(t.row_sel())
-                        .border_l_2()
-                        .border_color(rgb(t.sel_bar))
-                        .pl(px(indent - 2.))
-                })
-                .when(ringed, |d| d.border_t_1().border_b_1())
-                .when(!current, |d| d.hover(|s| s.bg(t.hover())))
-                .map(|d| self.selection_cursor(d, current))
+                .map(|d| self.group_row_style(d, indent, current, ringed))
                 .when_some(mark, |d, full| {
                     d.when(!current, |d| d.bg(rgba_of(t.working, 0.16)))
                         .child(div().text_color(rgb(t.working)).child(if full { "✓" } else { "−" }))
@@ -1025,42 +1080,9 @@ impl Workspace {
                 .map(|d| self.group_drag(d, g))
                 .map(|d| self.session_target(d, crate::drag::Target::Group(g.id.clone()), cx))
                 .child(layout_glyph(&g.layout, gc, 14., 11.))
-                .map(|d| {
-                    match self.rename_field(
-                        &crate::ui::Renaming::Group(gid.clone()),
-                        true,
-                        window,
-                        cx,
-                    ) {
-                        Some(field) => d.child(field),
-                        None => d.child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(13.))
-                                .text_color(rgb(if current { t.text } else { t.text_3 }))
-                                .child(g.name.clone()),
-                        ),
-                    }
-                })
+                .child(self.group_label(&crate::ui::Renaming::Group(gid.clone()), &g.name, current, window, cx))
                 .when(kids, |d| d.child(
-                    gpui::base::Button::new("group-fold")
-                        .focusable(false)
-                        .accessibility_label(format!(
-                            "{} {}",
-                            i18n::tr(if open { "gpui.fold" } else { "gpui.unfold" }),
-                            g.name
-                        ))
-                        .aria_expanded(open)
-                        .px(px(8.))
-                        .h_full()
-                        .cursor_pointer()
-                        .child(svg().path(icons::path("chevron")).size(px(14.))
-                            .text_color(rgb(t.text_dim))
-                            .when(!open, |s| s.with_transformation(Transformation::rotate(
-                                gpui::radians(-std::f32::consts::FRAC_PI_2)))))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    self.group_disclosure(&g.name, open)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.current = Some(key.clone());

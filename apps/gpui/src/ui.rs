@@ -281,6 +281,7 @@ pub struct Confirm {
 /// What a rename edits: a session's name or a group's.
 #[derive(Clone, PartialEq)]
 pub enum Renaming {
+    SkipperGroup(String),
     Session(String),
     Group(String),
 }
@@ -1183,6 +1184,12 @@ impl Workspace {
                     .filter(|n| !n.is_empty())
                     .unwrap_or_else(|| self.screens[i].name())
             }
+            Renaming::SkipperGroup(id) => {
+                let Some(g) = self.hosts.skippers.groups.list.iter().find(|g| g.id == *id) else {
+                    return;
+                };
+                g.name.clone()
+            }
             Renaming::Group(gid) => {
                 let Some(g) = self.connection.groups.iter().find(|g| g.id == *gid) else {
                     return;
@@ -1192,7 +1199,7 @@ impl Workspace {
         };
         // The tree shows the field: the chrome comes back first.
         self.leave_modes();
-        self.skippers_view = false;
+        self.skippers_view = matches!(what, Renaming::SkipperGroup(_));
         self.back = (self.keys.clone(), self.current.clone());
         self.renaming = Some(what);
         self.input_open_selected(crate::inputs::RENAME, &text);
@@ -1209,6 +1216,9 @@ impl Workspace {
             match what {
                 // An empty name gives the session its terminal title again.
                 Renaming::Session(id) => self.send(Command::Rename(id, text)),
+                Renaming::SkipperGroup(id) => {
+                    self.rename_skipper_group(&id, &text.chars().take(60).collect::<String>());
+                }
                 Renaming::Group(gid) => {
                     let name = text.trim().to_owned();
                     if let Some(g) = self.connection.groups.iter().find(|g| g.id == gid)
