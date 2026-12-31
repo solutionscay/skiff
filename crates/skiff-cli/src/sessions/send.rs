@@ -232,7 +232,7 @@ pub async fn agent_send(c: &Client, s: &SessionInfo, data: Vec<u8>, text: &str, 
 pub async fn agent_send_outcome(c: &Client, s: &SessionInfo, data: Vec<u8>, text: &str, enter: bool, notify: bool) -> Result<Outcome> {
     let who = format!("{} ({})", resolve::display_name(s), print::short_id(&s.id));
     let (data_before, cols, rows) = peek::snapshot(c, &s.id).await?;
-    let before = watch::rows_of(&data_before, cols, rows);
+    let (before, cursor) = watch::rows_and_cursor(&data_before, cols, rows);
     let empty = empty_box(s, &data_before, cols, rows);
     // 1. The paste, alone. Enter waits for the screen to show it. skiffd
     // types it only into a session that can take a task now.
@@ -245,7 +245,7 @@ pub async fn agent_send_outcome(c: &Client, s: &SessionInfo, data: Vec<u8>, text
         }
     }
     let (pasted, after, exact) = if typed {
-        match paste_shows(c, &s.id, &before, text, empty).await? {
+        match paste_shows(c, &s.id, &before, text, empty, cursor).await? {
             (Seen::Shown { rows, exact }, after) => (rows, after, Some(exact)),
             (Seen::Missed(miss), _) => {
                 let what = match miss {
@@ -313,12 +313,18 @@ const SCREEN_POLL: Duration = Duration::from_millis(250);
 /// Reads the screen until the paste of `text` shows, or [`PASTE_WAIT`]
 /// ends. Returns what the last read showed, and that screen. `empty`: see
 /// [`paste_seen`].
-async fn paste_shows(c: &Client, id: &str, before: &[String], text: &str, empty: bool) -> Result<(Seen, Vec<String>)> {
+async fn paste_shows(c: &Client, id: &str, before: &[String], text: &str, empty: bool, cursor: (usize, usize)) -> Result<(Seen, Vec<String>)> {
     let deadline = tokio::time::Instant::now() + PASTE_WAIT;
     loop {
         tokio::time::sleep(SCREEN_POLL).await;
-        let now = watch::read_rows(c, id).await?;
-        let seen = paste_seen(before, &now, text, empty);
+        let (data, cols, rows) = peek::snapshot(c, id).await?;
+        let (now, end) = watch::rows_and_cursor(&data, cols, rows);
+        let mut seen = paste_seen(before, &now, text, empty);
+        if seen == Seen::Missed(Miss::BoxChanged) {
+            if let Some(rows) = expanded_box(before, cursor, &now, end, text) {
+                seen = Seen::Shown { rows, exact: false };
+            }
+        }
         if matches!(seen, Seen::Shown { .. }) || tokio::time::Instant::now() >= deadline {
             return Ok((seen, now));
         }
@@ -357,7 +363,7 @@ pub(super) fn empty_box(s: &SessionInfo, data: &[u8], cols: u16, rows: u16) -> b
     shown.get(range).is_some_and(|rows| solid(&rows.concat()) == "❯")
 }
 
-/// The one agent whose scrolled input box Skiff can read.
+/// The agent whose dim suggestions are excluded by empty_box.
 const CLAUDE: &str = "claude";
 
 /// What `after` shows of the paste of `text`, against `before`. The start of
@@ -408,6 +414,39 @@ pub(super) fn paste_seen(before: &[String], after: &[String], text: &str, empty:
     Seen::Shown { rows, exact }
 }
 
+/// A single prompt row expanded between two rules. The cursor started at
+/// the first input cell (a hint may follow it) and ended on the last row.
+/// A draft after the cursor would leave extra text after the paste.
+pub(super) fn expanded_box(
+    before: &[String], cursor: (usize, usize), after: &[String], end: (usize, usize), text: &str,
+) -> Option<Vec<String>> {
+    let (line, col) = cursor;
+    let top = line.checked_sub(1)?;
+    let rule = before.get(top)?;
+    let width = rule.chars().count();
+    if width < 8 || !rule.chars().all(|c| c == '─') || before.get(line + 1)? != rule || after.get(top)? != rule {
+        return None;
+    }
+    let prompt = before.get(line)?;
+    let mark = prompt.chars().next()?;
+    if col != 2 || !matches!(mark, '>' | '›' | '❯') || prompt.chars().nth(1).is_some_and(|c| !c.is_whitespace()) {
+        return None;
+    }
+    let header = after.get(line)?;
+    let label = header.strip_prefix(mark)?.strip_prefix(" ↑ ")?;
+    let count = label.strip_suffix(" more lines").or_else(|| label.strip_suffix(" more line"))?;
+    let hidden = count.parse::<usize>().ok()?;
+    let (last, column) = end;
+    if hidden == 0 || last <= line || after.get(last + 1)? != rule || after[last].chars().count() != column {
+        return None;
+    }
+    let rows = &after[line + 1..=last];
+    if rows.iter().any(|r| !r.is_empty() && !r.starts_with("  ")) || before.contains(header) {
+        return None;
+    }
+    visible_suffix(rows, hidden, width - col, text, &flat_rows(before), &flat_rows(after))
+}
+
 /// The visible rows of Claude Code's input box that scrolled to the end of
 /// the paste of `text`. Its top border counts the rows above them:
 /// `─── ↑ 2 more ───`. All of this must hold:
@@ -425,11 +464,6 @@ pub(super) fn paste_seen(before: &[String], after: &[String], text: &str, empty:
 ///
 /// `was` and `now` are the flattened screens, `new` the new rows of `after`.
 fn scrolled_rows(after: &[String], new: &[String], text: &str, was: &str, now: &str) -> Option<Vec<String>> {
-    let end: Vec<char> = flat(text).chars().collect();
-    let tail: String = end[end.len().saturating_sub(HEAD)..].iter().collect();
-    if tail.is_empty() || now.matches(tail.as_str()).count() <= was.matches(tail.as_str()).count() {
-        return None;
-    }
     let range = watch::input_box_rows(after, CLAUDE)?;
     let (top, bottom) = (&after[range.start - 1], &after[range.end]);
     let hidden = watch::rows_above(top)?;
@@ -437,7 +471,15 @@ fn scrolled_rows(after: &[String], new: &[String], text: &str, was: &str, now: &
     if !new.contains(top) || width < top.chars().count() || !bottom.chars().all(|c| c == '─') {
         return None;
     }
-    let rows = &after[range];
+    visible_suffix(&after[range], hidden, width, text, was, now)
+}
+
+fn visible_suffix(rows: &[String], hidden: usize, width: usize, text: &str, was: &str, now: &str) -> Option<Vec<String>> {
+    let end: Vec<char> = flat(text).chars().collect();
+    let tail: String = end[end.len().saturating_sub(HEAD)..].iter().collect();
+    if tail.is_empty() || now.matches(tail.as_str()).count() <= was.matches(tail.as_str()).count() {
+        return None;
+    }
     // Box-drawing characters count here: this box has no frame at its sides,
     // so they are the text's.
     let (want, seen) = (solid(text), solid(&rows.concat()));

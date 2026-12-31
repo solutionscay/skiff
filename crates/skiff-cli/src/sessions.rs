@@ -774,6 +774,24 @@ mod tests {
         assert_eq!(rows[0], "❯\u{a0}Read the rules in");
     }
 
+    /// Captured at 120x40, without the banner and footer. The cursor
+    /// moved from (9, 3) to (29, 115) in one-based terminal coordinates.
+    #[test]
+    fn a_scrolled_paste_with_the_count_inside_the_box() {
+        let (before, after, text) = capture!("expanded");
+        let check = |screen: &[String]| send::expanded_box(&before, (1, 2), screen, (21, 114), text);
+        let rows = check(&after).unwrap();
+        assert_eq!(rows.last(), after.get(21));
+        assert!(send::expanded_box(&before, (1, 5), &after, (21, 114), text).is_none());
+        assert!(send::expanded_box(&before, (1, 2), &after, (20, 114), text).is_none());
+        let mut changed = after.clone();
+        changed[1] = "> ↑ 1 more line".into();
+        assert!(check(&changed).is_none());
+        changed[1] = after[1].clone();
+        changed[3].push_str(" unrelated");
+        assert!(check(&changed).is_none());
+    }
+
     /// Claude Code scrolls its input box in a short pane: the top border
     /// counts the rows above, and the start of the text is not on the screen.
     /// A 671-character line in a pane of 113x20. The capture is without its

@@ -21,9 +21,14 @@ pub async fn read_rows(c: &Client, id: &str) -> Result<Vec<String>> {
 
 /// The text of each visible row of a snapshot, trimmed at the end.
 pub fn rows_of(data: &[u8], cols: u16, rows: u16) -> Vec<String> {
+    rows_and_cursor(data, cols, rows).0
+}
+
+/// Visible text and zero-based cursor (row, column) from the same snapshot.
+pub fn rows_and_cursor(data: &[u8], cols: u16, rows: u16) -> (Vec<String>, (usize, usize)) {
     let term = peek::term(data, cols, rows);
     let grid = term.grid();
-    (0..grid.screen_lines() as i32)
+    let lines = (0..grid.screen_lines() as i32)
         .map(|l| {
             let row = &grid[Line(l)];
             let mut all = String::new();
@@ -36,7 +41,9 @@ pub fn rows_of(data: &[u8], cols: u16, rows: u16) -> Vec<String> {
             }
             all.trim_end().to_string()
         })
-        .collect()
+        .collect();
+    let point = grid.cursor.point;
+    (lines, (point.line.0 as usize, point.column.0))
 }
 
 /// The visible row range inside the agent's input box: the last one on the
