@@ -534,8 +534,8 @@ async fn step(c: &Client, o: &Options, ws: &mut Watchers, reader: &mut Option<Re
     for (owner, s) in &targets {
         let w = ws.get_mut(owner).expect("added above");
         w.register(c, &s.id).await?;
-        escalate(c, o, db, owner, Some(s)).await;
-        deliver(c, w, db, owner, s).await?;
+        escalate(o, db, owner, Some(s));
+        deliver(c, w, db, &reader.file, owner, s).await?;
         w.register(c, &s.id).await?;
     }
     // An owner with no live session: its notices cannot be delivered.
@@ -546,7 +546,7 @@ async fn step(c: &Client, o: &Options, ws: &mut Watchers, reader: &mut Option<Re
     }
     for owner in owners {
         if !targets.iter().any(|(o, _)| *o == owner) {
-            escalate(c, o, db, &owner, None).await;
+            escalate(o, db, &owner, None);
         }
     }
     Ok(None)
@@ -598,13 +598,10 @@ pub(super) fn recover(db: &mut rusqlite::Connection, owner: &str, s: &SessionInf
     Ok(Some((key, text)))
 }
 
-/// Tells the person, once for each notice, of a notice the Skipper of `owner` took
-/// [`ledger::outbox::REPEATS`] more times and did not act on, and of one
-/// that could not be delivered for 10 minutes: a desktop notification,
-/// unless `--no-notify`, and the "needs you" state on the Skipper's session
-/// `s`, when it has one.
-/// The notice stays, and still goes in when the pane can take it.
-async fn escalate(c: &Client, o: &Options, db: &rusqlite::Connection, owner: &str, s: Option<&SessionInfo>) {
+/// Report each overdue notice once in the log, status and optional desktop
+/// notification. Setting the recipient to Waiting would replace a real wait
+/// cause and make the notice fail its own delivery gate.
+pub(super) fn escalate(o: &Options, db: &rusqlite::Connection, owner: &str, s: Option<&SessionInfo>) {
     let rows = match ledger::outbox::to_escalate(db, owner, now_ms() as i64) {
         Ok(rows) if !rows.is_empty() => rows,
         Ok(_) => return,
@@ -619,13 +616,6 @@ async fn escalate(c: &Client, o: &Options, db: &rusqlite::Connection, owner: &st
     log(format!("the person is told: {cause} by {who}"));
     if o.notify {
         desktop_notify(&format!("{who} needs you"), &format!("{cause}. The first: {}", rows[0].text));
-    }
-    if let Some(s) = s {
-        match c.request(Request::NeedsYou { session: s.id.clone(), cause }).await {
-            Ok(Response::Ok) => {}
-            Ok(other) => log(format!("cannot set needs you on {}: {other:?}", print::short_id(&s.id))),
-            Err(e) => log(format!("cannot set needs you on {}: {e:#}", print::short_id(&s.id))),
-        }
     }
     let ids: Vec<i64> = rows.iter().map(|r| r.id).collect();
     if let Err(e) = ledger::outbox::escalated(db, &ids) {
@@ -667,7 +657,7 @@ pub(super) fn route(
 /// `skipper`, as one message, when it can take one. A row leaves the wait
 /// only when a turn started after the message: until then it is in the
 /// ledger, so a restart, a reload or a long hold loses none.
-async fn deliver(c: &Client, w: &mut Watcher, db: &mut rusqlite::Connection, owner: &str, skipper: &SessionInfo) -> Result<()> {
+pub(super) async fn deliver(c: &Client, w: &mut Watcher, db: &mut rusqlite::Connection, file: &Path, owner: &str, skipper: &SessionInfo) -> Result<()> {
     let rows = match ledger::outbox::waiting(db, owner) {
         Ok(rows) => rows,
         Err(e) => {
@@ -708,12 +698,11 @@ async fn deliver(c: &Client, w: &mut Watcher, db: &mut rusqlite::Connection, own
     let sent = &rows[..n];
     let repeated = &again[..m];
     // A child's report: recorded before it goes in, settled after.
-    let file = skiff_client::ledger::path()?;
     let reports: Vec<String> = sent.iter().filter_map(|r| r.key.as_deref()?.strip_prefix("reported:").map(String::from)).collect();
     let attempts = if reports.is_empty() {
         Vec::new()
     } else {
-        ledger::start_reports(&file, &reports, &skipper.id, skiff_client::ledger::gen(skipper), &line).unwrap_or_else(|e| {
+        ledger::start_reports(file, &reports, &skipper.id, skiff_client::ledger::gen(skipper), &line).unwrap_or_else(|e| {
             log(format!("cannot record the report delivery: {e:#}"));
             Vec::new()
         })
@@ -721,13 +710,13 @@ async fn deliver(c: &Client, w: &mut Watcher, db: &mut rusqlite::Connection, own
     let d = match submit(c, skipper, &line).await {
         Ok(d) => d,
         Err(e) => {
-            if let Err(e) = ledger::end_reports_uncertain(&file, &attempts, &format!("{e:#}")) {
+            if let Err(e) = ledger::end_reports_uncertain(file, &attempts, &format!("{e:#}")) {
                 log(format!("cannot record the report delivery: {e:#}"));
             }
             return Err(e);
         }
     };
-    if let Err(e) = ledger::end_reports(&file, &attempts, delivery_evidence(d)) {
+    if let Err(e) = ledger::end_reports(file, &attempts, delivery_evidence(d)) {
         log(format!("cannot record the report delivery: {e:#}"));
     }
     // Taken: the rows are told. No turn after the Enter: the agent may

@@ -713,3 +713,54 @@ fn an_older_outbox_gets_the_columns_and_older_statements_still_run() {
     assert_eq!(ledger::outbox::requeue(&db, "grand", 9).unwrap(), 0);
     assert_eq!(ledger::outbox::open_notices(&db, "grand").unwrap().len(), 2);
 }
+
+#[tokio::test]
+async fn escalation_preserves_the_recipient_and_delivers_once_after_clearance() {
+    use ledger::outbox;
+    use skiff_client::Client;
+    use skiff_core::protocol::{Envelope, Reply, Request, Response};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixStream;
+
+    for state in ["idle", "working", "waiting"] {
+        let mut s = info("synthetic", state, false);
+        s.foreground_program = Some("custom-program".into());
+        s.draft = state == "idle";
+        s.waiting_cause = (state == "waiting").then(|| "approval".into());
+        let o = Options { skipper: s.id.clone(), notify: false };
+        let mut db = outbox();
+        outbox::note(&db, "grand", "synthetic notice").unwrap();
+        db.execute("UPDATE outbox SET at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-601 seconds')", []).unwrap();
+        let (client, peer) = UnixStream::pair().unwrap();
+        let c = Client::from_stream(client);
+        let server = tokio::spawn(async move {
+            let mut peer = BufReader::new(peer);
+            let mut line = String::new();
+            peer.read_line(&mut line).await.unwrap();
+            let Envelope { id, request } = serde_json::from_str(&line).unwrap();
+            let Request::Submit { data, gate: skiff_core::session::Gate::Ready, expect: 7, enter: true, .. } = request else {
+                panic!("expected one gated submit");
+            };
+            assert!(String::from_utf8(data).unwrap().contains("synthetic notice"));
+            let reply = Reply { id, response: Response::Ok };
+            peer.get_mut().write_all(format!("{}\n", serde_json::to_string(&reply).unwrap()).as_bytes()).await.unwrap();
+        });
+        let mut w = Watcher::default();
+        let file = std::path::Path::new(":memory:");
+        escalate(&o, &db, "grand", Some(&s));
+        deliver(&c, &mut w, &mut db, file, "grand", &s).await.unwrap();
+        let notices = outbox::open_notices(&db, "grand").unwrap();
+        assert!(notices[0].escalated && !notices[0].delivered);
+        assert!(outbox::to_escalate(&db, "grand", 0).unwrap().is_empty());
+
+        // A later session snapshot reports the original hold has ended.
+        let mut ready = info("synthetic", "idle", false);
+        ready.foreground_program = s.foreground_program;
+        ready.input_gen = 7;
+        deliver(&c, &mut w, &mut db, file, "grand", &ready).await.unwrap();
+        assert!(outbox::open_notices(&db, "grand").unwrap().is_empty());
+        server.await.unwrap();
+        // The peer has closed. A second submit would fail.
+        deliver(&c, &mut w, &mut db, file, "grand", &ready).await.unwrap();
+    }
+}
