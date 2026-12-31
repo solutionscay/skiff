@@ -1,9 +1,5 @@
 //! The same controls render in the Mission sheet and both inline editors.
-use super::{
-    Form, choice, date_time, days_of,
-    draft::{K_CHECK, K_COUNT, Mode},
-    target_project, when_words,
-};
+use super::{Form, date_time, days_of, draft::K_COUNT, target_project, when_words};
 use crate::{
     Workspace,
     i18n::{self, local, tr},
@@ -181,253 +177,120 @@ impl Workspace {
         let l = &f.limits;
         let st = &self.ledger.editor;
         let mut body = vec![self.schedule_label(tr("schedules.when"))];
-        let mut timer = Vec::new();
-        for (value, label) in [
-            (false, local("Timer", "Temporizador", "定时")),
-            (true, local("Continuous", "Continuo", "连续")),
-        ] {
-            timer.push(self.schedule_toggle(
-                if value { "continuous" } else { "timer" },
-                label,
-                l.continuous == value,
-                cx,
-                move |this, cx| {
-                    if let Some(f) = this.ledger.editor.form.as_mut() {
-                        f.limits.continuous = value;
-                        f.save_error = None;
-                        this.refresh_schedule_preview(cx);
-                    }
-                },
-            ));
-        }
-        body.push(self.schedule_sentence(timer));
-        if !l.continuous {
-            body.push(
-                div()
-                    .flex_none()
-                    .mt(px(8.))
-                    .child(self.sched_when_sentence(f, st.clock24, window, cx))
-                    .into_any_element(),
-            );
-            let w = f.when();
-            if !matches!(w, When::Custom(_) | When::Month { .. }) {
-                let mask = days_of(&w);
-                let days = WEEK
-                    .iter()
-                    .map(|&(day, _, _)| {
-                        self.schedule_toggle(
-                            &format!("day-{day}"),
-                            i18n::weekday(day as usize, false),
-                            mask & (1 << day) != 0,
-                            cx,
-                            move |this, cx| {
-                                this.pick_schedules("set.schedules.days", &day.to_string(), cx)
-                            },
-                        )
-                    })
-                    .collect();
-                body.push(
-                    div()
-                        .flex_none()
-                        .mt(px(8.))
-                        .child(self.schedule_sentence(days))
-                        .into_any_element(),
-                );
-            } else if let Some(s) = saved
-                && w.is_custom()
-                && f.cron == s.schedule.cron
-            {
-                body.push(self.schedule_note(when_words(&f.cron, &s.when, st.clock24)));
-            }
-        }
-        body.push(self.schedule_label(local("Stop", "Detener", "停止")));
-        let modes = [
-            (
-                "keep",
-                Mode::Keep,
-                local("Keep running", "Sin límite", "持续运行"),
-            ),
-            (
-                "count",
-                Mode::Count,
-                local("Run count", "Ejecuciones", "运行次数"),
-            ),
-            (
-                "goal",
-                Mode::Goal,
-                local("Until goal", "Hasta el objetivo", "直到达标"),
-            ),
-        ];
-        body.push(
-            self.schedule_sentence(
-                modes
-                    .into_iter()
-                    .map(|(id, mode, label)| {
-                        self.schedule_toggle(id, label, l.mode == mode, cx, move |this, cx| {
-                            if let Some(f) = this.ledger.editor.form.as_mut() {
-                                f.limits.mode = mode;
-                                f.save_error = None;
-                                this.detect_schedule_checks(cx);
-                            }
-                        })
-                    })
-                    .collect(),
-            ),
-        );
-        if l.mode == Mode::Goal {
-            let project = f.check_project();
-            let mut row = Vec::new();
-            if f.fixed_project().is_none() {
-                let projects = self
-                    .projects
-                    .iter()
-                    .filter(|p| !p.closed)
-                    .map(|p| {
-                        choice(
-                            "set.schedules.check-project",
-                            p.name.clone(),
-                            p.name.clone(),
-                            p.name == project,
-                        )
-                    })
-                    .collect();
-                row.push(
-                    self.schedule_pk(
-                        "check-project",
-                        tr("schedules.project"),
-                        if project.is_empty() {
-                            tr("schedules.project")
-                        } else {
-                            project
-                        }
-                        .into(),
-                        projects,
+        body.push(self.sched_when_sentence(f, st.clock24, window, cx));
+        let w = f.when();
+        if !l.continuous
+            && (f.editing_days
+                || days_of(&w) != super::ALL_DAYS
+                    && matches!(w, When::Week { .. } | When::Interval { .. }))
+        {
+            let mask = days_of(&w);
+            let days = WEEK
+                .iter()
+                .map(|&(day, _, _)| {
+                    self.schedule_toggle(
+                        &format!("day-{day}"),
+                        i18n::weekday(day as usize, false),
+                        mask & (1 << day) != 0,
                         cx,
-                    ),
-                );
-            } else {
-                row.push(
-                    div()
-                        .max_w_full()
-                        .truncate()
-                        .child(project.to_owned())
-                        .into_any_element(),
-                );
-            }
-            let title = local("Check exits 0", "Código de salida 0", "检查退出码为 0");
-            let mut checks = st.checks.get(project).cloned().unwrap_or_default();
-            for s in &st.list {
-                if s.schedule.project.as_deref() == Some(project) {
-                    for cmd in [&s.schedule.goal_check, &s.schedule.command]
-                        .into_iter()
-                        .flatten()
-                    {
-                        if !checks.contains(cmd) {
-                            checks.push(cmd.clone());
-                        }
-                    }
-                }
-            }
-            for cmd in [
-                "npm test",
-                "pnpm test",
-                "cargo test",
-                "go test ./...",
-                "python -m pytest",
-                "make test",
-            ] {
-                if !checks.iter().any(|c| c == cmd) {
-                    checks.push(cmd.into());
-                }
-            }
-            let choices = checks
-                .into_iter()
-                .map(|cmd| {
-                    choice(
-                        "set.schedules.check",
-                        cmd.clone(),
-                        cmd.clone(),
-                        l.check == cmd,
+                        move |this, cx| {
+                            this.pick_schedules("set.schedules.days", &day.to_string(), cx)
+                        },
                     )
                 })
                 .collect();
-            row.push(self.schedule_pk("check", title, title.into(), choices, cx));
             body.push(
                 div()
+                    .flex_none()
                     .mt(px(8.))
-                    .flex_none()
-                    .child(self.schedule_sentence(row))
+                    .child(self.schedule_sentence(days))
                     .into_any_element(),
             );
-            if self.settings.is_none() {
-                st.stop(Stop::Field(K_CHECK));
-            }
-            body.push(
-                div()
-                    .h(px(40.))
-                    .flex_none()
-                    .relative()
-                    .children(self.sheet_marker())
-                    .child(self.set_field(K_CHECK, tr("schedules.command"), true, window, cx))
-                    .into_any_element(),
-            );
-            if let Some(s) = saved
-                && let Some(last) = &s.schedule.last_check
-            {
-                body.push(self.schedule_note(format!(
-                    "{} · {last}",
-                    local("Last check", "Última comprobación", "上次检查")
-                )));
-            }
+        } else if !l.continuous
+            && let Some(s) = saved
+            && w.is_custom()
+            && f.cron == s.schedule.cron
+        {
+            body.push(self.schedule_note(when_words(&f.cron, &s.when, st.clock24)));
         }
-        if l.mode != Mode::Keep {
+        body.push(self.schedule_label(local("Stop", "Detener", "停止")));
+        if let Some(goal) = f.goal() {
+            let mut rule = vec![
+                local(
+                    "Until goal (read-only)",
+                    "Hasta el objetivo (solo lectura)",
+                    "直到达标（只读）",
+                )
+                .to_owned(),
+            ];
+            if let Some(project) = &goal.project {
+                rule.push(project.clone());
+            }
+            if let Some(n) = goal.max_runs {
+                rule.push(i18n::fill(
+                    local(
+                        "Limit of {n} runs",
+                        "Límite de {n} ejecuciones",
+                        "最多运行 {n} 次",
+                    ),
+                    &[("n", &n.to_string())],
+                ));
+            }
+            body.push(self.schedule_note(rule.join(" · ")));
+            return body;
+        }
+        if !l.continuous {
+            let options = [
+                (
+                    "keep",
+                    false,
+                    local("Keep running", "Sin límite", "持续运行"),
+                ),
+                ("count", true, local("Run count", "Ejecuciones", "运行次数")),
+            ];
+            body.push(
+                self.schedule_sentence(
+                    options
+                        .into_iter()
+                        .map(|(id, counted, label)| {
+                            self.schedule_toggle(
+                                id,
+                                label,
+                                l.counted == counted,
+                                cx,
+                                move |this, _| {
+                                    if let Some(f) = this.ledger.editor.form.as_mut() {
+                                        f.limits.counted = counted;
+                                        f.save_error = None;
+                                    }
+                                },
+                            )
+                        })
+                        .collect(),
+                ),
+            );
+        }
+        if l.limited() {
             let mut parts = Vec::new();
             let after = local("Stop after", "Detener tras", "运行上限");
-            if l.mode == Mode::Goal {
-                let route = self.hosts.generation;
-                let toggle: super::Press = std::rc::Rc::new(move |this, cx| {
-                    if this.hosts.generation == route
-                        && let Some(f) = &mut this.ledger.editor.form
-                        && !f.making
-                    {
-                        f.limits.capped = !f.limits.capped;
-                        f.save_error = None;
-                        cx.notify();
-                    }
-                });
-                let lit = self.settings.is_none() && self.stop_on(st.control(toggle.clone()));
-                let switch = self
-                    .set_switch(
-                        "sched-cap",
-                        l.capped,
-                        Some(Box::new(move |this, _, cx| toggle(this, cx))),
-                        cx,
-                    )
-                    .children(self.sheet_marker())
-                    .accessibility_label(after)
-                    .when(lit, |d| d.border_1().border_color(rgb(self.tokens.text_3)));
-                parts.push(div().w(px(40.)).h(px(40.)).child(switch).into_any_element());
-            }
             parts.push(div().child(after).into_any_element());
-            if l.limited() {
-                if self.settings.is_none() {
-                    st.stop(Stop::Field(K_COUNT));
-                }
-                parts.push(
-                    div()
-                        .w(px(96.))
-                        .h(px(40.))
-                        .relative()
-                        .children(self.sheet_marker())
-                        .child(self.set_field(K_COUNT, "", true, window, cx))
-                        .into_any_element(),
-                );
-                parts.push(
-                    div()
-                        .child(local("runs", "ejecuciones", "次"))
-                        .into_any_element(),
-                );
+            if self.settings.is_none() {
+                st.stop(Stop::Field(K_COUNT));
             }
+            parts.push(
+                div()
+                    .w(px(96.))
+                    .h(px(40.))
+                    .relative()
+                    .children(self.sheet_marker())
+                    .child(self.set_field(K_COUNT, "", true, window, cx))
+                    .into_any_element(),
+            );
+            parts.push(
+                div()
+                    .child(local("runs", "ejecuciones", "次"))
+                    .into_any_element(),
+            );
             body.push(
                 div()
                     .mt(px(8.))
@@ -446,7 +309,7 @@ impl Workspace {
             .iter()
             .find(|s| Some(&s.schedule.uid) == f.uid.as_ref())
             .map_or(0, |s| s.schedule.run_count);
-        let remaining = f.limits.cap().ok().flatten().map(|n| (n - count).max(0));
+        let remaining = f.run_limit().ok().flatten().map(|n| (n - count).max(0));
         let mut parts = Vec::new();
         if remaining != Some(0) {
             if f.limits.continuous {
@@ -477,16 +340,6 @@ impl Workspace {
                 &[("n", &n.to_string())],
             ));
         }
-        if f.limits.mode == Mode::Goal {
-            parts.push(
-                local(
-                    "Stops when the check passes",
-                    "Se detiene al pasar la comprobación",
-                    "检查通过后停止",
-                )
-                .into(),
-            );
-        }
         parts.join(" · ")
     }
 
@@ -501,11 +354,12 @@ impl Workspace {
                 this.dismiss_schedule_sheet(cx);
             },
         );
+        let count_error = f.run_limit().err();
         let save = self.schedule_btn(
             "sched-save".into(),
             local("Save", "Guardar", "保存"),
             Btn::Go,
-            !f.making && self.schedule_source().is_some(),
+            !f.making && count_error.is_none() && self.schedule_source().is_some(),
             cx,
             Self::save_schedule,
         );
@@ -519,7 +373,7 @@ impl Workspace {
             .border_t_1()
             .border_color(rgb(self.tokens.rule))
             .when(self.mission.open, |d| d.px(px(16.)));
-        if let Some(e) = &f.save_error {
+        if let Some(e) = count_error.as_ref().or(f.save_error.as_ref()) {
             footer = footer.child(self.schedule_err(e));
         } else {
             footer = footer.child(self.schedule_note(self.schedule_preview(f)));

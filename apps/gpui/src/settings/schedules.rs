@@ -2,8 +2,9 @@
 //! Only Save submits the draft to the Host.
 mod draft;
 mod sheet;
+mod time;
 use crate::i18n;
-use draft::{K_CHECK, K_COUNT, Limits};
+use draft::{K_COUNT, Limits};
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, VecDeque},
@@ -119,6 +120,8 @@ struct Form {
     target: Option<Target>,
     /// The person picked Custom for When.
     custom: bool,
+    /// Keep the day buttons visible when a weekly edit matches a preset.
+    editing_days: bool,
     /// The last target of each kind: a change of kind and back keeps the picks.
     kept_skipper: Option<Target>,
     kept_type: Option<Target>,
@@ -129,8 +132,6 @@ struct Form {
     text_err: Option<String>,
     /// Save in progress.
     making: bool,
-    /// Where the last picker opened its menu: a menu that opens again opens there.
-    menu_at: Option<Point<Pixels>>,
 }
 
 impl Form {
@@ -181,7 +182,6 @@ pub struct State {
     /// The newest read of the list.
     pub(crate) asked: u64,
     prompt_read: u64,
-    checks: HashMap<String, Vec<String>>,
 }
 
 impl State {
@@ -665,10 +665,7 @@ pub(crate) fn when_words(line: &str, other: &str, c24: bool) -> String {
                 } else {
                     format!("{}h", minutes / 60)
                 };
-                fill(
-                    tr("schedules.runs.every"),
-                    &[("every", &every_label(&interval))],
-                )
+                every_label(&interval)
             };
             let hours = window
                 .map(|(a, z)| format!("{}–{}", hhmm((a, 0), c24), hhmm((z, 0), c24)))
@@ -730,24 +727,31 @@ fn every(w: &When) -> String {
     }
 }
 
-/// The words of a first-picker value: "day", "30 min", "2 h", "Custom".
+/// Each cadence reads as the start of a sentence, or stands alone.
 fn every_label(v: &str) -> String {
-    if let Some(n) = v.strip_suffix('m')
-        && n.parse::<u32>().is_ok()
-    {
-        return fill(tr("schedules.everyMin"), &[("n", n)]);
+    use i18n::local;
+    if let Some(n) = v.strip_suffix('m').filter(|n| n.parse::<u32>().is_ok()) {
+        return fill(
+            local("Every {n} minutes", "Cada {n} minutos", "每 {n} 分钟"),
+            &[("n", n)],
+        );
     }
-    if let Some(n) = v.strip_suffix('h')
-        && n.parse::<u32>().is_ok()
-    {
-        return fill(tr("schedules.everyHour"), &[("n", n)]);
+    if let Some(n) = v.strip_suffix('h').filter(|n| n.parse::<u32>().is_ok()) {
+        if n == "1" {
+            return tr("schedules.runs.hourly").to_owned();
+        }
+        return fill(
+            local("Every {n} hours", "Cada {n} horas", "每 {n} 小时"),
+            &[("n", n)],
+        );
     }
     match v {
+        "continuous" => local("Continuous", "Continuo", "连续"),
         "custom" => tr("schedules.every.custom"),
-        "day" => tr("schedules.every.day"),
-        "weekday" => tr("schedules.every.weekday"),
-        "week" => tr("schedules.every.week"),
-        "month" => tr("schedules.every.month"),
+        "day" => local("Every day", "Cada día", "每天"),
+        "weekday" => local("Weekdays", "De lunes a viernes", "工作日"),
+        "week" => local("Weekly", "Cada semana", "每周"),
+        "month" => local("Monthly", "Cada mes", "每月"),
         other => other,
     }
     .to_owned()
@@ -842,25 +846,6 @@ fn with_window(w: &When, window: Option<(u8, u8)>) -> When {
         },
         other => other.clone(),
     }
-}
-
-/// The minutes of `hour`, in steps of five. A time from `skiff schedule` can be between two steps.
-fn minute_choices(hour: u8, at: (u8, u8), c24: bool) -> Vec<Choice> {
-    let mut list: Vec<u8> = (0..12u8).map(|i| i * 5).collect();
-    if hour == at.0 && at.1 % 5 != 0 {
-        list.push(at.1);
-    }
-    list.sort();
-    list.into_iter()
-        .map(|m| {
-            choice(
-                "set.schedules.time",
-                format!("{hour}:{m}"),
-                hhmm((hour, m), c24),
-                hour == at.0 && m == at.1,
-            )
-        })
-        .collect()
 }
 
 pub(crate) fn run_progress(s: &Summary) -> String {
@@ -1038,7 +1023,6 @@ impl Workspace {
             return;
         };
         if self.input_text(K_COUNT) == f.limits.count
-            && self.input_text(K_CHECK) == f.limits.check
             && self.input_text(K_NAME) == f.name
             && self.input_text(K_CRON) == f.cron
             && self.input_text(K_TEXT) == f.text
@@ -1046,9 +1030,8 @@ impl Workspace {
             return;
         }
         let (name, line, text) = (f.name.clone(), f.cron.clone(), f.text.clone());
-        let (count, check) = (f.limits.count.clone(), f.limits.check.clone());
+        let count = f.limits.count.clone();
         self.input_set(K_COUNT, &count, false);
-        self.input_set(K_CHECK, &check, false);
         self.input_set(K_NAME, &name, false);
         self.input_set(K_CRON, &line, false);
         self.input_set(K_TEXT, &text, true);
@@ -1098,11 +1081,10 @@ impl Workspace {
         }
         let unread = form.saved_text.is_none();
         st.form = Some(form);
-        for key in [K_NAME, K_CRON, K_TEXT, K_COUNT, K_CHECK] {
+        for key in [K_NAME, K_CRON, K_TEXT, K_COUNT] {
             self.input_drop(key);
         }
         self.schedule_fields();
-        self.detect_schedule_checks(cx);
         self.refresh_schedule_preview(cx);
         match uid {
             // A new schedule's page takes the keys in its name.
@@ -1406,16 +1388,16 @@ impl Workspace {
         }
     }
 
-    fn sched_pick_target(&mut self, next: Target, cx: &mut Context<Self>) {
+    fn sched_pick_target(&mut self, next: Target, _cx: &mut Context<Self>) {
         let st = &self.ledger.editor;
         let Some(f) = &st.form else { return };
         let saved = f
             .uid
             .as_ref()
             .and_then(|u| st.list.iter().find(|s| &s.schedule.uid == u));
-        let command = saved.is_some_and(|s| s.schedule.command.is_some());
+        let fixed = f.goal().is_some() || saved.is_some_and(|s| s.schedule.command.is_some());
         let next = match (next, saved) {
-            (Target::Type { kind, .. }, Some(s)) if command => Target::Type {
+            (Target::Type { kind, .. }, Some(s)) if fixed => Target::Type {
                 project: s.schedule.project.clone().unwrap_or_default(),
                 kind,
             },
@@ -1424,9 +1406,7 @@ impl Workspace {
         if let Some(f) = self.ledger.editor.form.as_mut() {
             f.target = Some(next);
             f.save_error = None;
-            f.limits.project.clear();
         }
-        self.detect_schedule_checks(cx);
     }
 
     /// The other kind of target, with its last picks.
@@ -1488,7 +1468,6 @@ impl Workspace {
             return;
         };
         match what {
-            "check" | "check-project" => return self.pick_check(what, value, cx),
             "edit" => return self.show_series(Some(value.to_owned()), cx),
             "delete" => return self.sched_ask_delete(value),
             "run-now" => return self.schedule_act(value, Do::RunNow, cx),
@@ -1522,9 +1501,7 @@ impl Workspace {
             }
             _ => {}
         }
-        let pc = self.project_color(None);
         let st = &mut self.ledger.editor;
-        let c24 = st.clock24;
         let Some(f) = st.form.as_mut() else { return };
         let w = f.when();
         let n: u8 = value.parse().unwrap_or(0);
@@ -1532,23 +1509,59 @@ impl Workspace {
             When::Interval { window, .. } => *window,
             _ => None,
         };
-        // Reopen the menu in place for the minutes.
-        let mut again: Option<(&str, Vec<Choice>)> = None;
         let next: Option<When> = match what {
-            "every" => Some(with_every(&w, value)),
-            "hour" => {
-                again = Some((
-                    tr("schedules.time"),
-                    minute_choices(n.min(23), at_of(&w), c24),
-                ));
-                None
+            "every" if value == "continuous" => {
+                if cron::Cron::parse(&f.cron).is_err() {
+                    f.save_error = Some(
+                        i18n::local(
+                            "Invalid cron expression.",
+                            "Expresión cron no válida.",
+                            "cron 表达式无效。",
+                        )
+                        .into(),
+                    );
+                    cx.notify();
+                    return;
+                }
+                if f.goal().is_none() {
+                    let completed = st
+                        .list
+                        .iter()
+                        .find(|s| Some(&s.schedule.uid) == f.uid.as_ref())
+                        .map_or(0, |s| s.schedule.run_count);
+                    if f.limits
+                        .count
+                        .trim()
+                        .parse::<i64>()
+                        .ok()
+                        .is_none_or(|n| n <= completed)
+                    {
+                        f.limits.count = completed.saturating_add(10).to_string();
+                    }
+                } else if f
+                    .goal()
+                    .is_some_and(|s| !s.continuous && s.max_runs.is_none())
+                {
+                    return;
+                }
+                f.limits.continuous = true;
+                f.save_error = None;
+                let count = f.limits.count.clone();
+                self.input_put(K_COUNT, &count);
+                cx.notify();
+                return;
             }
-            "time" => value
-                .split_once(':')
-                .and_then(|(h, m)| Some((h.parse::<u8>().ok()?, m.parse::<u8>().ok()?)))
-                .filter(|at| at.0 < 24 && at.1 < 60)
-                .map(|at| with_at(&w, at)),
+            "every" => {
+                f.editing_days = value == "week";
+                f.limits.continuous = false;
+                Some(if value == every(&w) {
+                    w.clone()
+                } else {
+                    with_every(&w, value)
+                })
+            }
             "days" => {
+                f.editing_days = true;
                 let now = days_of(&w);
                 let picked = match value {
                     "monfri" => MON_FRI,
@@ -1575,9 +1588,6 @@ impl Workspace {
                 .map(|(a, _)| with_window(&w, Some((a, n)))),
             _ => None,
         };
-        if let (Some((title, choices)), Some(at)) = (again, f.menu_at) {
-            self.ctx = Some(menu_of(title, &choices, at, pc));
-        }
         if let Some(next) = next {
             self.sched_put_when(next, cx);
         }
@@ -1598,7 +1608,6 @@ impl Workspace {
             K_NAME => f.name = text.to_owned(),
             K_CRON => f.cron = text.to_owned(),
             K_COUNT => f.limits.count = text.to_owned(),
-            K_CHECK => f.limits.check = text.to_owned(),
             K_TEXT => {
                 f.text = text.to_owned();
                 f.text_typed = f.saved_text.as_deref() != Some(text);
@@ -1931,9 +1940,6 @@ impl Workspace {
                 return;
             }
             let at = under.get().bottom_left();
-            if let Some(f) = this.ledger.editor.form.as_mut() {
-                f.menu_at = Some(at);
-            }
             let pc = this.project_color(None);
             this.ctx = Some(menu_of(title, &choices, at, pc));
             cx.notify();
@@ -1998,11 +2004,22 @@ impl Workspace {
     ) -> AnyElement {
         let t = self.tokens;
         let w = f.when();
-        let now = every(&w);
+        let now = if f.limits.continuous {
+            "continuous".into()
+        } else if f.editing_days && matches!(w, When::Day { .. } | When::Weekday { .. }) {
+            "week".into()
+        } else {
+            every(&w)
+        };
         let word = |text: &str| div().flex_none().child(text.to_owned()).into_any_element();
         let first: Vec<Choice> = ["day", "weekday", "week", "month"]
             .iter()
             .map(|v| (*v).to_owned())
+            .chain(
+                f.goal()
+                    .is_none_or(|s| s.continuous || s.max_runs.is_some())
+                    .then(|| "continuous".to_owned()),
+            )
             .chain([5, 10, 15, 20, 30].iter().map(|m| format!("{m}m")))
             .chain([1, 2, 3, 4, 6, 8, 12].iter().map(|h| format!("{h}h")))
             .chain(["custom".to_owned()])
@@ -2012,24 +2029,10 @@ impl Workspace {
             })
             .collect();
         let first = self.schedule_pk("every", tr("schedules.when"), every_label(&now), first, cx);
-        let time = |at: (u8, u8)| {
-            self.schedule_pk(
-                "time",
-                tr("schedules.time"),
-                hhmm(at, c24),
-                (0..24u8)
-                    .map(|n| {
-                        choice(
-                            "set.schedules.hour",
-                            n.to_string(),
-                            hhmm((n, 0), c24),
-                            n == at.0,
-                        )
-                    })
-                    .collect(),
-                cx,
-            )
-        };
+        if f.limits.continuous {
+            return self.schedule_sentence(vec![first]);
+        }
+        let time = |at| self.schedule_clock(at, c24, cx);
         let mut parts = Vec::new();
         match &w {
             When::Custom(_) => {
@@ -2064,21 +2067,8 @@ impl Workspace {
                         .into_any_element(),
                 );
             }
-            When::Day { at } | When::Weekday { at } => {
-                parts.extend([
-                    word(tr("schedules.everyWord")),
-                    first,
-                    word(tr("schedules.at")),
-                    time(*at),
-                ]);
-            }
-            When::Week { at, .. } => {
-                parts.extend([
-                    word(tr("schedules.everyWord")),
-                    first,
-                    word(tr("schedules.at")),
-                    time(*at),
-                ]);
+            When::Day { at } | When::Weekday { at } | When::Week { at, .. } => {
+                parts.extend([first, word(tr("schedules.at")), time(*at)]);
             }
             When::Month { day, at } => {
                 let day_pk = self.schedule_pk(
@@ -2093,7 +2083,6 @@ impl Workspace {
                     cx,
                 );
                 parts.extend([
-                    word(tr("schedules.everyWord")),
                     first,
                     word(tr("schedules.onDay")),
                     day_pk,
@@ -2102,7 +2091,7 @@ impl Workspace {
                 ]);
             }
             When::Interval { window: hours, .. } => {
-                parts.extend([word(tr("schedules.everyWord")), first]);
+                parts.push(first);
                 let all = choice(
                     "set.schedules.window",
                     "all",
@@ -2163,13 +2152,31 @@ impl Workspace {
                         ]);
                     }
                 }
+                if !f.editing_days && days_of(&w) == ALL_DAYS {
+                    parts.push(
+                        self.schedule_button(
+                            "sched-days".into(),
+                            i18n::local("Days…", "Días…", "星期…"),
+                            Btn::Std,
+                            !f.making,
+                            cx,
+                            |this, _| {
+                                if let Some(form) = &mut this.ledger.editor.form {
+                                    form.editing_days = true;
+                                }
+                            },
+                        )
+                        .children(self.sheet_marker())
+                        .into_any_element(),
+                    );
+                }
             }
         }
         self.schedule_sentence(parts)
     }
 
     /// `forSentence`: Skipper or Fresh pane, then the pickers of that kind.
-    /// `fixed`: a command runs in the schedule's project, so that project stays.
+    /// A command or an existing goal pins the project.
     /// `fresh`: the schedule can go to a fresh pane.
     fn sched_for_sentence(
         &self,
@@ -2593,9 +2600,10 @@ impl Workspace {
             body.push(self.schedule_label(tr("schedules.for")));
             match (&f.target, s) {
                 (Some(x), _) => {
-                    let command = s.is_some_and(|s| s.schedule.command.is_some());
-                    let fresh = !command || s.is_some_and(|s| s.schedule.project.is_some());
-                    body.push(self.sched_for_sentence(x, st, command, fresh, cx));
+                    let fixed =
+                        f.goal().is_some() || s.is_some_and(|s| s.schedule.command.is_some());
+                    let fresh = !fixed || s.is_some_and(|s| s.schedule.project.is_some());
+                    body.push(self.sched_for_sentence(x, st, fixed, fresh, cx));
                     // A pick that is only missing shows in its picker.
                     let faults: Vec<String> = self
                         .sched_faults(x)
