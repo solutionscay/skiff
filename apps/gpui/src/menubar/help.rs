@@ -43,9 +43,19 @@ impl Workspace {
             trace,
             command("cmd.copyReport", Act::CopyReport, self.latency.has_report()),
             command("cmd.reportIssue", Act::ReportIssue, external),
-            command("cmd.checkUpdates", Act::CheckUpdates, true),
+            self.check_updates_command(command("cmd.checkUpdates", Act::CheckUpdates, true)),
             command("cmd.about", Act::About, true),
         ]
+    }
+
+    /// While a requested check runs, the item is off and says so.
+    fn check_updates_command(&self, mut command: Cmd) -> Cmd {
+        #[cfg(target_os = "linux")]
+        if self.updater.checking() {
+            command.label = tr("update.tagChecking").to_owned();
+            command.on = false;
+        }
+        command
     }
 
     pub fn ask_install_cli(&mut self) {

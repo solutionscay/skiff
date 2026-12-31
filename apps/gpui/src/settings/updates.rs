@@ -47,11 +47,19 @@ impl Workspace {
         #[cfg(target_os = "macos")]
         let (available, checks, downloads) = crate::macos_update::preferences();
 
+        #[cfg(target_os = "linux")]
+        let checking = self.updater.checking();
+        #[cfg(target_os = "macos")]
+        let checking = false;
         let check = self.set_btn(
             "updates-check",
-            tr("cmd.checkUpdates"),
+            tr(if checking {
+                "update.tagChecking"
+            } else {
+                "cmd.checkUpdates"
+            }),
             Btn::Std,
-            (available || cfg!(target_os = "linux")).then(|| {
+            (!checking && (available || cfg!(target_os = "linux"))).then(|| {
                 Self::press(cx, |this, _, window, cx| {
                     this.run(Act::CheckUpdates, window, cx);
                     cx.notify();

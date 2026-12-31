@@ -91,8 +91,14 @@ pub(crate) struct Panel {
 }
 
 impl Updater {
+    /// A check the person asked for. Its result opens the dialog.
+    pub fn checking(&self) -> bool {
+        matches!(self.state, State::Checking { automatic: false })
+    }
+
     pub fn badge(&self) -> Option<&'static str> {
         match self.state {
+            State::Checking { automatic: false } => Some(tr("update.tagChecking")),
             State::Available(_) | State::Ready(..) | State::InstallStopped(..) => {
                 Some(tr("daemon.badgeUpdate"))
             }
@@ -276,16 +282,42 @@ impl Workspace {
     }
 
     pub fn check_for_updates(&mut self, cx: &mut Context<Self>) {
-        let reopen = matches!(self.updater.state, State::Installed(..))
-            || (self.info != Some(Info::Updates)
-                && (self.updater.badge().is_some()
-                    || matches!(self.updater.state, State::Failed(_))));
-        self.open_info(Info::Updates);
-        self.updater.selected = Choice::Close;
-        if reopen || self.updater.busy() {
+        // No dialog while the check runs. The menu item and the badge show it.
+        if let State::Checking { automatic } = &mut self.updater.state {
+            *automatic = false;
             return;
         }
+        let shown = self.info == Some(Info::Updates);
+        let keep = self.updater.busy()
+            || matches!(self.updater.state, State::Installed(..))
+            || (!shown
+                && matches!(
+                    self.updater.state,
+                    State::Available(_)
+                        | State::Ready(..)
+                        | State::InstallStopped(..)
+                        | State::Failed(_)
+                ));
+        if keep {
+            self.show_update();
+            return;
+        }
+        if shown {
+            self.close_info();
+        }
         self.begin_check(false, cx);
+        if !self.updater.busy() {
+            self.show_update();
+        }
+    }
+
+    /// Open the dialog on the current state. An offer has the keys on its action.
+    fn show_update(&mut self) {
+        self.open_info(Info::Updates);
+        self.updater.selected = match self.updater.state {
+            State::Available(_) | State::Ready(..) | State::InstallStopped(..) => Choice::Primary,
+            _ => Choice::Close,
+        };
     }
 
     fn begin_check(&mut self, automatic: bool, cx: &mut Context<Self>) {
@@ -416,7 +448,11 @@ impl Workspace {
                     cx.quit();
                     return;
                 }
+                let asked = this.updater.checking();
                 this.updater.state = state;
+                if asked {
+                    this.show_update();
+                }
                 if matches!(this.updater.state, State::Idle) && this.info == Some(Info::Updates) {
                     this.close_info();
                 }
