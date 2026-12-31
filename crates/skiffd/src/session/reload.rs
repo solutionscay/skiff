@@ -39,7 +39,7 @@ use serde::{Deserialize, Serialize};
 use skiff_core::{group::Group, session::{SessionInfo, SessionState}};
 use tokio::sync::broadcast;
 
-use super::draft::Line;
+use super::draft::Draft;
 use super::{foreground, groups::prune, start_writer, Front, Park, ScreenState, Session, SessionPool, SCAN};
 use crate::{
     program_status::Records,
@@ -465,7 +465,7 @@ impl SessionPool {
             last_output: AtomicU64::new(m.last_output),
             last_work: AtomicU64::new(m.last_work),
             last_input: AtomicU64::new(m.last_input),
-            draft: Mutex::new(Line::restored(info.draft)),
+            draft: Mutex::new(Draft::restored(info.draft)),
             key_pending: AtomicBool::new(false),
             work_started: AtomicU64::new(m.work_started),
             fresh: AtomicBool::new(m.fresh),

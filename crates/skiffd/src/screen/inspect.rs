@@ -18,6 +18,25 @@ pub struct PromptMatch {
 }
 
 impl Screen {
+    /// Compare prompts without retaining input text or depending on styling.
+    pub(crate) fn cursor_row(&self) -> (bool, usize, u64) {
+        Self::cursor_fingerprint(self.term.grid(), self.alt())
+    }
+
+    pub(crate) fn primary_cursor_row(&self) -> (bool, usize, u64) {
+        debug_assert!(self.alt());
+        Self::cursor_fingerprint(self.term.inactive_grid(), false)
+    }
+
+    fn cursor_fingerprint(grid: &alacritty_terminal::grid::Grid<Cell>, alt: bool) -> (bool, usize, u64) {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+
+        let point = grid.cursor.point;
+        let mut hash = DefaultHasher::new();
+        row_text(&grid[point.line], grid.columns()).hash(&mut hash);
+        (alt, point.column.0, hash.finish())
+    }
+
     /// The last `n` rows of the screen that hold text, joined, in lower case
     /// and without white space. A narrow pane wraps a line anywhere, so the
     /// match ignores where the words break.

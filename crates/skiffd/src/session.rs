@@ -250,7 +250,7 @@ pub struct Session {
     screen: Mutex<ScreenState>,
     /// The line the person types into, from their keys. Taken under the
     /// `info` lock, which holds what it says as `draft`.
-    draft: Mutex<draft::Line>,
+    draft: Mutex<draft::Draft>,
 }
 
 /// The handshake that pauses a reader thread. A reader checks it between

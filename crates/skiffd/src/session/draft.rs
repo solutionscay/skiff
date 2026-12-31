@@ -1,6 +1,69 @@
-//! The person's draft: text they typed into a session that no Enter sent
-//! yet, read from their keys as skiffd passes them on. It reads no screen,
-//! so it is the same for every program in front (#305).
+//! Keys protect a draft immediately. After quiet, the cursor row can
+//! resolve an uncertain edit without knowing which program handled it.
+
+use crate::screen::Screen;
+
+/// Alternate screen, cursor column and row text fingerprint.
+type Prompt = (bool, usize, u64);
+
+#[derive(Clone, Copy)]
+pub(super) struct Draft {
+    pub(super) line: Line,
+    empty: Option<Prompt>,
+    primary: Option<Prompt>,
+    check: bool,
+}
+
+impl Draft {
+    pub(super) fn restored(draft: bool) -> Self {
+        Self { line: Line::restored(draft), empty: None, primary: None, check: false }
+    }
+
+    pub(super) fn keys(&mut self, data: &[u8], paste: bool, screen: &Screen) {
+        let (next, edits_only) = self.line.parse(data, paste);
+        if !self.line.draft() && next.draft() {
+            self.empty = Some(screen.cursor_row());
+            // A wheel event can send arrows while a full-screen program
+            // is open and the program can exit before the quiet tick.
+            self.primary = screen.alt().then(|| screen.primary_cursor_row());
+            self.check = true;
+        }
+        // A hidden or delayed echo is no proof of erasure. After typing,
+        // require a visible departure from the empty prompt before an edit.
+        self.check = edits_only
+            && next == Line::Unknown
+            && (self.check || self.empty.is_some_and(|(alt, _, text)| {
+                let (current_alt, _, current_text) = screen.cursor_row();
+                alt == current_alt && text != current_text
+            }));
+        if !self.check || !screen.alt() {
+            self.primary = None;
+        }
+        self.line = next;
+    }
+
+    pub(super) fn program(self, data: &[u8]) -> Self {
+        if self.line.program(data).draft() {
+            self
+        } else {
+            Self::restored(false)
+        }
+    }
+
+    /// Sample once per edit. Later unrelated output cannot erase a draft.
+    pub(super) fn settle(&mut self, screen: &Screen) -> bool {
+        if !self.check || screen.sync_due().is_some() {
+            return false;
+        }
+        self.check = false;
+        let row = Some(screen.cursor_row());
+        if self.empty == row || self.primary == row {
+            *self = Self::restored(false);
+            return true;
+        }
+        false
+    }
+}
 
 /// What skiffd knows of the line a person types into.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -11,7 +74,7 @@ pub(super) enum Line {
     /// add a line instead of sending (Claude Code, a shell).
     Backslash(usize),
     /// A key whose effect on the line skiffd cannot know went in: a cursor
-    /// key, Tab, Ctrl+U, a paste. It counts as a draft until the next Enter.
+    /// key, Tab, Ctrl+U, a paste. The character count is lost.
     Unknown,
     /// Only marker progress crosses writes. An empty paste may restore
     /// a known empty line only if no payload byte interrupted the markers.
@@ -67,14 +130,22 @@ impl Line {
     }
 
     /// The line after the person's keys `data`.
-    pub(super) fn keys(self, data: &[u8], paste: bool) -> Line {
+    #[cfg(test)]
+    fn keys(self, data: &[u8], paste: bool) -> Line {
+        self.parse(data, paste).0
+    }
+
+    /// Only an edit without text, paste or submit can be settled by a redraw.
+    fn parse(self, data: &[u8], paste: bool) -> (Line, bool) {
+        let mut edits_only = !paste && !self.in_paste();
         // A marked paste is one operation. Its controls are not evidence
         // of a submit, cancellation or edit, even without PTY brackets.
         if paste && data.iter().any(|&b| b < 0x20 || b == 0x7f) {
-            return match self {
+            let line = match self {
                 Line::Pasting { .. } => Line::Pasting { matched: 0, empty: false },
                 _ => Line::Unknown,
             };
+            return (line, false);
         }
         let mut line = self;
         let mut rest = data;
@@ -83,7 +154,7 @@ impl Line {
                 Line::Opening { matched, empty } => {
                     let suffix = &PASTE_START[matched..];
                     if suffix.starts_with(rest) && rest.len() < suffix.len() {
-                        return Line::Opening { matched: matched + rest.len(), empty };
+                        return (Line::Opening { matched: matched + rest.len(), empty }, false);
                     }
                     if let Some(body) = rest.strip_prefix(suffix) {
                         line = Line::Pasting { matched: 0, empty };
@@ -102,10 +173,13 @@ impl Line {
                 _ => {}
             }
             let (len, key) = next_key(rest);
+            if matches!(key, Key::Text { .. } | Key::PasteStart(_) | Key::Enter | Key::Cancel) {
+                edits_only = false;
+            }
             line = line.apply(key);
             rest = &rest[len..];
         }
-        line
+        (line, edits_only)
     }
 
     /// The line after a program's input `data` (`skiff send`, a resume
@@ -338,8 +412,8 @@ mod tests {
         assert_eq!(after(&[b"a", b"\x1b[127u"]), Line::EMPTY, "kitty Backspace");
     }
 
-    /// #305: a key whose effect skiffd cannot know counts as a draft until
-    /// the next Enter, and a Backspace does not take it back.
+    /// #305: a key whose effect skiffd cannot know holds delivery
+    /// pending a screen check. Backspace alone cannot settle it.
     #[test]
     fn unknown_key_counts_as_draft() {
         for key in [&b"\x1b[A"[..], b"\t", b"\x15", b"\x17", b"\x1bOA", b"\x1bb", b"\x1b[200~pasted\x1b[201~", b"\x1b[97;5u"] {

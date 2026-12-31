@@ -1,6 +1,6 @@
 //! PTY lifecycle: spawn, the reader, reaping, resize and kill.
 use super::attention::{end_reports, topic};
-use super::draft::Line;
+use super::draft::Draft;
 use super::groups::prune;
 use super::input::start_writer;
 use super::output::{Scan, ScreenState};
@@ -140,7 +140,7 @@ impl SessionPool {
             output,
             last_output: AtomicU64::new(info.last_output_at),
             last_input: AtomicU64::new(0),
-            draft: Mutex::new(Line::EMPTY),
+            draft: Mutex::new(Draft::restored(false)),
             key_pending: AtomicBool::new(false),
             last_work: AtomicU64::new(info.last_output_at),
             work_started: AtomicU64::new(info.last_output_at),

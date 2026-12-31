@@ -1,6 +1,6 @@
 //! Input to a session: the writer thread, typed keys against terminal replies, paste and submit.
 
-use super::draft::{reports_only, Line};
+use super::draft::{reports_only, Draft};
 use super::output::now_us;
 use super::{Front, Session, SessionPool, ECHO_MS, REPLY_WINDOW_MS};
 use crate::pty::Pty;
@@ -167,27 +167,28 @@ impl SessionPool {
             data
         };
         {
+            // Match resize's screen -> info order. Hold the pre-key screen
+            // until the draft has seen it, even if the PTY echoes at once.
+            let screen = (origin == InputOrigin::Terminal).then(|| session.screen.lock().unwrap());
             // The info lock orders this write against a submit's check.
             let mut info = session.info.lock().unwrap();
-            let mut line = session.draft.lock().unwrap();
+            let mut draft = session.draft.lock().unwrap();
             // Reports cannot answer a bell or open an echo window. The
             // same bytes inside a paste can be part of the person's text.
-            if !paste && !line.in_paste() && reports_only(data) {
+            if !paste && !draft.line.in_paste() && reports_only(data) {
                 return session.reply(data);
             }
             session.send(id, vec![Input::Bytes(data.to_vec())])?;
             info.input_gen += 1;
             let now = now_ms();
-            *line = match origin {
-                InputOrigin::Terminal => {
-                    info.last_person_input_at = Some(now);
-                    line.keys(data, paste)
-                }
-                InputOrigin::Program if paste => *line,
-                InputOrigin::Program => line.program(data),
-            };
-            let changed = info.draft != line.draft();
-            info.draft = line.draft();
+            if let Some(st) = screen {
+                info.last_person_input_at = Some(now);
+                draft.keys(data, paste, &st.screen);
+            } else if !paste {
+                *draft = draft.program(data);
+            }
+            let changed = info.draft != draft.line.draft();
+            info.draft = draft.line.draft();
             self.watch_input(&mut info, changed, now);
         }
         // Input answers a bell. An agent's prompt goes when the screen says so.
@@ -245,17 +246,17 @@ impl SessionPool {
         if info.input_gen != expect || (delivery && info.draft) {
             return Ok(Some(Refusal::Input));
         }
-        let mut line = session.draft.lock().unwrap();
-        let next = if enter { Line::EMPTY } else if paste { *line } else { line.program(&data) };
+        let mut draft = session.draft.lock().unwrap();
+        let next = if enter { Draft::restored(false) } else if paste { *draft } else { draft.program(&data) };
         let mut items = vec![Input::Bytes(data)];
         if enter {
             items.extend([Input::Pause(ENTER_DELAY), Input::Bytes(b"\r".to_vec())]);
         }
         session.send(id, items)?;
         info.input_gen += 1;
-        *line = next;
-        let changed = info.draft != line.draft();
-        info.draft = line.draft();
+        *draft = next;
+        let changed = info.draft != draft.line.draft();
+        info.draft = draft.line.draft();
         // A line with Enter at the shell's prompt runs, and the program it
         // starts takes the front a moment after the Enter. Until then the
         // shell does not count as at its prompt, and the cleared group
@@ -560,6 +561,79 @@ mod tests {
         pool.write(&info.id, b"\r", Terminal).unwrap();
         pool.status_tick_at(&session, session.info().last_person_input_at.unwrap() + QUIET_MS);
         assert_eq!(updates(), [(Some(true), false), (Some(false), false)]);
+        pool.kill(&info.id).unwrap();
+    }
+
+    #[test]
+    fn quiet_prompt_resolves_only_uncertain_edits() {
+        use skiff_core::protocol::InputOrigin::Terminal;
+        use skiff_core::session::SessionSpec;
+        use skiff_core::watch::QUIET_MS;
+
+        let pool = SessionPool::new();
+        let info = pool.create(SessionSpec {
+            skipper: Some("project".into()),
+            command: Some("/bin/sh".into()),
+            args: vec!["-c".into(), "stty raw -echo && exec sleep 30".into()],
+            cols: 80,
+            rows: 24,
+            ..Default::default()
+        }).unwrap();
+        let session = pool.get(&info.id).unwrap();
+        let start = Instant::now();
+        while !session.pty.raw_input() {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let draw = |bytes: &[u8]| { pool.on_output(&session, &info.id, bytes); };
+        let key = |bytes: &[u8]| pool.write(&info.id, bytes, Terminal).unwrap();
+        let held = || {
+            let before = session.info();
+            let expiry = before.last_person_input_at.unwrap() + QUIET_MS;
+            pool.status_tick_at(&session, expiry - 1);
+            assert!(session.info().draft);
+            pool.status_tick_at(&session, expiry);
+            let after = session.info();
+            assert_eq!(after.input_gen, before.input_gen);
+            assert_eq!(after.recent_person_input, Some(false));
+            after.draft
+        };
+
+        draw(b"> prior prompt\r> ");
+        for bytes in [&b"\x1b[A"[..], b"\x1b[B", b"\t", b"\x15", b"\x1b[99~"] {
+            key(bytes);
+            assert!(!held(), "{bytes:?}");
+        }
+        draw(b"\x1b[?1049h");
+        key(b"\x1b[A");
+        draw(b"\x1b[?1049l");
+        assert!(!held(), "alternate scroll");
+
+        draw(b"\r\x1b[K> ");
+        key(b"\x1b[A");
+        draw(b"history\r> ");
+        assert!(held(), "history with cursor at start");
+        key(b"\x1b[B");
+        draw(b"\r\x1b[K> ");
+        assert!(!held());
+
+        key(b" ");
+        draw(b" ");
+        key(b"\x01");
+        draw(b"\r> ");
+        assert!(held(), "cursor motion over a typed space");
+        key(b"\x03");
+        key(b"draft");
+        assert!(held(), "no echo");
+        draw(b"draft");
+        key(b"\x1b");
+        assert!(held(), "Esc left the text");
+        key(b"\x15");
+        draw(b"\r\x1b[K> ");
+        assert!(!held());
+        key(b"\t");
+        key(b"\x1b[200~hidden\x1b[201~");
+        assert!(held(), "paste after an uncertain key");
         pool.kill(&info.id).unwrap();
     }
 
