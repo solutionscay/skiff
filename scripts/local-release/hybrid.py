@@ -176,8 +176,11 @@ def validate_pin(pin, component, sha):
 
 
 def validate_release(item, pin, draft=True):
+    # A published GPUI release is a normal release and owns GitHub Latest.
+    # Drafts and server releases are prereleases.
+    lead = pin["component"] == "gpui" and not draft
     require(item and item["id"] == pin["id"] and item["tag_name"] == pin["tag"]
-            and item["target_commitish"] == pin["sha"] and item["prerelease"]
+            and item["target_commitish"] == pin["sha"] and item["prerelease"] is not lead
             and item["draft"] is draft and fingerprint((item["body"] or "").replace("\r\n", "\n").strip())
             == pin["notes"], "Wrong release ID, target, notes or flags")
     assets = {}
@@ -186,6 +189,8 @@ def validate_release(item, pin, draft=True):
         require(name not in assets and a["state"] == "uploaded" and 0 < a["size"] <= MAX_SIZE
                 and re.fullmatch("sha256:[0-9a-f]{64}", a.get("digest") or "")
                 and type(a["id"]) is int and a["id"] > 0, "Invalid release asset")
+        if pin["component"] == "gpui" and name in gpui.CARRIED:
+            continue
         assets[name] = a["digest"][7:]
     return assets
 

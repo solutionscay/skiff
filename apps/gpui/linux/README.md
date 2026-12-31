@@ -55,7 +55,7 @@ its `bin` directory on PATH.
 
 Packaging produces unsigned assets only. Keep GPUI drafts as prereleases.
 Only explicit publication updates the [GPUI channel](https://github.com/solutionscay/skiff/releases/download/gpui-channel/latest-gpui.json).
-Keep GitHub latest, stable aliases and `latest.json` separate.
+A published GPUI release owns GitHub Latest and carries Classic's `latest.json`. See the [release guide](../../../docs/release.md).
 
 Verify `latest-gpui.json.sig` (base64 Ed25519) against the exact manifest
 bytes with the key embedded from [updater.pub](../updater.pub).

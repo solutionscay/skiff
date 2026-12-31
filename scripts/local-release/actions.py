@@ -9,7 +9,7 @@ import subprocess
 import sys
 import zipfile
 
-from hybrid import (API, api, fingerprint, gpui, hashes, inputs, outputs, receipt,
+from hybrid import (API, api, digest, fingerprint, gpui, hashes, inputs, outputs, receipt,
                     release, require, server, server_pins, upload, validate_pin,
                     validate_release, verify_inputs)
 
@@ -105,6 +105,48 @@ def stage(pin):
     require(validate_release(release(pin), pin) == final, "Incomplete signed draft")
 
 
+def carried():
+    """Copy Classic's update feed and the server installer from their newest releases.
+
+    Installed Classic apps read releases/latest/download/latest.json. The feed
+    names its own release in each package address, and each package has its
+    signature in the feed, so the same bytes under the GPUI release give
+    Classic the same update.
+    """
+    sources = {"latest.json": r"(?:tauri-)?v([0-9]+\.[0-9]+\.[0-9]+)",
+               "install.sh": r"server-v([0-9]+\.[0-9]+\.[0-9]+)"}
+    found = {}
+    for page in gpui.release_pages():
+        for item in page:
+            for name, pattern in sources.items():
+                match = re.fullmatch(pattern, item["tag_name"] or "")
+                asset = [a for a in item["assets"] if a["name"] == name]
+                if (not match or item["draft"] or len(asset) != 1
+                        or name == "latest.json" and item["prerelease"]):
+                    continue
+                rank = gpui.number(match[1])
+                if name not in found or rank > found[name][0]:
+                    found[name] = rank, item["tag_name"], asset[0]
+    require(found.keys() == sources.keys(), "Missing the Classic feed or the server installer")
+    folder = WORK / "carried"
+    folder.mkdir()
+    for name, (_, tag, asset) in found.items():
+        with (folder / name).open("xb") as stream:
+            subprocess.run(["gh", "api", f'{API}/assets/{asset["id"]}',
+                            "-H", "Accept: application/octet-stream"], stdout=stream, check=True)
+        require(asset["state"] == "uploaded" and 0 < asset["size"] <= 1 << 20
+                and asset["digest"] == "sha256:" + digest(folder / name), f"Changed {name} in {tag}")
+    rank, tag, _ = found["latest.json"]
+    feed = json.loads((folder / "latest.json").read_bytes(), object_pairs_hook=server.unique)
+    base = f"https://github.com/{server.REPO}/releases/download/{tag}/"
+    require(gpui.number(feed["version"]) == rank and feed["platforms"]
+            and all(p["url"].startswith(base) and p["signature"]
+                    for p in feed["platforms"].values()), "Invalid Classic feed")
+    line = "release_tag='" + found["install.sh"][1] + "'"
+    require(line in (folder / "install.sh").read_text().splitlines(), "Invalid server installer")
+    return {name: folder / name for name in sources}
+
+
 def publish(pin, request):
     item = release(pin)
     final = validate_release(item, pin, item["draft"])
@@ -112,18 +154,34 @@ def publish(pin, request):
     receipt(pin, request["run"], final)
     download(item, final)
     validate_final(pin, final)
+    # A GPUI release takes GitHub Latest. A server release leaves it alone.
+    lead = pin["component"] == "gpui"
     latest = api(API + "/latest")
-    require(re.fullmatch(r"(?:tauri-)?v[0-9]+\.[0-9]+\.[0-9]+", latest["tag_name"]),
-            "Latest must be Classic")
     current = release(pin)
     require(validate_release(current, pin, item["draft"]) == final, "Release changed")
+    copies = carried() if lead else {}
+    wanted = {name: "sha256:" + digest(path) for name, path in copies.items()}
+    # The copies go up before the release is public, so Latest never lacks them.
+    for asset in current["assets"]:
+        if asset["name"] in wanted and asset["digest"] != wanted[asset["name"]]:
+            api(f'{API}/assets/{asset["id"]}', "DELETE")
+    present = {a["name"] for a in release(pin)["assets"]}
+    for name, path in copies.items():
+        if name not in present:
+            url = f'https://uploads.github.com/{API}/{pin["id"]}/assets?name={name}'
+            subprocess.run(["gh", "api", "--silent", "-X", "POST", url, "--input", path,
+                            "-H", "Content-Type: application/octet-stream"], check=True)
     if current["draft"]:
-        api(f'{API}/{pin["id"]}', "PATCH", draft=False, prerelease=True, make_latest="false")
+        api(f'{API}/{pin["id"]}', "PATCH", draft=False, prerelease=not lead,
+            make_latest="true" if lead else "false")
     require(validate_release(release(pin), pin, False) == final, "Published asset mismatch")
-    if pin["component"] == "gpui":
+    if lead:
         os.environ["RELEASE_ID"] = str(pin["id"])
         gpui.promote(WORK / "published", {k: "sha256:" + v for k, v in final.items()})
-    require(api(API + "/latest")["id"] == latest["id"], "Classic Latest changed")
+    now = api(API + "/latest")
+    require(now["id"] == (pin["id"] if lead else latest["id"]), "Wrong GitHub Latest")
+    require({a["name"]: a["digest"] for a in now["assets"] if a["name"] in wanted} == wanted,
+            "Latest lacks the Classic feed or the server installer")
 
 
 def main(command):

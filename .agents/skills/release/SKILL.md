@@ -53,14 +53,16 @@ credentials in GitHub. Classic uses its own release workflow.
    Keep upstream main and the tags pinned through publication. The driver
    uploads the verified inputs to unpublished drafts, then waits for Actions
    to sign, notarize and verify the final assets. Check the notes, signatures,
-   updater links and prerelease flags. Confirm no unsigned Mac archive remains.
+   updater links and the prerelease flag of each draft. Confirm no unsigned Mac archive remains.
    Keep the local records. Never publish an input draft manually.
    **Stop at drafts unless publication has explicit approval.**
 8. Run `scripts/local-release/run.py publish COMPONENT` only for approved
    releases. A joint publish processes server first. Inspect a failure before
    repeating the same command to resume. Verify the public
-   installer and the rolling `gpui-channel` feeds as applicable. Only
-   Classic and legacy releases may become Latest.
+   installer and the rolling `gpui-channel` feeds as applicable. A published
+   GPUI release is a normal release and owns GitHub Latest. It carries
+   Classic's `latest.json` and the server `install.sh`. Server releases stay
+   prereleases. A Classic release never takes Latest.
 
 Never delete, replace or move a version tag or release without explicit approval.
 

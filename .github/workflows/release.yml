@@ -450,9 +450,10 @@ jobs:
             echo "::error::A release already exists for $TAG"
             exit 1
           fi
-          flags=()
+          # GPUI owns GitHub Latest. Classic and server releases never take it.
+          flags=(--latest=false)
           if [[ "$TAG" == server-v* ]]; then
-            flags+=(--prerelease --latest=false)
+            flags+=(--prerelease)
           fi
           git fetch --no-tags origin "refs/tags/$TAG"
           test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$GITHUB_SHA"

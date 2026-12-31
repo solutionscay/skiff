@@ -5,8 +5,8 @@ Select the components to release. Each component has its own version and GitHub 
 | Target | Tag | Version source | Publication |
 | --- | --- | --- | --- |
 | `server` | `server-vX.Y.Z` | `crates/skiffd/Cargo.toml` and `crates/skiff-core/Cargo.toml` must agree | Prerelease |
-| `tauri` | `tauri-vX.Y.Z` | Root `Cargo.toml`, under `[workspace.package]` | Latest |
-| `gpui` | `gpui-vX.Y.Z` | `apps/gpui/Cargo.toml`, under `[package]` | Prerelease |
+| `tauri` | `tauri-vX.Y.Z` | Root `Cargo.toml`, under `[workspace.package]` | Release, not Latest |
+| `gpui` | `gpui-vX.Y.Z` | `apps/gpui/Cargo.toml`, under `[package]` | Latest |
 
 Use `scripts/local-release/run.py` on Linux for server and GPUI. Linux and
 the Mac mini compile every Skiff binary. GitHub Actions verifies the inputs,
@@ -24,8 +24,18 @@ Use `server` or `gpui` in place of `both` for a single component. Use the
 same selection throughout. Each remote command prints the Actions run URL
 and waits for the result. A joint release processes server first.
 
-Only Tauri (Skiff Classic) and legacy releases can own GitHub Latest,
-`latest.json`, stable desktop downloads and `releases/latest/download/install.sh`.
+Only a GPUI release owns GitHub Latest. Publication makes the GPUI release a
+normal release and marks it Latest. Server releases stay prereleases. A Tauri
+(Skiff Classic) release is a normal release that never takes Latest.
+
+Installed Classic apps read `releases/latest/download/latest.json`, and the
+guides use `releases/latest/download/install.sh`. To keep both addresses
+working, publication copies two files to the GPUI release before it becomes
+public: `latest.json` from the newest published Classic release and
+`install.sh` from the newest published server release. The copies have the
+same bytes as the originals. The Classic feed names its own release in each
+package address and holds each package signature, so Classic apps get the
+Classic update. These two files are not GPUI assets. The feed checks ignore them.
 
 | Command | Meaning of `both` |
 | --- | --- |
@@ -236,8 +246,11 @@ scripts/local-release/run.py publish gpui
 
 `publish both` requires approval for both releases. Actions checks the
 successful signing run, exact asset set, digests and signatures again before
-publishing each prerelease. It then promotes GPUI feeds. Check GitHub Latest,
-the public server installer and the feeds.
+publishing. A server release stays a prerelease. A GPUI release gets the
+Classic `latest.json` and the server `install.sh`, becomes a normal release
+and takes GitHub Latest. Actions then promotes the GPUI feeds. Check that
+GitHub Latest is the new GPUI release, and check
+`releases/latest/download/latest.json`, the public server installer and the feeds.
 
 ### Resume a release
 
@@ -260,7 +273,22 @@ Tauri tag. An approved `tauri-vX.Y.Z` push starts `release.yml`. Legacy
 updater packages, `latest.json`, `install.sh` and the aliases
 `Skiff_amd64.deb`, `Skiff_x86_64.rpm`, `Skiff_amd64.AppImage` and
 `Skiff_aarch64.dmg`. Set notes with `gh release edit TAG --notes-file FILE`.
-Only after approval use `gh release edit tauri-vX.Y.Z --draft=false --latest`.
+Only after approval use `gh release edit tauri-vX.Y.Z --draft=false --latest=false`.
+GitHub Latest stays on the GPUI release.
+
+Classic builds read their feed from the rolling `classic-channel` prerelease
+first, then from `releases/latest/download/latest.json`. Older installs read
+only the second address. After you publish a Classic release, give both
+addresses its feed:
+
+```sh
+gh release download tauri-vX.Y.Z --pattern latest.json --dir feed
+gh release upload classic-channel feed/latest.json --clobber
+gh release upload "$(gh release view --json tagName --jq .tagName)" feed/latest.json --clobber
+```
+
+The last command writes to the GPUI release that owns Latest. Check both
+addresses after the uploads.
 
 ## GPUI feeds
 
@@ -285,8 +313,8 @@ the rolling `gpui-channel` prerelease. Check the public files at
 - macOS reads `appcast.xml`.
 - Linux reads `latest-gpui.json` and `latest-gpui.json.sig`.
 
-Confirm that the feeds point to the published version and GitHub Latest
-still points to Tauri or a legacy release.
+Confirm that the feeds point to the published version and that GitHub Latest
+is the new GPUI release with `latest.json` and `install.sh`.
 
 ## Historical server builds
 

@@ -15,6 +15,11 @@ from updater_key import public_key
 REPO = "solutionscay/skiff"
 BASE = f"https://github.com/{REPO}/releases/download/"
 CHANNEL = "gpui-channel"
+# The GPUI release that owns GitHub Latest also carries copies of these two
+# files: Classic's update feed and the server installer. The addresses under
+# releases/latest/download that installed apps and the guides use keep working.
+# They are not GPUI assets. The feed checks ignore them.
+CARRIED = ("latest.json", "install.sh")
 MANIFEST = "latest-gpui.json"
 SIGNATURE = MANIFEST + ".sig"
 APPCAST = "appcast.xml"
@@ -149,7 +154,8 @@ def releases(promoting, *, resume=False):
                         and not release.get("immutable"), "Invalid GPUI channel")
                 channel = release
             elif tag == TAG:
-                require(source is None and release["prerelease"] and
+                # A draft is a prerelease. A published GPUI release is a normal release.
+                require(source is None and (release["prerelease"] or not release["draft"]) and
                         (resume or (promoting and not release["draft"] and
                                     str(release["id"]) == os.environ["RELEASE_ID"])),
                         "GPUI release already exists or publication does not match")
@@ -166,13 +172,15 @@ def releases(promoting, *, resume=False):
 
 def promote(folder, expected=None):
     source, channel = releases(True)
-    listed = source["assets"]
+    listed = [a for a in source["assets"] if a["name"] not in CARRIED]
     require(len(listed) == len(assets(True)) and {a["name"] for a in listed} == assets(True),
             "Invalid published assets")
     if expected is not None:
         require({a["name"]: a["digest"] for a in listed} == expected,
                 "Published assets differ from the local release")
     gh("release", "download", TAG, "--dir", folder)
+    for name in CARRIED:
+        (folder / name).unlink(missing_ok=True)
     for asset in listed:
         require(asset["state"] == "uploaded" and
                 asset["digest"] == "sha256:" + digest(folder / asset["name"]),
