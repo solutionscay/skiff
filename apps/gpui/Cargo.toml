@@ -38,6 +38,7 @@ x11rb = "0.13"
 url = "2"
 base64 = "0.22"
 ring = "0.17"
+rustix = { version = "1", features = ["fs"] }
 semver = "1"
 tempfile = "3.27"
 ureq = { version = "2.12", default-features = false, features = ["tls"] }

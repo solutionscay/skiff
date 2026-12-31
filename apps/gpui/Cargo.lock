@@ -6021,6 +6021,7 @@ dependencies = [
  "libc",
  "ring",
  "rusqlite",
+ "rustix",
  "semver",
  "serde_json",
  "skiff-client",
