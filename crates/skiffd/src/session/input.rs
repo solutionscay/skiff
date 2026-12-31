@@ -164,6 +164,7 @@ impl SessionPool {
             data.to_vec()
         };
         {
+            let mut screen = session.screen.lock().unwrap();
             // The info lock orders this write against a submit's check.
             let mut info = session.info.lock().unwrap();
             let mut draft = session.draft.lock().unwrap();
@@ -181,6 +182,14 @@ impl SessionPool {
             info.input_gen += 1;
             if let Some(next) = next {
                 *draft = next;
+                // Even a key without an echo (e.g. an ignored Esc) needs
+                // a settled read. An existing deadline already wakes us.
+                let wake = screen.screen.input_due().is_none();
+                screen.screen.input_changed();
+                if wake {
+                    session.deadline_changed.store(true, Ordering::Release);
+                    let _ = session.waker.notify();
+                }
                 let now = now_ms();
                 info.last_person_input_at = Some(now);
                 let changed = info.draft != draft.active();

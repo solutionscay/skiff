@@ -1,6 +1,7 @@
 //! Count the person's unsent characters. Terminal framing never contributes
 //! to the count. No text is stored.
 
+use crate::screen::{Edit, Screen};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Default, Serialize, Deserialize)]
@@ -9,6 +10,8 @@ pub(super) struct Draft {
     #[serde(default)]
     last_esc: bool,
     paste: Paste,
+    #[serde(skip)]
+    edit: Edit,
 }
 
 // A bracketed paste can span writes, including inside either delimiter.
@@ -28,10 +31,20 @@ impl Draft {
         self.chars != 0
     }
 
+    pub(super) fn settle(&mut self, screen: &mut Screen) {
+        if matches!(self.paste, Paste::Outside) {
+            let edit = std::mem::take(&mut self.edit);
+            if let Some(n) = screen.input_count(edit, self.active()) {
+                self.chars = n;
+            }
+        }
+    }
+
     /// None means the entire write consisted of terminal reports.
     pub(super) fn input(mut self, mut data: &[u8], paste: bool) -> Option<Self> {
         if paste {
             self.last_esc = false;
+            self.edit = Edit::Key;
             self.chars += characters(data);
             return Some(self);
         }
@@ -78,7 +91,8 @@ impl Draft {
             }
 
             let (len, action) = match data[0] {
-                b'\r' | b'\n' | 3 | 21 => (1, Action::Clear),
+                b'\r' | b'\n' => (1, Action::Submit),
+                3 | 21 => (1, Action::Clear),
                 8 | 127 => (1, Action::Backspace),
                 27 if data.starts_with(START) => {
                     self.paste = Paste::Body(0);
@@ -86,6 +100,7 @@ impl Draft {
                 }
                 27 if data.len() >= 2 && START.starts_with(data) => {
                     self.last_esc = false;
+                    self.edit = Edit::Key;
                     self.paste = Paste::Opening(data.len());
                     return Some(self);
                 }
@@ -100,11 +115,16 @@ impl Draft {
             match action {
                 Action::Report => continue,
                 Action::Esc if self.last_esc => self.chars = 0,
-                Action::Clear => self.chars = 0,
+                Action::Clear | Action::Submit => self.chars = 0,
                 Action::Backspace => self.chars = self.chars.saturating_sub(1),
                 Action::Add(n) => self.chars += n,
                 Action::Esc | Action::Ignore => {}
             }
+            self.edit = match action {
+                Action::Submit => Edit::Submit,
+                Action::Backspace | Action::Clear if self.chars == 0 => Edit::Cleared,
+                _ => Edit::Key,
+            };
             self.last_esc = matches!(action, Action::Esc);
             person = true;
         }
@@ -122,6 +142,7 @@ enum Action {
     Backspace,
     Esc,
     Clear,
+    Submit,
     Ignore,
     Report,
 }
@@ -179,7 +200,8 @@ fn kitty(params: &[u8]) -> Option<Action> {
     }
     let ch = char::from_u32(code)?;
     Some(match (flags, ch) {
-        (0, '\r' | '\n') | (4, 'c' | 'u') => Action::Clear,
+        (0, '\r' | '\n') => Action::Submit,
+        (4, 'c' | 'u') => Action::Clear,
         (0, '\x08' | '\x7f') => Action::Backspace,
         (_, '\u{e000}'..='\u{f8ff}') => Action::Ignore,
         (0 | 1, _) if !ch.is_control() => Action::Add(1),

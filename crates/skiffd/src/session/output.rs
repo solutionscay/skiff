@@ -71,7 +71,7 @@ impl ScreenState {
     }
 
     pub(super) fn next_due(&self) -> Option<Instant> {
-        [self.flush_due(), self.scan_due(), self.screen.sync_due()]
+        [self.flush_due(), self.scan_due(), self.screen.sync_due(), self.screen.input_due()]
             .into_iter()
             .flatten()
             .min()
@@ -177,7 +177,7 @@ impl Session {
     /// Does what is due at the reader's deadline: ends a synchronized update
     /// that timed out, sends the held output, and scans the screen. Work not
     /// due yet waits for the next deadline.
-    pub(super) fn on_due(&self) -> (Signals, Scan, Option<Instant>) {
+    pub(super) fn on_due(&self, pool: &super::SessionPool) -> (Signals, Scan, Option<Instant>) {
         let front = self.front();
         let now = Instant::now();
         let mut st = self.screen.lock().unwrap();
@@ -203,6 +203,15 @@ impl Session {
         } else {
             Scan::default()
         };
+        if st.screen.take_input_due(now) {
+            let mut info = self.info.lock().unwrap();
+            let mut draft = self.draft.lock().unwrap();
+            draft.settle(&mut st.screen);
+            if info.draft != draft.active() {
+                info.draft = draft.active();
+                pool.watch_input(&mut info, true, skiff_core::session::now_ms());
+            }
+        }
         let due = st.next_due();
         (signals, scan, due)
     }

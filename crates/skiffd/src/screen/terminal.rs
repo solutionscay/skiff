@@ -17,7 +17,8 @@ use std::hash::{Hash, Hasher};
 
 pub struct Screen {
     pub(super) term: Term<Listener>,
-    parser: Processor,
+    pub(super) parser: Processor,
+    pub(super) input: super::input::Input,
     signals: Listener,
     /// Hash of the text at the last `text_changed`.
     text: u64,
@@ -61,6 +62,7 @@ impl Screen {
         Self {
             term: Term::new(config(), &size(cols, rows), signals.clone()),
             parser: Processor::new(),
+            input: Default::default(),
             signals,
             text: 0,
             early: 0,
@@ -94,6 +96,7 @@ impl Screen {
         Ok(Self {
             term,
             parser,
+            input: Default::default(),
             signals,
             text: save.text,
             early,
@@ -112,7 +115,8 @@ impl Screen {
     }
 
     pub fn feed(&mut self, bytes: &[u8]) -> Signals {
-        self.parser.advance(&mut self.term, bytes);
+        self.advance(bytes);
+        self.input_changed();
         self.take_signals()
     }
 
@@ -128,6 +132,7 @@ impl Screen {
     /// its timeout: the held bytes apply now, with what they signal.
     pub fn end_sync(&mut self) -> Signals {
         self.parser.stop_sync(&mut self.term);
+        self.input_changed();
         self.take_signals()
     }
 
@@ -183,6 +188,7 @@ impl Screen {
 
     pub fn resize(&mut self, cols: u16, rows: u16) {
         self.term.resize(size(cols, rows));
+        self.input = Default::default();
     }
 
 }

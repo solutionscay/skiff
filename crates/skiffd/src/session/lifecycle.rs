@@ -223,7 +223,7 @@ impl SessionPool {
                     }
                     // The deadline, or a wake from `pause_reader` or `set_front`.
                     if events.is_empty() {
-                        let (signals, scan, next) = session.on_due();
+                        let (signals, scan, next) = session.on_due(&pool);
                         due = next;
                         pool.apply_read(&session, &sid, signals, scan, false);
                         continue;
