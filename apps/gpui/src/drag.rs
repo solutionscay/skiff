@@ -8,6 +8,7 @@
 //! of its fleet. A fleet moves whole, before or after another fleet.
 //! `workspace/treeDrag.ts` and `fleets.ts` of the desktop app.
 use crate::i18n;
+use crate::side::groups::RegionDrag;
 use gpui::{
     AppContext, Bounds, Context, Div, DragMoveEvent, ExternalPaths, InteractiveElement,
     InputEvent, IntoElement, ParentElement, Pixels, Point, Render, Stateful, StatefulInteractiveElement,
@@ -544,12 +545,14 @@ impl Workspace {
 #[derive(Clone, PartialEq)]
 pub(crate) enum Target {
     Session(String),
+    Skipper(String),
     Group(String),
     Out(PathBuf),
     Area,
 }
 
 struct Moving {
+    regions: Option<RegionDrag>,
     route: u64,
     client: std::sync::Weak<skiff_client::Client>,
     ids: Vec<String>,
@@ -615,6 +618,7 @@ impl Render for SessionGhost {
 }
 
 enum Move {
+    Region { from: usize, to: usize, swap: bool },
     Order(Vec<String>),
     Single(String),
     Out,
@@ -694,16 +698,54 @@ fn cell(layout: &Layout, r: Bounds<Pixels>, p: Point<Pixels>) -> (&str, Bounds<P
     }
 }
 
+impl RegionDrag {
+    fn plan(&self, source: &str, h: &mut Hover, pos: Point<Pixels>) -> Option<Move> {
+        let from = self.member(source)?;
+        match &h.target {
+            Target::Skipper(id) => {
+                let to = self.member(id)?;
+                if from == to {
+                    return None;
+                }
+                h.label = Some(i18n::tr("view.swap").into());
+                return Some(Move::Region { from, to, swap: true });
+            }
+            Target::Area => {}
+            _ => return None,
+        }
+
+        let row = self.row()?;
+        let (id, rect) = cell(&row, h.bounds, pos);
+        let anchor = self.member(id)?;
+        if anchor == from {
+            return None;
+        }
+        // Skipper groups have one row. Keep Tree's left/right hysteresis.
+        let x = (pos.x - rect.left()) / rect.size.width;
+        let after = match &h.edge {
+            Some((last, edge)) if last == id && (x - 0.5).abs() < 0.04 => *edge == 1,
+            _ => x >= 0.5,
+        };
+        let to = anchor + usize::from(after) - usize::from(from < anchor);
+        h.edge = Some((id.to_owned(), usize::from(after)));
+        h.preview = Some(bisect(rect, SplitDir::Row, 0.5, after));
+        (from != to).then_some(Move::Region { from, to, swap: false })
+    }
+}
+
 impl Workspace {
-    fn drag_allowed(&self) -> bool {
+    fn drag_allowed(&self, local: bool) -> bool {
         !self.hosts.background
             && !self.hosts.down
             && !self.hosts.panel
             && self.naming_fleet.is_none()
             && !self.terminal_covered()
-            && self
-                .connection
-                .selection_allowed(self.remote(), skiff_host_api::Capability::session_groups())
+            && if local {
+                self.connection.matches_clipboard_route(self.remote())
+            } else {
+                self.connection
+                    .selection_allowed(self.remote(), skiff_host_api::Capability::session_groups())
+            }
     }
 
     pub(crate) fn session_drag(
@@ -712,7 +754,7 @@ impl Workspace {
         session: &skiff_core::session::SessionInfo,
         from_tree: bool,
     ) -> Stateful<Div> {
-        if !self.drag_allowed()
+        if !self.drag_allowed(false)
             || (from_tree && self.tree_selection.has_empty_groups()
                 && self.tree_selection.contains(&session.id))
         {
@@ -730,14 +772,39 @@ impl Workspace {
         } else {
             self.task_title(session)
         };
-        self.start_drag(row, ids, None, label)
+        self.start_drag(row, ids, None, label, None)
     }
 
     pub(crate) fn group_drag(&self, row: Stateful<Div>, group: &Group) -> Stateful<Div> {
-        if !self.drag_allowed() {
+        if !self.drag_allowed(false) {
             return row;
         }
-        self.start_drag(row, Vec::new(), Some(group.id.clone()), group.name.clone())
+        self.start_drag(row, Vec::new(), Some(group.id.clone()), group.name.clone(), None)
+    }
+
+    pub(crate) fn region_header(
+        &self,
+        head: Stateful<Div>,
+        session: &skiff_core::session::SessionInfo,
+        regions: RegionDrag,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        if self.maximized.is_some() || self.peek_on() || !self.drag_allowed(true) {
+            return head;
+        }
+        let head = self.session_target(head, Target::Skipper(session.id.clone()), cx);
+        // A split child has no independent position in this row. Its
+        // header rejects swaps and cannot start a session drag.
+        if regions.member(&session.id).is_none() {
+            return head;
+        }
+        self.start_drag(
+            head,
+            vec![session.id.clone()],
+            None,
+            self.task_title(session),
+            Some(regions),
+        )
     }
 
     fn start_drag(
@@ -746,9 +813,11 @@ impl Workspace {
         ids: Vec<String>,
         group: Option<String>,
         name: String,
+        regions: Option<RegionDrag>,
     ) -> Stateful<Div> {
         let tokens = self.tokens;
         let moving = Moving {
+            regions,
             route: self.hosts.generation,
             client: std::sync::Arc::downgrade(&self.connection.client),
             ids,
@@ -813,8 +882,13 @@ impl Workspace {
             {
                 return;
             }
+            // A release must still point to the previewed region and side.
+            let edge = h.edge.clone();
             if let Some(edit) = v.plan_move(drag, &mut h, window.mouse_position()) {
-                v.apply_move(edit, &drag.ids, cx);
+                if drag.regions.is_some() && h.edge != edge {
+                    return;
+                }
+                v.apply_move(edit, drag, cx);
                 cx.notify();
             }
         }))
@@ -839,12 +913,23 @@ impl Workspace {
     }
 
     fn plan_move(&self, drag: &Moving, h: &mut Hover, pos: Point<Pixels>) -> Option<Move> {
-        if !self.drag_allowed()
+        if !self.drag_allowed(drag.regions.is_some())
             || !drag
                 .client
                 .ptr_eq(&std::sync::Arc::downgrade(&self.connection.client))
         {
             return None;
+        }
+        // Local rows can span projects. Never send their headers through
+        // Tree placement, even if the group disappeared during the drag.
+        if let Some(regions) = &drag.regions {
+            if self.peek_on()
+                || self.maximized.is_some()
+                || self.skipper_regions().as_ref() != Some(regions)
+            {
+                return None;
+            }
+            return regions.plan(drag.ids.first()?, h, pos);
         }
         let target = h.target.clone();
         if let Some(source) = &drag.group {
@@ -927,6 +1012,8 @@ impl Workspace {
                     return None;
                 }
             }
+            Target::Skipper(_) => return None,
+            Target::Area if self.skipper_group_ids().is_some() => return None,
             Target::Area => {}
         }
         let home = if let Some(g) = group {
@@ -998,10 +1085,6 @@ impl Workspace {
 
     fn area_move(&self, ids: &[String], h: &mut Hover, pos: Point<Pixels>) -> Option<Move> {
         if self.peek_on() || ids.len() > 4 {
-            return None;
-        }
-        // A Skipper group is no drop target: its regions belong to its Skippers.
-        if self.skipper_group_ids().is_some() {
             return None;
         }
         let group = self.shown_group().filter(|g| {
@@ -1095,8 +1178,14 @@ impl Workspace {
         (shape != next).then(|| Move::Layout(group.cloned(), base, ids[0].clone(), true))
     }
 
-    fn apply_move(&mut self, edit: Move, ids: &[String], cx: &mut Context<Self>) {
+    fn apply_move(&mut self, edit: Move, drag: &Moving, cx: &mut Context<Self>) {
+        let ids = drag.ids.as_slice();
         match edit {
+            Move::Region { from, to, swap } => {
+                if let Some(regions) = &drag.regions {
+                    self.reorder_regions(regions, from, to, swap);
+                }
+            }
             Move::Single(id) => {
                 self.tree_selection = Default::default();
                 self.group = None;
