@@ -167,8 +167,6 @@ pub enum Ask {
     /// A new name for a known Host, by its id.
     Host(String),
     HostSecret(u64, skiff_client::host::check::Fix),
-    /// A new name for a Skipper group, by its id.
-    SkipperGroup(String),
 }
 
 #[derive(Default)]
@@ -744,11 +742,6 @@ impl Workspace {
             Ask::Host(id) => {
                 let id = id.clone();
                 self.host_rename(&id, &value, cx);
-            }
-            Ask::SkipperGroup(id) => {
-                let id = id.clone();
-                self.close_prompt();
-                self.rename_skipper_group(&id, &value);
             }
             Ask::Initials(project) => {
                 let project = project.clone();

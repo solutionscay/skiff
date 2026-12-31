@@ -11,15 +11,13 @@ use std::{cell::Cell, rc::Rc};
 use super::skippers::{Pin, row_key};
 use crate::{
     Keys, Workspace, i18n, icons,
-    prompt::{Ask, Prompt},
     store,
-    ui::{Act, Entry, item},
+    ui::{Act, Entry, Renaming, item},
 };
 
 const KEY: &str = "skipper_groups";
 /// The row key of a group head.
 pub const ROW: &str = "skgroup:";
-const HEAD_HEIGHT: f32 = 26.;
 
 /// One group: its Host, and each member's scope with its share of the width.
 /// A scope of None is Admiral.
@@ -67,6 +65,8 @@ pub enum Op {
     Pin(bool),
     Ungroup,
     Remove(Pin),
+    /// A member selection must still name the group when the menu action runs.
+    Selected(Vec<Pin>, Box<Op>),
 }
 
 #[derive(Default)]
@@ -115,37 +115,34 @@ fn find<'a>(list: &'a mut [Group], id: &str) -> Option<&'a mut Group> {
     list.iter_mut().find(|g| g.id == id)
 }
 
-/// A dropped row. True: the groups took the drop. False: the Host's order takes it.
-fn move_member(list: &mut Vec<Group>, source: &Pin, anchor: &Pin, after: bool) -> bool {
-    let from = list.iter().find(|g| g.has(source)).map(|g| g.id.clone());
-    let to = list.iter().find(|g| g.has(anchor)).map(|g| g.id.clone());
-    let Some(to) = to else {
-        if from.is_some() {
-            leave(list, std::slice::from_ref(source));
-        }
-        return false;
+/// Move the saved share with its owner. Remove singleton groups only after
+/// reinsertion, so reordering a pair keeps the group and its pin.
+fn move_member(list: &mut Vec<Group>, source: &Pin, to: &str, anchor: Option<(&Pin, bool)>) {
+    let Some(index) = list.iter().position(|g| g.id == to && g.host == source.0) else {
+        return;
     };
-    let weight = list
-        .iter()
-        .find(|g| Some(&g.id) == from.as_ref())
-        .and_then(|g| g.members.iter().find(|(s, _)| *s == source.1))
-        .map_or(1., |m| m.1);
-    if from.as_ref() != Some(&to) {
-        for g in list.iter_mut().filter(|g| Some(&g.id) == from.as_ref()) {
-            g.members.retain(|(s, _)| *s != source.1);
-        }
+    if let Some((pin, _)) = anchor
+        && (pin == source || !list[index].has(pin))
+    {
+        return;
     }
-    if let Some(g) = find(list, &to) {
-        g.members.retain(|(s, _)| *s != source.1);
-        let at = g
-            .members
-            .iter()
-            .position(|(s, _)| *s == anchor.1)
-            .map_or(g.members.len(), |i| i + usize::from(after));
-        g.members.insert(at, (source.1.clone(), weight));
-    }
+    let member = list
+        .iter_mut()
+        .filter(|g| g.host == source.0)
+        .find_map(|g| {
+            let i = g.members.iter().position(|(scope, _)| *scope == source.1)?;
+            Some(g.members.remove(i))
+        })
+        .unwrap_or_else(|| (source.1.clone(), 1.));
+    let members = &mut list[index].members;
+    let at = anchor
+        .and_then(|(pin, after)| {
+            members.iter().position(|(scope, _)| *scope == pin.1)
+                .map(|i| i + usize::from(after))
+        })
+        .unwrap_or(members.len());
+    members.insert(at, member);
     list.retain(|g| g.members.len() >= 2);
-    true
 }
 
 fn move_group(list: &mut Vec<Group>, source: &str, anchor: &str, after: bool) {
@@ -237,7 +234,12 @@ impl Groups {
     }
 
     fn can_group(&self) -> bool {
-        self.picks.len() >= 2 && self.picks.iter().all(|p| p.0 == self.picks[0].0)
+        self.picks.len() >= 2
+            && self
+                .picks
+                .iter()
+                .enumerate()
+                .all(|(i, pin)| pin.0 == self.picks[0].0 && !self.picks[..i].contains(pin))
     }
 
     fn clear_picks(&mut self) {
@@ -245,10 +247,22 @@ impl Groups {
         self.anchor = None;
     }
 
+    pub(super) fn head_at(&self, pos: Point<Pixels>) -> Option<&Group> {
+        let heads = self.heads.borrow();
+        let (id, _) = heads.iter().find(|(_, b)| b.get().contains(&pos))?;
+        self.list.iter().find(|g| g.id == *id)
+    }
+
     /// A new draw of the Skippers list starts.
     pub(super) fn begin_draw(&self) {
         self.heads.borrow_mut().clear();
     }
+}
+
+/// Compare saved scopes, including Admiral and stopped members, in any pick order.
+fn exact_group<'a>(list: &'a [Group], picks: &[Pin]) -> Option<&'a Group> {
+    list.iter()
+        .find(|g| g.members.len() == picks.len() && picks.iter().all(|pin| g.has(pin)))
 }
 
 fn pin_name(pin: &Pin) -> String {
@@ -285,6 +299,10 @@ impl Workspace {
         if !m.shift && !primary {
             self.hosts.skippers.groups.clear_picks();
             return false;
+        }
+        // Pinned shortcuts can belong to a Host other than the one on screen.
+        if pin.0 != self.hosts.shown && !self.host_route(&pin.0).is_some_and(|r| self.focus_route(r)) {
+            return true;
         }
         // A group has one Host: a row of another Host starts a new selection.
         let order: Vec<Pin> = self
@@ -339,6 +357,13 @@ impl Workspace {
         if !groups.picked(pin) || !groups.can_group() {
             return false;
         }
+        self.reload_skipper_groups();
+        let groups = &self.hosts.skippers.groups;
+        if let Some(g) = exact_group(&groups.list, &groups.picks) {
+            let id = g.id.clone();
+            self.skipper_group_menu(&id, at);
+            return true;
+        }
         let title = i18n::arg("gpui.skippersSelected", "count", groups.picks.len());
         let action = Entry::Item(item(
             "code-group",
@@ -352,12 +377,19 @@ impl Workspace {
 
     /// Enter uses the current selection. A menu must still target the same rows.
     pub(crate) fn group_picked(&mut self, expected: Option<&[Pin]>) {
-        let groups = &mut self.hosts.skippers.groups;
-        if !groups.can_group() || expected.is_some_and(|pins| pins != groups.picks.as_slice()) {
+        let groups = &self.hosts.skippers.groups;
+        let picks = &groups.picks;
+        if !groups.can_group() || expected.is_some_and(|pins| pins != picks.as_slice()) {
             return;
         }
-        let picks = std::mem::take(&mut groups.picks);
-        groups.anchor = None;
+        if exact_group(&groups.list, picks).is_some() {
+            if expected.is_none() {
+                // If another window removed the group, do not recreate it.
+                self.reload_skipper_groups();
+                self.focus_picked_group();
+            }
+            return;
+        }
         let host = picks[0].0.clone();
         let name = picks.iter().map(pin_name).collect::<Vec<_>>().join(" + ");
         let stamp = std::time::SystemTime::now()
@@ -366,18 +398,46 @@ impl Workspace {
             .unwrap_or_default();
         let id = format!("{stamp:x}");
         let group = Group {
-            id: id.clone(),
+            id,
             name,
             host,
             members: picks.iter().map(|p| (p.1.clone(), 1.)).collect(),
             collapsed: false,
             pinned: false,
         };
-        self.edit_skipper_groups(|list| {
-            leave(list, &picks);
+        let mut created = false;
+        let result = edit(|list| {
+            // Check the affected groups under the lock before moving any member.
+            if exact_group(list, picks).is_some()
+                || picks
+                    .iter()
+                    .any(|pin| groups.of(pin) != list.iter().find(|g| g.has(pin)))
+            {
+                return;
+            }
+            leave(list, picks);
             list.push(group);
+            created = true;
         });
-        self.show_skipper_group(&id);
+        match result {
+            Ok(list) => self.hosts.skippers.groups.list = list,
+            Err(e) => {
+                self.error = Some(e.to_string());
+                return;
+            }
+        }
+        if created || expected.is_none() {
+            self.focus_picked_group();
+        }
+    }
+
+    fn focus_picked_group(&mut self) {
+        let groups = &mut self.hosts.skippers.groups;
+        if let Some(g) = exact_group(&groups.list, &groups.picks) {
+            let id = g.id.clone();
+            groups.clear_picks();
+            self.show_skipper_group(&id);
+        }
     }
 
     /// The group's first live Skipper takes the focus. The head row keeps the keys.
@@ -434,30 +494,52 @@ impl Workspace {
     }
 
     pub fn skipper_group_op(&mut self, id: String, op: Op) {
-        let Some(g) = self.hosts.skippers.groups.list.iter().find(|g| g.id == id).cloned() else {
-            return;
+        let (op, selection) = match op {
+            Op::Selected(picks, op) => {
+                if self.hosts.skippers.groups.picks != picks {
+                    return;
+                }
+                self.reload_skipper_groups();
+                (*op, Some(picks))
+            }
+            op => (op, None),
         };
+        let valid = |list: &[Group]| match &selection {
+            Some(picks) => exact_group(list, picks).is_some_and(|g| g.id == id),
+            None => list.iter().any(|g| g.id == id),
+        };
+        if !valid(&self.hosts.skippers.groups.list) {
+            return;
+        }
         match op {
-            Op::Rename => self.open_prompt(Prompt {
-                ask: Ask::SkipperGroup(id),
-                title: i18n::tr("gpui.skipperGroupRename").into(),
-                placeholder: i18n::tr("gpui.skipperGroupName").into(),
-                action: i18n::tr("menu.rename").into(),
-                value: g.name,
-                max: Some(60),
-                ..Default::default()
-            }),
+            Op::Selected(..) => return,
+            Op::Rename => self.start_rename(Renaming::SkipperGroup(id)),
             Op::Pin(on) => self.edit_skipper_groups(|list| {
-                if let Some(g) = find(list, &id) {
+                if valid(list)
+                    && let Some(g) = find(list, &id)
+                {
                     g.pinned = on;
                 }
             }),
             Op::Ungroup => {
-                self.edit_skipper_groups(|list| list.retain(|g| g.id != id));
+                self.edit_skipper_groups(|list| {
+                    if valid(list) {
+                        list.retain(|g| g.id != id);
+                    }
+                });
+                if selection.is_some()
+                    && !self.hosts.skippers.groups.list.iter().any(|g| g.id == id)
+                {
+                    self.hosts.skippers.groups.clear_picks();
+                }
                 self.leave_skipper_head(&id);
             }
             Op::Remove(pin) => {
-                self.edit_skipper_groups(|list| leave(list, &[pin]));
+                self.edit_skipper_groups(|list| {
+                    if list.iter().any(|g| g.id == id && g.has(&pin)) {
+                        leave(list, &[pin]);
+                    }
+                });
                 self.leave_skipper_head(&id);
             }
         }
@@ -475,7 +557,17 @@ impl Workspace {
         let Some(g) = self.hosts.skippers.groups.list.iter().find(|g| g.id == id).cloned() else {
             return;
         };
-        let act = |op: Op| Act::SkipperGroup(g.id.clone(), op);
+        let groups = &self.hosts.skippers.groups;
+        let selected = groups.can_group()
+            && exact_group(&groups.list, &groups.picks).is_some_and(|group| group.id == id);
+        let act = |op: Op| {
+            let op = if selected {
+                Op::Selected(groups.picks.clone(), Box::new(op))
+            } else {
+                op
+            };
+            Act::SkipperGroup(g.id.clone(), op)
+        };
         let pin = if g.pinned { "skippers.unpin" } else { "skippers.pin" };
         let entries = vec![
             Entry::Item(item(
@@ -755,6 +847,7 @@ impl Workspace {
     }
 
     fn arm_group_head(&mut self, id: &str, y: Pixels) {
+        self.clear_skipper_press();
         let groups = &mut self.hosts.skippers.groups;
         let Some((name, host)) = groups
             .list
@@ -817,7 +910,7 @@ impl Workspace {
         self.hosts.skippers.groups.press.as_ref()?;
         let target = self.group_head_target(pos);
         let p = self.hosts.skippers.groups.press.take()?;
-        if p.cancelled || !self.skippers_view {
+        if p.cancelled || !self.skippers_view || self.ctx.is_some() {
             return Some(true);
         }
         if p.pointer.is_none() {
@@ -851,16 +944,48 @@ impl Workspace {
         Some((p.pointer?, p.name.clone()))
     }
 
-    /// A drop of a dragged row. Inside one group it moves the member. On a
-    /// member of another group it joins that group. Outside, it leaves its group.
-    pub(super) fn skipper_group_move(&mut self, source: &Pin, anchor: &Pin, after: bool) -> bool {
+    /// A heading appends, a member inserts, and a loose row or the tail removes.
+    /// Do not reorder the Host if the local change failed or another window
+    /// changed either group while the pointer was down.
+    pub(super) fn skipper_group_move(
+        &mut self,
+        source: &Pin,
+        to: Option<&str>,
+        anchor: Option<(&Pin, bool)>,
+    ) -> bool {
         let groups = &self.hosts.skippers.groups;
-        if groups.of(source).is_none() && groups.of(anchor).is_none() {
-            return false;
+        let from = groups.of(source).cloned();
+        if from.is_none() && to.is_none() {
+            return true;
         }
-        let mut taken = false;
-        self.edit_skipper_groups(|list| taken = move_member(list, source, anchor, after));
-        taken
+        let target = groups.list.iter().find(|g| Some(g.id.as_str()) == to).cloned();
+        let mut applied = false;
+        let result = edit(|list| {
+            if list.iter().find(|g| g.has(source)) != from.as_ref()
+                || list.iter().find(|g| Some(g.id.as_str()) == to) != target.as_ref()
+            {
+                return;
+            }
+            match to {
+                Some(id) => move_member(list, source, id, anchor),
+                None => leave(list, std::slice::from_ref(source)),
+            }
+            applied = true;
+        });
+        match result {
+            Ok(list) => self.hosts.skippers.groups.list = list,
+            Err(e) => {
+                self.error = Some(e.to_string());
+                return false;
+            }
+        }
+        if applied {
+            self.hosts.skippers.groups.clear_picks();
+        }
+        if let Some(g) = from.filter(|g| g.host == self.hosts.shown) {
+            self.leave_skipper_head(&g.id);
+        }
+        applied
     }
 
     /// The Host's rows in list order: its groups in their saved order,
@@ -894,8 +1019,12 @@ impl Workspace {
         out
     }
 
-    /// The 26px head of a group: the fold, the name and the count.
-    pub(super) fn skipper_group_head(&self, g: &Group, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn skipper_group_head(
+        &self,
+        g: &Group,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = self.tokens;
         let key = format!("{ROW}{}", g.id);
         self.note_row(&key);
@@ -919,30 +1048,18 @@ impl Workspace {
             .and_then(|p| p.mark.as_ref())
             .filter(|(id, _)| *id == g.id)
             .map(|(_, after)| *after);
+        let index = groups.list.iter().position(|group| group.id == g.id).unwrap_or_default();
+        // Include stopped members, with the same weights used for the pane split.
+        let members = g.members.iter().enumerate()
+            .map(|(i, (_, weight))| (i, String::new(), *weight))
+            .collect();
+        let layout = Self::region_layout(members, None, None);
         let row = div()
             .id(SharedString::from(format!("skg:{}", g.id)))
             .when(focused, |d| self.row_a11y(d, &key, g.name.clone(), Some(open)))
             .relative()
-            .h(px(HEAD_HEIGHT))
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .pl(px(12.))
-            .pr(px(16.))
-            .cursor_pointer()
-            .when(current, |d| {
-                d.bg(t.row_sel()).child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top_0()
-                        .bottom_0()
-                        .w(px(2.))
-                        .bg(rgb(t.sel_bar)),
-                )
-            })
-            .when(!current, |d| d.hover(|st| st.bg(t.hover())))
+            .map(|d| self.group_row_style(d, crate::tree::EDGE, current, focused && self.ringed(&key)))
+            .when(self.skipper_heading_target(&g.id), |d| d.bg(t.row_sel()))
             .when(dragged, |d| d.opacity(0.4))
             .child(
                 canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {})
@@ -964,46 +1081,10 @@ impl Workspace {
                     this.arm_group_head(&arm, e.position.y);
                 }),
             );
-        row.child(
-            div()
-                .id(SharedString::from(format!("skg-fold:{}", g.id)))
-                .w(px(14.))
-                .flex_none()
-                .child(
-                    svg()
-                        .path(icons::path("chevron"))
-                        .size(px(14.))
-                        .text_color(rgb(t.text_dim))
-                        .when(!open, |s| {
-                            s.with_transformation(Transformation::rotate(gpui::radians(
-                                -std::f32::consts::FRAC_PI_2,
-                            )))
-                        }),
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.fold_skipper_group(&fold, None);
-                    window.focus(&this.focus, cx);
-                    cx.notify();
-                })),
-        )
-        .child(
-            svg()
-                .path(icons::path("group"))
-                .size(px(14.))
-                .flex_none()
-                .text_color(rgb(t.text_3)),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(px(13.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(t.text))
-                .child(g.name.clone()),
-        )
+        row.when_some(layout, |d, layout| {
+            d.child(crate::tree::layout_glyph(&layout, t.group_ink_at(index), 14., 11.))
+        })
+        .child(self.group_label(&Renaming::SkipperGroup(g.id.clone()), &g.name, current, window, cx))
         .when(waiting, |d| {
             d.child(
                 svg()
@@ -1014,21 +1095,31 @@ impl Workspace {
             )
         })
         .child(
-            div()
-                .flex_none()
-                .text_size(px(11.))
-                .text_color(rgb(t.text_dim))
-                .child(g.members.len().to_string()),
+            self.group_disclosure(&g.name, open)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.hosts.skippers.groups.clear_picks();
+                    this.current = Some(key.clone());
+                    this.keys = Keys::Tree;
+                    this.fold_skipper_group(&fold, None);
+                    window.focus(&this.focus, cx);
+                    cx.notify();
+                })),
         )
         .on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                this.cancel_skipper_drag();
                 this.skipper_group_menu(&menu, e.position);
                 cx.notify();
             }),
         )
-        .on_click(cx.listener(move |this, _, window, cx| {
+        .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
             this.hosts.skippers.groups.clear_picks();
+            if e.click_count() >= 2 {
+                this.start_rename(Renaming::SkipperGroup(show.clone()));
+                return cx.notify();
+            }
             this.show_skipper_group(&show);
             window.focus(&this.focus, cx);
             cx.notify();

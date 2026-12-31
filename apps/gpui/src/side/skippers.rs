@@ -47,6 +47,7 @@ pub struct List {
     pub numbers: bool,
     pub navigation: Vec<usize>,
     rows: std::cell::RefCell<Vec<Row>>,
+    tail: Rc<Cell<Option<(u64, Pixels)>>>,
     press: Option<Press>,
     pub groups: super::groups::Groups,
     writing: std::collections::HashSet<u64>,
@@ -61,12 +62,12 @@ impl List {
         }
     }
 
-    /// The rows of the Host lists at the last draw, in order.
+    /// Count a shortcut and its member once in a selection range.
     pub(super) fn row_order(&self) -> Vec<Pin> {
         self.rows
             .borrow()
             .iter()
-            .filter(|r| !r.pinned)
+            .filter(|r| r.pinned || !self.pins.contains(&r.pin))
             .map(|r| r.pin.clone())
             .collect()
     }
@@ -135,8 +136,8 @@ impl Workspace {
         }
     }
 
-    fn skipper_menu(&mut self, pin: Pin, pinned: bool, at: Point<Pixels>) {
-        if !pinned && self.skipper_selection_menu(&pin, at) {
+    fn skipper_menu(&mut self, pin: Pin, at: Point<Pixels>) {
+        if self.skipper_selection_menu(&pin, at) {
             return;
         }
         let on = !self.hosts.skippers.pins.contains(&pin);
@@ -150,7 +151,9 @@ impl Workspace {
             self.admiral_menu(None, at);
         } else {
             let name = pin.1.as_deref().unwrap_or("Admiral").trim_start_matches("fleet:");
-            return self.open_ctx(name.into(), vec![action], at, self.project_color(None));
+            let mut entries = vec![action];
+            entries.extend(self.skipper_group_entry(&pin));
+            return self.open_ctx(name.into(), entries, at, self.project_color(None));
         }
         let leave = self.skipper_group_entry(&pin);
         if let Some(menu) = &mut self.ctx {
@@ -163,10 +166,13 @@ impl Workspace {
     }
 
     /// A selected group member can have no session and no pin of its own.
-    pub(super) fn skipper_without_session(&self, key: &str) -> Option<&Pin> {
+    pub(crate) fn skipper_without_session(&self, key: &str) -> Option<Pin> {
         key.strip_prefix("pin:")?;
         let list = &self.hosts.skippers;
-        list.pins.iter().chain(&list.groups.picks).find(|pin| {
+        let members = list.groups.list.iter()
+            .filter(|g| g.host == self.hosts.shown)
+            .flat_map(|g| g.members.iter().map(|(scope, _)| (g.host.clone(), scope.clone())));
+        list.pins.iter().cloned().chain(members).find(|pin| {
             pin.0 == self.hosts.shown
                 && row_key(pin, None) == key
                 && pin.1.as_deref().is_some_and(|s| self.skipper_of(s).is_none())
@@ -183,11 +189,11 @@ impl Workspace {
         } else if key == AGENT_KEY {
             None
         } else if let Some(pin) = self.skipper_without_session(key) {
-            pin.1.clone()
+            pin.1
         } else {
             return false;
         };
-        self.skipper_menu((self.hosts.shown.clone(), scope), false, at);
+        self.skipper_menu((self.hosts.shown.clone(), scope), at);
         true
     }
 
@@ -240,6 +246,7 @@ impl Workspace {
 
     pub fn pinned_section(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.hosts.skippers.rows.borrow_mut().clear();
+        self.hosts.skippers.tail.set(None);
         self.hosts.skippers.groups.begin_draw();
         self.hosts.skippers.navigation.clear();
         if !self.skippers_view || self.hosts.skippers.pins.is_empty() {
@@ -357,14 +364,21 @@ struct Row {
     bounds: Rc<Cell<Bounds<Pixels>>>,
 }
 
+enum Target {
+    Shortcut(Pin, bool),
+    Heading(String),
+    Row(Pin, bool),
+    Tail,
+}
+
 struct Press {
     source: Pin,
     pinned: bool,
-    route: u64,
+    route: Option<u64>,
     name: String,
     start: Pixels,
     pointer: Option<Point<Pixels>>,
-    mark: Option<(Pin, bool)>,
+    mark: Option<Target>,
     cancelled: bool,
 }
 
@@ -397,20 +411,12 @@ impl Workspace {
     }
 
     fn arm_skipper(&mut self, pin: Pin, pinned: bool, name: String, y: Pixels) {
-        let route = self.hosts.generation;
-        if !pinned && (pin.0 != self.hosts.shown || pin.1.is_none() || !self.can_order(route)) {
+        self.clear_skipper_press();
+        let route = self.host_route(&pin.0);
+        if !pinned && !route.is_some_and(|r| self.can_order(r)) {
             return;
         }
         let list = &mut self.hosts.skippers;
-        let count = list
-            .rows
-            .borrow()
-            .iter()
-            .filter(|r| r.pinned == pinned && (pinned || (r.pin.0 == pin.0 && r.pin.1.is_some())))
-            .count();
-        if count < 2 {
-            return;
-        }
         list.press = Some(Press {
             source: pin,
             pinned,
@@ -451,7 +457,8 @@ impl Workspace {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                    this.skipper_menu(menu.clone(), pinned, e.position);
+                    this.cancel_skipper_drag();
+                    this.skipper_menu(menu.clone(), e.position);
                     cx.notify();
                 }),
             )
@@ -465,55 +472,94 @@ impl Workspace {
             && p.pointer.is_some()
             && !p.cancelled
         {
-            if p.source == *pin {
+            if p.pinned == pinned && p.source == *pin {
                 row = row.opacity(0.4);
             }
-            if let Some((target, after)) = &p.mark
-                && target == pin
-            {
+            let edge = match &p.mark {
+                Some(Target::Shortcut(target, after)) if pinned && target == pin => Some(*after),
+                Some(Target::Row(target, after)) if !pinned && target == pin => Some(*after),
+                _ => None,
+            };
+            if let Some(after) = edge {
                 let line = div()
                     .absolute()
                     .left_0()
                     .right_0()
                     .h(px(2.))
                     .bg(rgb(self.tokens.text));
-                row = row.child(if *after { line.bottom_0() } else { line.top_0() });
+                row = row.child(if after { line.bottom_0() } else { line.top_0() });
             }
         }
         row
     }
 
-    fn skipper_target(&self, pos: Point<Pixels>) -> Option<(Pin, bool)> {
+    pub(super) fn skipper_heading_target(&self, id: &str) -> bool {
+        matches!(
+            self.hosts.skippers.press.as_ref().and_then(|p| p.mark.as_ref()),
+            Some(Target::Heading(target)) if target == id
+        )
+    }
+
+    /// Measure the whole Host list. Its last item can be a folded heading,
+    /// a member, or a loose row. A Host header never belongs to the tail.
+    pub(crate) fn skipper_tail(&self, list: Div) -> Div {
+        let skippers = &self.hosts.skippers;
+        let tail = skippers.tail.clone();
+        let route = self.hosts.generation;
+        let marked = skippers.press.as_ref().is_some_and(|p| {
+            p.route == Some(route) && matches!(p.mark, Some(Target::Tail))
+        });
+        list.relative()
+            .child(
+                canvas(move |b, _, _| tail.set(Some((route, b.bottom()))), |_, _, _, _| {})
+                    .absolute()
+                    .inset_0(),
+            )
+            .when(marked, |d| {
+                d.child(div().absolute().bottom_0().w_full().h(px(2.)).bg(rgb(self.tokens.text)))
+            })
+    }
+
+    fn skipper_target(&self, pos: Point<Pixels>) -> Option<Target> {
         let list = &self.hosts.skippers;
         let p = list.press.as_ref()?;
-        let viewport = if p.pinned { &list.scroll } else { &self.tree_scroll };
-        if !viewport.bounds().contains(&pos) {
-            return None;
-        }
         let rows = list.rows.borrow();
-        let same = |r: &Row| r.pinned == p.pinned && (p.pinned || r.pin.0 == p.source.0);
-        let mut movable = rows.iter().filter(|r| same(r) && (p.pinned || r.pin.1.is_some()));
-        if !movable.clone().any(|r| r.pin == p.source) {
+        if !rows.iter().any(|r| r.pinned == p.pinned && r.pin == p.source) {
             return None;
         }
-        if let Some(row) = rows
-            .iter()
-            .find(|r| r.pinned == p.pinned && r.bounds.get().contains(&pos))
+        // Only a drag within Pinned changes the shortcut order, across Hosts too.
+        if p.pinned && list.scroll.bounds().contains(&pos) {
+            let row = rows.iter().find(|r| r.pinned && r.bounds.get().contains(&pos))?;
+            return (row.pin != p.source)
+                .then(|| Target::Shortcut(row.pin.clone(), pos.y >= row.bounds.get().center().y));
+        }
+        let host = &p.source.0;
+        if !self.tree_scroll.bounds().contains(&pos)
+            || self.host_route(host) != p.route
+            || !self.hosts.up(host.as_deref())
+            || (!p.pinned && !self.can_order(p.route?))
         {
-            if !same(row) || row.pin == p.source {
+            return None;
+        }
+        let can_leave = list.groups.of(&p.source).is_some();
+        let can_reorder = !p.pinned && p.source.1.is_some();
+        if let Some(g) = list.groups.head_at(pos) {
+            return (g.host == *host).then(|| Target::Heading(g.id.clone()));
+        }
+        if let Some(row) = rows.iter().find(|r| !r.pinned && r.bounds.get().contains(&pos)) {
+            if row.pin.0 != *host {
                 return None;
             }
-            if !p.pinned && row.pin.1.is_none() {
-                return (movable.next()?.pin != p.source).then(|| (row.pin.clone(), true));
+            let into = list.groups.of(&row.pin).is_some();
+            if row.pin == p.source || (!into && !can_leave && !can_reorder) {
+                return None;
             }
-            return Some((row.pin.clone(), pos.y >= row.bounds.get().center().y));
+            let after = !into && row.pin.1.is_none() || pos.y >= row.bounds.get().center().y;
+            return Some(Target::Row(row.pin.clone(), after));
         }
-        // The blank tail belongs only to the final Host. A header is never a target.
-        let last = movable.next_back()?;
-        if !p.pinned && self.endpoints().last() != Some(&p.source.0) {
-            return None;
-        }
-        (last.pin != p.source && pos.y >= last.bounds.get().bottom()).then(|| (last.pin.clone(), true))
+        let (last, bottom) = list.tail.get()?;
+        (p.route == Some(last) && pos.y >= bottom && (can_leave || can_reorder))
+            .then_some(Target::Tail)
     }
 
     pub fn move_skipper_pointer(&mut self, e: &MouseMoveEvent) -> bool {
@@ -598,41 +644,60 @@ impl Workspace {
         let Some(p) = self.hosts.skippers.press.take() else {
             return false;
         };
-        if p.cancelled || !self.skippers_view {
+        if p.cancelled || !self.skippers_view || self.ctx.is_some() {
             return true;
         }
         if p.pointer.is_none() {
             return false;
         }
-        let Some((anchor, after)) = target else {
-            return true;
-        };
-        if !p.pinned && self.skipper_group_move(&p.source, &anchor, after) {
-            return true;
-        }
-        if p.pinned {
-            let mut order = self.hosts.skippers.pins.clone();
-            if moved(&mut order, &p.source, &anchor, after) {
+        let outside = match target {
+            None => return true,
+            Some(Target::Shortcut(anchor, after)) => {
                 self.edit_pins(|pins| {
                     moved(pins, &p.source, &anchor, after);
                 });
+                return true;
             }
-        } else if self.can_order(p.route)
-            && self.hosts.shown == p.source.0
-            && let Some(source) = p.source.1
-        {
-            let mut shown = self.skipper_scopes(false);
-            shown.retain(|s| !self.hosts.skippers.pinned(&self.hosts.shown, Some(s)));
-            let (anchor, after) = match anchor.1 {
-                Some(a) => (a, after),
-                None if !shown.is_empty() => (shown[0].clone(), false),
-                _ => return true,
-            };
-            if moved(&mut shown, &source, &anchor, after) {
-                let mut all = self.skipper_scopes(true);
-                if moved(&mut all, &source, &anchor, after) {
-                    self.save_skipper_order(all, cx);
+            Some(Target::Heading(id)) => {
+                self.skipper_group_move(&p.source, Some(&id), None);
+                return true;
+            }
+            Some(Target::Row(anchor, after)) => {
+                if let Some(group) = self.hosts.skippers.groups.of(&anchor) {
+                    let id = group.id.clone();
+                    self.skipper_group_move(&p.source, Some(&id), Some((&anchor, after)));
+                    return true;
                 }
+                Some((anchor, after))
+            }
+            Some(Target::Tail) => None,
+        };
+        if !self.skipper_group_move(&p.source, None, None) {
+            return true;
+        }
+        // Admiral has a fixed standalone position. A pinned member returns to Pinned.
+        let list = &self.hosts.skippers;
+        if p.pinned || list.pins.contains(&p.source) || self.hosts.shown != p.source.0 {
+            return true;
+        }
+        let Some(source) = p.source.1 else { return true };
+        let mut shown = self.skipper_scopes(false);
+        shown.retain(|s| {
+            let pin = (p.source.0.clone(), Some(s.clone()));
+            !list.pins.contains(&pin) && list.groups.of(&pin).is_none()
+        });
+        let (Some(first), Some(last)) = (shown.first(), shown.last()) else {
+            return true;
+        };
+        let (anchor, after) = match outside {
+            Some(((_, Some(scope)), after)) => (scope, after),
+            Some(_) => (first.clone(), false),
+            None => (last.clone(), true),
+        };
+        if moved(&mut shown, &source, &anchor, after) {
+            let mut all = self.skipper_scopes(true);
+            if moved(&mut all, &source, &anchor, after) {
+                self.save_skipper_order(all, cx);
             }
         }
         true

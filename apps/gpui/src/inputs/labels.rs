@@ -23,7 +23,7 @@ impl Workspace {
         let model = tr("tasks.colModel");
         let name = match key {
             PALETTE => tr("switcher.search"),
-            RENAME if matches!(self.renaming, Some(crate::ui::Renaming::Group(_))) => {
+            RENAME if matches!(self.renaming, Some(crate::ui::Renaming::Group(_) | crate::ui::Renaming::SkipperGroup(_))) => {
                 tr("rename.group")
             }
             RENAME => local("Session name", "Nombre de sesión", "会话名称"),
