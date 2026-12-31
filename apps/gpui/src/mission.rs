@@ -6,10 +6,10 @@
 //! Skipper to a pane (a task). A line takes its child's state color; what
 //! needs you is amber and what failed is red, up to Admiral.
 //!
-//! Crew | Recorder at the right of the search: Crew is this picture; the
+//! Crew | Recorder | Schedules at the right of the search: Crew is this picture; the
 //! Recorder (`mission/recorder.rs`) puts one lane for each session on a
-//! time axis. The choice is stored in `[appearance] mission_view`. The focus
-//! mode key switches them.
+//! time axis. Schedules lists work across Hosts. The focus mode key cycles
+//! the views. Only Crew and Recorder are saved in the client config.
 //!
 //! The layout (`mission/grid.rs`) comes from the data, in the sidebar's
 //! order, and from the board's size. Drag or the wheel scrolls, Ctrl+wheel
@@ -49,6 +49,8 @@ mod grid;
 mod lanes;
 mod layout;
 mod recorder;
+mod schedules;
+pub use schedules::SchedulePick;
 
 /// The search field's name among the window's fields.
 pub const FIELD: &str = "mission.search";
@@ -93,6 +95,7 @@ fn share_height(wants: &[(f32, f32)], room: f32) -> Vec<f32> {
 pub enum Which {
     Crew,
     Recorder,
+    Schedules,
 }
 
 /// What a session's terminal looks like. Only `Working` folds; `Quiet` is one line in any case.
@@ -405,6 +408,7 @@ pub struct Mission {
     timer: Option<gpui::Task<()>>,
     /// The pane the board maximized: when its maximize ends, the board opens again.
     max_return: Option<String>,
+    schedules: schedules::Board,
     rec: recorder::Recorder,
 }
 
@@ -439,6 +443,7 @@ impl Mission {
             reading: Default::default(),
             timer: None,
             max_return: None,
+            schedules: Default::default(),
             rec: recorder::Recorder::new(),
         }
     }
@@ -1460,6 +1465,9 @@ impl Workspace {
         if self.settings.is_some() {
             return self.close_mission(None, false);
         }
+        if self.mission.which == Which::Schedules {
+            return self.settle_schedules();
+        }
         if self.mission.which == Which::Recorder {
             return self.recorder_settle(window, cx);
         }
@@ -1622,6 +1630,9 @@ impl Workspace {
         m.pan = None;
         m.line = None;
         m.rec.opened(focus);
+        if m.which == Which::Schedules {
+            self.enter_schedules(cx);
+        }
         // The search stays until Esc clears it, so a close and an open keep it.
         let text = self.input_text(FIELD).to_owned();
         self.input_set(FIELD, &text, false);
@@ -1715,9 +1726,15 @@ impl Workspace {
         }
     }
 
-    /// Shows Crew or the Recorder. `store`: a change by the person, kept in the config.
+    /// Changes the board view. `store`: a change by the person, kept in the config.
     fn set_mission_view(&mut self, which: Which, store: bool, cx: &mut Context<Self>) {
-        if store && which != self.mission.which {
+        if self.mission.which == Which::Schedules && which != Which::Schedules {
+            if self.ledger.editor.making() {
+                return;
+            }
+            self.park_schedule();
+        }
+        if store && which != Which::Schedules && which != self.mission.which {
             let name = if which == Which::Recorder { "recorder" } else { "crew" };
             self.bg(
                 cx,
@@ -1734,7 +1751,11 @@ impl Workspace {
             self.mission.fresh = true;
             self.mission.canvas.set(Bounds::default());
             let lit = self.mission.board.lit.clone();
-            self.mission.rec.opened(lit);
+            if which == Which::Schedules {
+                self.enter_schedules(cx);
+            } else {
+                self.mission.rec.opened(lit);
+            }
         }
     }
 
@@ -1967,6 +1988,9 @@ impl Workspace {
     /// Runs a board command. `false`: the board has no such command.
     fn mission_run(&mut self, cmd: BoardCommand, window: &mut Window, cx: &mut Context<Self>) -> bool {
         use BoardCommand as C;
+        if self.mission.which == Which::Schedules && self.schedule_command(cmd, window, cx) {
+            return true;
+        }
         // The Recorder takes the moves, the acts and the time keys while it shows.
         if self.mission.which == Which::Recorder && self.recorder_run(cmd, cx) {
             return true;
@@ -1976,10 +2000,10 @@ impl Workspace {
             C::Go | C::GoAlt => self.mission_go(false),
             C::GoMax => self.mission_go(true),
             C::View => {
-                let next = if self.mission.which == Which::Crew {
-                    Which::Recorder
-                } else {
-                    Which::Crew
+                let next = match self.mission.which {
+                    Which::Crew => Which::Recorder,
+                    Which::Recorder => Which::Schedules,
+                    Which::Schedules => Which::Crew,
                 };
                 self.set_mission_view(next, true, cx);
             }
@@ -2056,11 +2080,18 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         let m: Modifiers = e.keystroke.modifiers;
+        if self.mission.which == Which::Schedules
+            && let Some(taken) = self.schedule_key(key, m, window, cx)
+        {
+            return taken;
+        }
         let in_search = self.input_focus.as_deref() == Some(FIELD);
         let has_text = !self.input_text(FIELD).is_empty();
         // The number keys: the Skipper card with that number.
         if let Some(n) = crate::input::project_digit(key, m) {
-            self.pick_mission_skipper(n, cx);
+            if self.mission.which != Which::Schedules {
+                self.pick_mission_skipper(n, cx);
+            }
             return true;
         }
         let action = if shortcut { Self::mission_action(key, m.alt) } else { None };

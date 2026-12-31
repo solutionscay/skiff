@@ -1,0 +1,294 @@
+use super::{Action, Key, SchedulePick, Section};
+use crate::mission::{
+    FIELD, Which,
+    layout::{BoardCommand as C, Dir},
+};
+use crate::ui::{Act, CtxMenu, Entry, Item};
+use crate::{Workspace, ledger::Stop};
+use gpui::{Context, Modifiers, Window};
+use gpui::{Pixels, Point, point, px};
+
+impl Workspace {
+    /// The shared controls draw the focus mark for the surface that owns Tab.
+    pub(crate) fn mission_schedule_stop(&self) -> Option<Stop> {
+        if self.mission.which != Which::Schedules || self.input_focus.is_some() {
+            return None;
+        }
+        self.mission.schedules.sheet_stop
+    }
+
+    pub(crate) fn pick_mission_schedule(&mut self, pick: SchedulePick, cx: &mut Context<Self>) {
+        if self.mission.open && self.mission.which == Which::Schedules {
+            self.activate_schedule(&pick.0, pick.1, false, cx);
+        }
+    }
+
+    pub(super) fn mission_schedule_menu(&mut self, key: Key, at: Point<Pixels>) {
+        let board = &mut self.mission.schedules;
+        let Some(row) = board.rows.iter().find(|r| r.key == key) else {
+            return;
+        };
+        board.add = false;
+        board.lit = Some(key.clone());
+        let mut choices = vec![Action::Edit];
+        if row.session.is_some() {
+            choices.push(Action::Open);
+        }
+        if row.section != Section::Completed {
+            if !row.running && !row.paused {
+                choices.push(Action::Run);
+            }
+            choices.push(if row.paused {
+                Action::Resume
+            } else {
+                Action::Pause
+            });
+        }
+        self.ctx = Some(CtxMenu {
+            title: format!("{} · {}", row.name, row.scope),
+            entries: choices
+                .into_iter()
+                .map(|action| {
+                    Entry::Item(Item {
+                        label: action.label().into(),
+                        icon: None,
+                        glyph: false,
+                        flip: false,
+                        hint: String::new(),
+                        key: None,
+                        danger: false,
+                        disabled: false,
+                        act: Act::MissionSchedule(SchedulePick(key.clone(), action)),
+                    })
+                })
+                .collect(),
+            at,
+            pc: self.tokens.text_3,
+            ..Default::default()
+        });
+    }
+
+    pub(super) fn new_on_host(&mut self, route: u64, cx: &mut Context<Self>) {
+        if self.hosts.generation != route || self.schedule_unavailable().is_some() {
+            return;
+        }
+        self.input_focus = None;
+        self.mission.schedules.sheet_stop = None;
+        self.open_schedule(None, cx);
+    }
+
+    /// Resolve the row again at activation. A stale press cannot turn a
+    /// Resume into a Pause, or follow a uid to a replacement connection.
+    pub(super) fn activate_schedule(
+        &mut self,
+        key: &Key,
+        action: Action,
+        max: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(Some(row)) = self.with_host(key.route, |host| {
+            if host.schedule_unavailable().is_some() {
+                return None;
+            }
+            let s = host
+                .ledger
+                .editor
+                .list
+                .iter()
+                .find(|s| s.schedule.uid == key.uid)?;
+            Some(host.schedule_item(s, &host.shown_host_name()))
+        }) else {
+            return;
+        };
+        self.mission.schedules.lit = Some(key.clone());
+        self.mission.schedules.add = false;
+        self.input_focus = None;
+        if action == Action::Open {
+            if let Some(id) = row.session {
+                self.mission_to(key.route, id, max);
+            }
+            return;
+        }
+        if action != Action::Edit {
+            if row.section == Section::Completed {
+                return;
+            }
+            let pick = match action {
+                Action::Pause if !row.paused => "set.schedules.pause",
+                Action::Resume if row.paused => "set.schedules.resume",
+                Action::Run if !row.running && !row.paused => "set.schedules.run-now",
+                _ => return,
+            };
+            self.with_host(key.route, |host| host.pick_schedules(pick, &key.uid, cx));
+            return;
+        }
+        // Fields belong to the window. Bring the owning Host forward before
+        // constructing them. Transfer the list position, never the editor.
+        if self.hosts.generation != key.route {
+            let board = std::mem::take(&mut self.mission.schedules);
+            self.close_mission(None, false);
+            if !self.focus_route(key.route) {
+                return;
+            }
+            self.mission.which = Which::Schedules;
+            self.mission.schedules = board;
+            self.open_mission(cx);
+        }
+        self.mission.schedules.sheet_stop = None;
+        self.open_schedule(Some(key.uid.clone()), cx);
+    }
+
+    pub(in crate::mission) fn schedule_command(
+        &mut self,
+        cmd: C,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.ledger.editor.page().is_some() {
+            if cmd == C::Close {
+                self.dismiss_schedule_sheet(cx);
+            }
+            return true;
+        }
+        let board = &mut self.mission.schedules;
+        let rows = &board.rows;
+        let at = rows
+            .iter()
+            .position(|r| Some(&r.key) == board.lit.as_ref())
+            .unwrap_or(0);
+        let last = rows.len().saturating_sub(1);
+        let line = if window.viewport_size().width < px(760.) {
+            93.
+        } else {
+            57.
+        };
+        let page = ((f32::from(window.viewport_size().height) - 180.) / line).max(1.) as usize;
+        let index = match cmd {
+            C::Fit => 0,
+            C::End => last,
+            C::PageBack => at.saturating_sub(page),
+            C::PageFwd => (at + page).min(last),
+            C::Move(Dir::Up) => at.saturating_sub(1),
+            C::Move(Dir::Down) => (at + 1).min(last),
+            C::NextWaiting => rows
+                .iter()
+                .enumerate()
+                .cycle()
+                .skip(at + 1)
+                .take(rows.len())
+                .find(|(_, r)| r.waiting)
+                .map_or(at, |(i, _)| i),
+            C::ZoomIn => {
+                self.new_on_host(self.hosts.generation, cx);
+                return true;
+            }
+            C::Menu => {
+                if let Some(row) = rows.get(at) {
+                    let key = row.key.clone();
+                    let at = point(px(40.), px(120.));
+                    self.mission_schedule_menu(key, at);
+                }
+                return true;
+            }
+            C::Go | C::GoAlt | C::GoMax | C::Move(Dir::Right) => {
+                if board.add || rows.is_empty() && board.query.is_empty() {
+                    self.new_on_host(self.hosts.generation, cx);
+                } else if let Some(row) = rows.get(at) {
+                    let action = match cmd {
+                        C::GoAlt => row.action,
+                        C::GoMax => Action::Open,
+                        _ => Action::Edit,
+                    };
+                    let key = row.key.clone();
+                    self.activate_schedule(&key, action, cmd == C::GoMax, cx);
+                }
+                return true;
+            }
+            C::Panel | C::ZoomOut | C::Move(Dir::Left) => return true,
+            _ => return false,
+        };
+        board.add = false;
+        if let Some(row) = rows.get(index) {
+            board.lit = Some(row.key.clone());
+            let heads = rows[..=index]
+                .chunk_by(|a, b| a.section == b.section)
+                .count();
+            board
+                .scroll
+                .scroll_to_item(index + heads + board.faults.len());
+        }
+        true
+    }
+
+    pub(in crate::mission) fn schedule_key(
+        &mut self,
+        key: &str,
+        mods: Modifiers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<bool> {
+        let tab = key == "tab" && !mods.control && !mods.platform && !mods.alt;
+        if self.ledger.editor.page().is_none() {
+            if matches!(key, "menu" | "contextmenu") || key == "f10" && mods.shift {
+                return Some(self.schedule_command(C::Menu, window, cx));
+            }
+            if !tab {
+                return None;
+            }
+            if self.schedule_unavailable().is_some() {
+                self.mission.schedules.add = false;
+                return Some(true);
+            }
+            self.input_focus = None;
+            self.mission.schedules.add = !self.mission.schedules.add;
+            return Some(true);
+        }
+        if key == "escape" {
+            self.input_focus = None;
+            self.dismiss_schedule_sheet(cx);
+            self.mission.schedules.sheet_stop = None;
+            return Some(true);
+        }
+        if tab {
+            let stops = self.ledger.editor.stops();
+            if stops.is_empty() {
+                return Some(true);
+            }
+            let current = self
+                .input_focus
+                .as_deref()
+                .filter(|v| *v != FIELD)
+                .and_then(|name| {
+                    stops
+                        .iter()
+                        .copied()
+                        .find(|s| matches!(s, Stop::Field(id) if *id == name))
+                })
+                .or(self.mission.schedules.sheet_stop);
+            self.input_blur(window, cx);
+            let n = stops.len();
+            let at = stops.iter().position(|s| Some(*s) == current);
+            let to = if mods.shift {
+                (at.unwrap_or(0) + n - 1) % n
+            } else {
+                at.map_or(0, |i| (i + 1) % n)
+            };
+            self.mission.schedules.sheet_stop = Some(stops[to]);
+            if let Stop::Field(name) = stops[to] {
+                self.input_focus = Some(name.to_owned());
+                self.input_tabbed = true;
+            }
+            return Some(true);
+        }
+        if self.input_focus.is_some() {
+            self.mission.schedules.sheet_stop = None;
+            return Some(self.input_key(key, mods, window, cx));
+        }
+        if matches!(key, "enter" | "space")
+            && let Some(Stop::Control(i)) = self.mission.schedules.sheet_stop
+        {
+            self.press_series_control(i, cx);
+        }
+        Some(true)
+    }
+}

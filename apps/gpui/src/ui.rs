@@ -31,6 +31,7 @@ mod palette;
 pub enum Act {
     Resume(Box<crate::resume::Pick>),
     RestartDaemon(u64),
+    MissionSchedule(crate::mission::SchedulePick),
     Selection(
         crate::tree_selection::Action,
         Box<crate::tree_selection::Batch>,
@@ -898,6 +899,7 @@ impl Workspace {
         match act {
             Act::Resume(pick) => self.resume_pick(*pick, at, cx),
             Act::RestartDaemon(route) => self.restart_now(route, cx),
+            Act::MissionSchedule(pick) => self.pick_mission_schedule(pick, cx),
             Act::Host(id, generation, action) => self.host_action(id, generation, action, cx),
             Act::Selection(action, batch) => self.run_selection(action, *batch),
             Act::Key(key) => self.app_key(key, window, cx),

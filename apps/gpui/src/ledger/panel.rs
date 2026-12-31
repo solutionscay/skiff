@@ -42,6 +42,9 @@ const TURN: f32 = std::f32::consts::FRAC_PI_2;
 impl Workspace {
     /// The control has the keys: Tab went to it.
     pub(crate) fn stop_on(&self, stop: Stop) -> bool {
+        if self.mission.open {
+            return self.mission_schedule_stop() == Some(stop);
+        }
         self.keys == Keys::Ledger && self.ledger.stop == Some(stop)
     }
 

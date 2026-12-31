@@ -1497,10 +1497,10 @@ impl Workspace {
         }
         let t = self.tokens;
         let crew = self.mission.which == Which::Crew;
-        let body = if crew {
-            self.crew_canvas(cx)
-        } else {
-            self.recorder_view(window, cx)
+        let body = match self.mission.which {
+            Which::Crew => self.crew_canvas(cx),
+            Which::Recorder => self.recorder_view(window, cx),
+            Which::Schedules => self.schedules_board(window, cx),
         };
         // The panel of the lit card's Host, drawn by that Host.
         let panel = if crew {
@@ -1531,29 +1531,42 @@ impl Workspace {
         )
     }
 
-    /// The search and Crew | Recorder, in the top bar where the palette
+    /// The search and view tabs, in the top bar where the palette
     /// field sits while the board is open.
     pub fn mission_find(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
         let t = self.tokens;
         let width = f32::from(window.viewport_size().width);
+        let compact = width < 1050.;
         let focused = self.input_focused(FIELD);
         let tab = |id: &'static str, word: &'static str, which: Which, cx: &Context<Self>| {
             let on = self.mission.which == which;
             let color = if on { t.text } else { t.text_3 };
-            let shape = match which {
-                Which::Crew => {
-                    r#"<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/><circle cx="9" cy="7" r="4"/>"#
+            let icon = match which {
+                Which::Schedules => svg()
+                    .path(icons::path("tab-schedules"))
+                    .size(px(16.))
+                    .text_color(rgb(color))
+                    .into_any_element(),
+                Which::Crew | Which::Recorder => {
+                    let shape = if which == Which::Crew {
+                        r#"<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/><circle cx="9" cy="7" r="4"/>"#
+                    } else {
+                        r#"<path d="M10 6h8M12 16h6M3 3v16a2 2 0 0 0 2 2h16M8 11h7"/>"#
+                    };
+                    let source = format!(
+                        r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#{color:06x}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{shape}</svg>"##
+                    );
+                    let icon = std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Svg, source.into_bytes()));
+                    img(icon).size(px(16.)).flex_none().into_any_element()
                 }
-                Which::Recorder => r#"<path d="M10 6h8M12 16h6M3 3v16a2 2 0 0 0 2 2h16M8 11h7"/>"#,
             };
-            let source = format!(
-                r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#{color:06x}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{shape}</svg>"##
-            );
-            let icon = std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Svg, source.into_bytes()));
-            let width = text_w(window, word, 13., FontWeight::SEMIBOLD, false).ceil() + 42.;
+            let width = if compact { 32. } else {
+                text_w(window, word, 13., FontWeight::SEMIBOLD, false).ceil() + 42.
+            };
             Tab::new(id)
                 .selected(on)
                 .accessibility_label(word)
+                .when(compact, |tab| self.tip(tab, word))
                 .group(id)
                 .h_full()
                 .flex_none()
@@ -1576,8 +1589,8 @@ impl Workspace {
                         .when(!on, |d| {
                             d.group_hover(id, |s| s.bg(t.btn_fill()).text_color(rgb(t.text)))
                         })
-                        .child(img(icon).size(px(16.)).flex_none())
-                        .child(word),
+                        .child(icon)
+                        .when(!compact, |d| d.child(word)),
                 )
                 // The keys stay where they are: on the board or in the search.
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1585,6 +1598,11 @@ impl Workspace {
                     this.set_mission_view(which, true, cx);
                     cx.notify();
                 }))
+        };
+        let search = if self.mission.which == Which::Schedules {
+            i18n::local("Search schedules", "Buscar programaciones", "搜索计划")
+        } else {
+            i18n::tr("mission.search")
         };
         let field = div()
             .id("mission-search")
@@ -1605,7 +1623,7 @@ impl Workspace {
                     medium: false,
                 },
                 t.text,
-                i18n::tr("mission.search"),
+                search,
                 window,
                 cx,
             ))
@@ -1616,13 +1634,13 @@ impl Workspace {
                     cx.notify();
                 }
             }));
-        let field = self.tip(field, i18n::arg("mission.searchTip", "key", crate::keys::label_of("palette")));
+        let field = self.tip(field, format!("{search}  {}", crate::keys::label_of("palette")));
         div()
             .h_full()
-            .w(px(560.))
+            .w(px(680.))
             .flex_shrink(1.)
-            .min_w(px(260.))
-            .ml(px((width / 2. - 280. - 356.).max(0.)))
+            .min_w(px(if compact { 184. } else { 460. }))
+            .ml(px((width / 2. - 340. - 356.).max(0.)))
             .flex()
             .items_center()
             .gap(px(10.))
@@ -1635,7 +1653,8 @@ impl Workspace {
                     .items_center()
                     .h_full()
                     .child(tab("mission-view-crew", i18n::tr("mission.viewCrew"), Which::Crew, cx))
-                    .child(tab("mission-view-recorder", i18n::tr("mission.viewRecorder"), Which::Recorder, cx)),
+                    .child(tab("mission-view-recorder", i18n::tr("mission.viewRecorder"), Which::Recorder, cx))
+                    .child(tab("mission-view-schedules", i18n::tr("ledger.tabSchedules"), Which::Schedules, cx)),
             )
             .into_any_element()
     }

@@ -210,6 +210,10 @@ impl Workspace {
         // The shared catalogs also name the navigation keys inside three notes.
         let navigation_note = |id: &'static str| {
             let mut words = i18n::tr(id).to_owned();
+            if id == "key.focus-mode" {
+                words.push_str(" / ");
+                words.push_str(i18n::tr("ledger.tabSchedules"));
+            }
             if mac {
                 let mut actions = vec!["session-prev", "session-next"];
                 if id == "key.mission-control" {
@@ -313,6 +317,11 @@ impl Workspace {
             (i18n::tr("section.missionControl"), i18n::tr("fixed.mission.time").into(), (if mac { i18n::tr("fixed.key.dragShiftWheelMac") } else { i18n::tr("fixed.key.dragShiftWheel") }).into()),
             (i18n::tr("section.missionControl"), i18n::tr("fixed.mission.search").into(), i18n::tr("fixed.key.type").into()),
             (i18n::tr("section.missionControl"), i18n::tr("fixed.mission.close").into(), "Esc".into()),
+            (i18n::tr("ledger.tabSchedules"), i18n::tr("schedules.new").into(), "+".into()),
+            (i18n::tr("ledger.tabSchedules"), i18n::tr("schedules.edit").into(), "Enter".into()),
+            (i18n::tr("ledger.tabSchedules"), i18n::local("Use the row action", "Ejecutar la acción de la fila", "执行行操作").into(), "Shift+Enter".into()),
+            (i18n::tr("ledger.tabSchedules"), i18n::local("Schedule menu", "Menú de programación", "计划菜单").into(), "Menu / Shift+F10".into()),
+            (i18n::tr("ledger.tabSchedules"), i18n::local("Next or previous control", "Control siguiente o anterior", "下一个或上一个控件").into(), "Tab / Shift+Tab".into()),
             (i18n::tr("section.images"), i18n::tr("fixed.images.search").into(), i18n::tr("fixed.key.type").into()),
             (i18n::tr("section.images"), i18n::tr("fixed.images.toList").into(), "↓ / ↑".into()),
             (i18n::tr("section.images"), i18n::tr("fixed.images.step").into(), i18n::tr("fixed.key.arrows").into()),
