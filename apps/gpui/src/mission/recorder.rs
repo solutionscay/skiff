@@ -2037,8 +2037,8 @@ impl Workspace {
                 rec.sums.get(&l.key).cloned().unwrap_or_default();
             if let (Some(scope), Some(s)) = (l.scope.as_deref(), live) {
                 match self.skipper_word(s, scope) {
-                    ("watch-failed", word) => sum_words.insert(0, ('f', word)),
-                    ("exited", word) => sum_words.push((' ', word)),
+                    ("watch-failed", word, _) => sum_words.insert(0, ('f', word)),
+                    ("exited", word, _) => sum_words.push((' ', word)),
                     _ => {}
                 }
             }

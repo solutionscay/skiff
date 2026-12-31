@@ -931,7 +931,7 @@ impl Workspace {
             _ if !watched.is_empty() => (
                 "watching",
                 i18n::watching_count(watched.len()),
-                Some(ledger::watched_tooltip(&watched)),
+                Some(crate::ledger::watched_tooltip(&watched)),
             ),
             _ if s.unread => ("done", i18n::tr("skippers.wordDone").into(), None),
             _ if !exited => ("idle", i18n::tr("skippers.wordIdle").into(), None),

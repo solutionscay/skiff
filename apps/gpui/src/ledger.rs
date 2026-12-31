@@ -1770,14 +1770,15 @@ impl Workspace {
         let Some(id) = session else {
             return;
         };
-        let prev_keys = self.keys;
+        let prev_keys = self.keys.clone();
         self.tree_selection = Default::default();
         self.maximized = None;
         if self.peek_on() && self.peek.as_ref().map(|p| p.gen_id) != self.ledger.ours {
             self.close_preview();
         }
         self.show_session(&id);
-        self.ledger.view = Some(id);
+        // Save the previous scope before switching the new Ledger to Tasks.
+        self.ledger_settle(cx);
         self.keys = prev_keys;
         if self.ledger.folded {
             self.ledger.folded = false;
