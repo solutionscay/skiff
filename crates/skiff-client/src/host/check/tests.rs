@@ -212,12 +212,17 @@ fn the_probe_prints_one_object_and_finds_the_socket() {
     let dir = std::env::temp_dir().join(format!("skiff-probe-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("skiff")).unwrap();
+    // The listener has no server. Return unavailable status without waiting
+    // for an installed CLI to time out on the socket.
+    let bin = dir.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    skiff_core::test_support::write_executable(bin.join("skiff"), "#!/bin/sh\nexit 1\n");
     let run = || {
         let mut child = std::process::Command::new("sh")
             .args(["-s", "--", "probe"])
             .env("XDG_RUNTIME_DIR", &dir)
             .env("HOME", &dir)
-            .env("PATH", "/usr/bin:/bin")
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .spawn()

@@ -508,6 +508,8 @@ mod tests {
         std::fs::write(home.join(".local/share/skiff/server/1.0.0/manifest.json"), r#"{"version": "1.0.0", "protocol": 27}"#).unwrap();
         let log = dir.join("launchctl.log");
         let stubs = [
+            // The listener has no server. Never ask an installed CLI for status.
+            ("skiff", "#!/bin/sh\nexit 1\n".to_string()),
             ("uname", "#!/bin/sh\n[ \"$1\" = -m ] && echo arm64 || echo Darwin\n".to_string()),
             ("launchctl", format!("#!/bin/sh\necho \"$*\" >> '{0}'\n[ \"$1\" = print ] && grep -qx \"$2\" '{0}.loaded' 2>/dev/null\nexit $?\n", log.display())),
         ];
