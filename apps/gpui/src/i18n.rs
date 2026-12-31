@@ -254,6 +254,12 @@ fn gpui_message(key: &str) -> Option<&'static str> {
             "Seleccionar Skippers de un Host en la lista de Skippers",
             "在 Skippers 列表中选择同一 Host 的 Skipper",
         ),
+        "gpui.skippersSelected" => local(
+            "{count} Skippers selected",
+            "{count} Skippers seleccionados",
+            "已选择 {count} 个 Skipper",
+        ),
+        "gpui.skipperGroupSelected" => local("Group selected", "Agrupar seleccionados", "将所选项分组"),
         "gpui.skipperGroupMake" => local(
             "Make a group from the selected Skippers",
             "Crear un grupo con los Skippers seleccionados",

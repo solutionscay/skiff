@@ -41,6 +41,7 @@ pub enum Act {
     Key(&'static str),
     Rename(String),
     RenameGroup(String),
+    GroupSkippers(Vec<crate::side::skippers::Pin>),
     /// A Skipper group of this client, by its id.
     SkipperGroup(String, crate::side::groups::Op),
     RemoveFromGroup(String),
@@ -906,6 +907,7 @@ impl Workspace {
             Act::Selection(action, batch) => self.run_selection(action, *batch),
             Act::Key(key) => self.app_key(key, window, cx),
             Act::Pin(pin, on) => self.set_pin(pin, on),
+            Act::GroupSkippers(picks) => self.group_picked(Some(&picks)),
             Act::SkipperGroup(id, op) => self.skipper_group_op(id, op),
             Act::RemotePin(route, scope, taken) => self.run_remote_pin(route, scope, taken, cx),
             Act::Rename(id) => self.start_rename(Renaming::Session(id)),

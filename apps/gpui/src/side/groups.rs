@@ -215,6 +215,10 @@ impl Groups {
         self.picks.contains(pin)
     }
 
+    fn can_group(&self) -> bool {
+        self.picks.len() >= 2 && self.picks.iter().all(|p| p.0 == self.picks[0].0)
+    }
+
     fn clear_picks(&mut self) {
         self.picks.clear();
         self.anchor = None;
@@ -309,17 +313,31 @@ impl Workspace {
         true
     }
 
-    /// Enter on a selection of two or more Skippers of one Host.
-    fn group_picked(&mut self) {
+    pub(super) fn skipper_selection_menu(&mut self, pin: &Pin, at: Point<Pixels>) -> bool {
+        let groups = &self.hosts.skippers.groups;
+        if !groups.picked(pin) || !groups.can_group() {
+            return false;
+        }
+        let title = i18n::arg("gpui.skippersSelected", "count", groups.picks.len());
+        let action = Entry::Item(item(
+            "code-group",
+            i18n::tr("gpui.skipperGroupSelected"),
+            None,
+            Act::GroupSkippers(groups.picks.clone()),
+        ));
+        self.open_ctx(title, vec![action], at, self.project_color(None));
+        true
+    }
+
+    /// Enter uses the current selection. A menu must still target the same rows.
+    pub(crate) fn group_picked(&mut self, expected: Option<&[Pin]>) {
         let groups = &mut self.hosts.skippers.groups;
-        let picks = std::mem::take(&mut groups.picks);
-        groups.anchor = None;
-        let Some(host) = picks.first().map(|p| p.0.clone()) else {
-            return;
-        };
-        if picks.len() < 2 || picks.iter().any(|p| p.0 != host) {
+        if !groups.can_group() || expected.is_some_and(|pins| pins != groups.picks.as_slice()) {
             return;
         }
+        let picks = std::mem::take(&mut groups.picks);
+        groups.anchor = None;
+        let host = picks[0].0.clone();
         let name = picks.iter().map(pin_name).collect::<Vec<_>>().join(" + ");
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -474,7 +492,7 @@ impl Workspace {
         }
         let picks = self.hosts.skippers.groups.picks.len();
         if key == "enter" && picks >= 2 {
-            self.group_picked();
+            self.group_picked(None);
             return true;
         }
         if key == "escape" && picks > 0 {
