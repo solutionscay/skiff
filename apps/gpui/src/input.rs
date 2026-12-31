@@ -1,4 +1,5 @@
 use super::{Keys, Workspace};
+use crate::side::groups::ROW as SKIPPER_GROUP;
 use alacritty_terminal::{grid::Scroll, term::TermMode};
 use gpui::{
     AppContext, Bounds, ClipboardItem, Context, EntityInputHandler, KeyDownEvent, Keystroke, Pixels, Point,
@@ -472,7 +473,7 @@ impl Workspace {
                 (true, "f") => self.app_key("images", window, cx),
                 // Maximize shows one pane: the pane keys do nothing.
                 (true, "left" | "right" | "up" | "down") if self.maximized.is_some() => {}
-                (true, "left" | "right" | "up" | "down") => self.focus_beside(&key),
+                (true, "left" | "right" | "up" | "down") => self.focus_beside(&key, window),
                 // The side panel's two views: the tree and the Skippers list.
                 (true, "s") => self.set_skippers_view(!self.skippers_view),
                 _ if self.keys == Keys::Terminal => {
@@ -531,33 +532,133 @@ impl Workspace {
         cx.stop_propagation();
     }
 
-    /// Ctrl+Alt+Shift+Arrow: the pane beside the focused one takes the keys.
-    fn focus_beside(&mut self, key: &str) {
-        let (Some(g), Some(active)) = (self.shown_group(), self.active_index()) else {
+    /// Move within the displayed layout without opening a daemon group
+    /// or replacing a Skipper's child split.
+    pub(crate) fn focus_pane_key(&mut self, id: &str) {
+        if self.hosts.down || self.find(id).is_none() {
+            return;
+        }
+        self.select(id);
+        self.current = Some(format!("session:{id}"));
+        self.keys = Keys::Terminal;
+        self.kbd = true;
+        if self.skippers_view && !self.modes_on() {
+            self.hosts.skippers.groups.clear_picks();
+            if let Some(i) = self.list_index()
+                && self.current.as_ref() == Some(&self.hosts.navigation[i].1)
+            {
+                self.reveal_skipper(i);
+            }
+        }
+    }
+
+    /// Ctrl+Alt+Shift+Arrow uses the same rectangles as the renderer.
+    /// A resized pane can have a nearer diagonal than its actual neighbor.
+    fn focus_beside(&mut self, key: &str, window: &Window) {
+        if self.hosts.down
+            || self.hosts.background
+            || self.peek_on()
+            || self.maximized.is_some()
+            || self.current_skipper_group().is_some() && !self.skipper_head_shown()
+        {
+            return;
+        }
+        let Some(layout) = self
+            .shown_group()
+            .map(|g| g.layout.clone())
+            .or_else(|| self.skipper_group_layout())
+            .or_else(|| self.ledger_split())
+        else {
             return;
         };
-        let origin = self.screens[active].bounds.center();
-        let next = g
-            .layout
+        let Some(active) = self.active.as_deref() else {
+            return;
+        };
+        let area = self.pane_bounds(window);
+        let rect = |id: &str| crate::drag::region_bounds(&layout, id, area).map(|(_, r)| r);
+        let Some(origin) = rect(active) else { return };
+        let horizontal = matches!(key, "left" | "right");
+        let next = layout
             .sessions()
-            .iter()
-            .filter_map(|id| self.find(id))
-            .filter_map(|i| {
-                let d = self.screens[i].bounds.center() - origin;
-                let (along, across) = match key {
-                    "left" => (-d.x, d.y),
-                    "right" => (d.x, d.y),
-                    "up" => (-d.y, d.x),
-                    _ => (d.y, d.x),
+            .into_iter()
+            .filter(|id| id != active && self.find(id).is_some())
+            .filter_map(|id| {
+                let r = rect(&id)?;
+                let gap = match key {
+                    "left" => origin.left() - r.right(),
+                    "right" => r.left() - origin.right(),
+                    "up" => origin.top() - r.bottom(),
+                    "down" => r.top() - origin.bottom(),
+                    _ => return None,
                 };
-                (along > gpui::px(0.)).then_some((along + across.abs(), i))
+                let (overlap, offset) = if horizontal {
+                    (
+                        origin.bottom().min(r.bottom()) - origin.top().max(r.top()),
+                        (origin.center().y - r.center().y).abs(),
+                    )
+                } else {
+                    (
+                        origin.right().min(r.right()) - origin.left().max(r.left()),
+                        (origin.center().x - r.center().x).abs(),
+                    )
+                };
+                // Skip empty Tree slots. Prefer the closest edge and the
+                // largest shared span, then the best aligned center.
+                (gap >= gpui::px(0.) && overlap > gpui::px(0.))
+                    .then_some(((gap, -overlap, offset), id))
             })
-            .min_by_key(|&(distance, _)| distance);
-        if let Some((_, i)) = next {
-            let id = self.screens[i].info.id.clone();
-            self.select(&id);
-            self.current = Some(format!("session:{id}"));
-            self.keys = Keys::Terminal;
+            .min_by_key(|(rank, _)| *rank);
+        if let Some((_, id)) = next {
+            self.focus_pane_key(&id);
+        }
+    }
+
+    /// A head or a stopped Skipper has no terminal of its own.
+    pub(crate) fn skipper_row_blocks_paste(&self) -> bool {
+        self.skippers_view
+            && self.keys == Keys::Tree
+            && self.settings.is_none()
+            && !self
+                .current
+                .as_deref()
+                .and_then(|row| row.strip_prefix("session:"))
+                .is_some_and(|id| self.active.as_deref() == Some(id))
+    }
+
+    fn navigation_index(&self, key: &str) -> Option<usize> {
+        self.hosts
+            .navigation
+            .iter()
+            .position(|(route, row)| *route == self.hosts.generation && row == key)
+    }
+
+    /// A child has its owner's list stop. A folded member still has a
+    /// stop if pinned. Otherwise navigation resumes from the group head.
+    fn list_index(&self) -> Option<usize> {
+        if let Some(i) = self
+            .current
+            .as_deref()
+            .and_then(|row| self.navigation_index(row))
+        {
+            return Some(i);
+        }
+        if !self.skippers_view {
+            return None;
+        }
+        let owner = self.active_skipper_owner()?;
+        self.navigation_index(&format!("session:{owner}"))
+            .or_else(|| {
+                let group = self.skipper_member_group(owner)?;
+                self.navigation_index(&format!("{SKIPPER_GROUP}{}", group.id))
+            })
+    }
+
+    fn reveal_skipper(&self, index: usize) {
+        if let Some(&i) = self.hosts.skippers.navigation.get(index) {
+            self.tree_selection.reveal.set(false);
+            self.hosts.skippers.scroll.scroll_to_item(i);
+        } else {
+            self.tree_selection.reveal.set(true);
         }
     }
 
@@ -570,12 +671,19 @@ impl Workspace {
             // A preview covers the panes: it takes the keys, not a pane.
             if self.peek_on() {
                 self.keys = Keys::Peek;
+            } else if let Some(id) = self.current_skipper_group().map(str::to_owned) {
+                self.land_skipper_group(&id, true);
             } else if self.active_index().is_some() {
                 self.resume_session_row();
                 self.keys = Keys::Terminal;
             }
         } else {
-            if self.current.is_none() {
+            if self.skippers_view
+                && let Some(i) = self.list_index()
+            {
+                self.current = Some(self.hosts.navigation[i].1.clone());
+                self.reveal_skipper(i);
+            } else if self.current.is_none() {
                 self.current = self.rows.borrow().first().cloned();
             }
             if self.current.is_some() {
@@ -749,6 +857,12 @@ impl Workspace {
                 }
             }
         } else if let Some(id) = row.strip_prefix("session:") {
+            if self.skippers_view && plain && key == "enter"
+                && self.skipper_member_group(id).is_some()
+            {
+                self.land_on(&row);
+                return true;
+            }
             if self.active.as_deref() != Some(id) {
                 if key == "enter" {
                     self.tree_selection = Default::default();
@@ -834,6 +948,16 @@ impl Workspace {
             }
             return cx.notify();
         }
+        // From a group head, List Back returns to its pane. From the
+        // pane the same action still enters Tasks or Schedules.
+        if key == "right"
+            && self.keys == Keys::Tree
+            && !self.modes_on()
+            && let Some(id) = self.current_skipper_group().map(str::to_owned)
+        {
+            self.land_skipper_group(&id, true);
+            return cx.notify();
+        }
         if self.ledger_app_key(key, window, cx) {
             return cx.notify();
         }
@@ -855,13 +979,21 @@ impl Workspace {
         } else if matches!(key, "e" | "enter") {
             // `modeKeyBlocked`: a mode needs a session row. Focus mode takes a group row too.
             let row = self.current.as_deref().unwrap_or("session:");
-            let ok = row.starts_with("session:") || key == "e" && row.starts_with("group:");
+            let ok = row.starts_with("session:")
+                || key == "e" && (row.starts_with("group:") || self.skipper_head_shown());
             if !ok {
                 return;
             }
         }
         match key {
-            "e" => self.toggle_focus_mode(),
+            "e" => {
+                if self.skipper_head_shown()
+                    && let Some(active) = self.active.clone()
+                {
+                    self.focus_pane_key(&active);
+                }
+                self.toggle_focus_mode();
+            }
             "enter" => self.toggle_maximize(),
             // Close pane closes a preview on screen.
             "w" if self.peek_on() => self.close_preview(),
@@ -919,6 +1051,7 @@ impl Workspace {
                     self.show_copy_notice(self.screens[i].info.id.clone(), cx);
                 }
             }
+            "v" if self.skipper_row_blocks_paste() => {}
             "v" => self.paste_clipboard(cx),
             "a" => self.toggle_mission(cx),
             "p" => self.toggle_palette(),
@@ -1090,6 +1223,24 @@ impl Workspace {
             self.tree_selection.reveal.set(true);
             return;
         }
+        if self.skippers_view {
+            self.hosts.skippers.groups.clear_picks();
+            if let Some(gid) = key.strip_prefix(SKIPPER_GROUP) {
+                self.land_skipper_group(gid, false);
+                return;
+            }
+            if let Some(id) = key.strip_prefix("session:") {
+                if self.find(id).is_none() {
+                    return;
+                }
+                if self.skipper_member_group(id).is_some() {
+                    self.close_preview();
+                    self.group = None;
+                    self.focus_pane_key(id);
+                    return;
+                }
+            }
+        }
         if let Some(id) = key.strip_prefix("session:") {
             self.show_session(&id.to_owned());
             self.keys = Keys::Terminal;
@@ -1111,41 +1262,55 @@ impl Workspace {
 
     /// Ctrl+Shift+Up and Down: the previous or next row of the tree, wrapping.
     fn step_list(&mut self, up: bool) {
-        let rows = self.hosts.navigation.clone();
-        if rows.is_empty() {
+        let count = self.hosts.navigation.len();
+        if count == 0 {
             return;
         }
-        let at = self.current.as_ref().and_then(|c| {
-            rows.iter()
-                .position(|(route, r)| *route == self.hosts.generation && r == c)
-        });
-        let next = match (at, up) {
-            (None, true) => rows.len() - 1,
+        let next = match (self.list_index(), up) {
+            (None, true) => count - 1,
             (None, false) => 0,
-            (Some(i), true) => (i + rows.len() - 1) % rows.len(),
-            (Some(i), false) => (i + 1) % rows.len(),
+            (Some(i), true) => (i + count - 1) % count,
+            (Some(i), false) => (i + 1) % count,
         };
-        let (route, key) = &rows[next];
-        // focus_route also switches to a disconnected Host, but returns false
-        // there. Only rove if the rendered route still owns the window.
-        let online = self.focus_route(*route);
-        if online || (!self.skippers_view && self.hosts.generation == *route) {
-            self.land_on(key);
+        let (route, key) = self.hosts.navigation[next].clone();
+        // A disconnected Host still has Tree rows. Only the route which
+        // supplied this stop may open its session or Skipper group.
+        let online = self.focus_route(route);
+        if self.hosts.generation == route && (online || !self.skippers_view) {
+            self.land_on(&key);
             if !online {
                 self.tree_selection.reveal.set(true);
             }
             if self.skippers_view {
-                if let Some(&i) = self.hosts.skippers.navigation.get(next) {
-                    self.hosts.skippers.scroll.scroll_to_item(i);
-                } else {
-                    self.tree_selection.reveal.set(true);
-                }
+                self.reveal_skipper(next);
             }
         }
     }
 
     /// Ctrl+Shift+Left: the keys go to the current project's row. The panes stay.
     fn to_project(&mut self) {
+        if self.skippers_view {
+            if self.keys == Keys::Tree
+                && self
+                    .current
+                    .as_deref()
+                    .is_none_or(|row| !row.starts_with("session:"))
+            {
+                return;
+            }
+            // The Skippers list has group heads in place of project rows.
+            if let Some(group) = self
+                .active_skipper_owner()
+                .and_then(|id| self.skipper_member_group(id))
+            {
+                let head = format!("{SKIPPER_GROUP}{}", group.id);
+                if let Some(i) = self.navigation_index(&head) {
+                    self.land_on(&head);
+                    self.reveal_skipper(i);
+                }
+            }
+            return;
+        }
         // The Skiff agent has no project: its row stays the current one.
         let Some(pi) = self.current_project() else {
             return;

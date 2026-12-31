@@ -24,6 +24,26 @@ pub(crate) struct CopyNotice {
     _timer: Task<()>,
 }
 
+pub(crate) fn resize_split(layout: &mut Layout, path: &str, at: Bounds<Pixels>, to: Point<Pixels>) {
+    let mut node = layout;
+    for step in path.chars() {
+        let Layout::Split { a, b, .. } = node else {
+            return;
+        };
+        node = if step == 'a' { a } else { b };
+    }
+    if let Layout::Split { dir, ratio, .. } = node {
+        let part = if *dir == SplitDir::Row {
+            (to.x - at.origin.x) / at.size.width
+        } else {
+            (to.y - at.origin.y) / at.size.height
+        };
+        if part.is_finite() {
+            *ratio = part.clamp(0.1, 0.9);
+        }
+    }
+}
+
 impl Workspace {
     pub(crate) fn progress_bar(
         &self,
@@ -703,11 +723,13 @@ impl Workspace {
         // A Skipper group: one region for each Skipper, all of the shown Host.
         if let Some(group) = self.skipper_group_layout() {
             let at = self.pane_bounds(window);
-            let (w, h) = (f32::from(at.size.width), f32::from(at.size.height));
-            // The child dock belongs to the region of the Skipper with the Ledger.
             let mut dock = None;
-            if let Some((path, room)) = self.skipper_group_region(w) {
-                let (width, grid) = self.child_dock(room, h, cx);
+            if let Some((path, room)) = self.skipper_group_region(at) {
+                let (width, grid) = self.child_dock(
+                    f32::from(room.size.width),
+                    f32::from(room.size.height),
+                    cx,
+                );
                 dock = grid.map(|grid| (path, width, grid));
             }
             return self.layout(&group, "", at, dock, cx);
@@ -729,7 +751,7 @@ impl Workspace {
         }
     }
 
-    fn pane_bounds(&self, window: &Window) -> Bounds<Pixels> {
+    pub(crate) fn pane_bounds(&self, window: &Window) -> Bounds<Pixels> {
         let (w, h) = self.area_size(window);
         let origin = if self.modes_on() {
             point(px(0.), px(self.title_h() + self.menu_bar_height()))
@@ -1040,7 +1062,8 @@ impl Workspace {
         let group_picked = self
             .current
             .as_deref()
-            .is_some_and(|c| c.starts_with("group:"));
+            .is_some_and(|c| c.starts_with("group:"))
+            || self.keys == Keys::Tree && self.current_skipper_group().is_some();
         // The pane drops its line while the Ledger or child grid has the keys.
         let line = if active && !group_picked && !matches!(self.keys, Keys::Ledger | Keys::Children) {
             Some(pc)
@@ -1522,6 +1545,29 @@ impl Workspace {
             ),
             None => at,
         };
+        // The dock is a column. A top/bottom child split shares the
+        // remaining width, with both panes beside the dock.
+        if matches!(
+            layout,
+            Layout::Split {
+                dir: SplitDir::Col,
+                ..
+            }
+        ) && let Some((_, _, grid)) = dock
+        {
+            return div()
+                .size_full()
+                .flex()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .child(self.layout(layout, path, at, None, cx)),
+                )
+                .child(grid)
+                .into_any_element();
+        }
         let (pass_a, pass_b) = match pass {
             Some(d) if d.0.starts_with(&format!("{path}a")) => (Some(d), None),
             other => (None, other),
@@ -1536,17 +1582,9 @@ impl Workspace {
             },
             Layout::Split { dir, ratio, a, b } => {
                 let row = *dir == SplitDir::Row;
-                let (aw, ah) = if row {
-                    ((w * *ratio as f32).round(), h)
-                } else {
-                    (w, (h * *ratio as f32).round())
-                };
-                let a_at = Bounds::new(at.origin, size(px(aw), px(ah)));
-                let b_at = if row {
-                    Bounds::new(at.origin + point(px(aw), px(0.)), size(px(w - aw), px(h)))
-                } else {
-                    Bounds::new(at.origin + point(px(0.), px(ah)), size(px(w), px(h - ah)))
-                };
+                let a_at = crate::drag::bisect(at, *dir, *ratio, false);
+                let b_at = crate::drag::bisect(at, *dir, *ratio, true);
+                let (aw, ah) = (f32::from(a_at.size.width), f32::from(a_at.size.height));
                 let dragged = self.divider.as_ref().is_some_and(|d| d.0 == path);
                 let grip = SharedString::from(format!("divider:{path}"));
                 let own = path.to_owned();
@@ -1602,6 +1640,7 @@ impl Workspace {
                                 MouseButton::Left,
                                 cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
+                                    this.begin_region_resize(&own);
                                     this.divider = Some((own.clone(), at));
                                     cx.notify();
                                 }),
@@ -1618,8 +1657,8 @@ impl Workspace {
         let Some((path, at)) = self.divider.clone() else {
             return;
         };
-        // A Skipper group keeps its shares in this client.
-        if self.skipper_group_divider(&path, at, to) {
+        // A Skipper group keeps its layout in this client.
+        if self.skipper_group_divider(at, to) {
             return;
         }
         // The Skipper split keeps its own tree.
@@ -1632,21 +1671,7 @@ impl Workspace {
         let Some(g) = self.connection.groups.iter_mut().find(|g| g.id == gid) else {
             return;
         };
-        let mut node = &mut g.layout;
-        for step in path.chars() {
-            let Layout::Split { a, b, .. } = node else {
-                return;
-            };
-            node = if step == 'a' { a } else { b };
-        }
-        if let Layout::Split { dir, ratio, .. } = node {
-            let part = if *dir == SplitDir::Row {
-                (to.x - at.origin.x) / at.size.width
-            } else {
-                (to.y - at.origin.y) / at.size.height
-            };
-            *ratio = part.clamp(0.1, 0.9).into();
-        }
+        resize_split(&mut g.layout, &path, at, to);
     }
 
     /// The divider drag ended: the group keeps its new shape.
@@ -1654,7 +1679,9 @@ impl Workspace {
         if self.divider.take().is_none() {
             return;
         }
-        self.skipper_group_drop();
+        if self.skipper_group_drop() {
+            return;
+        }
         if let Some(g) = self.shown_group().cloned() {
             self.send(Command::SaveGroup(g));
         }

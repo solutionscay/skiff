@@ -1,4 +1,4 @@
-//! Skipper groups: several Skippers of one Host side by side. This client
+//! Skipper groups: a local split tree for Skippers of one Host. This client
 //! keeps them, by Host and scope. The Host knows nothing about them.
 use gpui::{prelude::*, *};
 use skiff_core::{
@@ -10,7 +10,7 @@ use std::{cell::Cell, rc::Rc};
 
 use super::skippers::{Pin, row_key};
 use crate::{
-    Keys, Workspace, i18n, icons,
+    Keys, Workspace, drag, i18n, icons,
     store,
     ui::{Act, Entry, Renaming, item},
 };
@@ -19,43 +19,181 @@ const KEY: &str = "skipper_groups";
 /// The row key of a group head.
 pub const ROW: &str = "skgroup:";
 
-/// One group: its Host, and each member's scope with its share of the width.
+/// The member list remains in layout order. Weights are for old clients.
 /// A scope of None is Admiral.
 #[derive(Clone, PartialEq)]
 pub struct Group {
     pub id: String,
     pub name: String,
     pub host: Option<String>,
+    /// Leaves use stable scope keys, never a Host session ID.
+    pub layout: Layout,
     pub members: Vec<(Option<String>, f32)>,
     pub collapsed: bool,
     pub pinned: bool,
+}
+
+/// Admiral and a project named Admiral must be distinct.
+fn scope_key(scope: &Option<String>) -> String {
+    scope
+        .as_ref()
+        .map_or_else(|| "admiral".into(), |s| format!("scope:{s}"))
+}
+
+fn default_layout(keys: &[String]) -> Layout {
+    if keys.len() <= 4 {
+        return drag::block(keys);
+    }
+    // Larger local groups have no daemon pane limit. Divide into balanced
+    // bands, each using the same small layouts as Tree.
+    let (top, bottom) = keys.split_at(keys.len().div_ceil(2));
+    drag::split(SplitDir::Col, default_layout(top), default_layout(bottom))
+}
+
+fn map_leaves(layout: &mut Layout, f: &mut impl FnMut(&str) -> String) {
+    match layout {
+        Layout::Pane { session } => *session = f(session),
+        Layout::Split { a, b, .. } => {
+            map_leaves(a, f);
+            map_leaves(b, f);
+        }
+    }
 }
 
 impl Group {
     fn has(&self, pin: &Pin) -> bool {
         self.host == pin.0 && self.members.iter().any(|(scope, _)| *scope == pin.1)
     }
+
+    fn keys(&self) -> Vec<String> {
+        self.members.iter().map(|m| scope_key(&m.0)).collect()
+    }
+
+    /// Preserve split positions on reorder. A change of size gets the
+    /// default shape unless the user arranged the group by hand.
+    fn sync_layout(&mut self) {
+        let keys = self.keys();
+        let old = self.layout.sessions();
+        if old == keys {
+            return;
+        }
+        if old.len() != keys.len() && self.layout == default_layout(&old) {
+            self.layout = default_layout(&keys);
+            return;
+        }
+        if let Some(at) = keys.iter().position(|k| !old.contains(k)) {
+            if keys.len() == old.len() + 1 && old.iter().all(|k| keys.contains(k)) {
+                // Insert next to the drop anchor without resetting other dividers.
+                let i = at.saturating_sub(1);
+                drag::replace(&mut self.layout, &old[i], drag::block(&keys[i..i + 2]));
+            } else {
+                self.layout = default_layout(&keys);
+            }
+            return;
+        }
+        for key in old.iter().filter(|k| !keys.contains(k)) {
+            if let Some(rest) = self.layout.without(key) {
+                self.layout = rest;
+            }
+        }
+        let mut order = keys.into_iter();
+        map_leaves(&mut self.layout, &mut |_| order.next().unwrap());
+    }
+
+    fn set_layout(&mut self, layout: Layout) {
+        let order = layout.sessions();
+        self.members
+            .sort_by_key(|m| order.iter().position(|k| *k == scope_key(&m.0)));
+        self.layout = layout;
+    }
 }
 
-/// The row at the start of a terminal drag. Live indices point into the
-/// saved members, which can also contain stopped Skippers.
+/// Snapshot used for hit testing and for checking a drop against the
+/// current Host, live sessions, focus and child split.
 #[derive(PartialEq)]
 pub(crate) struct RegionDrag {
     group: Group,
-    live: Vec<(usize, String, f32)>,
+    live: Vec<(String, String)>,
     active: String,
     split: Option<Layout>,
 }
 
 impl RegionDrag {
-    /// Hit-test whole regions, including the child dock and split.
-    pub fn row(&self) -> Option<Layout> {
-        Workspace::region_layout(self.live.clone(), None, None)
+    pub(crate) fn saved(&self) -> &Layout {
+        &self.group.layout
     }
 
-    pub fn member(&self, session: &str) -> Option<usize> {
-        self.live.iter().find(|(_, id, _)| id == session).map(|m| m.0)
+    pub(crate) fn member(&self, session: &str) -> Option<&str> {
+        self.live
+            .iter()
+            .find(|(_, id)| id == session)
+            .map(|m| m.0.as_str())
     }
+
+    /// Collapse offline branches only in the projection. Edits always
+    /// operate on the complete tree so reconnect restores those branches.
+    pub(crate) fn visible(&self, layout: &Layout) -> Option<Layout> {
+        let mut out = layout.clone();
+        for key in layout.sessions() {
+            if !self.live.iter().any(|m| m.0 == key) {
+                out = out.without(&key)?;
+            }
+        }
+        Some(out)
+    }
+
+    /// A split with one live branch has no divider in the projected
+    /// tree. Follow that branch without consuming a displayed path step.
+    fn divider(&self, mut path: &str) -> Divider {
+        let has_live = |node: &Layout| {
+            node.sessions()
+                .iter()
+                .any(|key| self.live.iter().any(|m| &m.0 == key))
+        };
+        let mut saved = String::new();
+        let mut node = self.saved();
+        while let Layout::Split { a, b, .. } = node {
+            let second = match (has_live(a), has_live(b)) {
+                (false, false) => return Divider::Inactive,
+                (false, true) => true,
+                (true, false) => false,
+                (true, true) if path.is_empty() => return Divider::Group(saved),
+                (true, true) => {
+                    let right = path.starts_with('b');
+                    path = &path[1..];
+                    right
+                }
+            };
+            saved.push(if second { 'b' } else { 'a' });
+            node = if second { b } else { a };
+        }
+        match node {
+            Layout::Pane { session } => Divider::Child(session.clone(), path.to_owned()),
+            _ => Divider::Inactive,
+        }
+    }
+
+    fn regions(&self) -> Option<Layout> {
+        let mut out = self.visible(self.saved())?;
+        map_leaves(&mut out, &mut |key| {
+            self.live.iter().find(|m| m.0 == key).unwrap().1.clone()
+        });
+        Some(out)
+    }
+}
+
+enum Divider {
+    Group(String),
+    Child(String, String),
+    Inactive,
+}
+
+/// Keep the preview separate from the stored list. A Host switch or
+/// session replacement during the drag must not commit a different tree.
+struct Resize {
+    start: RegionDrag,
+    divider: Divider,
+    preview: Layout,
 }
 
 /// What a group's menu and keys do.
@@ -72,6 +210,7 @@ pub enum Op {
 #[derive(Default)]
 pub struct Groups {
     pub list: Vec<Group>,
+    resize: Option<Resize>,
     /// The rows a Ctrl or Shift click picked. All are on one Host.
     pub picks: Vec<Pin>,
     anchor: Option<Pin>,
@@ -96,6 +235,9 @@ fn edit(change: impl FnOnce(&mut Vec<Group>)) -> anyhow::Result<Vec<Group>> {
     store::update(KEY, |old| {
         list = read(old);
         change(&mut list);
+        for group in &mut list {
+            group.sync_layout();
+        }
         Ok(Some(write(&list)))
     })?;
     Ok(list)
@@ -163,21 +305,57 @@ fn move_group(list: &mut Vec<Group>, source: &str, anchor: &str, after: bool) {
 fn read_group(row: &serde_json::Value) -> Option<Group> {
     let mut members: Vec<(Option<String>, f32)> = Vec::new();
     for m in row.get("members")?.as_array()? {
-        let scope = m.get("scope")?.as_str().map(str::to_owned);
+        let scope = match m.get("scope") {
+            Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::String(scope)) => Some(scope.clone()),
+            _ => continue,
+        };
         let weight = m.get("weight").and_then(|w| w.as_f64()).unwrap_or(1.) as f32;
         if !members.iter().any(|(s, _)| *s == scope) {
-            members.push((scope, if weight.is_finite() { weight.clamp(0.05, 20.) } else { 1. }));
+            members.push((
+                scope,
+                if weight.is_finite() {
+                    weight.clamp(0.05, 20.)
+                } else {
+                    1.
+                },
+            ));
         }
     }
     if members.len() < 2 {
         return None;
     }
+    let keys: Vec<_> = members.iter().map(|m| scope_key(&m.0)).collect();
+    let mut layout = row
+        .get("layout")
+        .and_then(|v| serde_json::from_value::<Layout>(v.clone()).ok())
+        .filter(|l| {
+            let leaves = l.sessions();
+            leaves.len() == keys.len() && keys.iter().all(|k| leaves.contains(k))
+        })
+        .unwrap_or_else(|| {
+            let mut layout = default_layout(&keys);
+            // Only a legacy pair has a single divider with the same meaning.
+            if members.len() == 2
+                && let Layout::Split { ratio, .. } = &mut layout
+            {
+                *ratio = members[0].1 / (members[0].1 + members[1].1);
+            }
+            layout
+        });
+    layout.clamp_ratios();
+    let order = layout.sessions();
+    members.sort_by_key(|m| order.iter().position(|k| *k == scope_key(&m.0)));
     Some(Group {
+        layout,
         id: row.get("id")?.as_str()?.to_owned(),
         name: row.get("name")?.as_str()?.to_owned(),
         host: row.get("host").and_then(|h| h.as_str()).map(str::to_owned),
         members,
-        collapsed: row.get("collapsed").and_then(|c| c.as_bool()).unwrap_or(false),
+        collapsed: row
+            .get("collapsed")
+            .and_then(|c| c.as_bool())
+            .unwrap_or(false),
         pinned: row.get("pinned").and_then(|c| c.as_bool()).unwrap_or(false),
     })
 }
@@ -209,6 +387,7 @@ fn write(groups: &[Group]) -> String {
                 "name": g.name,
                 "host": g.host,
                 "members": members,
+                "layout": g.layout,
                 "collapsed": g.collapsed,
                 "pinned": g.pinned,
             })
@@ -242,7 +421,7 @@ impl Groups {
                 .all(|(i, pin)| pin.0 == self.picks[0].0 && !self.picks[..i].contains(pin))
     }
 
-    fn clear_picks(&mut self) {
+    pub(crate) fn clear_picks(&mut self) {
         self.picks.clear();
         self.anchor = None;
     }
@@ -401,6 +580,7 @@ impl Workspace {
             id,
             name,
             host,
+            layout: default_layout(&picks.iter().map(|p| scope_key(&p.1)).collect::<Vec<_>>()),
             members: picks.iter().map(|p| (p.1.clone(), 1.)).collect(),
             collapsed: false,
             pinned: false,
@@ -466,7 +646,10 @@ impl Workspace {
             if let Some(i) = first {
                 let session = self.screens[i].info.id.clone();
                 self.tree_selection = Default::default();
-                self.open_crew(Some(&session));
+                // An explicit local group selection takes precedence over a
+                // daemon group that also contains the focused session.
+                self.group = None;
+                self.select(&session);
             }
         }
         self.current = Some(format!("{ROW}{id}"));
@@ -605,6 +788,71 @@ impl Workspace {
         self.current.as_deref()?.strip_prefix(ROW)
     }
 
+    /// Resolve a row through the shown Host. Session IDs alone do not
+    /// identify a Skipper across Hosts or after a restart.
+    pub(crate) fn skipper_member_group(&self, session: &str) -> Option<&Group> {
+        let i = self.find(session)?;
+        let scope = if self.admiral() == Some(i) {
+            None
+        } else {
+            Some(Self::skipper_scope(&self.screens[i].info)?.to_owned())
+        };
+        let pin = (self.hosts.shown.clone(), scope);
+        if self.pin_session(&pin) != Some(i) {
+            return None;
+        }
+        self.hosts.skippers.groups.of(&pin)
+    }
+
+    /// A split child has no Skippers row. Its owner is the list stop.
+    pub(crate) fn active_skipper_owner(&self) -> Option<&str> {
+        let active = self.active.as_deref()?;
+        if self.ledger_split_child().as_deref() == Some(active) {
+            self.ledger_view()
+        } else {
+            Some(active)
+        }
+    }
+
+    pub(crate) fn skipper_head_shown(&self) -> bool {
+        self.group.is_none()
+            && self.current_skipper_group().is_some_and(|head| {
+                self.active_skipper_owner()
+                    .and_then(|id| self.skipper_member_group(id))
+                    .is_some_and(|g| g.id == head)
+            })
+    }
+
+    /// Keyboard navigation has already selected the Host by route. Never
+    /// switch Hosts again for a stale head. A head without live members
+    /// keeps the keys so Enter cannot reach the previously shown pane.
+    pub(crate) fn land_skipper_group(&mut self, id: &str, enter: bool) {
+        if self.hosts.down
+            || self.hosts.background
+            || !self
+                .hosts
+                .skippers
+                .groups
+                .list
+                .iter()
+                .any(|g| g.id == id && g.host == self.hosts.shown)
+        {
+            return;
+        }
+        self.close_preview();
+        self.current = Some(format!("{ROW}{id}"));
+        self.keys = Keys::Tree;
+        if !self.skipper_head_shown() {
+            self.show_skipper_group(id);
+        }
+        if enter
+            && self.skipper_head_shown()
+            && let Some(active) = self.active.clone()
+        {
+            self.focus_pane_key(&active);
+        }
+    }
+
     /// The keys of the Skippers list that groups use. True: the key is used.
     pub fn skipper_group_key(&mut self, key: &str, plain: bool) -> bool {
         if !self.skippers_view || !plain {
@@ -623,7 +871,7 @@ impl Workspace {
             return false;
         };
         match key {
-            "enter" => self.show_skipper_group(&id),
+            "enter" => self.land_skipper_group(&id, true),
             "space" => self.fold_skipper_group(&id, None),
             "left" | "right" => self.fold_skipper_group(&id, Some(key == "right")),
             "f2" => self.rename_key(),
@@ -674,19 +922,22 @@ impl Workspace {
             return false;
         };
         // The split's child closes as a pane does.
-        let Some((mi, _, _)) = live.iter().find(|(_, id, _)| *id == active) else {
+        let Some((key, _)) = live.iter().find(|(_, id)| *id == active) else {
             return false;
         };
         let g = &self.hosts.skippers.groups.list[gi];
-        let (id, pin) = (g.id.clone(), (g.host.clone(), g.members[*mi].0.clone()));
+        let Some((scope, _)) = g.members.iter().find(|m| scope_key(&m.0) == *key) else {
+            return false;
+        };
+        let (id, pin) = (g.id.clone(), (g.host.clone(), scope.clone()));
         self.skipper_group_op(id, Op::Remove(pin));
         true
     }
 
-    /// The group on screen and its live members: the member's index, its
-    /// session and its share. Only the shown Host's sessions count, so a key
+    /// The group on screen and its live members: scope key and
+    /// current session. Only the shown Host's sessions count, so a key
     /// never goes to a session of another Host.
-    fn shown_skipper_group(&self) -> Option<(usize, Vec<(usize, String, f32)>)> {
+    fn shown_skipper_group(&self) -> Option<(usize, Vec<(String, String)>)> {
         if self.group.is_some() || self.hosts.background {
             return None;
         }
@@ -699,16 +950,15 @@ impl Workspace {
             if g.host != *host {
                 continue;
             }
-            let live: Vec<(usize, String, f32)> = g
+            let live: Vec<(String, String)> = g
                 .members
                 .iter()
-                .enumerate()
-                .filter_map(|(mi, (scope, weight))| {
+                .filter_map(|(scope, _)| {
                     let i = self.pin_session(&(host.clone(), scope.clone()))?;
-                    Some((mi, self.screens[i].info.id.clone(), *weight))
+                    Some((scope_key(scope), self.screens[i].info.id.clone()))
                 })
                 .collect();
-            let has = |id: &str| live.iter().any(|(_, s, _)| s == id);
+            let has = |id: &str| live.iter().any(|(_, s)| s == id);
             if live.len() >= 2 && (has(active) || view.is_some_and(has)) {
                 return Some((gi, live));
             }
@@ -718,132 +968,104 @@ impl Workspace {
 
     pub(crate) fn skipper_regions(&self) -> Option<RegionDrag> {
         let (gi, live) = self.shown_skipper_group()?;
-        Some(RegionDrag {
+        let mut drag = RegionDrag {
             group: self.hosts.skippers.groups.list[gi].clone(),
             live,
             active: self.active.clone()?,
             split: self.ledger_split(),
-        })
+        };
+        if self.divider.is_some()
+            && let Some(resize) = &self.hosts.skippers.groups.resize
+            && resize.start == drag
+        {
+            drag.group.layout = resize.preview.clone();
+        }
+        Some(drag)
     }
 
-    /// Only order changes. Keep each scope and share together, and leave
-    /// the focused session, its Ledger and its saved split alone.
-    pub(crate) fn reorder_regions(&mut self, drag: &RegionDrag, from: usize, to: usize, swap: bool) {
+    /// Check the stored layout under the lock. Keep unrelated edits from
+    /// other windows, including pin, fold and name changes.
+    pub(crate) fn save_regions(&mut self, drag: &RegionDrag, layout: Layout) {
         self.edit_skipper_groups(|list| {
-            // Check the stored row under the lock. A second window may
-            // have moved a member since the preview.
-            let Some(g) = find(list, &drag.group.id) else { return };
-            if g.host != drag.group.host || g.members != drag.group.members {
+            let Some(g) = find(list, &drag.group.id) else {
                 return;
-            }
-            if swap {
-                g.members.swap(from, to);
-            } else {
-                let member = g.members.remove(from);
-                g.members.insert(to, member);
+            };
+            if g.host == drag.group.host
+                && g.members == drag.group.members
+                && g.layout == drag.group.layout
+            {
+                g.set_layout(layout);
             }
         });
     }
 
-    /// The group as a row of regions. The Skipper with the Ledger shows its
-    /// child split in its own region.
     pub fn skipper_group_layout(&self) -> Option<Layout> {
-        let (_, live) = self.shown_skipper_group()?;
-        Self::region_layout(live, self.ledger_view(), self.ledger_split())
-    }
-
-    fn region_layout(
-        live: Vec<(usize, String, f32)>,
-        view: Option<&str>,
-        split: Option<Layout>,
-    ) -> Option<Layout> {
-        let mut nodes: Vec<(Layout, f32)> = live
-            .into_iter()
-            .map(|(_, id, weight)| {
-                let node = match &split {
-                    Some(split) if view == Some(id.as_str()) => split.clone(),
-                    _ => Layout::Pane { session: id },
-                };
-                (node, weight.max(0.01))
-            })
-            .collect();
-        let (mut out, mut sum) = nodes.pop()?;
-        while let Some((node, weight)) = nodes.pop() {
-            sum += weight;
-            out = Layout::Split {
-                dir: SplitDir::Row,
-                ratio: (weight / sum).into(),
-                a: Box::new(node),
-                b: Box::new(out),
-            };
+        let drag = self.skipper_regions()?;
+        let mut regions = drag.regions()?;
+        if let (Some(owner), Some(split)) = (self.ledger_view(), drag.split) {
+            drag::replace(&mut regions, owner, split);
         }
-        Some(out)
+        Some(regions)
     }
 
     pub fn skipper_group_ids(&self) -> Option<Vec<String>> {
         Some(self.skipper_group_layout()?.sessions())
     }
 
-    /// A divider drag in a group. A divider between regions moves their
-    /// shares. A divider in a region belongs to that Skipper's split.
-    pub fn skipper_group_divider(&mut self, path: &str, at: Bounds<Pixels>, to: Point<Pixels>) -> bool {
-        let Some((gi, live)) = self.shown_skipper_group() else {
-            return false;
-        };
-        let k = path.chars().take_while(|c| *c == 'b').count();
-        if k == path.len() && k + 1 < live.len() {
-            let part: f32 = ((to.x - at.origin.x) / at.size.width).clamp(0.1, 0.9);
-            let rest: f32 = live[k..].iter().map(|(_, _, w)| *w).sum();
-            let tail: f32 = live[k + 1..].iter().map(|(_, _, w)| *w).sum();
-            let scale = if tail > 0. { rest * (1. - part) / tail } else { 1. };
-            let members = &mut self.hosts.skippers.groups.list[gi].members;
-            for (n, (mi, _, weight)) in live.iter().enumerate().skip(k) {
-                members[*mi].1 = if n == k { rest * part } else { weight * scale };
-            }
+    /// Use the outer tree before substituting the child split. Its entire
+    /// rectangle belongs to the owner, including the child dock.
+    pub fn skipper_group_region(&self, at: Bounds<Pixels>) -> Option<(String, Bounds<Pixels>)> {
+        let regions = self.skipper_regions()?.regions()?;
+        drag::region_bounds(&regions, self.ledger_view()?, at)
+    }
+
+    pub(crate) fn begin_region_resize(&mut self, path: &str) {
+        self.hosts.skippers.groups.resize = self.skipper_regions().map(|start| Resize {
+            divider: start.divider(path),
+            preview: start.saved().clone(),
+            start,
+        });
+    }
+
+    pub fn skipper_group_divider(&mut self, at: Bounds<Pixels>, to: Point<Pixels>) -> bool {
+        if let Some(Resize {
+            divider: Divider::Group(path),
+            preview,
+            ..
+        }) = &mut self.hosts.skippers.groups.resize
+        {
+            crate::view::resize_split(preview, path, at, to);
             return true;
         }
-        let view = self.ledger_view().map(str::to_owned);
-        if let Some(j) = live.iter().position(|(_, id, _)| Some(id) == view.as_ref()) {
-            let mut prefix = "b".repeat(j);
-            if j + 1 < live.len() {
-                prefix.push('a');
-            }
-            if let Some(inner) = path.strip_prefix(prefix.as_str()) {
-                self.ledger_drag_divider(inner, at, to);
-            }
+        let Some(resize) = &self.hosts.skippers.groups.resize else {
+            return false;
+        };
+        let start = &resize.start;
+        if let Divider::Child(owner, inner) = &resize.divider
+            && let Some((gi, live)) = self.shown_skipper_group()
+            && self.hosts.skippers.groups.list[gi] == start.group
+            && live == start.live
+            && self.active.as_ref() == Some(&start.active)
+            && self.ledger_view().and_then(|id| start.member(id)) == Some(owner.as_str())
+            && self.ledger_split().map(|s| s.sessions())
+                == start.split.as_ref().map(Layout::sessions)
+        {
+            let inner = inner.clone();
+            self.ledger_drag_divider(&inner, at, to);
         }
         true
     }
 
-    /// The divider drag ended: the group keeps its shares.
-    pub fn skipper_group_drop(&mut self) {
-        let Some((gi, _)) = self.shown_skipper_group() else {
-            return;
+    pub fn skipper_group_drop(&mut self) -> bool {
+        let Some(resize) = self.hosts.skippers.groups.resize.take() else {
+            return false;
         };
-        let now = self.hosts.skippers.groups.list[gi].clone();
-        self.edit_skipper_groups(|list| {
-            if let Some(g) = find(list, &now.id) {
-                for (scope, weight) in &mut g.members {
-                    if let Some(m) = now.members.iter().find(|m| m.0 == *scope) {
-                        *weight = m.1;
-                    }
-                }
-            }
-        });
-    }
-
-    /// The region of the Skipper with the Ledger: the path of its node in the
-    /// group's layout, and its width of `w`. Its child dock sits there.
-    pub fn skipper_group_region(&self, w: f32) -> Option<(String, f32)> {
-        let (_, live) = self.shown_skipper_group()?;
-        let view = self.ledger_view()?;
-        let j = live.iter().position(|(_, id, _)| id == view)?;
-        let sum: f32 = live.iter().map(|(_, _, weight)| weight.max(0.01)).sum();
-        let mut path = "b".repeat(j);
-        if j + 1 < live.len() {
-            path.push('a');
+        if resize.preview != resize.start.group.layout
+            && self.skipper_regions().as_ref() == Some(&resize.start)
+        {
+            self.save_regions(&resize.start, resize.preview);
         }
-        Some((path, w * live[j].2.max(0.01) / sum))
+        true
     }
 
     fn arm_group_head(&mut self, id: &str, y: Pixels) {
@@ -1049,11 +1271,6 @@ impl Workspace {
             .filter(|(id, _)| *id == g.id)
             .map(|(_, after)| *after);
         let index = groups.list.iter().position(|group| group.id == g.id).unwrap_or_default();
-        // Include stopped members, with the same weights used for the pane split.
-        let members = g.members.iter().enumerate()
-            .map(|(i, (_, weight))| (i, String::new(), *weight))
-            .collect();
-        let layout = Self::region_layout(members, None, None);
         let row = div()
             .id(SharedString::from(format!("skg:{}", g.id)))
             .when(focused, |d| self.row_a11y(d, &key, g.name.clone(), Some(open)))
@@ -1081,9 +1298,7 @@ impl Workspace {
                     this.arm_group_head(&arm, e.position.y);
                 }),
             );
-        row.when_some(layout, |d, layout| {
-            d.child(crate::tree::layout_glyph(&layout, t.group_ink_at(index), 14., 11.))
-        })
+        row.child(crate::tree::layout_glyph(&g.layout, t.group_ink_at(index), 14., 11.))
         .child(self.group_label(&Renaming::SkipperGroup(g.id.clone()), &g.name, current, window, cx))
         .when(waiting, |d| {
             d.child(

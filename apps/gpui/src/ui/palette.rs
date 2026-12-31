@@ -304,7 +304,7 @@ impl Workspace {
                 "Paste",
                 Some("v"),
                 Act::Key("v"),
-                can_edit,
+                can_edit && !self.skipper_row_blocks_paste(),
             ),
             cmd(
                 "Edit",
@@ -527,7 +527,8 @@ impl Workspace {
                 },
                 Some("e"),
                 Act::Key("e"),
-                self.focus_mode || shown && (session_row || row.starts_with("group:")),
+                self.focus_mode
+                    || shown && (session_row || row.starts_with("group:") || self.skipper_head_shown()),
             ),
             cmd(
                 "View",
