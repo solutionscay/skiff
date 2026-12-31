@@ -791,7 +791,6 @@ export const en = {
   "status.childrenWaiting#one": "{count} subtask waits",
   "status.childrenWaiting#other": "{count} subtasks wait",
   "watchInput.ready": "Ready",
-  "watchInput.typing": "Typing",
   "watchInput.draft": "Draft",
   "watchInput.clear": "The pane can receive watcher messages.",
   "watchInput.recent": "The watcher waits for 5 seconds after your last input.",

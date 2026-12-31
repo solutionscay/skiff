@@ -785,18 +785,13 @@ impl Workspace {
         if !self.has_own_row(s) || s.retiring || self.hosts.down || self.connection.hung {
             return marks.into_any_element();
         }
-        // Recent keys can also leave a draft. Show the activity first, but
-        // explain the actual delivery check even while the person types.
-        let recent = s.recent_person_input == Some(true);
-        let hold = watch::hold(s, recent);
-        let label = if recent {
-            Some("watchInput.typing")
-        } else if s.draft {
+        // The label describes the input. The tooltip explains delivery holds.
+        let label = if s.draft {
             Some("watchInput.draft")
         } else {
-            (hold.is_none() && s.recent_person_input == Some(false)).then_some("watchInput.ready")
+            s.recent_person_input.map(|_| "watchInput.ready")
         };
-        let reason = match hold {
+        let reason = match watch::hold(s, s.recent_person_input == Some(true)) {
             Some(Hold::Working) => "watchInput.working",
             Some(Hold::Waiting) => {
                 let approval = s.waiting_cause.as_deref() == Some("prompt")

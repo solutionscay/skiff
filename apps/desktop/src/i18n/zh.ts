@@ -724,7 +724,6 @@ export const zh = {
   "status.children#other": "{count} 个子任务",
   "status.childrenWaiting#other": "{count} 个子任务在等待",
   "watchInput.ready": "就绪",
-  "watchInput.typing": "正在输入",
   "watchInput.draft": "草稿",
   "watchInput.clear": "此窗格可接收监视器消息。",
   "watchInput.recent": "监视器会在你最后一次输入后等待 5 秒。",

@@ -758,7 +758,6 @@ export const es = {
   "status.childrenWaiting#one": "{count} subtarea espera",
   "status.childrenWaiting#other": "{count} subtareas esperan",
   "watchInput.ready": "Listo",
-  "watchInput.typing": "Escribiendo",
   "watchInput.draft": "Borrador",
   "watchInput.clear": "El panel puede recibir mensajes del vigilante.",
   "watchInput.recent": "El vigilante espera 5 segundos después de tu última entrada.",
