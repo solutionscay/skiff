@@ -913,6 +913,61 @@ async fn agent_step(socket: &Path, db: &mut Connection, file: &Path, s: &Schedul
 mod tests {
     use super::*;
 
+    #[test]
+    fn schedule_reads_across_upgrade() -> Result<()> {
+        use skiff_client::ledger::open_read;
+
+        let dir = std::env::temp_dir().join(format!("skiff-schedule-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir)?;
+        let file = dir.join("ledger.db");
+        let db = Connection::open(&file)?;
+        db.execute_batch(super::super::schema::TASKS)?;
+        // Version 16 ended at last_skip_at.
+        let (base, _) = sched::SCHEDULES.split_once(",\n  continuous").unwrap();
+        db.execute_batch(&format!("{base});
+            PRAGMA user_version = 16;
+            INSERT INTO schedules (uid,name,cron,command,created_at)
+                VALUES ('s1','nightly','@daily','true',{NOW});
+            INSERT INTO tasks (uid,task,sent_at,state,updated_at,schedule)
+                VALUES ('r1','nightly',{NOW},'pending',{NOW},'s1');"))?;
+        drop(db);
+
+        let db = open_read(&file)?;
+        let list = sched::summaries(&db, &dir, Some(&[]), 20)?;
+        assert_eq!(list.len(), 1);
+        let old = find(&db, "nightly")?;
+        assert_eq!(list[0].schedule, old);
+        assert_eq!(find(&db, "s1")?, old);
+        assert!(!old.continuous && !old.bounded());
+        assert_eq!(old.run_count, 1);
+        assert!(list[0].open);
+        assert_eq!(list[0].last, Some(sched::PENDING));
+        assert_eq!(db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?, 16);
+        drop(db);
+
+        let db = open_at(&file)?;
+        assert_eq!(find(&db, "s1")?, old);
+        db.execute_batch("UPDATE schedules SET continuous=1, max_runs=4, run_count=3, phase='verify';
+            PRAGMA user_version = 16;")?;
+        drop(db);
+        let db = open_read(&file)?;
+        let current = find(&db, "nightly")?;
+        assert!(current.continuous);
+        assert_eq!((current.max_runs, current.run_count), (Some(4), 3));
+        let list = sched::summaries(&db, &dir, Some(&[]), 20)?;
+        assert_eq!(list[0].schedule, current);
+        assert_eq!(list[0].last, Some(sched::RUNNING));
+        drop(db);
+
+        let db = Connection::open(&file)?;
+        db.execute_batch("ALTER TABLE schedules DROP COLUMN continuous")?;
+        assert!(sched::list(&db).is_err());
+        assert!(sched::get(&db, "s1").is_err());
+        drop(db);
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
     /// A schedule has one open run at most: a run that is sent or pending
     /// blocks the next, and a done one does not.
     #[test]

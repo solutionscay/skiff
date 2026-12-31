@@ -91,7 +91,29 @@ pub struct Schedule {
     pub last_skip_at: Option<String>,
 }
 
-const COLUMNS: &str = "id, uid, name, cron, command, timeout, gate, target, project, type, pane, owner, paused_at, created_at, next_at, skipped, last_skip_at, continuous, max_runs, goal_check, run_count, stop_reason, last_check";
+const COLUMNS: &str = "id, uid, name, cron, command, timeout, gate, target, project, type, pane, owner, paused_at, created_at, next_at, skipped, last_skip_at";
+
+/// The CLI adds the rules and checkpoints together. Check the columns, since
+/// an older CLI can stamp a lower user_version on a current ledger.
+fn has_rules(db: &Connection) -> Result<bool> {
+    let n: i64 = db.query_row("SELECT count(*) FROM pragma_table_info('schedules')
+        WHERE name IN ('continuous','max_runs','goal_check','run_count','stop_reason','last_check',
+                       'failures','active_run','phase','worker','turn_seq')", [], |r| r.get(0))?;
+    match n {
+        0 => Ok(false),
+        11 => Ok(true),
+        _ => bail!("incomplete schedule rule columns in the ledger"),
+    }
+}
+
+/// Until the CLI opens the ledger, count retained runs just as its migration does.
+fn rule_columns(db: &Connection) -> Result<&'static str> {
+    Ok(if has_rules(db)? {
+        "continuous, max_runs, goal_check, run_count, stop_reason, last_check"
+    } else {
+        "0, NULL, NULL, (SELECT count(*) FROM tasks WHERE schedule = schedules.uid), NULL, NULL"
+    })
+}
 
 fn map(r: &rusqlite::Row) -> rusqlite::Result<Schedule> {
     Ok(Schedule {
@@ -199,7 +221,7 @@ pub fn list(db: &Connection) -> Result<Vec<Schedule>> {
     if !has_table(db)? {
         return Ok(Vec::new());
     }
-    let mut st = db.prepare(&format!("SELECT {COLUMNS} FROM schedules ORDER BY name"))?;
+    let mut st = db.prepare(&format!("SELECT {COLUMNS}, {} FROM schedules ORDER BY name", rule_columns(db)?))?;
     let out = st.query_map([], map)?.collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(out)
 }
@@ -209,7 +231,39 @@ pub fn get(db: &Connection, name: &str) -> Result<Option<Schedule>> {
     if !has_table(db)? {
         return Ok(None);
     }
-    Ok(db.query_row(&format!("SELECT {COLUMNS} FROM schedules WHERE name = ?1 OR uid = ?1"), [name], map).optional()?)
+    Ok(db.query_row(&format!("SELECT {COLUMNS}, {} FROM schedules WHERE name = ?1 OR uid = ?1", rule_columns(db)?), [name], map).optional()?)
+}
+
+/// schedules@2 covers ordinary cron edits. Only the CLI that receives the
+/// write can confirm rule support. Its help exits before opening the ledger.
+pub fn check_cli(cli: &Path, args: &[String]) -> Result<()> {
+    let Some(action) = args.first() else { return Ok(()) };
+    let flags = ["--continuous", "--max-runs", "--goal-check"];
+    let changes_rules = args.iter().any(|a| flags.contains(&a.split_once('=').map_or(a.as_str(), |(key, _)| key)));
+    if !changes_rules {
+        if !matches!(action.as_str(), "edit" | "resume" | "run-now") {
+            return Ok(());
+        }
+        // An ordinary rename or manual start can also affect a bounded schedule.
+        let name = args.get(1).context("missing schedule name")?;
+        let db = crate::ledger::open_read(&crate::ledger::path()?)?;
+        let s = get(&db, name)?.with_context(|| format!("no schedule named {name}"))?;
+        if !s.continuous && !s.bounded() {
+            return Ok(());
+        }
+    }
+    let out = std::process::Command::new(cli)
+        .args(["schedule", "edit", "--help"])
+        .env_remove("SKIFF_SESSION")
+        .output().context("cannot check skiff schedule options")?;
+    if !out.status.success() {
+        bail!("cannot check skiff schedule options ({}): {}", out.status, String::from_utf8_lossy(&out.stderr).trim());
+    }
+    let help = String::from_utf8(out.stdout)?;
+    if !flags.iter().all(|flag| help.split_whitespace().any(|word| word == *flag)) {
+        bail!("Update the skiff CLI on this Host to use run limits, goal checks or continuous runs.");
+    }
+    Ok(())
 }
 
 /// The runs of schedule `uid`, newest first, at most `limit`, each with the
@@ -376,13 +430,18 @@ pub fn summaries(db: &Connection, dir: &Path, all: Option<&[SessionInfo]>, keep:
 
 pub fn summary(db: &Connection, dir: &Path, s: Schedule, all: Option<&[SessionInfo]>, keep: i64) -> Result<Summary> {
     let w = When::from_cron(&s.cron);
-    let (active, before, verifying): (Option<String>, Option<i64>, bool) = db.query_row(
-        "SELECT active_run, turn_seq, coalesce(phase IN ('verify','checking'),0) FROM schedules WHERE uid=?1", [&s.uid],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    let rules = has_rules(db)?;
+    let (active, before, verifying): (Option<String>, Option<i64>, bool) = if rules {
+        db.query_row(
+            "SELECT active_run, turn_seq, coalesce(phase IN ('verify','checking'),0) FROM schedules WHERE uid=?1", [&s.uid],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+    } else {
+        (None, None, false)
+    };
     let runs: Vec<RunView> = runs(db, &s.uid, keep.max(1))?
         .into_iter()
         .map(|(row, kids)| {
-            let status = if active.as_ref() == Some(&row.uid) {
+            let status = if !rules || active.as_ref() == Some(&row.uid) {
                 if verifying || (s.goal_check.is_some() && row.state == "done") {
                     RUNNING
                 } else {

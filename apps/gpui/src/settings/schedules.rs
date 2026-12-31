@@ -400,7 +400,7 @@ async fn read_host(c: &HostConnection, projects: Vec<String>) -> Read {
 /// Every schedule, as `schedule_list` of skiff-host reads them from the ledger.
 pub(crate) fn read_list(all: &[SessionInfo]) -> Result<Vec<Summary>, String> {
     let file = ledger::path().map_err(|e| format!("{e:#}"))?;
-    if !file.exists() {
+    if !file.try_exists().map_err(|e| e.to_string())? {
         return Ok(Vec::new());
     }
     let db = ledger::open_read(&file).map_err(|e| format!("{e:#}"))?;
@@ -458,6 +458,7 @@ fn call(socket: &str, args: &[String]) -> Result<(), String> {
     else {
         return Err(i18n::tr("gpui.cliMissing").to_owned());
     };
+    schedule::check_cli(&skiff, args).map_err(|e| format!("{e:#}"))?;
     let out = std::process::Command::new(skiff)
         .arg("--socket")
         .arg(socket)
@@ -545,14 +546,14 @@ fn target_faults(
     out
 }
 
-/// `runFault`: why a run of the schedule cannot start its fresh pane, from the lists as they are now.
-fn run_fault(uid: &str, all: &[SessionInfo], no_folder: &[String]) -> Option<String> {
-    let s = read_list(all)
-        .ok()?
+/// Check the current target before starting a fresh pane.
+fn check_run(uid: &str, all: &[SessionInfo], no_folder: &[String]) -> Result<(), String> {
+    let s = read_list(all)?
         .into_iter()
-        .find(|s| s.schedule.uid == uid)?;
+        .find(|s| s.schedule.uid == uid)
+        .ok_or_else(|| tr("gpui.scheduleFailed").to_owned())?;
     if s.schedule.target.as_deref() != Some("type") {
-        return None;
+        return Ok(());
     }
     let (types, projects, _) = read_lists();
     let agents = skiff_core::project::agents();
@@ -570,7 +571,11 @@ fn run_fault(uid: &str, all: &[SessionInfo], no_folder: &[String]) -> Option<Str
     .into_iter()
     .map(|f| f.0)
     .collect();
-    (!texts.is_empty()).then(|| texts.join(" "))
+    if texts.is_empty() {
+        Ok(())
+    } else {
+        Err(texts.join(" "))
+    }
 }
 
 // ---- Words and times ----
@@ -1176,10 +1181,8 @@ impl Workspace {
                     .block_on(data::schedule_call(&c, args))
                     .map_err(|e| e.to_string()),
                 Source::Local(socket) => {
-                    if let Some(uid) = check
-                        && let Some(fault) = run_fault(&uid, &all, &no_folder)
-                    {
-                        return Err(fault);
+                    if let Some(uid) = check {
+                        check_run(&uid, &all, &no_folder)?;
                     }
                     call(&socket, &args)
                 }

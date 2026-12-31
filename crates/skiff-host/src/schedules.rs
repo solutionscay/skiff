@@ -19,7 +19,7 @@ const CALLS: [&str; 6] = ["add", "edit", "rm", "pause", "resume", "run-now"];
 
 pub(super) fn schedule_list(all: Option<&[SessionInfo]>) -> Result<Vec<HostSchedule>, Error> {
     let file = skiff_client::ledger::path().map_err(failed)?;
-    if !file.exists() {
+    if !file.try_exists().map_err(failed)? {
         return Ok(Vec::new());
     }
     let db = skiff_client::ledger::open_read(&file).map_err(ledger_unread)?;
@@ -108,7 +108,9 @@ pub(super) fn schedule_call(args: &[String]) -> Result<(), Error> {
     if args.iter().any(|a| a == "--socket" || a.starts_with("--socket=")) {
         return Err(Error::Invalid { message: "the Host selects the schedule socket".into() });
     }
-    let out = std::process::Command::new(cli())
+    let cli = cli();
+    sched::check_cli(&cli, args).map_err(failed)?;
+    let out = std::process::Command::new(cli)
         .arg("--socket")
         .arg(skiff_core::state::socket())
         .arg("schedule")
