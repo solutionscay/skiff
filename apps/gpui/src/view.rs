@@ -1062,7 +1062,8 @@ impl Workspace {
         let group_picked = self
             .current
             .as_deref()
-            .is_some_and(|c| c.starts_with("group:"));
+            .is_some_and(|c| c.starts_with("group:"))
+            || self.keys == Keys::Tree && self.current_skipper_group().is_some();
         // The pane drops its line while the Ledger or child grid has the keys.
         let line = if active && !group_picked && !matches!(self.keys, Keys::Ledger | Keys::Children) {
             Some(pc)

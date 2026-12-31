@@ -422,7 +422,7 @@ impl Groups {
         self.picks.len() >= 2 && self.picks.iter().all(|p| p.0 == self.picks[0].0)
     }
 
-    fn clear_picks(&mut self) {
+    pub(crate) fn clear_picks(&mut self) {
         self.picks.clear();
         self.anchor = None;
     }
@@ -699,6 +699,71 @@ impl Workspace {
         self.current.as_deref()?.strip_prefix(ROW)
     }
 
+    /// Resolve a row through the shown Host. Session IDs alone do not
+    /// identify a Skipper across Hosts or after a restart.
+    pub(crate) fn skipper_member_group(&self, session: &str) -> Option<&Group> {
+        let i = self.find(session)?;
+        let scope = if self.admiral() == Some(i) {
+            None
+        } else {
+            Some(Self::skipper_scope(&self.screens[i].info)?.to_owned())
+        };
+        let pin = (self.hosts.shown.clone(), scope);
+        if self.pin_session(&pin) != Some(i) {
+            return None;
+        }
+        self.hosts.skippers.groups.of(&pin)
+    }
+
+    /// A split child has no Skippers row. Its owner is the list stop.
+    pub(crate) fn active_skipper_owner(&self) -> Option<&str> {
+        let active = self.active.as_deref()?;
+        if self.ledger_split_child().as_deref() == Some(active) {
+            self.ledger_view()
+        } else {
+            Some(active)
+        }
+    }
+
+    pub(crate) fn skipper_head_shown(&self) -> bool {
+        self.group.is_none()
+            && self.current_skipper_group().is_some_and(|head| {
+                self.active_skipper_owner()
+                    .and_then(|id| self.skipper_member_group(id))
+                    .is_some_and(|g| g.id == head)
+            })
+    }
+
+    /// Keyboard navigation has already selected the Host by route. Never
+    /// switch Hosts again for a stale head. A head without live members
+    /// keeps the keys so Enter cannot reach the previously shown pane.
+    pub(crate) fn land_skipper_group(&mut self, id: &str, enter: bool) {
+        if self.hosts.down
+            || self.hosts.background
+            || !self
+                .hosts
+                .skippers
+                .groups
+                .list
+                .iter()
+                .any(|g| g.id == id && g.host == self.hosts.shown)
+        {
+            return;
+        }
+        self.close_preview();
+        self.current = Some(format!("{ROW}{id}"));
+        self.keys = Keys::Tree;
+        if !self.skipper_head_shown() {
+            self.show_skipper_group(id);
+        }
+        if enter
+            && self.skipper_head_shown()
+            && let Some(active) = self.active.clone()
+        {
+            self.focus_pane_key(&active);
+        }
+    }
+
     /// The keys of the Skippers list that groups use. True: the key is used.
     pub fn skipper_group_key(&mut self, key: &str, plain: bool) -> bool {
         if !self.skippers_view || !plain {
@@ -717,7 +782,7 @@ impl Workspace {
             return false;
         };
         match key {
-            "enter" => self.show_skipper_group(&id),
+            "enter" => self.land_skipper_group(&id, true),
             "space" => self.fold_skipper_group(&id, None),
             "left" | "right" => self.fold_skipper_group(&id, Some(key == "right")),
             "f2" => self.rename_key(),
