@@ -2496,7 +2496,11 @@ impl Workspace {
                 ),
                 (None, None) => {}
             }
+        }
 
+        // When it runs comes before the task: a long task is the last field.
+        body.extend(self.schedule_rules(f, s, window, cx));
+        if agent_step {
             body.push(self.schedule_label(tr("schedules.task")));
             // Never an empty field in place of a task that was not read: a save would replace it.
             if f.saved_text.is_some() || f.text_typed {
@@ -2552,10 +2556,6 @@ impl Workspace {
             }
         }
 
-        body.extend(self.schedule_rules(f, s, window, cx));
-        if !self.mission.open {
-            body.push(self.schedule_footer(f, cx));
-        }
         div()
             .w_full()
             .when(!self.mission.open, |d| d.max_w(px(720.)))

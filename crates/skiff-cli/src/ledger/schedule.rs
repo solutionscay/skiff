@@ -105,15 +105,20 @@ pub async fn run(socket: &Path, cmd: ScheduleCmd, person: bool) -> Result<i32> {
             if stage.as_deref() == Some("settle") && s.goal_check.is_none() {
                 execution::settle(&tx, &s, all.as_deref(), true)?;
             }
-            if phase(&tx, &s)?.is_some() {
-                bail!("schedule {} has an open run. Edit it after the run ends", s.name);
+            // A schedule has one open run at most, so an edit never meets a
+            // second run. The open run keeps the rules it started with. A
+            // goal check that the edit removes is not run for it.
+            let open = phase(&tx, &s)?;
+            if open.as_deref() == Some("verify") && d.goal_check.is_none() {
+                tx.execute("UPDATE schedules SET phase = 'settle' WHERE id = ?1", [s.id])?;
             }
             tx.execute(
                 "UPDATE schedules SET name = ?2, cron = ?3, command = ?4, timeout = ?5, gate = ?6, target = ?7, project = ?8, type = ?9, pane = ?10, owner = ?11, next_at = ?12,
                  continuous = ?13, max_runs = ?14, goal_check = ?15, last_check = CASE WHEN ?16 THEN NULL ELSE last_check END WHERE id = ?1",
                 params![s.id, d.name, d.cron, d.command, d.timeout, d.gate, d.target, d.project, d.task_type, d.pane, d.owner, next, d.continuous, d.max_runs, d.goal_check, changed],
             )?;
-            if d.max_runs.is_some_and(|n| n <= s.run_count) {
+            // With a run open, the limit stops the schedule when that run ends.
+            if open.is_none() && d.max_runs.is_some_and(|n| n <= s.run_count) {
                 stop(&tx, &s, "limit")?;
             }
             // --text writes the file. Without it, the file stays as the person wrote it.
@@ -985,6 +990,13 @@ mod tests {
         let run = start_run(&tx, &file, &s).unwrap();
         tx.commit().unwrap();
         assert!(open(&db), "a sent run is open");
+        // The gate an edit during a run relies on: an edited schedule gets no second run.
+        db.execute("UPDATE schedules SET cron = '*/5 * * * *', max_runs = 9 WHERE uid = 's1'", []).unwrap();
+        let edited = find(&db, "s1").unwrap();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
+        assert!(matches!(advance(&tx, &file, &edited, Some(&[]), true).unwrap(), Action::Hold));
+        assert!(start_run(&tx, &file, &edited).is_err(), "a second run started");
+        drop(tx);
         db.execute("UPDATE tasks SET state = 'pending' WHERE uid = ?1", [&run]).unwrap();
         assert!(open(&db), "a pending run is open");
         let r = one(&db, &run).unwrap();

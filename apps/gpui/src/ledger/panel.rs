@@ -1058,6 +1058,10 @@ impl Workspace {
                 }
             }
         }
+        // After the fields in the tab order, and outside their scroll.
+        let footer = (self.ledger.tab == Tab::Schedules)
+            .then(|| self.ledger_schedule_footer(cx))
+            .flatten();
         let list_label = match self.ledger.tab {
             Tab::Tasks => i18n::tr("ledger.tabTasks"),
             Tab::Schedules => i18n::tr("ledger.tabSchedules"),
@@ -1173,6 +1177,7 @@ impl Workspace {
                         )
                         .child(self.overlay_scrollbar(&self.ledger.scroll)),
                 )
+                .children(footer)
                 .when(self.keys == Keys::Ledger, |d| {
                     d.child(
                         div()

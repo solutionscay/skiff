@@ -432,6 +432,13 @@ impl Workspace {
         parts.join(" · ")
     }
 
+    /// The Ledger page's footer. It is outside the scroll of the fields,
+    /// and after them in the tab order.
+    pub(crate) fn ledger_schedule_footer(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let f = self.ledger.editor.form.as_ref()?;
+        Some(self.schedule_footer(f, cx))
+    }
+
     pub(super) fn schedule_footer(&self, f: &Form, cx: &Context<Self>) -> AnyElement {
         let delete = f.uid.clone().map(|uid| {
             self.schedule_btn(
@@ -467,7 +474,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .when(!self.mission.open, |d| d.mt(px(8.)).py(px(10.)))
+            .when(!self.mission.open, |d| d.px(px(16.)).py(px(10.)))
             .border_t_1()
             .border_color(rgb(self.tokens.rule))
             .when(self.mission.open, |d| d.px(px(16.)).pb(px(8.)));
