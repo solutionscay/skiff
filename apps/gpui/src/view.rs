@@ -2,7 +2,11 @@
 //! `styles/shell*.css`, `styles/terminal.css` and `styles/menus.css` draw them.
 use crate::i18n;
 use alacritty_terminal::selection::{Selection, SelectionType};
-use gpui::{base::Button, prelude::*, *};
+use gpui::{
+    base::{Button, Progress, ProgressIndicator, ProgressTrack},
+    prelude::*,
+    *,
+};
 use skiff_core::{
     group::{Layout, SplitDir},
     session::SessionState,
@@ -21,6 +25,33 @@ pub(crate) struct CopyNotice {
 }
 
 impl Workspace {
+    pub(crate) fn progress_bar(
+        &self,
+        id: &'static str,
+        label: String,
+        percent: f32,
+        ink: u32,
+    ) -> Progress {
+        let percent = percent.clamp(0., 100.);
+        Progress::new(id)
+            .accessibility_label(label)
+            .value(percent)
+            .w_full()
+            .h(px(2.))
+            .flex_none()
+            .child(
+                ProgressTrack::new()
+                    .size_full()
+                    .bg(rgb(self.tokens.rule))
+                    .child(
+                        ProgressIndicator::new()
+                            .h_full()
+                            .w(relative(percent / 100.))
+                            .bg(rgb(ink)),
+                    ),
+            )
+    }
+
     pub(crate) fn show_copy_notice(&mut self, id: String, cx: &mut Context<Self>) {
         // Replacing the notice cancels its timer. Give a repeated copy a new live node.
         let sequence = self.copy_notice.take().map_or(0, |last| last.sequence + 1);
@@ -878,19 +909,15 @@ impl Workspace {
             // The program's own progress, along the head's lower edge.
             .when_some(progress_of(&s.info), |d, n| {
                 d.relative().child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .bottom_0()
-                        .w_full()
-                        .h(px(2.))
-                        .bg(rgb(t.rule))
-                        .child(
-                            div()
-                                .h_full()
-                                .w(relative(f32::from(n.min(100)) / 100.))
-                                .bg(rgb(t.working)),
-                        ),
+                    self.progress_bar(
+                        "pane-progress",
+                        self.task_title(&s.info),
+                        f32::from(n),
+                        t.working,
+                    )
+                    .absolute()
+                    .left_0()
+                    .bottom_0(),
                 )
             })
             // A double-click zooms the pane: maximize in a split, focus mode alone.

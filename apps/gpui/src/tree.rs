@@ -1,6 +1,8 @@
 //! The side panel's tree, as `workspace/tree.ts` and the tree styles draw it:
 //! section heads, project rows, worktree rows, groups and sessions. Sizes
 //! follow `styles/tree*.css` and `styles/loudness.css` at normal zoom.
+mod group_theme;
+
 use crate::i18n;
 use gpui::{prelude::*, *};
 use skiff_core::{
@@ -993,10 +995,7 @@ impl Workspace {
             ),
             None => g.name.clone(),
         };
-        // `groupColor`: one of six, by the group's place in the list.
-        const GROUP_COLORS: [u32; 6] = [0x9ec1ff, 0xf28fd0, 0x7ee0cb, 0xe0c07e, 0xff9e7a, 0xc3e88d];
-        let at = group.index;
-        let gc = t.ink(GROUP_COLORS[at % GROUP_COLORS.len()]);
+        let gc = t.group_ink(group.index);
         let mut rows = vec![
             div()
                 .id(SharedString::from(key.clone()))
@@ -1047,7 +1046,17 @@ impl Workspace {
                     }
                 })
                 .when(kids, |d| d.child(
-                    div().id("group-fold").px(px(8.)).h_full().flex().items_center()
+                    gpui::base::Button::new("group-fold")
+                        .focusable(false)
+                        .accessibility_label(format!(
+                            "{} {}",
+                            i18n::tr(if open { "gpui.fold" } else { "gpui.unfold" }),
+                            g.name
+                        ))
+                        .aria_expanded(open)
+                        .px(px(8.))
+                        .h_full()
+                        .cursor_pointer()
                         .child(svg().path(icons::path("chevron")).size(px(14.))
                             .text_color(rgb(t.text_dim))
                             .when(!open, |s| s.with_transformation(Transformation::rotate(

@@ -689,6 +689,7 @@ impl Workspace {
                     })),
             );
         }
+        let view = cx.entity();
         let bar = div()
             .flex()
             .items_center()
@@ -698,28 +699,30 @@ impl Workspace {
             .border_color(rgb(t.rule))
             .child(crumbs)
             .child(
-                gpui::base::Button::new("pick-hidden")
+                gpui::base::Toggle::new("pick-hidden")
+                    .pressed(p.hidden)
+                    .accessibility_label(i18n::tr("picker.hiddenTip"))
                     .track_focus(&prompt::stop("pick.hidden", cx))
                     .px(px(12.))
                     .h_full()
-                    .flex()
-                    .items_center()
                     .text_size(px(12.))
                     .cursor_pointer()
-                    .when(p.hidden, |b| b.bg(t.btn_fill()))
+                    .styles(|s| s.pressed(|s| s.bg(t.btn_fill())))
                     .child(i18n::tr("picker.hidden"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let q = this.input_text(FIELD).to_string();
-                        if let Some(p) = this.picker_mut() {
-                            p.hidden = !p.hidden;
-                            if let Some(d) = &p.dir {
-                                let path = d.real.clone();
-                                let light = p.target(&q);
-                                this.pick_dir(path, light, Some(q), cx);
+                    .on_change(move |hidden, _, _, cx| {
+                        view.update(cx, |this, cx| {
+                            let q = this.input_text(FIELD).to_string();
+                            if let Some(p) = this.picker_mut() {
+                                p.hidden = hidden;
+                                if let Some(d) = &p.dir {
+                                    let path = d.real.clone();
+                                    let light = p.target(&q);
+                                    this.pick_dir(path, light, Some(q), cx);
+                                }
                             }
-                        }
-                        cx.notify();
-                    })),
+                            cx.notify();
+                        });
+                    }),
             )
             .child(
                 self.field_box("pick-filter", FIELD)
@@ -759,8 +762,21 @@ impl Workspace {
                     })),
             );
         }
+        let paths = p.paths(q);
+        let active = p.lit;
         let mut rows = div()
             .id("pick-folders")
+            .role(gpui::Role::ListBox)
+            .aria_label(i18n::tr("picker.folders"))
+            .when(active < paths.len(), |d| {
+                // The filter owns focus and is a sibling of the list.
+                d.a11y_synthetic_children(move |builder| {
+                    let list = builder.parent_node();
+                    if let Some(&option) = list.children().get(active) {
+                        list.set_active_descendant(option);
+                    }
+                })
+            })
             .flex_1()
             .min_w_0()
             .flex()
@@ -768,7 +784,6 @@ impl Workspace {
             .overflow_y_scroll()
             .track_scroll(&p.scroll)
             .py(px(6.));
-        let paths = p.paths(q);
         let pc = self.project_color(None);
         if paths.is_empty() && (p.place != "Git repos" || !q.is_empty()) {
             rows = rows.child(div().px(px(16.)).text_color(rgb(t.text_dim)).child(
@@ -802,6 +817,17 @@ impl Workspace {
             rows = rows.child(
                 div()
                     .id(("pick-row", i))
+                    .role(gpui::Role::ListBoxOption)
+                    .aria_selected(i == active)
+                    .when(i == active, |d| d.aria_active_descendant())
+                    .when(window.is_a11y_active(), |d| {
+                        let mut label = path.clone();
+                        if let Some((branch, stamp)) = repo {
+                            let branch = branch.as_deref().unwrap_or(i18n::tr("picker.detached"));
+                            label.push_str(&format!(" {branch} {}", when(stamp)));
+                        }
+                        d.aria_label(label)
+                    })
                     .flex()
                     .flex_none()
                     .items_center()

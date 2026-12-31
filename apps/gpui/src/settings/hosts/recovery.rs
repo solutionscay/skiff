@@ -1,7 +1,7 @@
 //! Check list actions and their confirmations, following appearance/hostFixes.ts.
 use gpui::{
     Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
-    div, px, relative, rgb,
+    div, px, rgb,
 };
 use skiff_client::host::{check::Fix, keys::Fingerprint};
 use skiff_core::VERSION;
@@ -597,14 +597,15 @@ impl Workspace {
                 .min_h_0()
                 .flex()
                 .flex_col()
-                .child(
-                    div().h(px(2.)).flex_none().bg(rgb(t.rule)).child(
-                        div()
-                            .h_full()
-                            .w(relative(step as f32 / steps as f32))
-                            .bg(rgb(if ui.running { t.working } else { t.error })),
+                .child(self.progress_bar(
+                    "host-install-progress",
+                    self.confirm.as_ref().map_or_else(
+                        || self.host_label(Some(&c.id)),
+                        |dialog| dialog.title.clone(),
                     ),
-                )
+                    100. * step as f32 / steps as f32,
+                    if ui.running { t.working } else { t.error },
+                ))
                 .child(
                     div()
                         .relative()

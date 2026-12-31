@@ -376,6 +376,14 @@ impl Workspace {
         }
     }
 
+    fn lit_ledger_row(&self) -> Option<&str> {
+        if self.keys == Keys::Ledger && self.ledger.stop.is_none() {
+            self.ledger.lit.as_deref()
+        } else {
+            None
+        }
+    }
+
     /// One 28px line: the mark, the title, the pane name, the count, the icon.
     /// `ghost`: the row left the list. It shows while it fades out, and takes no press.
     fn ledger_line(
@@ -389,7 +397,7 @@ impl Workspace {
         let route = self.hosts.generation;
         let generation = self.ledger.generation;
         let keys = self.keys == Keys::Ledger && self.ledger.stop.is_none();
-        let lit = !ghost && keys && self.ledger.lit.as_deref() == Some(l.uid.as_str());
+        let lit = !ghost && self.lit_ledger_row() == Some(l.uid.as_str());
         // The child pane on screen: the 2px bar, no tint.
         let shown = l.pane.as_deref().is_some_and(|p| Some(p) == child);
         let click = l
@@ -414,18 +422,24 @@ impl Workspace {
                 if ghost { "lg-ghost" } else { "lg" },
                 l.uid
             )))
+            .when(!ghost, |d| {
+                let name = [l.title.as_str(), &l.label, l.count.as_deref().unwrap_or("")]
+                    .into_iter()
+                    .filter(|word| !word.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                d.role(gpui::Role::ListBoxOption)
+                    .aria_label(name)
+                    .aria_selected(lit)
+                    .when(lit, |d| d.aria_active_descendant())
+            })
             .h(px(28.))
             .flex_none()
             .relative()
             .flex()
             .items_center()
-            .gap(px(8.))
-            .pl(px(indent))
-            .pr(px(16.))
             .text_size(px(13.));
-        let bar = |d: Stateful<Div>, color: u32| {
-            d.border_l_2().border_color(rgb(color)).pl(px(indent - 2.))
-        };
+        let bar = |d: Stateful<Div>, color: u32| d.border_l_2().border_color(rgb(color));
         row = if l.need {
             let fill = if lit || shown && !keys {
                 strong_amber
@@ -446,18 +460,29 @@ impl Workspace {
                 row = row.hover(|s| s.bg(t.hover()));
             }
         }
-        row = row.child(self.ledger_mark(l)).child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_color(rgb(title_color))
-                .when(l.head, |d| d.font_weight(FontWeight::SEMIBOLD))
-                .child(l.title.clone()),
-        );
+        let mut body = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .pl(px(if l.need || lit || shown { indent - 2. } else { indent }))
+            // Leave space for the sibling action over the right edge.
+            .pr(px(if l.icon.is_some() { 16. + 20. + 8. } else { 16. }))
+            .child(self.ledger_mark(l))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(rgb(title_color))
+                    .when(l.head, |d| d.font_weight(FontWeight::SEMIBOLD))
+                    .child(l.title.clone()),
+            );
         if !l.label.is_empty() {
             // The pane name gives way first. A word that says what the row needs stays whole.
-            row = row.child(
+            body = body.child(
                 div()
                     .when(l.need, |d| d.flex_none())
                     .when(!l.need, |d| d.min_w(px(28.)).max_w(px(140.)))
@@ -477,7 +502,7 @@ impl Workspace {
             );
         }
         if let Some(count) = &l.count {
-            row = row.child(
+            body = body.child(
                 div()
                     .flex_none()
                     .min_w(px(20.))
@@ -489,40 +514,65 @@ impl Workspace {
         // A small icon at the right edge, only when it applies. Every row
         // keeps its room, so the pane names line up. A count takes the room
         // of a missing icon.
-        match &l.icon {
-            Some(_) if ghost => row = row.child(div().w(px(20.)).flex_none()),
-            Some(icon) => {
-                let (glyph, tip) = match icon {
-                    Target::Result(_) => ("ledger-result", i18n::tr("ledger.openResult")),
-                    _ => ("ledger-pane", i18n::tr("ledger.openPane")),
-                };
-                let target = icon.clone();
-                let button = self
-                    .icon_btn(
-                        SharedString::from(format!("lg-ico:{}", l.uid)),
-                        glyph,
-                        tip,
-                        9.,
-                        (24., 24.),
-                    )
-                    .w(px(24.))
-                    .h(px(28.))
-                    .ml(px(-4.));
-                row = row.child(self.tip(button, tip).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        cx.stop_propagation();
+        if l.icon.is_none() && l.count.is_none() && self.ledger.tab == Tab::Tasks {
+            body = body.child(div().w(px(20.)).flex_none());
+        }
+        row = if let Some(target) = click {
+            let action = match &target {
+                Target::Result(_) => i18n::tr("ledger.openResult"),
+                _ => i18n::tr("ledger.openPane"),
+            };
+            row.child(
+                Button::new("lg-primary")
+                    .focusable(false)
+                    .accessibility_label(format!("{action} {}", l.title))
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(body)
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         if this.hosts.generation != route || this.ledger.generation != generation {
                             return;
                         }
                         this.ledger_open(target.clone(), cx);
+                        window.focus(&this.focus, cx);
                         cx.notify();
-                    },
-                )));
-            }
-            None if l.count.is_none() && self.ledger.tab == Tab::Tasks => {
-                row = row.child(div().w(px(20.)).flex_none())
-            }
-            None => {}
+                    })),
+            )
+        } else {
+            row.child(body)
+        };
+        if let Some(icon) = &l.icon
+            && !ghost
+        {
+            let (glyph, tip) = match icon {
+                Target::Result(_) => ("ledger-result", i18n::tr("ledger.openResult")),
+                _ => ("ledger-pane", i18n::tr("ledger.openPane")),
+            };
+            let target = icon.clone();
+            let button = self
+                .icon_btn(
+                    SharedString::from(format!("lg-ico:{}", l.uid)),
+                    glyph,
+                    tip,
+                    9.,
+                    (24., 24.),
+                )
+                .w(px(24.))
+                .h(px(28.))
+                .absolute()
+                .right(px(16.))
+                .top_0();
+            row = row.child(self.tip(button, tip).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    if this.hosts.generation != route || this.ledger.generation != generation {
+                        return;
+                    }
+                    this.ledger_open(target.clone(), cx);
+                    cx.notify();
+                },
+            )));
         }
         // The count was pressed: a tint over the row that goes out.
         if let Some((uid, seq, at)) = &self.ledger.flash
@@ -542,19 +592,7 @@ impl Workspace {
                     ),
             );
         }
-        match click {
-            Some(target) => row
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if this.hosts.generation != route || this.ledger.generation != generation {
-                        return;
-                    }
-                    this.ledger_open(target.clone(), cx);
-                    window.focus(&this.focus, cx);
-                    cx.notify();
-                }))
-                .into_any_element(),
-            None => row.into_any_element(),
-        }
+        row.into_any_element()
     }
 
     pub(crate) fn series_lead(&self, owner: Option<&str>, project: Option<&str>) -> AnyElement {
@@ -710,12 +748,13 @@ impl Workspace {
 
     /// A schedule in the Schedules tab: 80px, the face of the Skipper that
     /// gets the task, then the name, when it runs and its state.
-    fn schedule_line(&self, s: &skiff_client::schedule::Summary, cx: &Context<Self>) -> AnyElement {
+    fn schedule_line(
+        &self,
+        s: &skiff_client::schedule::Summary,
+        lit: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let t = self.tokens;
-        let key = format!("sc:{}", s.schedule.uid);
-        let lit = self.keys == Keys::Ledger
-            && self.ledger.stop.is_none()
-            && self.ledger.lit.as_deref() == Some(key.as_str());
         let paused = s.schedule.paused_at.is_some();
         // A Skipper gets the task: its face. Else the project's letters, or a prompt sign.
         let owner = (s.schedule.target.as_deref() == Some("skipper"))
@@ -725,85 +764,98 @@ impl Workspace {
         let menu = uid.clone();
         let dim = |c: u32| if paused { t.text_dim } else { c };
         let mut row = div()
-            .id(SharedString::from(format!("lg:{key}")))
+            .id(SharedString::from(format!("lg:sc:{}", s.schedule.uid)))
             .group("schedule-row")
+            .relative()
             .h(px(80.))
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(12.))
-            .pl(px(10.))
-            .pr(px(16.))
             .cursor_pointer();
         row = if lit {
             row.bg(t.row_sel())
                 .border_l_2()
                 .border_color(rgb(t.sel_bar))
-                .pl(px(8.))
         } else {
             row.hover(|s| s.bg(t.hover()))
         };
-        row.child(
-            div()
-                .flex_none()
-                .when(paused, |d| d.opacity(0.45))
-                .child(face),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(1.))
-                .child(
-                    div()
-                        .truncate()
-                        .text_size(px(16.))
-                        .line_height(px(21.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(dim(t.text)))
-                        .child(s.schedule.name.clone()),
-                )
-                .child(
-                    div()
-                        .truncate()
-                        .text_size(px(13.))
-                        .line_height(px(18.))
-                        .text_color(rgb(dim(if lit { t.text_2 } else { t.text_3 })))
-                        .child(crate::settings::schedules::when_words(
-                            &s.schedule.cron,
-                            &s.when,
-                            !crate::timeset::hour12(),
-                        )),
-                )
-                .child(self.series_state(s)),
-        )
-        .child(
-            div()
-                .when(!lit, |d| {
-                    d.invisible().group_hover("schedule-row", |s| s.visible())
-                })
-                .child(self.series_more(&uid, true, cx)),
-        )
-        .on_mouse_down(
-            MouseButton::Right,
-            cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
-                this.schedule_menu(&menu, e.position, true);
-                cx.stop_propagation();
+        let primary = Button::new("lg-edit")
+            .focusable(false)
+            .accessibility_label(format!("{} {}", i18n::tr("schedules.edit"), s.schedule.name))
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .gap(px(12.))
+            .pl(px(if lit { 8. } else { 10. }))
+            .pr(px(12. + 24. + 16.))
+            .child(
+                div()
+                    .flex_none()
+                    .when(paused, |d| d.opacity(0.45))
+                    .child(face),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(16.))
+                            .line_height(px(21.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(dim(t.text)))
+                            .child(s.schedule.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(13.))
+                            .line_height(px(18.))
+                            .text_color(rgb(dim(if lit { t.text_2 } else { t.text_3 })))
+                            .child(crate::settings::schedules::when_words(
+                                &s.schedule.cron,
+                                &s.when,
+                                !crate::timeset::hour12(),
+                            )),
+                    )
+                    .child(self.series_state(s)),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.show_series(Some(uid.clone()), cx);
                 cx.notify();
-            }),
-        )
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.show_series(Some(uid.clone()), cx);
-            cx.notify();
-        }))
-        .into_any_element()
+            }));
+        row.child(primary)
+            .child(
+                div()
+                    .absolute()
+                    .right(px(16.))
+                    .top(px(28.))
+                    .when(!lit, |d| {
+                        d.invisible().group_hover("schedule-row", |s| s.visible())
+                    })
+                    .child(self.series_more(&s.schedule.uid, true, cx)),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
+                    this.schedule_menu(&menu, e.position, true);
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .into_any_element()
     }
 
     /// A section label: Working, Open, Finished.
     fn ledger_sec(&self, label: &'static str, first: bool) -> AnyElement {
         div()
+            .id(SharedString::from(format!("lg-section:{label}")))
+            .role(gpui::Role::Heading)
+            .aria_label(label)
             .h(px(28.))
             .flex_none()
             .mt(px(if first { 4. } else { 12. }))
@@ -819,6 +871,9 @@ impl Workspace {
 
     fn ledger_note(&self, text: &str) -> AnyElement {
         div()
+            .id(SharedString::from(format!("lg-note:{text}")))
+            .role(gpui::Role::Label)
+            .aria_label(text.to_owned())
             .flex_none()
             .py(px(12.))
             .px(px(16.))
@@ -848,6 +903,9 @@ impl Workspace {
         } else {
             None
         };
+        // Each heading, note, editor and option contributes one accessibility node.
+        // Animation wrappers have no role. A schedule error stays inside its option.
+        let mut active = None;
         let mut keyed: Vec<(Option<String>, AnyElement)> = Vec::new();
         if self.ledger.tab == Tab::Schedules {
             let st = &self.ledger.editor;
@@ -855,7 +913,13 @@ impl Workspace {
                 keyed.push((None, self.ledger_note(e)));
             }
             if let Some(page) = st.page() {
-                keyed.push((None, self.schedule_body(window, cx)));
+                let editor = div()
+                    .id("lg-editor")
+                    .role(gpui::Role::Group)
+                    .aria_label(i18n::tr("ledger.tabSchedules"))
+                    .flex_none()
+                    .child(self.schedule_body(window, cx));
+                keyed.push((None, editor.into_any_element()));
                 if page.is_some() {
                     keyed.push((None, self.ledger_sec(i18n::tr("schedules.runs"), false)));
                     let lines = self.series_lines();
@@ -863,6 +927,9 @@ impl Workspace {
                         keyed.push((None, self.ledger_note(i18n::tr("schedules.noRuns"))));
                     }
                     for l in lines {
+                        if self.lit_ledger_row() == Some(l.uid.as_str()) {
+                            active = Some(keyed.len());
+                        }
                         keyed.push((None, self.ledger_line(&l, child.as_deref(), false, cx)));
                     }
                 }
@@ -874,11 +941,20 @@ impl Workspace {
                 for (i, s) in list.into_iter().enumerate() {
                     let key = format!("sc:{}", s.schedule.uid);
                     tops.push((key.clone(), 80. * i as f32));
+                    let lit = self.lit_ledger_row() == Some(key.as_str());
+                    if lit {
+                        active = Some(keyed.len());
+                    }
                     let mut row = div()
+                        .id(SharedString::from(format!("lg-option:{key}")))
+                        .role(gpui::Role::ListBoxOption)
+                        .aria_label(s.schedule.name.clone())
+                        .aria_selected(lit)
+                        .when(lit, |d| d.aria_active_descendant())
                         .flex_none()
                         .flex()
                         .flex_col()
-                        .child(self.schedule_line(s, cx));
+                        .child(self.schedule_line(s, lit, cx));
                     if let Some(e) = st.failure(&s.schedule.uid) {
                         row = row.child(
                             div()
@@ -908,6 +984,9 @@ impl Workspace {
                         keyed.push((None, self.ledger_note(text)));
                     }
                     Item::Line(l) => {
+                        if self.lit_ledger_row() == Some(l.uid.as_str()) {
+                            active = Some(keyed.len());
+                        }
                         tops.push((l.uid.clone(), y));
                         y += 28.;
                         let line = self.ledger_line(l, child.as_deref(), false, cx);
@@ -916,6 +995,10 @@ impl Workspace {
                 }
             }
         }
+        let list_label = match self.ledger.tab {
+            Tab::Tasks => i18n::tr("ledger.tabTasks"),
+            Tab::Schedules => i18n::tr("ledger.tabSchedules"),
+        };
         // Rows slide to their new place. A new row fades in, and a row that
         // left fades out where it stood.
         let mut motion = self.ledger.motion.borrow_mut();
@@ -1006,6 +1089,16 @@ impl Workspace {
                         .child(
                             div()
                                 .id("lg-list")
+                                .role(gpui::Role::ListBox)
+                                .aria_label(list_label)
+                                .when_some(active, |d, index| {
+                                    d.a11y_synthetic_children(move |builder| {
+                                        let list = builder.parent_node();
+                                        if let Some(&row) = list.children().get(index) {
+                                            list.set_active_descendant(row);
+                                        }
+                                    })
+                                })
                                 .size_full()
                                 .relative()
                                 .flex()
