@@ -1,4 +1,4 @@
-use super::{Action, COMPACT_WIDTH, Key, SECTION_HEIGHT, SchedulePick, Section, row_height};
+use super::{Action, Key, SchedulePick, Section, marks::Win};
 use crate::mission::{
     FIELD, Which,
     layout::{BoardCommand as C, Dir},
@@ -6,7 +6,7 @@ use crate::mission::{
 use crate::ui::{Act, CtxMenu, Entry, Item};
 use crate::{Workspace, ledger::Stop};
 use gpui::{Context, Modifiers, Window};
-use gpui::{Pixels, Point, point, px};
+use gpui::{Pixels, Point, point};
 
 impl Workspace {
     /// The shared controls draw the focus mark for the surface that owns Tab.
@@ -165,33 +165,38 @@ impl Workspace {
         self.open_schedule(Some(key.uid.clone()), cx);
     }
 
-    pub(in crate::mission) fn schedule_command(
-        &mut self,
-        cmd: C,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    pub(in crate::mission) fn schedule_command(&mut self, cmd: C, cx: &mut Context<Self>) -> bool {
         if self.ledger.editor.page().is_some() {
             if cmd == C::Close {
                 self.dismiss_schedule_sheet(cx);
             }
             return true;
         }
+        let now = crate::mission::now_ms() as f64;
         let board = &mut self.mission.schedules;
+        let win = board.win;
+        // The time keys move the window, as they do in the Recorder.
+        let moved = match cmd {
+            C::Move(Dir::Left) => Some(win.pan(-0.1, now)),
+            C::Move(Dir::Right) => Some(win.pan(0.1, now)),
+            C::PageBack => Some(win.pan(-0.5, now)),
+            C::PageFwd => Some(win.pan(0.5, now)),
+            C::ZoomIn => Some(win.span(false, now)),
+            C::ZoomOut => Some(win.span(true, now)),
+            C::Fit | C::End => Some(Win { start: None, ..win }),
+            _ => None,
+        };
+        if let Some(win) = moved {
+            board.set_win(win);
+            return true;
+        }
         let rows = &board.rows;
         let at = rows
             .iter()
             .position(|r| Some(&r.key) == board.lit.as_ref())
             .unwrap_or(0);
         let last = rows.len().saturating_sub(1);
-        let compact = window.viewport_size().width < px(COMPACT_WIDTH);
-        let height = f32::from(board.scroll.bounds().size.height);
-        let page = ((height - SECTION_HEIGHT) / (row_height(compact) + 1.)).max(1.) as usize;
         let index = match cmd {
-            C::Fit => 0,
-            C::End => last,
-            C::PageBack => at.saturating_sub(page),
-            C::PageFwd => (at + page).min(last),
             C::Move(Dir::Up) => at.saturating_sub(1),
             C::Move(Dir::Down) => (at + 1).min(last),
             C::NextWaiting => rows
@@ -202,21 +207,28 @@ impl Workspace {
                 .take(rows.len())
                 .find(|(_, r)| r.waiting)
                 .map_or(at, |(i, _)| i),
-            C::ZoomIn => {
-                self.new_on_host(self.hosts.generation, cx);
-                return true;
-            }
             C::Menu => {
                 if !board.add
                     && let Some(row) = rows.get(at)
                 {
                     let key = row.key.clone();
-                    let at = point(px(40.), px(120.));
-                    self.mission_schedule_menu(key, at);
+                    // Under the row's name, where the row stands on screen.
+                    let line = board.lines.iter().position(|line| match line {
+                        super::Line::Row(i) => *i == at,
+                        super::Line::Lane(l) => board.lanes[*l].rows == (at..at + 1),
+                        _ => false,
+                    });
+                    let place = line
+                        .and_then(|i| board.scroll.bounds_for_item(i))
+                        .map_or(board.scroll.bounds().origin, |b| {
+                            point(b.origin.x, b.origin.y + b.size.height)
+                        });
+                    let place = point(place.x + gpui::px(64.), place.y);
+                    self.mission_schedule_menu(key, place);
                 }
                 return true;
             }
-            C::Go | C::GoAlt | C::GoMax | C::Move(Dir::Right) => {
+            C::Go | C::GoAlt | C::GoMax => {
                 if board.add || rows.is_empty() && board.query.is_empty() {
                     self.new_on_host(self.hosts.generation, cx);
                 } else if let Some(row) = rows.get(at) {
@@ -230,7 +242,7 @@ impl Workspace {
                 }
                 return true;
             }
-            C::Panel | C::ZoomOut | C::Move(Dir::Left) => return true,
+            C::Panel => return true,
             _ => return false,
         };
         board.add = false;
@@ -269,7 +281,7 @@ impl Workspace {
         let tab = key == "tab" && !mods.control && !mods.platform && !mods.alt;
         if self.ledger.editor.page().is_none() {
             if matches!(key, "menu" | "contextmenu") || key == "f10" && mods.shift {
-                return Some(self.schedule_command(C::Menu, window, cx));
+                return Some(self.schedule_command(C::Menu, cx));
             }
             if self.mission.schedules.add
                 && matches!(key, "enter" | "space")

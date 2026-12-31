@@ -1,14 +1,54 @@
-use super::{Action, COMPACT_WIDTH, Item, SECTION_HEIGHT, Section, row_height};
+//! Schedules as lanes: one lane for each Skipper, one row for each schedule,
+//! on a time axis that shows one third past and two thirds future. It keeps
+//! the Recorder's sizes and painted marks.
+use super::{
+    Action, Item, Lane, Line, Section,
+    marks::{self, Blk, Kind},
+};
 use crate::{
     Workspace,
-    i18n::{self, local, tr},
+    i18n::{self, tr},
     icons,
-    tree::rgba_of,
+    mission::{
+        clock_time, now_ms,
+        recorder::{
+            DAY, HEAD_H, Ink, LANE_H, LANE_HEAD, NAME_W, Paint, axis_label, date_time, duration,
+            local, painted, tick_step,
+        },
+    },
+    theme::mix,
 };
 use gpui::{
-    AnyElement, Context, FontWeight, SharedString, Window, base::Button, div, phi, prelude::*, px,
-    rgb, svg,
+    AnyElement, Context, FontWeight, MouseButton, SharedString, Window, base::Button, canvas, div,
+    phi, prelude::*, px, rgb, svg,
 };
+
+/// The timeline of one frame: the window, and px for each ms.
+#[derive(Clone, Copy)]
+struct Geo {
+    start: f64,
+    end: f64,
+    now: f64,
+    tw: f32,
+    name_w: f32,
+    narrow: bool,
+}
+
+impl Geo {
+    fn x(&self, ms: f64) -> f32 {
+        ((ms - self.start) * f64::from(self.tw) / (self.end - self.start).max(1.)) as f32
+    }
+}
+
+/// A window move from the bar.
+#[derive(Clone, Copy)]
+enum Nav {
+    Earlier,
+    Later,
+    Day,
+    Week,
+    Now,
+}
 
 impl Workspace {
     pub(crate) fn mission_schedule_header(&self) -> gpui::Div {
@@ -22,241 +62,534 @@ impl Workspace {
             .border_color(rgb(self.tokens.rule))
     }
 
-    fn mission_schedule_row(&self, row: &Item, width: f32, cx: &Context<Self>) -> AnyElement {
+    /// A mark's words for its tooltip: the status, the time and the length.
+    fn schedule_mark_title(&self, b: &Blk, now: f64) -> String {
+        let status = match b.kind {
+            Kind::Scheduled => tr("schedules.mark.scheduled"),
+            Kind::Running => tr("schedules.stateRunning"),
+            Kind::Ran => tr("schedules.mark.ran"),
+            Kind::Failed => tr("schedules.stateFailed"),
+            Kind::Skipped => tr("schedules.mark.skipped"),
+        };
+        if b.count > 1 {
+            return i18n::tn(
+                "schedules.mark.many",
+                b.count,
+                &[
+                    ("status", status),
+                    ("start", &date_time(b.start)),
+                    ("end", &date_time(b.end)),
+                ],
+            );
+        }
+        let end = if b.kind == Kind::Running { now } else { b.end };
+        let mut words = vec![status.to_owned(), date_time(b.start)];
+        if end - b.start >= 1000. {
+            words.push(duration(end - b.start));
+        }
+        words.join(" · ")
+    }
+
+    /// A row's timeline: the hatch from the pause on, then the run marks.
+    fn schedule_time(&self, row: &Item, h: f32, g: Geo, cx: &Context<Self>) -> gpui::Div {
         let t = self.tokens;
-        let compact = width < COMPACT_WIDTH;
+        let id = format!("mission-schedule:{}:{}", row.key.route, row.key.uid);
+        let (top, tall) = if h > 30. { (6., h - 13.) } else { (3., h - 7.) };
+        let mut jobs: Vec<Paint> = Vec::new();
+        let mut over: Vec<AnyElement> = Vec::new();
+        let paint = |ink, x: f32, y: f32, w: f32, h: f32, color| Paint {
+            ink,
+            x,
+            y,
+            w,
+            h,
+            color,
+        };
+        if let Some(pause) = row.pause.filter(|_| row.paused) {
+            let x0 = g.x(pause).max(0.);
+            if x0 < g.tw {
+                jobs.push(paint(
+                    Ink::Hatch,
+                    x0,
+                    0.,
+                    g.tw - x0,
+                    h - 1.,
+                    mix(t.item, t.text_3, 0.3),
+                ));
+                over.push(
+                    self.tip(
+                        div()
+                            .id(SharedString::from(format!("{id}:pause")))
+                            .absolute()
+                            .left(px(x0))
+                            .right_0()
+                            .top_0()
+                            .bottom_0(),
+                        i18n::arg("schedules.pausedSince", "at", date_time(pause)),
+                    )
+                    .into_any_element(),
+                );
+            }
+        }
+        let edge = mix(t.item, t.text_3, 0.85);
+        for (i, b) in marks::blocks(&row.marks, |ms| g.x(ms), g.tw)
+            .iter()
+            .enumerate()
+        {
+            let x0 = b.x0.max(0.);
+            let x1 = b.x1.min(g.tw);
+            // 1px between two marks that touch.
+            let w = x1 - x0 - if x1 - x0 > 4. { 1. } else { 0. };
+            if w <= 0. {
+                continue;
+            }
+            match b.kind {
+                Kind::Ran => jobs.push(paint(
+                    Ink::Fill,
+                    x0,
+                    top,
+                    w,
+                    tall,
+                    mix(t.item, t.text_3, 0.45),
+                )),
+                Kind::Failed => jobs.push(paint(Ink::Fill, x0, top, w, tall, t.error)),
+                Kind::Running => jobs.push(paint(Ink::Fill, x0, top, w, tall, t.working)),
+                Kind::Scheduled => jobs.extend([
+                    paint(Ink::Fill, x0, top, w, 1., edge),
+                    paint(Ink::Fill, x0, top + tall - 1., w, 1., edge),
+                    paint(Ink::Fill, x0, top, 1., tall, edge),
+                    paint(Ink::Fill, x0 + w - 1., top, 1., tall, edge),
+                ]),
+                Kind::Skipped => jobs.extend([
+                    paint(Ink::Dash, x0, top, w, 1., edge),
+                    paint(Ink::Dash, x0, top + tall - 1., w, 1., edge),
+                    paint(Ink::Dots, x0, top, 1., tall, edge),
+                    paint(Ink::Dots, x0 + w - 1., top, 1., tall, edge),
+                ]),
+            }
+            over.push(
+                self.tip(
+                    div()
+                        .id(SharedString::from(format!("{id}:mark:{i}")))
+                        .absolute()
+                        .left(px(x0))
+                        .top(px(top))
+                        .w(px(w))
+                        .h(px(tall)),
+                    self.schedule_mark_title(b, g.now),
+                )
+                .into_any_element(),
+            );
+        }
+        let key = row.key.clone();
+        div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_hidden()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    let board = &mut this.mission.schedules;
+                    board.lit = Some(key.clone());
+                    board.add = false;
+                    this.input_focus = None;
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .child(painted(jobs))
+            .children(over)
+    }
+
+    /// A schedule's line: its name cell and its timeline. `lane`: the head
+    /// of a Skipper with one schedule, which shows the schedule in its own row.
+    fn schedule_row(
+        &self,
+        row: &Item,
+        lane: Option<(&Lane, AnyElement)>,
+        g: Geo,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let t = self.tokens;
         let board = &self.mission.schedules;
         let lit = !board.add && board.lit.as_ref() == Some(&row.key);
-        let (state, icon, ink) = match row.section {
-            Section::Needs if row.waiting => (tr("topbar.waiting"), Some("bell"), t.waiting_text),
-            Section::Needs => (tr("schedules.stateFailed"), Some("failed"), t.error_text),
-            Section::Running => (tr("schedules.stateRunning"), Some("working"), t.working),
-            Section::Paused => (tr("schedules.statePaused"), None, t.text_dim),
-            Section::Completed => (row.section.title(), Some("ok"), t.text_3),
-            Section::Next if row.continuous => {
-                (local("Continuous", "Continua", "连续运行"), None, t.text_2)
-            }
-            Section::Next if row.next.is_empty() => (row.section.title(), None, t.text_3),
-            Section::Next => (row.next.as_str(), None, t.text_2),
+        let head = lane.is_some();
+        let h = match &lane {
+            Some((l, _)) if l.owner == "grand" => 56.,
+            Some(_) => LANE_HEAD,
+            None => LANE_H,
         };
-        let next = if row.next.is_empty() || row.section == Section::Next {
+        let state = match row.section {
+            Section::Needs if row.waiting => tr("topbar.waiting"),
+            Section::Needs => tr("schedules.stateFailed"),
+            Section::Running => tr("schedules.stateRunning"),
+            Section::Paused => tr("schedules.statePaused"),
+            Section::Completed => row.section.title(),
+            Section::Next => "",
+        };
+        let next = if row.next.is_empty() {
             String::new()
         } else {
             i18n::arg("schedules.nextAt", "at", &row.next)
         };
-        let status = div()
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .when(!compact, |d| d.flex_none().w(px(145.)))
-            .text_size(px(12.))
-            .text_color(rgb(ink))
-            .when_some(icon, |d, name| {
-                d.child(
-                    svg()
-                        .path(icons::path(name))
-                        .size(px(14.))
-                        .flex_none()
-                        .text_color(rgb(ink)),
-                )
-            })
-            .child(div().min_w_0().truncate().child(state.to_owned()));
-        let name = div()
-            .truncate()
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(row.name.clone());
-        let scope = div()
-            .truncate()
-            .text_size(px(12.))
-            .text_color(rgb(t.text_3))
-            .child(row.scope.clone());
-        let detail = div()
-            .truncate()
-            .text_size(px(12.))
-            .text_color(rgb(t.text_2))
-            .child(row.detail.clone());
-        let time = div()
-            .min_w_0()
-            .truncate()
-            .text_size(px(12.))
-            .text_color(rgb(t.text_3))
-            .child(next.clone());
-        let content = if compact {
+        let title = crate::mission::join(&[
+            &row.name,
+            &row.scope,
+            &row.cadence,
+            state,
+            &row.detail,
+            &next,
+        ]);
+        let key = row.key.clone();
+        let id = format!("mission-schedule:{}:{}", key.route, key.uid);
+        // The button a row always shows: Open session while it runs, Resume while paused.
+        let action = match row.action {
+            Action::Open => Some(Action::Open),
+            _ if row.paused && row.can_resume && !row.busy => Some(Action::Resume),
+            _ => None,
+        }
+        .filter(|_| !g.narrow);
+        let dim = if row.paused { 0.6 } else { 1. };
+        let words = if let Some((l, _)) = &lane {
             div()
-                .flex_1()
-                .min_w_0()
                 .flex()
                 .flex_col()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(status)
-                        .when(!next.is_empty(), |d| d.child(time)),
-                )
-                .child(name)
-                .child(scope)
-                .child(detail)
-        } else {
-            div()
                 .flex_1()
                 .min_w_0()
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(15.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(if row.waiting { t.waiting_text } else { t.text }))
+                        .child(l.name.clone()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_size(px(13.))
+                        .line_height(px(17.))
+                        .text_color(rgb(t.text_3))
+                        .opacity(dim)
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_color(rgb(t.text_2))
+                                .child(row.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .child(format!(" · {}", row.cadence)),
+                        ),
+                )
+        } else {
+            div()
                 .flex()
+                .flex_1()
+                .min_w_0()
                 .items_center()
                 .gap(px(12.))
-                .child(status)
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(38.))
-                        .flex()
-                        .items_center()
-                        .when_some(row.badge.clone(), |d, (short, color)| {
-                            d.child(
-                                div()
-                                    .flex_none()
-                                    .px(px(6.))
-                                    .rounded(px(4.))
-                                    .bg(rgba_of(color, 0.14))
-                                    .text_color(rgb(color))
-                                    .font_family("JetBrains Mono")
-                                    .text_size(px(11.))
-                                    .child(short),
-                            )
-                        }),
-                )
-                .child(
-                    div()
-                        .w(px((width * 0.24).min(320.)))
-                        .flex_none()
-                        .flex()
-                        .flex_col()
-                        .child(name)
-                        .child(scope),
-                )
+                .opacity(dim)
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(detail)
-                        .when(!next.is_empty(), |d| d.child(time)),
+                        .truncate()
+                        .text_size(px(13.))
+                        .text_color(rgb(if row.waiting {
+                            t.waiting_text
+                        } else {
+                            t.text_2
+                        }))
+                        .child(row.name.clone()),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w(px(190.))
+                        .truncate()
+                        .text_size(px(12.))
+                        .text_color(rgb(t.text_3))
+                        .child(row.cadence.clone()),
                 )
         };
-        let key = row.key.clone();
-        let id = format!("mission-schedule:{}:{}", key.route, key.uid);
-        let action = row.action;
-        let action_key = key.clone();
-        let menu_key = key.clone();
-        let line = div()
-            .id(SharedString::from(id.clone()))
-            .role(gpui::Role::ListBoxOption)
-            .aria_label(format!(
-                "{} · {} · {} · {}",
-                row.name, row.scope, state, row.detail
+        let edit_key = key.clone();
+        let edit = Button::new(format!("{id}:edit"))
+            .focusable(false)
+            .accessibility_label(format!(
+                "{} {} · {}",
+                Action::Edit.label(),
+                row.name,
+                row.scope
             ))
-            .aria_selected(lit)
-            .when(lit, |d| d.aria_active_descendant())
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .gap(px(12.))
+            .pl(px(if head || g.narrow { 12. } else { 64. }))
+            .pr(px(if action.is_some() { 8. } else { 16. }))
+            .line_height(phi())
+            .justify_start()
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.activate_schedule(&edit_key, Action::Edit, false, cx);
+                cx.notify();
+            }))
+            .children(lane.map(|(l, face)| {
+                // The project faces are 36px: they stand in the 40px of Admiral's.
+                div()
+                    .flex_none()
+                    .mx(px(if l.owner == "grand" { 0. } else { 2. }))
+                    .child(face)
+            }))
+            .when(!g.narrow, |d| d.child(words));
+        let name = div()
+            .id(SharedString::from(format!("{id}:name")))
+            .w(px(g.name_w))
             .flex_none()
+            .h_full()
             .flex()
             .items_center()
-            .h(px(row_height(compact)))
-            .line_height(px(18.))
-            .cursor_pointer()
-            .bg(rgb(if row.waiting { t.waiting_bg } else { t.item }))
-            .when(lit, |d| {
-                d.border_l_2()
-                    .border_color(rgb(t.sel_bar))
-                    .when(!row.waiting, |d| d.bg(t.row_sel()))
-            })
-            .when(!lit && !row.waiting, |d| d.hover(|s| s.bg(t.hover())))
-            .child(
-                Button::new(format!("{id}:edit"))
-                    .focusable(false)
-                    .accessibility_label(format!(
-                        "{} {} · {}",
-                        Action::Edit.label(),
-                        row.name,
-                        row.scope
-                    ))
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .pl(px(if lit { 14. } else { 16. }))
-                    .pr(px(if action == Action::Edit { 16. } else { 8. }))
-                    .gap(px(8.))
-                    .line_height(px(18.))
+            .border_r_1()
+            .border_color(rgb(t.rule))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .child(edit)
+            .children(action.map(|action| {
+                let key = key.clone();
+                self.std_btn(format!("{id}:action"))
+                    .accessibility_label(format!("{} · {}", action.label(), row.name))
+                    .mr(px(12.))
+                    .h(px(if head { 22. } else { 18. }))
+                    .px(px(8.))
+                    .rounded(px(4.))
+                    .flex()
+                    .items_center()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(action.label())
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.activate_schedule(&key, Action::Edit, false, cx);
+                        cx.stop_propagation();
+                        this.activate_schedule(&key, action, false, cx);
                         cx.notify();
                     }))
-                    .child(content)
-                    .when(action == Action::Edit, |d| {
-                        d.child(
-                            svg()
-                                .path(icons::path("chevron"))
-                                .size(px(14.))
-                                .flex_none()
-                                .text_color(rgb(t.text_3))
-                                .with_transformation(gpui::Transformation::rotate(gpui::radians(
-                                    -std::f32::consts::FRAC_PI_2,
-                                ))),
-                        )
-                    }),
-            )
-            .when(action != Action::Edit, |d| {
+            }));
+        let menu_key = key.clone();
+        div()
+            .id(SharedString::from(id))
+            .role(gpui::Role::ListBoxOption)
+            .aria_label(title.clone())
+            .aria_selected(lit)
+            .when(lit, |d| d.aria_active_descendant())
+            .relative()
+            .flex_none()
+            .flex()
+            .h(px(h))
+            .border_b_1()
+            .border_color(rgb(t.rule))
+            .when(row.waiting, |d| d.bg(rgb(t.waiting_bg)))
+            .when(lit && !row.waiting, |d| d.bg(t.row_sel()))
+            .when(!lit && !row.waiting, |d| d.hover(|s| s.bg(t.hover())))
+            .child(self.tip(name, title))
+            .child(self.schedule_time(row, h, g, cx))
+            .when(lit, |d| {
                 d.child(
-                    self.std_btn(format!("{id}:action"))
-                        .accessibility_label(format!("{} · {}", action.label(), row.name))
-                        .flex_none()
-                        .mr(px(16.))
-                        .h(px(28.))
-                        .px(px(10.))
-                        .flex()
-                        .items_center()
-                        .text_size(px(12.))
-                        .child(action.label())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.activate_schedule(&action_key, action, false, cx);
-                            cx.notify();
-                        })),
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(2.))
+                        .bg(rgb(t.sel_bar)),
                 )
             })
             .on_mouse_down(
-                gpui::MouseButton::Right,
+                MouseButton::Right,
                 cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
                     this.mission_schedule_menu(menu_key.clone(), e.position);
                     cx.stop_propagation();
                     cx.notify();
                 }),
-            );
-        self.tip(
-            line,
-            format!("{} · {} · {} · {}", row.name, row.scope, state, row.detail),
-        )
-        .into_any_element()
+            )
+            .into_any_element()
     }
 
-    fn schedule_list(&self, width: f32, cx: &Context<Self>) -> AnyElement {
+    /// The head of a Skipper with more than one schedule: its face, its name and the count.
+    fn schedule_lane_head(&self, lane: &Lane, face: AnyElement, g: Geo) -> AnyElement {
+        let t = self.tokens;
+        let admiral = lane.owner == "grand";
+        div()
+            .flex_none()
+            .flex()
+            .h(px(if admiral { 56. } else { LANE_HEAD }))
+            .border_b_1()
+            .border_color(rgb(t.rule))
+            .child(
+                div()
+                    .w(px(g.name_w))
+                    .flex_none()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .pl(px(12.))
+                    .pr(px(16.))
+                    .border_r_1()
+                    .border_color(rgb(t.rule))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(
+                        div()
+                            .flex_none()
+                            .mx(px(if admiral { 0. } else { 2. }))
+                            .child(face),
+                    )
+                    .when(!g.narrow, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(15.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(t.text))
+                                        .child(lane.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .line_height(px(17.))
+                                        .text_color(rgb(t.text_3))
+                                        .child(i18n::tn("schedules.count", lane.rows.len(), &[])),
+                                ),
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+
+    /// The bar above the axis: the window's moves, the sum, the window and New schedule….
+    fn schedule_lanes_bar(&self, width: f32, g: Geo, cx: &Context<Self>) -> AnyElement {
         let t = self.tokens;
         let board = &self.mission.schedules;
+        let narrow = g.narrow;
+        let button = |nav: Nav, name: String, enabled: bool, on: bool| {
+            let arrow = matches!(nav, Nav::Earlier | Nav::Later);
+            let color = if !enabled {
+                t.text_dim
+            } else if on {
+                t.text
+            } else {
+                t.text_3
+            };
+            let d = Button::new(SharedString::from(format!("schedules-{name}")))
+                .focusable(false)
+                .accessibility_label(name.clone())
+                .disabled(!enabled)
+                .line_height(phi())
+                .flex_none()
+                .h_full()
+                .px(px(2.))
+                .when(enabled, |d| d.cursor_pointer())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.input_focus = None;
+                    this.schedule_nav(nav);
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .id("fill")
+                        .rounded(px(6.))
+                        .h(px(28.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(13.))
+                        .text_color(rgb(color))
+                        .when(on && enabled, |d| {
+                            d.bg(t.btn_fill()).font_weight(FontWeight::SEMIBOLD)
+                        })
+                        .when(enabled && !on, |d| {
+                            d.hover(|s| s.bg(t.btn_fill()).text_color(rgb(t.text)))
+                        })
+                        .when(arrow, |d| {
+                            d.w(px(28.)).child(
+                                svg()
+                                    .path(icons::path("chevron"))
+                                    .size(px(14.))
+                                    .text_color(rgb(color))
+                                    .with_transformation(gpui::Transformation::rotate(
+                                        gpui::percentage(if matches!(nav, Nav::Earlier) {
+                                            0.25
+                                        } else {
+                                            0.75
+                                        }),
+                                    )),
+                            )
+                        })
+                        .when(!arrow, |d| {
+                            d.px(px(if narrow { 4. } else { 10. })).child(name.clone())
+                        }),
+                );
+            if arrow { self.tip(d, name) } else { d }
+        };
+        let running = board
+            .rows
+            .iter()
+            .filter(|r| r.section == Section::Running || r.session.is_some())
+            .count();
+        let paused = board.rows.iter().filter(|r| r.paused).count();
+        let sum = div()
+            .flex()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .pl(px(14.))
+            .text_size(px(13.))
+            .text_color(rgb(t.text_3))
+            .child(i18n::tn("schedules.count", board.rows.len(), &[]))
+            .child(" · ")
+            .child(
+                div()
+                    .when(running > 0, |d| {
+                        d.text_color(rgb(t.working))
+                            .font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .child(i18n::tn("schedules.running", running, &[])),
+            )
+            .child(" · ")
+            .child(i18n::tn("schedules.pausedCount", paused, &[]));
+        let stamp = |ms: f64| format!("{} {}", axis_label(ms, DAY, false), clock_time(ms as u64));
+        let range = i18n::fill(
+            tr("schedules.range"),
+            &[("start", &stamp(g.start)), ("end", &stamp(g.end))],
+        );
         let route = self.hosts.generation;
-        let host = self.shown_host_name();
         let title = tr("schedules.new");
         let add = self
             .std_btn("mission-schedule-add")
             .focusable(true)
             .track_focus(board.add_focus.get_or_init(|| cx.focus_handle()))
             .tab_stop(false)
-            .h(px(32.))
-            .px(px(12.))
+            .h(px(28.))
+            .px(px(10.))
+            .mr(px(4.))
             .flex()
             .items_center()
             .gap(px(6.))
+            .text_size(px(13.))
             .accessibility_label(title)
             .when(board.add, |d| {
                 d.bg(t.row_sel()).border_1().border_color(rgb(t.sel_bar))
@@ -272,123 +605,273 @@ impl Workspace {
                 this.new_on_host(route, cx);
                 cx.notify();
             }));
-        let head = self
-            .mission_schedule_header()
-            .gap(px(10.))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(16.))
-                    .child(tr("ledger.tabSchedules")),
-            )
-            .child(
-                div()
-                    .text_color(rgb(t.text_3))
-                    .child(board.rows.len().to_string()),
-            )
-            .when(width > 540., |d| {
+        div()
+            .flex()
+            .flex_none()
+            .h(px(40.))
+            .items_center()
+            .bg(rgb(t.frame))
+            .border_b_1()
+            .border_color(rgb(t.rule))
+            .px(px(8.))
+            .child(button(
+                Nav::Earlier,
+                tr("recorder.earlier").into(),
+                true,
+                false,
+            ))
+            .child(button(
+                Nav::Day,
+                i18n::tn("recorder.dur.d", 1, &[]),
+                true,
+                !board.win.week,
+            ))
+            .child(button(
+                Nav::Week,
+                i18n::tn("recorder.dur.d", 7, &[]),
+                true,
+                board.win.week,
+            ))
+            .child(button(Nav::Later, tr("recorder.later").into(), true, false))
+            .child(button(
+                Nav::Now,
+                tr("schedules.now").into(),
+                board.win.start.is_some(),
+                false,
+            ))
+            .when(width >= 700., |d| d.child(sum))
+            .child(div().flex_1())
+            .when(width >= 1000., |d| {
                 d.child(
                     div()
-                        .text_size(px(12.))
-                        .text_color(rgb(t.text_3))
-                        .child(crate::mission::clock_time(crate::mission::now_ms())),
+                        .flex_none()
+                        .px(px(14.))
+                        .font_family("JetBrains Mono")
+                        .text_size(px(13.))
+                        .text_color(rgb(t.text_2))
+                        .whitespace_nowrap()
+                        .child(range),
                 )
             })
-            .child(div().flex_1())
             .when(self.schedule_unavailable().is_none(), |d| {
-                d.child(self.tip(add, format!("{title} · {host}")))
+                d.child(self.tip(add, format!("{title} · {}", self.shown_host_name())))
+            })
+            .into_any_element()
+    }
+
+    fn schedule_nav(&mut self, nav: Nav) {
+        let now = now_ms() as f64;
+        let board = &mut self.mission.schedules;
+        let win = board.win;
+        board.set_win(match nav {
+            Nav::Earlier => win.pan(-0.5, now),
+            Nav::Later => win.pan(0.5, now),
+            Nav::Day => win.span(false, now),
+            Nav::Week => win.span(true, now),
+            Nav::Now => marks::Win { start: None, ..win },
+        });
+    }
+
+    fn schedule_lanes(&mut self, width: f32, cx: &Context<Self>) -> AnyElement {
+        // Each Host draws the faces of its own Skippers.
+        let heads: Vec<(u64, String, crate::face::motion::Life)> = self
+            .mission
+            .schedules
+            .lanes
+            .iter()
+            .map(|l| (l.route, l.owner.clone(), l.life))
+            .collect();
+        let mut faces: Vec<Option<AnyElement>> = heads
+            .into_iter()
+            .map(|(route, owner, life)| {
+                self.with_host(route, |this| {
+                    if owner == "grand" {
+                        this.face_as(None, 40., life)
+                    } else {
+                        this.face_as(Some(&owner), 36., life)
+                    }
+                })
+            })
+            .collect();
+        let t = self.tokens;
+        let board = &self.mission.schedules;
+        let now = now_ms() as f64;
+        let (start, end) = board.win.range(now);
+        let narrow = width < 600.;
+        let name_w = if narrow { 72. } else { NAME_W };
+        let measured = f32::from(board.time.get().size.width);
+        let g = Geo {
+            start,
+            end,
+            now,
+            tw: if measured > 0. {
+                measured
+            } else {
+                (width - name_w).max(1.)
+            },
+            name_w,
+            narrow,
+        };
+        let now_x = Some(g.x(now)).filter(|x| *x >= 0. && *x <= g.tw);
+
+        // The axis: round steps, on the local hour. Its lines go down through the lanes.
+        let step = tick_step(end - start);
+        let (offset, _) = local(start);
+        let mut axis = div().relative().flex_1().h_full().overflow_hidden();
+        let mut ground: Vec<Paint> = Vec::new();
+        if let Some(x) = now_x {
+            ground.push(Paint {
+                ink: Ink::Fill,
+                x,
+                y: 0.,
+                w: g.tw - x,
+                h: 10_000.,
+                color: t.bg,
             });
-        let mut list = div()
+        } else if start > now {
+            ground.push(Paint {
+                ink: Ink::Fill,
+                x: 0.,
+                y: 0.,
+                w: g.tw,
+                h: 10_000.,
+                color: t.bg,
+            });
+        }
+        let mut at = ((start + offset) / step).ceil() * step - offset;
+        let mut first = true;
+        while at <= end {
+            ground.push(Paint {
+                ink: Ink::Fill,
+                x: g.x(at),
+                y: 0.,
+                w: 1.,
+                h: 10_000.,
+                color: t.rule,
+            });
+            axis = axis.child(
+                div()
+                    .absolute()
+                    .left(px(g.x(at)))
+                    .top_0()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .pl(px(6.))
+                    .border_l_1()
+                    .border_color(rgb(t.rule))
+                    .font_family("JetBrains Mono")
+                    .text_size(px(13.))
+                    .text_color(rgb(t.text_3))
+                    .whitespace_nowrap()
+                    .child(axis_label(at, step, first)),
+            );
+            first = false;
+            at += step;
+        }
+        let cell = board.time.clone();
+        let head = div()
+            .h(px(HEAD_H))
+            .flex_none()
+            .flex()
+            .bg(rgb(t.head))
+            .border_b_1()
+            .border_color(rgb(t.rule))
+            .child(
+                div()
+                    .w(px(name_w))
+                    .flex_none()
+                    .h_full()
+                    .border_r_1()
+                    .border_color(rgb(t.rule)),
+            )
+            .child(
+                axis.child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, _| {
+                            if cell.get() != bounds {
+                                cell.set(bounds);
+                                window.refresh();
+                            }
+                        },
+                    )
+                    .absolute()
+                    .size_full(),
+                ),
+            );
+
+        let mut lines: Vec<AnyElement> = Vec::new();
+        for line in &board.lines {
+            lines.push(match line {
+                Line::Host(i) => match self.mission.board.blocks.get(*i) {
+                    Some(block) => self.recorder_host_head(block, 0, now_x.map(|x| name_w + x)),
+                    None => continue,
+                },
+                Line::Fault(message) => div()
+                    .flex_none()
+                    .px(px(16.))
+                    .py(px(6.))
+                    .bg(rgb(t.item))
+                    .border_b_1()
+                    .border_color(rgb(t.rule))
+                    .text_size(px(13.))
+                    .text_color(rgb(t.error_text))
+                    .child(message.clone())
+                    .into_any_element(),
+                Line::Lane(l) => {
+                    let lane = &board.lanes[*l];
+                    let Some(face) = faces.get_mut(*l).and_then(Option::take) else {
+                        continue;
+                    };
+                    if lane.rows.len() == 1 {
+                        self.schedule_row(&board.rows[lane.rows.start], Some((lane, face)), g, cx)
+                    } else {
+                        self.schedule_lane_head(lane, face, g)
+                    }
+                }
+                Line::Row(i) => self.schedule_row(&board.rows[*i], None, g, cx),
+            });
+        }
+        if board.rows.is_empty() && board.lines.is_empty() {
+            lines.push(
+                div()
+                    .flex_none()
+                    .px(px(16.))
+                    .py(px(8.))
+                    .text_size(px(13.))
+                    .text_color(rgb(t.text_3))
+                    .child(if board.query.is_empty() {
+                        tr("schedules.none")
+                    } else {
+                        i18n::local(
+                            "No matching schedules.",
+                            "No hay programaciones coincidentes.",
+                            "没有匹配的计划。",
+                        )
+                    })
+                    .into_any_element(),
+            );
+        }
+        let body = div()
             .id("mission-schedule-list")
             .role(gpui::Role::ListBox)
-            .when_some(
-                board
-                    .rows
-                    .iter()
-                    .position(|row| !board.add && Some(&row.key) == board.lit.as_ref()),
-                |list, index| {
-                    // Only schedule rows contribute direct option nodes.
-                    list.a11y_synthetic_children(move |builder| {
-                        let list = builder.parent_node();
-                        if let Some(&row) = list.children().get(index) {
-                            list.set_active_descendant(row);
-                        }
-                    })
-                },
-            )
             .aria_label(tr("ledger.tabSchedules"))
             .track_focus(board.list_focus.get_or_init(|| cx.focus_handle()))
             .on_mouse_down(
-                gpui::MouseButton::Left,
+                MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     this.mission.schedules.add = false;
                     cx.notify();
                 }),
             )
-            .flex_1()
-            .min_h_0()
+            .absolute()
+            .size_full()
             .overflow_y_scroll()
             .track_scroll(&board.scroll)
             .flex()
             .flex_col()
-            .children(board.faults.iter().map(|message| {
-                div()
-                    .flex_none()
-                    .px(px(16.))
-                    .py(px(6.))
-                    .text_color(rgb(t.error_text))
-                    .child(message.clone())
-            }));
-        if board.rows.is_empty() && board.faults.is_empty() {
-            list = list.child(
-                div()
-                    .px(px(16.))
-                    .py(px(8.))
-                    .text_color(rgb(t.text_3))
-                    .child(if board.query.is_empty() {
-                        tr("schedules.none")
-                    } else {
-                        local(
-                            "No matching schedules.",
-                            "No hay programaciones coincidentes.",
-                            "没有匹配的计划。",
-                        )
-                    }),
-            );
-        }
-        for group in board.rows.chunk_by(|a, b| a.section == b.section) {
-            list = list.child(
-                div()
-                    .h(px(SECTION_HEIGHT))
-                    .bg(rgb(t.head))
-                    .border_b_1()
-                    .border_color(rgb(t.rule))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .px(px(16.))
-                    .text_size(px(12.))
-                    .text_color(rgb(t.text_3))
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(group[0].section.title()),
-                    )
-                    .child(group.len().to_string()),
-            );
-            for row in group {
-                list = list.child(
-                    div()
-                        .flex_none()
-                        .border_b_1()
-                        .border_color(rgb(t.rule))
-                        .child(self.mission_schedule_row(row, width, cx)),
-                );
-            }
-        }
+            .children(lines);
         div()
             .flex_1()
             .min_w_0()
@@ -396,11 +879,12 @@ impl Workspace {
             .flex()
             .flex_col()
             .overflow_hidden()
+            .bg(rgb(t.item))
             .line_height(phi())
-            .text_size(px(13.))
+            .text_size(px(14.))
             .text_color(rgb(t.text))
             .map(|d| self.schedule_keys(d, cx))
-            .child(head)
+            .child(self.schedule_lanes_bar(width, g, cx))
             .child(
                 div()
                     .relative()
@@ -408,8 +892,37 @@ impl Workspace {
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .child(list)
-                    .child(self.thin_scrollbar(&board.scroll)),
+                    .child(head)
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_hidden()
+                            // Under the lanes: the future's ground and the axis lines.
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(px(name_w))
+                                    .right_0()
+                                    .top_0()
+                                    .bottom_0()
+                                    .overflow_hidden()
+                                    .child(painted(ground)),
+                            )
+                            .child(body)
+                            .child(self.thin_scrollbar(&board.scroll)),
+                    )
+                    // The now line crosses the axis and every lane.
+                    .children(now_x.map(|x| {
+                        div()
+                            .absolute()
+                            .left(px(name_w + x))
+                            .top_0()
+                            .bottom_0()
+                            .w(px(1.))
+                            .bg(rgb(t.text))
+                    })),
             )
             .into_any_element()
     }
@@ -428,28 +941,13 @@ impl Workspace {
         } else {
             480.
         };
-        let board = &mut self.mission.schedules;
-        let compact = (width > sheet_width).then_some(width - sheet_width < COMPACT_WIDTH);
-        if board.compact != compact {
-            board.compact = compact;
-            if compact.is_some()
-                && !board.add
-                && let Some(i) = board
-                    .rows
-                    .iter()
-                    .position(|r| Some(&r.key) == board.lit.as_ref())
-            {
-                board.reveal(i);
-            }
-        }
+        let lanes = (width > sheet_width).then(|| self.schedule_lanes(width - sheet_width, cx));
         div()
             .flex()
             .flex_1()
             .min_h_0()
             .overflow_hidden()
-            .when(width > sheet_width, |d| {
-                d.child(self.schedule_list(width - sheet_width, cx))
-            })
+            .children(lanes)
             .when_some(sheet, |d, sheet| {
                 d.child(
                     div()

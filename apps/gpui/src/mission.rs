@@ -2031,7 +2031,7 @@ impl Workspace {
     /// Runs a board command. `false`: the board has no such command.
     fn mission_run(&mut self, cmd: BoardCommand, window: &mut Window, cx: &mut Context<Self>) -> bool {
         use BoardCommand as C;
-        if self.mission.which == Which::Schedules && self.schedule_command(cmd, window, cx) {
+        if self.mission.which == Which::Schedules && self.schedule_command(cmd, cx) {
             return true;
         }
         // The Recorder takes the moves, the acts and the time keys while it shows.
