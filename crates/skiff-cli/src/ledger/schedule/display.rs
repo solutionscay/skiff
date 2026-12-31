@@ -44,17 +44,30 @@ pub(super) async fn ls(socket: &Path, json: bool) -> Result<()> {
     };
     let next = |s: &Summary| next_text(s).unwrap_or_else(|| "paused".into());
     let (wn, ww, wt, wx) = (w(&|s| s.schedule.name.clone(), 4), w(&|s| s.when.clone(), 4), w(&target, 6), w(&next, 4));
-    println!("{:wn$}  {:ww$}  {:wt$}  {:wx$}  LAST", "NAME", "WHEN", "TARGET", "NEXT");
+    println!("{:wn$}  {:ww$}  {:wt$}  {:wx$}  LAST  RUNS  CHECK", "NAME", "WHEN", "TARGET", "NEXT");
     for s in &list {
-        println!("{:wn$}  {:ww$}  {:wt$}  {:wx$}  {}", s.schedule.name, s.when, target(s), next(s), s.last.unwrap_or("-"));
+        println!("{:wn$}  {:ww$}  {:wt$}  {:wx$}  {}  {}  {}", s.schedule.name, s.when, target(s), next(s), s.last.unwrap_or("-"), count(&s.schedule), s.schedule.last_check.as_deref().unwrap_or("-"));
     }
     Ok(())
 }
 
+fn count(s: &Schedule) -> String {
+    match s.max_runs {
+        Some(limit) => format!("{}/{limit}", s.run_count),
+        None => s.run_count.to_string(),
+    }
+}
+
 /// The next run in the zone and clock of Settings › Appearance. `None` while paused.
 fn next_text(s: &Summary) -> Option<String> {
+    if let Some(why) = &s.schedule.stop_reason {
+        return Some(format!("stopped ({why})"));
+    }
     if s.schedule.paused_at.is_some() {
         return None;
+    }
+    if s.schedule.continuous {
+        return Some(if s.open { "after run" } else { "next tick" }.into());
     }
     s.schedule.next_at.as_deref().map(|n| clock().stamp_utc(n))
 }
@@ -69,6 +82,11 @@ pub(super) async fn show(socket: &Path, name: &str, json: bool) -> Result<()> {
     }
     let s = &sum.schedule;
     println!("{}  {}  ({})", s.name, sum.when, s.cron);
+    println!("starts   {}", count(s));
+    if let Some(c) = &s.goal_check {
+        println!("goal     {c}  (in {}, limit {} s)", s.project.as_deref().unwrap_or("?"), s.timeout.unwrap_or(sched::TIMEOUT));
+        println!("check    {}", s.last_check.as_deref().unwrap_or("-"));
+    }
     if let Some(c) = &s.command {
         println!("command  {c}  (limit {} s)", s.timeout.unwrap_or(sched::TIMEOUT));
     }
@@ -85,7 +103,7 @@ pub(super) async fn show(socket: &Path, name: &str, json: bool) -> Result<()> {
     }
     println!("next     {}", next_text(&sum).as_deref().unwrap_or("paused"));
     if s.skipped > 0 {
-        println!("skipped  {} (a run was open)", s.skipped);
+        println!("skipped  {} (busy or waiting)", s.skipped);
     }
     if sum.runs.is_empty() {
         println!("no runs yet");

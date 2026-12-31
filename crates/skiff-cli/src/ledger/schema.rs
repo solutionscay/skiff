@@ -177,6 +177,7 @@ fn shape(file: &Path) -> Result<Connection> {
     // The outbox columns of the notice states. They only add: version 15 stays.
     skiff_client::ledger::outbox_ready(&db)?;
     move_prompts(&mut db, file)?;
+    schedule_rules(&mut db)?;
     // 15 to 16: the journal and its triggers. After every column is there:
     // a trigger names them all. The change only adds, so a version 15 skiff
     // reads and writes the file, and its writes are journaled too.
@@ -233,6 +234,36 @@ fn migrate(db: &mut Connection) -> Result<()> {
     add_column(db, "expects", |_| Ok(()))?;
     add_column(db, "commit_ref", |_| Ok(()))?;
     add_column(db, "schedule", |_| Ok(()))
+}
+
+/// 16 to 17. Seed the lifetime count from retained runs once. Keep the
+/// newest run for settlement, including a pending delivery across an upgrade.
+fn schedule_rules(db: &mut Connection) -> Result<()> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if !tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('schedules') WHERE name='run_count')", [], |r| r.get::<_, bool>(0))? {
+        tx.execute_batch("
+            ALTER TABLE schedules ADD COLUMN continuous INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE schedules ADD COLUMN max_runs INTEGER CHECK (max_runs > 0);
+            ALTER TABLE schedules ADD COLUMN goal_check TEXT;
+            ALTER TABLE schedules ADD COLUMN run_count INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE schedules ADD COLUMN stop_reason TEXT;
+            ALTER TABLE schedules ADD COLUMN last_check TEXT;
+            ALTER TABLE schedules ADD COLUMN failures INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE schedules ADD COLUMN active_run TEXT;
+            ALTER TABLE schedules ADD COLUMN phase TEXT;
+            ALTER TABLE schedules ADD COLUMN worker INTEGER;
+            ALTER TABLE schedules ADD COLUMN turn_seq INTEGER;
+            UPDATE schedules SET run_count = (SELECT count(*) FROM tasks WHERE schedule = schedules.uid),
+                active_run = (SELECT uid FROM tasks WHERE schedule = schedules.uid ORDER BY id DESC LIMIT 1);
+            UPDATE schedules SET active_run = NULL WHERE
+                EXISTS (SELECT 1 FROM tasks WHERE uid = active_run AND state = 'done')
+                AND NOT EXISTS (SELECT 1 FROM tasks WHERE parent = active_run AND state != 'done');
+            UPDATE schedules SET phase = CASE WHEN (SELECT state FROM tasks WHERE uid = active_run) = 'pending'
+                THEN 'pending' ELSE 'settle' END WHERE active_run IS NOT NULL;
+        ")?;
+    }
+    tx.commit()?;
+    Ok(())
 }
 
 /// The 14 to 15 step: each schedule's `text` goes to its prompt file,

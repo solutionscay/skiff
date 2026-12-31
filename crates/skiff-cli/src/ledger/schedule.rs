@@ -5,6 +5,9 @@
 //! then the agent step as a child row of the run.
 
 mod display;
+mod execution;
+
+use execution::{advance, complete, phase, stop, Action};
 
 use display::{ls, show, target_words};
 use std::os::unix::process::CommandExt;
@@ -12,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
-use rusqlite::{params, Connection, TransactionBehavior};
+use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 use skiff_client::ledger::{auto_close, gen, path, rows, Row, FAILED, GRAND, SUCCEEDED};
 use skiff_client::schedule::{
     self as sched,
@@ -61,18 +64,18 @@ pub async fn run(socket: &Path, cmd: ScheduleCmd, person: bool) -> Result<i32> {
                 bail!("a schedule named {} exists. Use skiff schedule edit {}. Nothing changed", d.name, d.name);
             }
             let uid = new_uid(&tx)?;
-            let next = next_of(&d.cron);
+            let next = d.next();
             tx.execute(
                 &format!(
-                    "INSERT INTO schedules (uid, name, cron, command, timeout, gate, target, project, type, pane, owner, created_at, next_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, {NOW}, ?12)"
+                    "INSERT INTO schedules (uid, name, cron, command, timeout, gate, target, project, type, pane, owner, created_at, next_at, continuous, max_runs, goal_check)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, {NOW}, ?12, ?13, ?14, ?15)"
                 ),
-                params![uid, d.name, d.cron, d.command, d.timeout, d.gate, d.target, d.project, d.task_type, d.pane, d.owner, next],
+                params![uid, d.name, d.cron, d.command, d.timeout, d.gate, d.target, d.project, d.task_type, d.pane, d.owner, next, d.continuous, d.max_runs, d.goal_check],
             )?;
             // The prompt file first: a schedule never fires without the prompt it was given.
             let prompt = sched::write_prompt(&agent_dir(&file)?, &uid, &d.name, d.text.as_deref().unwrap_or_default())?;
             tx.commit()?;
-            println!("added schedule {} ({uid}): {}", d.name, when::When::from_cron(&d.cron).words());
+            println!("added schedule {} ({uid}): {}", d.name, if d.continuous { "Continuous".into() } else { when::When::from_cron(&d.cron).words() });
             if let Some(n) = next.as_deref().map(|n| clock().stamp_utc(n)) {
                 println!("next run {n}");
             }
@@ -81,21 +84,38 @@ pub async fn run(socket: &Path, cmd: ScheduleCmd, person: bool) -> Result<i32> {
         ScheduleCmd::Edit { name, rename, spec } => {
             let s = find(&db, &name)?;
             let mut d = Draft::of(&s);
-            let old_cron = d.cron.clone();
             if let Some(n) = rename {
                 d.name = n.trim().to_string();
             }
             apply(&mut d, spec, false)?;
             check(&d)?;
-            if d.name != s.name && sched::get(&db, &d.name)?.is_some() {
+            let stage = phase(&db, &s)?;
+            let all = if stage.as_deref() == Some("settle") { full_list(socket).await } else { None };
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if find(&tx, &name)? != s || phase(&tx, &s)? != stage {
+                bail!("schedule {} changed during the edit. Nothing saved", s.name);
+            }
+            if d.name != s.name && sched::get(&tx, &d.name)?.is_some() {
                 bail!("a schedule named {} exists. Nothing changed", d.name);
             }
-            let next = if d.cron != old_cron || s.next_at.is_none() { next_of(&d.cron) } else { s.next_at.clone() };
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let next = if d.cron != s.cron || d.continuous != s.continuous || s.next_at.is_none() { d.next() } else { s.next_at.clone() };
+            let changed = d.goal_check != s.goal_check || d.project != s.project;
+            // A paused series gets no ticks. Settle completed work here
+            // before editing so that it retains its original rules.
+            if stage.as_deref() == Some("settle") && s.goal_check.is_none() {
+                execution::settle(&tx, &s, all.as_deref(), true)?;
+            }
+            if phase(&tx, &s)?.is_some() {
+                bail!("schedule {} has an open run. Edit it after the run ends", s.name);
+            }
             tx.execute(
-                "UPDATE schedules SET name = ?2, cron = ?3, command = ?4, timeout = ?5, gate = ?6, target = ?7, project = ?8, type = ?9, pane = ?10, owner = ?11, next_at = ?12 WHERE id = ?1",
-                params![s.id, d.name, d.cron, d.command, d.timeout, d.gate, d.target, d.project, d.task_type, d.pane, d.owner, next],
+                "UPDATE schedules SET name = ?2, cron = ?3, command = ?4, timeout = ?5, gate = ?6, target = ?7, project = ?8, type = ?9, pane = ?10, owner = ?11, next_at = ?12,
+                 continuous = ?13, max_runs = ?14, goal_check = ?15, last_check = CASE WHEN ?16 THEN NULL ELSE last_check END WHERE id = ?1",
+                params![s.id, d.name, d.cron, d.command, d.timeout, d.gate, d.target, d.project, d.task_type, d.pane, d.owner, next, d.continuous, d.max_runs, d.goal_check, changed],
             )?;
+            if d.max_runs.is_some_and(|n| n <= s.run_count) {
+                stop(&tx, &s, "limit")?;
+            }
             // --text writes the file. Without it, the file stays as the person wrote it.
             // The file before the commit: a failed write changes neither.
             let prompt = d.text.as_deref().map(|t| sched::write_prompt(&agent_dir(&file)?, &s.uid, &d.name, t)).transpose()?;
@@ -120,20 +140,32 @@ pub async fn run(socket: &Path, cmd: ScheduleCmd, person: bool) -> Result<i32> {
             println!("paused schedule {}", s.name);
         }
         ScheduleCmd::Resume { name } => {
-            let s = find(&db, &name)?;
-            db.execute("UPDATE schedules SET paused_at = NULL, next_at = ?2 WHERE id = ?1", params![s.id, next_of(&s.cron)])?;
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let s = find(&tx, &name)?;
+            if s.max_runs.is_some_and(|n| n <= s.run_count) && phase(&tx, &s)?.is_none() {
+                bail!("schedule {} reached its run limit. Raise or clear --max-runs first", s.name);
+            }
+            tx.execute("UPDATE schedules SET paused_at = NULL, next_at = ?2, failures = CASE WHEN stop_reason IS NULL THEN failures ELSE 0 END, stop_reason = NULL WHERE id = ?1", params![s.id, Draft::of(&s).next()])?;
+            tx.commit()?;
             println!("resumed schedule {}", s.name);
         }
         ScheduleCmd::RunNow { name } => {
-            let s = find(&db, &name)?;
+            let snapshot = find(&db, &name)?;
+            let stage = phase(&db, &snapshot)?;
             let all = full_list(socket).await;
-            // The check and the run row in one transaction: a tick or
-            // another run-now cannot start a second run between them.
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            if open_run(&tx, &s, all.as_deref())? {
-                bail!("schedule {} has an open run. A schedule has one open run at most. Nothing started", s.name);
+            let s = find(&tx, &name)?;
+            if s != snapshot || stage != phase(&tx, &s)? || s.paused_at.is_some() || s.stop_reason.is_some() {
+                bail!("schedule {} changed, paused or stopped. Nothing started", s.name);
             }
-            let run = start_run(&tx, &file, &s)?;
+            let action = advance(&tx, &file, &s, all.as_deref(), true)?;
+            let Action::Start(run) = action else {
+                tx.commit()?;
+                if let Action::Dispatch(uid) = action {
+                    launch(&mut db, socket, &uid)?;
+                }
+                bail!("schedule {} is busy, waiting or stopped. Nothing started", s.name);
+            };
             tx.commit()?;
             launch(&mut db, socket, &run)?;
             println!("started run {run} of schedule {}", s.name);
@@ -161,6 +193,9 @@ fn next_of(cron: &str) -> Option<String> {
 struct Draft {
     name: String,
     cron: String,
+    continuous: bool,
+    max_runs: Option<i64>,
+    goal_check: Option<String>,
     command: Option<String>,
     timeout: Option<i64>,
     gate: Option<String>,
@@ -174,10 +209,17 @@ struct Draft {
 }
 
 impl Draft {
+    fn next(&self) -> Option<String> {
+        if self.continuous { None } else { next_of(&self.cron) }
+    }
+
     fn of(s: &Schedule) -> Draft {
         Draft {
             name: s.name.clone(),
             cron: s.cron.clone(),
+            continuous: s.continuous,
+            max_runs: s.max_runs,
+            goal_check: s.goal_check.clone(),
             command: s.command.clone(),
             timeout: s.timeout,
             gate: s.gate.clone(),
@@ -209,6 +251,18 @@ fn apply(d: &mut Draft, spec: ScheduleSpec, adding: bool) -> Result<()> {
         None if !words.is_empty() => d.cron = when::from_words(&words).map_err(anyhow::Error::msg)?.cron(),
         None if adding => bail!("give the time with --every and its words, or with --cron. Nothing changed"),
         None => {}
+    }
+    if let Some(v) = spec.continuous {
+        d.continuous = v;
+    }
+    if let Some(n) = spec.max_runs {
+        if n < 0 {
+            bail!("--max-runs must be zero or greater");
+        }
+        d.max_runs = (n > 0).then_some(n);
+    }
+    if let Some(command) = spec.goal_check {
+        d.goal_check = some(command);
     }
     if let Some(c) = spec.command {
         d.command = some(c);
@@ -309,6 +363,15 @@ fn check_name(name: &str) -> Result<()> {
 
 fn check(d: &Draft) -> Result<()> {
     check_name(&d.name)?;
+    if d.continuous && d.max_runs.is_none() && d.goal_check.is_none() {
+        bail!("--continuous true needs --max-runs or --goal-check");
+    }
+    if d.goal_check.is_some() && d.project.is_none() {
+        bail!("--goal-check needs --project");
+    }
+    if (d.max_runs.is_some() || d.goal_check.is_some()) && d.command.is_none() && d.target.is_none() {
+        bail!("a schedule with a limit or goal needs --command or --to");
+    }
     if let Err(e) = Cron::parse(&d.cron) {
         bail!("{e} Nothing changed");
     }
@@ -344,12 +407,6 @@ fn check(d: &Draft) -> Result<()> {
     Ok(())
 }
 
-/// The newest run of `s` is still open: pending, working, or its agent step
-/// still works.
-fn open_run(db: &Connection, s: &Schedule, all: Option<&[SessionInfo]>) -> Result<bool> {
-    Ok(sched::runs(db, &s.uid, 1)?.first().is_some_and(|(run, kids)| sched::is_open(sched::run_status(run, kids, all))))
-}
-
 /// The run row's text.
 fn run_text(s: &Schedule) -> String {
     let mut parts = Vec::new();
@@ -372,7 +429,7 @@ fn run_text(s: &Schedule) -> String {
 
 /// Adds the run row of `s` in the caller's transaction `tx`: sent, no pane,
 /// the schedule's uid. Returns its uid.
-fn start_run(tx: &Connection, file: &Path, s: &Schedule) -> Result<String> {
+fn start_run(tx: &Transaction, file: &Path, s: &Schedule) -> Result<String> {
     let n = New {
         plan: false,
         parent: None,
@@ -392,6 +449,11 @@ fn start_run(tx: &Connection, file: &Path, s: &Schedule) -> Result<String> {
     };
     let (_, uid, _, _) = insert_in(tx, file, n)?;
     tx.execute("UPDATE tasks SET schedule = ?2 WHERE uid = ?1", params![uid, s.uid])?;
+    if tx.execute("UPDATE schedules SET run_count = run_count + 1, active_run = ?2, phase = 'ready', turn_seq = NULL
+        WHERE id = ?1 AND paused_at IS NULL AND stop_reason IS NULL AND active_run IS NULL
+        AND (max_runs IS NULL OR run_count < max_runs)", params![s.id, uid])? != 1 {
+        bail!("schedule {} cannot start", s.name);
+    }
     Ok(uid)
 }
 
@@ -399,7 +461,14 @@ fn start_run(tx: &Connection, file: &Path, s: &Schedule) -> Result<String> {
 /// not hold the schedule open.
 fn launch(db: &mut Connection, socket: &Path, run: &str) -> Result<()> {
     let Err(e) = spawn_fire(socket, run) else { return Ok(()) };
-    finish(db, &one(db, run)?, FAILED, Some(&short(&e)))?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // Another caller may already have claimed this launch.
+    if tx.execute(&format!("UPDATE schedules SET paused_at={NOW}, stop_reason='error',
+        last_check=CASE WHEN phase='verify' THEN ?2 ELSE last_check END, active_run=NULL, phase=NULL,
+        next_at=NULL WHERE active_run=?1 AND phase IN ('ready','verify')"), params![run, short(&e)])? == 1 {
+        tx.execute(&format!("UPDATE tasks SET state='done',outcome='failed',reported_at={NOW},updated_at={NOW},ref=?2 WHERE uid=?1 AND state='sent'"), params![run, short(&e)])?;
+    }
+    tx.commit()?;
     Err(e)
 }
 
@@ -435,60 +504,44 @@ async fn tick(socket: &Path) -> Result<()> {
         return Ok(());
     }
     let mut db = open_at(&file)?;
-    let list = sched::list(&db)?;
+    let list = sched::list(&db)?.into_iter().map(|s| {
+        let stage = phase(&db, &s)?;
+        Ok((s, stage))
+    }).collect::<Result<Vec<_>>>()?;
     if list.is_empty() {
         return Ok(());
     }
     let all = full_list(socket).await;
-    let t = now();
-    for s in list.iter().filter(|s| s.paused_at.is_none()) {
-        let Ok(c) = Cron::parse(&s.cron) else { continue };
-        let next = c.next_after(t).map(cron::utc);
-        let Some(due) = s.next_at.as_deref().and_then(cron::parse_utc) else {
-            db.execute("UPDATE schedules SET next_at = ?2 WHERE id = ?1", params![s.id, next])?;
-            continue;
-        };
-        if due > t {
-            continue;
-        }
-        // One transaction: next_at, the open-run check and the run row.
-        // A run-now or another tick cannot start a second run between them.
+    for (snapshot, stage) in list {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        // Only the tick that moves next_at runs it.
-        if tx.execute("UPDATE schedules SET next_at = ?2 WHERE id = ?1 AND next_at = ?3", params![s.id, next, s.next_at])? != 1 {
+        let Some(s) = sched::get(&tx, &snapshot.uid)? else { continue };
+        if s != snapshot || stage != phase(&tx, &s)? || s.paused_at.is_some() || s.stop_reason.is_some() {
             continue;
         }
-        if t - due > LATE {
-            tx.commit()?;
-            continue;
-        }
-        if open_run(&tx, s, all.as_deref())? {
-            tx.execute(&format!("UPDATE schedules SET skipped = skipped + 1, last_skip_at = {NOW} WHERE id = ?1"), [s.id])?;
-            tx.commit()?;
-            continue;
-        }
-        let run = start_run(&tx, &file, s)?;
-        tx.commit()?;
-        if let Err(e) = launch(&mut db, socket, &run) {
-            eprintln!("skiff: run {run} of schedule {} did not start: {e:#}", s.name);
-        }
-    }
-    retry(socket, &mut db).await
-}
-
-/// Sends each pending agent step again. A step that went, or that no longer
-/// waits (someone sent it), ends its run.
-async fn retry(socket: &Path, db: &mut Connection) -> Result<()> {
-    for run in rows(db, "WHERE schedule IS NOT NULL AND state = 'pending'", None)? {
-        let kids = rows(db, "WHERE parent = ?1 AND state = 'pending'", Some(&run.uid))?;
-        let Some(k) = kids.first() else {
-            finish(db, &run, command_outcome(&run), None)?;
-            continue;
+        let action = match advance(&tx, &file, &s, all.as_deref(), false) {
+            Ok(action) => action,
+            Err(e) => {
+                eprintln!("skiff: schedule {}: {e:#}", s.name);
+                continue;
+            }
         };
-        match deliver(socket, db, k, None).await {
-            Ok(Step::Sent) => finish(db, &run, command_outcome(&run), None)?,
-            Ok(Step::Pending) => {}
-            Err(e) => finish(db, &run, FAILED, Some(&short(&e)))?,
+        tx.commit()?;
+        match action {
+            Action::Start(run) | Action::Dispatch(run) => {
+                if let Err(e) = launch(&mut db, socket, &run) {
+                    eprintln!("skiff: run {run} of schedule {} did not start: {e:#}", s.name);
+                }
+            }
+            Action::Retry(uid) => {
+                let run = one(&db, &uid)?;
+                let kids = rows(&db, "WHERE parent = ?1 AND state = 'pending'", Some(&uid))?;
+                let step = match kids.first() {
+                    Some(k) => deliver(socket, &db, k, None).await,
+                    None => Ok(Step::Sent),
+                };
+                after_send(&mut db, &run, step)?;
+            }
+            Action::Hold => {}
         }
     }
     Ok(())
@@ -505,7 +558,16 @@ enum Step {
 /// waits, or took input after the check) keeps it pending. Any other refusal ends
 /// the step: done, failed, so it holds no work open.
 async fn deliver(socket: &Path, db: &Connection, row: &Row, text: Option<String>) -> Result<Step> {
-    let sent = send_row(socket, db, row, SendOpts { text: text.into_iter().collect(), enter: true, shell: false }).await;
+    let _lock = super::write::pane_lock(&path()?, row.pane_id.as_deref().context("the schedule step has no pane")?)?;
+    let current = one(db, &row.uid)?;
+    if current.state != "pending" {
+        return Ok(Step::Sent);
+    }
+    if !db.query_row("SELECT EXISTS(SELECT 1 FROM schedules WHERE active_run=?1 AND paused_at IS NULL AND stop_reason IS NULL)",
+        [&current.parent], |r| r.get::<_, bool>(0))? {
+        return Ok(Step::Pending);
+    }
+    let sent = send_row(socket, db, &current, SendOpts { text: text.into_iter().collect(), enter: true, shell: false }).await;
     let refused = match sent {
         // 8 and 11 typed into the pane and set it to need the person.
         Ok(0 | 8 | 11) => return Ok(Step::Sent),
@@ -538,10 +600,31 @@ fn command_outcome(run: &Row) -> &'static str {
 /// Ends the run: done, with its outcome, reported (the scheduler tells no
 /// one), and closed once nothing under it is open.
 fn finish(db: &mut Connection, run: &Row, outcome: &str, reference: Option<&str>) -> Result<()> {
-    db.execute(
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if outcome == FAILED {
+        // An agent can fail to start after its hand-off row was created.
+        tx.execute(&format!("UPDATE tasks SET state='done', outcome='failed', reported_at={NOW}, updated_at={NOW}
+            WHERE parent=?1 AND state='pending'"), [&run.uid])?;
+    }
+    let agent: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE parent=?1)", [&run.uid], |r| r.get(0))?;
+    // Dispatch does not establish an outcome. A failed command remains a
+    // failure even while its follow-up work holds the schedule open.
+    let outcome = (!agent || outcome == FAILED).then_some(outcome);
+    tx.execute(
         &format!("UPDATE tasks SET state = 'done', outcome = ?2, ref = coalesce(?3, ref), reported_at = {NOW}, updated_at = {NOW} WHERE id = ?1"),
         params![run.id, outcome, reference],
     )?;
+    tx.execute("UPDATE schedules SET phase = 'settle', worker = NULL WHERE active_run = ?1", [&run.uid])?;
+    if !agent {
+        if let Some(s) = sched::get(&tx, run.schedule.as_deref().context("missing schedule uid")?)? {
+            if s.goal_check.is_some() {
+                tx.execute("UPDATE schedules SET phase='verify' WHERE active_run=?1", [&run.uid])?;
+            } else {
+                complete(&tx, &s, &one(&tx, &run.uid)?, None)?;
+            }
+        }
+    }
+    tx.commit()?;
     auto_close(db)?;
     Ok(())
 }
@@ -570,11 +653,17 @@ fn folder(s: &Schedule) -> PathBuf {
 /// Runs the command in the project folder, with the login shell's
 /// environment skiffd has, and its time limit. The whole output is the run's
 /// result; its end goes in `tail.txt` for the agent.
-async fn run_command(socket: &Path, s: &Schedule, command: &str, run: &Row) -> Result<Ran> {
+async fn run_command(socket: &Path, s: &Schedule, command: &str, run: &Row, check: bool) -> Result<Ran> {
     let dir = PathBuf::from(run.work_dir.as_deref().context("the run has no work folder")?);
-    let log_path = dir.join("output.log");
+    let log_path = dir.join(if check { "check.log" } else { "output.log" });
     let log = std::fs::File::create(&log_path).with_context(|| format!("create {}", log_path.display()))?;
-    let cwd = folder(s);
+    let cwd = if check || (s.bounded() && s.project.is_some()) {
+        let cfg = skiff_core::config::load()?;
+        cfg.projects.iter().find(|p| Some(&p.name) == s.project.as_ref() && p.path.is_dir())
+            .context("the schedule project folder is missing")?.path.clone()
+    } else {
+        folder(s)
+    };
     let limit = s.timeout.unwrap_or(sched::TIMEOUT).max(1) as u64;
     let mut cmd = tokio::process::Command::new("/bin/sh");
     cmd.arg("-c")
@@ -607,6 +696,9 @@ async fn run_command(socket: &Path, s: &Schedule, command: &str, run: &Row) -> R
         },
     };
     let secs = start.elapsed().as_secs();
+    if check {
+        return Ok(Ran { word, ok, printed: false, secs, tail: None });
+    }
     let output = std::fs::read(&log_path).unwrap_or_default();
     let text = String::from_utf8_lossy(&output);
     let printed = !text.trim().is_empty();
@@ -627,26 +719,56 @@ async fn run_command(socket: &Path, s: &Schedule, command: &str, run: &Row) -> R
 async fn fire(socket: &Path, uid: &str) -> Result<()> {
     let file = path()?;
     let mut db = open_at(&file)?;
-    let run = one(&db, uid)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let run = one(&tx, uid)?;
     // Only a schedule's run: any other row stays as it is.
     let Some(schedule) = run.schedule.as_deref() else {
         bail!("ledger row {} is not a schedule run. Nothing changed", run.uid);
     };
-    if run.state == "done" {
-        return Ok(());
-    }
-    let Some(s) = sched::get(&db, schedule)? else {
+    let Some(s) = sched::get(&tx, schedule)?.filter(|s| s.uid == schedule) else {
+        if run.state != "sent" {
+            return Ok(());
+        }
+        drop(tx);
         return finish(&mut db, &run, FAILED, Some("the schedule is gone"));
     };
+    let check = phase(&tx, &s)?.as_deref() == Some("verify");
+    if (!check && run.state != "sent") || (check && run.state != "done") {
+        return Ok(());
+    }
+    if tx.execute("UPDATE schedules SET phase = ?3, worker = ?4 WHERE id = ?1 AND active_run = ?2 AND phase = ?5 AND paused_at IS NULL AND stop_reason IS NULL",
+        params![s.id, uid, if check { "checking" } else { "fire" }, std::process::id(), if check { "verify" } else { "ready" }])? != 1 {
+        return Ok(());
+    }
+    tx.commit()?;
+    if !check {
+        work(socket, &mut db, &file, &s, &run).await?;
+        // A command-only run can verify here, without an extra tick.
+        if db.execute("UPDATE schedules SET phase='checking', worker=?2 WHERE active_run=?1
+            AND phase='verify' AND paused_at IS NULL AND stop_reason IS NULL", params![uid, std::process::id()])? == 0 {
+            return Ok(());
+        }
+    }
+    let run = one(&db, uid)?;
+    let command = s.goal_check.as_deref().context("missing goal check")?;
+    let result = run_command(socket, &s, command, &run, true).await;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let word = result.map(|r| r.word).unwrap_or_else(|e| short(&e));
+    complete(&tx, &s, &run, Some(&word))?;
+    tx.commit()?;
+    Ok(())
+}
+
+async fn work(socket: &Path, db: &mut Connection, file: &Path, s: &Schedule, run: &Row) -> Result<()> {
     if s.command.is_none() && s.target.is_none() {
-        return finish(&mut db, &run, FAILED, Some("no command and no agent step"));
+        return finish(db, run, FAILED, Some("no command and no agent step"));
     }
     let mut note = String::new();
     let mut gate_open = true;
     if let Some(c) = s.command.clone() {
-        let ran = match run_command(socket, &s, &c, &run).await {
+        let ran = match run_command(socket, s, &c, run, false).await {
             Ok(r) => r,
-            Err(e) => return finish(&mut db, &run, FAILED, Some(&short(&e))),
+            Err(e) => return finish(db, run, FAILED, Some(&short(&e))),
         };
         db.execute(&format!("UPDATE tasks SET ref = ?2, updated_at = {NOW} WHERE id = ?1"), params![run.id, ran.word])?;
         gate_open = gate(s.gate.as_deref(), ran.ok, ran.printed);
@@ -655,17 +777,25 @@ async fn fire(socket: &Path, uid: &str) -> Result<()> {
             None => format!(" The command `{c}` ended: {} after {} s, with no output.", ran.word, ran.secs),
         };
     }
-    let run = one(&db, uid)?;
+    let run = one(db, &run.uid)?;
     if s.target.is_none() || !gate_open {
-        return finish(&mut db, &run, command_outcome(&run), None);
+        return finish(db, &run, command_outcome(&run), None);
     }
-    match agent_step(socket, &mut db, &file, &s, &run, &note).await {
-        Ok(Step::Sent) => finish(&mut db, &run, command_outcome(&run), None),
+    let step = agent_step(socket, db, file, s, &run, &note).await;
+    after_send(db, &run, step)
+}
+
+fn after_send(db: &mut Connection, run: &Row, step: Result<Step>) -> Result<()> {
+    match step {
+        Ok(Step::Sent) => finish(db, run, command_outcome(run), None),
         Ok(Step::Pending) => {
-            db.execute(&format!("UPDATE tasks SET state = 'pending', updated_at = {NOW} WHERE id = ?1"), [run.id])?;
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute(&format!("UPDATE tasks SET state = 'pending', updated_at = {NOW} WHERE id = ?1"), [run.id])?;
+            tx.execute("UPDATE schedules SET phase = 'pending', worker = NULL WHERE active_run = ?1", [&run.uid])?;
+            tx.commit()?;
             Ok(())
         }
-        Err(e) => finish(&mut db, &run, FAILED, Some(&short(&e))),
+        Err(e) => finish(db, run, FAILED, Some(&short(&e))),
     }
 }
 
@@ -794,15 +924,58 @@ mod tests {
         let mut db = open_at(&file).unwrap();
         db.execute(&format!("INSERT INTO schedules (uid, name, cron, command, created_at) VALUES ('s1', 'nightly', '* * * * *', 'true', {NOW})"), []).unwrap();
         let s = sched::get(&db, "nightly").unwrap().unwrap();
-        assert!(!open_run(&db, &s, Some(&[])).unwrap(), "no run yet");
-        let run = start_run(&mut db, &file, &s).unwrap();
-        assert!(open_run(&db, &s, Some(&[])).unwrap(), "a sent run is open");
+        let open = |db: &Connection| sched::summary(db, &dir, find(db, "s1").unwrap(), Some(&[]), 1).unwrap().open;
+        assert!(!open(&db), "no run yet");
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
+        let run = start_run(&tx, &file, &s).unwrap();
+        tx.commit().unwrap();
+        assert!(open(&db), "a sent run is open");
         db.execute("UPDATE tasks SET state = 'pending' WHERE uid = ?1", [&run]).unwrap();
-        assert!(open_run(&db, &s, Some(&[])).unwrap(), "a pending run is open");
+        assert!(open(&db), "a pending run is open");
         let r = one(&db, &run).unwrap();
         finish(&mut db, &r, SUCCEEDED, Some("exit 0")).unwrap();
-        assert!(!open_run(&db, &s, Some(&[])).unwrap(), "a done run is not");
+        assert!(!open(&db), "a done run is not");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn continuous_admission_counts_manual_starts_and_waits_for_verification() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("skiff-schedule-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir)?;
+        let file = dir.join("ledger.db");
+        let mut db = open_at(&file)?;
+        db.execute(&format!("INSERT INTO schedules (uid,name,cron,command,continuous,max_runs,goal_check,created_at)
+            VALUES ('s1','build','@monthly','true',1,2,'test -f ready',{NOW})"), [])?;
+        let admit = |db: &mut Connection, manual| -> Result<Action> {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let s = find(&tx, "s1")?;
+            let action = advance(&tx, &file, &s, Some(&[]), manual)?;
+            tx.commit()?;
+            Ok(action)
+        };
+        let Action::Start(uid) = admit(&mut db, true)? else { panic!() };
+        assert!(matches!(admit(&mut db, true)?, Action::Hold));
+        let run = one(&db, &uid)?;
+        finish(&mut db, &run, SUCCEEDED, Some("exit 0"))?;
+        drop(db);
+        let mut db = open_at(&file)?;
+        assert!(matches!(admit(&mut db, true)?, Action::Hold));
+        let s = find(&db, "s1")?;
+        assert_eq!(s.run_count, 1);
+        assert!(sched::summary(&db, &dir, s.clone(), Some(&[]), 1)?.open);
+        assert!(complete(&db, &s, &run, Some("exit 1"))?);
+        let Action::Start(next) = admit(&mut db, false)? else { panic!() };
+        assert!(!complete(&db, &s, &run, Some("exit 0"))?, "stale check");
+        let s = find(&db, "s1")?;
+        assert_eq!((s.run_count, s.last_check.as_deref()), (2, Some("exit 1")));
+        let run = one(&db, &next)?;
+        finish(&mut db, &run, SUCCEEDED, Some("exit 0"))?;
+        assert!(!complete(&db, &s, &run, Some("exit 1"))?);
+        assert!(matches!(admit(&mut db, true)?, Action::Hold));
+        assert_eq!(find(&db, "s1")?.stop_reason.as_deref(), Some("limit"));
+        drop(db);
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
     }
 
     /// A field given for a target the schedule does not use is refused. A

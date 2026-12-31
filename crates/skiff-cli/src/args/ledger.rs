@@ -48,6 +48,15 @@ pub struct ScheduleSpec {
     /// @daily, @weekly, @monthly.
     #[arg(long, value_name = "CRON")]
     pub cron: Option<String>,
+    /// Run on the next tick after work ends. Requires a limit or goal check.
+    #[arg(long, action = clap::ArgAction::Set)]
+    pub continuous: Option<bool>,
+    /// Limit total starts, including manual runs. Zero clears the limit.
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(i64).range(0..))]
+    pub max_runs: Option<i64>,
+    /// Stop when this command exits 0 in the project folder. Empty clears it.
+    #[arg(long, value_name = "COMMAND")]
+    pub goal_check: Option<String>,
     /// A command skiffd runs in the project folder. Its output is the run's result.
     #[arg(long, value_name = "CMD")]
     pub command: Option<String>,
@@ -112,7 +121,7 @@ pub enum ScheduleCmd {
     Pause { name: String },
     /// Start a paused schedule's runs again from the next due time.
     Resume { name: String },
-    /// Start a run now. Refused while a run is open.
+    /// Start a run now. The schedule must be active with no open run.
     RunNow { name: String },
     /// skiffd runs this each half minute: it starts the due runs and sends
     /// the pending agent steps again.

@@ -516,6 +516,14 @@ pub(super) async fn send_row(socket: &Path, db: &Connection, row: &Row, o: SendO
         [dash] if dash == "-" => read_stdin()?,
         t => t.join(" "),
     };
+    // Save the turn before delivery. A quiet pane can still show the end
+    // of its previous turn when the scheduler next reads the session list.
+    if let Some(parent) = &row.parent {
+        let scheduled = db.execute("UPDATE schedules SET turn_seq=?2 WHERE active_run=?1", params![parent, i64::try_from(s.turn.seq)?])?;
+        if scheduled != 0 && row.state == "pending" && row.pane_gen.is_some() && row.pane_gen != gen(s) {
+            bail!("the scheduled session restarted. Nothing was sent");
+        }
+    }
     let attempt = delivery::start(db, &row.uid, "send", &s.id, gen(s), &text)?;
     // The text is read already: `-` here is the text itself, not stdin.
     let sent = sessions::send_to_outcome(&c, s, sessions::Send { text: std::slice::from_ref(&text), enter: o.enter, raw: false, shell: o.shell, stdin: false }).await;

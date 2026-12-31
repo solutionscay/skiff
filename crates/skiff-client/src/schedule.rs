@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
 use skiff_core::session::{SessionInfo, SessionState};
 
-use crate::ledger::{rows_with, session_of, Row, FAILED, INTERRUPTED_OUTCOME, UNOBSERVED};
+use crate::ledger::{rows_with, session_of, Row, FAILED};
 pub use when::When;
 
 /// The table, as `skiff schedule` makes it. Ledger version 14 made it with a
@@ -37,7 +37,18 @@ CREATE TABLE IF NOT EXISTS schedules (
   created_at   TEXT NOT NULL,
   next_at      TEXT,
   skipped      INTEGER NOT NULL DEFAULT 0,
-  last_skip_at TEXT
+  last_skip_at TEXT,
+  continuous INTEGER NOT NULL DEFAULT 0,
+  max_runs INTEGER CHECK (max_runs > 0),
+  goal_check TEXT,
+  run_count INTEGER NOT NULL DEFAULT 0,
+  stop_reason TEXT,
+  last_check TEXT,
+  failures INTEGER NOT NULL DEFAULT 0,
+  active_run TEXT,
+  phase TEXT,
+  worker INTEGER,
+  turn_seq INTEGER
 );
 ";
 
@@ -50,6 +61,12 @@ pub struct Schedule {
     pub uid: String,
     pub name: String,
     pub cron: String,
+    pub continuous: bool,
+    pub max_runs: Option<i64>,
+    pub goal_check: Option<String>,
+    pub run_count: i64,
+    pub stop_reason: Option<String>,
+    pub last_check: Option<String>,
     /// Run by skiffd in the project folder. `None`: prompt only.
     pub command: Option<String>,
     /// Seconds, for the command. `None`: [`TIMEOUT`].
@@ -69,12 +86,12 @@ pub struct Schedule {
     pub created_at: String,
     /// Set by the scheduler: the next run, UTC.
     pub next_at: Option<String>,
-    /// Runs skipped because a run was still open.
+    /// Runs skipped while busy or waiting for approval.
     pub skipped: i64,
     pub last_skip_at: Option<String>,
 }
 
-const COLUMNS: &str = "id, uid, name, cron, command, timeout, gate, target, project, type, pane, owner, paused_at, created_at, next_at, skipped, last_skip_at";
+const COLUMNS: &str = "id, uid, name, cron, command, timeout, gate, target, project, type, pane, owner, paused_at, created_at, next_at, skipped, last_skip_at, continuous, max_runs, goal_check, run_count, stop_reason, last_check";
 
 fn map(r: &rusqlite::Row) -> rusqlite::Result<Schedule> {
     Ok(Schedule {
@@ -95,6 +112,12 @@ fn map(r: &rusqlite::Row) -> rusqlite::Result<Schedule> {
         next_at: r.get(14)?,
         skipped: r.get(15)?,
         last_skip_at: r.get(16)?,
+        continuous: r.get(17)?,
+        max_runs: r.get(18)?,
+        goal_check: r.get(19)?,
+        run_count: r.get(20)?,
+        stop_reason: r.get(21)?,
+        last_check: r.get(22)?,
     })
 }
 
@@ -202,11 +225,18 @@ pub fn runs(db: &Connection, uid: &str, limit: i64) -> Result<Vec<(Row, Vec<Row>
         out
     };
     let Some(oldest) = ids.last() else { return Ok(Vec::new()) };
-    let all = rows_with(db, "WHERE id >= ?1 AND (schedule = ?2 OR parent IN (SELECT uid FROM tasks WHERE schedule = ?2))", &[oldest, &uid])?;
-    let mut out: Vec<(Row, Vec<Row>)> = all.iter().filter(|r| r.schedule.is_some()).map(|r| (r.clone(), Vec::new())).collect();
-    for k in all.iter().filter(|r| r.schedule.is_none()) {
-        if let Some(run) = out.iter_mut().find(|(r, _)| Some(&r.uid) == k.parent.as_ref()) {
-            run.1.push(k.clone());
+    // A Skipper can put a plan and further tasks under its hand-off.
+    let all = rows_with(db, "WHERE uid IN (
+        WITH RECURSIVE tree(uid) AS (
+            SELECT uid FROM tasks WHERE id >= ?1 AND schedule = ?2
+            UNION SELECT t.uid FROM tasks t JOIN tree ON t.parent = tree.uid
+        ) SELECT uid FROM tree)", &[oldest, &uid])?;
+    let heads = crate::ledger::heads(&all);
+    let (runs, children): (Vec<_>, Vec<_>) = all.into_iter().partition(|r| r.schedule.as_deref() == Some(uid));
+    let mut out: Vec<_> = runs.into_iter().map(|run| (run, Vec::new())).collect();
+    for child in children {
+        if let Some((_, kids)) = out.iter_mut().find(|(run, _)| run.uid == heads[&child.uid]) {
+            kids.push(child);
         }
     }
     out.reverse();
@@ -218,38 +248,78 @@ pub const PENDING: &str = "pending";
 pub const RUNNING: &str = "running";
 pub const SKIPPED: &str = "skipped";
 
-/// The agent of `k` is still on it: the row is open, and its pane still
-/// works or waits for the person. Without the session list, an open row counts.
-fn agent_active(k: &Row, all: Option<&[SessionInfo]>) -> bool {
-    if k.state == "done" {
-        return false;
+impl Schedule {
+    pub fn bounded(&self) -> bool {
+        self.max_runs.is_some() || self.goal_check.is_some()
     }
-    if k.state == "pending" {
-        return true;
-    }
-    let Some(all) = all else { return true };
-    k.pane_id.as_deref().and_then(|p| session_of(all, p)).is_some_and(|s| matches!(s.state, SessionState::Working | SessionState::Waiting))
 }
 
-/// `pending`, `running`, `failed` or `succeeded`.
+/// A direct prompt can finish with a recorded turn. A Skipper must also
+/// finish the hand-off and the work under it.
+fn step_status(k: &Row, all: Option<&[SessionInfo]>, strict: bool, before: Option<i64>) -> &'static str {
+    use crate::ledger::SUCCEEDED;
+    if k.is_plan() {
+        return SUCCEEDED;
+    }
+    if matches!(k.state.as_str(), "pending" | "blocked") {
+        return RUNNING;
+    }
+    if strict && k.pane_id.is_some() && all.is_none() {
+        return RUNNING;
+    }
+    let pane = k.pane_id.as_deref().and_then(|p| session_of(all?, p));
+    if pane.is_some_and(|s| s.turn.open || matches!(s.state, SessionState::Working | SessionState::Waiting)) {
+        return RUNNING;
+    }
+    if k.state == "done" {
+        return if k.ended_badly() { FAILED } else { SUCCEEDED };
+    }
+    if all.is_none() {
+        return RUNNING;
+    }
+    let Some(s) = pane else { return FAILED };
+    if k.interrupted_in(Some(s)) || s.agent_exit.is_some() || s.state == SessionState::Done {
+        return FAILED;
+    }
+    if k.is_handoff() {
+        return RUNNING;
+    }
+    if strict {
+        if before.is_none_or(|seq| s.turn.seq <= seq as u64) {
+            return RUNNING;
+        }
+        match s.turn.end.as_deref() {
+            Some("done" | "quiet") => {}
+            Some("error" | "stopped") => return FAILED,
+            _ => return RUNNING,
+        }
+    }
+    SUCCEEDED
+}
+
 pub fn run_status(run: &Row, kids: &[Row], all: Option<&[SessionInfo]>) -> &'static str {
+    run_status_with_turn(run, kids, all, true, None)
+}
+
+/// Bounded schedules require the direct pane to finish a turn after
+/// dispatch. Nested tasks and hand-offs need a ledger result.
+pub fn run_status_with_turn(run: &Row, kids: &[Row], all: Option<&[SessionInfo]>, strict: bool, before: Option<i64>) -> &'static str {
     if run.state == "pending" {
         return PENDING;
     }
     if run.state != "done" {
         return RUNNING;
     }
-    let bad = |r: &Row| matches!(r.outcome.as_deref(), Some(FAILED | UNOBSERVED | INTERRUPTED_OUTCOME));
-    if bad(run) {
-        return FAILED;
+    let mut failed = run.ended_badly();
+    for k in kids {
+        let seq = before.filter(|_| k.parent.as_ref() == Some(&run.uid));
+        match step_status(k, all, strict, seq) {
+            RUNNING => return RUNNING,
+            FAILED => failed = true,
+            _ => {}
+        }
     }
-    if kids.iter().any(|k| agent_active(k, all)) {
-        return RUNNING;
-    }
-    if kids.iter().any(bad) {
-        return FAILED;
-    }
-    crate::ledger::SUCCEEDED
+    if failed { FAILED } else { crate::ledger::SUCCEEDED }
 }
 
 /// A run is open while it is pending or running: the next one is skipped.
@@ -306,9 +376,25 @@ pub fn summaries(db: &Connection, dir: &Path, all: Option<&[SessionInfo]>, keep:
 
 pub fn summary(db: &Connection, dir: &Path, s: Schedule, all: Option<&[SessionInfo]>, keep: i64) -> Result<Summary> {
     let w = When::from_cron(&s.cron);
+    let (active, before, verifying): (Option<String>, Option<i64>, bool) = db.query_row(
+        "SELECT active_run, turn_seq, coalesce(phase IN ('verify','checking'),0) FROM schedules WHERE uid=?1", [&s.uid],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
     let runs: Vec<RunView> = runs(db, &s.uid, keep.max(1))?
         .into_iter()
-        .map(|(row, kids)| RunView { status: run_status(&row, &kids, all), at: local_of(&row.sent_at), row, kids })
+        .map(|(row, kids)| {
+            let status = if active.as_ref() == Some(&row.uid) {
+                if verifying || (s.goal_check.is_some() && row.state == "done") {
+                    RUNNING
+                } else {
+                    run_status_with_turn(&row, &kids, all, s.bounded(), before)
+                }
+            } else if row.ended_badly() || (row.outcome.is_none() && kids.iter().any(Row::ended_badly)) {
+                FAILED
+            } else {
+                crate::ledger::SUCCEEDED
+            };
+            RunView { status, at: local_of(&row.sent_at), row, kids }
+        })
         .collect();
     let newest = runs.first();
     let open = newest.is_some_and(|r| is_open(r.status));
@@ -322,7 +408,7 @@ pub fn summary(db: &Connection, dir: &Path, s: Schedule, all: Option<&[SessionIn
     let runs = if keep == 0 { Vec::new() } else { runs };
     let prompt_file = format!("{PROMPTS}/{}.md", s.uid);
     let prompt = prompt_size(dir, &s.uid);
-    Ok(Summary { when: w.words(), custom: w.is_custom(), next, last, open, runs, prompt_file, prompt, schedule: s })
+    Ok(Summary { when: if s.continuous { "Continuous".into() } else { w.words() }, custom: !s.continuous && w.is_custom(), next, last, open, runs, prompt_file, prompt, schedule: s })
 }
 
 #[cfg(test)]

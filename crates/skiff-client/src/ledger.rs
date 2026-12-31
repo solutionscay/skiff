@@ -69,7 +69,8 @@ pub fn work_counts(file: &Path) -> Result<(u64, u64)> {
 /// `journal` table and its triggers ([`JOURNAL`]); an older file from version 3 on takes each in place,
 /// with its rows. The readers take a version 10 file: the version 11 and 12
 /// columns read as empty there.
-pub const VERSION: i64 = 16;
+/// Version 17 adds schedule execution rules and checkpoints.
+pub const VERSION: i64 = 17;
 
 pub const COLUMNS: &str = "id, uid, kind, parent, pane_id, pane_gen, project, task, sent_at, state, result_path, ref, updated_at, type, socket, reported_at, title, closed_at, gone_at, owner";
 
