@@ -108,6 +108,8 @@ macro_rules! host_fields {
                 divider: Option<(String, Bounds<Pixels>)> = Default::default(),
                 marked: String = Default::default(),
                 error: Option<String> = Default::default(),
+                /// The peek error that offers Find a tool.
+                tool_fault: Option<String> = None,
                 /// `S.selectedProject`: the project of the last focused pane or picked
                 /// project row. The app wears its theme.
                 selected_project: Option<String> = Default::default(),

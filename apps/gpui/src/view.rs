@@ -291,7 +291,7 @@ impl Workspace {
         let Some(message) = self.error.as_ref().or(self.cli_notice.as_ref()) else {
             return 0.;
         };
-        let buttons = if self.recent_fault() || self.picker_fault() {
+        let buttons = if self.recent_fault() || self.picker_fault() || self.offers_find_tool() {
             2.
         } else {
             1.
@@ -328,7 +328,7 @@ impl Workspace {
         } else {
             (bg, hover, rule)
         };
-        let button = |id: &'static str, label: &'static str, forget: bool| {
+        let control = |id: &'static str, label: &'static str| {
             Button::new(id)
                 .accessibility_label(label)
                 .self_stretch()
@@ -344,15 +344,17 @@ impl Workspace {
                 .font_weight(FontWeight::SEMIBOLD)
                 .hover(move |s| s.bg(rgb(hover)))
                 .child(label)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.cli_notice = None;
-                    if forget && this.picker_fault() {
-                        this.check_picker_host(cx);
-                    } else {
-                        this.dismiss_fault(forget);
-                    }
-                    cx.notify();
-                }))
+        };
+        let button = |id, label, forget: bool| {
+            control(id, label).on_click(cx.listener(move |this, _, _, cx| {
+                this.cli_notice = None;
+                if forget && this.picker_fault() {
+                    this.check_picker_host(cx);
+                } else {
+                    this.dismiss_fault(forget);
+                }
+                cx.notify();
+            }))
         };
         Some(
             div()
@@ -374,6 +376,12 @@ impl Workspace {
                         .line_height(px(18.))
                         .child(message.split_whitespace().collect::<Vec<_>>().join(" ")),
                 )
+                .when(self.offers_find_tool(), |d| {
+                    d.child(
+                        control("find-tool", i18n::tr("peek.findTool"))
+                            .on_click(cx.listener(|this, _, _, cx| this.find_tool(cx))),
+                    )
+                })
                 .when(self.recent_fault(), |d| {
                     d.child(button("remove-recent", i18n::tr("workspace.removeRecent"), true))
                 })

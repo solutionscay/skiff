@@ -870,6 +870,7 @@ impl Workspace {
         {
             crate::store::recent(path, false);
         }
+        self.tool_fault = None;
         self.error = None;
     }
 

@@ -31,6 +31,7 @@ use crate::{
 
 /// A command that has not taken the terminal by now is an app with its own window.
 const APP_AFTER: std::time::Duration = std::time::Duration::from_millis(3000);
+const TOOLS_URL: &str = "https://github.com/solutionscay/skiff/wiki/Open-with";
 
 /// The peek's own terminal colors, the same under every theme:
 /// `TERM_THEME` of the desktop app.
@@ -188,6 +189,28 @@ enum Planned {
 }
 
 impl Workspace {
+    pub(crate) fn offers_find_tool(&self) -> bool {
+        self.error.is_some() && self.error == self.tool_fault
+    }
+
+    pub(crate) fn find_tool(&mut self, cx: &mut Context<Self>) {
+        if !self.offers_find_tool() {
+            return;
+        }
+        let fault = self.tool_fault.take();
+        self.bg(
+            cx,
+            || skiff_core::open::open_url(TOOLS_URL),
+            move |this, result, _| {
+                // A new error or a dismissal takes precedence while the browser opens.
+                if this.error == fault && this.tool_fault.is_none() {
+                    this.error = result.err().map(|e| e.to_string());
+                    this.tool_fault = this.error.clone();
+                }
+            },
+        );
+    }
+
     /// A preview covers the panes.
     pub fn peek_on(&self) -> bool {
         self.peek.as_ref().is_some_and(|p| !p.closed)
@@ -877,6 +900,7 @@ impl Workspace {
             let name = missing.unwrap_or_else(|| tool.program.clone());
             self.close_tool(false);
             self.error = Some(i18n::arg("peek.notFound", "name", &name));
+            self.tool_fault = self.error.clone();
             return;
         }
         // It printed and exited: the output shows until a key.
