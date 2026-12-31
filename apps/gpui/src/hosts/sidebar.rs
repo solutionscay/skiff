@@ -103,6 +103,11 @@ impl Workspace {
             }
             list = list.child(section);
         }
+        // Only the foreground Host marks a row current. A frame with no
+        // Skipper selected leaves that Host's previous scope intact.
+        if self.skippers_view && let Some(pin) = self.hosts.skippers.current_pin() {
+            self.last_skipper = Some(pin);
+        }
         if let Some(build) = build {
             self.latency.sidebar_rows(build);
         }

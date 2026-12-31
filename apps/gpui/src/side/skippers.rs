@@ -63,6 +63,10 @@ impl List {
         }
     }
 
+    pub(crate) fn current_pin(&self) -> Option<Pin> {
+        self.rows.borrow().iter().find(|r| r.current).map(|r| r.pin.clone())
+    }
+
     /// Count a shortcut and its member once in a selection range.
     pub(super) fn row_order(&self) -> Vec<Pin> {
         self.rows
@@ -473,9 +477,7 @@ impl Workspace {
                     // Host capture already switched focus. Read the row that was
                     // current in the pressed frame before mouse-up can redraw it.
                     let list = &mut this.hosts.skippers;
-                    list.pressed_current = list.rows.borrow().iter()
-                        .find(|r| r.current)
-                        .map(|r| r.pin.clone());
+                    list.pressed_current = list.current_pin();
                     this.arm_skipper(source.clone(), pinned, label.clone(), e.position.y);
                 }),
             );

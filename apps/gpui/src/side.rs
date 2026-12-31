@@ -733,7 +733,7 @@ impl Workspace {
 
     /// Admiral first. Stored scopes precede the remaining scopes in tree order.
     pub fn skipper_rows(&mut self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        // A roved tree key may have no row in this view. Fall back to the focused session.
+        // A pane fallback must not replace a remembered Skipper before a list step.
         let listed = |key: &str| {
             key.starts_with(groups::ROW)
                 || key == AGENT_KEY && self.admiral().is_none()
@@ -747,6 +747,7 @@ impl Workspace {
                 })
         };
         if !self.hosts.background
+            && self.last_skipper.is_none()
             && !self.current.as_deref().is_some_and(listed)
             && let Some(key) = self
                 .active

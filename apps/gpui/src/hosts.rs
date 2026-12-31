@@ -677,7 +677,10 @@ impl Workspace {
         self.tree_selection = Default::default();
         self.exchange(id);
         self.tree_selection = Default::default();
-        self.resume_session_row();
+        // The Skippers cursor can differ from the pane focused on this Host.
+        if !self.skippers_view {
+            self.resume_session_row();
+        }
         self.menu_sent.clear();
         for s in &mut self.screens {
             s.requested = None;

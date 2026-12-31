@@ -628,16 +628,14 @@ impl Workspace {
             .position(|(route, row)| *route == self.hosts.generation && row == key)
     }
 
+    fn list_index(&self) -> Option<usize> {
+        self.current.as_deref().and_then(|row| self.navigation_index(row))
+            .or_else(|| self.focused_skipper_index())
+    }
+
     /// A child has its owner's list stop. A folded member still has a
     /// stop if pinned. Otherwise navigation resumes from the group head.
-    fn list_index(&self) -> Option<usize> {
-        if let Some(i) = self
-            .current
-            .as_deref()
-            .and_then(|row| self.navigation_index(row))
-        {
-            return Some(i);
-        }
+    fn focused_skipper_index(&self) -> Option<usize> {
         if !self.skippers_view {
             return None;
         }
@@ -897,6 +895,21 @@ impl Workspace {
         }
         true
     }
+}
+
+/// Resolve each key on the current Host before stepping through the full list.
+fn skipper_start(
+    rows: &[(u64, String)],
+    route: u64,
+    current: Option<&str>,
+    remembered: impl FnOnce() -> Option<String>,
+    focused: impl FnOnce() -> Option<usize>,
+) -> usize {
+    let index = |key: &str| rows.iter().position(|(r, row)| *r == route && row == key);
+    current.and_then(index)
+        .or_else(|| remembered().as_deref().and_then(index))
+        .or_else(focused)
+        .unwrap_or(0)
 }
 
 /// The tree, Skippers list and Mission control share the same number keys.
@@ -1258,7 +1271,18 @@ impl Workspace {
         if count == 0 {
             return;
         }
-        let next = match (self.list_index(), up) {
+        let start = if self.skippers_view {
+            Some(skipper_start(
+                &self.hosts.navigation,
+                self.hosts.generation,
+                self.current.as_deref(),
+                || self.last_skipper.as_ref().map(|pin| self.pin_key(pin)),
+                || self.focused_skipper_index(),
+            ))
+        } else {
+            self.list_index()
+        };
+        let next = match (start, up) {
             (None, true) => count - 1,
             (None, false) => 0,
             (Some(i), true) => (i + count - 1) % count,
@@ -1610,5 +1634,27 @@ impl EntityInputHandler for Workspace {
         _: &mut Context<Self>,
     ) -> Option<usize> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::skipper_start;
+
+    #[test]
+    fn skipper_start_uses_the_last_visible_row_on_this_host_before_the_pane() {
+        let rows = [
+            (1, "session:a".into()),
+            (2, "session:b".into()),
+            (2, "session:a".into()),
+            (2, "session:c".into()),
+        ];
+        let last = || Some("session:a".to_owned());
+        let pane = || Some(1);
+        assert_eq!(skipper_start(&rows, 2, Some("session:c"), last, pane), 3);
+        assert_eq!(skipper_start(&rows, 2, None, last, pane), 2);
+        assert_eq!(skipper_start(&rows, 1, None, last, || None), 0);
+        assert_eq!(skipper_start(&rows[..2], 2, None, last, pane), 1);
+        assert_eq!(skipper_start(&rows[..2], 2, None, last, || None), 0);
     }
 }

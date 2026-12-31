@@ -490,7 +490,7 @@ impl Workspace {
         self.hosts.skippers.groups.list = read(store::get(KEY).as_deref());
     }
 
-    fn pin_key(&self, pin: &Pin) -> String {
+    pub(crate) fn pin_key(&self, pin: &Pin) -> String {
         let i = self.pin_session(pin);
         row_key(pin, i.map(|i| self.screens[i].info.id.as_str()))
     }

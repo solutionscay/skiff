@@ -42,6 +42,8 @@ macro_rules! host_fields {
                 /// The group on screen, by id. `None`: the active session alone.
                 group: Option<String> = Default::default(),
                 tree_selection: crate::tree_selection::Selection = Default::default(),
+                /// The last Skipper on this Host, independent of the pane and Tree cursor.
+                last_skipper: Option<crate::side::skippers::Pin> = None,
                 projects: Vec<Project> = Default::default(),
                 /// The person's own projects not added here yet.
                 inventory: Vec<Project> = Default::default(),
