@@ -443,6 +443,9 @@ impl SessionPool {
         };
         let (output, _) = broadcast::channel(4096);
         let mut info = m.info;
+        // Older daemons could set the flag on navigation alone.
+        let draft = m.draft.unwrap_or_default();
+        info.draft = draft.active();
         // An image before turns (skiffd 0.6.59 and older) hands over none. A
         // session at work or at a prompt has one open, so a send still waits.
         if info.turn == Default::default() && matches!(info.state, SessionState::Working | SessionState::Waiting) {
@@ -468,7 +471,7 @@ impl SessionPool {
             last_output: AtomicU64::new(m.last_output),
             last_work: AtomicU64::new(m.last_work),
             last_input: AtomicU64::new(m.last_input),
-            draft: Mutex::new(m.draft.unwrap_or_else(|| Draft::from_flag(info.draft))),
+            draft: Mutex::new(draft),
             key_pending: AtomicBool::new(false),
             work_started: AtomicU64::new(m.work_started),
             fresh: AtomicBool::new(m.fresh),

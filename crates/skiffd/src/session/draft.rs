@@ -22,11 +22,6 @@ const START: &[u8] = b"\x1b[200~";
 const END: &[u8] = b"\x1b[201~";
 
 impl Draft {
-    /// Older daemons handed over just one bit. Preserve an existing hold.
-    pub(super) fn from_flag(active: bool) -> Self {
-        Self { chars: usize::from(active), ..Self::default() }
-    }
-
     pub(super) fn active(self) -> bool {
         self.chars != 0
     }
