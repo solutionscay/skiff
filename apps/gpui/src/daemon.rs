@@ -1,4 +1,5 @@
 //! Tokio owns socket I/O. Only the GPUI thread touches the terminal grids.
+pub(crate) mod reload;
 use crate::i18n;
 use std::{
     collections::{HashMap, HashSet},
@@ -141,6 +142,7 @@ pub struct Connection {
     pub projects_loaded: bool,
     pub admiral_folder: bool,
     pub client: Arc<Client>,
+    pub(crate) update_offer: reload::Offer,
     pub(crate) restart_peer: Option<crate::launch::RestartPeer>,
     pub commands: Sender<Command>,
     pub sessions: Vec<SessionInfo>,
@@ -291,6 +293,7 @@ pub async fn serve(
                     version: String::new(),
                     protocol: 0,
                     hung: true,
+                    update_offer: reload::Offer::Restart,
                     restart_peer: None,
                     tasks,
                     link: None,
@@ -307,10 +310,10 @@ pub async fn serve(
     let events = client.events();
     let sessions = client.list_sessions().await?;
     let groups = client.list_groups().await?;
-    let restart_peer = if link.is_none() {
-        crate::launch::RestartPeer::local(&client, &info)
+    let (restart_peer, update_offer) = if link.is_none() {
+        (crate::launch::RestartPeer::local(&client, &info), reload::check(&info).await)
     } else {
-        None
+        (None, reload::Offer::None)
     };
     let version = info.version;
     let identity = info
@@ -342,6 +345,7 @@ pub async fn serve(
             version,
             protocol: info.protocol,
             hung: false,
+            update_offer,
             restart_peer,
             tasks,
             link,

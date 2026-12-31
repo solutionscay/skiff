@@ -1013,6 +1013,9 @@ impl Workspace {
             self.hosts.visits.insert(0, to.clone());
             self.exchange(to.clone());
         }
+        if to.is_none() && let Some(error) = self.hosts.restart.reconnect_error.take() {
+            self.error = Some(error);
+        }
         self.hosts.background = shown != to;
         self.apply(Update::Sessions(sessions), cx);
         self.apply(Update::Groups(groups), cx);

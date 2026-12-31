@@ -1,6 +1,6 @@
 //! The warning belongs to the shown connection. Only a user request can
 //! arm a restart. Never carry it over to a replacement connection.
-use crate::i18n;
+use crate::{daemon::reload::{self, Offer}, i18n};
 use std::time::Duration;
 
 use gpui::{Anchor, AnyElement, Context, FontWeight, InteractiveElement, IntoElement,
@@ -13,12 +13,13 @@ use crate::{Workspace, i18n::{current, fill, tn, tr}, project::branch_name,
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
-    Outdated, Protocol, Newer, Hung, Failed, Remote, Identity, Update,
+    Reload, Unavailable, Outdated, Protocol, Newer, Hung, Failed, Remote, Identity, Update,
 }
 
 impl Kind {
     fn words(self) -> (&'static str, &'static str) {
         let (label, title) = match self {
+            Self::Reload | Self::Unavailable => ("daemon.badgeUpdate", "daemon.titleOutdated"),
             Self::Outdated => ("daemon.badgeOutdated", "daemon.titleOutdated"),
             Self::Protocol => ("daemon.badgeProtocol", "daemon.titleProtocol"),
             Self::Newer => ("daemon.badgeNewer", "daemon.titleNewer"),
@@ -38,6 +39,7 @@ pub(crate) struct State {
     action: bool,
     pub(super) idle: Option<u64>,
     running: Option<u64>,
+    pub(super) reconnect_error: Option<String>,
     failure: Option<(u64, Kind, String)>,
 }
 
@@ -105,6 +107,13 @@ impl Workspace {
         if order.is_gt() {
             return Some((Kind::Newer, i18n::fill(i18n::tr("gpui.newerDaemon"), &[("v", &v.to_string()), ("VERSION", &VERSION.to_string())])));
         }
+        match &self.connection.update_offer {
+            Offer::None => return None,
+            Offer::Reload => return Some((Kind::Reload, fill(tr("daemon.reloadBody"),
+                &[("v", v), ("VERSION", VERSION)]))),
+            Offer::Unavailable(error) => return Some((Kind::Unavailable, error.clone())),
+            Offer::Restart => {}
+        }
         order.is_lt().then(|| {
             let n = self.live_sessions().count();
             let update = fill(i18n::local(
@@ -134,7 +143,9 @@ impl Workspace {
 
     fn can_restart(&self, route: u64) -> bool {
         let (socket, _, mode) = &self.hosts.local;
-        if self.remote() || route != self.hosts.generation || !mode.manages(socket) {
+        if !matches!(self.connection.update_offer, Offer::Restart)
+            || self.remote() || route != self.hosts.generation || !mode.manages(socket)
+        {
             return false;
         }
         let Some(peer) = &self.connection.restart_peer else { return false; };
@@ -149,7 +160,8 @@ impl Workspace {
 
     fn daemon_action(&self, kind: Kind) -> Option<&'static str> {
         Some(tr(match kind {
-            Kind::Remote => return None,
+            Kind::Remote | Kind::Unavailable | Kind::Newer => return None,
+            Kind::Reload => "daemon.reload",
             Kind::Identity => "daemon.acceptIdentity",
             Kind::Update => "skiffAgent.updateSkiff",
             _ if self.hosts.restart.idle == Some(self.hosts.generation) => "daemon.cancelRestart",
@@ -181,7 +193,7 @@ impl Workspace {
         let popup = Popup::new("daemon-pop", badge).h_full().anchor(Anchor::TopRight).offset(px(4.));
         if self.daemon_panel().is_none() { return Some(popup.into_any_element()); }
         let button = |id: &'static str, text: &'static str, act: bool| {
-            let mut b = if act && kind == Kind::Update {
+            let mut b = if act && matches!(kind, Kind::Reload | Kind::Update) {
                 self.main_btn(id)
             } else if act {
                 Button::new(id).focusable(false).rounded(px(6.)).cursor_pointer()
@@ -252,7 +264,9 @@ impl Workspace {
             return;
         }
         let route = self.hosts.generation;
-        if self.hosts.restart.idle == Some(route) {
+        if kind == Kind::Reload {
+            self.reload_daemon(route, cx);
+        } else if self.hosts.restart.idle == Some(route) {
             self.hosts.restart.idle = None;
         } else if matches!(kind, Kind::Hung | Kind::Failed) || self.live_sessions().next().is_none() {
             self.restart_now(route, cx);
@@ -260,6 +274,38 @@ impl Workspace {
             self.confirm = Some(Confirm { title: tr("daemon.restart").into(), body: String::new(),
                 action: tr("daemon.restartNow").into(), act: Act::RestartDaemon(route) });
         }
+    }
+
+    fn reload_daemon(&mut self, route: u64, cx: &mut Context<Self>) {
+        if self.hosts.restart.running.is_some() || !self.connection.matches_clipboard_route(false) {
+            return;
+        }
+        self.hosts.restart.running = Some(route);
+        let socket = self.hosts.local.0.clone();
+        let client = self.connection.client.clone();
+        let task = self.rt.spawn(async move { reload::run(&client, &socket).await });
+        cx.spawn(async move |this, cx| {
+            let result = task.await.map_err(anyhow::Error::from).and_then(|r| r);
+            let _ = this.update(cx, |view, cx| {
+                view.hosts.restart.running = None;
+                // The normal disconnect handler may already have replaced the
+                // local view. Report verification errors on that view too.
+                let Some(local) = view.host_route(&None) else { return; };
+                view.with_host(local, |view| {
+                    if local == route && view.connection.client.is_closed() {
+                        view.host_lost(cx);
+                    }
+                    if let Err(e) = result {
+                        let message = i18n::arg("daemon.reloadError", "error", e);
+                        if view.hosts.down {
+                            view.hosts.restart.reconnect_error = Some(message.clone());
+                        }
+                        view.error = Some(message);
+                    }
+                });
+                cx.notify();
+            });
+        }).detach();
     }
 
     pub(crate) fn restart_summary(&self) -> String {
