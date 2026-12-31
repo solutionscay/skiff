@@ -319,7 +319,7 @@ impl Workspace {
 
     pub fn selection_key(&mut self, key: &str, row: &str, shift: bool) -> bool {
         if self.skippers_view {
-            return false;
+            return shift && self.skipper_selection_key(key, row);
         }
         if shift && key == "space" {
             self.toggle_rows(row.to_owned());

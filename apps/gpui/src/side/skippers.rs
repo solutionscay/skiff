@@ -47,6 +47,7 @@ pub struct List {
     pub numbers: bool,
     pub navigation: Vec<usize>,
     rows: std::cell::RefCell<Vec<Row>>,
+    pub(super) pressed_current: Option<Pin>,
     tail: Rc<Cell<Option<(u64, Pixels)>>>,
     press: Option<Press>,
     pub groups: super::groups::Groups,
@@ -208,6 +209,7 @@ impl Workspace {
             }
             return;
         };
+        self.hosts.skippers.groups.clear_picks();
         let up = self.focus_route(route);
         if self.hosts.shown != pin.0 {
             return;
@@ -360,6 +362,7 @@ impl Workspace {
 
 struct Row {
     pin: Pin,
+    current: bool,
     pinned: bool,
     bounds: Rc<Cell<Bounds<Pixels>>>,
 }
@@ -434,6 +437,7 @@ impl Workspace {
         row: Stateful<Div>,
         pin: &Pin,
         pinned: bool,
+        current: bool,
         name: &str,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -441,6 +445,7 @@ impl Workspace {
         let bounds = Rc::new(Cell::new(Bounds::default()));
         list.rows.borrow_mut().push(Row {
             pin: pin.clone(),
+            current,
             pinned,
             bounds: bounds.clone(),
         });
@@ -465,6 +470,12 @@ impl Workspace {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, e: &MouseDownEvent, _, _| {
+                    // Host capture already switched focus. Read the row that was
+                    // current in the pressed frame before mouse-up can redraw it.
+                    let list = &mut this.hosts.skippers;
+                    list.pressed_current = list.rows.borrow().iter()
+                        .find(|r| r.current)
+                        .map(|r| r.pin.clone());
                     this.arm_skipper(source.clone(), pinned, label.clone(), e.position.y);
                 }),
             );
@@ -826,6 +837,7 @@ impl Workspace {
         // A menu or shortcut can supersede a click before the next frame.
         if self.skippers_view != on {
             self.tree_selection = Default::default();
+            self.hosts.skippers.groups.clear_picks();
             self.latency.cancel_sidebar_frame();
         }
         self.skippers_view = on;

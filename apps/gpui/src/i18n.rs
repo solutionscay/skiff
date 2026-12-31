@@ -254,9 +254,14 @@ fn gpui_message(key: &str) -> Option<&'static str> {
     Some(match key {
         "gpui.skipperGroupRename" => local("Rename group…", "Renombrar grupo…", "重命名组…"),
         "gpui.skipperGroupPick" => local(
-            "Select Skippers of one Host in the Skippers list",
-            "Seleccionar Skippers de un Host en la lista de Skippers",
-            "在 Skippers 列表中选择同一 Host 的 Skipper",
+            "Select Skippers in the Skippers list",
+            "Seleccionar Skippers en la lista de Skippers",
+            "在 Skippers 列表中选择 Skipper",
+        ),
+        "gpui.skipperGroupHost" => local(
+            "One Host per group",
+            "Un Host por grupo",
+            "组内成员必须在同一 Host 上",
         ),
         "gpui.skippersSelected" => local(
             "{count} Skippers selected",

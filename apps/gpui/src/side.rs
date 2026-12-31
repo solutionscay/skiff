@@ -1017,13 +1017,13 @@ impl Workspace {
         }
         let host = (pinned && !self.hosts.known.is_empty()).then(|| self.host_label(pin.0.as_deref()));
         let row = row.when(offline, |d| d.opacity(0.45));
-        let row = self.skipper_gesture(row, &pin, pinned, &name, cx);
+        let row = self.skipper_gesture(row, &pin, pinned, current, &name, cx);
         let watch_target = (!offline && !away).then(|| {
             (pin.0.clone(), pin.1.clone(), format!("watch-sk:{pinned}:{pin:?}"))
         });
         self.selection_cursor(row, current)
             .child(div().size(px(face)).flex_none().relative().child(motion::picture(spec, face)))
-            .when(self.hosts.skippers.numbers && (1..=9).contains(&number) && scope.is_some(), |d| {
+            .when(self.hosts.skippers.numbers && (pinned || focused) && (1..=9).contains(&number) && scope.is_some(), |d| {
                 d.child(div().absolute().left(px(CREW_INSET + face - 14.)).bottom(px(14.)).min_w(px(16.)).px(px(3.))
                     .border_1().border_color(rgb(t.rule_strong)).bg(rgb(t.bg_raised))
                     .font_family("JetBrains Mono").text_size(px(11.)).line_height(px(14.)).text_color(rgb(t.text))

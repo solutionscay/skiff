@@ -211,7 +211,7 @@ pub enum Op {
 pub struct Groups {
     pub list: Vec<Group>,
     resize: Option<Resize>,
-    /// The rows a Ctrl or Shift click picked. All are on one Host.
+    /// Picks span Hosts. Only a group must belong to one Host.
     pub picks: Vec<Pin>,
     anchor: Option<Pin>,
     /// Where each head was drawn, for a head drag.
@@ -412,6 +412,31 @@ impl Groups {
         self.picks.contains(pin)
     }
 
+    fn pick(&mut self, pin: &Pin, lit: Option<Pin>, order: &[Pin], range: bool) {
+        let lit = lit.filter(|p| order.contains(p));
+        if range {
+            let index = |p: &Pin| order.iter().position(|row| row == p);
+            let Some(to) = index(pin) else { return };
+            let from = self.anchor.as_ref().and_then(index)
+                .or_else(|| lit.as_ref().and_then(index))
+                .unwrap_or(to);
+            self.picks = order[from.min(to)..=from.max(to)].to_vec();
+            self.anchor = Some(order[from].clone());
+        } else {
+            if self.picks.is_empty()
+                && let Some(lit) = lit.filter(|l| l != pin)
+            {
+                self.picks.push(lit);
+            }
+            if let Some(i) = self.picks.iter().position(|p| p == pin) {
+                self.picks.remove(i);
+            } else {
+                self.picks.push(pin.clone());
+            }
+            self.anchor = Some(pin.clone());
+        }
+    }
+
     fn can_group(&self) -> bool {
         self.picks.len() >= 2
             && self
@@ -475,65 +500,63 @@ impl Workspace {
     pub fn skipper_pick(&mut self, pin: &Pin, m: Modifiers) -> bool {
         let primary = crate::keys::primary_gesture(m);
         self.reload_skipper_groups();
+        let lit = self.hosts.skippers.pressed_current.take();
         if !m.shift && !primary {
             self.hosts.skippers.groups.clear_picks();
             return false;
         }
-        // Pinned shortcuts can belong to a Host other than the one on screen.
-        if pin.0 != self.hosts.shown && !self.host_route(&pin.0).is_some_and(|r| self.focus_route(r)) {
-            return true;
-        }
-        // A group has one Host: a row of another Host starts a new selection.
-        let order: Vec<Pin> = self
-            .hosts
-            .skippers
-            .row_order()
-            .into_iter()
-            .filter(|p| p.0 == pin.0)
-            .collect();
-        let current = self.current.clone();
-        let lit = order
-            .iter()
-            .find(|p| Some(self.pin_key(p)) == current)
-            .cloned();
-        let key = self.pin_key(pin);
-        let groups = &mut self.hosts.skippers.groups;
-        if groups.picks.iter().any(|p| p.0 != pin.0)
-            || groups.anchor.as_ref().is_some_and(|a| a.0 != pin.0)
+        let order = self.skipper_pick_order();
+        self.pick_skipper_row(pin, lit, &order, m.shift);
+        true
+    }
+
+    fn skipper_pick_order(&self) -> Vec<Pin> {
+        self.hosts.skippers.row_order().into_iter()
+            .filter(|p| self.hosts.up(p.0.as_deref()))
+            .collect()
+    }
+
+    fn pick_skipper_row(&mut self, pin: &Pin, lit: Option<Pin>, order: &[Pin], range: bool) {
+        if !order.contains(pin)
+            || !self.host_route(&pin.0).is_some_and(|r| self.focus_route(r))
         {
-            groups.clear_picks();
+            return;
         }
-        if m.shift {
-            let from = groups.anchor.clone().or(lit).unwrap_or_else(|| pin.clone());
-            let (Some(a), Some(b)) = (
-                order.iter().position(|p| *p == from),
-                order.iter().position(|p| p == pin),
-            ) else {
-                return true;
-            };
-            groups.picks = order[a.min(b)..=a.max(b)].to_vec();
-            groups.anchor = Some(from);
-        } else {
-            if groups.picks.is_empty()
-                && let Some(lit) = lit.filter(|l| l != pin)
-            {
-                groups.picks.push(lit);
-            }
-            if let Some(i) = groups.picks.iter().position(|p| p == pin) {
-                groups.picks.remove(i);
-            } else {
-                groups.picks.push(pin.clone());
-            }
-            groups.anchor = Some(pin.clone());
-        }
+        let key = self.pin_key(pin);
+        self.hosts.skippers.groups.pick(pin, lit, order, range);
         self.current = Some(key);
         self.keys = Keys::Tree;
+    }
+
+    pub(crate) fn skipper_selection_key(&mut self, key: &str, row: &str) -> bool {
+        if !matches!(key, "up" | "down" | "space") {
+            return false;
+        }
+        let order = self.skipper_pick_order();
+        // A session key (including Admiral's) is local to the current Host.
+        let Some(i) = order.iter().position(|p| {
+            p.0 == self.hosts.shown && self.pin_key(p) == row
+        }) else {
+            return false;
+        };
+        let next = match key {
+            "up" => i.checked_sub(1),
+            "down" => Some(i + 1),
+            _ => Some(i),
+        };
+        let Some(pin) = next.and_then(|n| order.get(n)) else { return true };
+        self.pick_skipper_row(pin, Some(order[i].clone()), &order, key != "space");
+        if let Some(index) = self.hosts.skippers.pins.iter().position(|p| p == pin) {
+            self.hosts.skippers.scroll.scroll_to_item(index);
+        } else {
+            self.tree_selection.reveal.set(true);
+        }
         true
     }
 
     pub(super) fn skipper_selection_menu(&mut self, pin: &Pin, at: Point<Pixels>) -> bool {
         let groups = &self.hosts.skippers.groups;
-        if !groups.picked(pin) || !groups.can_group() {
+        if !groups.picked(pin) || groups.picks.len() < 2 {
             return false;
         }
         self.reload_skipper_groups();
@@ -544,13 +567,17 @@ impl Workspace {
             return true;
         }
         let title = i18n::arg("gpui.skippersSelected", "count", groups.picks.len());
-        let action = Entry::Item(item(
+        let mut action = item(
             "code-group",
             i18n::tr("gpui.skipperGroupSelected"),
             None,
             Act::GroupSkippers(groups.picks.clone()),
-        ));
-        self.open_ctx(title, vec![action], at, self.project_color(None));
+        );
+        if !groups.can_group() {
+            action.disabled = true;
+            action.hint = i18n::tr("gpui.skipperGroupHost").into();
+        }
+        self.open_ctx(title, vec![Entry::Item(action)], at, self.project_color(None));
         true
     }
 
@@ -890,6 +917,10 @@ impl Workspace {
         if self.keys == Keys::Tree {
             if !self.skippers_view {
                 return false;
+            }
+            let groups = &self.hosts.skippers.groups;
+            if groups.picks.len() >= 2 && !groups.can_group() {
+                return true;
             }
             let Some(row) = self.current.clone() else {
                 return false;
@@ -1340,5 +1371,41 @@ impl Workspace {
             cx.notify();
         }))
         .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Groups;
+
+    #[test]
+    fn cross_host_skipper_selection_keeps_the_pressed_rows() {
+        let mac = Some("mac".to_owned());
+        let deb = Some("thr0w-deb".to_owned());
+        let order = [
+            (mac.clone(), None),
+            (mac, Some("skiff".to_owned())),
+            (deb.clone(), None),
+            (deb, Some("skiff".to_owned())),
+        ];
+        let mut groups = Groups::default();
+        groups.pick(&order[3], Some(order[0].clone()), &order, false);
+        assert_eq!(groups.picks, [order[0].clone(), order[3].clone()]);
+        assert!(!groups.can_group());
+
+        // Extend back across the Host boundary from the last Ctrl+click.
+        groups.pick(&order[1], Some(order[3].clone()), &order, true);
+        assert_eq!(groups.picks, order[1..]);
+        assert!(!groups.can_group());
+        groups.pick(&order[2], Some(order[1].clone()), &order, true);
+        assert_eq!(groups.picks, order[2..]);
+        assert!(groups.can_group());
+
+        groups.clear_picks();
+        groups.pick(&order[2], Some(order[0].clone()), &order, true);
+        assert_eq!(groups.picks, order[..=2]);
+        groups.pick(&order[2], Some(order[2].clone()), &order, false);
+        assert_eq!(groups.picks, order[..2]);
+        assert!(groups.can_group());
     }
 }
