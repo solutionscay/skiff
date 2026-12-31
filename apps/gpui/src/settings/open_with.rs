@@ -1,7 +1,7 @@
 //! Settings › Open with, as `appearance/openWithSettings.ts` draws it: one
 //! row for each kind of thing Skiff hands to another program. A row is a
 //! command field with a list: the default, the tools and apps found on this
-//! computer, then the file picker. The list comes from this computer as
+//! computer. A separate button opens the file picker. The list comes from this computer as
 //! `open_apps.rs` of the desktop app reads it.
 use crate::i18n;
 use std::{
@@ -13,23 +13,17 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    PathPromptOptions, Pixels, Point, SharedString, Styled, Window, base::Button, div,
-    prelude::FluentBuilder, px, rgb, svg,
+    AnyElement, Context, FontWeight, IntoElement, ParentElement, PathPromptOptions, Pixels, Point,
+    Styled, Window, div, px,
 };
 use skiff_core::{
     config::{self, Open, OpenCommand},
     shell::shell_quote,
 };
 
-use super::{kit::Col, stops::Kind};
+use super::kit::{Btn, Col};
 use crate::i18n::{fill, tr};
-use crate::{
-    Workspace, icons,
-    inputs::Look,
-    tree::rgba_of,
-    ui::{Act, CtxMenu, Entry, Item},
-};
+use crate::{Workspace, inputs::OptionRow};
 
 /// `.set-row`: the label, the command, where it opens.
 const COLS: [Col; 3] = [Col::W(200.), Col::Grow, Col::W(380.)];
@@ -354,15 +348,17 @@ fn check_row(key: &str, expected: SavedRow<'_>) -> Result<(), String> {
         config::client::path()
     };
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let doc = text.parse::<toml_edit::DocumentMut>().map_err(|e| e.to_string())?;
+    let doc = text
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|e| e.to_string())?;
     if let Some(row) = doc
         .get("open")
         .and_then(|o| o.get("commands"))
         .and_then(|c| c.get(key))
         .and_then(|r| r.as_table_like())
-        && let Some((field, _)) = row.iter().find(|(name, _)| {
-            !matches!(*name, "program" | "args" | "opens" | "git_args" | "input")
-        })
+        && let Some((field, _)) = row
+            .iter()
+            .find(|(name, _)| !matches!(*name, "program" | "args" | "opens" | "git_args" | "input"))
     {
         let error = i18n::local("Unknown setting", "Ajuste desconocido", "未知设置");
         return Err(format!("{error} [open.commands.{key}] {field}"));
@@ -857,7 +853,11 @@ impl Workspace {
         {
             s.open_with.error = None;
         }
-        let Some(expected) = self.settings.as_ref().and_then(|s| s.open_with.open.clone()) else {
+        let Some(expected) = self
+            .settings
+            .as_ref()
+            .and_then(|s| s.open_with.open.clone())
+        else {
             return;
         };
         // Keep any new edit made while the pick is being saved.
@@ -918,14 +918,11 @@ impl Workspace {
         }
     }
 
-    /// A pick in a row's list: the default, a tool or an app found here, or the file picker.
+    /// A pick in a row's list: the default, a tool or an app found here.
     pub fn pick_open_with(&mut self, key: &str, value: &str, cx: &mut Context<Self>) {
         let Some(key) = key.strip_prefix(PICK).and_then(row_key) else {
             return;
         };
-        if value == "choose" {
-            return self.choose_open_app(key, cx);
-        }
         let Some(s) = &mut self.settings else {
             return;
         };
@@ -976,196 +973,86 @@ impl Workspace {
             prompt: None,
         });
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(mut picked))) = paths.await else {
-                return;
-            };
-            if picked.is_empty() {
-                return;
-            }
-            let path: PathBuf = picked.remove(0);
+            let path = paths
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten()
+                .and_then(|paths| paths.into_iter().next());
             let _ = this.update(cx, |view, cx| {
-                view.edit_open(key, Write::App(path.display().to_string()), None, cx);
+                if !view
+                    .settings
+                    .as_ref()
+                    .is_some_and(|s| s.tab == super::Tab::OpenWith)
+                {
+                    return;
+                }
+                view.input_focus = Some(format!("{CMD}{key}"));
+                if let Some(path) = path {
+                    view.edit_open(key, Write::App(path.display().to_string()), None, cx);
+                }
                 cx.notify();
             });
         })
         .detach();
     }
 
-    /// Open the focused command's list without committing its draft.
-    pub(crate) fn open_combo_list(&mut self, field: &str) -> bool {
-        let Some(key) = field.strip_prefix(CMD).and_then(row_key) else {
-            return false;
-        };
-        let Some(s) = &self.settings else {
-            return false;
-        };
-        if s.tab != super::Tab::OpenWith || s.open_with.open.is_none() {
-            return false;
-        }
-        let Some(bounds) = s.stops.place(field).filter(|b| !b.is_empty()) else {
-            return false;
-        };
-        self.open_with_menu(key, bounds.bottom_left());
-        true
+    pub(crate) fn open_command_row(field: &str) -> Option<&'static str> {
+        let key = field.strip_prefix(CMD)?;
+        ROWS.iter().find(|r| r.0 == key).map(|r| tr(r.1))
     }
 
-    /// The ▾ of a row: the default, the tools for the peek, the apps with a window, then the file picker.
-    fn open_with_menu(&mut self, key: &'static str, at: Point<Pixels>) {
-        let Some(s) = &self.settings else {
-            return;
-        };
-        let Some(o) = &s.open_with.open else {
-            return;
-        };
-        let item = |label: String, value: String, on: bool| {
-            Entry::Item(Item {
-                icon: on.then_some("indicators-check"),
-                glyph: false,
-                flip: false,
-                label,
-                hint: String::new(),
-                key: None,
-                danger: false,
-                disabled: false,
-                act: Act::Pick(format!("{PICK}{key}"), value),
-            })
-        };
-        let mut entries = vec![item(
-            default_label(key).to_owned(),
-            "default".to_owned(),
-            is_picked(o, key, None),
-        )];
+    pub(crate) fn browse_contains(&self, field: &str, at: Point<Pixels>) -> bool {
+        field
+            .strip_prefix(CMD)
+            .is_some_and(|key| self.choice_trigger_contains(&format!("browse:{key}"), at))
+    }
+
+    pub(crate) fn choice_trigger_contains(&self, field: &str, at: Point<Pixels>) -> bool {
+        self.settings
+            .as_ref()
+            .and_then(|s| s.stops.place(field))
+            .is_some_and(|b| b.contains(&at))
+    }
+
+    pub(crate) fn command_options(&self, field: &str) -> Option<Vec<OptionRow>> {
+        let key = row_key(field.strip_prefix(CMD)?)?;
+        let s = self
+            .settings
+            .as_ref()
+            .filter(|s| s.tab == super::Tab::OpenWith)?;
+        let o = s.open_with.open.as_ref()?;
+        let mut rows = vec![OptionRow {
+            label: default_label(key).into(),
+            value: "default".into(),
+            hint: String::new(),
+            selected: is_picked(o, key, None),
+        }];
         if let Some(list) = s.open_with.found.get(key) {
-            if !list.peek.is_empty() {
-                entries.push(Entry::Head(tr("settings.open.inPeek").to_uppercase()));
-            }
-            for (i, c) in list.peek.iter().enumerate() {
-                entries.push(item(
-                    c.label.clone(),
-                    format!("peek:{i}"),
-                    is_picked(o, key, Some(c)),
-                ));
-            }
-            if !list.apps.is_empty() {
-                entries.push(Entry::Head(tr("settings.open.inWindow").to_uppercase()));
-            }
-            for (i, c) in list.apps.iter().enumerate() {
-                entries.push(item(
-                    c.label.clone(),
-                    format!("apps:{i}"),
-                    is_picked(o, key, Some(c)),
-                ));
+            for (kind, group, choices) in [
+                ("peek", "settings.open.inPeek", &list.peek),
+                ("apps", "settings.open.inWindow", &list.apps),
+            ] {
+                rows.extend(choices.iter().enumerate().map(|(i, c)| OptionRow {
+                    label: c.label.clone(),
+                    value: format!("{kind}:{i}"),
+                    hint: tr(group).into(),
+                    selected: is_picked(o, key, Some(c)),
+                }));
             }
         }
-        entries.push(item(
-            tr("settings.open.chooseApp").to_owned(),
-            "choose".to_owned(),
-            false,
-        ));
-        let lit = entries
-            .iter()
-            .position(|e| matches!(e, Entry::Item(i) if i.icon.is_some()))
-            .unwrap_or(0);
-        let title = ROWS
-            .iter()
-            .find(|r| r.0 == key)
-            .map(|r| tr(r.1).to_owned())
-            .unwrap_or_default();
-        let pc = self.project_color(None);
-        self.ctx = Some(CtxMenu {
-            title,
-            entries,
-            at,
-            lit,
-            pc,
-            ..Default::default()
-        });
+        Some(rows)
+    }
+
+    pub(crate) fn command_pick(&mut self, field: &str, value: &str, cx: &mut Context<Self>) {
+        if let Some(key) = field.strip_prefix(CMD).and_then(row_key) {
+            self.pick_open_with(&format!("{PICK}{key}"), value, cx);
+        }
     }
 
     /// The count on the page's tab: none.
     pub fn count_open_with(&self) -> String {
         String::new()
-    }
-
-    /// `.ctl-combo`: the row's command field with its ▾, and the error of a typed command.
-    fn open_combo(
-        &self,
-        state: &State,
-        key: &'static str,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let t = self.tokens;
-        let field = format!("{CMD}{key}");
-        let focused = self.input_focused(&field);
-        let error = state
-            .field_errors
-            .iter()
-            .find(|e| e.0 == key)
-            .map(|e| e.2.clone());
-        let bad = error.is_some();
-        let look = Look {
-            mono: true,
-            size: 13.,
-            medium: false,
-        };
-        div()
-            .size_full()
-            .p(px(4.))
-            .child(
-                div()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .pl(px(12.))
-                    .rounded(px(6.))
-                    .bg(rgba_of(t.text, 0.06))
-                    .when(bad, |d| d.border_1().border_color(rgb(t.error)).pl(px(11.)))
-                    .when(focused && !bad, |d| {
-                        d.border_1().border_color(rgb(t.text_3)).pl(px(11.))
-                    })
-                    .relative()
-                    .child(self.stop(&field, Kind::Field, 0., 6., cx))
-                    .child(self.input_el(&field, look, t.text, default_label(key), window, cx))
-                    .children(error.map(|e| {
-                        div()
-                            .flex_none()
-                            .max_w(px(280.))
-                            .pl(px(8.))
-                            .truncate()
-                            .text_size(px(12.))
-                            .text_color(rgb(t.error_text))
-                            .child(e)
-                    }))
-                    .child(
-                        // `.ctl-combo-open`: the ▾ opens the list and is no stop.
-                        // The field's keys open it too.
-                        Button::new(SharedString::from(format!("open-list:{key}")))
-                            .focusable(false)
-                            .accessibility_label(i18n::tr("gpui.openList"))
-                            .w(px(28.))
-                            .h_full()
-                            .flex_none()
-                            .justify_end()
-                            .pr(px(11.))
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(t.btn_fill()))
-                            .child(
-                                svg()
-                                    .path(icons::path("pick"))
-                                    .w(px(10.))
-                                    .h(px(5.))
-                                    .flex_none()
-                                    .text_color(rgb(t.text_3)),
-                            )
-                            .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
-                                this.open_with_menu(key, e.position());
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .into_any_element()
     }
 
     /// One row: what it shows, the command that opens it, and where it opens.
@@ -1175,7 +1062,6 @@ impl Workspace {
         o: &Open,
         key: &'static str,
         label: &str,
-        window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
         let empty = Found::default();
@@ -1186,18 +1072,45 @@ impl Workspace {
             .font_weight(FontWeight::MEDIUM)
             .child(label.to_owned())
             .into_any_element();
-        let command = self.open_combo(state, key, window, cx);
+        let field = format!("{CMD}{key}");
+        let error = state
+            .field_errors
+            .iter()
+            .find(|e| e.0 == key)
+            .map(|e| e.2.clone());
+        let command =
+            self.editable_choice(&field, &shown(o, key), default_label(key), error, true, cx);
         let mode = self.cell_dim(if in_peek(o, list, key) {
             tr("settings.open.peek")
         } else {
             tr("settings.open.app")
         });
+        let browse = self
+            .set_btn(
+                format!("browse:{key}"),
+                tr("settings.open.chooseApp"),
+                Btn::Std,
+                Some(Self::press(cx, move |this, _, _, cx| {
+                    this.choose_open_app(key, cx);
+                })),
+                cx,
+            )
+            .accessibility_label(format!("{} · {}", tr("settings.open.chooseApp"), label));
+        let mode = div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .pr(px(12.))
+            .child(mode)
+            .child(browse)
+            .into_any_element();
         self.set_row(&COLS, vec![name, command, mode])
             .into_any_element()
     }
 
     /// The page: its head, the column heads, then one row for each `[open]` key.
-    pub fn page_open_with(&self, window: &Window, cx: &Context<Self>) -> Vec<AnyElement> {
+    pub fn page_open_with(&self, _window: &Window, cx: &Context<Self>) -> Vec<AnyElement> {
         let mut rows = vec![
             self.set_head(tr("settings.tab.open"), Vec::new(), cx),
             self.set_cols(&[
@@ -1211,7 +1124,7 @@ impl Workspace {
             && let Some(o) = &state.open
         {
             for (key, label) in ROWS {
-                rows.push(self.open_row(state, o, key, tr(label), window, cx));
+                rows.push(self.open_row(state, o, key, tr(label), cx));
             }
         }
         if let Some(e) = state.and_then(|s| s.error.as_deref()) {

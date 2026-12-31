@@ -8,8 +8,8 @@ use gpui::{
     InteractiveElement, IntoElement, KeyDownEvent, Keystroke, Modifiers, MouseButton,
     ParentElement, Pixels, Point, RenderOnce, SharedString, Stateful, Styled, Subscription, Window,
     base::input::{
-        IndentInline, Input, InputAccessibility, InputEditorStyle, InputEvent, InputState,
-        MoveDown, MoveUp, OutdentInline, Textarea, TextareaState,
+        IndentInline, Input, InputEditorStyle, InputEvent, InputState, MoveDown, MoveUp,
+        OutdentInline, Textarea, TextareaState,
     },
     div, font,
     prelude::FluentBuilder,
@@ -17,6 +17,12 @@ use gpui::{
 };
 
 use crate::{Workspace, tree::rgba_of};
+
+mod combo;
+mod labels;
+pub(crate) use combo::{OptionRow, ZONE};
+
+const COUNT: &str = "set.schedules.count";
 
 /// The palette's query and the name of the row in rename.
 pub const PALETTE: &str = "palette";
@@ -91,6 +97,7 @@ pub struct Slot {
     kit: Option<Kit>,
     events: Option<Subscription>,
     put: Option<Caret>,
+    choices: Option<combo::Choices>,
 }
 
 impl Workspace {
@@ -109,6 +116,7 @@ impl Workspace {
                         kit: None,
                         events: None,
                         put: Some(caret),
+                        choices: None,
                     },
                 );
             }
@@ -188,6 +196,13 @@ impl Workspace {
         if self.prompt.is_none() && self.inputs.contains_key(crate::prompt::FIELD) {
             self.inputs_clear(crate::prompt::FIELD);
         }
+        // A page change can take focus without going through input_commit.
+        if let Some(field) = self.inputs.iter().find_map(|(key, slot)| {
+            (slot.choices.is_some() && !self.input_focused(key)).then(|| key.clone())
+        }) {
+            self.close_choices(&field);
+        }
+        self.sync_zone();
         let stale: Vec<String> = self
             .inputs
             .iter()
@@ -196,6 +211,7 @@ impl Workspace {
             .collect();
         let mut made: Vec<String> = Vec::new();
         for key in stale {
+            let label = self.field_label(&key, "");
             let Some(slot) = self.inputs.get_mut(&key) else {
                 continue;
             };
@@ -203,10 +219,12 @@ impl Workspace {
                 let own = key.clone();
                 let (kit, events) = if slot.multiline {
                     let e = cx.new(|cx| {
-                        TextareaState::new(window, cx)
+                        let mut state = TextareaState::new(window, cx)
                             .soft_wrap(key == crate::settings::schedules::K_TEXT)
                             .auto_grow(1, 1000)
-                            .context_menu(false)
+                            .context_menu(false);
+                        state.set_accessibility(labels::metadata(&key, label, "", true, false));
+                        state
                     });
                     let sub = cx.subscribe_in(
                         &e,
@@ -226,20 +244,15 @@ impl Workspace {
                         let mut state = InputState::new(window, cx)
                             .masked(secret)
                             .context_menu(false);
-                        if key == PALETTE {
-                            let search = crate::i18n::tr("switcher.search");
-                            state.set_accessibility(
-                                InputAccessibility::new(Some(gpui::Role::EditableComboBox))
-                                    .with_label(Some(search.into()))
-                                    .with_placeholder(Some(search.into()))
-                                    .with_expanded(Some(true)),
-                            );
-                        } else if key == crate::menubar::KEYS_SEARCH {
-                            state.set_accessibility(
-                                InputAccessibility::new(Some(gpui::Role::SearchInput))
-                                    .with_label(Some(crate::i18n::tr("keys.search").into())),
-                            );
+                        if key == COUNT {
+                            // Keep the exact draft for schedule validation. The default
+                            // numeric mask would clamp invalid text on blur.
+                            state = state
+                                .min(1.)
+                                .step(1.)
+                                .mask_pattern(gpui::base::input::MaskPattern::None);
                         }
+                        state.set_accessibility(labels::metadata(&key, label, "", false, secret));
                         state
                     });
                     let sub = cx.subscribe_in(
@@ -355,7 +368,8 @@ impl Workspace {
             || self.opacity.is_some()
             || self.editing.is_some()
             || self.theme_pick.is_some()
-            || self.avatar.is_some();
+            || self.avatar.is_some()
+            || self.images.is_some();
         if dialog && !over {
             // A press on the dialog's ground took the keys from its field,
             // and the window's focus is still in it: the field keeps them.
@@ -368,6 +382,12 @@ impl Workspace {
             if self.focus.contains_focused(window, cx) && !self.stops_focused(window) {
                 return;
             }
+        } else if !over
+            && ((self.hosts.panel || self.settings.is_none()) && self.hosts_focus_sync(window, cx)
+                || self.schedule_focus_sync(window, cx))
+        {
+            self.input_real = None;
+            return;
         } else if self.settings.is_some() && !over {
             self.input_real = None;
             return self.stops_sync(window, cx);
@@ -424,8 +444,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.close_choices(key);
         self.input_focus = None;
         match key {
+            ZONE => {}
             PALETTE => self.palette_key("enter", window, cx),
             RENAME => self.finish_rename(true),
             // A dialog's field keeps the keys on Enter, which runs the
@@ -503,6 +525,7 @@ impl Workspace {
                     *fault = None;
                 }
             }
+            ZONE => self.filter_zone(),
             crate::find::FIELD => self.find_step(false),
             crate::theme_picker::FIELD => self.theme_pick_typed(),
             _ => self.settings_typed(key, cx),
@@ -533,16 +556,13 @@ impl Workspace {
         }
         let multiline = self.inputs.get(&name).is_some_and(|s| s.multiline);
         let bare = !m.control && !m.alt && !m.platform;
-        let paged = self.settings.is_some() && name.starts_with("set.");
-        if paged
-            && !multiline
-            && !m.shift
-            && !m.control
-            && !m.platform
-            && matches!((key, m.alt), ("down", true) | ("f4", false))
-        {
-            return self.open_combo_list(&name);
+        if name == COUNT && matches!(key, "up" | "down" | "pageup" | "pagedown") {
+            return false;
         }
+        if self.choice_key(&name, key, m, cx) {
+            return true;
+        }
+        let paged = self.settings.is_some() && name.starts_with("set.");
         match key {
             "enter" if !multiline => self.input_commit(&name, true, window, cx),
             "escape" => self.input_cancel(&name, window, cx),
@@ -616,7 +636,14 @@ impl Workspace {
             return;
         };
         // The palette closes from its own ground.
-        if key == PALETTE {
+        if key == PALETTE || self.choice_contains(&key, at) {
+            return;
+        }
+        // The native picker may be cancelled. Leave the draft untouched.
+        if self.browse_contains(&key, at) {
+            self.close_choices(&key);
+            self.input_focus = None;
+            cx.notify();
             return;
         }
         let inside = self
@@ -641,6 +668,17 @@ impl Workspace {
         _: &Window,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
+        self.field_editor(key, look, ink, hint, cx)
+    }
+
+    fn field_editor(
+        &self,
+        key: &str,
+        look: Look,
+        ink: u32,
+        hint: &str,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let t = self.tokens;
         let slot = self.inputs.get(key);
         let multiline = slot.is_some_and(|s| s.multiline);
@@ -657,7 +695,9 @@ impl Workspace {
             .id(SharedString::from(format!("input:{key}")))
             .flex_1()
             .min_w_0()
-            .when(key != crate::settings::schedules::K_TEXT, |d| d.h(px(height)))
+            .when(key != crate::settings::schedules::K_TEXT, |d| {
+                d.h(px(height))
+            })
             .overflow_hidden()
             .text_size(px(look.size))
             .line_height(px(look.line_height()))
@@ -670,7 +710,7 @@ impl Workspace {
             .capture_action(cx.listener(|this, _: &OutdentInline, window, cx| {
                 this.input_own_key("tab", true, window, cx)
             }))
-            .when(!multiline, |d| {
+            .when(!multiline && key != COUNT, |d| {
                 d.capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
                     this.input_own_key("up", false, window, cx)
                 }))
@@ -682,6 +722,8 @@ impl Workspace {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .children(slot.and_then(|s| s.kit.clone()).map(|kit| KitField {
                 kit,
+                label: self.field_label(key, hint),
+                key: key.to_owned(),
                 style,
                 hint: hint.to_owned().into(),
             }))
@@ -691,6 +733,8 @@ impl Workspace {
 /// A field's Kit input with Skiff's colors and hint.
 #[derive(IntoElement)]
 struct KitField {
+    key: String,
+    label: String,
     kit: Kit,
     style: InputEditorStyle,
     hint: SharedString,
@@ -702,15 +746,29 @@ impl RenderOnce for KitField {
         let el: AnyElement = match self.kit {
             Kit::Line(e) => {
                 e.update(cx, |state, cx| {
+                    state.set_accessibility(labels::metadata(
+                        &self.key,
+                        self.label.clone(),
+                        &hint,
+                        false,
+                        state.presentation().is_masked(),
+                    ));
                     state.set_editor_style(style);
                     if state.presentation().placeholder() != &hint {
                         state.set_placeholder(hint, window, cx);
                     }
                 });
-                Input::new(&e).into_any_element()
+                if self.key == COUNT {
+                    count_editor(e, self.label)
+                } else {
+                    Input::new(&e).into_any_element()
+                }
             }
             Kit::Area(e) => {
                 e.update(cx, |state, cx| {
+                    state.set_accessibility(labels::metadata(
+                        &self.key, self.label, &hint, true, false,
+                    ));
                     state.set_editor_style(style);
                     if state.presentation().placeholder() != &hint {
                         state.set_placeholder(hint, window, cx);
@@ -721,4 +779,36 @@ impl RenderOnce for KitField {
         };
         el
     }
+}
+
+fn count_editor(editor: Entity<InputState>, label: String) -> AnyElement {
+    use gpui::base::{NumberInput, StepAction};
+    NumberInput::new(&editor)
+        .size_full()
+        .stepper(false)
+        .accessibility_label(label)
+        .input(Input::new(&editor))
+        // Kit calls this once per step, including ten times for a page key.
+        // Keep the document in i64 even above the exact range of f64.
+        .on_step(move |action, window, cx| {
+            editor.update(cx, |state, cx| {
+                let text = state.value();
+                let current = if text.trim().is_empty() {
+                    0
+                } else if let Ok(n) = text.trim().parse::<i64>() {
+                    n
+                } else {
+                    return;
+                };
+                let next = match action {
+                    StepAction::Increment => current.saturating_add(1),
+                    StepAction::Decrement => current.saturating_sub(1),
+                }
+                .max(1);
+                if next != current {
+                    state.replace_all(next.to_string(), window, cx);
+                }
+            });
+        })
+        .into_any_element()
 }

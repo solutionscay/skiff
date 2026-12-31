@@ -3,22 +3,20 @@
 //! Glass. Live Glass changes stay in the window. Normal mode saves picks
 //! in `client.toml`. Language and Menu changes take effect at the next start.
 use gpui::{
-    AnyElement, AppContext, Bounds, Context, FontWeight, IntoElement, ParentElement, Pixels, Point,
-    SharedString, Styled, div, px, rgb,
+    AnyElement, AppContext, Context, FontWeight, IntoElement, ParentElement, SharedString, Styled,
+    div, px, rgb,
 };
-
-use std::{cell::Cell, rc::Rc};
 
 use super::{kit::Col, label_end};
 use crate::{
     Workspace,
     i18n::{self, fill, tn, tr},
+    inputs::OptionRow,
     timeset,
-    ui::{Act, CtxMenu, Entry, Item},
 };
 
 const LANGUAGE: &str = "set.appearance.language";
-pub const ZONE: &str = "set.appearance.zone";
+use crate::inputs::ZONE;
 pub const CLOCK: &str = "set.appearance.clock";
 pub const MENU: &str = "set.appearance.menu";
 
@@ -103,32 +101,59 @@ impl Workspace {
         .detach();
     }
 
-    /// The Time zone row: Auto (the system's), then each zone with its offset. Type to filter.
-    fn look_zone_row(&self, width: f32, cx: &Context<Self>) -> AnyElement {
-        let auto = fill(
-            tr("settings.timeZoneAuto"),
-            &[("zone", &timeset::system_zone())],
-        );
-        let chosen = self.time_zone.clone().filter(|z| timeset::valid(z));
-        let shown = chosen.clone().unwrap_or_else(|| auto.clone());
-        let place = Rc::new(Cell::new(Bounds::default()));
-        let under = place.clone();
-        let run = Some({
-            Self::press(cx, move |this, _, _, cx| {
-                // The list opens under the picker, from its left edge.
-                this.look_zone_menu(under.get().bottom_left());
-                cx.notify();
+    pub(crate) fn sync_zone(&mut self) {
+        if self
+            .settings
+            .as_ref()
+            .is_some_and(|s| s.tab == super::Tab::Appearance)
+            && !self.inputs.contains_key(ZONE)
+        {
+            self.input_set(ZONE, &self.zone_value(), false);
+        }
+    }
+
+    pub(crate) fn zone_value(&self) -> String {
+        self.time_zone
+            .clone()
+            .filter(|z| timeset::valid(z))
+            .unwrap_or_else(|| {
+                fill(
+                    tr("settings.timeZoneAuto"),
+                    &[("zone", &timeset::system_zone())],
+                )
             })
-        });
-        let control = self.pick_trigger(
-            "pick-zone",
-            tr("settings.timeZone"),
-            &shown,
-            false,
-            run,
-            place,
-            cx,
+    }
+
+    pub(crate) fn zone_options(&self) -> Vec<OptionRow> {
+        let zones = timeset::zones();
+        let offsets = timeset::offsets(&zones);
+        let current = self.time_zone.as_deref().filter(|z| timeset::valid(z));
+        let mut rows = vec![OptionRow {
+            label: fill(
+                tr("settings.timeZoneAuto"),
+                &[("zone", &timeset::system_zone())],
+            ),
+            value: String::new(),
+            hint: String::new(),
+            selected: current.is_none(),
+        }];
+        rows.extend(
+            zones
+                .into_iter()
+                .zip(offsets)
+                .map(|(zone, hint)| OptionRow {
+                    selected: current == Some(zone.as_str()),
+                    label: zone.clone(),
+                    value: zone,
+                    hint,
+                }),
         );
+        rows
+    }
+
+    /// The editor shows the current zone until the first filter character.
+    fn look_zone_row(&self, width: f32, cx: &Context<Self>) -> AnyElement {
+        let control = self.editable_choice(ZONE, &self.zone_value(), "", None, false, cx);
         self.set_row(
             &cols(width),
             vec![
@@ -138,52 +163,6 @@ impl Workspace {
             ],
         )
         .into_any_element()
-    }
-
-    fn look_zone_menu(&mut self, at: Point<Pixels>) {
-        let zones = timeset::zones();
-        let offsets = timeset::offsets(&zones);
-        let now = self.time_zone.clone().unwrap_or_default();
-        let entry = |value: &str, label: String, hint: String| {
-            Entry::Item(Item {
-                icon: (value == now).then_some("indicators-check"),
-                glyph: false,
-                flip: false,
-                label,
-                hint,
-                key: None,
-                danger: false,
-                disabled: false,
-                act: Act::Pick(ZONE.to_owned(), value.to_owned()),
-            })
-        };
-        let mut entries = vec![
-            entry(
-                "",
-                fill(
-                    tr("settings.timeZoneAuto"),
-                    &[("zone", &timeset::system_zone())],
-                ),
-                String::new(),
-            ),
-            Entry::Sep,
-        ];
-        entries.extend(
-            zones
-                .iter()
-                .zip(offsets)
-                .map(|(z, off)| entry(z, z.clone(), off)),
-        );
-        let lit = zones.iter().position(|z| *z == now).map_or(0, |i| i + 2);
-        self.ctx = Some(CtxMenu {
-            title: tr("settings.timeZone").into(),
-            entries,
-            at,
-            lit,
-            pc: self.project_color(None),
-            filter: true,
-            ..Default::default()
-        });
     }
 
     /// The Clock row: Auto (the app language's), 24-hour or 12-hour.
@@ -405,6 +384,7 @@ impl Workspace {
             LANGUAGE => self.save_language(set, cx),
             ZONE => {
                 self.time_zone = set.clone();
+                self.input_put(ZONE, &self.zone_value());
                 timeset::apply(self.time_zone.as_deref(), self.clock.as_deref());
                 self.bg(
                     cx,
