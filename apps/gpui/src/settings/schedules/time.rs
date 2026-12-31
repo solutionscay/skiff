@@ -1,6 +1,6 @@
 //! A Kit time field shares one tab stop with the schedule's other fields.
 use super::with_at;
-use crate::{Workspace, ledger::Stop, settings::stops::Kind, theme::Tokens};
+use crate::{Workspace, ledger::Stop, theme::Tokens};
 use gpui::base::actions::{SelectNextColumn, SelectPrevColumn};
 use gpui::{
     AnyElement, App, Context, FocusHandle, Focusable, IntoElement, RenderOnce, WeakEntity, Window,
@@ -91,7 +91,6 @@ impl RenderOnce for Clock {
 }
 
 impl Workspace {
-    // Native Tab can enter the Kit field without passing through Settings' marker.
     // Keep the segment focused across frames, including a half-entered hour.
     pub(crate) fn schedule_clock_sync(&mut self, window: &Window) -> bool {
         let st = &self.ledger.editor;
@@ -107,23 +106,19 @@ impl Workspace {
         {
             return false;
         }
-        if self.settings.is_some() && self.input_focus.is_none() {
-            self.stops_go_to(KEY);
-        }
         self.input_focused(KEY)
     }
 
     pub(super) fn schedule_clock(&self, at: (u8, u8), c24: bool, cx: &Context<Self>) -> AnyElement {
         let disabled = self.ledger.editor.making();
-        if !disabled && self.settings.is_none() {
+        if !disabled {
             self.ledger.editor.stop(Stop::Field(KEY));
         }
         div()
             .relative()
             .flex_none()
             .when(!disabled, |d| {
-                d.child(self.stop(KEY, Kind::Field, 0., 6., cx))
-                    .children(self.sheet_marker())
+                d.children(self.sheet_marker())
                     .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
                         this.input_focus = Some(KEY.into());
                         cx.notify();

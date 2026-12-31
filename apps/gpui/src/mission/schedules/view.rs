@@ -1,4 +1,4 @@
-use super::{Action, Item, Section};
+use super::{Action, COMPACT_WIDTH, Item, SECTION_HEIGHT, Section, row_height};
 use crate::{
     Workspace,
     i18n::{self, local, tr},
@@ -11,9 +11,20 @@ use gpui::{
 };
 
 impl Workspace {
+    pub(crate) fn mission_schedule_header(&self) -> gpui::Div {
+        div()
+            .flex_none()
+            .min_h(px(48.))
+            .px(px(16.))
+            .flex()
+            .items_center()
+            .border_b_1()
+            .border_color(rgb(self.tokens.rule))
+    }
+
     fn mission_schedule_row(&self, row: &Item, width: f32, cx: &Context<Self>) -> AnyElement {
         let t = self.tokens;
-        let compact = width < 760.;
+        let compact = width < COMPACT_WIDTH;
         let board = &self.mission.schedules;
         let lit = !board.add && board.lit.as_ref() == Some(&row.key);
         let (state, icon, ink) = match row.section {
@@ -34,11 +45,11 @@ impl Workspace {
             i18n::arg("schedules.nextAt", "at", &row.next)
         };
         let status = div()
-            .flex_none()
+            .min_w_0()
             .flex()
             .items_center()
             .gap(px(6.))
-            .when(!compact, |d| d.w(px(145.)))
+            .when(!compact, |d| d.flex_none().w(px(145.)))
             .text_size(px(12.))
             .text_color(rgb(ink))
             .when_some(icon, |d, name| {
@@ -46,10 +57,11 @@ impl Workspace {
                     svg()
                         .path(icons::path(name))
                         .size(px(14.))
+                        .flex_none()
                         .text_color(rgb(ink)),
                 )
             })
-            .child(div().truncate().child(state.to_owned()));
+            .child(div().min_w_0().truncate().child(state.to_owned()));
         let name = div()
             .truncate()
             .font_weight(FontWeight::SEMIBOLD)
@@ -65,6 +77,7 @@ impl Workspace {
             .text_color(rgb(t.text_2))
             .child(row.detail.clone());
         let time = div()
+            .min_w_0()
             .truncate()
             .text_size(px(12.))
             .text_color(rgb(t.text_3))
@@ -81,7 +94,7 @@ impl Workspace {
                         .items_center()
                         .gap(px(8.))
                         .child(status)
-                        .child(time),
+                        .when(!next.is_empty(), |d| d.child(time)),
                 )
                 .child(name)
                 .child(scope)
@@ -150,7 +163,7 @@ impl Workspace {
             .flex_none()
             .flex()
             .items_center()
-            .h(px(if compact { 92. } else { 56. }))
+            .h(px(row_height(compact)))
             .line_height(px(18.))
             .cursor_pointer()
             .bg(rgb(if row.waiting { t.waiting_bg } else { t.item }))
@@ -172,8 +185,8 @@ impl Workspace {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .pl(px(if lit { 10. } else { 12. }))
-                    .pr(px(if action == Action::Edit { 12. } else { 8. }))
+                    .pl(px(if lit { 14. } else { 16. }))
+                    .pr(px(if action == Action::Edit { 16. } else { 8. }))
                     .gap(px(8.))
                     .line_height(px(18.))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -198,7 +211,8 @@ impl Workspace {
                 d.child(
                     self.std_btn(format!("{id}:action"))
                         .accessibility_label(format!("{} · {}", action.label(), row.name))
-                        .mr(px(12.))
+                        .flex_none()
+                        .mr(px(16.))
                         .h(px(28.))
                         .px(px(10.))
                         .flex()
@@ -258,14 +272,13 @@ impl Workspace {
                 this.new_on_host(route, cx);
                 cx.notify();
             }));
-        let head = div()
-            .flex_none()
-            .h(px(56.))
-            .flex()
-            .items_center()
+        let head = self
+            .mission_schedule_header()
             .gap(px(10.))
             .child(
                 div()
+                    .min_w_0()
+                    .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(px(16.))
                     .child(tr("ledger.tabSchedules")),
@@ -323,6 +336,7 @@ impl Workspace {
             .children(board.faults.iter().map(|message| {
                 div()
                     .flex_none()
+                    .px(px(16.))
                     .py(px(6.))
                     .text_color(rgb(t.error_text))
                     .child(message.clone())
@@ -330,6 +344,8 @@ impl Workspace {
         if board.rows.is_empty() && board.faults.is_empty() {
             list = list.child(
                 div()
+                    .px(px(16.))
+                    .py(px(8.))
                     .text_color(rgb(t.text_3))
                     .child(if board.query.is_empty() {
                         tr("schedules.none")
@@ -345,12 +361,15 @@ impl Workspace {
         for group in board.rows.chunk_by(|a, b| a.section == b.section) {
             list = list.child(
                 div()
-                    .h(px(36.))
+                    .h(px(SECTION_HEIGHT))
+                    .bg(rgb(t.head))
+                    .border_b_1()
+                    .border_color(rgb(t.rule))
                     .flex_none()
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .px(px(12.))
+                    .px(px(16.))
                     .text_size(px(12.))
                     .text_color(rgb(t.text_3))
                     .child(
@@ -376,7 +395,7 @@ impl Workspace {
             .h_full()
             .flex()
             .flex_col()
-            .px(px(if width < 760. { 8. } else { 24. }))
+            .overflow_hidden()
             .line_height(phi())
             .text_size(px(13.))
             .text_color(rgb(t.text))
@@ -396,7 +415,7 @@ impl Workspace {
     }
 
     pub(in crate::mission) fn schedules_board(
-        &self,
+        &mut self,
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -409,6 +428,20 @@ impl Workspace {
         } else {
             480.
         };
+        let board = &mut self.mission.schedules;
+        let compact = (width > sheet_width).then_some(width - sheet_width < COMPACT_WIDTH);
+        if board.compact != compact {
+            board.compact = compact;
+            if compact.is_some()
+                && !board.add
+                && let Some(i) = board
+                    .rows
+                    .iter()
+                    .position(|r| Some(&r.key) == board.lit.as_ref())
+            {
+                board.reveal(i);
+            }
+        }
         div()
             .flex()
             .flex_1()
@@ -427,8 +460,9 @@ impl Workspace {
                         .flex_col()
                         .overflow_hidden()
                         .bg(rgb(self.tokens.bg_panel))
-                        .border_l_1()
-                        .border_color(rgb(self.tokens.rule_strong))
+                        .when(width > sheet_width, |d| {
+                            d.border_l_1().border_color(rgb(self.tokens.rule_strong))
+                        })
                         .child(sheet),
                 )
             })

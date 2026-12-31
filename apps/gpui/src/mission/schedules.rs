@@ -1,10 +1,10 @@
 //! The Ledger owns the data and editor on each Host. Keep only display
 //! values and connection-scoped keys here, never a second copy of the runs.
-use super::FIELD;
+use super::{FIELD, Which};
 use crate::{
-    Workspace,
+    Keys, Workspace,
     i18n::{self, local, tr},
-    settings::schedules::{date_time, when_words},
+    settings::schedules::{can_resume, can_run, date_time, when_words},
 };
 use gpui::{Context, FocusHandle, ScrollHandle};
 use skiff_client::{
@@ -52,6 +52,8 @@ enum Action {
     Resume,
     Run,
     Edit,
+    AskDelete,
+    Delete,
 }
 
 impl Action {
@@ -62,6 +64,8 @@ impl Action {
             Self::Resume => tr("schedules.resume"),
             Self::Run => tr("schedules.runNow"),
             Self::Edit => tr("schedules.editDots"),
+            Self::AskDelete => tr("schedules.deleteDots"),
+            Self::Delete => tr("schedules.delete"),
         }
     }
 }
@@ -81,7 +85,9 @@ struct Item {
     continuous: bool,
     waiting: bool,
     paused: bool,
-    running: bool,
+    can_run: bool,
+    can_resume: bool,
+    busy: bool,
     session: Option<String>,
     action: Action,
 }
@@ -92,6 +98,8 @@ pub(super) struct Board {
     faults: Vec<String>,
     lit: Option<Key>,
     scroll: ScrollHandle,
+    // Recheck the selected row when opening the sheet changes the row height.
+    compact: Option<bool>,
     add: bool,
     add_focus: OnceCell<FocusHandle>,
     list_focus: OnceCell<FocusHandle>,
@@ -99,7 +107,54 @@ pub(super) struct Board {
     sheet_stop: Option<crate::ledger::Stop>,
 }
 
+const COMPACT_WIDTH: f32 = 760.;
+const SECTION_HEIGHT: f32 = 40.;
+
+fn row_height(compact: bool) -> f32 {
+    if compact { 92. } else { 56. }
+}
+
+impl Board {
+    fn reveal(&self, index: usize) {
+        let heads = self.rows[..=index]
+            .chunk_by(|a, b| a.section == b.section)
+            .count();
+        let item = index + heads + self.faults.len();
+        if index == 0 && self.faults.is_empty() {
+            self.scroll.scroll_to_top_of_item(0);
+        } else {
+            self.scroll.scroll_to_item(item);
+        }
+    }
+}
+
 impl Workspace {
+    pub(crate) fn open_mission_schedules(&mut self, cx: &mut Context<Self>) {
+        // The View command follows a highlighted Ledger schedule on this Host.
+        // An open draft already supplies its own selection in settle_schedules.
+        if !self.mission.open
+            && self.keys == Keys::Ledger
+            && self.ledger.stop.is_none()
+            && let Some(uid) = self
+                .ledger
+                .lit
+                .as_deref()
+                .and_then(|k| k.strip_prefix("sc:"))
+        {
+            let board = &mut self.mission.schedules;
+            board.lit = Some(Key {
+                route: self.hosts.generation,
+                uid: uid.to_owned(),
+            });
+            board.add = false;
+            board.query.clear();
+            board.compact = None;
+            self.input_put(FIELD, "");
+        }
+        self.set_mission_view(Which::Schedules, true, cx);
+        self.open_mission(cx);
+    }
+
     fn schedule_unavailable(&self) -> Option<&'static str> {
         if self.hosts.down {
             return Some(tr("hosts.disconnected"));
@@ -117,13 +172,13 @@ impl Workspace {
 
     pub(super) fn enter_schedules(&mut self, cx: &mut Context<Self>) {
         self.mission.schedules.sheet_stop = None;
-        self.open_schedules(false, cx);
+        self.load_schedules(cx);
         for block in self.mission_hosts() {
             if block.up
                 && let Some(route) = block.route
                 && route != self.hosts.generation
             {
-                self.with_host(route, |host| host.open_schedules(false, cx));
+                self.with_host(route, |host| host.load_schedules(cx));
             }
         }
     }
@@ -192,13 +247,16 @@ impl Workspace {
         } else {
             Section::Next
         };
+        let busy = self.ledger.editor.busy(&s.uid);
+        let can_run = can_run(summary);
+        let can_resume = paused && can_resume(summary);
         let action = if session.is_some() {
             Action::Open
-        } else if section == Section::Completed || error.is_some() {
+        } else if busy || section == Section::Completed || error.is_some() {
             Action::Edit
-        } else if paused {
+        } else if can_resume {
             Action::Resume
-        } else if section == Section::Needs && !running {
+        } else if section == Section::Needs && can_run {
             Action::Run
         } else if section == Section::Running {
             Action::Pause
@@ -293,7 +351,9 @@ impl Workspace {
             section,
             waiting,
             paused,
-            running,
+            can_run,
+            can_resume,
+            busy,
             action,
             continuous: s.continuous,
             time: s.next_at.as_deref().and_then(cron::parse_utc),

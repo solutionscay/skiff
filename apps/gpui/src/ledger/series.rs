@@ -1,4 +1,4 @@
-//! The Ledger's Schedules tab shares the editor with Settings. Its list and
+//! The Ledger's Schedules tab shares the editor with Mission control. Its list and
 //! detail page have separate scroll positions and never change the pane.
 use crate::i18n;
 use super::{
@@ -28,36 +28,6 @@ pub(super) fn countdown(utc: &str) -> Option<String> {
 }
 
 impl Workspace {
-    /// Settings Edit returns to this Host's Ledger. Keep the current
-    /// Skipper when possible, otherwise use Admiral or a running Skipper.
-    pub(crate) fn edit_series(&mut self, uid: String, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.remote() {
-            return self.open_schedule(Some(uid), cx);
-        }
-        if self.ledger_connection().is_none() || !self.ledger.has_schedules {
-            return;
-        }
-        if !self.ledger_wanted() {
-            let skipper = self.admiral().or_else(|| {
-                self.screens
-                    .iter()
-                    .position(|s| self.coordinator_of(&s.info.id).is_some())
-            });
-            let Some(i) = skipper else {
-                return self.open_schedule(Some(uid), cx);
-            };
-            let id = self.screens[i].info.id.clone();
-            self.end_preview();
-            self.show_session(&id);
-        }
-        self.close_settings(window, cx);
-        self.maximized = None;
-        self.ledger.folded = false;
-        self.ledger_settle(cx);
-        self.set_tab(Tab::Schedules, cx);
-        self.show_series(Some(uid), cx);
-    }
-
     pub(crate) fn show_series(&mut self, uid: Option<String>, cx: &mut Context<Self>) {
         if !self.ledger_shown() || self.ledger.tab != Tab::Schedules || self.ledger.editor.making()
         {
@@ -71,7 +41,7 @@ impl Workspace {
         self.ledger.stop = None;
         self.keys = Keys::Ledger;
         self.open_schedule(uid, cx);
-        self.open_schedules(false, cx);
+        self.load_schedules(cx);
     }
 
     pub(crate) fn back_series(&mut self) {

@@ -9,7 +9,7 @@
 //! Crew | Recorder | Schedules at the right of the search: Crew is this picture; the
 //! Recorder (`mission/recorder.rs`) puts one lane for each session on a
 //! time axis. Schedules lists work across Hosts. The focus mode key cycles
-//! the views. Only Crew and Recorder are saved in the client config.
+//! the views. GPUI remembers Schedules locally. Crew and Recorder use the client config.
 //!
 //! The layout (`mission/grid.rs`) comes from the data, in the sidebar's
 //! order, and from the board's size. Drag or the wheel scrolls, Ctrl+wheel
@@ -54,6 +54,8 @@ pub use schedules::SchedulePick;
 
 /// The search field's name among the window's fields.
 pub const FIELD: &str = "mission.search";
+// The shared client config can only store Crew and Recorder.
+const SCHEDULES_VIEW: &str = "skiff.mission.schedules";
 /// The key of the Other cluster: the sessions in no project.
 const OTHER: &str = "project:\0other";
 /// The screen lines the panel reads.
@@ -421,7 +423,11 @@ impl Mission {
             .and_then(|c| c.appearance.mission_view);
         Self {
             open: false,
-            which: if stored.as_deref() == Some("recorder") {
+            which: if crate::store::get(SCHEDULES_VIEW).as_deref() == Some("1")
+                || stored.as_deref() == Some("schedules")
+            {
+                Which::Schedules
+            } else if stored.as_deref() == Some("recorder") {
                 Which::Recorder
             } else {
                 Which::Crew
@@ -1760,6 +1766,12 @@ impl Workspace {
             }
             self.park_schedule();
         }
+        if store && (which == Which::Schedules || which != self.mission.which) {
+            crate::store::queue(
+                SCHEDULES_VIEW.into(),
+                (which == Which::Schedules).then(|| "1".to_owned()),
+            );
+        }
         if store && which != Which::Schedules && which != self.mission.which {
             let name = if which == Which::Recorder { "recorder" } else { "crew" };
             self.bg(
@@ -1778,7 +1790,9 @@ impl Workspace {
             self.mission.canvas.set(Bounds::default());
             let lit = self.mission.board.lit.clone();
             if which == Which::Schedules {
-                self.enter_schedules(cx);
+                if self.mission.open {
+                    self.enter_schedules(cx);
+                }
             } else {
                 self.mission.rec.opened(lit);
             }

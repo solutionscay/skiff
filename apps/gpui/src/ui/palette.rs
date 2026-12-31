@@ -443,6 +443,14 @@ impl Workspace {
             ),
             cmd(
                 "View",
+                "ledger.tabSchedules",
+                "Schedules",
+                None,
+                Act::Schedules,
+                true,
+            ),
+            cmd(
+                "View",
                 "cmd.usage",
                 "Usage",
                 Some("usage"),
