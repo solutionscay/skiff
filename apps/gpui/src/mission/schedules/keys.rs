@@ -1,4 +1,4 @@
-use super::{Action, Key, SchedulePick, Section};
+use super::{Action, COMPACT_WIDTH, Key, SECTION_HEIGHT, SchedulePick, Section, row_height};
 use crate::mission::{
     FIELD, Which,
     layout::{BoardCommand as C, Dir},
@@ -41,7 +41,7 @@ impl Workspace {
             choices.push(Action::Open);
         }
         if row.section != Section::Completed {
-            if !row.running && !row.paused {
+            if row.can_run {
                 choices.push(Action::Run);
             }
             choices.push(if row.paused {
@@ -50,6 +50,7 @@ impl Workspace {
                 Action::Pause
             });
         }
+        choices.push(Action::AskDelete);
         self.ctx = Some(CtxMenu {
             title: format!("{} · {}", row.name, row.scope),
             entries: choices
@@ -62,8 +63,12 @@ impl Workspace {
                         flip: false,
                         hint: String::new(),
                         key: None,
-                        danger: false,
-                        disabled: false,
+                        danger: action == Action::AskDelete,
+                        disabled: match action {
+                            Action::Open | Action::Edit => false,
+                            Action::Resume => row.busy || !row.can_resume,
+                            _ => row.busy,
+                        },
                         act: Act::MissionSchedule(SchedulePick(key.clone(), action)),
                     })
                 })
@@ -115,14 +120,30 @@ impl Workspace {
             }
             return;
         }
+        if row.busy && action != Action::Edit {
+            return;
+        }
+        if action == Action::AskDelete {
+            self.confirm = Some(Self::schedule_delete_confirm(
+                &format!("{} · {}", row.name, row.scope),
+                Act::MissionSchedule(SchedulePick(key.clone(), Action::Delete)),
+            ));
+            return;
+        }
+        if action == Action::Delete {
+            self.with_host(key.route, |host| {
+                host.pick_schedules("set.schedules.rm", &key.uid, cx)
+            });
+            return;
+        }
         if action != Action::Edit {
             if row.section == Section::Completed {
                 return;
             }
             let pick = match action {
                 Action::Pause if !row.paused => "set.schedules.pause",
-                Action::Resume if row.paused => "set.schedules.resume",
-                Action::Run if !row.running && !row.paused => "set.schedules.run-now",
+                Action::Resume if row.can_resume => "set.schedules.resume",
+                Action::Run if row.can_run => "set.schedules.run-now",
                 _ => return,
             };
             self.with_host(key.route, |host| host.pick_schedules(pick, &key.uid, cx));
@@ -163,12 +184,9 @@ impl Workspace {
             .position(|r| Some(&r.key) == board.lit.as_ref())
             .unwrap_or(0);
         let last = rows.len().saturating_sub(1);
-        let line = if window.viewport_size().width < px(760.) {
-            93.
-        } else {
-            57.
-        };
-        let page = ((f32::from(window.viewport_size().height) - 180.) / line).max(1.) as usize;
+        let compact = window.viewport_size().width < px(COMPACT_WIDTH);
+        let height = f32::from(board.scroll.bounds().size.height);
+        let page = ((height - SECTION_HEIGHT) / (row_height(compact) + 1.)).max(1.) as usize;
         let index = match cmd {
             C::Fit => 0,
             C::End => last,
@@ -189,7 +207,9 @@ impl Workspace {
                 return true;
             }
             C::Menu => {
-                if let Some(row) = rows.get(at) {
+                if !board.add
+                    && let Some(row) = rows.get(at)
+                {
                     let key = row.key.clone();
                     let at = point(px(40.), px(120.));
                     self.mission_schedule_menu(key, at);
@@ -216,16 +236,7 @@ impl Workspace {
         board.add = false;
         if let Some(row) = rows.get(index) {
             board.lit = Some(row.key.clone());
-            let heads = rows[..=index]
-                .chunk_by(|a, b| a.section == b.section)
-                .count();
-            if index == 0 {
-                board.scroll.scroll_to_top_of_item(0);
-            } else {
-                board
-                    .scroll
-                    .scroll_to_item(index + heads + board.faults.len());
-            }
+            board.reveal(index);
         }
         true
     }

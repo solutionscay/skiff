@@ -1,10 +1,10 @@
-//! The same controls render in the Mission sheet and both inline editors.
+//! The same controls render in the Mission sheet and the inline Ledger editor.
 use super::{Form, date_time, days_of, draft::K_COUNT, target_project, when_words};
 use crate::{
     Workspace,
     i18n::{self, local, tr},
     ledger::Stop,
-    settings::{kit::Btn, stops::Kind},
+    settings::kit::Btn,
 };
 use gpui::{
     AnyElement, Axis, Context, FocusHandle, FontWeight, Window,
@@ -30,7 +30,7 @@ impl Workspace {
             st.drafts.remove(&(st.socket.clone(), uid));
         } else {
             self.ledger.editor.form = None;
-            self.inputs_clear("set.schedules.");
+            self.inputs_clear(super::PREFIX);
         }
         self.ledger.editor.prompt_read += 1;
         self.ledger.editor.begin_controls();
@@ -51,16 +51,10 @@ impl Workspace {
             .list
             .iter()
             .find(|s| Some(&s.schedule.uid) == f.uid.as_ref());
-        let mut header = div()
-            .flex_none()
-            .flex()
-            .flex_wrap()
-            .items_center()
+        let mut header = self
+            .mission_schedule_header()
             .gap(px(6.))
-            .px(px(16.))
-            .py(px(8.))
-            .border_b_1()
-            .border_color(rgb(t.rule));
+            .when(window.viewport_size().width < px(400.), |d| d.flex_wrap());
         if let Some(s) = saved {
             header = header
                 .children(self.schedule_tag(target_project(s)))
@@ -91,10 +85,13 @@ impl Workspace {
                 div()
                     .flex_none()
                     .px(px(16.))
-                    .py(px(8.))
+                    .min_h(px(40.))
+                    .bg(rgb(t.head))
+                    .py(px(5.))
                     .flex()
+                    .flex_wrap()
                     .items_center()
-                    .gap(px(12.))
+                    .gap(px(8.))
                     .border_b_1()
                     .border_color(rgb(t.rule))
                     .child(self.series_state(s))
@@ -113,15 +110,19 @@ impl Workspace {
                             cx,
                             move |this, cx| this.pick_mission_schedule(pick.clone(), cx),
                         );
-                        row.flex_wrap()
-                            .child(div().flex_1())
+                        row.child(div().flex_1())
                             .child(open.when(!f.making, |d| d.children(self.sheet_marker())))
                     }),
             );
             if st.failed_uid == f.uid
                 && let Some(error) = &st.error
             {
-                content = content.child(self.schedule_err(error));
+                content = content.child(
+                    div()
+                        .flex_none()
+                        .px(px(16.))
+                        .child(self.schedule_err(error)),
+                );
             }
         }
         Some(
@@ -133,7 +134,16 @@ impl Workspace {
                 .text_color(rgb(t.text))
                 .text_size(px(13.))
                 .child(header)
-                .child(content.child(self.schedule_body(window, cx)))
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .child(content.child(self.schedule_body(window, cx)))
+                        .child(self.thin_scrollbar(&f.scroll)),
+                )
                 .child(self.schedule_footer(f, cx))
                 .into_any_element(),
         )
@@ -142,7 +152,7 @@ impl Workspace {
     // Each group has a single entry in the panel and sheet. Kit moves
     // focus between members without moving that entry.
     fn schedule_group(&self, id: &str, cx: &Context<Self>) -> Option<Stop> {
-        if self.settings.is_some() || self.ledger.editor.making() {
+        if self.ledger.editor.making() {
             return None;
         }
         Some(self.ledger.editor.control(id, cx).0)
@@ -154,17 +164,13 @@ impl Workspace {
         entry: bool,
         stop: Option<Stop>,
         cx: &Context<Self>,
-    ) -> (Option<AnyElement>, FocusHandle) {
+    ) -> FocusHandle {
         let st = &self.ledger.editor;
-        if let Some(settings) = &self.settings {
-            let mark = (entry && !st.making()).then(|| self.stop(id, Kind::Press, 0., 6., cx));
-            return (mark, settings.stops.handle(id, cx));
-        }
         let handle = st.handle(id, cx);
         if let Some(stop) = stop {
             st.member(stop, &handle, entry);
         }
-        (None, handle)
+        handle
     }
 
     fn schedule_member_style<T: Styled + InteractiveElement + FluentBuilder>(
@@ -222,24 +228,15 @@ impl Workspace {
             let mask = days_of(&w);
             let route = self.hosts.generation;
             let view = cx.entity();
-            // Settings also has a spatial stop list. Register just the member
-            // that currently has focus, or the first pressed day on entry.
             let entry = WEEK
                 .iter()
-                .find(|&&(day, _, _)| {
-                    self.settings.as_ref().is_some_and(|s| {
-                        s.stops
-                            .handle(&format!("sched-day-{day}"), cx)
-                            .is_focused(window)
-                    })
-                })
-                .or_else(|| WEEK.iter().find(|&&(day, _, _)| mask & (1 << day) != 0))
+                .find(|&&(day, _, _)| mask & (1 << day) != 0)
                 .unwrap_or(&WEEK[0])
                 .0;
             let stop = self.schedule_group("sched-days-group", cx);
             let days = WEEK.iter().map(|&(day, _, _)| {
                 let id = format!("sched-day-{day}");
-                let (mark, handle) = self.schedule_member(&id, day == entry, stop, cx);
+                let handle = self.schedule_member(&id, day == entry, stop, cx);
                 let selected = mask & (1 << day) != 0;
                 let view = view.clone();
                 let toggle = Toggle::new(id)
@@ -256,7 +253,6 @@ impl Workspace {
                             }
                         });
                     })
-                    .children(mark)
                     .child(i18n::weekday(day as usize, false));
                 self.schedule_member_style(toggle, selected, stop, cx)
             });
@@ -322,7 +318,7 @@ impl Workspace {
             let radios = options.into_iter().map(|(id, counted, label)| {
                 let id = format!("sched-{id}");
                 let selected = l.counted == counted;
-                let (mark, handle) = self.schedule_member(&id, selected, stop, cx);
+                let handle = self.schedule_member(&id, selected, stop, cx);
                 let view = view.clone();
                 let radio = Radio::new(id)
                     .checked(selected)
@@ -344,7 +340,6 @@ impl Workspace {
                             }
                         });
                     })
-                    .children(mark)
                     .child(label);
                 self.schedule_member_style(radio, selected, stop, cx)
             });
@@ -368,7 +363,7 @@ impl Workspace {
             let after = local("Stop after", "Detener tras", "运行上限");
             parts.push(div().child(after).into_any_element());
             // The shared editor binds K_COUNT to NumberInput and steps the original i64 text.
-            if !f.making && self.settings.is_none() {
+            if !f.making {
                 st.stop(Stop::Field(K_COUNT));
             }
             parts.push(
@@ -462,15 +457,19 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .py(px(10.))
-            .mt(px(8.))
+            .when(!self.mission.open, |d| d.mt(px(8.)).py(px(10.)))
             .border_t_1()
             .border_color(rgb(self.tokens.rule))
-            .when(self.mission.open, |d| d.px(px(16.)));
+            .when(self.mission.open, |d| d.px(px(16.)).pb(px(8.)));
         if let Some(e) = count_error.as_ref().or(f.save_error.as_ref()) {
             footer = footer.child(self.schedule_err(e));
         } else {
-            footer = footer.child(self.schedule_note(self.schedule_preview(f)));
+            let preview = self.schedule_preview(f);
+            if !preview.is_empty() {
+                footer = footer.child(self.schedule_note(preview));
+            } else if self.mission.open {
+                footer = footer.pt(px(8.));
+            }
         }
         footer
             .child(

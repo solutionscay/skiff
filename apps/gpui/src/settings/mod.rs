@@ -52,14 +52,13 @@ impl RenderOnce for NavigationTab {
     }
 }
 
-/// A page of Settings. The first eight are the shown Host's; the last three are the app's.
+/// A page of Settings. Host pages precede app pages.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tab {
     Agents,
     Usage,
     Skippers,
     Tasks,
-    Schedules,
     Sessions,
     Disk,
     Files,
@@ -69,12 +68,11 @@ pub enum Tab {
     Updates,
 }
 
-const HOST_TABS: [Tab; 8] = [
+const HOST_TABS: [Tab; 7] = [
     Tab::Agents,
     Tab::Usage,
     Tab::Skippers,
     Tab::Tasks,
-    Tab::Schedules,
     Tab::Sessions,
     Tab::Disk,
     Tab::Files,
@@ -130,7 +128,6 @@ impl Tab {
             Tab::Usage => tr("settings.tab.usage"),
             Tab::Skippers => tr("settings.tab.skippers"),
             Tab::Tasks => tr("settings.tab.taskTypes"),
-            Tab::Schedules => tr("settings.tab.schedules"),
             Tab::Sessions => tr("settings.tab.activity"),
             Tab::Disk => tr("settings.tab.disk"),
             Tab::Files => tr("settings.tab.images"),
@@ -148,7 +145,6 @@ impl Tab {
             Tab::Usage => "set.usage.",
             Tab::Skippers => "set.skippers.",
             Tab::Tasks => "set.tasks.",
-            Tab::Schedules => "set.schedules.",
             Tab::Sessions => "set.sessions.",
             Tab::Disk => "set.disk.",
             Tab::Files => "set.files.",
@@ -176,7 +172,7 @@ pub struct Settings {
     pub usage: usage::State,
     pub skippers: skippers::State,
     pub tasks: tasks::State,
-    ledger_page: Option<Option<String>>,
+    ledger_page: Option<(u64, Option<String>)>,
     pub sessions: sessions::State,
     pub disk: disk::State,
     pub files: files::State,
@@ -209,7 +205,7 @@ impl Workspace {
                 usage: Default::default(),
                 skippers: Default::default(),
                 tasks: Default::default(),
-                ledger_page: self.park_schedule(),
+                ledger_page: self.park_schedule().map(|uid| (self.hosts.generation, uid)),
                 sessions: Default::default(),
                 disk: Default::default(),
                 files: Default::default(),
@@ -243,9 +239,10 @@ impl Workspace {
     pub fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.input_blur(window, cx);
         if let Some(settings) = self.settings.take() {
-            self.park_schedule();
             self.inputs_clear("set.");
-            if let Some(uid) = settings.ledger_page {
+            if let Some((route, uid)) = settings.ledger_page
+                && route == self.hosts.generation
+            {
                 self.open_schedule(uid, cx);
             }
             self.keys = self.back.0.clone();
@@ -284,15 +281,11 @@ impl Workspace {
 
     /// A page reads its data. `shown`: it is the page on screen.
     fn open_tab(&mut self, tab: Tab, shown: bool, cx: &mut Context<Self>) {
-        if self.tab_away(tab) {
-            return;
-        }
         match tab {
             Tab::Agents => self.open_agents(shown, cx),
             Tab::Usage => self.open_usage(shown, cx),
             Tab::Skippers => self.open_skippers(shown, cx),
             Tab::Tasks => self.open_tasks(shown, cx),
-            Tab::Schedules => self.open_schedules(shown, cx),
             Tab::Sessions => self.open_sessions(shown, cx),
             Tab::Disk => self.open_disk(shown, cx),
             Tab::Files => self.open_files(shown, cx),
@@ -335,7 +328,7 @@ impl Workspace {
         let Some(s) = &self.settings else {
             return false;
         };
-        if self.tab_away(s.tab) || self.host_pages_stale(s.tab) {
+        if self.host_pages_stale(s.tab) {
             return self.stops_key(key, cx);
         }
         let own = match (s.tab, s.stops.at()) {
@@ -351,13 +344,13 @@ impl Workspace {
     /// A field of a page gave up the keys: Enter, Tab or a press elsewhere. `by_key`: by a key.
     pub fn settings_commit(&mut self, key: &str, text: &str, by_key: bool, cx: &mut Context<Self>) {
         if self.settings.is_none() {
-            if (self.ledger_shown() || self.mission.open) && Tab::of_key(key) == Some(Tab::Schedules) {
+            if (self.ledger_shown() || self.mission.open) && key.starts_with(schedules::PREFIX) {
                 self.commit_schedules(key, text, cx);
             }
             return;
         }
         let _ = by_key;
-        if Tab::of_key(key).is_some_and(|tab| self.tab_away(tab) || self.host_pages_stale(tab)) {
+        if Tab::of_key(key).is_some_and(|tab| self.host_pages_stale(tab)) {
             return;
         }
         match Tab::of_key(key) {
@@ -365,7 +358,6 @@ impl Workspace {
             Some(Tab::Usage) => self.commit_usage(key, text, cx),
             Some(Tab::Skippers) => self.commit_skippers(key, text, cx),
             Some(Tab::Tasks) => self.commit_tasks(key, text, cx),
-            Some(Tab::Schedules) => self.commit_schedules(key, text, cx),
             Some(Tab::Sessions) => self.commit_sessions(key, text, cx),
             Some(Tab::Disk) => self.commit_disk(key, text, cx),
             Some(Tab::Files) => self.commit_files(key, text, cx),
@@ -378,12 +370,14 @@ impl Workspace {
 
     /// Escape in a field: the page puts the field's own text back.
     pub fn settings_cancel(&mut self, key: &str, cx: &mut Context<Self>) {
-        if self.mission.open && Tab::of_key(key) == Some(Tab::Schedules) {
-            self.dismiss_schedule_sheet(cx);
-        } else if self.settings.is_none() && Tab::of_key(key) == Some(Tab::Schedules) {
-            let text = self.input_text(key).to_owned();
-            self.commit_schedules(key, &text, cx);
-            self.back_series();
+        if self.settings.is_none() && key.starts_with(schedules::PREFIX) {
+            if self.mission.open {
+                self.dismiss_schedule_sheet(cx);
+            } else {
+                let text = self.input_text(key).to_owned();
+                self.commit_schedules(key, &text, cx);
+                self.back_series();
+            }
         } else if let Some(tab) = Tab::of_key(key) {
             self.open_tab(tab, true, cx);
         }
@@ -391,11 +385,12 @@ impl Workspace {
 
     /// A field's text changed: a page that filters by it draws again.
     pub fn settings_typed(&mut self, key: &str, cx: &mut Context<Self>) {
+        if self.settings.is_none() && key.starts_with(schedules::PREFIX) {
+            let text = self.input_text(key).to_owned();
+            self.commit_schedules(key, &text, cx);
+            return;
+        }
         match Tab::of_key(key) {
-            Some(Tab::Schedules) => {
-                let text = self.input_text(key).to_owned();
-                self.commit_schedules(key, &text, cx);
-            }
             Some(Tab::Appearance) => self.typed_appearance(key, cx),
             Some(Tab::Files) => self.typed_files(key, cx),
             Some(Tab::Hosts) => self.typed_hosts(key, cx),
@@ -407,12 +402,12 @@ impl Workspace {
     pub fn settings_pick(&mut self, key: &str, value: &str, cx: &mut Context<Self>) {
         // The Files dialog has the gallery's picks with Settings closed.
         if self.settings.is_none() && self.images.is_none() {
-            if (self.ledger_shown() || self.mission.open) && Tab::of_key(key) == Some(Tab::Schedules) {
+            if (self.ledger_shown() || self.mission.open) && key.starts_with(schedules::PREFIX) {
                 self.pick_schedules(key, value, cx);
             }
             return;
         }
-        if Tab::of_key(key).is_some_and(|tab| self.tab_away(tab) || self.host_pages_stale(tab)) {
+        if Tab::of_key(key).is_some_and(|tab| self.host_pages_stale(tab)) {
             return;
         }
         match Tab::of_key(key) {
@@ -420,7 +415,6 @@ impl Workspace {
             Some(Tab::Usage) => self.pick_usage(key, value, cx),
             Some(Tab::Skippers) => self.pick_skippers(key, value, cx),
             Some(Tab::Tasks) => self.pick_tasks(key, value, cx),
-            Some(Tab::Schedules) => self.pick_schedules(key, value, cx),
             Some(Tab::Sessions) => self.pick_sessions(key, value, cx),
             Some(Tab::Disk) => self.pick_disk(key, value, cx),
             Some(Tab::Files) => self.pick_files(key, value, cx),
@@ -438,7 +432,6 @@ impl Workspace {
             Tab::Usage => self.count_usage(),
             Tab::Skippers => self.count_skippers(),
             Tab::Tasks => self.count_tasks(),
-            Tab::Schedules => self.count_schedules(),
             Tab::Sessions => self.count_sessions(),
             Tab::Disk => self.count_disk(),
             Tab::Files => self.count_files(),
@@ -584,13 +577,11 @@ impl Workspace {
         }
         self.stops_begin();
         let rows = match now {
-            tab if self.tab_away(tab) => self.page_away(tab, cx),
             tab if stale => vec![self.set_head(tab.name(), Vec::new(), cx)],
             Tab::Agents => self.page_agents(window, cx),
             Tab::Usage => self.page_usage(window, cx),
             Tab::Skippers => self.page_skippers(window, cx),
             Tab::Tasks => self.page_tasks(window, cx),
-            Tab::Schedules => self.page_schedules(window, cx),
             Tab::Sessions => self.page_sessions(window, cx),
             Tab::Disk => self.page_disk(window, cx),
             Tab::Files => self.page_files(window, cx),

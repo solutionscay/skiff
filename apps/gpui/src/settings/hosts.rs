@@ -1155,33 +1155,6 @@ impl Workspace {
         rows
     }
 
-    /// The page is a Host's, and the shown remote Host does not offer it.
-    /// Each Host page reads and writes through the Host's own connection,
-    /// so none shows this computer's settings in the Host's place. Only
-    /// Schedules needs one capability for all of its page: without it the
-    /// page is one line, and no key or press of it acts. A Host that is
-    /// down keeps the schedules it last sent.
-    pub(super) fn tab_away(&self, tab: super::Tab) -> bool {
-        if !self.remote() || tab != super::Tab::Schedules {
-            return false;
-        }
-        match &self.connection.data {
-            Some(c) => c
-                .hello()
-                .require(&skiff_host_api::Capability::schedules())
-                .is_err(),
-            None => !self.hosts.down,
-        }
-    }
-
-    /// What such a page shows: its head and one line, as the desktop app says it.
-    pub(super) fn page_away(&self, tab: super::Tab, cx: &Context<Self>) -> Vec<AnyElement> {
-        vec![
-            self.set_head(tab.name(), Vec::new(), cx),
-            self.set_note(&Self::host_refusal("hostCaps.schedules")),
-        ]
-    }
-
     /// The window moved to another Host: each page of the open Settings reads again.
     pub fn settings_reread(&mut self, cx: &mut Context<Self>) {
         let Some(now) = self.settings.as_ref().map(|s| s.tab) else {

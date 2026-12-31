@@ -1,4 +1,4 @@
-//! One draft per Host and schedule, shared by Settings, Ledger and Mission.
+//! One draft per Host and schedule, shared by Ledger and Mission.
 //! Only Save submits the draft to the Host.
 mod draft;
 mod focus;
@@ -35,10 +35,7 @@ use skiff_core::{
 };
 use skiff_host_api::{Capability, HostFileScope, HostSchedule};
 
-use super::{
-    kit::{Btn, Col, SelectOption},
-    stops::Kind,
-};
+use super::kit::{Btn, SelectOption};
 use crate::i18n::{fill, tr};
 use crate::{
     Workspace, icons,
@@ -48,17 +45,7 @@ use crate::{
     ui::{Act, Confirm, CtxMenu, Entry, Item},
 };
 
-/// `.set-table.g-sched .set-row`: the mark, Name, When, Target, Next run, Last run, the buttons.
-const COLS: [Col; 7] = [
-    Col::W(40.),
-    Col::W(170.),
-    Col::Grow,
-    Col::W(190.),
-    Col::W(130.),
-    Col::W(130.),
-    Col::W(300.),
-];
-
+pub(super) const PREFIX: &str = "set.schedules.";
 const K_NAME: &str = "set.schedules.name";
 const K_CRON: &str = "set.schedules.cron";
 pub(crate) const K_TEXT: &str = "set.schedules.text";
@@ -203,6 +190,10 @@ impl State {
 
     pub(crate) fn making(&self) -> bool {
         self.form.as_ref().is_some_and(|f| f.making)
+    }
+
+    pub(crate) fn busy(&self, uid: &str) -> bool {
+        self.making() || self.acting.iter().any(|u| u == uid)
     }
 
     pub(crate) fn begin_controls(&self) {
@@ -863,11 +854,11 @@ pub(crate) fn run_progress(s: &Summary) -> String {
     }
 }
 
-fn can_run(s: &Summary) -> bool {
+pub(crate) fn can_run(s: &Summary) -> bool {
     !s.open && s.schedule.paused_at.is_none() && s.schedule.stop_reason.is_none()
 }
 
-fn can_resume(s: &Summary) -> bool {
+pub(crate) fn can_resume(s: &Summary) -> bool {
     s.open
         || s.schedule
             .max_runs
@@ -914,16 +905,8 @@ impl Workspace {
         let st = &mut self.ledger.editor;
         let uid = f.uid.clone();
         st.drafts.insert((st.socket.clone(), uid.clone()), f);
-        self.inputs_clear("set.schedules.");
+        self.inputs_clear(PREFIX);
         Some(uid)
-    }
-
-    /// The page reads the schedules, and makes the fields of an open schedule's page.
-    pub fn open_schedules(&mut self, shown: bool, cx: &mut Context<Self>) {
-        self.load_schedules(cx);
-        if shown {
-            self.schedule_fields();
-        }
     }
 
     /// Capture the destination before queuing work. A missing remote
@@ -941,7 +924,7 @@ impl Workspace {
     }
 
     /// Reads the schedules again. A newer read wins.
-    fn load_schedules(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn load_schedules(&mut self, cx: &mut Context<Self>) {
         let Some(source) = self.schedule_source() else {
             return;
         };
@@ -1000,7 +983,7 @@ impl Workspace {
             let next = old_index
                 .and_then(|i| st.list.get(i).or_else(|| st.list.last()))
                 .map(|s| format!("sc:{}", s.schedule.uid));
-            self.inputs_clear("set.schedules.");
+            self.inputs_clear(PREFIX);
             if !self.mission.open && self.settings.is_none() && self.ledger_shown() {
                 self.back_series();
                 self.ledger.lit = next;
@@ -1036,11 +1019,7 @@ impl Workspace {
             return;
         }
         self.park_schedule();
-        let owner = if self.settings.is_none() {
-            self.ledger_filter()
-        } else {
-            None
-        };
+        let owner = self.ledger_filter();
         let st = &mut self.ledger.editor;
         st.begin_controls();
         st.handles.borrow_mut().clear();
@@ -1265,7 +1244,7 @@ impl Workspace {
         );
     }
 
-    /// −: asks first.
+    /// The Ledger confirms deletion on the current Host.
     fn sched_ask_delete(&mut self, uid: &str) {
         let Some(name) = self
             .ledger
@@ -1277,12 +1256,19 @@ impl Workspace {
         else {
             return;
         };
-        self.confirm = Some(Confirm {
-            title: fill(tr("schedules.deleteTitle"), &[("name", &name)]),
+        self.confirm = Some(Self::schedule_delete_confirm(
+            &name,
+            Act::Pick("set.schedules.rm".to_owned(), uid.to_owned()),
+        ));
+    }
+
+    pub(crate) fn schedule_delete_confirm(name: &str, act: Act) -> Confirm {
+        Confirm {
+            title: fill(tr("schedules.deleteTitle"), &[("name", name)]),
             body: tr("schedules.deleteBody").to_owned(),
             action: tr("schedules.delete").to_owned(),
-            act: Act::Pick("set.schedules.rm".to_owned(), uid.to_owned()),
-        });
+            act,
+        }
     }
 
     // ---- Who gets the task ----
@@ -1457,7 +1443,7 @@ impl Workspace {
         if self.schedule_source().is_none() || self.ledger.editor.making() {
             return;
         }
-        let Some(what) = key.strip_prefix("set.schedules.") else {
+        let Some(what) = key.strip_prefix(PREFIX) else {
             return;
         };
         match what {
@@ -1613,13 +1599,6 @@ impl Workspace {
         }
     }
 
-    /// The count on the page's tab.
-    pub fn count_schedules(&self) -> String {
-        self.ledger.editor.list.len().to_string()
-    }
-
-    // ---- The list ----
-
     /// `.lg-tag`: a project's letters in its color.
     fn schedule_tag(&self, project: Option<&str>) -> Option<AnyElement> {
         let p = self
@@ -1691,7 +1670,7 @@ impl Workspace {
     ) -> Button {
         let route = self.hosts.generation;
         let draft = self.ledger.editor.prompt_read;
-        let control = (on && self.settings.is_none()).then(|| self.ledger.editor.control(&id, cx));
+        let control = on.then(|| self.ledger.editor.control(&id, cx));
         let lit = control
             .as_ref()
             .is_some_and(|(stop, _)| self.stop_on(*stop));
@@ -1712,7 +1691,7 @@ impl Workspace {
                     .map(|d| self.schedule_pointer(d, stop, cx))
                     .map(|d| self.schedule_keys(d, cx))
             })
-            .when(self.settings.is_none() && self.ledger_width() < 310., |d| {
+            .when(!self.mission.open && self.ledger_width() < 310., |d| {
                 d.px(px(6.))
             })
             .when(lit, |d| d.border_1().border_color(rgb(self.tokens.text_3)))
@@ -1721,7 +1700,7 @@ impl Workspace {
     /// Run now, and Pause or Resume, for a schedule.
     fn schedule_acts(&self, s: &Summary, st: &State, cx: &Context<Self>) -> Vec<AnyElement> {
         let uid = s.schedule.uid.clone();
-        let busy = st.making() || st.acting.iter().any(|u| *u == uid);
+        let busy = st.busy(&uid);
         let paused = s.schedule.paused_at.is_some();
         let (run, pause) = (uid.clone(), uid.clone());
         vec![
@@ -1750,162 +1729,8 @@ impl Workspace {
         ]
     }
 
-    /// One schedule: its mark, name, when, target, next run, last run and buttons.
-    fn schedule_row(&self, s: &Summary, st: &State, cx: &Context<Self>) -> AnyElement {
-        let t = self.tokens;
-        let uid = s.schedule.uid.clone();
-        let paused = s.schedule.paused_at.is_some();
-        let lead = div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(div().size(px(8.)).flex_none().bg(rgb(if paused {
-                t.rule_strong
-            } else {
-                t.ok
-            })))
-            .into_any_element();
-        let name = div()
-            .px(px(12.))
-            .truncate()
-            .text_size(px(13.))
-            .font_weight(FontWeight::MEDIUM)
-            .when(paused, |d| d.text_color(rgb(t.text_dim)))
-            .child(s.schedule.name.clone())
-            .into_any_element();
-        let cadence = if s.schedule.continuous {
-            i18n::local("Continuous", "Continuo", "连续").to_owned()
-        } else {
-            when_words(&s.schedule.cron, &s.when, st.clock24)
-        };
-        let words = div()
-            .size_full()
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .px(px(12.))
-            .text_size(px(12.))
-            .text_color(rgb(if paused { t.text_dim } else { t.text_2 }))
-            .child(div().min_w_0().truncate().child(cadence))
-            .when(s.custom && !s.schedule.continuous, |d| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .font_family("JetBrains Mono")
-                        .text_size(px(12.))
-                        .text_color(rgb(t.text_3))
-                        .child(s.schedule.cron.clone()),
-                )
-            })
-            .into_any_element();
-        let target = div()
-            .size_full()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .px(px(12.))
-            .text_size(px(12.))
-            .text_color(rgb(if paused { t.text_dim } else { t.text_2 }))
-            .children(self.schedule_tag(target_project(s)))
-            .child(div().min_w_0().truncate().child(self.sched_target_text(s)))
-            .into_any_element();
-        // The next run in local time. An older ledger's own text otherwise.
-        let next = match &s.next {
-            None if s.schedule.paused_at.is_none() => "—".to_owned(),
-            None => tr("schedules.paused").to_owned(),
-            Some(own) => s
-                .schedule
-                .next_at
-                .as_deref()
-                .and_then(|at| date_time(at, st.clock24))
-                .unwrap_or_else(|| own.clone()),
-        };
-        let last = match s.last {
-            None => self.cell_none(),
-            Some(word) => {
-                let dot = div().size(px(7.)).flex_none().rounded(px(3.5));
-                let dot = match word {
-                    "succeeded" => dot.bg(rgb(t.done)),
-                    "running" => dot.bg(rgb(t.working)),
-                    "failed" => dot.bg(rgb(t.error)),
-                    _ => dot.border_1().border_color(rgb(t.text_dim)),
-                };
-                div()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .px(px(12.))
-                    .text_size(px(12.))
-                    .child(dot)
-                    .child(div().min_w_0().truncate().child(match word {
-                        "succeeded" => tr("schedules.last.succeeded"),
-                        "failed" => tr("schedules.last.failed"),
-                        "running" => tr("schedules.last.running"),
-                        "pending" => tr("schedules.last.pending"),
-                        "skipped" => tr("schedules.last.skipped"),
-                        other => other,
-                    }))
-                    .into_any_element()
-            }
-        };
-        let end = {
-            let route = self.hosts.generation;
-            let (edit, remove) = (uid.clone(), uid.clone());
-            div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_end()
-                .gap(px(8.))
-                .px(px(12.))
-                .children(self.schedule_acts(s, st, cx))
-                .child(self.set_btn(
-                    format!("sched-edit:{uid}"),
-                    tr("schedules.edit"),
-                    Btn::Std,
-                    Some(Self::press(cx, move |this, _, window, cx| {
-                        if this.hosts.generation == route {
-                            this.edit_series(edit.clone(), window, cx);
-                            cx.notify();
-                        }
-                    })),
-                    cx,
-                ))
-                .child(
-                    // − deletes the schedule. It asks first.
-                    self.glyph_btn(
-                        format!("sched-rm:{uid}"),
-                        "−",
-                        tr("schedules.delete"),
-                        Some(Self::press(cx, move |this, _, _, cx| {
-                            if this.hosts.generation != route {
-                                return;
-                            }
-                            this.sched_ask_delete(&remove);
-                            cx.notify();
-                        })),
-                        true,
-                        cx,
-                    ),
-                )
-                .into_any_element()
-        };
-        self.set_row(
-            &COLS,
-            vec![lead, name, words, target, self.cell_mono(next), last, end],
-        )
-        .into_any_element()
-    }
-
-    // ---- The page of one schedule ----
-
     /// Record the last control in the scrollable Ledger or Mission editor.
     fn sheet_marker(&self) -> Option<AnyElement> {
-        if self.settings.is_some() {
-            return None;
-        }
         let st = &self.ledger.editor;
         let stop = st.controls.borrow().last()?.0;
         let bounds = Rc::new(Cell::new(Bounds::default()));
@@ -1949,7 +1774,7 @@ impl Workspace {
         } else {
             Vec::new()
         };
-        let stop = (enabled && self.settings.is_none()).then(|| st.control(&id, cx).0);
+        let stop = enabled.then(|| st.control(&id, cx).0);
         let face = div()
             .id("schedule-value")
             .relative()
@@ -2043,7 +1868,7 @@ impl Workspace {
         let mut parts = Vec::new();
         match &w {
             When::Custom(_) => {
-                if !f.making && self.settings.is_none() {
+                if !f.making {
                     self.ledger.editor.stop(Stop::Field(K_CRON));
                 }
                 let focused = self.input_focused(K_CRON);
@@ -2068,15 +1893,7 @@ impl Workspace {
                             d.border_1().border_color(rgb(t.text_3)).px(px(9.))
                         })
                         .relative()
-                        .when(!f.making, |d| {
-                            d.children(self.sheet_marker()).child(self.stop(
-                                K_CRON,
-                                Kind::Field,
-                                0.,
-                                6.,
-                                cx,
-                            ))
-                        })
+                        .when(!f.making, |d| d.children(self.sheet_marker()))
                         .child(self.input_el(K_CRON, look, t.text, "", window, cx))
                         .into_any_element(),
                 );
@@ -2332,7 +2149,7 @@ impl Workspace {
     /// `.sp-label`: the name of a part of the page.
     fn schedule_label(&self, text: &str) -> AnyElement {
         div()
-            .mt(px(16.))
+            .mt(px(if self.mission.open { 10. } else { 16. }))
             .mb(px(6.))
             .flex_none()
             .text_size(px(11.))
@@ -2370,7 +2187,7 @@ impl Workspace {
         let Some(s) = st.list.iter().find(|s| s.schedule.uid == uid) else {
             return;
         };
-        let busy = st.acting.iter().any(|u| u == uid);
+        let busy = st.busy(uid);
         let mut choices = Vec::new();
         if all {
             let mut run = choice("set.schedules.run-now", uid, tr("schedules.runNow"), false);
@@ -2421,29 +2238,9 @@ impl Workspace {
             .uid
             .as_ref()
             .and_then(|u| st.list.iter().find(|s| &s.schedule.uid == u));
-        let panel = self.settings.is_none();
-        // These actions apply to the saved schedule.
         let mut acts = Vec::new();
-        if !panel {
-            acts.push(self.schedule_btn(
-                "sched-back".to_owned(),
-                tr("schedules.back"),
-                Btn::Std,
-                !f.making,
-                cx,
-                |this, _| {
-                    this.park_schedule();
-                },
-            ));
-        }
-        match s {
-            Some(s) => acts.extend(self.schedule_acts(s, st, cx)),
-            None => {}
-        }
-        if !panel {
-            return self.set_head(tr("settings.tab.schedules"), acts, cx);
-        }
         if let Some(s) = s {
+            acts.extend(self.schedule_acts(s, st, cx));
             let uid = s.schedule.uid.clone();
             let more = st.handle("lg-more", cx);
             if !f.making {
@@ -2537,7 +2334,7 @@ impl Workspace {
         let mut body = Vec::new();
 
         // The name.
-        if !f.making && self.settings.is_none() {
+        if !f.making {
             st.stop(Stop::Field(K_NAME));
         }
         if self.mission.open {
@@ -2557,7 +2354,7 @@ impl Workspace {
                 .px(px(10.))
                 .py(px(4.))
                 .rounded(px(6.))
-                .mx(px(-10.))
+                .when(!self.mission.open, |d| d.mx(px(-10.)))
                 .when(
                     self.mission.open || name_on || self.input_text(K_NAME).is_empty(),
                     |d| d.bg(rgba_of(t.text, 0.06)),
@@ -2580,7 +2377,6 @@ impl Workspace {
                             }),
                         )
                         .children(self.sheet_marker())
-                        .child(self.stop(K_NAME, Kind::Field, 0., 6., cx))
                 })
                 .child(self.input_el(
                     K_NAME,
@@ -2592,7 +2388,7 @@ impl Workspace {
                 ))
                 .into_any_element(),
         );
-        if self.settings.is_none() && !self.mission.open {
+        if !self.mission.open {
             let face = match &f.target {
                 Some(Target::Skipper(owner)) => {
                     self.face((owner != "grand").then_some(owner.as_str()), 48.)
@@ -2688,7 +2484,7 @@ impl Workspace {
             body.push(self.schedule_label(tr("schedules.task")));
             // Never an empty field in place of a task that was not read: a save would replace it.
             if f.saved_text.is_some() || f.text_typed {
-                if !f.making && self.settings.is_none() {
+                if !f.making {
                     st.stop(Stop::Field(K_TEXT));
                 }
                 let text_on = self.input_focused(K_TEXT);
@@ -2705,7 +2501,7 @@ impl Workspace {
                         .px(px(10.))
                         .py(px(8.))
                         .rounded(px(6.))
-                        .mx(px(-10.))
+                        .when(!self.mission.open, |d| d.mx(px(-10.)))
                         .when(!empty && !self.mission.open, |d| d.mt(px(-8.)))
                         .when(self.mission.open, |d| d.min_h(px(48.)))
                         .when(empty && !self.mission.open, |d| d.min_h(px(80.)))
@@ -2730,7 +2526,6 @@ impl Workspace {
                                     }),
                                 )
                                 .children(self.sheet_marker())
-                                .child(self.stop(K_TEXT, Kind::Field, 0., 6., cx))
                         })
                         .child(self.input_el(K_TEXT, text_look, t.text, "", window, cx))
                         .into_any_element(),
@@ -2742,54 +2537,22 @@ impl Workspace {
         }
 
         body.extend(self.schedule_rules(f, s, window, cx));
-        if !self.mission.open || self.settings.is_some() {
+        if !self.mission.open {
             body.push(self.schedule_footer(f, cx));
         }
-        // `.sp`: the page, 720px wide at most.
         div()
             .w_full()
-            .max_w(px(720.))
+            .when(!self.mission.open, |d| d.max_w(px(720.)))
             .flex_none()
             .flex()
             .flex_col()
             .px(px(16.))
-            .py(px(12.))
+            .pb(px(12.))
+            .when(!self.mission.open, |d| d.pt(px(12.)))
             .text_color(rgb(t.text_2))
             .when(f.making, |d| d.opacity(0.6))
-            .when(self.settings.is_none(), |d| self.schedule_keys(d, cx))
+            .map(|d| self.schedule_keys(d, cx))
             .children(body)
             .into_any_element()
-    }
-
-    /// The page: its head, then the schedules, or the page of the open schedule.
-    pub fn page_schedules(&self, window: &Window, cx: &Context<Self>) -> Vec<AnyElement> {
-        let st = &self.ledger.editor;
-        if st.form.is_some() {
-            return vec![self.schedule_bar(cx), self.schedule_body(window, cx)];
-        }
-        let mut acts = Vec::new();
-        acts.push(self.schedule_btn(
-            "sched-add".to_owned(),
-            tr("schedules.add"),
-            Btn::Go,
-            true,
-            cx,
-            |this, cx| this.open_schedule(None, cx),
-        ));
-        let mut rows = vec![self.set_head(tr("settings.tab.schedules"), acts, cx)];
-        if let Some(e) = st.error.as_deref().or(st.read_error.as_deref()) {
-            rows.push(self.set_error(e));
-        }
-        rows.push(self.set_cols(&[
-            (COLS[0], ""),
-            (COLS[1], tr("schedules.colName")),
-            (COLS[2], tr("schedules.colWhen")),
-            (COLS[3], tr("schedules.colTarget")),
-            (COLS[4], tr("schedules.colNextRun")),
-            (COLS[5], tr("schedules.colLastRun")),
-            (COLS[6], ""),
-        ]));
-        rows.extend(st.list.iter().map(|s| self.schedule_row(s, st, cx)));
-        rows
     }
 }

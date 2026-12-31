@@ -866,7 +866,7 @@ impl Workspace {
                     let visible = this.update(cx, |view, cx| {
                         let visible = view.settings.as_ref().is_some_and(|s| {
                             s.tab == super::Tab::Disk && s.disk.counting.is_some()
-                        }) && !view.tab_away(super::Tab::Disk);
+                        });
                         if visible {
                             cx.notify();
                         }
