@@ -142,6 +142,17 @@ async fn install_sh_installs_updates_with_handover_and_uninstalls() {
     let host = std::env::var_os("SKIFF_HOST_BIN").map(PathBuf::from).unwrap_or_else(|| skiffd.with_file_name("skiff-host"));
     assert!(host.is_file(), "build skiff-host first: cargo build -p skiff-host (or set SKIFF_HOST_BIN)");
     std::fs::copy(&host, s.path("beside/skiff-host")).unwrap();
+    // Both bundles use these private copies. Keep debug sections out of
+    // the hashes, compression and transfers when binutils is available.
+    for name in ["skiffd", "skiff", "skiff-host"] {
+        let file = s.path("beside").join(name);
+        let stripped = file.with_extension("stripped");
+        if Command::new("strip").arg("--strip-debug").arg("-o").arg(&stripped).arg(&file)
+            .status().is_ok_and(|status| status.success())
+        {
+            std::fs::rename(stripped, file).unwrap();
+        }
+    }
     let mut sums = String::new();
     for v in ["9.9.8-test", "9.9.9-test"] {
         let b = install::dev_bundle(v, arch, &s.path("beside")).await.unwrap();
