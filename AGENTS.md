@@ -14,6 +14,18 @@ competing names for the same thing.
 
 ## Design
 
+**Use GPUI Kit for every new or changed screen and control in `apps/gpui`.**
+Apply this rule to mockups, code and reviews. Load the `skiff-design` skill.
+
+- Before you design or code, check Skiff's Kit wrappers first. Check the local
+  exports of `gpui-kit` and `gpui-base` at the versions in `apps/gpui/Cargo.lock`.
+- Reuse a suitable wrapper. Otherwise, use the Kit component directly.
+  For time entry, use `gpui::base::TimeField` instead of chained menus.
+- Keep the component's exact built-in behavior. Apply Skiff tokens through the Kit theme.
+  Preserve keyboard navigation, focus handling and accessibility.
+- Never imitate a control. If no component fits, state the missing capability
+  and compose Kit primitives.
+
 Read the [wiki Design page](https://github.com/solutionscay/skiff/wiki/Design) before
 changing anything the user sees or presses: styles, menus, dialogs, keys, labels or
 themes. Claude Code and Codex load the same rules as the `skiff-design` skill

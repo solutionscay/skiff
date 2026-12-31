@@ -1,15 +1,29 @@
 ---
 name: skiff-design
-description: Skiff's design rules for UI, interaction and copy. Use before you add or change anything under apps/desktop/src that the user sees or presses (CSS, menus, dialogs, keys, labels, themes), and when you review such a change.
+description: Use GPUI Kit for every screen and control in apps/gpui. Load this skill before you design, mock up, change or review UI, interaction or copy in apps/gpui or apps/desktop/src.
 ---
 
 # Skiff design
 
 The user guide is the wiki [Design](https://github.com/solutionscay/skiff/wiki/Design) page. Keep its design rules in step with this skill. See [Glossary terms in code](glossary-code.md) for the implementation names.
 
-Where the rules live in code: tokens in `apps/desktop/src/styles/tokens.css`, keys in `app/keys.ts` (`keyLabel`, `DESCRIBE`), actions in `app/actions.ts`, menus in `ui/menu.ts` and `workspace/menus.ts`, theme pickers in `appearance/themes.ts`.
-
 How Skiff looks and behaves. Read this before you change the UI. Terms follow the [Glossary](https://github.com/solutionscay/skiff/wiki/Glossary).
+
+## GPUI Kit in `apps/gpui`
+
+Use GPUI Kit for every new or changed screen and control. Apply these rules to mockups, code and reviews.
+
+1. Before design or coding, check Skiff's Kit wrappers in `apps/gpui/src/controls.rs` and `apps/gpui/src/settings/kit.rs`.
+2. Check the versions in `apps/gpui/Cargo.lock`. Inspect the local `gpui-kit` and `gpui-base` exports for a suitable component.
+3. Reuse a suitable Skiff wrapper first. Otherwise, use the Kit component directly. For time entry, use `gpui::base::TimeField` instead of chained menus.
+4. Keep the component's exact built-in behavior. Preserve keyboard navigation, focus handling and accessibility. Apply Skiff tokens from `apps/gpui/src/theme.rs` through the Kit theme.
+5. Never imitate a control. If no component fits, state the missing capability and compose Kit primitives.
+
+Show the chosen Kit components and their states in mockups. During review, compare the mockup and implementation with the pinned components.
+
+## Desktop in `apps/desktop/src`
+
+Use `styles/tokens.css` for tokens, `app/keys.ts` for keys (`keyLabel`, `DESCRIBE`), `app/actions.ts` for actions, `ui/menu.ts` and `workspace/menus.ts` for menus, and `appearance/themes.ts` for theme pickers.
 
 ## The essence
 
@@ -94,7 +108,7 @@ Themes distinguish projects and sessions. Interface body text has at least 7:1 c
 - Keep the tone plain and dry. Leave out hype.
 - Words come from the catalog: `t("key")` from `i18n`. Add each new line to `i18n/en.ts` and to the other catalogs (`es.ts`, `zh.ts`); a catalog without the line shows English. Fill names with `{name}` placeholders and counts with `tn()` plural lines, not string joins. Match code on ids, never on the words.
 
-## Controls and rendering
+## Desktop controls and rendering
 
 Use `ui/controls.ts` for fields, pickers, combo boxes, buttons and switches. Use `ui/menu.ts` for menus. Use the app picker for choices. Do not add native dropdowns or datalists. Keep the native file picker where needed. Use the outline menu icons and the shared view-tab icons. The tree, Tasks, Schedules, Crew and Recorder tabs use Lucide outlines. The Skippers tab uses the face with a cap. Keep a control's full click area when you round its fill.
 
@@ -121,6 +135,7 @@ The UI words are in `apps/desktop/src/i18n`. Each language is one file:
 
 ## Before you ship a UI change
 
+- In `apps/gpui`, verify Kit behavior, keyboard navigation, focus, accessibility and Skiff theme tokens.
 - Lines align with the row grid and the 1px rules.
 - Colors and sizes come from tokens and zoom units.
 - The action has a key, a menu item and a palette entry where it fits, and all three call the same code.
