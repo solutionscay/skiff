@@ -10,7 +10,11 @@ use gpui::{
     px, relative, rgb,
 };
 
-use crate::{Workspace, prompt::OPACITY_MIN, settings::stops::Kind};
+use crate::{
+    Workspace, i18n,
+    prompt::{self, OPACITY_MIN},
+    settings::stops::Kind,
+};
 
 /// The two sliders: Settings › Appearance › Glass, and a project's background opacity.
 pub struct Sliders {
@@ -117,37 +121,34 @@ impl Workspace {
                         ),
                 ),
         );
-        if which == Which::Opacity {
-            return slider.into_any_element();
-        }
-        let (mark, handle) = self.stop_made("set.appearance.glass", Kind::Press, -3., 4., cx);
+        let (label, mark, handle) = match which {
+            Which::Glass => {
+                let (mark, handle) =
+                    self.stop_made("set.appearance.glass", Kind::Press, -3., 4., cx);
+                (i18n::tr("settings.glass"), Some(mark), handle)
+            }
+            Which::Opacity => (
+                i18n::tr("opacity.slider"),
+                None,
+                Some(prompt::stop(prompt::OPACITY, cx)),
+            ),
+        };
+        let handle = handle.filter(|_| enabled).map(|h| h.tab_stop(true));
+        let slider = slider
+            .accessibility_label(label)
+            .when_some(handle.as_ref(), |s, h| s.track_focus(h));
         div()
             .relative()
             .w_full()
-            // Settings uses vertical arrows to move between rows.
-            .capture_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, _, cx| {
-                if e.keystroke.modifiers.modified() {
-                    return;
-                }
-                this.kbd = true;
-                cx.notify();
-                let key = e.keystroke.key.as_str();
-                if matches!(key, "up" | "down") {
-                    this.stops_key(key, cx);
-                    cx.stop_propagation();
-                }
-            }))
             .when_some(handle, |d, h| {
-                let h = h.tab_stop(true);
-                let slider = slider.accessibility_label(crate::i18n::tr("settings.glass")).track_focus(&h);
                 d.capture_any_mouse_down(move |e, window, cx| {
                     if e.button == gpui::MouseButton::Left {
                         window.focus(&h, cx);
                     }
                 })
-                .child(slider)
             })
-            .child(mark)
+            .child(slider)
+            .children(mark)
             .into_any_element()
     }
 }

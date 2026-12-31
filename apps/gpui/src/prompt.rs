@@ -15,8 +15,9 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, Window,
     base::slider::{SliderEvent, SliderState},
     base::{
-        Button, Dialog, DialogBackdrop, DialogPopup, DialogTitle, Scrollbar, ScrollbarAxis, Slider,
-        SliderIndicator, SliderThumb, SliderTrack,
+        Button, Combobox, Dialog, DialogBackdrop, DialogPopup, DialogTitle, Scrollbar,
+        ScrollbarAxis, Select, Slider, SliderIndicator, SliderThumb, SliderTrack,
+        actions::{Cancel, Confirm, SelectDown, SelectUp},
     },
     canvas, div, linear_color_stop, linear_gradient,
     prelude::FluentBuilder,
@@ -38,8 +39,10 @@ pub(crate) const ACT: &str = "dialog.act";
 pub(crate) const CONFIRM: &str = "confirm";
 pub(crate) const CONFIRM_CANCEL: &str = "confirm.cancel";
 pub(crate) const CONFIRM_ACT: &str = "confirm.act";
+const FROM_LIST: &str = "dialog.from.list";
 const FROM: &str = "dialog.from";
-const OPACITY: &str = "dialog.opacity";
+const HUE: &str = "dialog.hue";
+pub(crate) const OPACITY: &str = "dialog.opacity";
 
 thread_local! {
     /// The focus handle of each stop of the dialog on screen, by name. The
@@ -182,6 +185,7 @@ pub struct Prompt {
     pub options_head: String,
     /// The words of a last row that submits an empty field.
     pub clear: Option<String>,
+    pub suggestions_hidden: bool,
     /// The typed text the list shows matches of, and the lit row.
     pub query: String,
     pub lit: Option<usize>,
@@ -440,6 +444,31 @@ impl RenderOnce for Frame {
     }
 }
 
+/// Base leaves the options to the application. Direct activation also works
+/// when a screen reader picks an option outside the scroll viewport.
+fn option(
+    row: Stateful<gpui::Div>,
+    label: String,
+    selected: bool,
+    active: bool,
+    pick: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+    cx: &Context<Workspace>,
+) -> Stateful<gpui::Div> {
+    let activate = Rc::new(cx.processor(move |this, (), window, cx| {
+        pick(this, window, cx);
+        cx.notify();
+    }));
+    let click = activate.clone();
+    row.role(gpui::Role::ListBoxOption)
+        .aria_label(label)
+        .aria_selected(selected)
+        .when(active, |d| d.aria_active_descendant())
+        .on_click(move |_, window, cx| click((), window, cx))
+        .on_a11y_action(gpui::AccessibleAction::Click, move |_, window, cx| {
+            activate((), window, cx);
+        })
+}
+
 /// The lit row of a list: a 22% project-color tint and a 2px bar on the
 /// left. Any other row has the hover fill under the pointer.
 fn lit_row(row: Stateful<gpui::Div>, lit: bool, pc: u32, t: Tokens) -> Stateful<gpui::Div> {
@@ -469,6 +498,7 @@ struct Hue {
     view: Entity<Workspace>,
     hue: f32,
     rule: u32,
+    focus_color: u32,
 }
 
 impl RenderOnce for Hue {
@@ -492,7 +522,7 @@ impl RenderOnce for Hue {
         });
         let slider = state.read(cx).slider.clone();
         // The slider stands on the color's hue, also after a typed hex.
-        if (slider.read(cx).value().end() - self.hue).abs() > 0.02 {
+        if slider.read(cx).value().end() != self.hue {
             let hue = self.hue;
             slider.update(cx, |s, cx| s.set_value(hue, window, cx));
         }
@@ -501,45 +531,66 @@ impl RenderOnce for Hue {
         let hues = [
             0xff0000, 0xffff00, 0x00ff00, 0x00ffff, 0x0000ff, 0xff00ff, 0xff0000,
         ];
-        Slider::new(&slider).w_full().flex_none().child(
-            SliderTrack::new(&slider)
-                .w_full()
-                .h(px(24.))
-                .border_b_1()
-                .border_color(rgb(self.rule))
-                .cursor(CursorStyle::ResizeLeftRight)
-                .child(
-                    SliderIndicator::new(&slider)
-                        .relative()
-                        .size_full()
-                        .child(
-                            div()
-                                .absolute()
-                                .size_full()
-                                .flex()
-                                .children(hues.windows(2).map(|w| {
+        let focus = stop(HUE, cx).tab_stop(true);
+        let range = Slider::new(&slider)
+            .accessibility_label(i18n::local("Hue", "Matiz", "色相"))
+            .track_focus(&focus)
+            .w_full()
+            .child(
+                SliderTrack::new(&slider)
+                    .w_full()
+                    .h(px(24.))
+                    .border_b_1()
+                    .border_color(rgb(self.rule))
+                    .cursor(CursorStyle::ResizeLeftRight)
+                    .child(
+                        SliderIndicator::new(&slider)
+                            .relative()
+                            .size_full()
+                            .child(div().absolute().size_full().flex().children(
+                                hues.windows(2).map(|w| {
                                     div().flex_1().h_full().bg(linear_gradient(
                                         90.,
                                         linear_color_stop(rgb(w[0]), 0.),
                                         linear_color_stop(rgb(w[1]), 1.),
                                     ))
-                                })),
-                        )
-                        .child(
-                            // `.cp-bar`: a white bar with a black line around it.
-                            SliderThumb::new(&slider)
-                                .absolute()
-                                .top_0()
-                                .bottom_0()
-                                .left(relative(part))
-                                .ml(px(-3.))
-                                .w(px(6.))
-                                .border_1()
-                                .border_color(rgb(0x000000))
-                                .bg(rgb(0xffffff)),
-                        ),
-                ),
-        )
+                                }),
+                            ))
+                            .child(
+                                // `.cp-bar`: a white bar with a black line around it.
+                                SliderThumb::new(&slider)
+                                    .absolute()
+                                    .top_0()
+                                    .bottom_0()
+                                    .left(relative(part))
+                                    .ml(px(-3.))
+                                    .w(px(6.))
+                                    .border_1()
+                                    .border_color(rgb(0x000000))
+                                    .bg(rgb(0xffffff)),
+                            ),
+                    ),
+            );
+        let ring = focus.is_focused(window) && window.last_input_was_keyboard();
+        div()
+            .relative()
+            .w_full()
+            .flex_none()
+            .capture_any_mouse_down(move |e, window, cx| {
+                if e.button == MouseButton::Left {
+                    window.focus(&focus, cx);
+                }
+            })
+            .child(range)
+            .when(ring, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .border_1()
+                        .border_color(rgb(self.focus_color)),
+                )
+            })
     }
 }
 
@@ -587,6 +638,7 @@ impl Workspace {
         }
         let query = self.input_text(FIELD).trim().to_owned();
         if let Some(p) = &mut self.prompt {
+            p.suggestions_hidden = false;
             p.query = query;
             // A typed name that the list shows is lit.
             let q = p.query.to_lowercase();
@@ -604,6 +656,7 @@ impl Workspace {
         if n == 0 {
             return;
         }
+        p.suggestions_hidden = false;
         let next = match p.lit {
             None if back => n - 1,
             None => 0,
@@ -812,36 +865,15 @@ impl Workspace {
             return !self.input_focused(crate::workspace::NAME)
                 || self.input_key(key, m, window, cx);
         }
-        if let Some((_, percent)) = &mut self.opacity {
-            // The slider's keys, as a range input has them.
-            if stop_has_keys(OPACITY, window) {
-                *percent = match key {
-                    "left" | "down" => percent.saturating_sub(1),
-                    "right" | "up" => *percent + 1,
-                    "pagedown" => percent.saturating_sub(10),
-                    "pageup" => *percent + 10,
-                    "home" => OPACITY_MIN,
-                    "end" => 100,
-                    _ => *percent,
-                }
-                .clamp(OPACITY_MIN, 100);
-            }
-            return true;
+        // Range keys stop at the focused Kit slider before this window handler.
+        if stop_has_keys(OPACITY, window) || stop_has_keys(HUE, window) {
+            return false;
         }
         if self.color.is_some() {
             return !self.input_focused(HEX) || self.input_key(key, m, window, cx);
         }
-        // The open From list has the keys.
-        if let Some(p) = self.prompt.as_mut().filter(|p| p.from_open) {
-            let n = p.from_list.len().max(1);
-            match key {
-                "up" => p.from_lit = (p.from_lit + n - 1) % n,
-                "down" => p.from_lit = (p.from_lit + 1) % n,
-                "home" => p.from_lit = 0,
-                "end" => p.from_lit = n - 1,
-                _ => {}
-            }
-            scroll("prompt.from").scroll_to_item(p.from_lit);
+        if self.prompt.as_ref().is_some_and(|p| p.from_open) {
+            self.from_step(key);
             return true;
         }
         // A button has the keys: no key types.
@@ -855,10 +887,30 @@ impl Workspace {
         true
     }
 
-    /// The From box opens or closes its list, with the From branch lit.
-    fn from_toggle(&mut self) {
+    fn from_step(&mut self, key: &str) {
+        let Some(p) = self.prompt.as_mut().filter(|p| p.from_open) else {
+            return;
+        };
+        let n = p.from_list.len().max(1);
+        p.from_lit = match key {
+            "up" => (p.from_lit + n - 1) % n,
+            "down" => (p.from_lit + 1) % n,
+            "home" => 0,
+            "end" => n - 1,
+            _ => return,
+        };
+        scroll("prompt.from").scroll_to_item(p.from_lit);
+    }
+
+    /// The list takes focus without adding a second tab stop.
+    fn from_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = &mut self.prompt else { return };
-        p.from_open = !p.from_open && !p.from_list.is_empty() && !p.busy;
+        p.from_open = open && !p.from_list.is_empty() && !p.busy;
+        cx.notify();
+        if !p.from_open {
+            return;
+        }
+        window.focus(&stop(FROM, cx), cx);
         p.from_lit = p.from_list.iter().position(|n| *n == p.from).unwrap_or(0);
         scroll("prompt.from").scroll_to_item(p.from_lit);
     }
@@ -885,43 +937,77 @@ impl Workspace {
         let pc = self.project_color(None);
         let mut list = div()
             .id("prompt-from-list")
+            .role(gpui::Role::ListBox)
+            .aria_label(i18n::tr("newWorktree.fromAria"))
+            .track_focus(&stop(FROM_LIST, cx))
+            // The overlay is a sibling of the popup. Route activation and
+            // dismissal to Select, and continue Tab from its trigger.
+            .key_context("Select")
+            .on_action(|action: &Confirm, window, cx| {
+                stop(FROM, cx).dispatch_action(action, window, cx);
+            })
+            .on_action(|action: &Cancel, window, cx| {
+                stop(FROM, cx).dispatch_action(action, window, cx);
+            })
+            .on_action(|_: &crate::input::TabKey, window, cx| {
+                window.focus(&stop(FROM, cx), cx);
+                cx.propagate();
+            })
+            .on_action(|_: &crate::input::TabBackKey, window, cx| {
+                window.focus(&stop(FROM, cx), cx);
+                cx.propagate();
+            })
+            .on_action(cx.listener(|this, _: &SelectUp, _, cx| {
+                this.from_step("up");
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &SelectDown, _, cx| {
+                this.from_step("down");
+                cx.notify();
+            }))
             .max_h(px(238.))
             .overflow_y_scroll()
             .flex()
             .flex_col();
         for (i, name) in p.from_list.iter().enumerate() {
             let lit = p.from_lit == i;
+            let label = if name.is_empty() {
+                "HEAD"
+            } else {
+                name.as_str()
+            };
             list = list.child(
-                div()
-                    .id(("prompt-from-row", i))
-                    .h(px(32.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .px(px(12.))
-                    .cursor_pointer()
-                    .map(|d| lit_row(d, lit, pc, t))
-                    .child(
-                        svg()
-                            .path(icons::path("indicators-check"))
-                            .size(px(14.))
-                            .flex_none()
-                            .text_color(rgb(t.text_2))
-                            .when(*name != p.from, |s| s.invisible()),
-                    )
-                    .child(div().min_w_0().truncate().child(if name.is_empty() {
-                        "HEAD".to_owned()
-                    } else {
-                        name.clone()
-                    }))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                option(
+                    div().id(("prompt-from-row", i)),
+                    label.to_owned(),
+                    *name == p.from,
+                    lit,
+                    move |this, window, cx| {
+                        window.focus(&stop(FROM, cx), cx);
                         this.from_pick(Some(i));
-                        cx.notify();
-                    })),
+                    },
+                    cx,
+                )
+                .h(px(32.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(12.))
+                .cursor_pointer()
+                .map(|d| lit_row(d, lit, pc, t))
+                .child(
+                    svg()
+                        .path(icons::path("indicators-check"))
+                        .size(px(14.))
+                        .flex_none()
+                        .text_color(rgb(t.text_2))
+                        .when(*name != p.from, |s| s.invisible()),
+                )
+                .child(div().min_w_0().truncate().child(label.to_owned())),
             );
         }
-        // The list's box. A press in it leaves the keys on the From box.
+        // Keep focus in the list during a pointer press.
         let panel = scrolled("prompt.from", list, t)
             .id("prompt-from-panel")
             .occlude()
@@ -955,10 +1041,8 @@ impl Workspace {
                     cx.listener(|this, _, window, cx| {
                         window.prevent_default();
                         cx.stop_propagation();
-                        if let Some(p) = &mut this.prompt {
-                            p.from_open = false;
-                        }
-                        cx.notify();
+                        this.from_open(false, window, cx);
+                        window.focus(&stop(FROM, cx), cx);
                     }),
                 )
                 .into_any_element(),
@@ -1091,7 +1175,7 @@ impl Workspace {
             return self.color_view(window, cx);
         }
         if self.opacity.is_some() {
-            return self.opacity_view(cx);
+            return self.opacity_view(window, cx);
         }
         if self.editing.is_some() {
             return self.editing_view(window, cx);
@@ -1116,31 +1200,91 @@ impl Workspace {
         if !p.body.is_empty() {
             content.push(self.dialog_body(&p.body));
         }
-        // `.prompt-input`
-        content.push(
-            self.field_box("prompt-field", FIELD)
-                .flex_none()
-                .mx(px(20.))
-                .mt(px(16.))
-                .mb(px(4.))
-                .child(self.input_el(FIELD, look, t.text, &p.placeholder, window, cx))
-                .into_any_element(),
-        );
-        // What stands under the field, when it is not the buttons, starts at a rule.
-        let mut ruled = false;
         let shown = p.shown();
-        if p.rows() > 0 {
-            let row = |i: usize| {
-                let lit = p.lit == Some(i);
+        let open = !p.suggestions_hidden && (!shown.is_empty() || p.clear.is_some());
+        let field = self
+            .field_box("prompt-field", FIELD)
+            .flex_none()
+            .mx(px(20.))
+            .mt(px(16.))
+            .mb(px(4.))
+            .child(self.input_el(FIELD, look, t.text, &p.placeholder, window, cx));
+        if p.options.is_empty() && p.clear.is_none() {
+            content.push(field.into_any_element());
+        } else {
+            // Base transfers the combobox role and expanded state to the Kit input.
+            // Keep its focus handle as the only stop, including during navigation.
+            let view = cx.entity();
+            let combo = Combobox::new("prompt-suggestions")
+                .open(open)
+                .disabled(p.busy)
+                .accessibility_label(p.placeholder.clone())
+                .on_open_change(cx.processor(|this, show: bool, _, cx| {
+                    if let Some(p) = &mut this.prompt {
+                        p.suggestions_hidden = !show;
+                        cx.notify();
+                    }
+                }))
+                .on_confirm(move |_, cx| {
+                    view.update(cx, |this, cx| {
+                        this.prompt_submit(cx);
+                        cx.notify();
+                    })
+                })
+                .child(field);
+            content.push(
                 div()
-                    .id(("prompt-row", i))
-                    .h(px(40.))
                     .flex_none()
-                    .flex()
-                    .items_center()
-                    .px(px(20.))
-                    .cursor_pointer()
-                    .map(|d| lit_row(d, lit, pc, t))
+                    // Suggestions are inline. Escape still cancels the dialog.
+                    .capture_action(cx.listener(|this, _: &Cancel, _, cx| {
+                        this.dialog_cancel();
+                        cx.notify();
+                        cx.stop_propagation();
+                    }))
+                    // A closed list still accepts a new name on Enter.
+                    .when(!open, |d| {
+                        d.capture_action(cx.listener(|this, _: &Confirm, _, cx| {
+                            this.prompt_submit(cx);
+                            cx.notify();
+                            cx.stop_propagation();
+                        }))
+                    })
+                    .on_action(cx.listener(|this, _: &SelectUp, _, cx| {
+                        this.prompt_step(true);
+                        cx.notify();
+                    }))
+                    .on_action(cx.listener(|this, _: &SelectDown, _, cx| {
+                        this.prompt_step(false);
+                        cx.notify();
+                    }))
+                    .child(combo)
+                    .into_any_element(),
+            );
+        }
+        let mut ruled = false;
+        if open {
+            let row = |i: usize, label: String, pick: String| {
+                let lit = p.lit == Some(i);
+                option(
+                    div().id(("prompt-row", i)),
+                    label,
+                    lit,
+                    lit,
+                    move |this, _, cx| {
+                        if this.prompt.as_ref().is_some_and(|p| !p.busy) {
+                            this.input_put(FIELD, &pick);
+                            this.prompt_submit(cx);
+                        }
+                    },
+                    cx,
+                )
+                .h(px(40.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .px(px(20.))
+                .cursor_pointer()
+                .map(|d| lit_row(d, lit, pc, t))
             };
             let mut list = div()
                 .id("prompt-list")
@@ -1150,20 +1294,21 @@ impl Workspace {
                 .flex_col()
                 .font_family("JetBrains Mono");
             for (i, name) in shown.iter().enumerate() {
-                let pick = (*name).clone();
                 list = list.child(
-                    row(i)
-                        .child(div().min_w_0().truncate().child((*name).clone()))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.input_put(FIELD, &pick);
-                            this.prompt_submit(cx);
-                            cx.notify();
-                        })),
+                    row(i, (*name).clone(), (*name).clone())
+                        .child(div().min_w_0().truncate().child((*name).clone())),
                 );
             }
             let named = !shown.is_empty();
             content.push(
                 div()
+                    .id("prompt-options")
+                    .role(gpui::Role::ListBox)
+                    .aria_label(if p.options_head.is_empty() {
+                        p.placeholder.clone()
+                    } else {
+                        p.options_head.clone()
+                    })
                     .flex_none()
                     .mt(px(12.))
                     .flex()
@@ -1187,15 +1332,10 @@ impl Workspace {
                     .child(scrolled("prompt.list", list, t))
                     // The clear row stays pinned under the names, behind a rule.
                     .children(p.clear.clone().map(|words| {
-                        row(shown.len())
+                        row(shown.len(), words.clone(), String::new())
                             .when(named, |d| d.border_t_1().border_color(rgb(t.rule)))
                             .text_color(rgb(t.text_2))
                             .child(words)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.input_put(FIELD, "");
-                                this.prompt_submit(cx);
-                                cx.notify();
-                            }))
                     }))
                     .into_any_element(),
             );
@@ -1214,17 +1354,29 @@ impl Workspace {
             let view = cx.entity();
             let from_stop = stop(FROM, cx);
             let keys = from_stop.clone();
+            let focused = (from_stop.is_focused(window) || stop_has_keys(FROM_LIST, window))
+                && window.last_input_was_keyboard();
+            let open = p.from_open;
+            let view_confirm = cx.entity();
             let mark = canvas(
                 move |bounds: Bounds<Pixels>, window, cx| {
-                    let away = !keys.is_focused(window);
+                    let away = !keys.is_focused(window) && !stop_has_keys(FROM_LIST, window);
                     let open = view.update(cx, |this, _| {
                         this.prompt.as_mut().is_some_and(|p| {
                             p.from_at = Some(bounds);
                             p.from_open
                         })
                     });
-                    // The keys left the From box: its list closes.
-                    if open && away {
+                    // The window restores focus if a handle has no rendered node.
+                    // Transfer it only after the overlay joins the dialog tree.
+                    if open && keys.is_focused(window) {
+                        let list = stop(FROM_LIST, cx);
+                        window.defer(cx, move |window, cx| {
+                            if list.is_rendered(window) && stop_has_keys(FROM, window) {
+                                window.focus(&list, cx);
+                            }
+                        });
+                    } else if open && away {
                         window.defer(cx, move |_, cx| {
                             view.update(cx, |this, cx| {
                                 if let Some(p) = &mut this.prompt {
@@ -1261,50 +1413,68 @@ impl Workspace {
                             .child(i18n::tr("newWorktree.from")),
                     )
                     .child(
-                        Button::new("prompt-from")
-                            .track_focus(&from_stop)
-                            .disabled(p.busy)
+                        Select::new("prompt-from")
+                            .focus_handle(&from_stop)
+                            .disabled(p.busy || p.from_list.is_empty())
+                            .open(open)
                             .accessibility_label(i18n::tr("newWorktree.fromAria"))
-                            .relative()
+                            .accessibility_value(from.clone())
+                            .on_open_change(cx.processor(Self::from_open))
+                            .on_confirm(move |window, cx| {
+                                view_confirm.update(cx, |this, cx| {
+                                    window.focus(&stop(FROM, cx), cx);
+                                    this.from_pick(None);
+                                    cx.notify();
+                                })
+                            })
                             .flex_1()
                             .min_w_0()
-                            .h(px(28.))
-                            .flex()
-                            .items_center()
-                            .justify_start()
-                            .gap(px(8.))
-                            .pl(px(11.))
-                            .pr(px(10.))
-                            .rounded(px(6.))
-                            .border_1()
-                            .border_color(gpui::transparent_black())
-                            .focus_visible(move |s| s.border_color(rgb(t.text_3)))
-                            .bg(self.field_fill())
-                            .cursor_pointer()
-                            .hover(|s| s.bg(t.btn_fill()))
-                            .child(mark)
                             .child(
                                 div()
-                                    .flex_1()
+                                    .id("prompt-from-trigger")
+                                    .relative()
+                                    .w_full()
                                     .min_w_0()
-                                    .truncate()
-                                    .font_family("JetBrains Mono")
-                                    .text_size(px(13.))
-                                    .child(from),
-                            )
-                            .child(
-                                svg()
-                                    .path(icons::path("pick"))
-                                    .w(px(10.))
-                                    .h(px(5.))
-                                    .flex_none()
-                                    .text_color(rgb(t.text_3)),
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.from_toggle();
-                                cx.notify();
-                            })),
+                                    .h(px(28.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_start()
+                                    .gap(px(8.))
+                                    .pl(px(11.))
+                                    .pr(px(10.))
+                                    .rounded(px(6.))
+                                    .border_1()
+                                    .border_color(gpui::transparent_black())
+                                    .when(focused, |s| s.border_color(rgb(t.text_3)))
+                                    .bg(self.field_fill())
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(t.btn_fill()))
+                                    .child(mark)
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .font_family("JetBrains Mono")
+                                            .text_size(px(13.))
+                                            .child(from),
+                                    )
+                                    .child(
+                                        svg()
+                                            .path(icons::path("pick"))
+                                            .w(px(10.))
+                                            .h(px(5.))
+                                            .flex_none()
+                                            .text_color(rgb(t.text_3)),
+                                    )
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.from_open(!open, window, cx);
+                                    })),
+                            ),
                     )
+                    // Select propagates the arrow that opens the list.
+                    .on_action(|_: &SelectUp, _, cx| cx.stop_propagation())
+                    .on_action(|_: &SelectDown, _, cx| cx.stop_propagation())
                     .into_any_element(),
             );
             ruled = true;
@@ -1360,7 +1530,7 @@ impl Workspace {
         });
     }
 
-    fn opacity_view(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    fn opacity_view(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
         let t = self.tokens;
         let (project, percent) = self.opacity.as_ref()?;
         // `.opacity-row`: the slider and its value on one row.
@@ -1379,11 +1549,21 @@ impl Workspace {
                     .min_w_0()
                     .flex()
                     .items_center()
-                    // The slider is one stop: the arrows, Page Up, Page Down,
-                    // Home and End move it.
-                    .id("opacity-slider")
-                    .track_focus(&stop(OPACITY, cx).tab_stop(true))
-                    .child(self.slider_el(crate::slider::Which::Opacity, true, cx)),
+                    .relative()
+                    .child(self.slider_el(crate::slider::Which::Opacity, true, cx))
+                    .when(
+                        stop_has_keys(OPACITY, window) && window.last_input_was_keyboard(),
+                        |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .inset(px(-3.))
+                                    .rounded(px(4.))
+                                    .border_1()
+                                    .border_color(rgb(t.text_3)),
+                            )
+                        },
+                    ),
             )
             .child(
                 div()
@@ -1473,10 +1653,6 @@ impl Workspace {
     /// The hue strip moved.
     fn color_hue(&mut self, hue: f32) {
         let Some(c) = &mut self.color else { return };
-        // The strip also reports the hue the app gave it.
-        if (c.hsv[0] - hue).abs() < 0.05 {
-            return;
-        }
         c.hsv[0] = hue;
         self.color_show();
     }
@@ -1599,6 +1775,7 @@ impl Workspace {
             view: cx.entity(),
             hue: h,
             rule: t.rule,
+            focus_color: t.text_3,
         };
         // `.cp-readout`: the color's chip and its hex code.
         let readout = div()
