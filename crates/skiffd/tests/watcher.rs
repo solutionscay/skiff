@@ -147,6 +147,37 @@ for line in sys.stdin:
     print("done", flush=True)
 "#;
 
+/// A held subscription alone does not prove that the new watcher has
+/// read the ledger. A session event wakes a step, which it then acknowledges.
+async fn watcher_step(c: &Client, dir: &Path) {
+    let probe = c.create_session(SessionSpec {
+        command: Some("/bin/sleep".into()),
+        args: vec!["60".into()],
+        cwd: Some(dir.to_path_buf()),
+        ..Default::default()
+    }).await.unwrap();
+    caught_up(c, Some((&probe.id, skiff_core::events::SESSION_CREATED))).await;
+    c.kill(&probe.id).await.unwrap();
+    caught_up(c, Some((&probe.id, skiff_core::events::SESSION_REMOVED))).await;
+}
+
+async fn caught_up(c: &Client, probe: Option<(&str, &str)>) {
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        let log = c.events_status().await.unwrap().unwrap();
+        let sub = log.subs.iter().find(|s| s.name == "watcher").cloned();
+        if let Some(sub) = sub.as_ref().filter(|s| s.held && s.lag == 0) {
+            let Some((id, kind)) = probe else { return };
+            let page = c.events_read(0, None, Vec::new()).await.unwrap();
+            if page.events.iter().any(|e| e.kind == kind && e.session.as_deref() == Some(id) && e.seq <= sub.cursor) {
+                return;
+            }
+        }
+        assert!(Instant::now() < until, "watcher did not catch up: {sub:?}, probe {probe:?}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 struct Fleet {
     cli: PathBuf,
     dir: PathBuf,
@@ -167,6 +198,21 @@ impl Fleet {
             .output()
             .unwrap();
         (out.status.code().unwrap_or(-1), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+    }
+
+    /// The worker has read the task and the daemon sees it working.
+    async fn working(&self, c: &Client, worker: &str, task: &str) {
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            let took = std::fs::read_to_string(self.dir.join("worker.log")).unwrap_or_default();
+            if took.lines().any(|line| line.contains(task)) && c.list_sessions().await.unwrap().iter()
+                .any(|s| s.id == worker && s.state == skiff_core::session::SessionState::Working)
+            {
+                return;
+            }
+            assert!(Instant::now() < until, "worker did not start {task}: {took}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
 
     /// The lines the Skipper's program took.
@@ -250,16 +296,7 @@ async fn a_notice_reaches_the_skipper_by_message_and_by_inbox() {
     assert!(status.contains("1 delivered, not processed"), "{status}");
     // The watcher's wake is the event log (#317): it holds the subscription
     // and has acknowledged every event its steps read.
-    let until = Instant::now() + Duration::from_secs(10);
-    loop {
-        let log = c.events_status().await.unwrap().unwrap();
-        let sub = log.subs.iter().find(|s| s.name == "watcher").cloned();
-        if sub.as_ref().is_some_and(|s| s.held && s.lag == 0) {
-            break;
-        }
-        assert!(Instant::now() < until, "{sub:?}\n{}", f.watch_log());
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    caught_up(&c, None).await;
     let (_, status) = f.skiff(&["status"]);
     assert!(status.lines().any(|l| l.starts_with("watcher   runs") && l.contains("   lag ")), "{status}");
 
@@ -269,7 +306,7 @@ async fn a_notice_reaches_the_skipper_by_message_and_by_inbox() {
     // SAFETY: a signal to one process, by the pid the lock file of this test names.
     assert_eq!(unsafe { libc::kill(first as i32, libc::SIGKILL) }, 0);
     holder(&socket, Some(first), Duration::from_secs(10)).await.expect("skiffd did not start the watcher again");
-    tokio::time::sleep(Duration::from_secs(5)).await;
+    watcher_step(&c, &dir).await;
     assert_eq!(f.took(), before, "the new watcher told a notice again\n{}", f.watch_log());
 
     // The Skipper acts: the ack is its word, and the inbox is empty.
@@ -313,13 +350,13 @@ async fn a_notice_reaches_the_skipper_by_message_and_by_inbox() {
     let (code, out) = f.skiff(&["ledger", "add", "--pane", &worker, "--project", "p", "--task", "work 60", "--send", "--enter", "--replace"]);
     assert_eq!(code, 0, "{out}");
     let uid = out.lines().find_map(|l| l.strip_prefix("uid ")).unwrap().to_string();
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    f.working(&c, &worker, "work 60").await;
     c.kill(&worker).await.unwrap();
     let (code, told) = f.skiff(&["inbox", "--wait", "30"]);
     assert!(code == 0 && told.lines().filter(|l| l.contains(&uid)).count() == 1, "{code} {told}\n{}", f.watch_log());
     // Later watcher steps tell nothing more. The notice of the worker's last
     // turn is gone with its pane, with no ack: its fact is no longer true.
-    tokio::time::sleep(Duration::from_secs(5)).await;
+    watcher_step(&c, &dir).await;
     assert_eq!(f.skiff(&["inbox"]), (0, "no open notices\n".into()));
     let (_, show) = f.skiff(&["ledger", "show", &uid]);
     assert!(show.contains("unobserved"), "{show}");
@@ -358,7 +395,7 @@ async fn a_skipper_that_starts_again_gets_one_recovery_notice() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     // A first start with no open work tells nothing.
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    watcher_step(&c, &dir).await;
     assert_eq!(f.skiff(&["inbox"]), (0, "no open notices\n".into()));
     // One task ends and its notice is delivered; one more is in its turn.
     let (code, out) = f.skiff(&["ledger", "add", "--pane", &worker, "--project", "p", "--task", "work 1", "--send", "--enter"]);
@@ -368,7 +405,7 @@ async fn a_skipper_that_starts_again_gets_one_recovery_notice() {
     assert_eq!(code, 0, "{out}");
     let uid = out.lines().find_map(|l| l.strip_prefix("uid ")).unwrap().to_string();
     // The worker is in its turn.
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    f.working(&c, &worker, "work 600").await;
 
     for round in 1..=2 {
         // skiffd stops and starts. The watcher waits for it, or skiffd
@@ -395,13 +432,12 @@ async fn a_skipper_that_starts_again_gets_one_recovery_notice() {
         // SAFETY: a signal to one process, by the pid the lock file of this test names.
         assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGKILL) }, 0);
         holder(&socket, Some(pid), Duration::from_secs(10)).await.expect("skiffd did not start the watcher again");
-        tokio::time::sleep(Duration::from_secs(5)).await;
+        watcher_step(&c2, &dir).await;
         let (_, out) = f.skiff(&["inbox"]);
         assert_eq!(recovery(&out).len(), 1, "round {round}: {out}");
         // No task was sent again: the worker took its two tasks, once each.
         let took = std::fs::read_to_string(dir.join("worker.log")).unwrap();
         assert_eq!(took.lines().filter(|l| l.contains("work 600")).count(), 1, "round {round}: {took}");
-        let _ = c2;
     }
     let c = Client::connect(&socket).await.unwrap();
     c.kill(&skipper).await.unwrap();
