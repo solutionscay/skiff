@@ -276,7 +276,6 @@ impl Workspace {
         self.observe_admiral(cx);
         self.rows.borrow_mut().clear();
         self.tree_selection.launch_at.borrow_mut().clear();
-        self.previews.borrow_mut().clear();
         self.foldable.borrow_mut().clear();
         let mut list = div()
             .flex()

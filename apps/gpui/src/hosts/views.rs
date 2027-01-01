@@ -74,7 +74,8 @@ macro_rules! host_fields {
                 peek_saved: std::cell::RefCell<String> = Default::default(),
                 /// Apps let go from the peek. Their session goes when they exit.
                 released: HashSet<String> = Default::default(),
-                /// What each row of the tree previews, as the rows last drew.
+                /// What each row previews, as the rows last drew. A redraw of the tree
+                /// replaces entries and never clears them: a preview keeps its row.
                 previews: std::cell::RefCell<HashMap<String, peek::Preview>> = Default::default(),
                 /// Cached folder listings and pending reads.
                 listings: HashMap<PathBuf, Result<skiff_core::files::Listing, String>> = Default::default(),
