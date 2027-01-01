@@ -178,6 +178,9 @@ fn shape(file: &Path) -> Result<Connection> {
     skiff_client::ledger::outbox_ready(&db)?;
     move_prompts(&mut db, file)?;
     schedule_rules(&mut db)?;
+    // A continuous schedule has no time. One made before this rule kept the
+    // cron line of the timed schedule it was.
+    db.execute("UPDATE schedules SET cron = '' WHERE continuous = 1 AND cron != ''", [])?;
     // 15 to 16: the journal and its triggers. After every column is there:
     // a trigger names them all. The change only adds, so a version 15 skiff
     // reads and writes the file, and its writes are journaled too.

@@ -81,7 +81,11 @@ pub(super) async fn show(socket: &Path, name: &str, json: bool) -> Result<()> {
         return print::json(&sum);
     }
     let s = &sum.schedule;
-    println!("{}  {}  ({})", s.name, sum.when, s.cron);
+    if s.continuous {
+        println!("{}  {}", s.name, sum.when);
+    } else {
+        println!("{}  {}  ({})", s.name, sum.when, s.cron);
+    }
     println!("starts   {}", count(s));
     if let Some(c) = &s.goal_check {
         println!("goal     {c}  (in {}, limit {} s)", s.project.as_deref().unwrap_or("?"), s.timeout.unwrap_or(sched::TIMEOUT));

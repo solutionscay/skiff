@@ -14,7 +14,9 @@ use gpui::{
     px, rgb, svg,
 };
 
-use super::{FADE, Item, Line, MOVE, Mark, Projection, RAIL, Stop, Tab, model::St, model::Target};
+use super::{
+    FADE, Item, Line, MOVE, Mark, Projection, RAIL, Sched, Stop, Tab, model::St, model::Target,
+};
 use crate::{
     Keys, Workspace, icons, theme,
     tree::rgba_of,
@@ -687,7 +689,7 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn series_state(&self, s: &skiff_client::schedule::Summary) -> AnyElement {
+    fn series_parts(&self, s: &skiff_client::schedule::Summary) -> (String, u32, &'static str) {
         let t = self.tokens;
         let next = s
             .schedule
@@ -698,7 +700,7 @@ impl Workspace {
         let waiting = self.schedule_session(s).is_some_and(|(_, state)| {
             state == skiff_core::session::SessionState::Waiting
         });
-        let (state, color, icon) = if waiting {
+        if waiting {
             (i18n::tr("topbar.waiting").to_owned(), t.waiting_text, "bell")
         } else if s.open {
             (i18n::tr("schedules.stateRunning").to_owned(), t.working, "working")
@@ -726,8 +728,28 @@ impl Workspace {
                     "none"
                 },
             )
-        };
-        let mark = match icon {
+        }
+    }
+
+    /// The mark of a schedule that runs, waits, failed, ended or is paused.
+    /// A schedule that only waits for its next time has none.
+    fn series_mark(&self, s: &skiff_client::schedule::Summary) -> Option<AnyElement> {
+        let (state, color, icon) = self.series_parts(s);
+        let plain = !s.open
+            && icon != "bell"
+            && s.schedule.stop_reason.is_none()
+            && s.schedule.paused_at.is_none()
+            && s.last != Some("failed");
+        (!plain).then(|| {
+            let mark = div()
+                .id(SharedString::from(format!("schedule-mark:{}", s.schedule.uid)))
+                .child(self.series_icon(icon, color));
+            self.tip(mark, state).into_any_element()
+        })
+    }
+
+    fn series_icon(&self, icon: &str, color: u32) -> AnyElement {
+        match icon {
             "none" => div()
                 .size(px(8.))
                 .mx(px(2.))
@@ -749,7 +771,12 @@ impl Workspace {
                 .flex_none()
                 .text_color(rgb(color))
                 .into_any_element(),
-        };
+        }
+    }
+
+    pub(crate) fn series_state(&self, s: &skiff_client::schedule::Summary) -> AnyElement {
+        let (state, color, icon) = self.series_parts(s);
+        let mark = self.series_icon(icon, color);
         let line = div()
             .id(SharedString::from(format!(
                 "schedule-state:{}",
@@ -798,39 +825,59 @@ impl Workspace {
         .into_any_element()
     }
 
-    /// A schedule in the Schedules tab: 80px, the face of the Skipper that
-    /// gets the task, then the name, when it runs and its state.
+    /// The head of a Skipper with more than one schedule: its face, its name
+    /// and the count. The name column of Mission control's lanes draws the same.
+    fn schedule_head(&self, owner: &str, count: usize) -> AnyElement {
+        let (name, life) = self.schedule_lane(owner);
+        div()
+            .id(SharedString::from(format!("lg-lane:{owner}")))
+            .role(gpui::Role::Heading)
+            .aria_label(format!("{name} · {}", i18n::tn("schedules.count", count, &[])))
+            .h(px(Self::lane_head_height(owner)))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .pl(px(12.))
+            .pr(px(16.))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .child(self.lane_face(owner, life))
+            .child(self.lane_words(&name, false, self.lane_count(count)))
+            .into_any_element()
+    }
+
+    /// A schedule in the Schedules tab. With `head`, its Skipper has no
+    /// other schedule: the Skipper's head is its row.
     fn schedule_line(
         &self,
         s: &skiff_client::schedule::Summary,
+        head: Option<&str>,
         lit: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
         let t = self.tokens;
-        let paused = s.schedule.paused_at.is_some();
-        // A Skipper gets the task: its face. Else the project's letters, or a prompt sign.
-        let owner = (s.schedule.target.as_deref() == Some("skipper"))
-            .then(|| s.schedule.owner.as_deref().unwrap_or(super::GRAND));
-        let face = self.series_lead(owner, s.schedule.project.as_deref());
+        let dim = if s.schedule.paused_at.is_some() { 0.6 } else { 1. };
+        let cadence = crate::settings::schedules::cadence(s, !crate::timeset::hour12());
+        let waiting = self.series_parts(s).2 == "bell";
+        let mark = self.series_mark(s);
+        let h = head.map_or(28., Self::lane_head_height);
+        let (face, words) = match head {
+            Some(owner) => {
+                let (name, life) = self.schedule_lane(owner);
+                let second = self.lane_single(mark, &s.schedule.name, &cadence, dim);
+                (
+                    Some(self.lane_face(owner, life)),
+                    self.lane_words(&name, waiting, second),
+                )
+            }
+            None => (
+                None,
+                self.lane_row_words(mark, &s.schedule.name, &cadence, waiting, dim),
+            ),
+        };
         let uid = s.schedule.uid.clone();
         let menu = uid.clone();
-        let dim = |c: u32| if paused { t.text_dim } else { c };
-        let mut row = div()
-            .id(SharedString::from(format!("lg:sc:{}", s.schedule.uid)))
-            .group("schedule-row")
-            .relative()
-            .h(px(80.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .cursor_pointer();
-        row = if lit {
-            row.bg(t.row_sel())
-                .border_l_2()
-                .border_color(rgb(t.sel_bar))
-        } else {
-            row.hover(|s| s.bg(t.hover()))
-        };
         let primary = Button::new("lg-edit")
             .focusable(false)
             .accessibility_label(format!("{} {}", i18n::tr("schedules.edit"), s.schedule.name))
@@ -838,54 +885,48 @@ impl Workspace {
             .min_w_0()
             .h_full()
             .gap(px(12.))
-            .pl(px(if lit { 8. } else { 10. }))
-            .pr(px(12. + 24. + 16.))
-            .child(
-                div()
-                    .flex_none()
-                    .when(paused, |d| d.opacity(0.45))
-                    .child(face),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(1.))
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(16.))
-                            .line_height(px(21.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(dim(t.text)))
-                            .child(s.schedule.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(13.))
-                            .line_height(px(18.))
-                            .text_color(rgb(dim(if lit { t.text_2 } else { t.text_3 })))
-                            .child(crate::settings::schedules::when_words(
-                                &s.schedule.cron,
-                                &s.when,
-                                !crate::timeset::hour12(),
-                            )),
-                    )
-                    .child(self.series_state(s)),
-            )
+            .pl(px(if head.is_some() { 12. } else { 64. }))
+            // The menu button's place.
+            .pr(px(12. + 24. + 8.))
+            .line_height(phi())
+            .justify_start()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .children(face)
+            .child(words)
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.show_series(Some(uid.clone()), cx);
                 cx.notify();
             }));
-        row.child(primary)
+        div()
+            .id(SharedString::from(format!("lg:sc:{}", s.schedule.uid)))
+            .group("schedule-row")
+            .relative()
+            .h(px(h))
+            .flex_none()
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .when(waiting, |d| d.bg(rgb(t.waiting_bg)))
+            .when(lit && !waiting, |d| d.bg(t.row_sel()))
+            .when(!lit && !waiting, |d| d.hover(|s| s.bg(t.hover())))
+            .child(primary)
+            .when(lit, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(2.))
+                        .bg(rgb(t.sel_bar)),
+                )
+            })
             .child(
                 div()
                     .absolute()
-                    .right(px(16.))
-                    .top(px(28.))
+                    .right(px(12.))
+                    .top(px((h - 24.) / 2.))
                     .when(!lit, |d| {
                         d.invisible().group_hover("schedule-row", |s| s.visible())
                     })
@@ -986,13 +1027,24 @@ impl Workspace {
                     }
                 }
             } else {
-                let list = self.shown_schedules();
-                if list.is_empty() && st.read_error.is_none() {
+                let lines = self.schedule_lines();
+                if lines.is_empty() && st.read_error.is_none() {
                     keyed.push((None, self.ledger_note(i18n::tr("schedules.none"))));
                 }
-                for (i, s) in list.into_iter().enumerate() {
+                let mut y = 0.;
+                for line in lines {
+                    let (s, head) = match line {
+                        Sched::Head(owner, count) => {
+                            y += Self::lane_head_height(owner);
+                            keyed.push((None, self.schedule_head(owner, count)));
+                            continue;
+                        }
+                        Sched::Single(owner, s) => (s, Some(owner)),
+                        Sched::Row(s) => (s, None),
+                    };
                     let key = format!("sc:{}", s.schedule.uid);
-                    tops.push((key.clone(), 80. * i as f32));
+                    tops.push((key.clone(), y));
+                    y += head.map_or(28., Self::lane_head_height);
                     let lit = self.lit_ledger_row() == Some(key.as_str());
                     if lit {
                         active = Some(keyed.len());
@@ -1006,14 +1058,14 @@ impl Workspace {
                         .flex_none()
                         .flex()
                         .flex_col()
-                        .child(self.schedule_line(s, lit, cx));
+                        .child(self.schedule_line(s, head, lit, cx));
                     if let Some(e) = st.failure(&s.schedule.uid) {
                         row = row.child(
                             div()
-                                .pl(px(70.))
+                                .pl(px(64.))
                                 .pr(px(16.))
-                                .pt(px(6.))
-                                .pb(px(12.))
+                                .pt(px(2.))
+                                .pb(px(8.))
                                 .text_size(px(12.))
                                 .line_height(px(16.))
                                 .text_color(rgb(t.error_text))

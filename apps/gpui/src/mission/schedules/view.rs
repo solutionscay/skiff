@@ -12,7 +12,7 @@ use crate::{
     mission::{
         clock_time, now_ms,
         recorder::{
-            DAY, HEAD_H, Ink, LANE_H, LANE_HEAD, NAME_W, Paint, axis_label, date_time, duration,
+            DAY, HEAD_H, Ink, LANE_H, NAME_W, Paint, axis_label, date_time, duration,
             local, painted, tick_step,
         },
     },
@@ -217,8 +217,7 @@ impl Workspace {
         let lit = !board.add && board.lit.as_ref() == Some(&row.key);
         let head = lane.is_some();
         let h = match &lane {
-            Some((l, _)) if l.owner == "grand" => 56.,
-            Some(_) => LANE_HEAD,
+            Some((l, _)) => Self::lane_head_height(&l.owner),
             None => LANE_H,
         };
         let state = match row.section {
@@ -253,73 +252,13 @@ impl Workspace {
         .filter(|_| !g.narrow);
         let dim = if row.paused { 0.6 } else { 1. };
         let words = if let Some((l, _)) = &lane {
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(15.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(if row.waiting { t.waiting_text } else { t.text }))
-                        .child(l.name.clone()),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_size(px(13.))
-                        .line_height(px(17.))
-                        .text_color(rgb(t.text_3))
-                        .opacity(dim)
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_color(rgb(t.text_2))
-                                .child(row.name.clone()),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .child(format!(" · {}", row.cadence)),
-                        ),
-                )
+            self.lane_words(
+                &l.name,
+                row.waiting,
+                self.lane_single(None, &row.name, &row.cadence, dim),
+            )
         } else {
-            div()
-                .flex()
-                .flex_1()
-                .min_w_0()
-                .items_center()
-                .gap(px(12.))
-                .opacity(dim)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(13.))
-                        .text_color(rgb(if row.waiting {
-                            t.waiting_text
-                        } else {
-                            t.text_2
-                        }))
-                        .child(row.name.clone()),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .max_w(px(190.))
-                        .truncate()
-                        .text_size(px(12.))
-                        .text_color(rgb(t.text_3))
-                        .child(row.cadence.clone()),
-                )
+            self.lane_row_words(None, &row.name, &row.cadence, row.waiting, dim)
         };
         let edit_key = key.clone();
         let edit = Button::new(format!("{id}:edit"))
@@ -343,13 +282,7 @@ impl Workspace {
                 this.activate_schedule(&edit_key, Action::Edit, false, cx);
                 cx.notify();
             }))
-            .children(lane.map(|(l, face)| {
-                // The project faces are 36px: they stand in the 40px of Admiral's.
-                div()
-                    .flex_none()
-                    .mx(px(if l.owner == "grand" { 0. } else { 2. }))
-                    .child(face)
-            }))
+            .children(lane.map(|(_, face)| face))
             .when(!g.narrow, |d| d.child(words));
         let name = div()
             .id(SharedString::from(format!("{id}:name")))
@@ -425,11 +358,10 @@ impl Workspace {
     /// The head of a Skipper with more than one schedule: its face, its name and the count.
     fn schedule_lane_head(&self, lane: &Lane, face: AnyElement, g: Geo) -> AnyElement {
         let t = self.tokens;
-        let admiral = lane.owner == "grand";
         div()
             .flex_none()
             .flex()
-            .h(px(if admiral { 56. } else { LANE_HEAD }))
+            .h(px(Self::lane_head_height(&lane.owner)))
             .border_b_1()
             .border_color(rgb(t.rule))
             .child(
@@ -446,35 +378,13 @@ impl Workspace {
                     .border_color(rgb(t.rule))
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .child(
-                        div()
-                            .flex_none()
-                            .mx(px(if admiral { 0. } else { 2. }))
-                            .child(face),
-                    )
+                    .child(face)
                     .when(!g.narrow, |d| {
-                        d.child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_size(px(15.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(t.text))
-                                        .child(lane.name.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(13.))
-                                        .line_height(px(17.))
-                                        .text_color(rgb(t.text_3))
-                                        .child(i18n::tn("schedules.count", lane.rows.len(), &[])),
-                                ),
-                        )
+                        d.child(self.lane_words(
+                            &lane.name,
+                            false,
+                            self.lane_count(lane.rows.len()),
+                        ))
                     }),
             )
             .into_any_element()
@@ -684,13 +594,7 @@ impl Workspace {
         let mut faces: Vec<Option<AnyElement>> = heads
             .into_iter()
             .map(|(route, owner, life)| {
-                self.with_host(route, |this| {
-                    if owner == "grand" {
-                        this.face_as(None, 40., life)
-                    } else {
-                        this.face_as(Some(&owner), 36., life)
-                    }
-                })
+                self.with_host(route, |this| this.lane_face(&owner, life))
             })
             .collect();
         let t = self.tokens;

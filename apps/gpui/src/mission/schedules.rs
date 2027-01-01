@@ -5,7 +5,7 @@ use crate::face::motion::Life;
 use crate::{
     Keys, Workspace,
     i18n::{self, local, tr},
-    settings::schedules::{can_resume, can_run, date_time, when_words},
+    settings::schedules::{cadence, can_resume, can_run, date_time},
 };
 use gpui::{Bounds, Context, FocusHandle, Pixels, ScrollHandle};
 use marks::{Kind, Mark, Win};
@@ -24,6 +24,7 @@ use std::{
 
 mod keys;
 mod marks;
+mod names;
 mod view;
 
 /// Where the window's length is kept between opens.
@@ -370,7 +371,7 @@ impl Workspace {
             ));
         }
         if !s.continuous {
-            detail.push(when_words(&s.cron, &summary.when, clock24));
+            detail.push(cadence(summary, clock24));
         } else if section != Section::Next {
             detail.push(local("Continuous", "Continua", "连续运行").to_owned());
         }
@@ -393,11 +394,7 @@ impl Workspace {
             },
             name: s.name.clone(),
             scope: format!("{target} · {host}"),
-            cadence: if s.continuous {
-                local("Continuous", "Continua", "连续运行").to_owned()
-            } else {
-                when_words(&s.cron, &summary.when, clock24)
-            },
+            cadence: cadence(summary, clock24),
             section,
             waiting,
             paused,
@@ -410,17 +407,6 @@ impl Workspace {
             session: session.map(|(id, _)| id),
             marks: Vec::new(),
             pause: s.paused_at.as_deref().and_then(marks::ms),
-        }
-    }
-
-    /// The lane of a schedule: the Skipper that runs it, else the Skipper of
-    /// its project, else Admiral.
-    fn schedule_owner(s: &Summary) -> &str {
-        let s = &s.schedule;
-        if s.target.as_deref() == Some("skipper") {
-            s.owner.as_deref().unwrap_or("grand")
-        } else {
-            s.project.as_deref().unwrap_or("grand")
         }
     }
 
@@ -519,20 +505,8 @@ impl Workspace {
                     }
                     row.marks = this.schedule_marks(s, range, now, &mut cache);
                     let owner = Self::schedule_owner(s);
-                    let name = if owner == "grand" {
-                        this.main_name.clone()
-                    } else {
-                        owner.strip_prefix("fleet:").unwrap_or(owner).to_owned()
-                    };
-                    let state = if owner == "grand" {
-                        this.screens
-                            .iter()
-                            .find(|s| s.info.coordinator)
-                            .map(|s| s.info.state)
-                    } else {
-                        this.skipper_of(owner).map(|i| this.screens[i].info.state)
-                    };
-                    found.push((owner.to_owned(), name, Life::of_session(state), row));
+                    let (name, life) = this.schedule_lane(owner);
+                    found.push((owner.to_owned(), name, life, row));
                 }
                 Ok(found)
             });
@@ -546,10 +520,7 @@ impl Workspace {
             };
             // Admiral first, then the Skippers by name.
             found.sort_by(|a, b| {
-                (a.0 != "grand")
-                    .cmp(&(b.0 != "grand"))
-                    .then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase()))
-                    .then_with(|| a.0.cmp(&b.0))
+                Self::lane_order((&a.0, &a.1), (&b.0, &b.1))
                     .then_with(|| a.3.name.to_lowercase().cmp(&b.3.name.to_lowercase()))
             });
             for (owner, name, life, row) in found {

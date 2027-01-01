@@ -57,7 +57,7 @@ pub async fn run(socket: &Path, cmd: ScheduleCmd, person: bool) -> Result<i32> {
     match cmd {
         ScheduleCmd::Add { name, spec } => {
             let mut d = Draft { name, ..Draft::default() };
-            apply(&mut d, spec, true)?;
+            apply(&mut d, spec)?;
             check(&d)?;
             let tx = db.unchecked_transaction()?;
             if sched::get(&tx, &d.name)?.is_some() {
@@ -75,7 +75,7 @@ pub async fn run(socket: &Path, cmd: ScheduleCmd, person: bool) -> Result<i32> {
             // The prompt file first: a schedule never fires without the prompt it was given.
             let prompt = sched::write_prompt(&agent_dir(&file)?, &uid, &d.name, d.text.as_deref().unwrap_or_default())?;
             tx.commit()?;
-            println!("added schedule {} ({uid}): {}", d.name, if d.continuous { "Continuous".into() } else { when::When::from_cron(&d.cron).words() });
+            println!("added schedule {} ({uid}): {}", d.name, sched::when_text(d.continuous, &d.cron));
             if let Some(n) = next.as_deref().map(|n| clock().stamp_utc(n)) {
                 println!("next run {n}");
             }
@@ -87,7 +87,7 @@ pub async fn run(socket: &Path, cmd: ScheduleCmd, person: bool) -> Result<i32> {
             if let Some(n) = rename {
                 d.name = n.trim().to_string();
             }
-            apply(&mut d, spec, false)?;
+            apply(&mut d, spec)?;
             check(&d)?;
             let stage = phase(&db, &s)?;
             let all = if stage.as_deref() == Some("settle") { full_list(socket).await } else { None };
@@ -244,7 +244,7 @@ fn some(v: String) -> Option<String> {
     (!t.is_empty()).then(|| t.to_string())
 }
 
-fn apply(d: &mut Draft, spec: ScheduleSpec, adding: bool) -> Result<()> {
+fn apply(d: &mut Draft, spec: ScheduleSpec) -> Result<()> {
     // The fields given with a value: one the target does not use is refused
     // below. Empty text clears a field, and is never refused.
     let given = |v: &Option<String>| v.as_deref().is_some_and(|v| !v.trim().is_empty());
@@ -254,11 +254,16 @@ fn apply(d: &mut Draft, spec: ScheduleSpec, adding: bool) -> Result<()> {
         Some(_) if !words.is_empty() => bail!("--cron does not go with --every, --at, --on, --day or --between. Nothing changed"),
         Some(c) => d.cron = c.split_whitespace().collect::<Vec<_>>().join(" "),
         None if !words.is_empty() => d.cron = when::from_words(&words).map_err(anyhow::Error::msg)?.cron(),
-        None if adding => bail!("give the time with --every and its words, or with --cron. Nothing changed"),
         None => {}
     }
     if let Some(v) = spec.continuous {
         d.continuous = v;
+    }
+    // A continuous schedule has no time: it keeps no cron line.
+    if d.continuous {
+        d.cron.clear();
+    } else if d.cron.is_empty() {
+        bail!("give the time with --every and its words, or with --cron. Nothing changed");
     }
     if let Some(n) = spec.max_runs {
         if n < 0 {
@@ -377,8 +382,10 @@ fn check(d: &Draft) -> Result<()> {
     if (d.max_runs.is_some() || d.goal_check.is_some()) && d.command.is_none() && d.target.is_none() {
         bail!("a schedule with a limit or goal needs --command or --to");
     }
-    if let Err(e) = Cron::parse(&d.cron) {
-        bail!("{e} Nothing changed");
+    if !d.continuous {
+        if let Err(e) = Cron::parse(&d.cron) {
+            bail!("{e} Nothing changed");
+        }
     }
     let cfg = skiff_core::config::load()?;
     let project = |p: &str| -> Result<()> {
@@ -1054,7 +1061,7 @@ mod tests {
             f(&mut s);
             s
         };
-        let err = |f: fn(&mut ScheduleSpec)| apply(&mut Draft::default(), spec(f), true).unwrap_err().to_string();
+        let err = |f: fn(&mut ScheduleSpec)| apply(&mut Draft::default(), spec(f)).unwrap_err().to_string();
         assert!(err(|s| s.pane = Some("build".into())).contains("--pane is for --to pane"));
         assert!(err(|s| s.task_type = Some("review".into())).contains("--type is for --to type"));
         assert!(err(|s| {
@@ -1068,11 +1075,11 @@ mod tests {
             s.to = Some(ScheduleTarget::Pane);
             s.pane = Some("build".into());
             s.gate = Some(ScheduleGate::OnFail);
-        }), true)
+        }))
         .unwrap();
         assert_eq!((d.pane.as_deref(), d.gate.as_deref()), (Some("build"), Some("on-fail")));
         // An edit to another target clears the old pane and gate; empty text clears too.
-        apply(&mut d, ScheduleSpec { to: Some(ScheduleTarget::None), pane: Some(String::new()), ..Default::default() }, false).unwrap();
+        apply(&mut d, ScheduleSpec { to: Some(ScheduleTarget::None), pane: Some(String::new()), ..Default::default() }).unwrap();
         assert_eq!((d.target.as_deref(), d.pane.as_deref(), d.gate.as_deref()), (None, None, None));
     }
 

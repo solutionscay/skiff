@@ -368,6 +368,16 @@ pub fn run_status_with_turn(run: &Row, kids: &[Row], all: Option<&[SessionInfo]>
     if failed { FAILED } else { crate::ledger::SUCCEEDED }
 }
 
+/// When a schedule runs, in words. A continuous schedule has no time: a
+/// cron line it still has does not show.
+pub fn when_text(continuous: bool, cron: &str) -> String {
+    if continuous {
+        "Continuous".into()
+    } else {
+        When::from_cron(cron).words()
+    }
+}
+
 /// A run is open while it is pending or running: the next one is skipped.
 pub fn is_open(status: &str) -> bool {
     matches!(status, PENDING | RUNNING)
@@ -459,7 +469,7 @@ pub fn summary(db: &Connection, dir: &Path, s: Schedule, all: Option<&[SessionIn
     let runs = if keep == 0 { Vec::new() } else { runs };
     let prompt_file = format!("{PROMPTS}/{}.md", s.uid);
     let prompt = prompt_size(dir, &s.uid);
-    Ok(Summary { when: if s.continuous { "Continuous".into() } else { w.words() }, custom: !s.continuous && w.is_custom(), next, last, open, runs, prompt_file, prompt, schedule: s })
+    Ok(Summary { when: when_text(s.continuous, &s.cron), custom: !s.continuous && w.is_custom(), next, last, open, runs, prompt_file, prompt, schedule: s })
 }
 
 #[cfg(test)]
@@ -474,5 +484,13 @@ mod tests {
         assert_eq!(prompt_of("Fix the tests."), Some("Fix the tests.".into()));
         assert_eq!(prompt_of("  \n"), None);
         assert!(prompt_file(Path::new("/a"), "../x").is_err());
+    }
+
+    /// A continuous schedule says so, whatever cron line it has.
+    #[test]
+    fn a_continuous_schedule_shows_no_time() {
+        assert_eq!(when_text(true, "*/30 * * * *"), "Continuous");
+        assert_eq!(when_text(true, ""), "Continuous");
+        assert_eq!(when_text(false, "*/30 * * * *"), When::from_cron("*/30 * * * *").words());
     }
 }

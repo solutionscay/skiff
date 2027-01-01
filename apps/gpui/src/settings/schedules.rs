@@ -623,6 +623,16 @@ fn list_words(words: &[String]) -> String {
     }
 }
 
+/// When a saved schedule runs. A continuous schedule has no time: a cron
+/// line it still has does not show.
+pub(crate) fn cadence(s: &Summary, c24: bool) -> String {
+    if s.schedule.continuous {
+        i18n::local("Continuous", "Continua", "连续运行").to_owned()
+    } else {
+        when_words(&s.schedule.cron, &s.when, c24)
+    }
+}
+
 /// `whenWords`: when a cron line runs, in the app's words and clock.
 /// `other`: skiff's own words, for a cron line no words here show.
 pub(crate) fn when_words(line: &str, other: &str, c24: bool) -> String {
@@ -1049,9 +1059,15 @@ impl Workspace {
                     original: Some(s.schedule.clone()),
                     limits: Limits::from_schedule(&s.schedule),
                     name: s.schedule.name.clone(),
-                    cron: s.schedule.cron.clone(),
+                    // A continuous schedule has no time: a change to a timed one starts here.
+                    cron: if s.schedule.continuous {
+                        "0 9 * * *".to_owned()
+                    } else {
+                        s.schedule.cron.clone()
+                    },
                     target: saved_target(&s.schedule),
-                    custom: When::from_cron(&s.schedule.cron).is_custom(),
+                    custom: !s.schedule.continuous
+                        && When::from_cron(&s.schedule.cron).is_custom(),
                     // No prompt: there is no file to read.
                     saved_text: s.prompt.is_none().then(String::new),
                     ..Form::default()
@@ -1506,18 +1522,6 @@ impl Workspace {
         };
         let next: Option<When> = match what {
             "every" if value == "continuous" => {
-                if cron::Cron::parse(&f.cron).is_err() {
-                    f.save_error = Some(
-                        i18n::local(
-                            "Invalid cron expression.",
-                            "Expresión cron no válida.",
-                            "cron 表达式无效。",
-                        )
-                        .into(),
-                    );
-                    cx.notify();
-                    return;
-                }
                 if f.goal().is_none() {
                     let completed = st
                         .list

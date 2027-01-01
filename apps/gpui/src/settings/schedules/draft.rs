@@ -80,15 +80,18 @@ impl Workspace {
             return Err(tr("schedules.badName").into());
         }
         let line = f.cron.split_whitespace().collect::<Vec<_>>().join(" ");
-        Cron::parse(&line).map_err(|_| {
-            local(
-                "Invalid cron expression.",
-                "Expresión cron no válida.",
-                "cron 表达式无效。",
-            )
-            .to_owned()
-        })?;
         let l = &f.limits;
+        // A continuous schedule has no time: skiff clears its cron line.
+        if !l.continuous {
+            Cron::parse(&line).map_err(|_| {
+                local(
+                    "Invalid cron expression.",
+                    "Expresión cron no válida.",
+                    "cron 表达式无效。",
+                )
+                .to_owned()
+            })?;
+        }
         let cap = f.run_limit()?;
         let old = f.original.as_ref();
         let mut args = if let Some(s) = old {
@@ -103,7 +106,7 @@ impl Workspace {
             }
             vec!["add".into(), name]
         };
-        if old.is_none_or(|s| line != s.cron) {
+        if !l.continuous && old.is_none_or(|s| line != s.cron) {
             args.push(format!("--cron={line}"));
         }
         if old.is_some_and(|s| s.continuous) != l.continuous {

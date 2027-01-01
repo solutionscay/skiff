@@ -215,6 +215,15 @@ pub struct Line {
     pub mark: Mark,
 }
 
+/// A line of the Schedules tab.
+enum Sched<'a> {
+    /// A Skipper with more than one schedule: its scope and the count.
+    Head(&'a str, usize),
+    /// A Skipper with one schedule: its head is the schedule's row.
+    Single(&'a str, &'a Summary),
+    Row(&'a Summary),
+}
+
 /// An item of the list.
 pub enum Item {
     Sec(&'static str),
@@ -1807,13 +1816,20 @@ impl Workspace {
     /// The row of `lit` comes into sight.
     fn reveal_row(&self, lit: &str) {
         let at = if self.ledger.tab == Tab::Schedules {
-            self.ledger_keys().iter().position(|k| k == lit).map(|i| {
-                i + if self.ledger.editor.page().is_some() {
-                    2
-                } else {
-                    0
-                }
-            })
+            if self.ledger.editor.page().is_some() {
+                self.ledger_keys()
+                    .iter()
+                    .position(|k| k == lit)
+                    .map(|i| i + 2)
+            } else {
+                // A head with no row of its own is a line of the list too.
+                self.schedule_lines().iter().position(|line| match line {
+                    Sched::Single(_, s) | Sched::Row(s) => {
+                        lit.strip_prefix("sc:") == Some(s.schedule.uid.as_str())
+                    }
+                    Sched::Head(..) => false,
+                })
+            }
         } else {
             let view = self.ledger_view_of(self.ledger_filter().as_deref());
             view.items
@@ -2099,29 +2115,49 @@ impl Workspace {
         true
     }
 
-    /// The schedules the panel's scope shows: all for the Skiff agent, else
-    /// the ones of the project or fleet.
+    /// Every schedule of the Host, whatever pane has the focus: Admiral's
+    /// first, then each Skipper's, by name.
     fn shown_schedules(&self) -> Vec<&Summary> {
-        let filter = self.ledger_filter();
-        self.ledger
+        let mut list: Vec<(String, &Summary)> = self
+            .ledger
             .editor
             .list
             .iter()
-            .filter(|s| match &filter {
-                None => true,
-                Some(f) => {
-                    s.schedule.owner.as_deref() == Some(f.as_str())
-                        || s.schedule.project.as_deref() == Some(f.as_str())
-                        || f.strip_prefix("fleet:").is_some_and(|fleet| {
-                            self.projects.iter().any(|p| {
-                                p.fleet.as_deref() == Some(fleet)
-                                    && (s.schedule.project.as_ref() == Some(&p.name)
-                                        || s.schedule.owner.as_ref() == Some(&p.name))
-                            })
-                        })
-                }
+            .map(|s| (self.schedule_lane(Self::schedule_owner(s)).0, s))
+            .collect();
+        list.sort_by(|a, b| {
+            Self::lane_order(
+                (Self::schedule_owner(a.1), &a.0),
+                (Self::schedule_owner(b.1), &b.0),
+            )
+            .then_with(|| {
+                let name = |s: &Summary| s.schedule.name.to_lowercase();
+                name(a.1).cmp(&name(b.1))
             })
-            .collect()
+        });
+        list.into_iter().map(|(_, s)| s).collect()
+    }
+
+    /// The lines of the Schedules tab, top to bottom.
+    fn schedule_lines(&self) -> Vec<Sched<'_>> {
+        let list = self.shown_schedules();
+        let mut out = Vec::new();
+        let mut at = 0;
+        while at < list.len() {
+            let owner = Self::schedule_owner(list[at]);
+            let count = list[at..]
+                .iter()
+                .take_while(|s| Self::schedule_owner(s) == owner)
+                .count();
+            if count == 1 {
+                out.push(Sched::Single(owner, list[at]));
+            } else {
+                out.push(Sched::Head(owner, count));
+                out.extend(list[at..at + count].iter().map(|s| Sched::Row(s)));
+            }
+            at += count;
+        }
+        out
     }
 }
 
