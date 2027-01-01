@@ -116,9 +116,8 @@ pub enum Act {
     /// Select the file in the file manager, and open it as Open with says.
     RevealFile(PathBuf),
     OpenFile(PathBuf),
-    /// Show the diff of a row, by its key, and of a worktree's every change.
+    /// Show the diff of a row, by its key.
     ShowDiff(String),
-    ReviewChanges(PathBuf),
     /// New group: the layouts for a worktree, and one of them made there.
     GroupSub(String, PathBuf),
     NewGroup(String, PathBuf, usize),

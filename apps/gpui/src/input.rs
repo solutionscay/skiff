@@ -908,6 +908,13 @@ impl Workspace {
         if self.mission_app_key(key, window, cx) {
             return cx.notify();
         }
+        // In a diff preview, the previous or next changed file, before the list's meaning.
+        if matches!(key, "up" | "down")
+            && self.keys == Keys::Peek
+            && self.diff_step(key == "down", cx)
+        {
+            return cx.notify();
+        }
         // From a group head, List Back returns to its pane. From the
         // pane the same action still enters Tasks or Schedules.
         if key == "right"

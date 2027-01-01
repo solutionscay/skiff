@@ -248,7 +248,7 @@ impl Workspace {
     }
 
     /// `startPreview`: the row's preview shows; any other ends. `fresh`
-    /// (Show diff, Review all changes) runs a diff that waits.
+    /// (Show diff) runs a diff that waits.
     pub fn start_preview(
         &mut self,
         key: Option<String>,
@@ -326,7 +326,7 @@ impl Workspace {
                     return self.card(
                         "diff",
                         &path,
-                        Some((i18n::tr("menu.reviewChanges").into(), CardAct::Diff)),
+                        Some((i18n::tr("menu.showDiff").into(), CardAct::Diff)),
                     );
                 }
                 self.card("diff", &path, None);
@@ -479,11 +479,7 @@ impl Workspace {
         {
             let title = file.clone().unwrap_or_else(|| all_changes(base.as_deref()));
             let (name, dir) = split(&format!("{}/{title}", wt.display()));
-            let words = if file.is_some() {
-                i18n::tr("menu.showDiff")
-            } else {
-                i18n::tr("menu.reviewChanges")
-            };
+            let words = i18n::tr("menu.showDiff");
             p.card = Some(Card {
                 kind: "diff",
                 name,

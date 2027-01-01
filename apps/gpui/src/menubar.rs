@@ -310,6 +310,7 @@ impl Workspace {
             (i18n::tr("section.sessionList"), i18n::tr("fixed.list.end").into(), label_of("end-session")),
             (i18n::tr("section.sessionList"), i18n::tr("fixed.list.menu").into(), "Menu / Shift+F10".into()),
             ("Ledger", i18n::tr("fixed.ledger.step").into(), "↑ / ↓".into()),
+            ("Ledger", i18n::tr("gpui.diffStep").into(), format!("{} / {}", label_of("session-prev"), label_of("session-next"))),
             ("Ledger", i18n::tr("fixed.ledger.open").into(), "Enter".into()),
             ("Ledger", i18n::tr("fixed.ledger.control").into(), "Tab".into()),
             ("Ledger", i18n::tr("fixed.ledger.menu").into(), "Menu / Shift+F10".into()),

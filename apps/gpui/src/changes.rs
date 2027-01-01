@@ -24,12 +24,8 @@ use crate::{
 
 const ROW: f32 = 26.;
 
-/// The key of a worktree's whole diff, and of one changed file's row.
-pub fn head_key(wt: &Path) -> String {
-    format!("changes:{}", wt.display())
-}
-
-fn file_key(wt: &Path, rel: &str) -> String {
+/// The key of one changed file's row.
+pub(crate) fn file_key(wt: &Path, rel: &str) -> String {
     format!("change:{}/{rel}", wt.display())
 }
 
@@ -244,17 +240,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<Vec<AnyElement>> {
         let list = self.changes_of(wt, cx)?;
-        // Review all changes runs the whole diff from the head of the view.
-        self.previews.borrow_mut().insert(
-            head_key(wt),
-            Preview::Diff {
-                wt: wt.to_owned(),
-                branch: branch.to_owned(),
-                base: list.base.clone(),
-                file: None,
-                wait: true,
-            },
-        );
         let counts = suffix_counts(&list.files);
         Some(
             list.files

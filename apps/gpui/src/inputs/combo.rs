@@ -43,6 +43,9 @@ pub(crate) struct OptionRow {
     pub mark: Option<RowMark>,
     /// The row shows only for typed text: a picker opens on its groups.
     pub search_only: bool,
+    /// Changed files in words and the added and removed lines: at the
+    /// right, in the green and red of the Changes head.
+    pub count: Option<(String, u32, u32)>,
 }
 
 /// What leads a picker's row.
@@ -625,7 +628,11 @@ impl Workspace {
             let view = cx.entity();
             let pick = id.clone();
             let hover = id.clone();
-            let name = format!("{} {}", r.label, r.hint);
+            let name = match &r.count {
+                Some((files, add, del)) => format!("{} {files} +{add} −{del}", r.label),
+                None => format!("{} {}", r.label, r.hint),
+            };
+            let quiet = |ink: u32| rgb(crate::theme::mix(ink, t.bg_panel, 0.35));
             list = list.child(
                 div()
                     .id(("option", row))
@@ -676,6 +683,17 @@ impl Workspace {
                             .text_color(rgb(t.text_3))
                             .child(r.hint.clone()),
                     )
+                    .children(r.count.as_ref().map(|(files, add, del)| {
+                        div()
+                            .flex_none()
+                            .flex()
+                            .gap(px(4.))
+                            .font_family("JetBrains Mono")
+                            .text_size(px(11.))
+                            .child(div().text_color(rgb(t.text_3)).child(files.clone()))
+                            .child(div().text_color(quiet(t.ok)).child(format!("+{add}")))
+                            .child(div().text_color(quiet(t.error)).child(format!("−{del}")))
+                    }))
                     // A row with a face has its check after the name.
                     .when(marked && r.selected, |d| {
                         d.child(

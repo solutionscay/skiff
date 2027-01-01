@@ -185,8 +185,7 @@ pub enum Stop {
     Schedules,
     Changes,
     Files,
-    /// Review all changes and Refresh, in the head of Changes and Files.
-    Review,
+    /// Refresh, in the head of Changes and Files.
     Refresh,
     Scope,
     Need,
@@ -1948,11 +1947,6 @@ impl Workspace {
         if self.ledger.tab.work() && target.is_some_and(|w| w.picker) {
             out.push(Stop::Field(K_WORKTREE));
         }
-        if self.ledger.tab == Tab::Changes
-            && target.is_some_and(|w| self.changes_total(&w.root).is_some())
-        {
-            out.push(Stop::Review);
-        }
         if self.ledger.tab.work() && target.is_some() {
             out.push(Stop::Refresh);
         }
@@ -2034,7 +2028,7 @@ impl Workspace {
                 }
                 self.ledger.stop = Some(self.ledger.tab.stop());
             }
-            Stop::Review | Stop::Refresh => {
+            Stop::Refresh => {
                 self.input_blur(window, cx);
                 window.focus(&self.focus, cx);
                 self.work_press(stop, cx);

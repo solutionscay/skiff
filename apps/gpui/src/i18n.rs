@@ -398,6 +398,11 @@ fn gpui_message(key: &str) -> Option<&'static str> {
             "No hay agentes activos. Activa uno en Ajustes › Agentes.",
             "没有已启用的代理。请在设置 › 代理中启用一个。",
         ),
+        "gpui.diffStep" => local(
+            "In a diff preview, the previous or next changed file",
+            "En la vista previa de un diff, el archivo cambiado anterior o siguiente",
+            "在差异预览中，上一个或下一个已更改的文件",
+        ),
         "gpui.keyChanges" => local(
             "Show Changes of the selected pane's worktree",
             "Mostrar Cambios del worktree del panel seleccionado",

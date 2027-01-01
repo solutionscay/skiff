@@ -33,17 +33,16 @@ pub struct Count {
 }
 
 impl Count {
-    /// "3 files +12 −4", in the words of the app's language.
-    pub fn words(self) -> String {
-        let files = if self.files == 1 {
+    /// "3 files", in the words of the app's language.
+    pub fn files_words(self) -> String {
+        if self.files == 1 {
             i18n::local("1 file", "1 archivo", "1 个文件").to_owned()
         } else {
             i18n::fill(
                 i18n::local("{count} files", "{count} archivos", "{count} 个文件"),
                 &[("count", &self.files.to_string())],
             )
-        };
-        format!("{files} +{} −{}", self.added, self.removed)
+        }
     }
 }
 
@@ -150,8 +149,7 @@ impl Workspace {
     }
 
     /// The picker's rows: every worktree of the project, the ones with
-    /// changes first, the latest change first. A worktree with no count
-    /// shows its folder only.
+    /// changes first, the latest change first.
     pub(crate) fn worktree_options(&self) -> Vec<OptionRow> {
         let Some(w) = self.ledger.work.target.as_ref() else {
             return Vec::new();
@@ -164,18 +162,14 @@ impl Workspace {
             .iter()
             .enumerate()
             .map(|(i, wt)| {
-                let count = self.change_count(&wt.path);
-                let folder = crate::base_name(&wt.path);
-                let hint = match count {
-                    Some(c) if c.files > 0 => format!("{folder}  {}", c.words()),
-                    _ => folder,
-                };
-                let changed = count.is_some_and(|c| c.files > 0);
+                // A worktree with no changes, or no count, shows none.
+                let count = self.change_count(&wt.path).filter(|c| c.files > 0);
+                let changed = count.is_some();
                 let row = OptionRow {
                     label: branch_name(wt),
                     value: wt.path.display().to_string(),
-                    hint,
                     selected: wt.path == w.root,
+                    count: count.map(|c| (c.files_words(), c.added, c.removed)),
                     ..OptionRow::default()
                 };
                 (changed, self.changes_when.get(&wt.path).copied(), i, row)

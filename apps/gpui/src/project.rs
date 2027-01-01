@@ -599,7 +599,6 @@ impl Workspace {
                 self.ledger.work.lit = Some(key.clone());
                 self.start_preview(Some(key), true, true, cx);
             }
-            Act::ReviewChanges(wt) => self.review_changes(wt, cx),
             Act::CopyPath(path) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
             }

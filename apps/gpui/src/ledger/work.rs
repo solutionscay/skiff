@@ -444,6 +444,59 @@ impl Workspace {
         true
     }
 
+    /// Ctrl+Shift+Up and Down in a diff preview that does not take the
+    /// keys: the previous or next changed file of the same worktree, in the
+    /// order of the Changes view. It stops at each end. The view's lit row
+    /// follows. False: the key keeps its meaning.
+    pub(crate) fn diff_step(&mut self, down: bool, cx: &mut Context<Self>) -> bool {
+        let Some(p) = self.peek.as_ref().filter(|p| !p.closed) else {
+            return false;
+        };
+        if !p.key.starts_with("change:")
+            || p.tool.as_ref().is_some_and(|t| t.interactive && !t.exited)
+        {
+            return false;
+        }
+        let Some(Preview::Diff {
+            wt,
+            branch,
+            file: Some(file),
+            ..
+        }) = self.previews.borrow().get(&p.key).cloned()
+        else {
+            return false;
+        };
+        let Some(list) = self.changes.get(&wt) else {
+            return true;
+        };
+        let Some(at) = list.files.iter().position(|c| c.path == file) else {
+            return true;
+        };
+        let to = if down { at.checked_add(1) } else { at.checked_sub(1) };
+        let Some(next) = to.and_then(|to| list.files.get(to)) else {
+            return true;
+        };
+        let key = crate::changes::file_key(&wt, &next.path);
+        self.previews.borrow_mut().insert(
+            key.clone(),
+            Preview::Diff {
+                base: list.base.clone(),
+                file: Some(next.path.clone()),
+                wt: wt.clone(),
+                branch,
+                wait: false,
+            },
+        );
+        if self.ledger.work.target.as_ref().is_some_and(|w| w.root == wt) {
+            self.ledger.work.lit = Some(key.clone());
+            if let Some(at) = self.ledger.work.rows.borrow().iter().position(|k| *k == key) {
+                self.ledger.work.scroll.scroll_to_item(at);
+            }
+        }
+        self.start_preview(Some(key), true, false, cx);
+        true
+    }
+
     /// Where the keys go when a preview over the panes closes.
     pub(crate) fn keys_after_peek(&self, key: &str) -> Keys {
         if is_work_key(key) && self.ledger_shown() && self.ledger.tab.work() {
@@ -484,25 +537,21 @@ impl Workspace {
                     .text_color(rgb(t.text))
                     .child(tab.word()),
             )
-            .map(|d| {
-                if target.is_some_and(|w| w.picker) {
-                    d.child(self.worktree_picker(cx))
-                } else {
-                    d.child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_family("JetBrains Mono")
-                            .text_size(px(12.))
-                            .text_color(rgb(t.text_3))
-                            .children(place),
-                    )
-                }
-            });
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_family("JetBrains Mono")
+                    .text_size(px(12.))
+                    .text_color(rgb(t.text_3))
+                    // The picker's row names the worktree.
+                    .children(place.filter(|_| !target.is_some_and(|w| w.picker))),
+            );
         let Some(w) = target else {
             return head.into_any_element();
         };
+        let picker = w.picker;
         if tab == Tab::Changes {
             if let Some((add, del)) = self.changes_total(&w.root) {
                 let quiet = |ink: u32| rgb(crate::theme::mix(ink, t.item, 0.35));
@@ -516,15 +565,29 @@ impl Workspace {
                         .child(div().text_color(quiet(t.ok)).child(format!("+{add}")))
                         .child(div().text_color(quiet(t.error)).child(format!("−{del}"))),
                 );
-                head = head.child(self.work_button(
-                    Stop::Review,
-                    "code-git-branch",
-                    i18n::tr("menu.reviewChanges"),
-                    cx,
-                ));
             }
         }
-        head.child(self.work_button(Stop::Refresh, "schedule-refresh-cw", i18n::tr("menu.refresh"), cx))
+        let head =
+            head.child(self.work_button(Stop::Refresh, "schedule-refresh-cw", i18n::tr("menu.refresh"), cx));
+        if !picker {
+            return head.into_any_element();
+        }
+        // The picker has its own row under the title, the panel's full width.
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .child(head)
+            .child(
+                div()
+                    .h(px(36.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .px(px(12.))
+                    .pb(px(6.))
+                    .child(self.worktree_picker(cx)),
+            )
             .into_any_element()
     }
 
@@ -535,10 +598,7 @@ impl Workspace {
         words: &'static str,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let id = match stop {
-            Stop::Review => "lg-review",
-            _ => "lg-refresh",
-        };
+        let id = "lg-refresh";
         let t = self.tokens;
         let button = self
             .icon_btn(id, icon, words, 14., (24., 24.))
@@ -553,49 +613,18 @@ impl Workspace {
         self.tip(button, words).into_any_element()
     }
 
-    /// A head control: Review all changes, or Refresh.
+    /// A head control: Refresh.
     pub(crate) fn work_press(&mut self, stop: Stop, cx: &mut Context<Self>) {
         let Some(w) = self.ledger.work.target.clone() else {
             return;
         };
         match stop {
-            Stop::Review => self.review_changes(w.root, cx),
             Stop::Refresh if self.ledger.tab == Tab::Changes => {
                 self.changes_stale.borrow_mut().insert(w.root);
             }
             Stop::Refresh => self.refresh_folder(&w.root, &w.root, cx),
             _ => {}
         }
-    }
-
-    /// Review all changes: the whole diff of the worktree over the panes.
-    /// Closing it gives the keys back to the view.
-    pub(crate) fn review_changes(&mut self, wt: PathBuf, cx: &mut Context<Self>) {
-        let key = crate::changes::head_key(&wt);
-        if !self.previews.borrow().contains_key(&key) {
-            let branch = self
-                .projects
-                .iter()
-                .flat_map(|p| &p.worktrees)
-                .find(|w| w.path == wt)
-                .map(crate::project::branch_name)
-                .unwrap_or_default();
-            self.previews.borrow_mut().insert(
-                key.clone(),
-                Preview::Diff {
-                    branch,
-                    base: self.changes.get(&wt).and_then(|c| c.base.clone()),
-                    wt,
-                    file: None,
-                    wait: true,
-                },
-            );
-        }
-        if self.ledger_shown() && self.tab_ok(Tab::Changes) {
-            self.set_tab(Tab::Changes, cx);
-            self.settle_tab();
-        }
-        self.start_preview(Some(key), true, true, cx);
     }
 
     /// The list of the Changes or Files view, with a note when it has no rows.
