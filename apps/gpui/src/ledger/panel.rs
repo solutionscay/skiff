@@ -179,10 +179,7 @@ impl Workspace {
         let on = self.ledger.tab == tab && !self.ledger_railed();
         let fill = rgba_of(t.text, if on { 0.14 } else { 0.06 });
         let stop = tab.stop();
-        let tip = match key.map(crate::keys::label_of).filter(|k| !k.is_empty()) {
-            Some(k) => format!("{word} ({k})"),
-            None => word.to_owned(),
-        };
+        let keyed = key.map(crate::keys::label_of).filter(|k| !k.is_empty());
         // Changes: the changed files of every worktree of the project.
         let badge = self.rail_badge(tab);
         let name = match badge {
@@ -203,6 +200,11 @@ impl Workspace {
             ),
             None => word.to_owned(),
         };
+        // The tooltip carries the exact count: the badge shows a dot past 99.
+        let tip = match keyed {
+            Some(k) => format!("{name} ({k})"),
+            None => name.clone(),
+        };
         let el = KitTab::new(id)
             .selected(on)
             .accessibility_label(name)
@@ -213,25 +215,7 @@ impl Workspace {
             .h(px(TAB))
             .flex_none()
             .cursor_pointer()
-            .children(badge.map(|n| {
-                div()
-                    .absolute()
-                    .top(px(3.))
-                    .right(px(3.))
-                    .min_w(px(16.))
-                    .h(px(14.))
-                    .px(px(3.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(7.))
-                    .bg(rgb(t.rule_strong))
-                    .font_family("JetBrains Mono")
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(10.))
-                    .text_color(rgb(t.text))
-                    .child(if n > 99 { "99+".to_owned() } else { n.to_string() })
-            }))
+            .children(badge.map(|n| self.rail_badge_el(n)))
             .child(
                 div()
                     .size(px(32.))
@@ -259,6 +243,39 @@ impl Workspace {
                 cx.notify();
             }));
         self.tip(el, tip).into_any_element()
+    }
+
+    /// A rail tab's count: a pill on the icon's top-right corner, in the
+    /// Kit theme's primary pair (text on the panel background). It shows the
+    /// number up to 99. Past 99 it is a dot: "99+" does not fit the 40px rail
+    /// beside the icon. The tooltip and the screen-reader name have the count.
+    /// A ring in the rail color keeps the pill off the icon's lines.
+    fn rail_badge_el(&self, n: usize) -> Div {
+        let t = self.tokens;
+        // The icon spans 12..28 on the 40px tab. The pill keeps 1px off the
+        // rail's edge and grows left; its fill overlaps the icon's top 4px.
+        let pill = div()
+            .absolute()
+            .border_2()
+            .border_color(rgb(t.item))
+            .bg(rgb(t.text));
+        if n > 99 {
+            return pill.top(px(6.)).left(px(22.)).size(px(12.)).rounded_full();
+        }
+        pill.top(px(0.))
+            .right(px(1.))
+            .h(px(18.))
+            .min_w(px(18.))
+            .px(px(3.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(9.))
+            .font_weight(FontWeight::BOLD)
+            .text_size(px(10.))
+            .line_height(px(14.))
+            .text_color(rgb(t.bg))
+            .child(n.to_string())
     }
 
     /// The head: the view's word and count, the scope button, the count
