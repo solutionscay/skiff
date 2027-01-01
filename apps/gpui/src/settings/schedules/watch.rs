@@ -814,7 +814,8 @@ impl Workspace {
             );
         }
 
-        // The last runs. A click opens the run's row in Tasks.
+        // The last runs. A click opens an open run's session, else the run's
+        // row in Tasks, else its result.
         let shown: Vec<_> = s.runs.iter().take(RUNS).collect();
         body.push(self.set_band(tr("gpui.lastRuns"), &shown.len().to_string(), Vec::new()));
         if shown.is_empty() {
@@ -844,7 +845,7 @@ impl Workspace {
             };
             let uid = run.row.uid.clone();
             let is_lit = lit == Some(uid.as_str());
-            let goes = self.run_target(&uid).is_some();
+            let goes = self.run_click_words(&uid);
             let error = run_error(run);
             let when = run_when(&run.row.sent_at, c24);
             let length = run_length(&run.row, open).unwrap_or_default();
@@ -853,82 +854,85 @@ impl Workspace {
                 .filter(|w| !w.is_empty())
                 .collect::<Vec<_>>()
                 .join(", ");
-            body.push(
-                div()
-                    .id(SharedString::from(format!("sched-run:{uid}")))
-                    .role(gpui::Role::Button)
-                    .aria_label(name)
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .justify_center()
-                    .min_h(px(32.))
-                    .px(px(16.))
-                    .when(goes, |d| d.cursor_pointer().hover(|s| s.bg(t.hover())))
-                    .when(is_lit, |d| {
-                        d.bg(t.row_sel())
-                            .border_l_2()
-                            .border_color(rgb(t.sel_bar))
-                            .pl(px(14.))
-                    })
-                    .child(
-                        div()
-                            .h(px(32.))
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .text_size(px(13.))
-                            .child(
-                                div()
-                                    .w(px(16.))
-                                    .flex_none()
-                                    .flex()
-                                    .justify_center()
-                                    .child(self.series_icon(icon, color)),
-                            )
-                            .child(
-                                div()
-                                    .w(px(64.))
-                                    .flex_none()
-                                    .truncate()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(word_color))
-                                    .child(status_word(run.status).to_owned()),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(rgb(t.text_2))
-                                    .child(when),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_size(px(12.))
-                                    .text_color(rgb(t.text_3))
-                                    .child(length),
-                            ),
-                    )
-                    .children(error.map(|e| {
-                        div()
-                            .pl(px(24.))
-                            .pb(px(8.))
-                            .mt(px(-4.))
-                            .text_size(px(12.))
-                            .line_height(px(16.))
-                            .text_color(rgb(t.error_text))
-                            .child(e)
-                    }))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.hosts.generation == route {
-                            this.open_run_in_tasks(&uid, cx);
-                            cx.notify();
-                        }
-                    }))
-                    .into_any_element(),
-            );
+            let row = div()
+                .id(SharedString::from(format!("sched-run:{uid}")))
+                .role(gpui::Role::Button)
+                .aria_label(name)
+                .flex_none()
+                .flex()
+                .flex_col()
+                .justify_center()
+                .min_h(px(32.))
+                .px(px(16.))
+                .when(goes.is_some(), |d| {
+                    d.cursor_pointer().hover(|s| s.bg(t.hover()))
+                })
+                .when(is_lit, |d| {
+                    d.bg(t.row_sel())
+                        .border_l_2()
+                        .border_color(rgb(t.sel_bar))
+                        .pl(px(14.))
+                })
+                .child(
+                    div()
+                        .h(px(32.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .text_size(px(13.))
+                        .child(
+                            div()
+                                .w(px(16.))
+                                .flex_none()
+                                .flex()
+                                .justify_center()
+                                .child(self.series_icon(icon, color)),
+                        )
+                        .child(
+                            div()
+                                .w(px(64.))
+                                .flex_none()
+                                .truncate()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(word_color))
+                                .child(status_word(run.status).to_owned()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(rgb(t.text_2))
+                                .child(when),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(px(12.))
+                                .text_color(rgb(t.text_3))
+                                .child(length),
+                        ),
+                )
+                .children(error.map(|e| {
+                    div()
+                        .pl(px(24.))
+                        .pb(px(8.))
+                        .mt(px(-4.))
+                        .text_size(px(12.))
+                        .line_height(px(16.))
+                        .text_color(rgb(t.error_text))
+                        .child(e)
+                }))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.hosts.generation == route {
+                        this.open_run_in_tasks(&uid, cx);
+                        cx.notify();
+                    }
+                }));
+            body.push(match goes {
+                Some(words) => self.tip(row, words).into_any_element(),
+                None => row.into_any_element(),
+            });
         }
 
         div()

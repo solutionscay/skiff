@@ -171,8 +171,9 @@ impl Workspace {
         self.ledger.scroll = ScrollHandle::new();
     }
 
-    /// Where a run of the watch view goes: its agent step's row in Tasks,
-    /// else its result. Tasks does not list a run, nor the steps of a closed run.
+    /// Where a run of the watch view goes: an open run's live session, else
+    /// its agent step's row in Tasks, else its result. Tasks does not list a
+    /// run, nor the steps of a closed run.
     pub(crate) fn run_target(&self, uid: &str) -> Option<RunGo> {
         let run = self
             .ledger
@@ -181,6 +182,18 @@ impl Workspace {
             .iter()
             .flat_map(|s| s.runs.iter())
             .find(|r| r.row.uid == uid)?;
+        if matches!(run.status, "pending" | "running")
+            && let Some(id) = run
+                .kids
+                .iter()
+                .rev()
+                .chain(std::iter::once(&run.row))
+                .filter(|r| r.state != "done")
+                .filter(|r| r.socket.as_ref().is_none_or(|v| v == &self.socket))
+                .find_map(|r| r.pane_id.clone().filter(|id| self.find(id).is_some()))
+        {
+            return Some(RunGo::Open(Target::Pane(id)));
+        }
         let view = self.ledger_view_of(self.ledger_filter().as_deref());
         let step = run.kids.iter().find(|k| {
             view.items
@@ -196,8 +209,18 @@ impl Workspace {
             .then(|| RunGo::Open(Target::Result(uid.to_owned())))
     }
 
-    /// A run of the watch view: its row comes into sight in Tasks and
-    /// flashes, else its result opens.
+    /// What a click on a run of the watch view does, for its tooltip.
+    pub(crate) fn run_click_words(&self, uid: &str) -> Option<&'static str> {
+        Some(match self.run_target(uid)? {
+            RunGo::Open(Target::Pane(_)) => i18n::tr("gpui.openSession"),
+            RunGo::Open(_) => i18n::tr("gpui.openResult"),
+            RunGo::Row(_) => i18n::tr("gpui.showInTasks"),
+        })
+    }
+
+    /// A run of the watch view: an open run's session shows and takes the
+    /// keys, else its row comes into sight in Tasks and flashes, else its
+    /// result opens.
     pub(crate) fn open_run_in_tasks(&mut self, uid: &str, cx: &mut Context<Self>) {
         if self.ledger.editor.making() {
             return;
