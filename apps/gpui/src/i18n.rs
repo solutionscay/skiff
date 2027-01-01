@@ -429,9 +429,9 @@ fn gpui_message(key: &str) -> Option<&'static str> {
             "向左移动一个区域：Ledger、窗格、列表。在列表中，移到项目行或 Skipper 组。在设置中，移到分区标签。在任务控制中，移到左侧最近的卡片",
         ),
         "gpui.keyRegionRight" => local(
-            "One region to the right: list, panes, Ledger. In the Ledger, the current row. In Settings, into the section. In mission control, the nearest card to the right",
-            "Una región a la derecha: lista, paneles, Ledger. En el Ledger, la fila actual. En Ajustes, dentro de la sección. En el control de misión, la tarjeta más cercana a la derecha",
-            "向右移动一个区域：列表、窗格、Ledger。在 Ledger 中，移到当前行。在设置中，进入分区。在任务控制中，移到右侧最近的卡片",
+            "One region to the right: list, panes, Ledger. The Ledger takes the keys at its current row. In Settings, into the section. In mission control, the nearest card to the right",
+            "Una región a la derecha: lista, paneles, Ledger. El Ledger toma las teclas en su fila actual. En Ajustes, dentro de la sección. En el control de misión, la tarjeta más cercana a la derecha",
+            "向右移动一个区域：列表、窗格、Ledger。Ledger 在当前行接收按键。在设置中，进入分区。在任务控制中，移到右侧最近的卡片",
         ),
         "gpui.keyRegionNext" => local(
             "Next region: list, panes, Ledger",

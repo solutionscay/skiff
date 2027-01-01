@@ -132,13 +132,15 @@ These are the Linux defaults. F1 shows the current bindings.
 - The side panel has two views: Tree and Skippers. Ctrl+Alt+Shift+S
   switches them. The Skiff agent has the first row. A click or Enter on it
   starts the agent when it does not run.
-- The tree and the terminal each hold the keys in turn. F6 steps between
-  them. A clicked row keeps the keys: a project row opens and folds with
+- The list, the panes and the Ledger each hold the keys in turn. F6 and
+  Shift+F6 cycle them. A clicked row keeps the keys: a project row opens and folds with
   Enter, Space, Left and Right. On a session row, a typed key goes to its
   terminal, and the terminal has the keys from then on.
 - Ctrl+Shift+Up and Down step through every row of the tree. Ctrl+Shift+Left
-  goes to the project row, Ctrl+Shift+Right back to the session, and
-  Ctrl+Shift+Home to the main worktree. Ctrl+Shift+1 to 9 pick a project.
+  and Right move one region: list, panes, Ledger. They stop at each edge.
+  Left from the panes goes to the project row, and from a session row in the
+  list to its project row. Ctrl+Shift+Home goes to the main worktree.
+  Ctrl+Shift+1 to 9 pick a project.
 - The + on a project or worktree row opens the start menu. Ctrl+Shift+T
   opens it for the selected row, else for the focused session's worktree.
 - Ctrl+Shift+O adds a project. Ctrl+Shift+J goes to the next waiting session.
