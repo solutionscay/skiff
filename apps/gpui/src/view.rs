@@ -1978,7 +1978,7 @@ impl Workspace {
     }
 
     /// The room the panes have: the window without the chrome a mode hides.
-    fn area_size(&self, window: &Window) -> (f32, f32) {
+    pub(crate) fn area_size(&self, window: &Window) -> (f32, f32) {
         let v = window.viewport_size();
         // The Ledger takes its room at the right of the panes.
         let (w, h) = (
@@ -2157,6 +2157,7 @@ impl Render for Workspace {
         self.settle_modes();
         self.settle_theme();
         self.glass_settle(window, cx);
+        self.guess_peek_grid(window);
         self.sync_preview(cx);
         self.sync_terminals(window, cx);
         self.workspace_sync();

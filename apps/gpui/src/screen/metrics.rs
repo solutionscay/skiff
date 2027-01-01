@@ -19,26 +19,14 @@ impl Screen {
         app_size: f32,
         window: &Window,
     ) -> GridSize {
-        let fonts = window.text_system();
-        let id = fonts.resolve_font(font);
-        let scale = window.scale_factor();
-        let advance = fonts
-            .advance(id, px(text), 'W')
-            .map_or(text * 0.6, |a| f32::from(a.width));
-        let ascent = f32::from(fonts.ascent(id, px(text))).round();
-        let descent = f32::from(fonts.descent(id, px(text))).abs().round();
-        let width = (advance.round() * scale).floor().max(1.);
-        let height = (((ascent + descent) * scale).ceil() * 1.3).floor().max(1.);
+        let (width, height, scale) = cell(font, text, window);
         self.px = text;
         self.cell = px(width / scale);
         self.line_height = height / scale;
 
         // CSS padding follows app zoom even when only this pane changes font.
         let inset = 16. * app_size / FONT_SIZE;
-        let right = inset.max(SCROLLBAR).floor();
-        let room = f32::from(area.size.width).floor() - inset.floor() - right;
-        let cols = ((room * scale / width) as u16).max(2);
-        let rows = ((f32::from(area.size.height).floor() * scale / height) as u16).max(1);
+        let GridSize(cols, rows) = fit(area, width, height, scale, inset);
         let (cols, left) = if self.info.role == Role::Agent && cols > READ_COLS {
             (
                 READ_COLS,
@@ -62,6 +50,43 @@ impl Screen {
         );
         GridSize(cols, rows)
     }
+}
+
+/// The device-pixel advance and line height of a cell, and the scale.
+fn cell(font: &Font, text: f32, window: &Window) -> (f32, f32, f32) {
+    let fonts = window.text_system();
+    let id = fonts.resolve_font(font);
+    let scale = window.scale_factor();
+    let advance = fonts
+        .advance(id, px(text), 'W')
+        .map_or(text * 0.6, |a| f32::from(a.width));
+    let ascent = f32::from(fonts.ascent(id, px(text))).round();
+    let descent = f32::from(fonts.descent(id, px(text))).abs().round();
+    let width = (advance.round() * scale).floor().max(1.);
+    let height = (((ascent + descent) * scale).ceil() * 1.3).floor().max(1.);
+    (width, height, scale)
+}
+
+/// The columns and rows that fit `area`, inside its padding and scrollbar.
+fn fit(area: Bounds<Pixels>, width: f32, height: f32, scale: f32, inset: f32) -> GridSize {
+    let right = inset.max(SCROLLBAR).floor();
+    let room = f32::from(area.size.width).floor() - inset.floor() - right;
+    let cols = ((room * scale / width) as u16).max(2);
+    let rows = ((f32::from(area.size.height).floor() * scale / height) as u16).max(1);
+    GridSize(cols, rows)
+}
+
+/// The grid a terminal of no agent would take in `area`: what `measure`
+/// gives before it draws.
+pub(crate) fn grid_in(
+    area: Bounds<Pixels>,
+    font: &Font,
+    text: f32,
+    app_size: f32,
+    window: &Window,
+) -> GridSize {
+    let (width, height, scale) = cell(font, text, window);
+    fit(area, width, height, scale, 16. * app_size / FONT_SIZE)
 }
 
 #[derive(Default)]

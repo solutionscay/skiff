@@ -101,6 +101,9 @@ pub struct Tool {
     desktop_app: bool,
     /// skiffd dropped the session: no exit code comes after this.
     pub gone: bool,
+    /// A diff prints into the terminal, which follows its end. Until the
+    /// person scrolls, the view stays at the diff's first line.
+    pub top: bool,
 }
 
 pub struct Peek {
@@ -736,12 +739,15 @@ impl Workspace {
                         got: true,
                         desktop_app: false,
                         gone: false,
+                        top: false,
                     });
                 }
                 return;
             }
         }
-        let (cols, rows) = self.peek_grid;
+        // A command that starts at the wrong height puts a diff's first lines
+        // out of sight: before the first preview draws, use the grid it would have.
+        let (cols, rows) = self.peek_grid.unwrap_or(self.peek_guess);
         let spec = SessionSpec {
             label: launch.program.clone(),
             role: Role::Task,
@@ -769,6 +775,7 @@ impl Workspace {
                 got: false,
                 desktop_app: launch.desktop_app,
                 gone: false,
+                top: kind == "diff",
             });
         }
         self.send(Command::Peek(Box::new(spec), mine));
@@ -935,6 +942,7 @@ impl Workspace {
             }
         };
         self.tools[i].feed(format!("\r\n\x1b[2m{line}\x1b[0m").as_bytes(), None);
+        self.keep_top(id);
     }
 
     /// Output came for a peek session.
@@ -946,6 +954,26 @@ impl Workspace {
             .filter(|t| t.session.as_deref() == Some(id))
         {
             t.got = true;
+        }
+        self.keep_top(id);
+    }
+
+    /// A diff stays at its first line while it prints, until the person scrolls.
+    fn keep_top(&mut self, id: &str) {
+        let top = self
+            .peek
+            .as_ref()
+            .and_then(|p| p.tool.as_ref())
+            .is_some_and(|t| t.top && t.session.as_deref() == Some(id));
+        if top && let Some(i) = self.tool_screen(id) {
+            self.tools[i].term.scroll_display(Scroll::Top);
+        }
+    }
+
+    /// The person scrolled the command on screen: it stays where they leave it.
+    fn let_go_top(&mut self) {
+        if let Some(t) = self.peek.as_mut().and_then(|p| p.tool.as_mut()) {
+            t.top = false;
         }
     }
 
@@ -1014,6 +1042,7 @@ impl Workspace {
             return true;
         }
         if crate::input::page(&mut self.tools[i], k) {
+            self.let_go_top();
             return true;
         }
         let app_cursor = self.tools[i].term.mode().contains(TermMode::APP_CURSOR);
@@ -1026,6 +1055,24 @@ impl Workspace {
         }
     }
 
+    /// Before the first preview draws: the grid of its terminal in the
+    /// panes' area, with the same metrics as the drawn one.
+    pub fn guess_peek_grid(&mut self, window: &gpui::Window) {
+        if self.peek_grid.is_some() {
+            return;
+        }
+        let (w, h) = self.area_size(window);
+        let pad = 8. * self.font_px / crate::screen::FONT_SIZE;
+        // The preview's head is 40px high, over the terminal's padding.
+        let body = gpui::Bounds::new(
+            gpui::point(px(0.), px(0.)),
+            gpui::size(px(w), px((h - 40. - 2. * pad).max(0.))),
+        );
+        let grid =
+            crate::screen::grid_in(body, &self.face, self.font_px, self.font_px, window);
+        self.peek_guess = (grid.0, grid.1);
+    }
+
     /// The text selected in the command on screen.
     pub fn peek_selection(&self) -> Option<String> {
         self.tools[self.shown_tool()?].selected_text()
@@ -1036,6 +1083,7 @@ impl Workspace {
     /// keys, and printed output scrolls.
     fn peek_wheel(&mut self, e: &ScrollEvent) {
         let Some(i) = self.shown_tool() else { return };
+        self.let_go_top();
         let s = &mut self.tools[i];
         let Some(bytes) = s.scroll(e, self.dragging.as_ref() == Some(&s.info.id)) else {
             return;
@@ -1058,6 +1106,9 @@ impl Workspace {
         }
         s.term.selection = None;
         s.term.scroll_display(Scroll::Bottom);
+        if let Some(t) = self.peek.as_mut().and_then(|p| p.tool.as_mut()) {
+            t.top = false;
+        }
         if let Err(e) =
             self.connection
                 .client
@@ -1204,9 +1255,11 @@ impl Workspace {
                         let face = this.face.clone();
                         let size = this.font_px;
                         let grid = this.tools[i].measure(bounds, &face, size, this.font_px, window);
-                        this.peek_grid = (grid.0, grid.1);
+                        this.peek_grid = Some((grid.0, grid.1));
                         let owner = this.owns_grid(&id);
                         this.tools[i].fit_grid(grid, owner, &this.connection.commands);
+                        // A new size can move the view: a diff goes back to its first line.
+                        this.keep_top(&id);
                         let typing = this.focused_terminal(&id);
                         this.tools[i].paint(typing, &face, &colors, window, cx);
                         if this.keys == Keys::Peek && !this.marked.is_empty() {

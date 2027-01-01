@@ -177,8 +177,10 @@ hosts::host_fields! { define_workspace;
     /// Where the picker's area and hue bar stand, and the one the pointer drags: 1 or 2.
     color_at: [Option<Bounds<Pixels>>; 2],
     color_drag: u8,
-    /// The initial grid size for a new preview command.
-    peek_grid: (u16, u16),
+    /// The initial grid size for a new preview command, once a preview measured it.
+    peek_grid: Option<(u16, u16)>,
+    /// Until then, the grid the preview would have in the panes' area.
+    peek_guess: (u16, u16),
     /// This run's id on the peek sessions it starts.
     peek_owner: String,
     workspace_files: Vec<PathBuf>,
@@ -407,7 +409,8 @@ impl Workspace {
                 .into_iter()
                 .collect(),
             tools,
-            peek_grid: (120, 40),
+            peek_grid: None,
+            peek_guess: (120, 40),
             peek_owner: peek::owner_id(),
             orphans,
             folders_open: store::lines("folders_open")

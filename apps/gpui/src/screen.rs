@@ -3,6 +3,8 @@ mod metrics;
 mod protocol;
 mod scroll;
 
+pub(crate) use metrics::grid_in;
+
 use alacritty_terminal::{
     Term,
     event::{Event, EventListener, WindowSize},
