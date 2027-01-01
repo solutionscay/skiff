@@ -91,7 +91,7 @@
 # GPUI source files list the reviewed identifiers as well as their purpose.
 # Keep local Host operations distinct from remote data requests.
 "apps/gpui/src/avatar.rs" = { access = "config fs::read_to_string read_to_string skiff_client::skipper skiff_core::config skiff_core::private_file skipper", reason = "Reads and saves local avatar choices and client overrides for remote faces." }
-"apps/gpui/src/changes.rs" = { access = "config ledger skiff_core skiff_core::config skiff_core::git", reason = "Reads Git changes for the local checkout and saves its view settings. Remote changes use Host data." }
+"apps/gpui/src/changes.rs" = { access = "config fs::symlink_metadata ledger skiff_core skiff_core::config skiff_core::git", reason = "Reads Git changes and the change times of the changed files for the local checkout. Remote changes use Host data." }
 "apps/gpui/src/clipboard.rs" = { access = "config fs::File fs::read skiff_agent skiff_client skiff_core skiff_core::session", reason = "Reads local clipboard files and stages images for the selected connection." }
 "apps/gpui/src/daemon/reload.rs" = { access = "env::current_exe skiff_client skiff_core skiff_core::compare_versions", reason = "Checks local service versions and requests a confirmed process handover." }
 "apps/gpui/src/daemon.rs" = { access = "config fs::read_to_string is_dir metadata read_to_string skiff_agent skiff_client skiff_client::DaemonInfo skiff_client::Output skiff_client::skipper skiff_core skiff_core::config skiff_core::project skiff_core::protocol skipper", reason = "Loads local projects, Skipper settings and avatars under Scope::Local. Remote inventory uses the data connection." }
@@ -113,12 +113,14 @@
 "apps/gpui/src/i18n.rs" = { access = "include_str skiff_core::session", reason = "Embeds translations and selects the local client language." }
 "apps/gpui/src/icons.rs" = { access = "skiff_core::session", reason = "Selects icons from session roles and state." }
 "apps/gpui/src/input.rs" = { access = "config is_dir is_file ledger skiff_core::config skiff_core::group", reason = "Checks local row paths and stores the client font size." }
-"apps/gpui/src/inputs/labels.rs" = { access = "metadata", reason = "Builds accessibility metadata for input controls." }
+"apps/gpui/src/inputs/combo.rs" = { access = "ledger", reason = "Shows choice lists, the Ledger's worktree picker among them." }
+"apps/gpui/src/inputs/labels.rs" = { access = "ledger metadata", reason = "Builds accessibility metadata for input controls." }
 "apps/gpui/src/inputs.rs" = { access = "ledger metadata", reason = "Applies field metadata and Ledger input labels." }
 "apps/gpui/src/launch.rs" = { access = "dirs env env::args env::consts env::current_exe env::remove_var env::set_var env::var env::var_os exists fs fs::DirBuilder fs::DirBuilderExt fs::File fs::OpenOptions fs::OpenOptionsExt fs::read_link fs::read_to_string fs::remove_file fs::rename home_dir is_dir is_file libc metadata net::UnixStream process process::CommandExt read_to_string skiff_client::Client skiff_client::DaemonInfo skiff_core::host_identity skiff_core::private_file skiff_core::protocol skiff_core::socket skiff_core::state", reason = "Starts local services and checks local sockets, package paths and process identity." }
 "apps/gpui/src/ledger/children.rs" = { access = "ledger skiff_core::session", reason = "Shows session state in the Ledger child overlay." }
 "apps/gpui/src/ledger/model.rs" = { access = "ledger skiff_client::ledger skiff_core::session", reason = "Projects Ledger rows and session state into display items." }
 "apps/gpui/src/ledger/panel.rs" = { access = "ledger skiff_client::schedule skiff_core::session", reason = "Displays Ledger rows and actions for the selected connection." }
+"apps/gpui/src/ledger/pick.rs" = { access = "ledger", reason = "Lists the worktrees of the selected pane's project with counts from the Changes reads. Remote counts use HostConnection." }
 "apps/gpui/src/ledger/remote.rs" = { access = "ledger", reason = "Requests remote Ledger rows and result previews through the Host API." }
 "apps/gpui/src/ledger/series.rs" = { access = "ledger skiff_client::ledger skiff_client::schedule", reason = "Groups schedule rows and formats their times." }
 "apps/gpui/src/ledger/work.rs" = { access = "exists is_file ledger skiff_core::project", reason = "Finds the selected pane's local worktree for the panel views and checks local row paths. Remote rows and diffs use HostConnection." }
