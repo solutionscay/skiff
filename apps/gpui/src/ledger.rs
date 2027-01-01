@@ -38,13 +38,16 @@ mod model;
 mod panel;
 mod remote;
 mod series;
+mod work;
 
-/// The panel's width, and the width of its rail when folded.
+pub use work::is_work_key;
+
+/// The panel's width, and the width of its rail of views.
 pub const WIDTH: f32 = 360.;
 pub const RAIL: f32 = 28.;
 /// In a narrow window the panel gives room to the panes: the width the
 /// panes keep, and the least width that holds the panel's head. With less
-/// room the panel shows as its rail.
+/// room the open panel covers the right of the panes.
 const PANES: f32 = 320.;
 const LEAST: f32 = 260.;
 
@@ -162,11 +165,13 @@ impl Motion {
 /// The owner of the Skiff agent's rows.
 const GRAND: &str = ledger::GRAND;
 
-/// The tab on screen.
-#[derive(Clone, Copy, PartialEq)]
+/// The view on screen.
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tab {
     Tasks,
     Schedules,
+    Changes,
+    Files,
 }
 
 /// A control of the head that Tab gives the keys to.
@@ -174,6 +179,11 @@ pub enum Tab {
 pub enum Stop {
     Tasks,
     Schedules,
+    Changes,
+    Files,
+    /// Review all changes and Refresh, in the head of Changes and Files.
+    Review,
+    Refresh,
     Scope,
     Need,
     Add,
@@ -333,7 +343,12 @@ pub struct Ledger {
     /// The open workspace does not filter the rows.
     all_work: bool,
     has_schedules: bool,
+    /// The view on screen, and the view the person chose: while the chosen
+    /// view cannot show, the first view that can takes its place.
     tab: Tab,
+    want: Tab,
+    /// The Changes and Files views.
+    pub(crate) work: work::Work,
     /// The lit row's key: a row's uid, or `sc:<uid>` for a schedule.
     pub(crate) lit: Option<String>,
     /// The head control with the keys.
@@ -383,11 +398,9 @@ impl Ledger {
             room: Cell::new(f32::MAX),
             all_work: store::get(ALL_KEY).as_deref() == Some("1"),
             has_schedules: true,
-            tab: if store::get(TAB_KEY).as_deref() == Some("schedules") {
-                Tab::Schedules
-            } else {
-                Tab::Tasks
-            },
+            tab: Tab::from_stored(store::get(TAB_KEY).as_deref()),
+            want: Tab::from_stored(store::get(TAB_KEY).as_deref()),
+            work: Default::default(),
             lit: None,
             stop: None,
             view: None,
@@ -1070,12 +1083,18 @@ impl Workspace {
         self.ledger_owner().filter(|o| o != GRAND)
     }
 
-    /// A Skipper's view is on screen. A preview over the panes never hides the panel.
-    fn ledger_wanted(&self) -> bool {
+    /// A Skipper's view is on screen: Tasks and Schedules can show.
+    fn tasks_ok(&self) -> bool {
         // A Host that went away keeps the panel with its last rows.
         let gone = self.hosts.down || self.connection.data.as_ref().is_none_or(|c| c.is_closed());
         let read = self.ledger.source.is_some() || (gone && self.ledger.loaded);
         self.ledger.view.is_some() && (!self.remote() || read)
+    }
+
+    /// A view can show: Tasks beside a Skipper's pane, Files and Changes
+    /// beside any pane or project. A preview over the panes never hides the panel.
+    fn ledger_wanted(&self) -> bool {
+        self.tasks_ok() || self.tab_ok(Tab::Files)
     }
 
     /// The panel is on screen: maximize hides it.
@@ -1134,7 +1153,7 @@ impl Workspace {
         if self.ledger.view != view {
             if let Some(key) = view.as_deref().and_then(|sk| self.ledger_view_key(sk)) {
                 let kept = (
-                    self.ledger.tab,
+                    self.ledger.want,
                     self.ledger.scroll.offset(),
                     self.ledger.list_scroll.as_ref().map(|s| s.offset()),
                     self.ledger.lit.clone(),
@@ -1148,6 +1167,7 @@ impl Workspace {
                 .and_then(|sk| self.ledger_view_key(sk))
                 .and_then(|key| self.ledger.views.get(&key).cloned());
             if let Some((tab, offset, list, lit)) = back {
+                self.ledger.want = tab;
                 self.ledger.tab = tab;
                 self.ledger.scroll.set_offset(offset);
                 if let (Some(scroll), Some(offset)) = (&self.ledger.list_scroll, list) {
@@ -1168,6 +1188,8 @@ impl Workspace {
             self.ledger.preview = None;
             self.ledger.ours = None;
         }
+        self.work_settle();
+        self.settle_tab();
         let open = self.ledger_shown() && !self.ledger_railed();
         if open && self.ledger.tab == Tab::Schedules && !self.hosts.background {
             self.schedule_fields();
@@ -1409,17 +1431,32 @@ impl Workspace {
         }
     }
 
-    /// The panel shows as its rail: it is folded, or the window has no room for it.
+    /// The panel shows as its rail: it is folded.
     pub fn ledger_railed(&self) -> bool {
-        self.ledger.folded || self.ledger.room.get() - PANES < LEAST
+        self.ledger.folded
+    }
+
+    /// The open panel covers the right of the panes: the window has no
+    /// room for the panel beside them.
+    pub fn ledger_over(&self) -> bool {
+        !self.ledger.folded && self.ledger.room.get() - PANES < LEAST
     }
 
     /// The room the panel takes from the panes.
     pub fn ledger_width(&self) -> f32 {
-        match (self.ledger_shown(), self.ledger_railed()) {
+        match (self.ledger_shown(), self.ledger_railed() || self.ledger_over()) {
             (false, _) => 0.,
             (true, true) => RAIL,
             (true, false) => (self.ledger.room.get() - PANES).clamp(LEAST, WIDTH),
+        }
+    }
+
+    /// The width the open panel draws, with its rail.
+    pub fn ledger_panel_width(&self) -> f32 {
+        if self.ledger_over() {
+            LEAST.min(self.ledger.room.get())
+        } else {
+            self.ledger_width()
         }
     }
 
@@ -1616,25 +1653,28 @@ impl Workspace {
     }
 
     fn set_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
-        if self.ledger.tab == tab || (tab == Tab::Schedules && !self.ledger.has_schedules) {
+        if !self.tab_ok(tab) {
+            return;
+        }
+        if self.ledger.want != tab {
+            self.ledger.want = tab;
+            self.store_tab(tab);
+        }
+        if self.ledger.tab == tab {
             return;
         }
         self.ledger.tab = tab;
         self.ledger.lit = None;
+        // A preview that a row of another view opened ends.
+        if self.peek.as_ref().is_some_and(|p| is_work_key(&p.key)) {
+            self.end_preview();
+        }
+        if tab.work() {
+            return;
+        }
         // Refresh the next run time when switching tabs.
         self.ledger.stamp.clear();
         self.ledger_poll(cx);
-        if self.remote() {
-            return;
-        }
-        store::set(
-            TAB_KEY,
-            Some(if tab == Tab::Schedules {
-                "schedules"
-            } else {
-                "tasks"
-            }),
-        );
     }
 
     /// A workspace switch starts with that workspace's work.
@@ -1867,25 +1907,47 @@ impl Workspace {
         self.keys = Keys::Ledger;
         self.kbd = true;
         self.ledger.stop = None;
+        if self.ledger.tab.work() {
+            return self.work_first();
+        }
         self.ledger.lit = self.ledger_lit();
         self.ledger_reveal();
     }
 
-    /// The keys go back to the Skipper's pane.
+    /// The keys go back to the Skipper's pane, or to the focused pane. A
+    /// preview that a row of the panel opened ends: the pane shows.
     fn ledger_leave(&mut self) {
         self.keys = Keys::Terminal;
         self.ledger.stop = None;
+        if self.peek.as_ref().is_some_and(|p| is_work_key(&p.key)) {
+            self.end_preview();
+            self.keys = Keys::Terminal;
+        }
         if let Some(sk) = self.ledger.view.clone() {
             self.select(&sk);
+        } else if self.active_index().is_none() {
+            self.keys = Keys::Tree;
         }
     }
 
     /// The head's controls that Tab stops at: the two tabs, and "+" on
     /// Schedules. The scope button, the count and the chevron take a click only.
     fn ledger_stops(&self) -> Vec<Stop> {
-        let mut out = vec![Stop::Tasks];
-        if self.ledger.has_schedules {
-            out.push(Stop::Schedules);
+        // The rail is one stop: its focused view, else the view on screen.
+        let strip = self
+            .ledger
+            .stop
+            .filter(|s| Tab::of_stop(*s).is_some())
+            .unwrap_or(self.ledger.tab.stop());
+        let mut out = vec![strip];
+        let target = self.ledger.work.target.as_ref();
+        if self.ledger.tab == Tab::Changes
+            && target.is_some_and(|w| self.changes_total(&w.root).is_some())
+        {
+            out.push(Stop::Review);
+        }
+        if self.ledger.tab.work() && target.is_some() {
+            out.push(Stop::Refresh);
         }
         if self.ledger.tab == Tab::Schedules {
             out.push(Stop::Add);
@@ -1903,8 +1965,12 @@ impl Workspace {
     fn ledger_tab(&mut self, back: bool) {
         let stops = self.ledger_stops();
         // The lit row is the last stop.
-        let n = stops.len()
-            + usize::from(self.ledger.editor.page().is_none() || !self.ledger_keys().is_empty());
+        let rows = if self.ledger.tab.work() {
+            !self.ledger.work.rows.borrow().is_empty()
+        } else {
+            self.ledger.editor.page().is_none() || !self.ledger_keys().is_empty()
+        };
+        let n = stops.len() + usize::from(rows);
         let at = match self.ledger.stop {
             Some(s) => stops.iter().position(|x| *x == s).unwrap_or(0),
             None if n == stops.len() => {
@@ -1926,6 +1992,9 @@ impl Workspace {
             self.input_tabbed = true;
         }
         if self.ledger.stop.is_none() {
+            if self.ledger.tab.work() {
+                return self.work_first();
+            }
             self.ledger.lit = self.ledger_lit();
             self.ledger_reveal();
         }
@@ -1943,18 +2012,25 @@ impl Workspace {
     /// A press on a control of the head.
     fn ledger_press(&mut self, stop: Stop, window: &mut Window, cx: &mut Context<Self>) {
         match stop {
-            Stop::Tasks | Stop::Schedules => {
+            Stop::Tasks | Stop::Schedules | Stop::Changes | Stop::Files => {
                 // A pointer press enters the same order as a keyboard press.
                 self.input_blur(window, cx);
                 self.keys = Keys::Ledger;
-                self.ledger.stop = Some(stop);
                 window.focus(&self.focus, cx);
-                let tab = if stop == Stop::Tasks {
-                    Tab::Tasks
-                } else {
-                    Tab::Schedules
-                };
-                self.set_tab(tab, cx);
+                if self.ledger.folded {
+                    self.toggle_ledger();
+                    self.keys = Keys::Ledger;
+                }
+                if let Some(tab) = Tab::of_stop(stop) {
+                    self.set_tab(tab, cx);
+                    self.settle_tab();
+                }
+                self.ledger.stop = Some(self.ledger.tab.stop());
+            }
+            Stop::Review | Stop::Refresh => {
+                self.input_blur(window, cx);
+                window.focus(&self.focus, cx);
+                self.work_press(stop, cx);
             }
             Stop::Scope => self.toggle_all_work(),
             Stop::Need => {
@@ -2027,6 +2103,41 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // On the rail, the arrows, Home and End move among the views. Enter
+        // and Space show the view.
+        if let Some(on) = self.ledger.stop.and_then(Tab::of_stop)
+            && !shift
+            && matches!(key, "up" | "down" | "home" | "end")
+        {
+            let tabs = self.rail_tabs();
+            if let Some(at) = tabs.iter().position(|t| *t == on).or(Some(0))
+                && !tabs.is_empty()
+            {
+                let n = tabs.len();
+                let to = match key {
+                    "up" => (at + n - 1) % n,
+                    "down" => (at + 1) % n,
+                    "home" => 0,
+                    _ => n - 1,
+                };
+                self.ledger.stop = Some(tabs[to].stop());
+            }
+            return true;
+        }
+        if self.ledger.tab.work() && key != "tab" {
+            if self.ledger.stop.is_some() && !shift && matches!(key, "enter" | "space") {
+                if let Some(stop) = self.ledger.stop {
+                    self.ledger_press(stop, window, cx);
+                }
+                return true;
+            }
+            if self.ledger.stop.is_some() && !shift && matches!(key, "up" | "down") {
+                self.ledger.stop = None;
+                self.work_first();
+                return true;
+            }
+            return self.work_key(key, shift, cx);
+        }
         match key {
             "menu" | "contextmenu" if self.ledger.tab == Tab::Schedules => {
                 self.series_menu_key(window)
@@ -2076,6 +2187,18 @@ impl Workspace {
         }
         if !self.ledger_shown() {
             return false;
+        }
+        if self.keys == Keys::Ledger && self.ledger.tab.work() {
+            match key {
+                "left" => self.ledger_leave(),
+                "right" => {}
+                "down" | "up" | "enter" => {
+                    self.ledger.stop = None;
+                    let _ = self.work_key(key, false, cx);
+                }
+                _ => return false,
+            }
+            return true;
         }
         if self.keys == Keys::Ledger {
             match key {

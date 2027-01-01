@@ -517,7 +517,7 @@ impl Workspace {
         let width = if self.mission.open {
             360.
         } else {
-            (self.ledger_width() - 32.).max(240.)
+            (self.ledger_panel_width() - 32.).max(240.)
         };
         let inline = Inline {
             lead: Some(self.face((owner != "grand").then_some(owner), 20.)),

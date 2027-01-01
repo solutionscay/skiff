@@ -268,7 +268,8 @@ impl Workspace {
         let Some(preview) = self.previews.borrow().get(&key).cloned() else {
             return;
         };
-        if self.local_only(i18n::tr("menu.files")) {
+        // A remote Host serves diff text. No remote path goes to a local tool.
+        if !matches!(preview, Preview::Diff { .. }) && self.local_only(i18n::tr("menu.files")) {
             return;
         }
         self.peek_gen += 1;
@@ -326,6 +327,9 @@ impl Workspace {
                     );
                 }
                 self.card("diff", &path, None);
+                if self.remote() {
+                    return self.remote_diff(wt, file, title, branch, cx);
+                }
                 let (dir, one) = (wt.clone(), file.clone());
                 self.bg(
                     cx,
@@ -439,7 +443,7 @@ impl Workspace {
             self.retire(tool);
         }
         if self.keys == Keys::Peek {
-            self.keys = Keys::Tree;
+            self.keys = self.keys_after_peek(&p.key);
         }
     }
 
@@ -452,11 +456,12 @@ impl Workspace {
         }
         p.closed = true;
         p.card = None;
+        let key = p.key.clone();
         if let Some(tool) = p.tool.take() {
             self.drop_tool(tool);
         }
         if self.keys == Keys::Peek {
-            self.keys = Keys::Tree;
+            self.keys = self.keys_after_peek(&key);
         }
     }
 
@@ -487,8 +492,9 @@ impl Workspace {
         if !stays {
             p.closed = true;
             p.card = None;
+            let key = p.key.clone();
             if self.keys == Keys::Peek {
-                self.keys = Keys::Tree;
+                self.keys = self.keys_after_peek(&key);
             }
         }
         if hold {
@@ -596,9 +602,16 @@ impl Workspace {
         match &mut self.peek {
             Some(p) if !p.closed => p.gen_id = mine,
             _ => {
+                // The row that owns the closed preview keeps the new one.
+                let key = self
+                    .peek
+                    .as_ref()
+                    .map(|p| p.key.clone())
+                    .or_else(|| self.current.clone())
+                    .unwrap_or_default();
                 self.end_preview();
                 self.peek = Some(Peek {
-                    key: self.current.clone().unwrap_or_default(),
+                    key,
                     gen_id: mine,
                     closed: false,
                     card: None,
@@ -656,8 +669,9 @@ impl Workspace {
         }
         p.closed = true;
         p.card = None;
+        let key = p.key.clone();
         if self.keys == Keys::Peek {
-            self.keys = Keys::Tree;
+            self.keys = self.keys_after_peek(&key);
         }
     }
 
@@ -967,12 +981,17 @@ impl Workspace {
     pub fn peek_key(&mut self, key: &str, k: &Keystroke, cx: &mut Context<Self>) -> bool {
         let m = k.modifiers;
         let plain = !m.control && !m.alt && !m.platform && !m.shift;
+        let p_work = self
+            .peek
+            .as_ref()
+            .is_some_and(|p| crate::ledger::is_work_key(&p.key));
         let Some(i) = self.shown_tool() else {
             // A card: Esc closes it, Enter runs its button, Space folds the row.
             match key {
                 "escape" if plain => self.close_preview(),
                 "enter" if plain => self.enter_preview(cx),
-                "space" if plain => self.fold_current(None, cx),
+                "space" if plain && p_work => self.work_fold(None, cx),
+                "space" if plain => self.fold_current(None),
                 _ => {}
             }
             return true;
@@ -1215,6 +1234,14 @@ impl Workspace {
                                 cx.notify();
                             })),
                     )
+                    .into_any_element(),
+            );
+        }
+        if let Some((title, dir, body)) = self.remote_diff_view(p.gen_id, cx) {
+            return Some(
+                frame()
+                    .child(self.peek_head("diff", &title, &dir, false, cx))
+                    .child(body)
                     .into_any_element(),
             );
         }

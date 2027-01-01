@@ -1,4 +1,4 @@
-//! The Changes section under a worktree: the files changed since the branch
+//! The Changes view of the Ledger panel: the files changed since the branch
 //! left the default branch, or the uncommitted files on the default branch.
 //! `workspace/changes.ts` of the desktop app.
 use crate::i18n;
@@ -9,16 +9,13 @@ use std::sync::Arc;
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
     ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement, Styled, div,
-    prelude::FluentBuilder, px, relative, rgb, svg,
+    prelude::FluentBuilder, px, relative, rgb,
 };
 use skiff_client::host::HostConnection;
-use skiff_core::{
-    git::{Change, Changes},
-    project::{Project, ProjectKind, Worktree},
-};
+use skiff_core::git::{Change, Changes};
 
 use crate::{
-    Keys, Workspace, icons,
+    Workspace,
     peek::Preview,
     theme::mix,
     ui::{Act, Entry, Item, item},
@@ -26,12 +23,7 @@ use crate::{
 
 const ROW: f32 = 26.;
 
-/// `showsChanges`: Changes show by default. A plain folder never reads git.
-pub fn shows_changes(p: &Project) -> bool {
-    p.kind != ProjectKind::Folder && p.changes != Some(false)
-}
-
-/// The key of a worktree's Changes row, and of one changed file's row.
+/// The key of a worktree's whole diff, and of one changed file's row.
 pub fn head_key(wt: &Path) -> String {
     format!("changes:{}", wt.display())
 }
@@ -213,169 +205,70 @@ impl Workspace {
         stale.extend(self.changes_asked.get_mut().iter().cloned());
     }
 
-    /// Opens or closes a worktree's Changes section. Closed at first.
-    pub fn changes_toggle(&mut self, key: &str, open: Option<bool>) {
-        let now = self.changes_open.contains(key);
-        if open.unwrap_or(!now) {
-            self.changes_open.insert(key.to_owned());
-        } else {
-            self.changes_open.remove(key);
-        }
-        if self.remote() {
-            return;
-        }
-        let mut list: Vec<&str> = self.changes_open.iter().map(String::as_str).collect();
-        list.sort_unstable();
-        crate::store::set("changes_open", Some(&list.join("\n")));
-    }
-
-    /// The section's rows, or none when the worktree has no changes.
-    pub fn changes_rows(
+    /// The rows of the Changes view for worktree `wt`. `None`: not read yet.
+    pub fn changes_view_rows(
         &self,
-        p: &Project,
-        w: &Worktree,
-        indent: f32,
+        wt: &Path,
+        branch: &str,
         cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        if !shows_changes(p) {
-            return Vec::new();
-        }
-        let Some(list) = self.changes_of(&w.path, cx) else {
-            return Vec::new();
-        };
-        if list.files.is_empty() {
-            return Vec::new();
-        }
-        let t = self.tokens;
-        let key = head_key(&w.path);
-        let open = self.changes_open.contains(&key);
-        let current = self.current.as_deref() == Some(key.as_str());
-        self.note_row(&key);
-        self.foldable.borrow_mut().insert(key.clone());
+    ) -> Option<Vec<AnyElement>> {
+        let list = self.changes_of(wt, cx)?;
+        // Review all changes runs the whole diff from the head of the view.
         self.previews.borrow_mut().insert(
-            key.clone(),
+            head_key(wt),
             Preview::Diff {
-                wt: w.path.clone(),
-                branch: crate::project::branch_name(w),
+                wt: wt.to_owned(),
+                branch: branch.to_owned(),
                 base: list.base.clone(),
                 file: None,
                 wait: true,
             },
         );
-        let ringed = self.ringed(&key);
-        let label = match &list.base {
-            Some(base) => i18n::arg("changes.since", "base", &base),
-            None => i18n::tr("menu.changes").to_owned(),
-        };
-        let pad = (indent - 16.).max(8.);
-        let (k, wt, name) = (key.clone(), w.path.clone(), p.name.clone());
-        let mut rows = vec![
-            div()
-                .id(SharedString::from(key.clone()))
-                .map(|d| self.row_a11y(d, &key, label.clone(), Some(open)))
-                .h(px(ROW))
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .pl(px(pad))
-                .pr(px(12.))
-                .cursor_pointer()
-                .text_size(px(12.))
-                .text_color(rgb(t.text_dim))
-                .when(current, |d| {
-                    d.bg(t.row_sel())
-                        .border_l_2()
-                        .border_color(rgb(t.sel_bar))
-                        .pl(px(pad - 2.))
+        let counts = suffix_counts(&list.files);
+        Some(
+            list.files
+                .iter()
+                .map(|c| {
+                    let suffix = change_suffix(&c.path, &counts);
+                    self.change_row(wt, branch, c, list.base.clone(), suffix, cx)
                 })
-                .when(ringed, |d| d.border_t_1().border_b_1())
-                .when(!current, |d| d.hover(|s| s.bg(t.hover())))
-                .child(
-                    svg()
-                        .path(icons::path("chevron"))
-                        .size(px(14.))
-                        .flex_none()
-                        .text_color(rgb(t.text_dim))
-                        .when(!open, |s| {
-                            s.with_transformation(gpui::Transformation::rotate(gpui::radians(
-                                -std::f32::consts::FRAC_PI_2,
-                            )))
-                        }),
-                )
-                .child(
-                    svg()
-                        .path(icons::path("changes"))
-                        .size(px(14.))
-                        .flex_none()
-                        .text_color(rgb(t.text_dim)),
-                )
-                .child(div().flex_1().min_w_0().truncate().child(label))
-                // Open, the rows show how many.
-                .when(!open, |d| {
-                    d.child(
-                        div()
-                            .flex_none()
-                            .font_family("JetBrains Mono")
-                            .text_color(rgb(t.text_3))
-                            .child(list.files.len().to_string()),
-                    )
-                })
-                .on_mouse_down(MouseButton::Right, {
-                    let (menu_project, row) = (name.clone(), k.clone());
-                    let wt = wt.clone();
-                    cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                        this.select_file_row(&menu_project, &row);
-                        this.changes_menu(&wt, e.position);
-                        cx.notify();
-                    })
-                })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.tree_selection = Default::default();
-                    this.selected_project = Some(name.clone());
-                    this.current = Some(k.clone());
-                    this.keys = Keys::Tree;
-                    this.changes_toggle(&k, None);
-                    cx.notify();
-                }))
-                .into_any_element(),
-        ];
-        if open {
-            let counts = suffix_counts(&list.files);
-            for c in &list.files {
-                let suffix = change_suffix(&c.path, &counts);
-                rows.push(self.change_row(p, w, c, list.base.clone(), indent, suffix, cx));
-            }
-        }
-        rows
+                .collect(),
+        )
+    }
+
+    /// The added and removed lines of every change in the worktree.
+    pub fn changes_total(&self, wt: &Path) -> Option<(u32, u32)> {
+        let c = self.changes.get(wt).filter(|c| !c.files.is_empty())?;
+        Some(c.files.iter().fold((0, 0), |(add, del), f| {
+            (add + f.added.unwrap_or(0), del + f.removed.unwrap_or(0))
+        }))
     }
 
     fn change_row(
         &self,
-        p: &Project,
-        w: &Worktree,
+        wt: &Path,
+        branch: &str,
         c: &Change,
         base: Option<String>,
-        indent: f32,
         suffix: String,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.tokens;
-        let key = file_key(&w.path, &c.path);
-        let current = self.current.as_deref() == Some(key.as_str());
-        self.note_row(&key);
-        // The row's diff shows while it is current.
+        let key = file_key(wt, &c.path);
+        let current = self.work_lit(&key);
+        self.ledger.work.rows.borrow_mut().push(key.clone());
+        // The row's diff shows while it is lit.
         self.previews.borrow_mut().insert(
             key.clone(),
             Preview::Diff {
-                wt: w.path.clone(),
-                branch: crate::project::branch_name(w),
+                wt: wt.to_owned(),
+                branch: branch.to_owned(),
                 base,
                 file: Some(c.path.clone()),
                 wait: false,
             },
         );
-        let ringed = self.ringed(&key);
+        let ringed = self.work_ringed(&key);
         let (dir, name) = c.path.rsplit_once('/').unwrap_or(("", &c.path));
         // A colored letter is an uncommitted edit. A committed change settles to grey.
         let letter = if c.committed {
@@ -410,9 +303,9 @@ impl Workspace {
                     )
                 }),
         };
-        let pad = indent + 6.;
-        let path = w.path.join(&c.path);
-        let (k, project, menu_name) = (key.clone(), p.name.clone(), name.to_owned());
+        let pad = 16.;
+        let path = wt.join(&c.path);
+        let (k, menu_name) = (key.clone(), name.to_owned());
         let gone = c.status == 'D';
         let (menu_key, open_path) = (key.clone(), path.clone());
         let group = SharedString::from(key);
@@ -490,7 +383,7 @@ impl Workspace {
         div()
             .id(group.clone())
             .group(group)
-            .map(|d| self.row_a11y(d, &menu_key, c.path.clone(), None))
+            .map(|d| self.work_a11y(d, &menu_key, c.path.clone(), None))
             .h(px(ROW))
             .flex_none()
             .flex()
@@ -520,21 +413,18 @@ impl Workspace {
             .child(content)
             .child(counts)
             .on_mouse_down(MouseButton::Right, {
-                let (menu_project, row) = (project.clone(), k.clone());
+                let row = k.clone();
                 let path = path.clone();
-                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                    this.select_file_row(&menu_project, &row);
+                cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                    this.work_pick(&row, window, cx);
                     this.change_menu(&menu_name, &menu_key, &path, gone, e.position);
                     cx.notify();
                 })
             })
-            .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
-                this.tree_selection = Default::default();
-                this.selected_project = Some(project.clone());
-                this.current = Some(k.clone());
-                this.keys = Keys::Tree;
+            .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
+                this.work_pick(&k, window, cx);
                 // A double-click opens the file itself.
-                if !gone && e.click_count() >= 2 {
+                if !gone && e.click_count() >= 2 && !this.remote() {
                     this.open_path(open_path.clone(), cx);
                 }
                 cx.notify();
@@ -542,27 +432,8 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// A right-click on a Changes row.
-    fn changes_menu(&mut self, wt: &Path, at: Point<Pixels>) {
-        let entries = vec![
-            Entry::Item(item(
-                "code-git-branch",
-                i18n::tr("menu.reviewChanges"),
-                None,
-                Act::ReviewChanges(wt.to_owned()),
-            )),
-            Entry::Item(item(
-                "schedule-refresh-cw",
-                i18n::tr("menu.refresh"),
-                None,
-                Act::RefreshChanges(wt.to_owned()),
-            )),
-        ];
-        self.open_ctx(i18n::tr("menu.changes").into(), entries, at, self.project_color(None));
-    }
-
     /// A right-click on a changed file's row.
-    fn change_menu(&mut self, name: &str, key: &str, path: &Path, gone: bool, at: Point<Pixels>) {
+    pub(crate) fn change_menu(&mut self, name: &str, key: &str, path: &Path, gone: bool, at: Point<Pixels>) {
         let mut entries = vec![Entry::Item(Item {
             hint: "Enter".into(),
             ..item(
@@ -572,7 +443,8 @@ impl Workspace {
                 Act::ShowDiff(key.to_owned()),
             )
         })];
-        if !gone {
+        // A remote path never goes to a local tool.
+        if !gone && !self.remote() {
             entries.push(Entry::Item(Item {
                 hint: "Shift+Enter".into(),
                 ..item(
@@ -596,19 +468,5 @@ impl Workspace {
             Act::CopyPath(path.to_owned()),
         )));
         self.open_ctx(name.to_owned(), entries, at, self.project_color(None));
-    }
-
-    /// Sidebar › Changes: the project's rows show its changes, or not.
-    pub fn toggle_changes(&mut self, name: &str, cx: &mut Context<Self>) {
-        let Some(p) = self.projects.iter().find(|p| p.name == name) else {
-            return;
-        };
-        if p.kind == ProjectKind::Folder {
-            return;
-        }
-        let (name, on) = (name.to_owned(), !shows_changes(p));
-        self.project_edit(cx, move || {
-            skiff_core::config::set_project_changes(&name, on)
-        });
     }
 }

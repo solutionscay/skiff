@@ -410,15 +410,7 @@ impl Workspace {
             peek_grid: (120, 40),
             peek_owner: peek::owner_id(),
             orphans,
-            files_open: store::lines("files_open")
-                .unwrap_or_default()
-                .into_iter()
-                .collect(),
             folders_open: store::lines("folders_open")
-                .unwrap_or_default()
-                .into_iter()
-                .collect(),
-            changes_open: store::lines("changes_open")
                 .unwrap_or_default()
                 .into_iter()
                 .collect(),

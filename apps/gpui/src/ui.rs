@@ -110,12 +110,9 @@ pub enum Act {
     /// File › Open closed project: the closed projects, and one opened again.
     ClosedMenu,
     OpenClosed(String),
-    /// Read a worktree's changes again, and show a project's changes or not.
+    /// Read a worktree's changes again, and a folder of the Files view.
     RefreshChanges(PathBuf),
-    ToggleChanges(String),
-    /// Read a folder of the Files section again, and show a project's files or not.
     RefreshFolder(PathBuf),
-    ToggleFiles(String),
     /// Select the file in the file manager, and open it as Open with says.
     RevealFile(PathBuf),
     OpenFile(PathBuf),

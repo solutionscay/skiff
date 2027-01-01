@@ -247,15 +247,15 @@ impl Workspace {
             (i18n::tr("section.project"), i18n::tr("key.project-folder").into(), label_of("project-folder")),
             (i18n::tr("section.project"), i18n::tr("key.project-copy-path").into(), label_of("project-copy-path")),
             (i18n::tr("section.project"), i18n::tr("key.project-color").into(), label_of("project-color")),
-            (i18n::tr("section.project"), i18n::tr("key.project-changes").into(), label_of("project-changes")),
-            (i18n::tr("section.project"), i18n::tr("key.project-files").into(), label_of("project-files")),
+            (i18n::tr("section.project"), i18n::tr("gpui.keyChanges").into(), label_of("project-changes")),
+            (i18n::tr("section.project"), i18n::tr("gpui.keyFiles").into(), label_of("project-files")),
             (i18n::tr("section.view"), i18n::tr("key.palette").into(), label_of("palette")),
             (i18n::tr("section.view"), i18n::tr("key.split-right").into(), label_of("split-right")),
             (i18n::tr("section.view"), i18n::tr("key.split-down").into(), label_of("split-down")),
             (i18n::tr("section.view"), i18n::tr("key.close-pane").into(), label_of("close-pane")),
             (i18n::tr("section.view"), i18n::tr("key.next-waiting").into(), label_of("next-waiting")),
             (i18n::tr("section.view"), i18n::arg("key.skiff-agent", "skiff-agent", &name), label_of("skiff-agent")),
-            (i18n::tr("section.view"), i18n::arg("key.ledger", "skiff-agent", &name), label_of("ledger")),
+            (i18n::tr("section.view"), i18n::tr("gpui.keyLedger").into(), label_of("ledger")),
             (i18n::tr("section.view"), i18n::tr("key.child-next").into(), label_of("child-next")),
             (i18n::tr("section.view"), i18n::tr("key.child-prev").into(), label_of("child-prev")),
             (i18n::tr("section.view"), i18n::arg("key.sidebar-view", "skiff-agent", &name), label_of("sidebar-view")),
@@ -652,6 +652,10 @@ impl Workspace {
 
     /// The row menu of the highlighted row, as the Menu key and Ctrl+Shift+M open it.
     pub fn row_menu_key(&mut self) {
+        // The lit row of the panel's Changes or Files view.
+        if self.work_menu_key() {
+            return;
+        }
         let Some(row) = self.current.clone() else {
             return;
         };

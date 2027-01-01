@@ -1751,7 +1751,7 @@ impl Workspace {
                     .map(|d| self.schedule_pointer(d, stop, cx))
                     .map(|d| self.schedule_keys(d, cx))
             })
-            .when(!self.mission.open && self.ledger_width() < 310., |d| {
+            .when(!self.mission.open && self.ledger_panel_width() < 310., |d| {
                 d.px(px(6.))
             })
             .when(lit, |d| d.border_1().border_color(rgb(self.tokens.text_3)))
@@ -2026,7 +2026,7 @@ impl Workspace {
             .rounded(px(6.))
             .text_size(px(12.))
             .text_color(rgb(self.tokens.text_3))
-            .child(if self.ledger_width() < 310. {
+            .child(if self.ledger_panel_width() < 310. {
                 i18n::local("‹ Back", "‹ Atrás", "‹ 返回").to_owned()
             } else {
                 format!("‹   {}", tr("ledger.tabSchedules"))

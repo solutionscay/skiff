@@ -501,6 +501,23 @@ impl Workspace {
                 Act::Key("ledger"),
                 self.ledger_shown(),
             ),
+            // The panel's Changes and Files views of the selected pane's worktree.
+            cmd(
+                "View",
+                "menu.changes",
+                "Changes",
+                Some("project-changes"),
+                Act::Key("g"),
+                self.ledger_shown() && self.tab_ok(crate::ledger::Tab::Changes),
+            ),
+            cmd(
+                "View",
+                "menu.files",
+                "Files",
+                Some("project-files"),
+                Act::Key("h"),
+                self.ledger_shown() && self.tab_ok(crate::ledger::Tab::Files),
+            ),
             cmd(
                 "View",
                 "cmd.childNext",

@@ -1,13 +1,15 @@
-//! The Ledger panel as `styles/ledger.css` draws it: a 40px head with the
-//! Tasks | Schedules tabs, the count of the tasks that need the person and
-//! the fold chevron, then one 28px line for each row. Folded, it is a 28px
-//! rail with the chevron and the amber count.
+//! The Ledger panel: a 28px rail at the right edge with the fold chevron,
+//! the views (Tasks, Schedules, Changes, Files) as vertical tabs and the
+//! amber count. Open, the view shows at the left of the rail: a 40px head
+//! with the view's word and controls, then its rows. Folded, only the rail
+//! shows. A window too narrow for the open panel lets it cover the panes.
 use crate::i18n;
 use std::collections::HashSet;
 use gpui::{
     Animation, AnimationExt, AnyElement, Context, Div, FontWeight, InteractiveElement, IntoElement,
     MouseButton, ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled,
     Transformation,
+    Axis,
     base::{Button, Tab as KitTab, Tabs},
     div, phi,
     prelude::FluentBuilder,
@@ -96,10 +98,11 @@ impl Workspace {
         self.tip(button, tip)
     }
 
-    /// The folded panel: a chevron that opens it, and the amber count under it.
+    /// The rail: the chevron that folds or opens the panel, the views, and
+    /// the amber count of the tasks that need the person.
     fn ledger_rail(&self, need: usize, cx: &Context<Self>) -> AnyElement {
         let t = self.tokens;
-        let words = i18n::tn("ledger.tasksNeedYou", need as usize, &[]);
+        let words = i18n::tn("ledger.tasksNeedYou", need, &[]);
         let count = Button::new("lg-rail-need")
             .focusable(false)
             .accessibility_label(words.clone())
@@ -122,8 +125,23 @@ impl Workspace {
                 this.ledger_press(Stop::Need, window, cx);
                 cx.notify();
             }));
+        let tabs = self.rail_tabs();
+        let n = tabs.len();
+        let strip = Tabs::new("lg-tabs")
+            .axis(Axis::Vertical)
+            .tab_stop(false)
+            .w_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .pt(px(4.))
+            .children(
+                tabs.into_iter()
+                    .enumerate()
+                    .map(|(i, tab)| self.ledger_tab_el(tab, i + 1, n, cx)),
+            );
         div()
-            .id("ledger")
+            .id("ledger-rail")
             .w(px(RAIL))
             .h_full()
             .flex_none()
@@ -131,8 +149,6 @@ impl Workspace {
             .flex_col()
             .items_center()
             .bg(rgb(t.item))
-            .border_l_1()
-            .border_color(rgb(t.rule_strong))
             .child(
                 div()
                     .w_full()
@@ -140,51 +156,48 @@ impl Workspace {
                     .border_color(rgb(t.rule))
                     .child(self.fold_button(cx)),
             )
+            .child(strip)
             .when(need > 0, |d| d.child(self.tip(count, words)))
             .into_any_element()
     }
 
-    /// One tab of the head: its icon, its word and its count.
-    fn ledger_tab_el(&self, tab: Tab, count: usize, cx: &Context<Self>) -> KitTab {
+    /// One view on the rail: its 16px icon. Its word is the tab's name and tooltip.
+    fn ledger_tab_el(&self, tab: Tab, at: usize, of: usize, cx: &Context<Self>) -> AnyElement {
         let t = self.tokens;
-        let (id, icon, word, stop) = match tab {
-            Tab::Tasks => ("lg-tab-tasks", "tab-tasks", i18n::tr("ledger.tabTasks"), Stop::Tasks),
-            Tab::Schedules => (
-                "lg-tab-schedules",
-                "tab-schedules",
-                i18n::tr("ledger.tabSchedules"),
-                Stop::Schedules,
-            ),
+        let (id, icon, key) = match tab {
+            Tab::Tasks => ("lg-tab-tasks", "tab-tasks", None),
+            Tab::Schedules => ("lg-tab-schedules", "tab-schedules", None),
+            Tab::Changes => ("lg-tab-changes", "changes", Some("project-changes")),
+            Tab::Files => ("lg-tab-files", "files", Some("project-files")),
         };
-        let on = self.ledger.tab == tab;
+        let word = tab.word();
+        let on = self.ledger.tab == tab && !self.ledger_railed();
         let fill = rgba_of(t.text, if on { 0.14 } else { 0.06 });
-        KitTab::new(id)
+        let stop = tab.stop();
+        let tip = match key.map(crate::keys::label_of).filter(|k| !k.is_empty()) {
+            Some(k) => format!("{word} ({k})"),
+            None => word.to_owned(),
+        };
+        let el = KitTab::new(id)
             .selected(on)
+            .accessibility_label(word)
+            .set_position(at, of)
             .group(id)
-            .h_full()
-            .flex_initial()
-            .min_w_0()
-            .overflow_hidden()
-            .px(px(2.))
-            .line_height(phi())
+            .w(px(RAIL))
+            .h(px(32.))
+            .flex_none()
             .cursor_pointer()
             .child(
                 div()
-                    .h(px(28.))
-                    .min_w_0()
-                    .overflow_hidden()
-                    .px(px(4.))
+                    .size(px(24.))
                     .flex()
                     .items_center()
-                    .gap(px(4.))
+                    .justify_center()
                     .rounded(px(theme::CONTROL_RADIUS))
-                    .text_size(px(13.))
-                    .text_color(rgb(if on { t.text } else { t.text_3 }))
-                    .when(on, |d| d.bg(fill).font_weight(FontWeight::SEMIBOLD))
-                    .when(!on, |d| {
-                        d.group_hover(id, |s| s.bg(fill).text_color(rgb(t.text)))
-                    })
-                    .when(self.stop_on(stop), |d| {
+                    .when(on, |d| d.bg(fill))
+                    .when(!on, |d| d.group_hover(id, |s| s.bg(fill)))
+                    // The ring shows after keyboard use only.
+                    .when(self.kbd && self.stop_on(stop), |d| {
                         d.border_1().border_color(rgb(t.text_3))
                     })
                     .child(
@@ -193,45 +206,52 @@ impl Workspace {
                             .size(px(16.))
                             .flex_none()
                             .text_color(rgb(if on { t.text } else { t.text_3 })),
-                    )
-                    .child(div().min_w_0().truncate().child(word))
-                    .child(
-                        div()
-                            .flex_none()
-                            .font_family("JetBrains Mono")
-                            .font_weight(FontWeight::NORMAL)
-                            .text_size(px(11.))
-                            .text_color(rgb(t.text_dim))
-                            .child(count.to_string()),
                     ),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
+                this.kbd = false;
                 this.ledger_press(stop, window, cx);
                 cx.notify();
-            }))
+            }));
+        self.tip(el, tip).into_any_element()
     }
 
-    /// The head: the tabs, the scope button, the count that needs the
-    /// person, "+" on Schedules, and the fold chevron.
+    /// The head: the view's word and count, the scope button, the count
+    /// that needs the person, and "+" on Schedules.
     fn ledger_head(&self, view: &Projection, cx: &Context<Self>) -> AnyElement {
         let t = self.tokens;
         let schedules = self.ledger.tab == Tab::Schedules;
         let need = view.need;
-        // Start at the tabs' natural widths. The scope takes the remaining
-        // space down to one ellipsis, then the tab labels can shrink.
-        let tabs = Tabs::new("lg-tabs")
-            .tab_stop(false)
+        let count = if schedules {
+            self.shown_schedules().len()
+        } else {
+            view.units
+        };
+        // The scope takes the remaining space down to one ellipsis.
+        let title = div()
             .flex_initial()
-            .when(self.workspace.is_none(), |tabs| tabs.flex_auto())
+            .when(self.workspace.is_none(), |d| d.flex_auto())
             .min_w_0()
             .overflow_hidden()
-            .h_full()
             .flex()
-            .ml(px(-6.))
-            .child(self.ledger_tab_el(Tab::Tasks, view.units, cx))
-            .when(self.ledger.has_schedules, |tabs| {
-                tabs.child(self.ledger_tab_el(Tab::Schedules, self.shown_schedules().len(), cx))
-            });
+            .items_center()
+            .gap(px(6.))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(t.text))
+                    .child(self.ledger.tab.word()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .font_family("JetBrains Mono")
+                    .text_size(px(11.))
+                    .text_color(rgb(t.text_dim))
+                    .child(count.to_string()),
+            );
         let mut head = div()
             .h(px(40.))
             .flex_none()
@@ -239,8 +259,9 @@ impl Workspace {
             .items_center()
             .gap(px(4.))
             .pl(px(16.))
+            .pr(px(6.))
             .text_size(px(13.))
-            .child(tabs);
+            .child(title);
         // The workspace's work, or All work. A click switches.
         if let Some(d) = &self.workspace {
             let name = crate::workspace::name_of(&d.path);
@@ -334,7 +355,7 @@ impl Workspace {
                 },
             )));
         }
-        head.child(self.fold_button(cx)).into_any_element()
+        head.into_any_element()
     }
 
     /// The mark column: a state's icon, a Skipper's face or a project's
@@ -962,7 +983,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn ledger_note(&self, text: &str) -> AnyElement {
+    pub(super) fn ledger_note(&self, text: &str) -> AnyElement {
         div()
             .id(SharedString::from(format!("lg-note:{text}")))
             .role(gpui::Role::Label)
@@ -976,17 +997,103 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The panel at the right of the Skipper's pane, or its rail. `None`
-    /// while no Skipper's view is on screen.
-    pub fn ledger_panel(&self, window: &gpui::Window, cx: &Context<Self>) -> Option<AnyElement> {
+    /// The panel at the right of the panes, or its rail. `None` while no
+    /// view can show.
+    pub fn ledger_panel(&self, window: &gpui::Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.ledger_shown() {
             return None;
         }
         let t = self.tokens;
-        let view = self.ledger_view_of(self.ledger_filter().as_deref());
+        let need = if self.tab_ok(Tab::Tasks) {
+            self.ledger_view_of(self.ledger_filter().as_deref()).need
+        } else {
+            0
+        };
+        let rail = self.ledger_rail(need, cx);
         if self.ledger_railed() {
-            return Some(self.ledger_rail(view.need, cx));
+            return Some(
+                div()
+                    .id("ledger")
+                    .h_full()
+                    .flex_none()
+                    .border_l_1()
+                    .border_color(rgb(t.rule_strong))
+                    .child(rail)
+                    .into_any_element(),
+            );
         }
+        let content = if self.ledger.tab.work() {
+            div()
+                .id("lg-content")
+                .flex()
+                .flex_col()
+                .child(self.work_head(cx))
+                .child(self.work_list(cx))
+        } else {
+            self.ledger_tasks(window, cx)
+        };
+        // The keys are in the Ledger: it takes the 2px line along its top edge.
+        let pc = self.project_color(
+            self.current_project_of_view()
+                .and_then(|name| self.projects.iter().find(|p| p.name == name)),
+        );
+        let content = content
+            .h_full()
+            .relative()
+            .overflow_hidden()
+            .bg(rgb(t.item))
+            .border_l_1()
+            .border_r_1()
+            .border_color(rgb(t.rule_strong))
+            .when(self.keys == Keys::Ledger, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w_full()
+                        .h(px(2.))
+                        .bg(rgb(pc)),
+                )
+            });
+        let width = self.ledger_panel_width() - RAIL;
+        if self.ledger_over() {
+            // It covers the right of the panes, beside the rail.
+            return Some(
+                div()
+                    .id("ledger")
+                    .relative()
+                    .h_full()
+                    .flex_none()
+                    .child(rail)
+                    .child(
+                        content
+                            .absolute()
+                            .top_0()
+                            .right(px(RAIL))
+                            .w(px(width))
+                            .occlude()
+                            .shadow_lg(),
+                    )
+                    .into_any_element(),
+            );
+        }
+        Some(
+            div()
+                .id("ledger")
+                .h_full()
+                .flex_none()
+                .flex()
+                .child(content.w(px(width)).flex_none())
+                .child(rail)
+                .into_any_element(),
+        )
+    }
+
+    /// Tasks and Schedules: the head and the rows.
+    fn ledger_tasks(&self, window: &gpui::Window, cx: &Context<Self>) -> Stateful<Div> {
+        let t = self.tokens;
+        let view = self.ledger_view_of(self.ledger_filter().as_deref());
         let child = self.split_pair().map(|(_, child)| child);
         // Each row with its key, and where its top is in the list.
         let mut tops: Vec<(String, f32)> = Vec::new();
@@ -1114,10 +1221,7 @@ impl Workspace {
         let footer = (self.ledger.tab == Tab::Schedules)
             .then(|| self.ledger_schedule_footer(cx))
             .flatten();
-        let list_label = match self.ledger.tab {
-            Tab::Tasks => i18n::tr("ledger.tabTasks"),
-            Tab::Schedules => i18n::tr("ledger.tabSchedules"),
-        };
+        let list_label = self.ledger.tab.word();
         // Rows slide to their new place. A new row fades in, and a row that
         // left fades out where it stood.
         let mut motion = self.ledger.motion.borrow_mut();
@@ -1180,24 +1284,10 @@ impl Workspace {
             }
         }
         drop(motion);
-        // The keys are in the Ledger: it takes the 2px line along its top edge.
-        let pc = self.project_color(
-            self.current_project_of_view()
-                .and_then(|name| self.projects.iter().find(|p| p.name == name)),
-        );
-        Some(
-            div()
-                .id("ledger")
-                .w(px(self.ledger_width()))
-                .h_full()
-                .flex_none()
+        div()
+                .id("lg-content")
                 .flex()
                 .flex_col()
-                .relative()
-                .overflow_hidden()
-                .bg(rgb(t.item))
-                .border_l_1()
-                .border_color(rgb(t.rule_strong))
                 .child(self.ledger_head(&view, cx))
                 .children(bar)
                 .child(
@@ -1230,19 +1320,6 @@ impl Workspace {
                         .child(self.overlay_scrollbar(&self.ledger.scroll)),
                 )
                 .children(footer)
-                .when(self.keys == Keys::Ledger, |d| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .w_full()
-                            .h(px(2.))
-                            .bg(rgb(pc)),
-                    )
-                })
-                .into_any_element(),
-        )
     }
 
     /// What the Skipper split adds to the head of the Skipper's pane: the

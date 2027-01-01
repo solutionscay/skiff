@@ -235,16 +235,6 @@ impl Workspace {
                 Act::ProjectSub(name.clone(), "appearance"),
             )
         }));
-        // What the project's row shows in the side panel. A check marks what shows.
-        entries.push(Entry::Item(Item {
-            disabled: locked,
-            ..item(
-                "layouts-panel-left",
-                i18n::tr("menu.sidebar"),
-                None,
-                Act::ProjectSub(name.clone(), "sidebar"),
-            )
-        }));
         entries.push(Entry::Sep);
         // Where the project sits: its fleet.
         entries.push(Entry::Item(Item {
@@ -326,23 +316,6 @@ impl Workspace {
                         )
                     }),
                 ],
-            ),
-            "sidebar" => (
-                i18n::tr("menu.sidebar"),
-                // A plain folder has no git: no Changes.
-                (p.kind != ProjectKind::Folder)
-                    .then(|| {
-                        Entry::Item(Item {
-                            icon: crate::changes::shows_changes(&p).then_some("indicators-check"),
-                            ..item("", i18n::tr("menu.changes"), Some("g"), Act::ToggleChanges(name.clone()))
-                        })
-                    })
-                    .into_iter()
-                    .chain([Entry::Item(Item {
-                        icon: p.files.then_some("indicators-check"),
-                        ..item("", i18n::tr("menu.files"), Some("h"), Act::ToggleFiles(name.clone()))
-                    })])
-                    .collect(),
             ),
             "group" => (
                 i18n::tr("select.newGroup"),
@@ -540,22 +513,6 @@ impl Workspace {
                 Act::GroupSub(p.name.clone(), w.path.clone()),
             )
         }));
-        if crate::changes::shows_changes(&p)
-            && self
-                .changes
-                .get(&w.path)
-                .is_some_and(|c| !c.files.is_empty())
-        {
-            entries.push(Entry::Item(Item {
-                disabled: self.remote(),
-                ..item(
-                    "code-git-branch",
-                    i18n::tr("menu.reviewChanges"),
-                    None,
-                    Act::ReviewChanges(w.path.clone()),
-                )
-            }));
-        }
         entries.push(Entry::Item(item(
             "documents-folder-open",
             i18n::tr("menu.showInFileManager"),
@@ -637,39 +594,12 @@ impl Workspace {
                     self.refresh_folder(&root, &dir, cx);
                 }
             }
-            Act::ToggleFiles(name) => self.toggle_files(&name, cx),
             Act::ShowDiff(key) => {
-                self.current = Some(key.clone());
-                self.peek_row = Some(key.clone());
-                self.keys = Keys::Tree;
+                self.keys = Keys::Ledger;
+                self.ledger.work.lit = Some(key.clone());
                 self.start_preview(Some(key), true, true, cx);
             }
-            Act::ReviewChanges(wt) => {
-                // The row must be in the list to be current.
-                self.folds.remove(&wt.display().to_string());
-                let key = crate::changes::head_key(&wt);
-                self.current = Some(key.clone());
-                self.peek_row = Some(key.clone());
-                self.keys = Keys::Tree;
-                // The rows draw first, so the row's preview is known.
-                self.previews.borrow_mut().insert(
-                    key.clone(),
-                    crate::peek::Preview::Diff {
-                        branch: self
-                            .projects
-                            .iter()
-                            .flat_map(|p| &p.worktrees)
-                            .find(|w| w.path == wt)
-                            .map(branch_name)
-                            .unwrap_or_default(),
-                        base: self.changes.get(&wt).and_then(|c| c.base.clone()),
-                        wt,
-                        file: None,
-                        wait: true,
-                    },
-                );
-                self.start_preview(Some(key), true, true, cx);
-            }
+            Act::ReviewChanges(wt) => self.review_changes(wt, cx),
             Act::CopyPath(path) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
             }
@@ -730,7 +660,6 @@ impl Workspace {
             Act::RefreshChanges(wt) => {
                 self.changes_stale.borrow_mut().insert(wt);
             }
-            Act::ToggleChanges(name) => self.toggle_changes(&name, cx),
             Act::GroupSub(name, wt) => {
                 let entries: Vec<Entry> = presets()
                     .into_iter()

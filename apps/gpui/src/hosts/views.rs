@@ -23,13 +23,11 @@ macro_rules! host_fields {
                 active: Option<String> = Default::default(),
                 /// The current tree row: `project:<name>`, a worktree path, or `session:<id>`.
                 current: Option<String> = Default::default(),
-                changes_open: HashSet<String> = Default::default(),
                 /// The sessions of the peek: commands with no row and no pane.
                 tools: Vec<Screen> = Default::default(),
                 /// File tools of this client's last run that still run, by request: the
                 /// session and the program. Their row shows them again.
                 orphans: HashMap<String, (String, String)> = Default::default(),
-                files_open: HashSet<String> = Default::default(),
                 folders_open: HashSet<String> = Default::default(),
                 /// Fleets that hide their projects.
                 fleets_hidden: HashSet<String> = Default::default(),

@@ -369,6 +369,21 @@ fn gpui_message(key: &str) -> Option<&'static str> {
             "No hay agentes activos. Activa uno en Ajustes › Agentes.",
             "没有已启用的代理。请在设置 › 代理中启用一个。",
         ),
+        "gpui.keyChanges" => local(
+            "Show Changes of the selected pane's worktree",
+            "Mostrar Cambios del worktree del panel seleccionado",
+            "显示所选窗格的 worktree 的更改",
+        ),
+        "gpui.keyFiles" => local(
+            "Show Files of the selected pane's worktree",
+            "Mostrar Archivos del worktree del panel seleccionado",
+            "显示所选窗格的 worktree 的文件",
+        ),
+        "gpui.keyLedger" => local(
+            "Fold or open the Ledger panel at the right of the panes. Maximize hides it. In mission control, fold or open the panel under the canvas",
+            "Plegar o abrir el panel Ledger a la derecha de los paneles. Maximizar lo oculta. En el control de misión, pliega o abre el panel bajo el lienzo",
+            "折叠或打开窗格右侧的 Ledger 面板。最大化时隐藏。在任务控制中，折叠或打开画布下方的面板",
+        ),
         "gpui.filesUnavailable" => local(
             "Files are unavailable.",
             "Los archivos no están disponibles.",

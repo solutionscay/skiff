@@ -686,51 +686,12 @@ impl Workspace {
         }
     }
 
-    /// The path of the current row of Files or Changes, and whether it is a file.
-    fn row_path(&self) -> Option<(std::path::PathBuf, bool)> {
-        let row = self.current.as_deref()?;
-        let path = row
-            .strip_prefix("change:")
-            .or_else(|| row.strip_prefix("file:"))?;
-        let path = std::path::PathBuf::from(path);
-        let file = if self.remote() {
-            !matches!(
-                self.previews.borrow().get(row),
-                Some(crate::peek::Preview::Folder(_))
-            )
-        } else {
-            !path.is_dir()
-        };
-        Some((path, file))
-    }
-
-    /// The file of the current row: a file row, or a changed file that is on disk.
-    pub fn row_file(&self) -> Option<std::path::PathBuf> {
-        let row = self.current.as_deref()?;
-        let path = row.strip_prefix("change:").or_else(|| {
-            matches!(
-                self.previews.borrow().get(row),
-                Some(crate::peek::Preview::File(_))
-            )
-            .then(|| row.strip_prefix("file:"))
-            .flatten()
-        })?;
-        let path = std::path::PathBuf::from(path);
-        (!self.remote() && path.is_file()).then_some(path)
-    }
-
     /// Space, Left and Right on the current row: `open` sets it, none flips it.
-    pub fn fold_current(&mut self, open: Option<bool>, cx: &mut Context<Self>) {
+    pub fn fold_current(&mut self, open: Option<bool>) {
         let Some(row) = self.current.clone() else {
             return;
         };
-        if row.starts_with("changes:") {
-            self.changes_toggle(&row, open);
-        } else if row.starts_with("files:") || row.starts_with("file:") {
-            if self.foldable.borrow().contains(&row) {
-                self.files_toggle(&row, open, cx);
-            }
-        } else if self.foldable.borrow().contains(&row) {
+        if self.foldable.borrow().contains(&row) {
             let now = !self.folds.contains(&row);
             if open.unwrap_or(!now) {
                 self.folds.remove(&row);
@@ -800,17 +761,11 @@ impl Workspace {
         // open or close the row.
         let previewed = self.previews.borrow().contains_key(&row);
         if previewed || !listed && !row.starts_with("project:") && self.foldable.borrow().contains(&row) {
-            let bare = !m.control && !m.alt && !m.platform;
             match key {
-                "enter" if bare && m.shift => {
-                    if let Some(path) = self.row_file() {
-                        self.open_path(path, cx);
-                    }
-                }
                 "enter" if plain && previewed => self.enter_preview(cx),
-                "enter" | "space" if plain => self.fold_current(None, cx),
-                "right" if plain => self.fold_current(Some(true), cx),
-                "left" if plain => self.fold_current(Some(false), cx),
+                "enter" | "space" if plain => self.fold_current(None),
+                "right" if plain => self.fold_current(Some(true)),
+                "left" if plain => self.fold_current(Some(false)),
                 "escape" if plain => self.close_preview(),
                 _ => {}
             }
@@ -847,8 +802,8 @@ impl Workspace {
             if plain {
                 match key {
                     "enter" => self.show_group(gid),
-                    "space" => self.fold_current(None, cx),
-                    "left" | "right" => self.fold_current(Some(key == "right"), cx),
+                    "space" => self.fold_current(None),
+                    "left" | "right" => self.fold_current(Some(key == "right")),
                     _ => {}
                 }
             }
@@ -1070,21 +1025,12 @@ impl Workspace {
                     self.new_worktree(&name, cx);
                 }
             }
-            // The project's rows show its changes, or not.
-            "g" => {
-                if let Some(name) = self.key_project() {
-                    self.toggle_changes(&name, cx);
-                }
-            }
-            // The project's rows show its files, or not.
-            "h" => {
-                if let Some(name) = self.key_project() {
-                    self.toggle_files(&name, cx);
-                }
-            }
+            // The Changes and Files views of the panel open and take the keys.
+            "g" => self.open_work(crate::ledger::Tab::Changes, cx),
+            "h" => self.open_work(crate::ledger::Tab::Files, cx),
             // The highlighted file or folder: its place in the file manager, and its path.
-            "z" | "y" if self.row_path().is_some() => {
-                if let Some((path, file)) = self.row_path() {
+            "z" | "y" if self.work_row_path().is_some() => {
+                if let Some((path, file)) = self.work_row_path() {
                     let act = match (key, file) {
                         ("z", true) => crate::ui::Act::RevealFile(path),
                         ("z", false) => crate::ui::Act::Reveal(path),
