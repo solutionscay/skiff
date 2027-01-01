@@ -1597,8 +1597,9 @@ impl Workspace {
     }
 
     /// In the Skippers view, the Skipper that the pane `id` leads back to:
-    /// the split's Skipper for its child, or the Skipper that a row replaced
-    /// with `id`. One level: never a chain of children.
+    /// the split's Skipper for its child, else the Skipper that owns `id`
+    /// while that Skipper is off screen. Every path that shows a child in
+    /// place of its Skipper gets the same answer. One level: never a chain.
     pub fn way_back(&self, id: &str) -> Option<String> {
         if !self.skippers_view {
             return None;
@@ -1608,9 +1609,43 @@ impl Workspace {
         {
             return Some(sk);
         }
-        let (sk, child) = self.return_to.as_ref()?;
-        (child == id && self.find(sk).is_some() && !self.shown_ids().contains(sk))
-            .then(|| sk.clone())
+        let sk = self.owning_skipper(id)?;
+        (!self.shown_ids().contains(&sk)).then_some(sk)
+    }
+
+    /// The Skipper a child belongs to: the owner of the pane's newest Ledger
+    /// row, else the project's Skipper, else the fleet's, as the Skipper's
+    /// children list it, else the Skiff agent when its children list it.
+    /// None for a Skipper's own pane.
+    fn owning_skipper(&self, id: &str) -> Option<String> {
+        if self.coordinator_of(id).is_some() {
+            return None;
+        }
+        let owner = self
+            .ledger
+            .rows
+            .iter()
+            .rev()
+            .find(|r| !r.elsewhere && r.pane_id.as_deref() == Some(id))
+            .and_then(|r| self.target_session(&Target::Skipper(r.owner.clone())));
+        if let Some(sk) = owner.filter(|sk| sk != id) {
+            return Some(sk);
+        }
+        let s = &self.screens[self.find(id)?].info;
+        let mut scopes = Vec::new();
+        if let Some(pl) = self.session_place(s) {
+            let p = &self.projects[pl.project];
+            scopes.push(p.name.clone());
+            if let Some(f) = &p.fleet {
+                scopes.push(format!("fleet:{f}"));
+            }
+        }
+        let skippers = scopes.iter().filter_map(|scope| self.skipper_of(scope));
+        let admiral = self.admiral().into_iter();
+        skippers
+            .chain(admiral)
+            .map(|i| self.screens[i].info.id.clone())
+            .find(|sk| self.split_children(sk).iter().any(|c| c == id))
     }
 
     /// Back to the Skipper's pane: the split closes, or the Skipper shows
@@ -1619,7 +1654,6 @@ impl Workspace {
         if self.find(sk).is_none() {
             return;
         }
-        self.return_to = None;
         if self.split_pair().is_some_and(|(s, _)| s == sk) {
             self.close_split();
             self.select(sk);
@@ -1628,17 +1662,6 @@ impl Workspace {
         }
         self.current = Some(format!("session:{sk}"));
         self.keys = Keys::Terminal;
-    }
-
-    /// The Skipper a row's session replaces, in the Skippers view: the
-    /// Skipper a child already leads back to, else the Skipper on screen.
-    fn replaced_skipper(&self) -> Option<String> {
-        if !self.skippers_view {
-            return None;
-        }
-        let active = self.active.as_deref()?;
-        self.way_back(active)
-            .or_else(|| self.split_skipper().filter(|sk| sk == active))
     }
 
     /// The pane's × and the close key: the child of the split closes the
@@ -1763,12 +1786,10 @@ impl Workspace {
     }
 
     /// Shows `id` alone and gives it the keys. In the Skippers view, its head
-    /// then leads back to the Skipper it replaced.
+    /// leads back to the Skipper that owns it.
     fn show_in_place(&mut self, id: &str) {
-        let from = self.replaced_skipper().filter(|sk| sk != id);
         self.show_session(id);
         self.keys = Keys::Terminal;
-        self.return_to = from.map(|sk| (sk, id.to_owned()));
     }
 
     /// A row's click or icon: a live pane shows in the Skipper split, so the
