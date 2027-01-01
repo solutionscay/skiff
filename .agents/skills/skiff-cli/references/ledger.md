@@ -18,7 +18,8 @@ Work is a plan with its tasks, or a task with no plan. Done is not closed.
 - `ledger close` is for work that the person says is over before each task is reported.
 - `ledger reopen` is for closed work that the person says is not over, or for work that waits on the person.
 - `ledger stale` lists what stays open, and why. The person can close an idle session to close its task.
-- `ledger prune` removes closed work from the ledger and keeps the files. Run it only when the person asks. Add `--flush` only when the person asks to remove the files too.
+- `ledger prune` removes closed work from the ledger and keeps the files. Run it only when the person asks. Use `--yes` to apply the preview.
+- Add `--flush` to `ledger close`, `ledger prune --yes` or `ledger rm` only when the person asks. It removes the rows, flushes eligible work folders and ends the task panes on their own Hosts. Unsaved input and running jobs are lost. Admiral, Skippers and panes with other open or unflushed tasks stay. The output lists each pane ended or kept. Use `--json` for the same details.
 
 ## Plans
 

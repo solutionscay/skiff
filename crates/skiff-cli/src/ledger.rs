@@ -15,6 +15,7 @@ mod brief;
 mod commands;
 mod delivery;
 mod evidence;
+mod flush;
 pub mod outbox;
 mod paths;
 mod read;

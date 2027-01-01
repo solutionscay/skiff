@@ -483,3 +483,49 @@ async fn a_skipper_that_starts_again_gets_one_recovery_notice() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
+
+#[tokio::test]
+async fn ledger_flush_ends_only_exclusive_task_panes() {
+    use skiff_core::group::{Group, Layout};
+
+    let Some(cli) = cli() else { return };
+    let dir = scratch("flush");
+    let (_daemon, c) = start(&dir).await;
+    let spec = || SessionSpec {
+        command: Some("/bin/sleep".into()),
+        args: vec!["60".into()],
+        cwd: Some(dir.clone()),
+        ..Default::default()
+    };
+    let worker = c.create_session(spec()).await.unwrap().id;
+    let shared = c.create_session(spec()).await.unwrap().id;
+    let skipper = c.create_session(SessionSpec { skipper: Some("web".into()), ..spec() }).await.unwrap().id;
+    let group = c.save_group(Group {
+        id: String::new(), name: "work".into(), layout: Layout::Pane { session: worker.clone() }, focus: None, cwd: None,
+    }).await.unwrap();
+    let f = Fleet { cli, dir: dir.clone(), skipper: String::new() };
+    let add = |id: &str, state: &str| {
+        let (code, out) = f.skiff(&["ledger", "--person", "add", "--pane", id, "--task", "work", "--state", state]);
+        assert_eq!(code, 0, "{out}");
+        out.lines().find_map(|l| l.strip_prefix("uid ")).unwrap().to_string()
+    };
+    let a = add(&worker, "done");
+    let b = add(&skipper, "done");
+    let d = add(&shared, "done");
+    let other = add(&shared, "sent");
+    let (code, out) = f.skiff(&["ledger", "--person", "close", &a, &b, &d, "--flush", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let result: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(result["removed"], 3);
+    let panes = result["panes"].as_array().unwrap();
+    assert_eq!(panes.len(), 3);
+    let pane = |id: &str| panes.iter().find(|p| p["pane"] == id).unwrap();
+    assert_eq!(pane(&worker)["action"], "ended");
+    assert!(pane(&skipper)["reason"].as_str().unwrap().contains("Skipper"));
+    assert!(pane(&shared)["reason"].as_str().unwrap().contains(&other));
+    let all = c.list_sessions().await.unwrap();
+    assert!(!all.iter().any(|s| s.id == worker));
+    assert!(all.iter().any(|s| s.id == skipper));
+    assert!(all.iter().any(|s| s.id == shared));
+    assert!(!c.list_groups().await.unwrap().iter().any(|g| g.id == group.id));
+}

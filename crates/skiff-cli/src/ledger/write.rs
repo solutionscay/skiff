@@ -12,7 +12,7 @@ use skiff_core::{
     session::{Role, SessionInfo},
     state,
 };
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// A row for [`insert`].
 pub(super) struct New {
@@ -778,25 +778,6 @@ pub(super) fn age(s: &str) -> Result<i64> {
 /// rule is [`skiff_client::ledger::prune_closed`], which the app runs too.
 pub(super) fn prune(db: &mut Connection, caller: &Caller, secs: i64, yes: bool) -> Result<Vec<Row>> {
     skiff_client::ledger::prune_closed(db, |r| caller.owns(r), secs, yes)
-}
-
-/// Flushes the work folders `dirs` by the Disk use rule (see
-/// [`skiff_client::disk`]), before their rows go. Prints what went, and each
-/// folder that stays with the reason. Without the session list nothing goes.
-pub(super) fn flush_folders(socket: &Path, sessions: Option<&[SessionInfo]>, dirs: &[PathBuf]) -> Result<()> {
-    let file = path()?;
-    let folder = file.parent().context("the ledger has no folder")?;
-    let (out, stays) = skiff_client::disk::flush_work(folder, &folder.join("cache"), &file, sessions, socket, dirs);
-    if out.files > 0 || out.rows > 0 {
-        println!("flushed {} {}, {}", out.files, if out.files == 1 { "file" } else { "files" }, skiff_client::agent_folder::size(out.bytes));
-    }
-    for (d, why) in stays {
-        println!("kept {}: {why}", d.display());
-    }
-    for e in out.errors {
-        println!("kept: {e}");
-    }
-    Ok(())
 }
 
 /// The files and bytes under `dir`, never through a link.

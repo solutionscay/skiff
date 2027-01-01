@@ -338,10 +338,16 @@ pub enum LedgerCmd {
     },
     /// Close work on the person's word: a plan, or a task with no plan. It
     /// stamps the done tasks not yet reported too.
-    #[command(after_help = "Work with a task that is not done is refused, and nothing changes: set the task done or remove it first. A task in a plan is refused: close its plan. Closed work keeps its first stamp.")]
+    #[command(after_help = "Work with a task that is not done is refused, and nothing changes: set the task done or remove it first. A task in a plan is refused: close its plan. Closed work keeps its first stamp. With --flush, back up anything you need first. Only Admiral, Skippers and panes with other open or unflushed tasks stay.")]
     Close {
         #[arg(required = true, value_name = "ID")]
         ids: Vec<String>,
+        /// Remove this work from the ledger, flush eligible folders and end its panes.
+        #[arg(long)]
+        flush: bool,
+        /// Print the result and each pane action as JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// Open closed work again: a plan, or a task with no plan.
     Reopen {
@@ -350,24 +356,30 @@ pub enum LedgerCmd {
     },
     /// Remove closed work, with its tasks. Open work stays. Without --yes, it
     /// prints the rows and the size of their work folders, and changes nothing.
-    #[command(after_help = "The work folders stay unless you add --flush. --flush removes each folder that Settings › Disk use would flush: the work is done, its pane is not working, nothing in it changed in the last 15 minutes, and no git checkout in it has changes or unpushed commits. A folder in use stays, and the output says why.")]
+    #[command(after_help = "Back up anything you need before --flush. It ends task panes even with running jobs or drafts. Admiral, Skippers and panes with other open or unflushed tasks stay. Work folders follow the Disk use rule. The output explains which folders and panes stay.")]
     Prune {
         /// Remove work closed longer ago than this: 7d, 12h, 30m.
         #[arg(long, value_name = "AGE", default_value = "7d")]
         older_than: String,
         #[arg(long)]
         yes: bool,
-        /// Also flush the rows' work folders, by the Disk use rule.
+        /// Also flush eligible work folders and end the removed tasks' panes.
         #[arg(long, requires = "yes")]
         flush: bool,
+        /// Print the result and each pane action as JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// Take a row out of the ledger now. Its work folder and result file stay
     /// unless you add --flush. For finished work, use close, and later prune.
     Rm {
         id: String,
-        /// Also flush the row's work folder, by the Disk use rule.
+        /// Also flush the eligible folder and end the pane unless it is a coordinator or holds other open or unflushed tasks.
         #[arg(long)]
         flush: bool,
+        /// Print the result and each pane action as JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// Print a hand-off's brief as of now: the state of the rows it cites or
     /// joins, and the open work of its scope. It writes nothing.

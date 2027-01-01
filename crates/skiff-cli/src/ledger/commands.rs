@@ -3,10 +3,10 @@ use super::read::{
     container, full_list, join, keep, live, one, pane, print_attempts, print_one, print_rows, print_stale, project_of, rank, stale,
     state, sweep, top, tree, under, View,
 };
-use super::{brief, delivery, evidence};
+use super::{brief, delivery, evidence, flush};
 use super::schema::{open, open_at, NOW};
 use super::write::{
-    absolute, add_state, age, check_free, check_scope, check_writer, close, holders, flush_folders, folder_size, insert,
+    absolute, add_state, age, check_free, check_scope, check_writer, close, holders, folder_size, insert,
     kind_word, message, pane_lock, unsendable, prune, read_stdin, reopen, replace, report, restate, rows_word, scope, send_row, state_after, who, work_word,
     Caller, New, Scope, SendOpts,
 };
@@ -431,11 +431,19 @@ pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool) -> Resu
             let n = report(&mut db, &caller, &ids, all)?;
             println!("reported {n} {}", rows_word(n));
         }
-        LedgerCmd::Close { ids } => {
+        LedgerCmd::Close { ids, flush, json } => {
             let mut db = open()?;
             let caller = check_writer(socket, &db, person).await?;
             let n = close(&mut db, &caller, &ids)?;
-            println!("closed {n} {}", work_word(n));
+            if flush {
+                let heads = ids.iter().map(|id| one(&db, id).map(|r| r.uid)).collect::<Result<std::collections::HashSet<_>>>()?;
+                let work = skiff_client::ledger::prune_closed(&mut db, |r| heads.contains(&r.uid), 0, false)?;
+                flush::remove(&mut db, socket, work, json).await?;
+            } else if json {
+                print::json(&serde_json::json!({ "closed": n }))?;
+            } else {
+                println!("closed {n} {}", work_word(n));
+            }
         }
         LedgerCmd::Reopen { ids } => {
             let mut db = open()?;
@@ -443,36 +451,40 @@ pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool) -> Resu
             let n = reopen(&mut db, &caller, &ids)?;
             println!("reopened {n} {}", work_word(n));
         }
-        LedgerCmd::Prune { older_than, yes, flush } => {
+        LedgerCmd::Prune { older_than, yes, flush, json } => {
             let secs = age(&older_than)?;
             let mut db = open()?;
             let caller = check_writer(socket, &db, person).await?;
-            let sessions = full_list(socket).await;
             // The journal goes by age alone, whatever work is closed.
             if yes {
                 skiff_client::ledger::prune_journal(&db)?;
             }
             // The rows first, so the rule still sees them while it judges their folders.
             let mut gone = prune(&mut db, &caller, secs, false)?;
-            if gone.is_empty() {
+            if gone.is_empty() && !json {
                 println!("no work was closed more than {older_than} ago. Nothing changed");
                 return Ok(0);
             }
-            let dirs: Vec<PathBuf> = gone.iter().filter_map(|r| r.work_dir.as_deref().map(PathBuf::from)).collect();
             if yes && flush {
-                flush_folders(socket, sessions.as_deref(), &dirs)?;
+                flush::remove(&mut db, socket, gone, json).await?;
+                return Ok(0);
             }
+            let dirs: Vec<PathBuf> = gone.iter().filter_map(|r| r.work_dir.as_deref().map(PathBuf::from)).collect();
             let gone_now = if yes { prune(&mut db, &caller, secs, true)? } else { Vec::new() };
+            if json {
+                print::json(&serde_json::json!({ "removed": gone_now.len(), "rows": if yes { &gone_now } else { &gone } }))?;
+                return Ok(0);
+            }
             let n = gone.len();
-            mark_live(socket, sessions.as_deref(), &mut gone);
+            mark_live(socket, full_list(socket).await.as_deref(), &mut gone);
             print_rows(&tree(gone), true);
             if yes {
                 let n = gone_now.len();
-                println!("removed {n} {}. {}", rows_word(n), if flush { "Files outside the work folders stay" } else { "The work folders and result files stay" });
+                println!("removed {n} {}. The work folders and result files stay", rows_word(n));
             } else {
                 let (files, bytes) = dirs.iter().map(|d| folder_size(d)).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
                 println!(
-                    "would remove {n} {}. Nothing changed. Their work folders hold {files} files ({}). Run again with --yes to remove the rows, and add --flush to flush their folders",
+                    "would remove {n} {}. Nothing changed. Their work folders hold {files} files ({}). Run again with --yes to remove the rows, and add --flush to flush eligible folders and end task panes",
                     rows_word(n),
                     skiff_client::agent_folder::size(bytes)
                 );
@@ -515,8 +527,8 @@ pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool) -> Resu
                 }
             }
         }
-        LedgerCmd::Rm { id, flush } => {
-            let db = open()?;
+        LedgerCmd::Rm { id, flush, json } => {
+            let mut db = open()?;
             let caller = check_writer(socket, &db, person).await?;
             let row = one(&db, &id)?;
             caller.check(&row)?;
@@ -527,15 +539,16 @@ pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool) -> Resu
                 }
             }
             if flush {
-                if let Some(d) = &row.work_dir {
-                    flush_folders(socket, full_list(socket).await.as_deref(), &[PathBuf::from(d)])?;
-                }
+                flush::remove(&mut db, socket, vec![row], json).await?;
+                return Ok(0);
             }
-            // The row. Without --flush, its folder and result file stay where they are.
             db.execute("DELETE FROM tasks WHERE id = ?1", [row.id])?;
-            match (&row.work_dir, flush) {
-                (Some(d), false) if Path::new(d).exists() => println!("removed {} {}. Its work folder stays: {d}", kind_word(&row.kind), row.uid),
-                _ => println!("removed {} {}", kind_word(&row.kind), row.uid),
+            if json {
+                print::json(&serde_json::json!({ "removed": 1, "rows": [row] }))?;
+            } else if let Some(d) = row.work_dir.as_ref().filter(|d| Path::new(d).exists()) {
+                println!("removed {} {}. Its work folder stays: {d}", kind_word(&row.kind), row.uid);
+            } else {
+                println!("removed {} {}", kind_word(&row.kind), row.uid);
             }
         }
     }

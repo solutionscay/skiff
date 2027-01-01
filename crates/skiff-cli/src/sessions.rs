@@ -369,7 +369,7 @@ pub async fn coordinator_calls(c: &Client) -> Result<bool> {
     Ok(c.list_sessions().await?.iter().find(|s| s.id == me).is_some_and(is_coordinator))
 }
 
-fn is_coordinator(s: &SessionInfo) -> bool {
+pub(crate) fn is_coordinator(s: &SessionInfo) -> bool {
     s.coordinator || s.skipper.is_some()
 }
 
