@@ -37,6 +37,9 @@ export SKIFF_PREFIX="$work/deb/usr"
 mv "$stage" "$SKIFF_PREFIX"
 mkdir -p "$SKIFF_PREFIX/share/doc/skiff-gpui"
 mv "$SKIFF_PREFIX/LICENSE" "$SKIFF_PREFIX/share/doc/skiff-gpui/copyright"
+# The system packages own the skiff command. Classic, the package named skiff, goes.
+# Keep the target absolute: Help accepts only a link to the bundled CLI.
+ln -s /usr/lib/skiff-gpui/skiff "$SKIFF_PREFIX/bin/skiff"
 # Debian counts each directory as 1 KiB and rounds each file up separately.
 installed_size=$(find "$SKIFF_PREFIX" -type d -printf '1\n' -o -printf '%s\n' |
     awk '{ total += int(($1 + 1023) / 1024) } END { print total }')
@@ -50,6 +53,8 @@ Installed-Size: $installed_size
 Section: devel
 Priority: optional
 Depends: libc6, libgcc-s1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libvulkan1
+Conflicts: skiff
+Replaces: skiff
 Description: Manage coding agents and shell sessions across projects
  Skiff organizes terminal sessions by project and Git worktree.
  Run coding agents and shells side by side in one window.
@@ -66,6 +71,8 @@ mv "$work/rpm/RPMS/$name.rpm" "$asset.rpm"
 
 app=$work/Skiff.AppDir
 mkdir "$app"
+# The AppImage cannot own /usr/bin. Help links the command on request.
+rm -- "$SKIFF_PREFIX/bin/skiff"
 mv "$SKIFF_PREFIX" "$app/usr"
 ln -s usr/bin/skiff-gpui "$app/AppRun"
 # An integrated AppImage can run without a launcher on the host PATH.

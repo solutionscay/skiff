@@ -34,11 +34,26 @@ baseline. The client needs X11, XCB, xkbcommon and a Vulkan driver.
 
 ## Install layout
 
-DEB and RPM use the package name `skiff-gpui`. Only `/usr/bin/skiff-gpui`
-goes on PATH. The launcher finds all four binaries in `/usr/lib/skiff-gpui`.
+DEB and RPM use the package name `skiff-gpui`. They put two commands on
+PATH: `/usr/bin/skiff-gpui` and `/usr/bin/skiff`, a link to
+`/usr/lib/skiff-gpui/skiff`. The launcher finds all four binaries in
+`/usr/lib/skiff-gpui`.
+
+The packages own the `skiff` command. Skiff Classic, the package named
+`skiff`, also installs `/usr/bin/skiff`. The DEB declares
+`Conflicts: skiff` and `Replaces: skiff`. The RPM declares
+`Obsoletes: skiff` and `Conflicts: skiff`. An install or upgrade of
+`skiff-gpui` removes Classic, with its `skiffd`, `skiff-host` and
+`skiff-desktop` in `/usr/bin`. Running daemons and sessions stay.
+
+The tarball and the AppImage put no `skiff` on PATH. Use
+**Help > Install skiff command…**. It links `~/.local/bin/skiff` to the
+bundled CLI. For the AppImage, the link goes to the copy in `skiff-gpui/bin`
+in the user data directory.
+
 All four formats link the AppStream ID `com.solutionscay.skiff.gpui` to
 `skiff-gpui.desktop` and the `skiff-gpui` icon. The packages claim no file
-types or URLs. They leave the Tauri files and service settings alone.
+types or URLs. They leave Tauri user files and service settings alone.
 
 AppRun and the tarball use the same launcher. It clears inherited
 `APPIMAGE` and `SKIFF_HOST_BIN` to select the bundled Host. All four formats
