@@ -1303,6 +1303,77 @@ impl Workspace {
         Some(self.tip(button, tip).into_any_element())
     }
 
+    /// The head of a child that leads back to its Skipper, in the Skippers
+    /// view: the Skipper's face and name as one button, then a chevron. The
+    /// child's title follows. The button and the Back key call the same code.
+    pub fn skipper_crumb(&self, id: &str, sk: &str, cx: &Context<Self>) -> Option<AnyElement> {
+        let screen = &self.screens[self.find(sk)?];
+        let t = self.tokens;
+        let name = screen.name();
+        let scope = Self::skipper_scope(&screen.info);
+        let face = self.face_as(scope, 22., crate::face::motion::Life::Asleep);
+        let tip = i18n::fill(i18n::tr("gpui.backToSkipper"), &[("name", &name)]);
+        let key = crate::keys::label_of("back");
+        let tip = if key.is_empty() { tip } else { format!("{tip} ({key})") };
+        let group = SharedString::from(format!("head-back:{id}"));
+        let target = sk.to_owned();
+        let route = self.hosts.generation;
+        let button = Button::new(group.clone())
+            .focusable(false)
+            .accessibility_label(tip.clone())
+            .line_height(phi())
+            .group(group.clone())
+            .h_full()
+            .flex_none()
+            .ml(px(-6.))
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .child(
+                div()
+                    .h(px(28.))
+                    .pl(px(4.))
+                    .pr(px(6.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .rounded(px(6.))
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(t.text_2))
+                    .group_hover(group, |s| s.bg(t.hover()).text_color(rgb(t.text)))
+                    .child(face)
+                    .child(div().whitespace_nowrap().child(name)),
+            )
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                if route != this.hosts.generation || this.hosts.down {
+                    return;
+                }
+                this.back_to_skipper(&target);
+                window.focus(&this.focus, cx);
+                cx.notify();
+            }));
+        Some(
+            div()
+                .flex_none()
+                .h_full()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .child(self.tip(button, tip))
+                .child(
+                    svg()
+                        .path(icons::path("chevron-right"))
+                        .size(px(14.))
+                        .flex_none()
+                        .text_color(rgb(t.text_3)),
+                )
+                .into_any_element(),
+        )
+    }
+
     /// The chevron beside the child's title: it opens the list of children.
     pub fn child_picker(&self, id: &str, cx: &Context<Self>) -> Option<AnyElement> {
         if self.ledger_split_child().as_deref() != Some(id) {

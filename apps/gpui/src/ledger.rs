@@ -1596,6 +1596,51 @@ impl Workspace {
         }
     }
 
+    /// In the Skippers view, the Skipper that the pane `id` leads back to:
+    /// the split's Skipper for its child, or the Skipper that a row replaced
+    /// with `id`. One level: never a chain of children.
+    pub fn way_back(&self, id: &str) -> Option<String> {
+        if !self.skippers_view {
+            return None;
+        }
+        if let Some((sk, child)) = self.split_pair()
+            && child == id
+        {
+            return Some(sk);
+        }
+        let (sk, child) = self.return_to.as_ref()?;
+        (child == id && self.find(sk).is_some() && !self.shown_ids().contains(sk))
+            .then(|| sk.clone())
+    }
+
+    /// Back to the Skipper's pane: the split closes, or the Skipper shows
+    /// again in place of the child. The Skipper's pane takes the keys.
+    pub fn back_to_skipper(&mut self, sk: &str) {
+        if self.find(sk).is_none() {
+            return;
+        }
+        self.return_to = None;
+        if self.split_pair().is_some_and(|(s, _)| s == sk) {
+            self.close_split();
+            self.select(sk);
+        } else {
+            self.show_session(sk);
+        }
+        self.current = Some(format!("session:{sk}"));
+        self.keys = Keys::Terminal;
+    }
+
+    /// The Skipper a row's session replaces, in the Skippers view: the
+    /// Skipper a child already leads back to, else the Skipper on screen.
+    fn replaced_skipper(&self) -> Option<String> {
+        if !self.skippers_view {
+            return None;
+        }
+        let active = self.active.as_deref()?;
+        self.way_back(active)
+            .or_else(|| self.split_skipper().filter(|sk| sk == active))
+    }
+
     /// The pane's × and the close key: the child of the split closes the
     /// split. False for any other pane.
     pub fn ledger_close_pane(&mut self, id: &str) -> bool {
@@ -1717,6 +1762,15 @@ impl Workspace {
         }
     }
 
+    /// Shows `id` alone and gives it the keys. In the Skippers view, its head
+    /// then leads back to the Skipper it replaced.
+    fn show_in_place(&mut self, id: &str) {
+        let from = self.replaced_skipper().filter(|sk| sk != id);
+        self.show_session(id);
+        self.keys = Keys::Terminal;
+        self.return_to = from.map(|sk| (sk, id.to_owned()));
+    }
+
     /// A row's click or icon: a live pane shows in the Skipper split, so the
     /// Skipper's view stays. Only a local result uses Settings › Open with.
     fn ledger_open(&mut self, t: Target, cx: &mut Context<Self>) {
@@ -1731,14 +1785,12 @@ impl Workspace {
                 if split {
                     self.show_child(id, true);
                 } else if self.find(id).is_some() {
-                    self.show_session(id);
-                    self.keys = Keys::Terminal;
+                    self.show_in_place(id);
                 }
             }
             Target::Skipper(_) => {
                 if let Some(id) = self.target_session(&t) {
-                    self.show_session(&id);
-                    self.keys = Keys::Terminal;
+                    self.show_in_place(&id);
                 }
             }
             Target::Result(uid) => {

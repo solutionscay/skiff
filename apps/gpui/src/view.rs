@@ -944,6 +944,11 @@ impl Workspace {
         } else {
             None
         };
+        // In the Skippers view, a child's head leads back to its Skipper.
+        let crumb = self
+            .way_back(&id)
+            .and_then(|sk| self.skipper_crumb(&id, &sk, cx));
+        let face = if crumb.is_some() { None } else { face };
         let regions = self.skipper_regions();
         let defer_focus = regions.as_ref().is_some_and(|row| row.member(&id).is_some())
             && !maximized
@@ -970,6 +975,7 @@ impl Workspace {
             .when_some(self.head_fill(waiting, pane_bg), |d, fill| d.bg(fill))
             .when(selected, |d| d.bg(rgba_of(t.working, 0.16)))
             .children(face)
+            .children(crumb)
             .text_size(px(12.))
             .text_color(rgb(t.text_2))
             .child(
