@@ -40,9 +40,11 @@ pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
     parts(a).cmp(&parts(b))
 }
 
-/// The daemon's wire contract. An app that sees another number asks the user
-/// to restart skiffd, which stops every session, so raise it only when a new
-/// app cannot use the daemon that ran before it:
+/// The daemon's wire contract. A new app reloads an older daemon onto its
+/// bundled skiffd by handover, whatever this number is. Until then the app
+/// and the CLI talk to the older daemon only if [`compatible_protocol`]
+/// accepts its number, so raise it only when a new app cannot use the
+/// daemon that ran before it:
 ///
 /// - Raise it when a request, reply or event the app uses changes shape or
 ///   meaning, or when the app needs a new request and has no fallback.
@@ -55,6 +57,7 @@ pub const PROTOCOL: u32 = 29;
 /// Protocol 29 adds only the optional ResolvePrograms request.
 pub const RESOLVE_PROGRAMS_PROTOCOL: u32 = 29;
 
+/// The daemon protocols this app and CLI speak.
 pub fn compatible_protocol(protocol: u32) -> bool {
     matches!(protocol, 28 | PROTOCOL)
 }

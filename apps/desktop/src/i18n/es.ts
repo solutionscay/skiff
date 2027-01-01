@@ -865,6 +865,7 @@ export const es = {
   "upload.done#other": "Se subieron {count} archivos ({size}).",
   "upload.failed#one": "La subida falló.",
   "upload.failed#other": "La subida se detuvo tras {done} de {count} archivos.",
+  "daemon.updating": "Actualizando skiffd…",
   "daemon.reloading": "Recargando skiffd…",
   "daemon.updatedFrom": "skiffd {version} (actualizado desde {old})",
   "daemon.started": "skiffd {version} (iniciado)",

@@ -37,6 +37,8 @@ pub async fn status(socket: &Path) -> Result<i32> {
     println!("skiffd    {version}");
     let note = if protocol == skiff_core::PROTOCOL {
         String::new()
+    } else if skiff_core::compatible_protocol(protocol) {
+        format!(" (this skiff speaks {} and works with it)", skiff_core::PROTOCOL)
     } else {
         format!(" (this skiff speaks {})", skiff_core::PROTOCOL)
     };

@@ -70,6 +70,7 @@ impl Workspace {
         let mut rows = vec![
             self.set_head(tr("gpui.updates"), vec![check.into_any_element()], cx),
             self.set_band(tr("gpui.desktopUpdates"), env!("CARGO_PKG_VERSION"), vec![]),
+            self.set_note(tr("gpui.updateReloads")),
         ];
         let switch = |pref: Preference, name: &str, on, enabled: bool| {
             let (id, label) = match &pref {

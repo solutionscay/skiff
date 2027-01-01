@@ -1,5 +1,9 @@
 //! A local handover uses the displayed client, even in attach-only mode.
 //! A refused or unverified reload never authorizes a shutdown.
+//!
+//! The handover format decides, not the client protocol: a new app runs a
+//! reload by itself whenever the bundled skiffd reads the running daemon's
+//! handover, and asks for a restart only when it cannot.
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -11,27 +15,37 @@ use skiff_client::{
     Client, DaemonInfo,
     update::{self, Handover, Target},
 };
-use skiff_core::{PROTOCOL, VERSION, session::SessionState};
+use skiff_core::{VERSION, session::SessionState};
+#[cfg(test)]
+use skiff_core::PROTOCOL;
 use tokio::time::{sleep, timeout};
 
 use crate::i18n::{arg, tr};
 
 pub(crate) enum Offer {
     None,
-    Reload,
+    /// The bundled skiffd of this version adopts every session.
+    Reload(String),
     Restart,
     Unavailable(String),
 }
 
 fn offer(info: &DaemonInfo, target: &Target) -> Offer {
-    if target.version != VERSION {
+    // A package updated in place can put a newer skiffd beside this app.
+    if skiff_core::compare_versions(&target.version, VERSION).is_lt() {
         return Offer::Unavailable(arg("daemon.bundleVersion", "version", VERSION));
     }
     match update::handover(info, target) {
-        Handover::Ready if info.protocol == PROTOCOL => Offer::Reload,
+        Handover::Ready => Offer::Reload(target.version.clone()),
         Handover::NotNewer => Offer::None,
-        _ => Offer::Restart,
+        Handover::Blocked(_) => Offer::Restart,
     }
+}
+
+/// The bundled skiffd, and when it last changed on disk.
+pub(crate) fn bundled_stamp() -> Option<std::time::SystemTime> {
+    let binary = std::env::current_exe().ok()?.with_file_name("skiffd");
+    binary.metadata().ok()?.modified().ok()
 }
 
 async fn bundled() -> Result<(PathBuf, Target)> {
@@ -43,15 +57,12 @@ async fn bundled() -> Result<(PathBuf, Target)> {
 }
 
 pub(crate) async fn check(info: &DaemonInfo) -> Offer {
-    if info.protocol != PROTOCOL {
-        return Offer::Restart;
-    }
-    if !skiff_core::compare_versions(&info.version, VERSION).is_lt() {
-        return Offer::None;
-    }
+    let current = !skiff_core::compare_versions(&info.version, VERSION).is_lt();
     match bundled().await {
         Ok((_, target)) => offer(info, &target),
-        Err(e) => Offer::Unavailable(e.to_string()),
+        Err(_) if current => Offer::None,
+        Err(e) if skiff_core::compatible_protocol(info.protocol) => Offer::Unavailable(e.to_string()),
+        Err(_) => Offer::Restart,
     }
 }
 
@@ -65,12 +76,20 @@ async fn live(client: &Client) -> Result<HashMap<String, Option<u32>>> {
         .collect())
 }
 
-pub(crate) async fn run(client: &Client, socket: &Path) -> Result<()> {
-    // The bundle can change while the dialog is open.
+/// What a reload kept. `lost`: the ids of sessions that did not survive.
+pub(crate) struct Kept {
+    pub from: String,
+    pub to: String,
+    pub kept: usize,
+    pub lost: Vec<String>,
+}
+
+pub(crate) async fn run(client: &Client, socket: &Path) -> Result<Kept> {
+    // The bundle can change between the check and the reload.
     let before = client.daemon_info().await?;
     let (binary, target) = bundled().await?;
     ensure!(
-        matches!(offer(&before, &target), Offer::Reload),
+        matches!(offer(&before, &target), Offer::Reload(_)),
         tr("daemon.reloadChanged")
     );
     let sessions = live(client).await?;
@@ -85,12 +104,18 @@ pub(crate) async fn run(client: &Client, socket: &Path) -> Result<()> {
             {
                 ensure!(
                     after.pid == before.pid
-                        && after.protocol == PROTOCOL
+                        && skiff_core::compatible_protocol(after.protocol)
                         && after.version == target.version,
                     tr("daemon.reloadChanged")
                 );
                 let now = live(&next).await?;
-                return verify_sessions(&sessions, &now);
+                let lost = lost_sessions(&sessions, &now);
+                return Ok(Kept {
+                    from: before.version.clone(),
+                    to: after.version,
+                    kept: sessions.len() - lost.len(),
+                    lost,
+                });
             }
             sleep(Duration::from_millis(100)).await;
         }
@@ -98,52 +123,56 @@ pub(crate) async fn run(client: &Client, socket: &Path) -> Result<()> {
     .await?
 }
 
-fn verify_sessions(
+fn lost_sessions(
     sessions: &HashMap<String, Option<u32>>,
     now: &HashMap<String, Option<u32>>,
-) -> Result<()> {
-    let missing: Vec<_> = sessions
+) -> Vec<String> {
+    let mut lost: Vec<_> = sessions
         .iter()
         .filter(|(id, pid)| now.get(*id) != Some(pid))
-        .map(|(id, _)| id.as_str())
+        .map(|(id, _)| id.clone())
         .collect();
-    ensure!(
-        missing.is_empty(),
-        arg("daemon.reloadLost", "ids", missing.join(", "))
-    );
-    Ok(())
+    lost.sort();
+    lost
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn local_handover_needs_no_restart_permission() {
-        let mut info = DaemonInfo {
+    fn daemon(protocol: u32, state: u32) -> DaemonInfo {
+        DaemonInfo {
             version: "0.6.73".into(),
-            protocol: PROTOCOL,
-            reload_state: Some(3),
+            protocol,
+            reload_state: Some(state),
             pid: Some(42),
             debug: None,
             identity: None,
             features: vec![],
-        };
-        let target = Target {
-            version: VERSION.into(),
-            handover: vec![2, 3],
-        };
-        assert!(matches!(offer(&info, &target), Offer::Reload));
+        }
+    }
+
+    fn bundle() -> Target {
+        Target { version: VERSION.into(), handover: vec![2, 3] }
+    }
+
+    #[test]
+    fn local_handover_needs_no_restart_permission() {
+        assert!(matches!(offer(&daemon(PROTOCOL, 3), &bundle()), Offer::Reload(_)));
         let sessions = HashMap::from([("pane".to_string(), Some(17))]);
-        assert!(verify_sessions(&sessions, &sessions).is_ok());
-        assert!(verify_sessions(&sessions, &HashMap::new()).is_err());
-        assert!(
-            verify_sessions(&sessions, &HashMap::from([("pane".to_string(), Some(18))])).is_err()
-        );
-        info.protocol += 1;
-        assert!(matches!(offer(&info, &target), Offer::Restart));
-        info.protocol = PROTOCOL;
-        info.reload_state = Some(4);
-        assert!(matches!(offer(&info, &target), Offer::Restart));
+        assert!(lost_sessions(&sessions, &sessions).is_empty());
+        assert_eq!(lost_sessions(&sessions, &HashMap::new()), ["pane"]);
+        assert_eq!(lost_sessions(&sessions, &HashMap::from([("pane".to_string(), Some(18))])), ["pane"]);
+        assert!(matches!(offer(&daemon(PROTOCOL, 4), &bundle()), Offer::Restart));
+    }
+
+    /// 0.6.77 spoke protocol 28 and handover 3; 0.6.78 speaks 29 and reads
+    /// handover 3. The protocol bump alone must not ask for a restart.
+    #[test]
+    fn protocol_bump_with_same_handover_offers_reload() {
+        assert!(matches!(offer(&daemon(PROTOCOL - 1, 3), &bundle()), Offer::Reload(v) if v == VERSION));
+        let mut old = daemon(PROTOCOL - 1, 3);
+        old.reload_state = None;
+        assert!(matches!(offer(&old, &bundle()), Offer::Restart));
     }
 }

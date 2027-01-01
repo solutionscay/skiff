@@ -1035,6 +1035,9 @@ impl Workspace {
         } else {
             self.remember_hosts(cx);
         }
+        if to.is_none() {
+            self.auto_reload(cx);
+        }
         cx.notify();
     }
 

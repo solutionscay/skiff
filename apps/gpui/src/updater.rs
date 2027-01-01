@@ -327,7 +327,7 @@ impl Updater {
 
 /// Download, install and restart, with no question between the steps.
 /// A canceled system prompt returns to the offer.
-fn run_update(offer: Offer, path: Option<PathBuf>, run: &Run, test_socket: bool) -> State {
+fn run_update(offer: Offer, path: Option<PathBuf>, run: &Run) -> State {
     let fault = |line, detail, offer: Option<Offer>, path: Option<PathBuf>| {
         State::Failed(Fault {
             line,
@@ -368,7 +368,7 @@ fn run_update(offer: Offer, path: Option<PathBuf>, run: &Run, test_socket: bool)
         Install::Unconfirmed => return fault(install, "gpui.unconfirmed", None, None),
     }
     run.phase.store(RESTARTING, Ordering::Relaxed);
-    if offer.restart(test_socket).is_ok() {
+    if offer.restart().is_ok() {
         State::Quit
     } else {
         State::Installed(offer)
@@ -509,9 +509,8 @@ impl Workspace {
             }
             State::Installed(offer) => {
                 let job = offer.clone();
-                let test_socket = self.mode == crate::launch::Mode::Test;
                 self.update_job(State::Restarting(offer), cx, move || {
-                    if job.restart(test_socket).is_ok() {
+                    if job.restart().is_ok() {
                         State::Quit
                     } else {
                         State::Installed(job)
@@ -531,10 +530,9 @@ impl Workspace {
     /// One press runs the whole update. The dialog shows its progress.
     fn start_update(&mut self, offer: Offer, path: Option<PathBuf>, cx: &mut Context<Self>) {
         let run = Arc::new(Run::default());
-        let test_socket = self.mode == crate::launch::Mode::Test;
         let (job, shared) = (offer.clone(), run.clone());
         self.update_job(State::Updating(offer, run), cx, move || {
-            run_update(job, path, &shared, test_socket)
+            run_update(job, path, &shared)
         });
         // The worker moves the bar. The window draws it while the update runs.
         cx.spawn(async move |this, cx| {

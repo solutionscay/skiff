@@ -1285,6 +1285,7 @@ export const en = {
   "upload.done#other": "Uploaded {count} files ({size}).",
   "upload.failed#one": "Upload failed.",
   "upload.failed#other": "Upload stopped after {done} of {count} files.",
+  "daemon.updating": "Updating skiffd…",
   "daemon.reloading": "Reloading skiffd…",
   "daemon.version": "skiffd {version}",
   "daemon.updatedFrom": "skiffd {version} (updated from {old})",

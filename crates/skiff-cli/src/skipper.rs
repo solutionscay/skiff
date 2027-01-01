@@ -21,7 +21,7 @@ const START: Duration = Duration::from_secs(10);
 pub async fn run(socket: &Path, no_attach: bool) -> Result<()> {
     let c = connect_or_start(socket).await?;
     let info = c.daemon_info().await?;
-    if info.protocol < skiff_core::PROTOCOL {
+    if info.protocol < skiff_core::PROTOCOL && !skiff_core::compatible_protocol(info.protocol) {
         bail!("skiffd {} is too old for this skiff. {}", info.version, crate::daemon::advice(&c, &info).await);
     }
     let Some(found) = skipper::open(&c, skipper::Open::Start).await? else {

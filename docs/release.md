@@ -124,6 +124,14 @@ bundle scripts. Confirm any additional server release with the operator.
 Check protocol changes and restart requirements. Never bump `PROTOCOL`
 for a release.
 
+App updates reload skiffd automatically. When the app starts, or finds a
+newer skiffd beside it after an update in place, it reloads the running
+skiffd onto its bundled one and keeps every session. The handover format
+decides, not the protocol number: a `PROTOCOL` bump alone needs no restart.
+Only a new `HANDOVER` format that the new skiffd cannot read
+(`crates/skiffd/src/session/reload.rs`), or a daemon too old to hand over,
+makes people restart skiffd. Say so in the release notes.
+
 ```sh
 scripts/release.sh gpui --prepare
 git diff

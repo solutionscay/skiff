@@ -280,6 +280,21 @@ impl Workspace {
         .detach();
         workspace::watch(cx);
         Self::listen_host(0, updates, connection.commands.clone(), cx);
+        // skiffd follows this app: reload now, and after a package update
+        // that puts a newer skiffd beside the running app.
+        cx.spawn(async move |this, cx| {
+            let _ = this.update(cx, |view, cx| {
+                view.watch_bundle(cx);
+                view.auto_reload(cx);
+            });
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_secs(30)).await;
+                if this.update(cx, |view, cx| view.watch_bundle(cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         // The status bar's memory reading.
         cx.spawn(async move |this, cx| {
             loop {

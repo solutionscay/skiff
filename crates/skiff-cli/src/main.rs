@@ -208,18 +208,21 @@ pub async fn connect(socket: &std::path::Path) -> Result<Client> {
         .with_context(|| format!("skiffd is not running at {}", socket.display()))
 }
 
-/// Refuse a different protocol; warn once when only the daemon version differs.
+/// Refuse a protocol this skiff cannot speak; warn once when only the daemon
+/// version differs. An older daemon whose protocol is still compatible works.
 async fn check_daemon(c: Client) -> Result<Client> {
     let info = c.daemon_info().await?;
-    if info.protocol != skiff_core::PROTOCOL {
-        let cli = c.daemon_pid
-            .and_then(|pid| std::fs::read_link(format!("/proc/{pid}/exe")).ok())
-            .map(|p| p.with_file_name("skiff"));
-        let matching = cli.map_or_else(|| "unknown".to_string(), |p| p.display().to_string());
-        anyhow::bail!(
-            "skiffd is {} (protocol {}), and this skiff was built for skiffd {} (protocol {}). Use the matching CLI: {}",
-            info.version, info.protocol, skiff_core::VERSION, skiff_core::PROTOCOL, matching
-        );
+    if !skiff_core::compatible_protocol(info.protocol) {
+        let next = if info.protocol < skiff_core::PROTOCOL {
+            crate::daemon::advice(&c, &info).await
+        } else {
+            let cli = c.daemon_pid
+                .and_then(|pid| std::fs::read_link(format!("/proc/{pid}/exe")).ok())
+                .map(|p| p.with_file_name("skiff"));
+            let matching = cli.map_or_else(|| "the skiff installed with it".to_string(), |p| p.display().to_string());
+            format!("Use {matching}, or update Skiff")
+        };
+        anyhow::bail!("{} {next}", refusal(&info));
     }
     if info.version != skiff_core::VERSION {
         static WARNING: std::sync::Once = std::sync::Once::new();
@@ -229,4 +232,57 @@ async fn check_daemon(c: Client) -> Result<Client> {
         ));
     }
     Ok(c)
+}
+
+/// The first sentence when this skiff cannot speak the daemon's protocol.
+fn refusal(info: &skiff_client::DaemonInfo) -> String {
+    let age = if info.protocol < skiff_core::PROTOCOL { "too old" } else { "too new" };
+    format!(
+        "skiffd {} (protocol {}) is {age} for this skiff {}.",
+        info.version, info.protocol, skiff_core::VERSION
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use skiff_core::protocol::{Envelope, Reply, Request, Response};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixListener;
+
+    /// A daemon one protocol back that this skiff still speaks answers
+    /// commands; one outside the range is refused in plain words.
+    #[tokio::test]
+    async fn older_compatible_daemon_protocol_is_accepted() {
+        let dir = std::env::temp_dir().join(format!("skiff-cli-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let socket = dir.join("d.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let peer = tokio::spawn(async move {
+            for protocol in [28, 27] {
+                let mut s = BufReader::new(listener.accept().await.unwrap().0);
+                let mut line = String::new();
+                while s.read_line(&mut line).await.unwrap() > 0 {
+                    let Envelope { id, request } = serde_json::from_str(&line).unwrap();
+                    line.clear();
+                    let response = match request {
+                        Request::Ping => Response::Pong {
+                            protocol, version: "0.6.77".into(), identity: None,
+                            features: vec![], debug: None, pid: None, reload_state: None,
+                        },
+                        _ => Response::Ok,
+                    };
+                    let reply = serde_json::to_string(&Reply { id, response }).unwrap() + "\n";
+                    s.get_mut().write_all(reply.as_bytes()).await.unwrap();
+                    if protocol == 27 { break }
+                }
+            }
+        });
+        let c = super::connect(&socket).await.unwrap();
+        assert!(super::check_daemon(c).await.is_ok());
+        let c = super::connect(&socket).await.unwrap();
+        let e = super::check_daemon(c).await.err().unwrap().to_string();
+        assert!(e.starts_with("skiffd 0.6.77 (protocol 27) is too old for this skiff"), "{e}");
+        peer.abort();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

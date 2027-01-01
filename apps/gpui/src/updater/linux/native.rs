@@ -158,15 +158,14 @@ impl Offer {
         }
     }
 
-    pub(crate) fn restart(&self, test_socket: bool) -> Result<()> {
+    pub(crate) fn restart(&self) -> Result<()> {
         ensure!(self.package.native() && installed(&self.version.to_string())? == self.package);
-        // current_exe may now name a deleted inode. Start the new client
-        // in attach-only mode. Keep a private test socket private.
+        // current_exe may now name a deleted inode. Start the new client as
+        // the installed app: it manages the shared skiffd, so it can reload
+        // it onto the new bundle or restart it. A private test socket stays
+        // private: the new client inherits SKIFF_SOCKET.
         let mut client = Command::new(APP);
         client.env_remove("APPIMAGE").env_remove("SKIFF_HOST_BIN");
-        if !test_socket {
-            client.arg("--live");
-        }
         let mut child = client.spawn()?;
         std::thread::sleep(Duration::from_secs(1));
         ensure!(child.try_wait()?.is_none());

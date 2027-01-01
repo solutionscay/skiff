@@ -41,6 +41,14 @@ pub(crate) struct State {
     running: Option<u64>,
     pub(super) reconnect_error: Option<String>,
     failure: Option<(u64, Kind, String)>,
+    /// The bundled version this app last reloaded onto by itself, once each.
+    auto: Option<String>,
+    /// The automatic reload onto this version is running.
+    updating: bool,
+    /// The automatic reload onto this version failed: the badge offers it again.
+    auto_failed: Option<String>,
+    /// The bundled skiffd's change time, to find an update made in place.
+    bundle: Option<std::time::SystemTime>,
 }
 
 impl Workspace {
@@ -54,7 +62,9 @@ impl Workspace {
 
     pub(crate) fn daemon_label(&self) -> String {
         let mut label = if self.remote() { format!("{} · ", self.shown_host_name()) } else { String::new() };
-        if self.connection.hung && !self.hosts.down {
+        if self.hosts.restart.updating && !self.remote() {
+            label.push_str(tr("daemon.updating"));
+        } else if self.connection.hung && !self.hosts.down {
             label.push_str(tr("daemon.badgeHung"));
         } else if self.hosts.down {
             label.push_str(tr(if self.remote() { "daemon.disconnected" } else { "daemon.unreachable" }));
@@ -94,6 +104,11 @@ impl Workspace {
         if self.connection.hung {
             return Some((Kind::Hung, i18n::tr("gpui.hung").into()));
         }
+        // The app reloads by itself: a badge only when that failed.
+        if let Offer::Reload(to) = &self.connection.update_offer {
+            return (state.auto_failed.as_ref() == Some(to)).then(|| (Kind::Reload,
+                fill(tr("daemon.reloadBody"), &[("v", v), ("VERSION", to)])));
+        }
         let order = skiff_core::compare_versions(v, VERSION);
         if !skiff_core::compatible_protocol(self.connection.protocol) {
             let n = self.live_sessions().count();
@@ -109,17 +124,16 @@ impl Workspace {
         }
         match &self.connection.update_offer {
             Offer::None => return None,
-            Offer::Reload => return Some((Kind::Reload, fill(tr("daemon.reloadBody"),
-                &[("v", v), ("VERSION", VERSION)]))),
+            Offer::Reload(_) => return None,
             Offer::Unavailable(error) => return Some((Kind::Unavailable, error.clone())),
             Offer::Restart => {}
         }
         order.is_lt().then(|| {
             let n = self.live_sessions().count();
             let update = fill(i18n::local(
-                "skiffd {v} is running. Restart skiffd to use {VERSION}.",
-                "skiffd {v} sigue en ejecución. Reinicia skiffd para usar {VERSION}.",
-                "skiffd {v} 正在运行。重启 skiffd 以使用 {VERSION}。",
+                "skiffd {v} cannot hand its sessions to {VERSION}. Restart skiffd to use {VERSION}.",
+                "skiffd {v} no puede pasar sus sesiones a {VERSION}. Reinicia skiffd para usar {VERSION}.",
+                "skiffd {v} 无法将会话交给 {VERSION}。重启 skiffd 以使用 {VERSION}。",
             ), &[("v", v), ("VERSION", VERSION)]);
             let text = format!("{update} {}", tn("daemon.stops", n, &[]));
             (Kind::Outdated, text)
@@ -265,7 +279,7 @@ impl Workspace {
         }
         let route = self.hosts.generation;
         if kind == Kind::Reload {
-            self.reload_daemon(route, cx);
+            let _ = self.reload_daemon(route, false, cx);
         } else if self.hosts.restart.idle == Some(route) {
             self.hosts.restart.idle = None;
         } else if matches!(kind, Kind::Hung | Kind::Failed) || self.live_sessions().next().is_none() {
@@ -276,18 +290,65 @@ impl Workspace {
         }
     }
 
-    fn reload_daemon(&mut self, route: u64, cx: &mut Context<Self>) {
-        if self.hosts.restart.running.is_some() || !self.connection.matches_clipboard_route(false) {
+    /// Reloads skiffd onto the bundled one by itself when the handover
+    /// keeps every session: after start, and after a package update in
+    /// place. Once for each bundled version, never during a reload.
+    pub(crate) fn auto_reload(&mut self, cx: &mut Context<Self>) {
+        let Some(local) = self.host_route(&None) else { return; };
+        self.with_host(local, |view| {
+            let Offer::Reload(to) = &view.connection.update_offer else { return; };
+            let state = &view.hosts.restart;
+            if state.running.is_some() || state.auto.as_ref() == Some(to) || view.hosts.down {
+                return;
+            }
+            let to = to.clone();
+            if view.reload_daemon(local, true, cx) {
+                view.hosts.restart.auto = Some(to);
+            }
+        });
+    }
+
+    /// Finds a skiffd that a package update put beside this app, and asks
+    /// whether the running daemon can move onto it.
+    pub(crate) fn watch_bundle(&mut self, cx: &mut Context<Self>) {
+        let stamp = reload::bundled_stamp();
+        let before = std::mem::replace(&mut self.hosts.restart.bundle, stamp);
+        if before.is_none() || before == stamp || self.hosts.restart.running.is_some() {
             return;
         }
+        let Some(local) = self.host_route(&None) else { return; };
+        let Some(client) = self.with_host(local, |v| (!v.hosts.down).then(|| v.connection.client.clone())).flatten()
+        else { return; };
+        let task = self.rt.spawn(async move {
+            anyhow::Ok(reload::check(&client.daemon_info().await?).await)
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(offer)) = task.await else { return; };
+            let _ = this.update(cx, |view, cx| {
+                if view.with_host(local, |v| v.connection.update_offer = offer).is_some() {
+                    view.auto_reload(cx);
+                    cx.notify();
+                }
+            });
+        }).detach();
+    }
+
+    /// False: a reload runs already, or the local client is gone.
+    fn reload_daemon(&mut self, route: u64, auto: bool, cx: &mut Context<Self>) -> bool {
+        if self.hosts.restart.running.is_some() || !self.connection.matches_clipboard_route(false) {
+            return false;
+        }
         self.hosts.restart.running = Some(route);
+        self.hosts.restart.updating = true;
         let socket = self.hosts.local.0.clone();
         let client = self.connection.client.clone();
         let task = self.rt.spawn(async move { reload::run(&client, &socket).await });
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let result = task.await.map_err(anyhow::Error::from).and_then(|r| r);
             let _ = this.update(cx, |view, cx| {
                 view.hosts.restart.running = None;
+                view.hosts.restart.updating = false;
                 // The normal disconnect handler may already have replaced the
                 // local view. Report verification errors on that view too.
                 let Some(local) = view.host_route(&None) else { return; };
@@ -295,8 +356,25 @@ impl Workspace {
                     if local == route && view.connection.client.is_closed() {
                         view.host_lost(cx);
                     }
-                    if let Err(e) = result {
-                        let message = i18n::arg("daemon.reloadError", "error", e);
+                    let error = match result {
+                        Ok(kept) if kept.lost.is_empty() => {
+                            eprintln!("skiff-gpui: skiffd {} -> {}: {} sessions kept", kept.from, kept.to, kept.kept);
+                            view.hosts.restart.auto_failed = None;
+                            None
+                        }
+                        Ok(kept) => {
+                            let names: Vec<String> = kept.lost.iter().map(|id| {
+                                view.screens.iter().find(|s| s.info.id == *id)
+                                    .map_or_else(|| id.clone(), |s| view.task_title(&s.info).to_string())
+                            }).collect();
+                            Some(i18n::arg("daemon.reloadLost", "ids", names.join(", ")))
+                        }
+                        Err(e) => {
+                            if auto { view.hosts.restart.auto_failed = view.hosts.restart.auto.clone(); }
+                            Some(i18n::arg("daemon.reloadError", "error", e))
+                        }
+                    };
+                    if let Some(message) = error {
                         if view.hosts.down {
                             view.hosts.restart.reconnect_error = Some(message.clone());
                         }
@@ -306,6 +384,7 @@ impl Workspace {
                 cx.notify();
             });
         }).detach();
+        true
     }
 
     pub(crate) fn restart_summary(&self) -> String {

@@ -172,9 +172,9 @@ async fn follow(c: &Client, o: &Options, ws: &mut Watchers, reader: &mut Option<
         Ok(Response::Pong { protocol, .. }) => protocol,
         _ => 0,
     };
-    let matching = speaks == skiff_core::PROTOCOL;
+    let matching = skiff_core::compatible_protocol(speaks);
     if !matching {
-        log(format!("skiffd speaks protocol {speaks}, and this watcher speaks {}: it tells nothing until the matching skiffd runs", skiff_core::PROTOCOL));
+        log(format!("skiffd speaks protocol {speaks}, and this watcher speaks {}: it tells nothing until a compatible skiffd runs", skiff_core::PROTOCOL));
     }
     // The wake is the event log when skiffd keeps one: a change that came
     // while this watcher was away is still there. Without it, or while it

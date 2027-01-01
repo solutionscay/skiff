@@ -820,6 +820,7 @@ export const zh = {
   "upload.sending#other": "正在上传第 {current} 个文件，共 {count} 个（{sent} / {size}）…",
   "upload.done#other": "已上传 {count} 个文件（{size}）。",
   "upload.failed#other": "上传已停止：已上传 {done} / {count} 个文件。",
+  "daemon.updating": "正在更新 skiffd…",
   "daemon.reloading": "正在重新加载 skiffd…",
   "daemon.updatedFrom": "skiffd {version}（从 {old} 更新）",
   "daemon.started": "skiffd {version}（已启动）",

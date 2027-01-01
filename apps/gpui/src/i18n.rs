@@ -310,6 +310,11 @@ fn gpui_message(key: &str) -> Option<&'static str> {
         ),
         "gpui.skipperGroupName" => local("Group name", "Nombre del grupo", "组名称"),
         "gpui.updates" => local("Updates", "Actualizaciones", "更新"),
+        "gpui.updateReloads" => local(
+            "After an update, Skiff reloads skiffd. Sessions keep running.",
+            "Después de una actualización, Skiff recarga skiffd. Las sesiones siguen activas.",
+            "更新后，Skiff 会重新加载 skiffd。会话会继续运行。",
+        ),
         "gpui.desktopUpdates" => local("Skiff on this computer", "Skiff en este equipo", "此电脑上的 Skiff"),
         "gpui.autoCheck" => local(
             "Check for updates automatically",
