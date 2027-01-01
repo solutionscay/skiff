@@ -154,7 +154,7 @@ impl Workspace {
         )
     }
 
-    fn take_schedule_stop(&mut self, stop: Stop) {
+    pub(crate) fn take_schedule_stop(&mut self, stop: Stop) {
         if self.mission.open {
             self.take_sheet_stop(stop);
         } else {

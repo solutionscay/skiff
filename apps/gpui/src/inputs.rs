@@ -20,7 +20,7 @@ use crate::Workspace;
 
 mod combo;
 mod labels;
-pub(crate) use combo::{Inline, OptionRow, ZONE};
+pub(crate) use combo::{Inline, OptionRow, Pick, RowMark, ZONE};
 
 const COUNT: &str = "set.schedules.count";
 
@@ -560,9 +560,7 @@ impl Workspace {
                     *fault = None;
                 }
             }
-            ZONE | crate::settings::schedules::K_SKIPPER | crate::ledger::K_WORKTREE => {
-                self.filter_choices(key)
-            }
+            _ if combo::filters(key) => self.filter_choices(key),
             crate::find::FIELD => self.find_step(false),
             crate::theme_picker::FIELD => self.theme_pick_typed(),
             _ => self.settings_typed(key, cx),

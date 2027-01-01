@@ -2,7 +2,7 @@
 //! detail page have separate scroll positions and never change the pane.
 use crate::i18n;
 use super::{
-    Line, Mark, Tab,
+    Item, Line, Mark, Tab,
     model::{St, Target},
 };
 use crate::{Keys, Workspace};
@@ -10,7 +10,7 @@ use gpui::{Context, ScrollHandle, Window, point, px};
 use skiff_client::ledger::Row;
 
 /// The countdown uses the Host time, rounded to the nearest minute.
-pub(super) fn countdown(utc: &str) -> Option<String> {
+pub(crate) fn countdown(utc: &str) -> Option<String> {
     let at = skiff_client::schedule::cron::parse_utc(utc)?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -25,6 +25,13 @@ pub(super) fn countdown(utc: &str) -> Option<String> {
     } else {
         i18n::arg("usage.in.minutes", "m", &minutes)
     })
+}
+
+/// Where a press on a run goes.
+pub(crate) enum RunGo {
+    /// The row of the run's agent step in Tasks.
+    Row(String),
+    Open(Target),
 }
 
 impl Workspace {
@@ -46,6 +53,14 @@ impl Workspace {
 
     pub(crate) fn back_series(&mut self) {
         if self.ledger.editor.making() {
+            return;
+        }
+        // The fields of a saved schedule go back to its watch view, and drop the changes.
+        if !self.mission.open
+            && self.ledger.editor.editing_saved()
+            && let Some(uid) = self.ledger.editor.page().flatten().map(str::to_owned)
+        {
+            self.schedule_show_watch(&uid);
             return;
         }
         self.ledger.lit = self
@@ -79,6 +94,9 @@ impl Workspace {
         let Some(Some(uid)) = self.ledger.editor.page() else {
             return Vec::new();
         };
+        if !self.ledger.editor.watching() {
+            return Vec::new();
+        }
         let Some(s) = self
             .ledger
             .editor
@@ -88,41 +106,71 @@ impl Workspace {
         else {
             return Vec::new();
         };
-        let mut lines = Vec::new();
-        for run in &s.runs {
-            let label = match run.status {
-                "pending" | "running" => run.status,
-                _ => run
-                    .row
-                    .reference
-                    .as_deref()
-                    .filter(|v| !v.is_empty())
-                    .unwrap_or(run.status),
-            };
-            let title =
-                crate::settings::schedules::date_time(&run.row.sent_at, !crate::timeset::hour12())
-                    .unwrap_or_else(|| run.at.clone());
-            lines.push(self.series_line(&run.row, title, label.to_owned(), Some(run.status)));
-            for row in &run.kids {
-                let pane = row
-                    .pane_id
-                    .as_ref()
-                    .and_then(|id| self.find(id))
-                    .map(|i| self.task_title(&self.screens[i].info));
-                let title = if row.kind == "handoff" {
-                    i18n::tr("schedules.handoff").to_owned()
-                } else {
-                    row.task.clone()
-                };
-                lines.push(self.series_line(
-                    row,
-                    title,
-                    pane.or_else(|| row.task_type.clone()).unwrap_or_default(),
-                    None,
-                ));
-            }
+        // The watch view shows the last runs. The arrows step them, and Enter opens one in Tasks.
+        s.runs
+            .iter()
+            .take(crate::settings::schedules::RUNS)
+            .map(|run| {
+                let title = crate::settings::schedules::date_time(
+                    &run.row.sent_at,
+                    !crate::timeset::hour12(),
+                )
+                .unwrap_or_else(|| run.at.clone());
+                self.series_line(&run.row, title, run.status.to_owned(), Some(run.status))
+            })
+            .collect()
+    }
+
+    /// The page's list starts at its top.
+    pub(crate) fn series_scroll_top(&mut self) {
+        self.ledger.scroll = ScrollHandle::new();
+    }
+
+    /// Where a run of the watch view goes: its agent step's row in Tasks,
+    /// else its result. Tasks does not list a run, nor the steps of a closed run.
+    pub(crate) fn run_target(&self, uid: &str) -> Option<RunGo> {
+        let run = self
+            .ledger
+            .editor
+            .list
+            .iter()
+            .flat_map(|s| s.runs.iter())
+            .find(|r| r.row.uid == uid)?;
+        let view = self.ledger_view_of(self.ledger_filter().as_deref());
+        let step = run.kids.iter().find(|k| {
+            view.items
+                .iter()
+                .any(|i| matches!(i, Item::Line(l) if l.uid == k.uid))
+        });
+        if let Some(k) = step {
+            return Some(RunGo::Row(k.uid.clone()));
         }
-        lines
+        self.ledger
+            .results
+            .contains(uid)
+            .then(|| RunGo::Open(Target::Result(uid.to_owned())))
+    }
+
+    /// A run of the watch view: its row comes into sight in Tasks and
+    /// flashes, else its result opens.
+    pub(crate) fn open_run_in_tasks(&mut self, uid: &str, cx: &mut Context<Self>) {
+        if self.ledger.editor.making() {
+            return;
+        }
+        match self.run_target(uid) {
+            Some(RunGo::Row(row)) => {
+                self.back_series();
+                self.set_tab(Tab::Tasks, cx);
+                self.keys = Keys::Ledger;
+                self.ledger.stop = None;
+                self.ledger.lit = Some(row.clone());
+                self.reveal_row(&row);
+                let seq = self.ledger.flash.as_ref().map_or(0, |f| f.1) + 1;
+                self.ledger.flash = Some((row, seq, std::time::Instant::now()));
+            }
+            Some(RunGo::Open(target)) => self.ledger_open(target, cx),
+            None => {}
+        }
     }
 
     fn series_line(&self, row: &Row, title: String, label: String, run: Option<&str>) -> Line {

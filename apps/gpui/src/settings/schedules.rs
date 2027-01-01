@@ -6,6 +6,7 @@ mod kind;
 mod pickers;
 mod sheet;
 mod time;
+mod watch;
 use crate::i18n;
 use draft::{K_COUNT, Limits};
 use kind::{Kind, Unit};
@@ -58,6 +59,11 @@ const K_DAY: &str = "set.schedules.monthday";
 /// The filter of the Skipper list.
 pub(crate) const K_SKIPPER: &str = "set.schedules.skipper";
 pub(crate) const K_TEXT: &str = "set.schedules.text";
+/// The search fields of the project and task type pickers.
+pub(crate) const K_PROJECT_PICK: &str = "set.schedules.project-pick";
+pub(crate) const K_TYPE_PICK: &str = "set.schedules.type-pick";
+/// The runs the watch view shows.
+pub(crate) const RUNS: usize = 5;
 
 /// Who gets a schedule's task. An empty project or type: not picked yet.
 #[derive(Clone, PartialEq)]
@@ -130,11 +136,35 @@ struct Form {
     text_err: Option<String>,
     /// Save in progress.
     making: bool,
+    /// The page shows the fields. A saved schedule opens on its watch view.
+    editing: bool,
 }
 
 impl Form {
     fn when(&self) -> When {
         self.kind.when(&self.cron)
+    }
+
+    /// The page of a saved schedule, with its saved values.
+    fn saved(s: &Summary) -> Form {
+        Form {
+            uid: Some(s.schedule.uid.clone()),
+            original: Some(s.schedule.clone()),
+            limits: Limits::from_schedule(&s.schedule),
+            name: s.schedule.name.clone(),
+            // A continuous schedule has no time: a change to a timed one starts here.
+            cron: if s.schedule.continuous {
+                "0 9 * * *".to_owned()
+            } else {
+                s.schedule.cron.clone()
+            },
+            target: saved_target(&s.schedule),
+            kind: Kind::of(s.schedule.continuous, &s.schedule.cron),
+            report: s.schedule.report,
+            // No prompt: there is no file to read.
+            saved_text: s.prompt.is_none().then(String::new),
+            ..Form::default()
+        }
     }
 }
 
@@ -179,6 +209,8 @@ pub struct State {
     /// The newest read of the list.
     pub(crate) asked: u64,
     prompt_read: u64,
+    /// The watch view shows the whole task.
+    watch_open: bool,
 }
 
 impl State {
@@ -231,6 +263,23 @@ impl State {
     /// None is the list. Some(None) is the new schedule.
     pub(crate) fn page(&self) -> Option<Option<&str>> {
         self.form.as_ref().map(|f| f.uid.as_deref())
+    }
+
+    /// The page of a saved schedule shows its watch view, not its fields.
+    pub(crate) fn watching(&self) -> bool {
+        self.form.as_ref().is_some_and(|f| f.uid.is_some() && !f.editing)
+    }
+
+    /// The open page shows its fields.
+    pub(crate) fn edit_page(&mut self) {
+        if let Some(f) = self.form.as_mut() {
+            f.editing = true;
+        }
+    }
+
+    /// The page shows the fields of a saved schedule.
+    pub(crate) fn editing_saved(&self) -> bool {
+        self.form.as_ref().is_some_and(|f| f.uid.is_some() && f.editing)
     }
     fn draft(&self, uid: &str) -> Option<&Form> {
         self.form
@@ -1001,6 +1050,8 @@ impl Workspace {
             (K_DAY, day, false),
             (K_SKIPPER, skipper, false),
             (K_TEXT, f.text.clone(), true),
+            (K_PROJECT_PICK, String::new(), false),
+            (K_TYPE_PICK, String::new(), false),
         ];
         // A field with the keys keeps its text, and so does one that already has it.
         for (key, text, multiline) in lines {
@@ -1026,30 +1077,14 @@ impl Workspace {
                 report: true,
                 target: Some(Target::Skipper(owner.unwrap_or_else(|| "grand".to_owned()))),
                 saved_text: Some(String::new()),
+                editing: true,
                 ..Form::default()
             },
             Some(id) => {
                 let Some(s) = st.list.iter().find(|s| &s.schedule.uid == id) else {
                     return;
                 };
-                Form {
-                    uid: Some(id.clone()),
-                    original: Some(s.schedule.clone()),
-                    limits: Limits::from_schedule(&s.schedule),
-                    name: s.schedule.name.clone(),
-                    // A continuous schedule has no time: a change to a timed one starts here.
-                    cron: if s.schedule.continuous {
-                        "0 9 * * *".to_owned()
-                    } else {
-                        s.schedule.cron.clone()
-                    },
-                    target: saved_target(&s.schedule),
-                    kind: Kind::of(s.schedule.continuous, &s.schedule.cron),
-                    report: s.schedule.report,
-                    // No prompt: there is no file to read.
-                    saved_text: s.prompt.is_none().then(String::new),
-                    ..Form::default()
-                }
+                Form::saved(s)
             }
         };
         if let Some(old) = st.drafts.remove(&(st.socket.clone(), uid.clone())) {
@@ -1057,7 +1092,10 @@ impl Workspace {
         }
         let unread = form.saved_text.is_none();
         st.form = Some(form);
-        for key in [K_NAME, K_CRON, K_TEXT, K_COUNT, K_MINUTES, K_HOURS, K_DAY, K_SKIPPER] {
+        for key in [
+            K_NAME, K_CRON, K_TEXT, K_COUNT, K_MINUTES, K_HOURS, K_DAY, K_SKIPPER, K_PROJECT_PICK,
+            K_TYPE_PICK,
+        ] {
             self.input_drop(key);
         }
         self.schedule_fields();
@@ -1456,7 +1494,7 @@ impl Workspace {
             return;
         };
         match what {
-            "edit" => return self.show_series(Some(value.to_owned()), cx),
+            "edit" => return self.schedule_begin_edit(value, cx),
             "delete" => return self.sched_ask_delete(value),
             "run-now" => return self.schedule_act(value, Do::RunNow, cx),
             "pause" => return self.schedule_act(value, Do::Pause, cx),
@@ -1557,6 +1595,23 @@ impl Workspace {
                 f.limits.continuous = false;
                 Some(kind.shape(&w))
             }
+            "amount" => match &w {
+                When::Interval {
+                    minutes,
+                    window,
+                    days,
+                } => {
+                    let unit = kind::amount(*minutes).1;
+                    kind::minutes_of(value.parse().unwrap_or(0), unit)
+                        .filter(|m| m != minutes)
+                        .map(|minutes| When::Interval {
+                            minutes,
+                            window: *window,
+                            days: *days,
+                        })
+                }
+                _ => None,
+            },
             "unit" => match &w {
                 When::Interval { minutes, days, .. } => {
                     let to = if value == Unit::Hours.id() {
@@ -1929,6 +1984,12 @@ impl Workspace {
         };
         let busy = st.busy(uid);
         let mut choices = Vec::new();
+        let watching = st.watching() && st.page().flatten() == Some(uid);
+        if watching {
+            let mut edit = choice("set.schedules.edit", uid, tr("gpui.editSchedule"), false);
+            edit.off = busy;
+            choices.push(edit);
+        }
         if all {
             let mut run = choice("set.schedules.run-now", uid, tr("schedules.runNow"), false);
             run.off = busy || !can_run(s);
@@ -1979,7 +2040,8 @@ impl Workspace {
             .as_ref()
             .and_then(|u| st.list.iter().find(|s| &s.schedule.uid == u));
         let mut acts = Vec::new();
-        if let Some(s) = s {
+        // Only the watch view has Run now, Pause and the menu. The fields have Cancel and Save.
+        if let Some(s) = s.filter(|_| !f.editing) {
             acts.extend(self.schedule_acts(s, st, cx));
             let uid = s.schedule.uid.clone();
             let more = st.handle("lg-more", cx);
@@ -2007,7 +2069,7 @@ impl Workspace {
                 .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
                     cx.stop_propagation();
                     if this.hosts.generation == route && !this.ledger.editor.making() {
-                        this.schedule_menu(&uid, e.position(), false);
+                        this.schedule_menu(&uid, e.position(), true);
                     }
                     cx.notify();
                 }))
@@ -2024,9 +2086,17 @@ impl Workspace {
             .h(px(28.))
             .px(px(6.))
             .rounded(px(6.))
-            .text_size(px(12.))
-            .text_color(rgb(self.tokens.text_3))
-            .child(if self.ledger_panel_width() < 310. {
+            .text_size(px(if f.editing { 13. } else { 12. }))
+            .text_color(rgb(if f.editing { self.tokens.text } else { self.tokens.text_3 }))
+            .when(f.editing, |d| d.font_weight(FontWeight::SEMIBOLD))
+            .child(if f.editing {
+                let title = if f.uid.is_some() {
+                    tr("gpui.editSchedule")
+                } else {
+                    tr("schedules.new")
+                };
+                format!("‹   {title}")
+            } else if self.ledger_panel_width() < 310. {
                 i18n::local("‹ Back", "‹ Atrás", "‹ 返回").to_owned()
             } else {
                 format!("‹   {}", tr("ledger.tabSchedules"))
@@ -2077,34 +2147,24 @@ impl Workspace {
         if !f.making {
             st.stop(Stop::Field(K_NAME));
         }
-        if self.mission.open {
-            body.push(self.schedule_label(tr("schedules.colName")));
-        }
+        body.push(self.schedule_label(tr("schedules.colName")));
         let name_on = self.input_focused(K_NAME);
         let name_look = Look {
             mono: false,
-            size: if self.mission.open { 14. } else { 18. },
-            medium: true,
+            size: 14.,
+            medium: false,
         };
         body.push(
             div()
                 .flex_none()
                 .flex()
                 .items_center()
-                .px(px(10.))
-                .py(px(4.))
+                .h(px(32.))
+                .px(px(9.))
                 .rounded(px(6.))
-                .when(!self.mission.open, |d| d.mx(px(-10.)))
-                .when(
-                    self.mission.open || name_on || self.input_text(K_NAME).is_empty(),
-                    |d| d.bg(rgba_of(t.text, 0.06)),
-                )
-                .when(name_on, |d| {
-                    d.border_1()
-                        .border_color(rgb(t.text_3))
-                        .px(px(9.))
-                        .py(px(3.))
-                })
+                .bg(rgba_of(t.text, 0.06))
+                .border_1()
+                .border_color(rgb(if name_on { t.text_3 } else { t.rule }))
                 .relative()
                 .when(!f.making, |d| {
                     d.cursor_text()
@@ -2128,29 +2188,13 @@ impl Workspace {
                 ))
                 .into_any_element(),
         );
-        if !self.mission.open {
-            let face = match &f.target {
-                Some(Target::Skipper(owner)) => {
-                    self.face((owner != "grand").then_some(owner.as_str()), 48.)
-                }
-                Some(Target::Type { project, .. }) => self.series_lead(None, Some(project)),
-                None => self.series_lead(None, s.and_then(target_project)),
-            };
-            if let Some(s) = s {
-                body.push(self.series_state(s));
-                if st.failed_uid.as_ref() == f.uid.as_ref()
-                    && let Some(e) = &st.error
-                {
-                    body.push(self.schedule_err(e));
-                }
-            }
-            let top = div()
-                .flex()
-                .items_center()
-                .gap(px(16.))
-                .child(face)
-                .child(div().flex_1().min_w_0().flex().flex_col().children(body));
-            body = vec![top.into_any_element()];
+        // The state and the runs are in the watch view. A change that failed shows here too.
+        if !self.mission.open
+            && s.is_some()
+            && st.failed_uid.as_ref() == f.uid.as_ref()
+            && let Some(e) = &st.error
+        {
+            body.push(self.schedule_err(e));
         }
         // A command, with its time limit and what makes its agent step run.
         if let Some(s) = s
@@ -2196,7 +2240,7 @@ impl Workspace {
                     let fixed =
                         f.goal().is_some() || s.is_some_and(|s| s.schedule.command.is_some());
                     let fresh = !fixed || s.is_some_and(|s| s.schedule.project.is_some());
-                    body.push(self.sched_for_fields(x, st, fixed, fresh, cx));
+                    body.extend(self.sched_for_fields(x, fixed, fresh, cx));
                     // A pick that is only missing shows in its picker.
                     let faults: Vec<String> = self
                         .sched_faults(x)
@@ -2232,7 +2276,6 @@ impl Workspace {
                     st.stop(Stop::Field(K_TEXT));
                 }
                 let text_on = self.input_focused(K_TEXT);
-                let empty = self.input_text(K_TEXT).is_empty();
                 let text_look = Look {
                     mono: false,
                     size: 14.,
@@ -2242,22 +2285,13 @@ impl Workspace {
                     div()
                         .flex_none()
                         .flex()
-                        .px(px(10.))
-                        .py(px(8.))
+                        .px(px(9.))
+                        .py(px(7.))
                         .rounded(px(6.))
-                        .when(!self.mission.open, |d| d.mx(px(-10.)))
-                        .when(!empty && !self.mission.open, |d| d.mt(px(-8.)))
-                        .when(self.mission.open, |d| d.min_h(px(48.)))
-                        .when(empty && !self.mission.open, |d| d.min_h(px(80.)))
-                        .when(self.mission.open || text_on || empty, |d| {
-                            d.bg(rgba_of(t.text, 0.06))
-                        })
-                        .when(text_on, |d| {
-                            d.border_1()
-                                .border_color(rgb(t.text_3))
-                                .px(px(9.))
-                                .py(px(7.))
-                        })
+                        .min_h(px(if self.mission.open { 48. } else { 120. }))
+                        .bg(rgba_of(t.text, 0.06))
+                        .border_1()
+                        .border_color(rgb(if text_on { t.text_3 } else { t.rule }))
                         .relative()
                         .when(!f.making, |d| {
                             d.cursor_text()

@@ -465,7 +465,7 @@ impl Workspace {
         }
     }
 
-    fn lit_ledger_row(&self) -> Option<&str> {
+    pub(crate) fn lit_ledger_row(&self) -> Option<&str> {
         if self.keys == Keys::Ledger && self.ledger.stop.is_none() {
             self.ledger.lit.as_deref()
         } else {
@@ -754,7 +754,7 @@ impl Workspace {
         }
     }
 
-    fn series_parts(&self, s: &skiff_client::schedule::Summary) -> (String, u32, &'static str) {
+    pub(crate) fn series_parts(&self, s: &skiff_client::schedule::Summary) -> (String, u32, &'static str) {
         let t = self.tokens;
         let next = s
             .schedule
@@ -813,7 +813,7 @@ impl Workspace {
         })
     }
 
-    fn series_icon(&self, icon: &str, color: u32) -> AnyElement {
+    pub(crate) fn series_icon(&self, icon: &str, color: u32) -> AnyElement {
         match icon {
             "none" => div()
                 .size(px(8.))
@@ -1156,27 +1156,20 @@ impl Workspace {
             if let Some(e) = st.read_error.as_ref().or(self.ledger.error.as_ref()) {
                 keyed.push((None, self.ledger_note(e)));
             }
-            if let Some(page) = st.page() {
+            if st.page().is_some() {
+                // A saved schedule opens on its watch view. Edit schedule shows the fields.
+                let page = if st.watching() {
+                    self.schedule_watch(window, cx)
+                } else {
+                    self.schedule_body(window, cx)
+                };
                 let editor = div()
                     .id("lg-editor")
                     .role(gpui::Role::Group)
                     .aria_label(i18n::tr("ledger.tabSchedules"))
                     .flex_none()
-                    .child(self.schedule_body(window, cx));
+                    .child(page);
                 keyed.push((None, editor.into_any_element()));
-                if page.is_some() {
-                    keyed.push((None, self.ledger_sec(i18n::tr("schedules.runs"), false)));
-                    let lines = self.series_lines();
-                    if lines.is_empty() {
-                        keyed.push((None, self.ledger_note(i18n::tr("schedules.noRuns"))));
-                    }
-                    for l in lines {
-                        if self.lit_ledger_row() == Some(l.uid.as_str()) {
-                            active = Some(keyed.len());
-                        }
-                        keyed.push((None, self.ledger_line(&l, child.as_deref(), false, false, cx)));
-                    }
-                }
             } else {
                 let lines = self.schedule_lines();
                 if lines.is_empty() && st.read_error.is_none() {

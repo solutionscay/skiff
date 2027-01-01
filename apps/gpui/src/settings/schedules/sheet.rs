@@ -23,16 +23,22 @@ impl Workspace {
             return true;
         }
         let uid = f.uid.clone();
+        self.ledger.editor.prompt_read += 1;
+        self.ledger.editor.begin_controls();
         if !self.mission.open && self.settings.is_none() && self.ledger_shown() {
-            self.back_series();
-            let st = &mut self.ledger.editor;
-            st.drafts.remove(&(st.socket.clone(), uid));
+            match uid {
+                // A saved schedule goes back to its watch view.
+                Some(id) => self.schedule_leave_edit(&id, cx),
+                None => {
+                    self.back_series();
+                    let st = &mut self.ledger.editor;
+                    st.drafts.remove(&(st.socket.clone(), None));
+                }
+            }
         } else {
             self.ledger.editor.form = None;
             self.inputs_clear(super::PREFIX);
         }
-        self.ledger.editor.prompt_read += 1;
-        self.ledger.editor.begin_controls();
         cx.notify();
         true
     }
@@ -300,8 +306,6 @@ impl Workspace {
         }
         if l.limited() {
             let mut parts = Vec::new();
-            let after = local("Stop after", "Detener tras", "运行上限");
-            parts.push(div().child(after).into_any_element());
             // The shared editor binds K_COUNT to NumberInput and steps the original i64 text.
             if !f.making {
                 st.stop(Stop::Field(K_COUNT));
@@ -320,13 +324,7 @@ impl Workspace {
                     .child(local("runs", "ejecuciones", "次"))
                     .into_any_element(),
             );
-            body.push(
-                div()
-                    .mt(px(8.))
-                    .flex_none()
-                    .child(self.schedule_sentence(parts))
-                    .into_any_element(),
-            );
+            body.push(self.schedule_field_row(tr("gpui.stopAfter"), parts));
         }
         body.extend(report.into_iter().flatten());
         body
@@ -376,21 +374,11 @@ impl Workspace {
     /// The Ledger page's footer. It is outside the scroll of the fields,
     /// and after them in the tab order.
     pub(crate) fn ledger_schedule_footer(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let f = self.ledger.editor.form.as_ref()?;
+        let f = self.ledger.editor.form.as_ref().filter(|f| f.editing)?;
         Some(self.schedule_footer(f, cx))
     }
 
     pub(super) fn schedule_footer(&self, f: &Form, cx: &Context<Self>) -> AnyElement {
-        let delete = f.uid.clone().map(|uid| {
-            self.schedule_btn(
-                "sched-delete".into(),
-                tr("schedules.deleteDots"),
-                Btn::Danger,
-                !self.ledger.editor.busy(&uid) && self.schedule_source().is_some(),
-                cx,
-                move |this, _| this.sched_ask_delete(&uid),
-            )
-        });
         let cancel = self.schedule_btn(
             "sched-cancel".into(),
             local("Cancel", "Cancelar", "取消"),
@@ -431,15 +419,12 @@ impl Workspace {
         }
         footer
             .child(
-                div().flex().flex_wrap().gap(px(8.)).children(delete).child(
-                    div()
-                        .flex()
-                        .flex_auto()
-                        .justify_end()
-                        .gap(px(8.))
-                        .child(cancel)
-                        .child(save),
-                ),
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.))
+                    .child(cancel)
+                    .child(save),
             )
             .into_any_element()
     }

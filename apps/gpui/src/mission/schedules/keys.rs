@@ -163,6 +163,8 @@ impl Workspace {
         }
         self.mission.schedules.sheet_stop = None;
         self.open_schedule(Some(key.uid.clone()), cx);
+        // The Mission sheet is the fields. The Ledger shows the watch view.
+        self.ledger.editor.edit_page();
     }
 
     pub(in crate::mission) fn schedule_command(&mut self, cmd: C, cx: &mut Context<Self>) -> bool {

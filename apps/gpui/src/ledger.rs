@@ -40,6 +40,7 @@ mod remote;
 mod pick;
 mod series;
 mod work;
+pub(crate) use series::countdown;
 
 pub(crate) use pick::K_WORKTREE;
 
@@ -2082,13 +2083,8 @@ impl Workspace {
         if self.ledger.tab == Tab::Schedules {
             if let Some(uid) = lit.strip_prefix("sc:") {
                 self.show_series(Some(uid.to_owned()), cx);
-            } else if let Some(target) = self
-                .series_lines()
-                .into_iter()
-                .find(|l| l.uid == lit)
-                .and_then(|l| l.click)
-            {
-                self.ledger_open(target, cx);
+            } else {
+                self.open_run_in_tasks(&lit, cx);
             }
             return;
         }
