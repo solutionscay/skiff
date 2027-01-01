@@ -168,7 +168,8 @@ fn now_ms() -> u64 {
 }
 
 /// Reads the config, the instruction files and the Skippers with a setup.
-fn read(sessions: Option<&[SessionInfo]>) -> Result<Loaded> {
+/// `agents` is the daemon's list: installed means on skiffd's PATH.
+fn read(sessions: Option<&[SessionInfo]>, agents: Vec<AgentInfo>) -> Result<Loaded> {
     let cfg = config::load()?;
     let rows = skipper::skipper_rows(&cfg, sessions).ok().map(|list| {
         list.into_iter()
@@ -186,7 +187,7 @@ fn read(sessions: Option<&[SessionInfo]>) -> Result<Loaded> {
     Ok(Loaded {
         main: skipper::name(&cfg),
         word: cfg.skiff_agent.skipper_word(),
-        agents: skiff_core::project::agents(),
+        agents,
         // A refused folder has no files to show.
         files: skipper::instructions(&cfg).unwrap_or_default(),
         rows,
@@ -595,7 +596,8 @@ impl Workspace {
             move || {
                 // Without the sessions no row runs.
                 let sessions = rt.block_on(client.list_sessions()).ok();
-                read(sessions.as_deref()).map_err(|e| format!("{e:#}"))
+                let agents = rt.block_on(client.list_agents()).unwrap_or_default();
+                read(sessions.as_deref(), agents).map_err(|e| format!("{e:#}"))
             },
             |this, out, _| this.skp_loaded(out),
         );
