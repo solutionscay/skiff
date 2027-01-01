@@ -578,10 +578,16 @@ impl Workspace {
         }
         let open: Vec<&skiff_core::project::Project> =
             self.projects.iter().filter(|p| !p.closed).collect();
+        let remote = self.remote();
         let row = |p: &skiff_core::project::Project, group: &str, search_only: bool| OptionRow {
             label: p.name.clone(),
             value: p.name.clone(),
-            hint: crate::view::short_path(&p.path),
+            // A remote Host's folder shows as the Host gave it: the client's home does not apply.
+            hint: if remote {
+                p.path.display().to_string()
+            } else {
+                crate::view::short_path(&p.path)
+            },
             selected: p.name == project,
             group: group.to_owned(),
             mark: Some(RowMark::Project(p.name.clone())),
