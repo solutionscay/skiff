@@ -1885,6 +1885,7 @@ impl Workspace {
                     label: choice.label,
                     selected: choice.on,
                     disabled: choice.off,
+                    glyph: None,
                 })
                 .collect()
         } else {

@@ -496,7 +496,19 @@ impl Workspace {
                 &a.id,
             ))
             .into_any_element();
-        let name = self.set_name_field(&format!("set.agents.name.{id}"), window, cx);
+        // The agent's glyph leads its name field.
+        let name = div()
+            .size_full()
+            .flex()
+            .items_center()
+            .pl(px(12.))
+            .child(self.agent_glyph(&a.id, Some(&a.command), 14.))
+            .child(div().flex_1().min_w_0().h_full().child(self.set_name_field(
+                &format!("set.agents.name.{id}"),
+                window,
+                cx,
+            )))
+            .into_any_element();
         let program = a
             .path
             .clone()

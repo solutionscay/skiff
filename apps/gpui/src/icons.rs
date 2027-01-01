@@ -425,6 +425,13 @@ pub fn agent_id_kind(id: &str, command: &str) -> &'static str {
         .unwrap_or("other")
 }
 
+/// The glyph of agent `id` in `agents`, (id, command) pairs. An agent that
+/// is not in the list goes by its id alone. An unknown program gets "other".
+pub fn agent_in<'a>(agents: impl IntoIterator<Item = (&'a str, &'a str)>, id: &str) -> &'static str {
+    let command = agents.into_iter().find(|a| a.0 == id).map_or("", |a| a.1);
+    agent_id_kind(id, command)
+}
+
 /// Each glyph's own color, as in agentIcon.ts.
 pub fn agent_color(kind: &str) -> u32 {
     match kind {
