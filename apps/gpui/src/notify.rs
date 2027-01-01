@@ -37,6 +37,13 @@ pub(crate) struct Target {
     started: Instant,
 }
 
+impl Wait {
+    /// When the wait began, as this client saw it.
+    pub(crate) fn started(&self) -> Instant {
+        self.started
+    }
+}
+
 impl Workspace {
     pub(crate) fn listen_notifications(
         window: &mut Window,
@@ -59,19 +66,10 @@ impl Workspace {
                         if live != Some(true) {
                             return;
                         }
-                        if view.settings.is_some() {
-                            view.close_settings(window, cx);
-                        }
-                        view.close_mission(None, false);
-                        view.close_preview();
-                        if view.focus_route(route) {
-                            view.hosts.folded.remove(&view.hosts.shown);
-                            view.show_session(&id);
-                            view.keys = Keys::Terminal;
+                        if view.open_attention(route, &id, window, cx) {
                             #[cfg(target_os = "macos")]
                             cx.activate(true);
                             window.activate_window();
-                            window.focus(&view.focus, cx);
                             cx.notify();
                         }
                     })

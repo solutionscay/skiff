@@ -273,8 +273,8 @@ impl Workspace {
                     .child(label)
                     .child(num(n, ink)),
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.next_attention(waiting);
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.next_attention(waiting, window, cx);
                 cx.notify();
             }))
             .into_any_element()

@@ -542,7 +542,10 @@ impl Workspace {
     }
 
     /// All live trees contribute to the two top bar counts, even when folded.
+    /// The newest wait comes first. A wait this client did not see begin, and
+    /// an unread session, comes after, in the order the sessions started.
     pub fn attention(&self, waiting: bool) -> Vec<(u64, String)> {
+        use skiff_core::session::SessionState;
         let mut rows = Vec::new();
         for id in self.endpoints() {
             if !self.hosts.up(id.as_deref()) {
@@ -554,9 +557,7 @@ impl Workspace {
                 let view = &self.hosts.parked[&id];
                 (view.generation, &view.screens)
             };
-            let start = rows.len();
             for screen in screens {
-                use skiff_core::session::SessionState;
                 let s = &screen.info;
                 let wanted = if waiting {
                     s.state == SessionState::Waiting
@@ -564,13 +565,16 @@ impl Workspace {
                     s.state == SessionState::Idle && s.unread
                 };
                 if wanted {
-                    rows.push((route, s));
+                    let began = if waiting { screen.wait_began() } else { None };
+                    rows.push((route, s, began));
                 }
             }
-            rows[start..].sort_by_key(|(_, s)| s.started_at);
         }
+        rows.sort_by(|(_, a, a_began), (_, b, b_began)| {
+            b_began.cmp(a_began).then(a.started_at.cmp(&b.started_at))
+        });
         rows.into_iter()
-            .map(|(route, s)| (route, s.id.clone()))
+            .map(|(route, s, _)| (route, s.id.clone()))
             .collect()
     }
 

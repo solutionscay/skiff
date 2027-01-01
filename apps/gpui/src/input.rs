@@ -960,10 +960,7 @@ impl Workspace {
                 }
             }
             "o" => self.add_project_menu(at, cx),
-            "j" => {
-                self.next_attention(true);
-                self.keys = Keys::Terminal;
-            }
+            "j" => self.next_attention(true, window, cx),
             // Add pane right… and below…: the list of what to start comes first.
             "d" | "s" => {
                 let dir = if key == "d" {

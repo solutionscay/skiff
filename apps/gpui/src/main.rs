@@ -194,6 +194,8 @@ hosts::host_fields! { define_workspace;
     mode: launch::Mode,
     /// The side panel shows the Skippers list in place of the tree.
     skippers_view: bool,
+    /// The pane a top bar count opened last, by route: the next press goes on from it.
+    attention_pick: Option<(u64, String)>,
     /// The side panel's chosen width, and its width in the last frame.
     side_want: f32,
     side: std::cell::Cell<f32>,
@@ -441,6 +443,7 @@ impl Workspace {
             socket: launch.socket.display().to_string(),
             mode: launch.mode,
             skippers_view: store::get("sidebar_view").as_deref() == Some("skippers"),
+            attention_pick: None,
             side_want: edge::saved_side(),
             side: std::cell::Cell::new(edge::SIDE),
             errors,
@@ -1481,20 +1484,48 @@ impl Workspace {
         .detach();
     }
 
-    /// The next session that waits, or the next unread one, after the focused one.
-    fn next_attention(&mut self, waiting: bool) {
+    /// Opens a session that needs the person, as a notification click and
+    /// the top bar counts do: what covers the panes closes, its Host shows,
+    /// and its terminal takes the keys. `false`: the Host is gone or down.
+    pub(crate) fn open_attention(
+        &mut self,
+        route: u64,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.settings.is_some() {
+            self.close_settings(window, cx);
+        }
+        self.close_mission(None, false);
+        self.close_preview();
+        if !self.focus_route(route) {
+            return false;
+        }
+        self.hosts.folded.remove(&self.hosts.shown);
+        self.show_session(id);
+        self.keys = Keys::Terminal;
+        window.focus(&self.focus, cx);
+        true
+    }
+
+    /// The newest session that waits, or the newest unread one. A press
+    /// while the pane it opened has the focus goes on to the next one.
+    fn next_attention(&mut self, waiting: bool, window: &mut Window, cx: &mut Context<Self>) {
         let rows = self.attention(waiting);
         if rows.is_empty() {
             return;
         }
+        let on_pick = self.attention_pick.as_ref().is_some_and(|(r, id)| {
+            *r == self.hosts.generation && Some(id) == self.active.as_ref()
+        });
         let index = rows
             .iter()
-            .position(|(r, id)| *r == self.hosts.generation && Some(id) == self.active.as_ref())
+            .position(|pick| on_pick && Some(pick) == self.attention_pick.as_ref())
             .map_or(0, |i| (i + 1) % rows.len());
-        let (route, id) = &rows[index];
-        if self.focus_route(*route) {
-            self.hosts.folded.remove(&self.hosts.shown);
-            self.show_session(id);
+        let (route, id) = rows[index].clone();
+        if self.open_attention(route, &id, window, cx) {
+            self.attention_pick = Some((route, id));
         }
     }
 }
