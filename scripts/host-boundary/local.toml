@@ -96,6 +96,7 @@
 "apps/gpui/src/daemon/reload.rs" = { access = "env::current_exe skiff_client skiff_core skiff_core::compare_versions", reason = "Checks local service versions and requests a confirmed process handover." }
 "apps/gpui/src/daemon.rs" = { access = "config fs::read_to_string is_dir metadata read_to_string skiff_agent skiff_client skiff_client::DaemonInfo skiff_client::Output skiff_client::skipper skiff_core skiff_core::config skiff_core::project skiff_core::protocol skipper", reason = "Loads local projects, Skipper settings and avatars under Scope::Local. Remote inventory uses the data connection." }
 "apps/gpui/src/drag.rs" = { access = "config skiff_client::Client skiff_client::fleet skiff_core::config skiff_core::group skiff_core::session", reason = "Uses group layouts and local project ordering and fleet previews during drops." }
+"apps/gpui/src/edge.rs" = { access = "ledger", reason = "Sets the local widths of the side panel and the Ledger panel." }
 "apps/gpui/src/face/bake.rs" = { access = "fs::write", reason = "Writes the face atlas in the asset generator." }
 "apps/gpui/src/face/layers.rs" = { access = "include_bytes", reason = "Embeds the face atlas as a client asset." }
 "apps/gpui/src/face/motion.rs" = { access = "skiff_core::session", reason = "Maps session state to animation." }
