@@ -41,6 +41,9 @@ fn ease(t: f32) -> f32 {
     curve((low + high) / 2., 0.6, 1.)
 }
 
+/// The height of a view's tab on the rail. The whole tab takes a click.
+const TAB: f32 = 40.;
+
 /// A quarter turn, for the chevron.
 const TURN: f32 = std::f32::consts::FRAC_PI_2;
 
@@ -134,7 +137,8 @@ impl Workspace {
             .flex()
             .flex_col()
             .items_center()
-            .pt(px(4.))
+            .pt(px(6.))
+            .gap(px(4.))
             .children(
                 tabs.into_iter()
                     .enumerate()
@@ -184,12 +188,12 @@ impl Workspace {
             .set_position(at, of)
             .group(id)
             .w(px(RAIL))
-            .h(px(32.))
+            .h(px(TAB))
             .flex_none()
             .cursor_pointer()
             .child(
                 div()
-                    .size(px(24.))
+                    .size(px(32.))
                     .flex()
                     .items_center()
                     .justify_center()

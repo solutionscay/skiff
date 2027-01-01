@@ -44,7 +44,7 @@ pub use work::is_work_key;
 
 /// The panel's width, and the width of its rail of views.
 pub const WIDTH: f32 = 360.;
-pub const RAIL: f32 = 28.;
+pub const RAIL: f32 = 40.;
 /// In a narrow window the panel gives room to the panes: the width the
 /// panes keep, and the least width that holds the panel's head. With less
 /// room the open panel covers the right of the panes.
