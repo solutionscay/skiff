@@ -329,9 +329,9 @@ fn gpui_message(key: &str) -> Option<&'static str> {
             "舰队已更改。请检查其 Skipper。",
         ),
         "gpui.cliMissing" => local(
-            "The skiff command is not beside this program",
-            "El comando skiff no está en la carpeta de este programa",
-            "此程序所在的文件夹中没有 skiff 命令",
+            "Skiff is missing a part it needs. Reinstall Skiff.",
+            "A Skiff le falta una parte que necesita. Reinstala Skiff.",
+            "Skiff 缺少所需的组件。请重新安装 Skiff。",
         ),
         // Classic 2.4.5 uses the same terminal notice in every language.
         "gpui.terminalCopied" => "Copied",

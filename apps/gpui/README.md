@@ -22,7 +22,9 @@ CARGO_BUILD_JOBS=8 cargo build --locked --manifest-path apps/gpui/Cargo.toml --t
 
 Keep the binaries together in `target/debug`. In all modes, after
 `skiffd` answers, the client connects to the local `skiff-host` or starts
-it for Host status and Usage. The CLI binary is `skiff`.
+it for Host status and Usage. The CLI binary is `skiff`. A debug build of
+`skiff-gpui` builds `skiff` from the same checkout and puts it beside
+`skiff-gpui`, as the packages do. Release builds do not.
 
 ## Installed packages
 
