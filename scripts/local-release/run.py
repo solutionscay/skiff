@@ -190,7 +190,8 @@ def release_tests(state, sha):
         scope = ["systemd-run", "--user", "--scope", "--slice=app.slice", "--collect"]
     commands = [
         ("workspace", [[sys.executable, HERE / "workspace.py"]]),
-        ("pages", [[*pnpm_command(), "test"]]),
+        # The Classic type check, then the page tests.
+        ("pages", [["npx", "tsc", "--noEmit", "-p", "."], [*pnpm_command(), "test"]]),
         ("boundary", [[sys.executable, "scripts/host-boundary/check.py"],
                       [sys.executable, "-m", "unittest", "discover", "-s", "scripts/host-boundary",
                        "-p", "test_*.py"]]),
@@ -297,7 +298,7 @@ def platform_checks(component, out, sha, platforms):
 
 
 def prerequisites(component, out, sha, platforms):
-    for tool in ("cargo", "sqlite3", "node"):
+    for tool in ("cargo", "sqlite3", "node", "npx"):
         require(shutil.which(tool), f"Missing {tool}")
     node = subprocess.check_output(["node", "-p", "process.versions.node"], text=True)
     require(tuple(map(int, node.strip().split("."))) >= (22, 6, 0), "Use Node 22.6 or newer")
