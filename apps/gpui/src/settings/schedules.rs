@@ -596,8 +596,15 @@ fn target_faults(
     out
 }
 
-/// Check the current target before starting a fresh pane.
-fn check_run(uid: &str, all: &[SessionInfo], no_folder: &[String]) -> Result<(), String> {
+/// Check the current target before starting a fresh pane. `agents` is the
+/// daemon's list: it says what skiffd's PATH has, which is where the run
+/// starts. `None` (not read yet) leaves the installed check to `skiff`.
+fn check_run(
+    uid: &str,
+    all: &[SessionInfo],
+    no_folder: &[String],
+    agents: Option<&[AgentInfo]>,
+) -> Result<(), String> {
     let s = read_list(all)?
         .into_iter()
         .find(|s| s.schedule.uid == uid)
@@ -606,7 +613,6 @@ fn check_run(uid: &str, all: &[SessionInfo], no_folder: &[String]) -> Result<(),
         return Ok(());
     }
     let (types, projects, _) = read_lists();
-    let agents = skiff_core::project::agents();
     let x = Target::Type {
         project: s.schedule.project.unwrap_or_default(),
         kind: s.schedule.task_type.unwrap_or_default(),
@@ -615,7 +621,7 @@ fn check_run(uid: &str, all: &[SessionInfo], no_folder: &[String]) -> Result<(),
         &x,
         projects.as_deref(),
         types.as_deref(),
-        Some(agents.as_slice()),
+        agents,
         no_folder,
     )
     .into_iter()
@@ -1193,6 +1199,7 @@ impl Workspace {
         };
         let all: Vec<SessionInfo> = self.screens.iter().map(|s| s.info.clone()).collect();
         let no_folder = self.sched_no_folder();
+        let agents = self.agents.clone();
         let rt = self.rt.clone();
         self.bg(
             cx,
@@ -1202,7 +1209,7 @@ impl Workspace {
                     .map_err(|e| e.to_string()),
                 Source::Local(socket) => {
                     if let Some(uid) = check {
-                        check_run(&uid, &all, &no_folder)?;
+                        check_run(&uid, &all, &no_folder, agents.as_deref())?;
                     }
                     call(&socket, &args)
                 }
@@ -1336,14 +1343,16 @@ impl Workspace {
             .collect()
     }
 
-    /// `targetFaults` with the lists on the page.
+    /// `targetFaults` with the lists on the page. On this computer the
+    /// agents are skiffd's list; a remote Host answers on its run.
     fn sched_faults(&self, x: &Target) -> Vec<(String, bool)> {
         let st = &self.ledger.editor;
+        let agents = if self.remote() { None } else { self.agents.as_deref() };
         target_faults(
             x,
             st.projects.as_deref(),
             st.tasks.as_deref(),
-            None,
+            agents,
             &self.sched_no_folder(),
         )
     }
