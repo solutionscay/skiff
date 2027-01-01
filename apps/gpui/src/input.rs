@@ -1036,7 +1036,11 @@ impl Workspace {
             }
             // Back to the last session.
             "b" => {
-                if let Some(id) = self.previous.clone().filter(|id| self.find(id).is_some()) {
+                // In the Skippers view, a child goes back to its Skipper.
+                if let Some(sk) = self.active.clone().and_then(|a| self.way_back(&a)) {
+                    self.back_to_skipper(&sk);
+                    window.focus(&self.focus, cx);
+                } else if let Some(id) = self.previous.clone().filter(|id| self.find(id).is_some()) {
                     self.show_session(&id);
                     self.keys = Keys::Terminal;
                 }

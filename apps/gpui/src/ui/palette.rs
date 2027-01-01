@@ -556,7 +556,8 @@ impl Workspace {
                 "Back to last session",
                 Some("b"),
                 Act::Key("b"),
-                self.previous.is_some(),
+                self.previous.is_some()
+                    || self.active.as_deref().is_some_and(|a| self.way_back(a).is_some()),
             ),
             cmd(
                 "View",

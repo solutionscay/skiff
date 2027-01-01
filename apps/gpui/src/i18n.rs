@@ -518,6 +518,16 @@ fn gpui_message(key: &str) -> Option<&'static str> {
             "Descartar cambios",
             "放弃更改",
         ),
+        "gpui.backToSkipper" => local(
+            "Back to {name}",
+            "Volver a {name}",
+            "返回 {name}",
+        ),
+        "gpui.keyBack" => local(
+            "Back to the last session. In the Skippers view, from a child to its Skipper",
+            "Volver a la última sesión. En la vista Skippers, de un hijo a su Skipper",
+            "返回上一个会话。在 Skippers 视图中，从子会话返回其 Skipper",
+        ),
         "gpui.ledgerBack" => local(
             "Close the preview, then back to the pane",
             "Cerrar la vista previa y volver al panel",

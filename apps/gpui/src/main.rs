@@ -1074,6 +1074,9 @@ impl Workspace {
         if self.active.as_deref() != Some(id) {
             self.previous = self.active.clone();
         }
+        if self.return_to.as_ref().is_some_and(|(_, child)| child != id) {
+            self.return_to = None;
+        }
         self.awaiting_selection = false;
         self.active = Some(id.to_owned());
         if let Some(pl) = self.session_place(&self.screens[i].info) {

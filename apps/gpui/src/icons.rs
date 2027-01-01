@@ -95,6 +95,7 @@ const ICONS: &[(&str, &str, &str)] = &[
     ),
     // Lucide outlines.
     ("chevron", LUCIDE, r##"<path d="m6 9 6 6 6-6"/>"##),
+    ("chevron-right", LUCIDE, r##"<path d="m9 18 6-6-6-6"/>"##),
     (
         "plus",
         LUCIDE,

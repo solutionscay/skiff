@@ -56,6 +56,9 @@ macro_rules! host_fields {
                 faces: std::cell::RefCell<HashMap<String, std::sync::Arc<Image>>> = Default::default(),
                 /// The session shown before this one, for Back.
                 previous: Option<String> = Default::default(),
+                /// In the Skippers view, the Skipper a row opened a session in
+                /// place of, and that session: its head leads back.
+                return_to: Option<(String, String)> = Default::default(),
                 /// The worktrees git removes now.
                 removing: std::collections::HashSet<PathBuf> = Default::default(),
                 /// Cached changes, pending reads and paths to read again.

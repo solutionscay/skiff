@@ -261,7 +261,7 @@ impl Workspace {
             (i18n::tr("section.view"), i18n::tr("key.child-next").into(), label_of("child-next")),
             (i18n::tr("section.view"), i18n::tr("key.child-prev").into(), label_of("child-prev")),
             (i18n::tr("section.view"), i18n::arg("key.sidebar-view", "skiff-agent", &name), label_of("sidebar-view")),
-            (i18n::tr("section.view"), i18n::tr("key.back").into(), label_of("back")),
+            (i18n::tr("section.view"), i18n::tr("gpui.keyBack").into(), label_of("back")),
             (i18n::tr("section.view"), i18n::tr("key.session-next").into(), label_of("session-next")),
             (i18n::tr("section.view"), i18n::tr("key.session-prev").into(), label_of("session-prev")),
             (i18n::tr("section.view"), i18n::tr("gpui.keyRegionLeft").into(), label_of("list-project")),
