@@ -513,7 +513,12 @@ fn diff_command_gets_the_target() {
     let untracked = diff_text(&root, Some("new.txt"), None, 80).unwrap();
     let placed = diff_text(&root, Some("a b.txt"), Some("git diff {target} | wc -l"), 80).unwrap();
     let failed = diff_text(&root, None, Some("false-command-that-is-missing"), 80);
+    // A new file's `git diff --no-index` exits 1: the peek's script is still a success.
+    let new_ok = Command::new("sh").args(["-c", &diff_script(&root, Some("new.txt"), None)]).current_dir(&root).output().unwrap();
+    let missing = Command::new("sh").args(["-c", &diff_script(&root, Some("new.txt"), Some("false-command-that-is-missing"))]).current_dir(&root).status().unwrap();
     std::fs::remove_dir_all(&root).unwrap();
+    assert!(new_ok.status.success() && String::from_utf8_lossy(&new_ok.stdout).contains("new.txt"), "{new_ok:?}");
+    assert_eq!(missing.code(), Some(127));
     assert!(plain.contains("-1") && plain.contains("+2"), "{plain}");
     assert!(untracked.contains("+++ b/new.txt"), "{untracked}");
     assert!(placed.trim().parse::<u32>().unwrap() > 3, "{placed}");

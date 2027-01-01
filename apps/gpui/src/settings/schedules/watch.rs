@@ -132,6 +132,28 @@ fn at_words(utc: &str, c24: bool) -> String {
     }
 }
 
+/// The Next run figure and the line under it. The figure is the clock, so a
+/// narrow figure is never cut. The line has the day when it is not today:
+/// this week's day with the countdown ("Sat · in 1 d 3 h"), a later date
+/// alone ("Jan 20").
+fn next_words(utc: &str, c24: bool) -> (String, String) {
+    let countdown = || crate::ledger::countdown(utc).unwrap_or_default();
+    let Some(t) = cron::parse_utc(utc) else {
+        return (String::new(), String::new());
+    };
+    let clock = clock_of(t, c24).unwrap_or_default();
+    if day_of(t) == day_of(now()) {
+        return (clock, countdown());
+    }
+    let line = match (local_day(t), local_day(now())) {
+        (Some((day, wday)), Some((today, _))) if (day - today).abs() < 7 => {
+            format!("{} · {}", i18n::weekday(wday, false), countdown())
+        }
+        _ => day_words(t),
+    };
+    (clock, line)
+}
+
 /// How long a run took, or has taken while it runs: "6 min", "1 h 5 min".
 fn run_length(row: &Row, open: bool) -> Option<String> {
     let start = cron::parse_utc(&row.sent_at)?;
@@ -615,10 +637,7 @@ impl Workspace {
             )
         } else {
             match sc.next_at.as_deref() {
-                Some(at) => (
-                    at_words(at, c24),
-                    crate::ledger::countdown(at).unwrap_or_default(),
-                ),
+                Some(at) => next_words(at, c24),
                 None => ("—".to_owned(), String::new()),
             }
         };

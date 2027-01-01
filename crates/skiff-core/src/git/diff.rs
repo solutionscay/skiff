@@ -47,14 +47,25 @@ pub fn diff_text(dir: &Path, file: Option<&str>, command: Option<&str>, width: u
 /// The shell script that shows a changed file's diff against the worktree's
 /// base, or the whole worktree's, with `command`, else `git diff`. `{target}`
 /// in the command becomes [`diff_target`], each word quoted; without it, the
-/// target goes at the end.
+/// target goes at the end. For an untracked file, exit 1 is success:
+/// `git diff --no-index` exits 1 when the files differ, and a new file
+/// always differs from the empty one.
 pub fn diff_script(dir: &Path, file: Option<&str>, command: Option<&str>) -> String {
-    let target = diff_target(dir, file).iter().map(|w| quote_word(w)).collect::<Vec<_>>().join(" ");
+    let words = diff_target(dir, file);
+    let no_index = words.first().is_some_and(|w| w == "--no-index");
+    let target = words.iter().map(|w| quote_word(w)).collect::<Vec<_>>().join(" ");
     let command = command.map(str::trim).filter(|c| !c.is_empty()).unwrap_or(DEFAULT_DIFF);
-    if command.contains("{target}") {
+    let script = if command.contains("{target}") {
         command.replace("{target}", &target)
     } else {
         format!("{command} {target}")
+    };
+    if no_index {
+        // On its own line, after a `#` comment in the command too. The
+        // script still starts with the command: its first word names it.
+        format!("{script}\ns=$?; [ \"$s\" -eq 1 ] && s=0; exit \"$s\"")
+    } else {
+        script
     }
 }
 
