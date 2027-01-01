@@ -1891,6 +1891,7 @@ fn a_second_send_to_a_pane_waits_for_the_first() {
     let dir = scratch("pane-lock");
     let file = dir.join("ledger.db");
     let first = super::write::pane_lock(&file, "abc123456789").unwrap();
+    assert!(super::sending(&file, "abc123456789").unwrap());
     let (tx, rx) = std::sync::mpsc::channel();
     let f = file.clone();
     let second = std::thread::spawn(move || {
@@ -1901,5 +1902,6 @@ fn a_second_send_to_a_pane_waits_for_the_first() {
     drop(first);
     rx.recv_timeout(std::time::Duration::from_secs(5)).expect("the second send never took the pane");
     second.join().unwrap();
+    assert!(!super::sending(&file, "abc123456789").unwrap());
     std::fs::remove_dir_all(&dir).unwrap();
 }

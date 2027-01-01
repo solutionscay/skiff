@@ -61,6 +61,10 @@ pub fn open(file: &Path) -> Result<Option<Connection>> {
     Ok(Some(skiff_client::ledger::open_write(file)?))
 }
 
+pub fn pending_key(s: &SessionInfo, uid: &str) -> String {
+    format!("pending:{}:{}:{uid}:{}", s.id, s.generation().unwrap_or(0), s.turn.seq)
+}
+
 pub fn turn_key(s: &SessionInfo) -> String {
     format!("turn:{}:{}:{}", s.id, s.generation().unwrap_or(0), s.turn.seq)
 }

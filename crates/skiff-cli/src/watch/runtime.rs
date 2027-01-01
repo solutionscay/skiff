@@ -10,7 +10,7 @@ use skiff_client::Client;
 use skiff_core::events::{LogMessage, LOG_GAP, RESET, TASK_CHANGED};
 use skiff_core::protocol::{Request, Response};
 use skiff_core::session::{now_ms, SessionInfo, SessionState};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -278,6 +278,7 @@ struct Reader {
     identity: Option<(u64, u64)>,
     db: rusqlite::Connection,
     snapshot: Option<Snapshot>,
+    observed: HashSet<(i64, String)>,
     idle: Option<(Vec<SessionInfo>, String)>,
 }
 
@@ -299,7 +300,7 @@ impl Reader {
         let identity = ledger::identity(file);
         if slot.as_ref().is_none_or(|r| r.file != file || r.identity != identity) {
             let db = ledger::open_at(file)?;
-            *slot = Some(Self { file: file.to_owned(), identity, db, snapshot: None, idle: None });
+            *slot = Some(Self { file: file.to_owned(), identity, db, snapshot: None, observed: HashSet::new(), idle: None });
         }
         Ok(slot.as_mut())
     }
@@ -439,6 +440,32 @@ async fn step(c: &Client, o: &Options, ws: &mut Watchers, reader: &mut Option<Re
         if !line.is_empty() { log(&line); }
         w.elsewhere = line;
     }
+    // Sessions were sampled before the ledger. A send can have inserted
+    // a pending task or finished meanwhile, with the previous turn still
+    // idle in that sample. Require a session observation after the send
+    // lock is free. Keep existing notices intact until the next wake.
+    let mut observed = HashSet::new();
+    let mut defer = HashSet::new();
+    for t in &tasks {
+        let Some(pane) = t.pane_id.as_deref() else { continue };
+        let key = (t.id, t.state.clone());
+        if !reader.observed.contains(&key) && matches!(t.state.as_str(), "pending" | "sent") {
+            if let Some(s) = all.iter().find(|s| s.id == pane && s.state == SessionState::Idle) {
+                defer.insert(ledger::outbox::turn_key(s));
+                defer.insert(ledger::outbox::after_prompt_key(s));
+                defer.insert(ledger::outbox::pending_key(s, &t.uid));
+                complete = false;
+                if ledger::sending(&reader.file, pane).unwrap_or_else(|e| {
+                    log(format!("cannot check the send lock: {e:#}"));
+                    false
+                }) {
+                    continue;
+                }
+            }
+        }
+        observed.insert(key);
+    }
+    reader.observed = observed;
     let gone = on_socket(snapshot.gone.clone(), &here).0;
     let handed = &snapshot.handed;
     let mut plan_rows = snapshot.plans.clone();
@@ -490,6 +517,8 @@ async fn step(c: &Client, o: &Options, ws: &mut Watchers, reader: &mut Option<Re
     for (owner, mut facts) in route(ws, &targets, &tasks, &gone, handed, &plan_rows, &ready, &all) {
         let w = ws.get_mut(&owner).expect("added above");
         let to = if owner == ledger::GRAND { String::new() } else { format!(" (to the {owner} Skipper)") };
+        facts.tell.retain(|f| !defer.contains(&f.key));
+        facts.keep.extend(defer.iter().cloned());
         let mut tell: Vec<(String, String)> = facts.tell.iter().map(|f| (f.key.clone(), f.text.clone())).collect();
         // A Skipper that started again: what it took and did not act on
         // waits again, and one notice lists its open work.

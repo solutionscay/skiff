@@ -208,6 +208,30 @@ impl Fleet {
         (out.status.code().unwrap_or(-1), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
     }
 
+    async fn completed_notice(&self, c: &Client, worker: &str, turn: u64) -> String {
+        let lines = self.until("the notice of the worker's turn", Duration::from_secs(30), |l| !notices(l).is_empty()).await;
+        assert!(lines[0].starts_with("[watch] pane worker ") && lines[0].contains(" is idle."), "{lines:?}");
+        let id = lines[0].rsplit_once("(notice ").unwrap().1.trim_end_matches(')').to_string();
+        // Reading the inbox itself marks queued notices delivered. First
+        // verify that the watcher settled this worker's completed turn.
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            let s = c.list_sessions().await.unwrap().into_iter().find(|s| s.id == worker).unwrap();
+            let key = format!("turn:{worker}:{}:{}", s.generation().unwrap(), s.turn.seq);
+            let delivered: bool = skiff_client::ledger::open_read(&self.dir.join("ledger.db")).unwrap().query_row(
+                "SELECT EXISTS(SELECT 1 FROM outbox WHERE id = ?1 AND key = ?2 AND delivered_at IS NOT NULL AND processed_at IS NULL)",
+                rusqlite::params![id, key], |r| r.get(0),
+            ).unwrap();
+            if s.turn.seq > turn && delivered {
+                break;
+            }
+            assert!(Instant::now() < until, "notice {id} did not settle for {key}: {}", self.watch_log());
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(notices(&self.took()).len(), 1);
+        id
+    }
+
     /// The worker has read the task and the daemon sees it working.
     async fn working(&self, c: &Client, worker: &str, task: &str) {
         let until = Instant::now() + Duration::from_secs(10);
@@ -304,26 +328,7 @@ async fn a_notice_reaches_the_skipper_by_message_and_by_inbox() {
     let turn = c.list_sessions().await.unwrap().into_iter().find(|s| s.id == worker).unwrap().turn.seq;
     let (code, out) = f.skiff(&["ledger", "add", "--pane", &worker, "--project", "p", "--task", "work 2", "--send", "--enter"]);
     assert_eq!(code, 0, "{out}");
-    let lines = f.until("the notice of the worker's turn", Duration::from_secs(30), |l| !notices(l).is_empty()).await;
-    assert!(lines[0].starts_with("[watch] pane worker ") && lines[0].contains(" is idle."), "{lines:?}");
-    let id = lines[0].rsplit_once("(notice ").unwrap().1.trim_end_matches(')').to_string();
-    // Reading the inbox itself marks queued notices delivered. First
-    // verify that the watcher settled this worker's completed turn.
-    let until = Instant::now() + Duration::from_secs(20);
-    loop {
-        let s = c.list_sessions().await.unwrap().into_iter().find(|s| s.id == worker).unwrap();
-        let key = format!("turn:{worker}:{}:{}", s.generation().unwrap(), s.turn.seq);
-        let delivered: bool = skiff_client::ledger::open_read(&dir.join("ledger.db")).unwrap().query_row(
-            "SELECT EXISTS(SELECT 1 FROM outbox WHERE id = ?1 AND key = ?2 AND delivered_at IS NOT NULL AND processed_at IS NULL)",
-            rusqlite::params![id, key], |r| r.get(0),
-        ).unwrap();
-        if s.turn.seq > turn && delivered {
-            break;
-        }
-        assert!(Instant::now() < until, "notice {id} did not settle for {key}: {}", f.watch_log());
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    assert_eq!(notices(&f.took()).len(), 1);
+    let id = f.completed_notice(&c, &worker, turn).await;
     // Delivered and not processed: the inbox still shows it, and so does status.
     let (code, out) = f.skiff(&["inbox"]);
     assert!(code == 0 && out.starts_with(&format!("notice {id}: pane worker ")), "{out}");
@@ -427,9 +432,10 @@ async fn a_skipper_that_starts_again_gets_one_recovery_notice() {
     watcher_step(&c, &dir).await;
     assert_eq!(f.skiff(&["inbox"]), (0, "no open notices\n".into()));
     // One task ends and its notice is delivered; one more is in its turn.
+    let turn = c.list_sessions().await.unwrap().into_iter().find(|s| s.id == worker).unwrap().turn.seq;
     let (code, out) = f.skiff(&["ledger", "add", "--pane", &worker, "--project", "p", "--task", "work 1", "--send", "--enter"]);
     assert_eq!(code, 0, "{out}");
-    f.until("the notice of the worker's turn", Duration::from_secs(30), |l| !notices(l).is_empty()).await;
+    f.completed_notice(&c, &worker, turn).await;
     let (code, out) = f.skiff(&["ledger", "add", "--pane", &worker, "--project", "p", "--task", "work 600", "--send", "--enter", "--replace"]);
     assert_eq!(code, 0, "{out}");
     let uid = out.lines().find_map(|l| l.strip_prefix("uid ")).unwrap().to_string();

@@ -1,7 +1,7 @@
 //! The watcher's rules: the facts that are true now, by owner, read from the ledger and the session list; and what one run remembers.
 use super::model::{pane, skipper_line, tasks, Fact, Now};
 use super::{log, HELD_AFTER, LEDGER_FAILS};
-use crate::ledger::outbox::{after_prompt_key, turn_key};
+use crate::ledger::outbox::{after_prompt_key, pending_key, turn_key};
 use crate::{ledger, resolve};
 use anyhow::Result;
 use skiff_client::Client;
@@ -385,7 +385,7 @@ impl Watcher {
             let pending = || {
                 let uid = g.pending.first()?;
                 Some(Fact::new(
-                    format!("pending:{}:{gen}:{uid}:{}", s.id, s.turn.seq),
+                    pending_key(s, uid),
                     format!("{who} is idle: task {uid} is pending: skiff ledger send {uid} --enter"),
                 ))
             };
