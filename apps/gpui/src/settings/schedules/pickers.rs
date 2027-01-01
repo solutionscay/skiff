@@ -32,6 +32,15 @@ pub(super) struct Pick {
     pub off: bool,
 }
 
+/// A day's two letters for the Days items: "Mo", "Tu". The accessible name
+/// stays the whole day.
+fn day_letters(day: usize) -> String {
+    let mut c = i18n::weekday(day, false).chars();
+    c.next()
+        .map(|first| first.to_uppercase().chain(c.take(1)).collect())
+        .unwrap_or_default()
+}
+
 /// The agent and the model of a task type: "claude · opus", or the agent alone.
 fn agent_words(x: &skiff_core::tasks::TaskType) -> String {
     match &x.model {
@@ -142,17 +151,17 @@ impl Workspace {
                         }
                     });
                 })
-                .child(i18n::weekday(day as usize, false));
-            // Seven equal items across the row.
+                .child(day_letters(day as usize));
+            // Seven equal items across the row, with room between them.
             self.schedule_member_style(toggle, selected, stop, cx)
                 .flex_1()
                 .min_w(px(0.))
-                .px(px(0.))
+                .px(px(4.))
         });
         ToggleGroup::new("sched-days-group")
             .aria_label(tr("schedules.days"))
             .relative()
-            .flex_1()
+            .w_full()
             .min_w(px(0.))
             .flex()
             .items_center()
@@ -220,6 +229,23 @@ impl Workspace {
                     .gap(px(8.))
                     .children(parts),
             )
+            .into_any_element()
+    }
+
+    /// `.sf-stack`: a label on top, then its control at the full width of the
+    /// page, for a value that needs the room: a picker's long name, the days.
+    pub(super) fn schedule_stack_row(&self, label: &str, control: AnyElement) -> AnyElement {
+        let t = self.tokens;
+        div()
+            .mt(px(8.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .text_size(px(13.))
+            .text_color(rgb(t.text_2))
+            .child(div().child(label.to_owned()))
+            .child(div().w_full().min_w_0().flex().items_center().child(control))
             .into_any_element()
     }
 
@@ -299,9 +325,9 @@ impl Workspace {
             }
             When::Day { at } | When::Weekday { at } | When::Week { at, .. } => {
                 if f.kind == Kind::Weekly {
-                    body.push(self.schedule_field_row(
+                    body.push(self.schedule_stack_row(
                         tr("schedules.days"),
-                        vec![self.schedule_days(days_of(&w), cx)],
+                        self.schedule_days(days_of(&w), cx),
                     ));
                 }
                 body.push(self.schedule_field_row(tr("schedules.lead.at"), vec![time(*at)]));
@@ -352,9 +378,9 @@ impl Workspace {
                     tr("schedules.window"),
                     self.schedule_hours(*hours, c24, cx),
                 ));
-                body.push(self.schedule_field_row(
+                body.push(self.schedule_stack_row(
                     tr("schedules.days"),
-                    vec![self.schedule_days(days_of(&w), cx)],
+                    self.schedule_days(days_of(&w), cx),
                 ));
             }
         }
@@ -451,9 +477,9 @@ impl Workspace {
             cx,
         )];
         match now {
-            Target::Skipper(owner) => parts.push(self.schedule_field_row(
+            Target::Skipper(owner) => parts.push(self.schedule_stack_row(
                 tr("schedules.skipperScope"),
-                vec![self.schedule_skipper_box(owner, cx)],
+                self.schedule_skipper_box(owner, cx),
             )),
             Target::Type { project, .. } => {
                 let project_el = if fixed {
@@ -470,10 +496,10 @@ impl Workspace {
                 } else {
                     self.schedule_picker(K_PROJECT_PICK, cx)
                 };
-                parts.push(self.schedule_field_row(tr("schedules.project"), vec![project_el]));
-                parts.push(self.schedule_field_row(
+                parts.push(self.schedule_stack_row(tr("schedules.project"), project_el));
+                parts.push(self.schedule_stack_row(
                     tr("schedules.taskType"),
-                    vec![self.schedule_picker(K_TYPE_PICK, cx)],
+                    self.schedule_picker(K_TYPE_PICK, cx),
                 ));
             }
         }
@@ -516,7 +542,7 @@ impl Workspace {
         let width = if self.mission.open {
             360.
         } else {
-            (self.ledger_panel_width() - 32.).max(240.)
+            (self.ledger_panel_width() - crate::ledger::RAIL - 32.).max(240.)
         };
         let pick = PickTrigger {
             lead,
@@ -685,7 +711,7 @@ impl Workspace {
         let width = if self.mission.open {
             360.
         } else {
-            (self.ledger_panel_width() - 32.).max(240.)
+            (self.ledger_panel_width() - crate::ledger::RAIL - 32.).max(240.)
         };
         let inline = Inline {
             lead: Some(self.face((owner != "grand").then_some(owner), 20.)),
@@ -790,5 +816,17 @@ impl Workspace {
             row(c, group)
         }));
         rows
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::day_letters;
+
+    /// The Days items show two letters, Sunday as day 0.
+    #[test]
+    fn days_show_two_letters() {
+        let week: Vec<String> = (0..7).map(day_letters).collect();
+        assert_eq!(week, ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]);
     }
 }
