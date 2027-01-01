@@ -4182,7 +4182,7 @@ dependencies = [
 
 [[package]]
 name = "skiff-core"
-version = "0.6.75"
+version = "0.6.76"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4262,7 +4262,7 @@ dependencies = [
 
 [[package]]
 name = "skiffd"
-version = "0.6.75"
+version = "0.6.76"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
