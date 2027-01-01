@@ -1,19 +1,18 @@
 //! The same controls render in the Mission sheet and the inline Ledger editor.
-use super::{Form, date_time, days_of, draft::K_COUNT, target_project, when_words};
+use super::{Form, date_time, draft::K_COUNT, pickers::Pick, target_project};
 use crate::{
     Workspace,
     i18n::{self, local, tr},
     ledger::Stop,
     settings::kit::Btn,
+    tree::rgba_of,
 };
 use gpui::{
-    AnyElement, Axis, Context, FocusHandle, FontWeight, Window,
-    base::{Radio, RadioGroup, Toggle, ToggleGroup},
+    AnyElement, Context, FocusHandle, FontWeight, Window,
     div,
     prelude::*,
     px, rgb,
 };
-use skiff_client::schedule::{Summary, When, cron::WEEK};
 
 impl Workspace {
     pub(crate) fn dismiss_schedule_sheet(&mut self, cx: &mut Context<Self>) -> bool {
@@ -141,7 +140,12 @@ impl Workspace {
                         .min_h_0()
                         .flex()
                         .flex_col()
-                        .child(content.child(self.schedule_body(window, cx)))
+                        .child(content.child({
+                            st.in_sheet.set(true);
+                            let body = self.schedule_body(window, cx);
+                            st.in_sheet.set(false);
+                            body
+                        }))
                         .child(self.thin_scrollbar(&f.scroll)),
                 )
                 .child(self.schedule_footer(f, cx))
@@ -151,14 +155,14 @@ impl Workspace {
 
     // Each group has a single entry in the panel and sheet. Kit moves
     // focus between members without moving that entry.
-    fn schedule_group(&self, id: &str, cx: &Context<Self>) -> Option<Stop> {
+    pub(super) fn schedule_group(&self, id: &str, cx: &Context<Self>) -> Option<Stop> {
         if self.ledger.editor.making() {
             return None;
         }
         Some(self.ledger.editor.control(id, cx).0)
     }
 
-    fn schedule_member(
+    pub(super) fn schedule_member(
         &self,
         id: &str,
         entry: bool,
@@ -173,7 +177,7 @@ impl Workspace {
         handle
     }
 
-    fn schedule_member_style<T: Styled + InteractiveElement + FluentBuilder>(
+    pub(super) fn schedule_member_style<T: Styled + InteractiveElement + FluentBuilder>(
         &self,
         member: T,
         selected: bool,
@@ -193,13 +197,14 @@ impl Workspace {
             .text_size(px(12.))
             .whitespace_nowrap()
             .when(selected, |b| {
-                b.bg(t.row_sel())
+                b.bg(rgba_of(t.text, 0.16))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(t.text))
             })
             .when(!selected, |b| b.bg(t.btn_fill()).text_color(rgb(t.text_3)))
             .when(!self.ledger.editor.making(), |b| {
-                b.cursor_pointer().hover(|h| h.bg(t.hover()))
+                b.cursor_pointer()
+                    .when(!selected, |b| b.hover(|h| h.bg(t.hover())))
             })
             .when_some(stop, |b, stop| {
                 b.focus_visible(|s| s.border_1().border_color(rgb(t.text_3)))
@@ -210,74 +215,14 @@ impl Workspace {
     pub(super) fn schedule_rules(
         &self,
         f: &Form,
-        saved: Option<&Summary>,
         window: &Window,
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
         let l = &f.limits;
-        let draft = self.ledger.editor.prompt_read;
         let st = &self.ledger.editor;
         let mut body = vec![self.schedule_label(tr("schedules.when"))];
-        body.push(self.sched_when_sentence(f, st.clock24, window, cx));
-        let w = f.when();
-        if !l.continuous
-            && (f.editing_days
-                || days_of(&w) != super::ALL_DAYS
-                    && matches!(w, When::Week { .. } | When::Interval { .. }))
-        {
-            let mask = days_of(&w);
-            let route = self.hosts.generation;
-            let view = cx.entity();
-            let entry = WEEK
-                .iter()
-                .find(|&&(day, _, _)| mask & (1 << day) != 0)
-                .unwrap_or(&WEEK[0])
-                .0;
-            let stop = self.schedule_group("sched-days-group", cx);
-            let days = WEEK.iter().map(|&(day, _, _)| {
-                let id = format!("sched-day-{day}");
-                let handle = self.schedule_member(&id, day == entry, stop, cx);
-                let selected = mask & (1 << day) != 0;
-                let view = view.clone();
-                let toggle = Toggle::new(id)
-                    .track_focus(&handle)
-                    .pressed(selected)
-                    .disabled(f.making)
-                    .accessibility_label(i18n::weekday(day as usize, true))
-                    .on_change(move |_, _, _, cx| {
-                        view.update(cx, |this, cx| {
-                            if this.hosts.generation == route
-                                && this.ledger.editor.prompt_read == draft
-                            {
-                                this.pick_schedules("set.schedules.days", &day.to_string(), cx);
-                            }
-                        });
-                    })
-                    .child(i18n::weekday(day as usize, false));
-                self.schedule_member_style(toggle, selected, stop, cx)
-            });
-            body.push(
-                ToggleGroup::new("sched-days-group")
-                    .aria_label(local("Days", "Días", "星期"))
-                    .relative()
-                    .flex_none()
-                    .mt(px(8.))
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(6.))
-                    .children(stop.and_then(|_| self.sheet_marker()))
-                    .children(days)
-                    .into_any_element(),
-            );
-        } else if !l.continuous
-            && let Some(s) = saved
-            && w.is_custom()
-            && f.cron == s.schedule.cron
-        {
-            body.push(self.schedule_note(when_words(&f.cron, &s.when, st.clock24)));
-        }
-        body.push(self.schedule_label(local("Stop", "Detener", "停止")));
+        body.extend(self.sched_when_fields(f, window, cx));
+        body.push(self.schedule_label(tr("schedules.stop")));
         if let Some(goal) = f.goal() {
             let mut rule = vec![
                 local(
@@ -304,59 +249,27 @@ impl Workspace {
             return body;
         }
         if !l.continuous {
-            let options = [
-                (
-                    "keep",
-                    false,
-                    local("Keep running", "Sin límite", "持续运行"),
-                ),
-                ("count", true, local("Run count", "Ejecuciones", "运行次数")),
+            let picks = vec![
+                Pick {
+                    value: "keep",
+                    label: tr("schedules.keepRunning").to_owned(),
+                    on: !l.counted,
+                    off: false,
+                },
+                Pick {
+                    value: "count",
+                    label: tr("schedules.runCount").to_owned(),
+                    on: l.counted,
+                    off: false,
+                },
             ];
-            let route = self.hosts.generation;
-            let view = cx.entity();
-            let stop = self.schedule_group("sched-stop", cx);
-            let radios = options.into_iter().map(|(id, counted, label)| {
-                let id = format!("sched-{id}");
-                let selected = l.counted == counted;
-                let handle = self.schedule_member(&id, selected, stop, cx);
-                let view = view.clone();
-                let radio = Radio::new(id)
-                    .checked(selected)
-                    .disabled(f.making)
-                    .accessibility_label(label)
-                    .track_focus(&handle)
-                    .on_change(move |_, _, _, cx| {
-                        view.update(cx, |this, cx| {
-                            if this.hosts.generation == route
-                                && this.ledger.editor.prompt_read == draft
-                                && let Some(f) = this.ledger.editor.form.as_mut()
-                                && !f.making
-                                && !f.limits.continuous
-                                && f.goal().is_none()
-                            {
-                                f.limits.counted = counted;
-                                f.save_error = None;
-                                cx.notify();
-                            }
-                        });
-                    })
-                    .child(label);
-                self.schedule_member_style(radio, selected, stop, cx)
-            });
-            body.push(
-                RadioGroup::new("sched-stop")
-                    .axis(Axis::Horizontal)
-                    .aria_label(local("Stop", "Detener", "停止"))
-                    .relative()
-                    .flex_none()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(6.))
-                    .children(stop.and_then(|_| self.sheet_marker()))
-                    .children(radios)
-                    .into_any_element(),
-            );
+            body.push(self.schedule_toggles(
+                "sched-stop",
+                tr("schedules.stop"),
+                "set.schedules.stop",
+                picks,
+                cx,
+            ));
         }
         if l.limited() {
             let mut parts = Vec::new();

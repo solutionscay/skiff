@@ -160,6 +160,8 @@
 "apps/gpui/src/settings/open_with.rs" = { access = "canonicalize config dirs env::split_paths env::var env::var_os fs::PermissionsExt fs::metadata fs::read_dir fs::read_to_string home_dir is_file metadata process read_dir read_to_string skiff_core skiff_core::open", reason = "Discovers applications and executables installed on this computer." }
 "apps/gpui/src/settings/schedules/draft.rs" = { access = "ledger skiff_client::schedule", reason = "Edits schedule fields using Ledger types." }
 "apps/gpui/src/settings/schedules/focus.rs" = { access = "ledger", reason = "Moves focus between Ledger schedule controls." }
+"apps/gpui/src/settings/schedules/kind.rs" = { access = "skiff_client::schedule", reason = "Maps a schedule's cron line to the kind and fields the edit page shows." }
+"apps/gpui/src/settings/schedules/pickers.rs" = { access = "ledger skiff_client::schedule", reason = "Presents the When and For fields of a schedule draft using Ledger types." }
 "apps/gpui/src/settings/schedules/sheet.rs" = { access = "ledger skiff_client::schedule", reason = "Presents schedule and Ledger edit fields." }
 "apps/gpui/src/settings/schedules/time.rs" = { access = "ledger", reason = "Displays Ledger schedule times." }
 "apps/gpui/src/settings/schedules.rs" = { access = "config env::current_exe fs::read_to_string is_file ledger process::Command process::Stdio read_to_string skiff_agent skiff_client skiff_core skiff_core::config skiff_core::project skipper", reason = "Loads local schedule definitions and uses a separate remote settings path." }

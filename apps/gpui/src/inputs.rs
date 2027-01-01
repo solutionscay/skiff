@@ -20,9 +20,25 @@ use crate::Workspace;
 
 mod combo;
 mod labels;
-pub(crate) use combo::{OptionRow, ZONE};
+pub(crate) use combo::{Inline, OptionRow, ZONE};
 
 const COUNT: &str = "set.schedules.count";
+
+/// The values a schedule's number field steps through. An empty list: each
+/// whole number from 1. `None`: not a number field.
+fn stepped(key: &str) -> Option<&'static [i64]> {
+    const DAYS: [i64; 28] = [
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+        26, 27, 28,
+    ];
+    match key {
+        COUNT => Some(&[]),
+        "set.schedules.minutes" => Some(&[5, 10, 15, 20, 30]),
+        "set.schedules.hours" => Some(&[1, 2, 3, 4, 6, 8, 12]),
+        "set.schedules.monthday" => Some(&DAYS),
+        _ => None,
+    }
+}
 
 /// The palette's query and the name of the row in rename.
 pub const PALETTE: &str = "palette";
@@ -248,7 +264,7 @@ impl Workspace {
                         let mut state = InputState::new(window, cx)
                             .masked(secret)
                             .context_menu(false);
-                        if key == COUNT {
+                        if stepped(&key).is_some() {
                             // Keep the exact draft for schedule validation. The default
                             // numeric mask would clamp invalid text on blur.
                             state = state
@@ -544,7 +560,7 @@ impl Workspace {
                     *fault = None;
                 }
             }
-            ZONE => self.filter_zone(),
+            ZONE | crate::settings::schedules::K_SKIPPER => self.filter_choices(key),
             crate::find::FIELD => self.find_step(false),
             crate::theme_picker::FIELD => self.theme_pick_typed(),
             _ => self.settings_typed(key, cx),
@@ -575,7 +591,7 @@ impl Workspace {
         }
         let multiline = self.inputs.get(&name).is_some_and(|s| s.multiline);
         let bare = !m.control && !m.alt && !m.platform;
-        if name == COUNT && matches!(key, "up" | "down" | "pageup" | "pagedown") {
+        if stepped(&name).is_some() && matches!(key, "up" | "down" | "pageup" | "pagedown") {
             return false;
         }
         if self.choice_key(&name, key, m, cx) {
@@ -729,7 +745,7 @@ impl Workspace {
             .capture_action(cx.listener(|this, _: &OutdentInline, window, cx| {
                 this.input_own_key("tab", true, window, cx)
             }))
-            .when(!multiline && key != COUNT, |d| {
+            .when(!multiline && stepped(key).is_none(), |d| {
                 d.capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
                     this.input_own_key("up", false, window, cx)
                 }))
@@ -764,6 +780,7 @@ struct KitField {
 impl RenderOnce for KitField {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (style, hint) = (self.style, self.hint);
+        let ink = (self.key != COUNT).then_some(style.muted_foreground);
         let el: AnyElement = match self.kit {
             Kit::Line(e) => {
                 e.update(cx, |state, cx| {
@@ -780,8 +797,8 @@ impl RenderOnce for KitField {
                         state.set_placeholder(hint, window, cx);
                     }
                 });
-                if self.key == COUNT {
-                    count_editor(e, self.label, self.disabled)
+                if let Some(values) = stepped(&self.key) {
+                    number_editor(e, self.label, self.disabled, values, ink)
                 } else {
                     Input::new(&e).into_any_element()
                 }
@@ -804,12 +821,33 @@ impl RenderOnce for KitField {
     }
 }
 
-fn count_editor(editor: Entity<InputState>, label: String, disabled: bool) -> AnyElement {
-    use gpui::base::{NumberInput, StepAction};
+/// A schedule's number in a Kit NumberInput. `ink`: the color of the step
+/// buttons, for a field that shows them.
+fn number_editor(
+    editor: Entity<InputState>,
+    label: String,
+    disabled: bool,
+    values: &'static [i64],
+    ink: Option<gpui::Hsla>,
+) -> AnyElement {
+    use gpui::base::{Button, NumberInput, StepAction};
+    let button = move |b: Button, sign: &'static str| {
+        b.w(px(20.))
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(4.))
+            .cursor_pointer()
+            .when_some(ink, |b, ink| b.text_color(ink))
+            .child(sign)
+    };
     NumberInput::new(&editor)
         .disabled(disabled)
         .size_full()
-        .stepper(false)
+        .stepper(ink.is_some())
+        .decrement_button(move |b| button(b, "−"))
+        .increment_button(move |b| button(b, "+"))
         .accessibility_label(label)
         .input(Input::new(&editor))
         // Kit calls this once per step, including ten times for a page key.
@@ -824,11 +862,19 @@ fn count_editor(editor: Entity<InputState>, label: String, disabled: bool) -> An
                 } else {
                     return;
                 };
-                let next = match action {
-                    StepAction::Increment => current.saturating_add(1),
-                    StepAction::Decrement => current.saturating_sub(1),
-                }
-                .max(1);
+                let up = matches!(action, StepAction::Increment);
+                let next = if values.is_empty() {
+                    if up {
+                        current.saturating_add(1)
+                    } else {
+                        current.saturating_sub(1)
+                    }
+                    .max(1)
+                } else if up {
+                    values.iter().copied().find(|v| *v > current).unwrap_or(current)
+                } else {
+                    values.iter().rev().copied().find(|v| *v < current).unwrap_or(current)
+                };
                 if next != current {
                     state.replace_all(next.to_string(), window, cx);
                 }

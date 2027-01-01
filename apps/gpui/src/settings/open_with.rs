@@ -1027,6 +1027,7 @@ impl Workspace {
             value: "default".into(),
             hint: String::new(),
             selected: is_picked(o, key, None),
+            ..Default::default()
         }];
         if let Some(list) = s.open_with.found.get(key) {
             for (kind, group, choices) in [
@@ -1038,6 +1039,7 @@ impl Workspace {
                     value: format!("{kind}:{i}"),
                     hint: tr(group).into(),
                     selected: is_picked(o, key, Some(c)),
+                    ..Default::default()
                 }));
             }
         }

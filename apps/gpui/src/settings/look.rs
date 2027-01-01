@@ -136,6 +136,7 @@ impl Workspace {
             value: String::new(),
             hint: String::new(),
             selected: current.is_none(),
+            ..Default::default()
         }];
         rows.extend(
             zones
@@ -146,6 +147,7 @@ impl Workspace {
                     label: zone.clone(),
                     value: zone,
                     hint,
+                    ..Default::default()
                 }),
         );
         rows
