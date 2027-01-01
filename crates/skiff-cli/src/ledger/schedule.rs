@@ -603,7 +603,13 @@ async fn deliver(socket: &Path, db: &Connection, row: &Row, text: Option<String>
 fn short(e: &anyhow::Error) -> String {
     let s = format!("{e:#}");
     let line = s.lines().next().unwrap_or_default();
-    line.chars().take(120).collect()
+    if line.chars().count() <= 120 {
+        return line.to_owned();
+    }
+    // Cut at a word, not in one.
+    let cut: String = line.chars().take(119).collect();
+    let cut = cut.rsplit_once(' ').map_or(cut.as_str(), |(head, _)| head);
+    format!("{}…", cut.trim_end_matches([',', '.', ':', ';']))
 }
 
 /// Succeeded unless the command failed: the run's `ref` says how it ended.
@@ -904,16 +910,31 @@ async fn agent_step(socket: &Path, db: &mut Connection, file: &Path, s: &Schedul
             // As `skiff ledger handoff`: a project whose fleet has a running
             // fleet Skipper hands off to the fleet Skipper.
             let cfg = skiff_core::config::load()?;
-            let fleet = match skipper::scope_fleet(o) {
-                Some(f) => Some(f.to_string()),
-                None => skipper::commanding_fleet(&cfg, &c.list_sessions().await?, o).map(str::to_string),
+            let all = c.list_sessions().await?;
+            let mut stand_in = None;
+            let (fleet, project) = match skipper::scope_fleet(o) {
+                // A fleet Skipper that does not run, in a fleet that runs
+                // project Skippers: the project's own Skipper takes it.
+                Some(f) => match skipper::fleet_stand_in(&cfg, &all, f, s.project.as_deref()) {
+                    Some(p) => {
+                        stand_in = Some(format!("The {f} Skipper is not running: sent to the {p} Skipper"));
+                        (None, p)
+                    }
+                    None => (Some(f.to_string()), String::new()),
+                },
+                None => (skipper::commanding_fleet(&cfg, &all, o).map(str::to_string), o.to_string()),
             };
             let (ps, key, scope) = match fleet {
                 // A hand-off cannot stop agents: project Skippers in the fleet fail the run.
                 Some(f) => (crate::skipper::start_fleet(socket, &c, &f, crate::skipper::Over::Refuse).await?.skipper, skipper::fleet_scope(&f), skipper::Scope::Fleet(f)),
-                None => (crate::skipper::start_project(socket, &c, o).await?, o.to_string(), skipper::Scope::Project(o.to_string())),
+                None => (crate::skipper::start_project(socket, &c, &project).await?, project.clone(), skipper::Scope::Project(project)),
             };
             let step = add_step(db, file, socket, s, run, &ps.session, prompt, Some(&key))?;
+            // The hand-off row of the run says where the task went.
+            if let Some(n) = &stand_in {
+                db.execute(&format!("UPDATE tasks SET ref = ?2, updated_at = {NOW} WHERE id = ?1"), params![step.id, n])?;
+                eprintln!("skiff: {n}");
+            }
             let mut text = None;
             if ps.created {
                 let first = skipper::first_message(&cfg, &scope)?;

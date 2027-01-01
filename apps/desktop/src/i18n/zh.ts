@@ -1677,6 +1677,7 @@ export const zh = {
   "schedules.unit.minutes#other": "分钟",
   "schedules.unit.hours#other": "小时",
   "schedules.filterSkippers": "筛选 Skipper…",
+  "schedules.skipperTakesOver": "未运行 · 接管项目 Skipper",
   "schedules.group.recent": "最近",
   "schedules.group.fleets": "舰队",
   "schedules.group.projects": "项目",

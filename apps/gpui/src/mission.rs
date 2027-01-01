@@ -927,7 +927,7 @@ impl Workspace {
     /// wins: Needs you, Watcher failed, Working, Watching N, Done, Idle,
     /// Agent exited. Watching N: its watcher runs, it is idle, and N of
     /// its ledger tasks are sent or pending. `owner`: `grand`, or its scope.
-    fn skipper_word(&self, s: &SessionInfo, owner: &str) -> (&'static str, String, Option<String>) {
+    pub(crate) fn skipper_word(&self, s: &SessionInfo, owner: &str) -> (&'static str, String, Option<String>) {
         let exited = s.state == SessionState::Done || s.agent_exit.is_some();
         if s.state != SessionState::Waiting && let Some(word) = crate::side::overdue_word(s) {
             return ("watching", word, None);

@@ -197,6 +197,11 @@ fn waiting(s: &Schedule, all: Option<&[SessionInfo]>) -> Result<bool> {
             Some(GRAND) | None => all.iter().find(|p| p.coordinator),
             Some(owner) => {
                 let cfg = skiff_core::config::load()?;
+                // A fleet Skipper that does not run hands to a project Skipper.
+                let owner = skipper::scope_fleet(owner)
+                    .and_then(|f| skipper::fleet_stand_in(&cfg, all, f, s.project.as_deref()))
+                    .unwrap_or_else(|| owner.to_owned());
+                let owner = owner.as_str();
                 skipper::commanding_fleet(&cfg, all, owner)
                     .and_then(|f| skipper::find_fleet(all, f))
                     .or_else(|| skipper::find_project(all, owner))

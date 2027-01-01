@@ -11,7 +11,7 @@ use gpui::{
     },
     div,
     prelude::FluentBuilder,
-    px, rgb, svg,
+    px, relative, rgb, svg,
 };
 
 use super::Look;
@@ -670,15 +670,19 @@ impl Workspace {
                     .children(face)
                     .child(
                         div()
-                            .when(!r.mark.is_some(), |d| d.flex_1())
-                            .flex_shrink(1.)
+                            .when(!r.mark.is_some(), |d| d.flex_none().max_w(relative(0.7)))
+                            .when(r.mark.is_some(), |d| d.flex_shrink(1.))
                             .min_w_0()
                             .truncate()
                             .child(r.label.clone()),
                     )
                     .child(
                         div()
-                            .when(r.mark.is_some(), |d| d.flex_1().min_w_0().truncate())
+                            .flex_1()
+                            // A long hint ends in an ellipsis; the name keeps its room.
+                            .min_w_0()
+                            .truncate()
+                            .when(!r.mark.is_some(), |d| d.text_right())
                             .text_size(px(12.))
                             .text_color(rgb(t.text_3))
                             .child(r.hint.clone()),

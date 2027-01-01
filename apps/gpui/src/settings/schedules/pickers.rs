@@ -769,9 +769,22 @@ impl Workspace {
             _ => "",
         };
         let all = self.sched_skippers();
+        // Each row says whether its Skipper runs. A fleet Skipper that does
+        // not run while project Skippers run says what starting it does.
+        let state = |key: &str| match self.sched_skipper_live(key) {
+            Some(s) => self.skipper_word(s, key).1,
+            None if key
+                .strip_prefix("fleet:")
+                .is_some_and(|f| self.sched_fleet_split(f)) =>
+            {
+                tr("schedules.skipperTakesOver").to_owned()
+            }
+            None => tr("skippers.wordOff").to_owned(),
+        };
         let row = |c: &(String, String, String), group: &str| OptionRow {
             label: c.2.clone(),
             value: c.0.clone(),
+            hint: state(&c.0),
             selected: c.0 == owner,
             group: group.to_owned(),
             face: Some(c.0.clone()),

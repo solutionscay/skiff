@@ -35,7 +35,7 @@ use skiff_client::{
 };
 use skiff_core::{
     project::{AgentInfo, ProjectError},
-    session::SessionInfo,
+    session::{SessionInfo, SessionState},
     tasks::{self, TaskType},
 };
 use skiff_host_api::{Capability, HostFileScope, HostSchedule};
@@ -1357,8 +1357,46 @@ impl Workspace {
         )
     }
 
+    /// The live Skipper of an owner key: `grand`, a project, or `fleet:<name>`.
+    pub(crate) fn sched_skipper_live(&self, owner: &str) -> Option<&SessionInfo> {
+        let s = if owner == "grand" {
+            self.screens.iter().map(|s| &s.info).find(|s| s.coordinator)
+        } else {
+            self.skipper_of(owner).map(|i| &self.screens[i].info)
+        }?;
+        (s.state != SessionState::Done).then_some(s)
+    }
+
+    /// A project Skipper runs in the fleet `fleet`, and its fleet Skipper does not.
+    pub(crate) fn sched_fleet_split(&self, fleet: &str) -> bool {
+        self.sched_skipper_live(&format!("fleet:{fleet}")).is_none()
+            && self.projects.iter().any(|p| {
+                p.fleet.as_deref() == Some(fleet)
+                    && !p.closed
+                    && self.sched_skipper_live(&p.name).is_some()
+            })
+    }
+
+    /// The Skipper that runs `project` now: its fleet's Skipper when that
+    /// runs, else its own. No project: the Skiff agent.
+    fn sched_default_skipper(&self, project: Option<&str>) -> String {
+        let Some(p) = project
+            .filter(|p| !p.is_empty())
+            .and_then(|p| self.projects.iter().find(|c| c.name == p))
+        else {
+            return "grand".to_owned();
+        };
+        match p.fleet.as_deref() {
+            Some(f) if self.sched_skipper_live(&format!("fleet:{f}")).is_some() => {
+                format!("fleet:{f}")
+            }
+            _ => p.name.clone(),
+        }
+    }
+
     /// `skipperChoices`: the Skiff agent, each fleet's Skipper, then the Skipper
-    /// of each project in no fleet, as (owner key, `--skipper` value, name).
+    /// of each project, as (owner key, `--skipper` value, name). A project
+    /// whose fleet Skipper runs has no row: its hand-offs go to the fleet.
     fn sched_skippers(&self) -> Vec<(String, String, String)> {
         let mut fleets: Vec<&str> = Vec::new();
         for p in &self.projects {
@@ -1380,11 +1418,12 @@ impl Workspace {
                 format!("{f} {}", self.skipper_word),
             ));
         }
-        for p in self
-            .projects
-            .iter()
-            .filter(|p| p.fleet.is_none() && !p.closed)
-        {
+        for p in self.projects.iter().filter(|p| {
+            !p.closed
+                && p.fleet
+                    .as_deref()
+                    .is_none_or(|f| self.sched_skipper_live(&format!("fleet:{f}")).is_none())
+        }) {
             // A project that shares a fleet's name needs the prefix.
             let arg = if fleets.contains(&p.name.as_str()) {
                 format!("project:{}", p.name)
@@ -1459,6 +1498,11 @@ impl Workspace {
         if matches!(now, Target::Type { .. }) == to_type {
             return;
         }
+        // A project picked for a new session names the Skipper that runs it.
+        let project = match &now {
+            Target::Type { project, .. } if !project.is_empty() => Some(project.clone()),
+            _ => None,
+        };
         match now {
             Target::Skipper(_) => f.kept_skipper = Some(now),
             Target::Type { .. } => f.kept_type = Some(now),
@@ -1468,8 +1512,11 @@ impl Workspace {
         } else {
             f.kept_skipper.clone()
         };
+        // The last Skipper pick comes back only when no project names one.
+        let again = to_type || project.is_none();
         let next = kept
-            .or_else(|| saved.filter(|x| matches!(x, Target::Type { .. }) == to_type))
+            .filter(|_| again)
+            .or_else(|| saved.filter(|x| again && matches!(x, Target::Type { .. }) == to_type))
             .unwrap_or_else(|| {
                 if to_type {
                     Target::Type {
@@ -1477,7 +1524,8 @@ impl Workspace {
                         kind: String::new(),
                     }
                 } else {
-                    Target::Skipper("grand".to_owned())
+                    // The Skipper that runs the schedule's project now.
+                    Target::Skipper(self.sched_default_skipper(project.as_deref()))
                 }
             });
         self.sched_pick_target(next, cx);

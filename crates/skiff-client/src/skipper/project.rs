@@ -424,6 +424,28 @@ pub fn commanding_fleet<'a>(cfg: &'a Config, all: &[SessionInfo], project: &str)
     find_fleet(all, fleet).is_some().then_some(fleet)
 }
 
+/// Who takes a hand-off to the fleet Skipper of `fleet` when that Skipper
+/// does not run and project Skippers run in the fleet: the Skipper of
+/// `project` when the fleet has that project, else the one project Skipper
+/// that runs. `None`: the fleet Skipper takes it (several project Skippers
+/// and no project stay a refusal there).
+pub fn fleet_stand_in(cfg: &Config, all: &[SessionInfo], fleet: &str, project: Option<&str>) -> Option<String> {
+    if find_fleet(all, fleet).is_some() {
+        return None;
+    }
+    let running = project_skippers_in(cfg, all, fleet);
+    if running.is_empty() {
+        return None;
+    }
+    if let Some(p) = project.filter(|p| fleet_projects(cfg, fleet).iter().any(|c| c.name == *p)) {
+        return Some(p.to_owned());
+    }
+    match running.as_slice() {
+        [(name, _)] => Some(name.clone()),
+        _ => None,
+    }
+}
+
 /// The fleet named `fleet` exists: an open project carries it.
 pub fn is_fleet(cfg: &Config, fleet: &str) -> bool {
     !fleet_projects(cfg, fleet).is_empty()
@@ -669,6 +691,31 @@ mod tests {
         // An older skiffd: agent_exit or resume, as before.
         assert!(is_bare(&pane("bash", None, Some(1), false)));
         assert!(!is_bare(&pane("bash", None, None, false)));
+    }
+
+    /// A schedule for a fleet Skipper that does not run goes to the project
+    /// Skipper of its project while the fleet runs project Skippers. Several
+    /// project Skippers and no project stay with the fleet Skipper's refusal.
+    #[test]
+    fn a_stopped_fleet_skipper_hands_to_the_project_skipper() {
+        let cfg: Config = toml::from_str(
+            "[[project]]\nname = \"site-a\"\npath = \"/a\"\nfleet = \"Web\"\n[[project]]\nname = \"site-b\"\npath = \"/b\"\nfleet = \"Web\"\n",
+        )
+        .unwrap();
+        let pane = |scope: &str| -> SessionInfo {
+            serde_json::from_value(serde_json::json!({"id": format!("s-{scope}"), "label": "Skipper", "role": "agent", "cwd": "/a",
+                "command": "claude", "args": [], "state": "idle", "cols": 80, "rows": 24, "pid": 7, "exit_code": null, "skipper": scope}))
+            .unwrap()
+        };
+        let one = [pane("site-a")];
+        assert_eq!(fleet_stand_in(&cfg, &one, "Web", Some("site-a")).as_deref(), Some("site-a"));
+        assert_eq!(fleet_stand_in(&cfg, &one, "Web", None).as_deref(), Some("site-a"), "one project Skipper runs");
+        assert_eq!(fleet_stand_in(&cfg, &one, "Web", Some("site-b")).as_deref(), Some("site-b"), "its project gets its own Skipper");
+        let two = [pane("site-a"), pane("site-b")];
+        assert_eq!(fleet_stand_in(&cfg, &two, "Web", None), None, "several and no project: ambiguous");
+        assert_eq!(fleet_stand_in(&cfg, &[], "Web", Some("site-a")), None, "no project Skipper: the fleet Skipper starts");
+        let led = [pane("site-a"), pane(&fleet_scope("Web"))];
+        assert_eq!(fleet_stand_in(&cfg, &led, "Web", Some("site-a")), None, "the fleet Skipper runs");
     }
 
     /// A project Skipper needs a skiffd that marks it. The check is by

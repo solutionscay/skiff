@@ -1755,6 +1755,7 @@ export const es = {
   "schedules.unit.hours#one": "hora",
   "schedules.unit.hours#other": "horas",
   "schedules.filterSkippers": "Filtrar Skippers…",
+  "schedules.skipperTakesOver": "No se ejecuta · Releva a los Skippers de proyecto",
   "schedules.group.recent": "Recientes",
   "schedules.group.fleets": "Flotas",
   "schedules.group.projects": "Proyectos",

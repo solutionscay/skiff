@@ -914,14 +914,21 @@ impl Workspace {
                         ),
                 )
                 .children(error.map(|e| {
-                    div()
-                        .pl(px(24.))
-                        .pb(px(8.))
-                        .mt(px(-4.))
-                        .text_size(px(12.))
-                        .line_height(px(16.))
-                        .text_color(rgb(t.error_text))
-                        .child(e)
+                    // Two lines at most; the whole line in its own tooltip.
+                    self.tip(
+                        div()
+                            .id(SharedString::from(format!("sched-run-error:{uid}")))
+                            .pl(px(24.))
+                            .pb(px(8.))
+                            .mt(px(-4.))
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .line_clamp(2)
+                            .text_ellipsis()
+                            .text_color(rgb(t.error_text))
+                            .child(e.clone()),
+                        e,
+                    )
                 }))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if this.hosts.generation == route {

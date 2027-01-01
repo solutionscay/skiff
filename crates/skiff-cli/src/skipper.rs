@@ -134,7 +134,7 @@ pub async fn start_fleet(socket: &Path, c: &Client, fleet: &str, over: Over) -> 
     if !taken.is_empty() {
         let names = taken.iter().map(|t| t.project.as_str()).collect::<Vec<_>>().join(", ");
         match over {
-            Over::Refuse => bail!("{fleet} has project Skippers: {names}. Start the {fleet} Skipper from the fleet's menu in Skiff, or hand off to one project"),
+            Over::Refuse => bail!("The {fleet} Skipper is not running. Its projects have their own Skippers: {names}"),
             Over::Ask { yes: false } => {
                 use std::io::IsTerminal;
                 if !std::io::stdin().is_terminal() {
