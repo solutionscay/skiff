@@ -65,6 +65,7 @@ pub fn capabilities() -> Vec<Capability> {
         Capability::skipper_watch_log(),
         Capability::agent_config(),
         Capability::agent_programs(),
+        Capability::program_paths(),
         Capability::agent_usage(),
         Capability::drops(),
         Capability::drops_limit(),
@@ -125,6 +126,21 @@ pub async fn answer(request: Request, hello: &Hello) -> Result<Response, Error> 
         Request::LedgerRows | Request::ScheduleList | Request::SessionLog { tasks: true, .. } => live_sessions().await.ok(),
         _ => None,
     };
+    if let Request::ResolvePrograms { names } = request {
+        let client = skipper::connect().await?;
+        let lookup = async {
+            if client.daemon_info().await?.protocol < skiff_core::RESOLVE_PROGRAMS_PROTOCOL {
+                return Ok(None);
+            }
+            client.resolve_programs(names).await.map(Some)
+        };
+        return match tokio::time::timeout(SESSIONS_TIMEOUT, lookup).await {
+            Ok(Ok(Some(paths))) => Ok(Response::ProgramPaths { paths }),
+            Ok(Ok(None)) => Err(Error::UnsupportedCapability { capability }),
+            Ok(Err(e)) => Err(Error::OperationFailed { message: e.to_string() }),
+            Err(_) => Err(Error::TimedOut),
+        };
+    }
     if let Request::UsageRead { refresh } = request {
         return Ok(Response::Usage { agents: usage::answer(refresh).await? });
     }

@@ -46,6 +46,7 @@ impl Request {
                 Some(Capability::skipper_run_fleets())
             }
             Self::AgentConfig | Self::AgentEdit { .. } => Some(Capability::agent_config()),
+            Self::ResolvePrograms { .. } => Some(Capability::program_paths()),
             Self::ProgramList { .. } => Some(Capability::agent_programs()),
             Self::UsageRead { .. } => Some(Capability::agent_usage()),
             Self::ProjectInspect { .. }
@@ -101,6 +102,7 @@ impl Request {
                 | (Self::SkipperRemove { .. }, Response::SkipperRemoved { .. })
                 | (Self::FolderHome | Self::FolderCreate { .. } | Self::DropPut { .. }, Response::Path { .. })
                 | (Self::FolderList { .. }, Response::Folders { .. })
+                | (Self::ResolvePrograms { .. }, Response::ProgramPaths { .. })
                 | (Self::ProgramList { .. }, Response::Programs { .. })
                 | (Self::UsageRead { .. }, Response::Usage { .. })
                 | (Self::FolderPlaces, Response::Places { .. })
@@ -150,6 +152,7 @@ impl Request {
                 | Self::ProjectBackground { .. }
                 | Self::FolderHome
                 | Self::FolderList { .. }
+                | Self::ResolvePrograms { .. }
                 | Self::ProgramList { .. }
                 | Self::UsageRead { .. }
                 | Self::FolderPlaces

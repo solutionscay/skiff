@@ -108,9 +108,8 @@ async fn attempt(
         "skiffd {}, {} {}",
         info.version, i18n::local("protocol", "protocolo", "协议"), info.protocol
     ));
-    // This client sends skiffd's own frames for every action. With another
-    // protocol there, it sends none.
-    if info.protocol != skiff_core::PROTOCOL {
+    // Send session frames only to compatible daemons.
+    if !skiff_core::compatible_protocol(info.protocol) {
         anyhow::bail!(Protocol(info.protocol));
     }
     let first = selection.pinned().is_none();

@@ -264,7 +264,7 @@ impl Workspace {
     /// read from. Until they read again, no key, field or pick of a Host
     /// page acts: what the page kept is the other Host's.
     fn host_pages_stale(&self, tab: Tab) -> bool {
-        HOST_TABS.contains(&tab)
+        (HOST_TABS.contains(&tab) || tab == Tab::OpenWith)
             && self
                 .settings
                 .as_ref()

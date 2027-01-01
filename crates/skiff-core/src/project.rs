@@ -603,11 +603,7 @@ pub fn agents_in(cfg: &crate::config::Agents, installed: impl Fn(&str, &str) -> 
             // Installed means the program, the first word, is on PATH.
             let first = command.split_whitespace().next().unwrap_or(default);
             let program = crate::alias::expand(first).map_or(first, |w| w[0].as_str());
-            let path = if program.contains('/') {
-                Some(PathBuf::from(program)).filter(|p| is_executable(p))
-            } else {
-                dirs.iter().map(|d| d.join(program)).find(|p| is_executable(p))
-            };
+            let path = resolve_program(&dirs, program);
             let installed = installed(id, &command).unwrap_or(path.is_some());
             let custom = !KNOWN_AGENTS.iter().any(|&(k, _)| k == id);
             let on = cfg.enabled.as_ref().is_none_or(|e| e.iter().any(|x| x == id));
@@ -624,6 +620,24 @@ pub fn agents_in(cfg: &crate::config::Agents, installed: impl Fn(&str, &str) -> 
             }
         })
         .collect()
+}
+
+/// Resolve literal names on this process's PATH, using the agent lookup rules.
+pub fn resolve_programs(names: Vec<String>) -> std::collections::BTreeMap<String, Option<String>> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let dirs: Vec<_> = std::env::split_paths(&path).collect();
+    names.into_iter().map(|name| {
+        let file = resolve_program(&dirs, &name).map(|p| p.to_string_lossy().into_owned());
+        (name, file)
+    }).collect()
+}
+
+fn resolve_program(dirs: &[PathBuf], program: &str) -> Option<PathBuf> {
+    if program.contains('/') {
+        Some(PathBuf::from(program)).filter(|p| is_executable(p))
+    } else {
+        dirs.iter().map(|d| d.join(program)).find(|p| is_executable(p))
+    }
 }
 
 fn is_executable(p: &Path) -> bool {

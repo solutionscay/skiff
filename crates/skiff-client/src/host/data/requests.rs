@@ -322,6 +322,14 @@ pub async fn folder_list(c: &HostConnection, path: &str, hidden: bool, filter: O
     }
 }
 
+/// Executables on the Host daemon's PATH (`program_paths@1`).
+pub async fn resolve_programs(c: &HostConnection, names: Vec<String>) -> Result<std::collections::BTreeMap<String, Option<String>>, Error> {
+    match c.request(Request::ResolvePrograms { names }).await? {
+        Response::ProgramPaths { paths } => Ok(paths),
+        _ => unreachable!("checked by Request::accepts"),
+    }
+}
+
 /// The programs in `path` on the Host (`agent_programs@1`).
 pub async fn program_list(c: &HostConnection, path: &str) -> Result<Vec<String>, Error> {
     match c.request(Request::ProgramList { path: path.into() }).await? {

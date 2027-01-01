@@ -15,6 +15,10 @@ pub(super) async fn answer_slow(pool: Arc<SessionPool>, request: Request) -> Res
             Ok(session) => Response::Session { session },
             Err(e) => error(e),
         },
+        Request::ResolvePrograms { names } => match blocking(move || Ok(project::resolve_programs(names))).await {
+            Ok(paths) => Response::ProgramPaths { paths },
+            Err(e) => error(e),
+        },
         // Both start processes, which a reload must not have running.
         Request::ListAgents => match blocking(move || {
             let _change = pool.change()?;

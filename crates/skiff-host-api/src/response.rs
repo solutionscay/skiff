@@ -50,6 +50,7 @@ pub enum Response {
     Folders { listing: FolderListing },
     /// The names of the programs in a Host folder.
     Programs { names: Vec<String> },
+    ProgramPaths { paths: std::collections::BTreeMap<String, Option<String>> },
     /// Each agent with a usage reader on the Host, in Settings › Agents order.
     Usage { agents: Vec<AgentUsage> },
     Places { places: FolderPlaces },

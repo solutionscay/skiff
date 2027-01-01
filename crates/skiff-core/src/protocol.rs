@@ -179,6 +179,8 @@ pub enum Request {
     },
     /// The known agent CLIs, installed and enabled.
     ListAgents,
+    /// Resolve executable files without starting a shell or expanding aliases.
+    ResolvePrograms { names: Vec<String> },
     /// Runs an agent's own session list command in a folder, for the
     /// resume list. Answers with what it printed.
     ListAgentSessions {
@@ -384,6 +386,8 @@ pub enum Response {
     Session {
         session: SessionInfo,
     },
+    /// One entry per distinct name. None means no executable was found.
+    ProgramPaths { paths: std::collections::BTreeMap<String, Option<String>> },
     Agents {
         agents: Vec<AgentInfo>,
     },
@@ -529,6 +533,7 @@ impl Request {
             Request::Unblock { .. } => "unblock",
             Request::Screen { .. } => "screen",
             Request::Kill { .. } => "kill",
+            Request::ResolvePrograms { .. } => "resolve_programs",
             Request::ListAgents => "list_agents",
             Request::ListAgentSessions { .. } => "list_agent_sessions",
             Request::ListGroups => "list_groups",

@@ -1,15 +1,9 @@
-//! Settings › Open with, as `appearance/openWithSettings.ts` draws it: one
-//! row for each kind of thing Skiff hands to another program. A row is a
-//! command field with a list: the default, the tools and apps found on this
-//! computer. A separate button opens the file picker. The list comes from this computer as
-//! `open_apps.rs` of the desktop app reads it.
+//! Settings › Open with. The selected Host's daemon checks executable names.
+//! Desktop entries supply additional choices on this computer.
 use crate::i18n;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    sync::OnceLock,
-    time::{Duration, Instant},
 };
 
 use gpui::{
@@ -57,6 +51,7 @@ struct Found {
     apps: Vec<Choice>,
 }
 
+type Paths = BTreeMap<String, Option<String>>;
 type Choices = BTreeMap<&'static str, Found>;
 
 /// What the page keeps while Settings is open.
@@ -64,7 +59,7 @@ type Choices = BTreeMap<&'static str, Found>;
 pub struct State {
     /// `[open]` of client.toml. None until the first read ends.
     open: Option<Open>,
-    /// What each row can pick, found on this computer.
+    /// What each row can pick on this Host.
     found: Choices,
     /// The read of `found` started.
     asked: bool,
@@ -386,7 +381,12 @@ fn save_line(key: &str, command: Option<&str>, peek: bool, expected: &Open) -> R
 }
 
 /// Writes one change of a row, then reads `[open]` again.
-fn apply(key: &str, write: &Write, expected: &Open) -> Result<Open, String> {
+fn apply(
+    key: &str,
+    write: &Write,
+    expected: &Open,
+    lookup: impl FnOnce(Vec<String>) -> Paths,
+) -> Result<Open, String> {
     match write {
         Write::Line(command, peek) => {
             let command = command.as_deref().map(str::trim).filter(|c| !c.is_empty());
@@ -394,7 +394,9 @@ fn apply(key: &str, write: &Write, expected: &Open) -> Result<Open, String> {
         }
         Write::Run(run) => {
             let program = run.program.trim();
-            if !program.is_empty() && !program_found(program) {
+            if !program.is_empty()
+                && matches!(lookup(vec![program.to_owned()]).get(program), Some(None))
+            {
                 return Err(fill(
                     tr("settings.open.cmdMissing"),
                     &[("program", program)],
@@ -471,11 +473,31 @@ struct App {
 
 /// What each row can pick: the terminal tools on the PATH, the diff apps,
 /// and the apps that say they open a kind of file.
-fn choices() -> Choices {
-    let dirs = path_dirs();
+fn choices(local: bool, lookup: impl FnOnce(Vec<String>) -> Paths) -> Choices {
+    let apps = if local && !cfg!(target_os = "macos") {
+        desktop_entries(&dirs::home_dir().unwrap_or_default())
+            .into_iter()
+            .filter(|app| !app.keys.is_empty())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let desktop_program = |app: &App| {
+        skiff_core::open::program_words(&app.choice.command).map(|words| words[0].clone())
+    };
+    let names: BTreeSet<_> = RENDERERS
+        .iter()
+        .map(|r| r.1)
+        .chain(TOOLS.iter().map(|t| t.2))
+        .chain(DIFF_APPS.iter().map(|a| a.1))
+        .map(str::to_owned)
+        .chain(apps.iter().filter_map(desktop_program))
+        .collect();
+    let paths = lookup(names.into_iter().collect());
+    let found = |name: &str| matches!(paths.get(name), Some(Some(_)));
     let mut out: Choices = ROWS.iter().map(|r| (r.0, Found::default())).collect();
     for (label, program) in RENDERERS {
-        if on_path(&dirs, program) {
+        if found(program) {
             let run = OpenCommand {
                 program: (*program).into(),
                 args: Vec::new(),
@@ -490,7 +512,7 @@ fn choices() -> Choices {
         }
     }
     for (key, label, program, command) in TOOLS {
-        if on_path(&dirs, program) {
+        if found(program) {
             out.entry(*key).or_default().peek.push(Choice {
                 label: (*label).into(),
                 command: (*command).into(),
@@ -499,7 +521,7 @@ fn choices() -> Choices {
         }
     }
     for (label, program, command) in DIFF_APPS {
-        if on_path(&dirs, program) {
+        if found(program) {
             out.entry("diff").or_default().apps.push(Choice {
                 label: (*label).into(),
                 command: (*command).into(),
@@ -507,8 +529,8 @@ fn choices() -> Choices {
             });
         }
     }
-    if !cfg!(target_os = "macos") {
-        for app in desktop_entries(&dirs::home_dir().unwrap_or_default()) {
+    for app in apps {
+        if !desktop_program(&app).is_some_and(|name| matches!(paths.get(&name), Some(None))) {
             add_app(&mut out, app);
         }
     }
@@ -527,65 +549,6 @@ fn command_for_app(path: &str) -> String {
     } else {
         shell_quote(path)
     }
-}
-
-/// This process's PATH, and the login shell's after it: an app started from
-/// the desktop has a short PATH.
-fn path_dirs() -> Vec<PathBuf> {
-    static LOGIN: OnceLock<Option<String>> = OnceLock::new();
-    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).collect())
-        .unwrap_or_default();
-    if let Some(login) = LOGIN.get_or_init(login_path) {
-        for d in std::env::split_paths(login) {
-            if !dirs.contains(&d) {
-                dirs.push(d);
-            }
-        }
-    }
-    dirs
-}
-
-/// The login shell's PATH, or nothing after 3 s: a slow shell must not hold Settings.
-fn login_path() -> Option<String> {
-    let shell = std::env::var("SHELL").ok()?;
-    let mut child = Command::new(shell)
-        .args(["-lc", "printf %s \"$PATH\""])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let began = Instant::now();
-    while began.elapsed() < Duration::from_secs(3) {
-        if child.try_wait().ok()?.is_some() {
-            let out = child.wait_with_output().ok()?;
-            return out
-                .status
-                .success()
-                .then(|| String::from_utf8_lossy(&out.stdout).into_owned());
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-    None
-}
-
-/// Whether `program` runs: a path to a program, or a name on the PATH.
-fn program_found(program: &str) -> bool {
-    if program.contains('/') {
-        return on_path(&[PathBuf::new()], program);
-    }
-    on_path(&path_dirs(), program)
-}
-
-fn on_path(dirs: &[PathBuf], program: &str) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    dirs.iter().any(|d| {
-        std::fs::metadata(d.join(program))
-            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    })
 }
 
 fn add_app(out: &mut Choices, app: App) {
@@ -719,29 +682,55 @@ fn desktop_entries(home: &Path) -> Vec<App> {
 }
 
 /// Resolve the directory only. Several app names can link to the same launcher.
-fn same_program(a: &str, b: &str) -> bool {
+fn same_program(a: &str, b: &str, resolve: &mut impl FnMut(&str) -> Option<PathBuf>) -> bool {
     if a == b {
         return true;
     }
     if Path::new(a).file_name() != Path::new(b).file_name() {
         return false;
     }
-    let directory = |name: &str| {
-        if name.contains('/') {
-            return Path::new(name).parent()?.canonicalize().ok();
-        }
-        std::env::split_paths(&std::env::var_os("PATH")?)
-            .find(|dir| on_path(std::slice::from_ref(dir), name))?
-            .canonicalize()
-            .ok()
+    let mut directory = |name: &str| {
+        let path = if name.contains('/') {
+            PathBuf::from(name)
+        } else {
+            resolve(name)?
+        };
+        path.parent()?.canonicalize().ok()
     };
     directory(a).is_some_and(|dir| directory(b) == Some(dir))
 }
 
 impl Workspace {
+    /// Missing entries mean unknown. Only an explicit null marks a program missing.
+    pub(crate) fn program_lookup(
+        &self,
+    ) -> impl FnOnce(Vec<String>) -> Paths + Send + 'static + use<> {
+        let rt = self.rt.clone();
+        let local = !self.remote();
+        let client = self.connection.client.clone();
+        let host = self.host_can(skiff_host_api::Capability::program_paths());
+        let supported = self.connection.protocol >= skiff_core::RESOLVE_PROGRAMS_PROTOCOL;
+        move |names| {
+            if !supported || names.is_empty() {
+                return Paths::new();
+            }
+            rt.block_on(async move {
+                if local {
+                    client.resolve_programs(names).await.unwrap_or_default()
+                } else if let Some(host) = host {
+                    skiff_client::host::data::resolve_programs(&host, names)
+                        .await
+                        .unwrap_or_default()
+                } else {
+                    Paths::new()
+                }
+            })
+        }
+    }
+
     /// As in the desktop client, only a known windowed program can leave
     /// successful output hidden. A terminal entry wins over an app entry.
-    pub(crate) fn opens_window(script: &str) -> bool {
+    pub(crate) fn opens_window(script: &str, lookup: impl FnOnce(Vec<String>) -> Paths) -> bool {
         use skiff_core::open::{is_opener, program_words};
 
         let Some(words) = program_words(script) else {
@@ -753,12 +742,21 @@ impl Workspace {
         if cfg!(target_os = "macos") {
             return false;
         }
+        // Only entries with the same file name can match. Resolve that name once.
+        let mut paths = Paths::new();
+        let mut lookup = Some(lookup);
+        let mut resolve = |name: &str| {
+            if let Some(lookup) = lookup.take() {
+                paths = lookup(vec![name.to_owned()]);
+            }
+            paths.get(name)?.as_ref().map(PathBuf::from)
+        };
         let mut found = false;
         for app in desktop_entries(&dirs::home_dir().unwrap_or_default()) {
             let Some(entry) = program_words(&app.choice.command) else {
                 continue;
             };
-            if !same_program(&entry[0], &words[0]) {
+            if !same_program(&entry[0], &words[0], &mut resolve) {
                 continue;
             }
             // A shared launcher can name the app in its arguments.
@@ -778,20 +776,23 @@ impl Workspace {
         found
     }
 
-    /// The page reads `[open]`, and one time what this computer can pick.
-    /// On screen, each field shows its saved text again.
+    /// Read the saved commands when shown. Discover choices once per connection.
     pub fn open_open_with(&mut self, shown: bool, cx: &mut Context<Self>) {
-        if shown {
-            if let Some(s) = &mut self.settings {
-                s.open_with.field_errors.clear();
-            }
-            self.open_fields(None);
+        if !shown {
+            return;
         }
+        if let Some(s) = &mut self.settings {
+            s.open_with.field_errors.clear();
+        }
+        self.open_fields(None);
         let ask = self
             .settings
             .as_mut()
             .is_some_and(|s| !std::mem::replace(&mut s.open_with.asked, true));
         self.bg(cx, read, |this, result, _| {
+            if this.hosts.background {
+                return;
+            }
             if let Some(s) = &mut this.settings {
                 match result {
                     Ok(open) => {
@@ -807,11 +808,19 @@ impl Workspace {
             this.open_fields(None);
         });
         if ask {
-            self.bg(cx, choices, |this, found, _| {
-                if let Some(s) = &mut this.settings {
-                    s.open_with.found = found;
-                }
-            });
+            let lookup = self.program_lookup();
+            let local = !self.remote();
+            self.bg(
+                cx,
+                move || choices(local, lookup),
+                |this, found, _| {
+                    if !this.hosts.background
+                        && let Some(s) = &mut this.settings
+                    {
+                        s.open_with.found = found;
+                    }
+                },
+            );
         }
     }
 
@@ -864,10 +873,14 @@ impl Workspace {
         let field = format!("{CMD}{key}");
         let before = (typed.is_none() && self.input_focused(&field))
             .then(|| self.input_text(&field).to_owned());
+        let lookup = self.program_lookup();
         self.bg(
             cx,
-            move || apply(key, &write, &expected),
+            move || apply(key, &write, &expected, lookup),
             move |this, result: Result<Open, String>, _| {
+                if this.hosts.background {
+                    return;
+                }
                 if let Some(s) = &mut this.settings {
                     let state = &mut s.open_with;
                     state.field_errors.retain(|e| e.0 != key);

@@ -620,6 +620,7 @@ impl Workspace {
             }
         }
         let file = path.clone();
+        let lookup = self.program_lookup();
         self.bg(
             cx,
             move || -> Result<Option<Launch>, String> {
@@ -631,7 +632,7 @@ impl Workspace {
                         let cwd = file.parent().unwrap_or(Path::new("/"));
                         let mut launch = shell(&script, cwd, "file");
                         launch.desktop_app = !skiff_core::open::previews_file(&file, &open)
-                            && Self::opens_window(&script);
+                            && Self::opens_window(&script, lookup);
                         Ok(Some(launch))
                     }
                     skiff_core::open::Plan::Default => skiff_core::open::open_default(&file)

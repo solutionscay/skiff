@@ -24,6 +24,7 @@ pub const SKIPPER_FILE: &str = "skipper_file";
 pub const SKIPPER_RUN: &str = "skipper_run";
 pub const SKIPPER_WATCH_LOG: &str = "skipper_watch_log";
 pub const AGENT_CONFIG: &str = "agent_config";
+pub const PROGRAM_PATHS: &str = "program_paths";
 pub const AGENT_PROGRAMS: &str = "agent_programs";
 pub const AGENT_USAGE: &str = "agent_usage";
 pub const DROPS: &str = "drops";
@@ -211,6 +212,10 @@ impl Capability {
     /// plane; grants no session and no other setting.
     pub fn agent_config() -> Self {
         Self::new(AGENT_CONFIG, 1)
+    }
+    /// Read executable paths from the paired skiffd.
+    pub fn program_paths() -> Self {
+        Self::new(PROGRAM_PATHS, 1)
     }
     /// The names of the programs in a Host folder, for an agent's program
     /// picker: executable files only, no size or content. Read-only; grants

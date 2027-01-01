@@ -401,7 +401,7 @@ impl PendingConnection {
         // reloads a skiffd that speaks another protocol, so every family is
         // served. A remote skiffd is never changed: its mutations and agent
         // list are offered only when it speaks this app's legacy frames.
-        let mutable = remote.is_none() || protocol == Some(skiff_core::PROTOCOL);
+        let mutable = remote.is_none() || protocol.is_some_and(skiff_core::compatible_protocol);
         let hello = Hello {
             host,
             instance_id,

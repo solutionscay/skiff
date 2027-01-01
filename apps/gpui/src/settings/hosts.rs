@@ -1172,8 +1172,10 @@ impl Workspace {
             s.sessions = Default::default();
             s.disk = Default::default();
             s.files = Default::default();
+            s.open_with = Default::default();
         }
-        for tab in super::HOST_TABS {
+        // Open with saves local settings, but its choices belong to this Host.
+        for tab in super::HOST_TABS.into_iter().chain([super::Tab::OpenWith]) {
             self.inputs_clear(tab.prefix());
             self.open_tab(tab, tab == now, cx);
         }

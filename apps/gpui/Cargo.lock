@@ -5994,7 +5994,7 @@ dependencies = [
 
 [[package]]
 name = "skiff-core"
-version = "0.6.77"
+version = "0.6.78"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

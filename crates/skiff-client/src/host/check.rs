@@ -370,7 +370,7 @@ pub async fn check(input: &CheckInput, options: &SshOptions) -> Report {
     }
     let here = skiff_core::PROTOCOL;
     match info.protocol {
-        p if p < here => list.fail(
+        p if p < here && !skiff_core::compatible_protocol(p) => list.fail(
             Row::Identity,
             format!("Older protocol. Update Skiff on {name} to start and end sessions."),
         ),

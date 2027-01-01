@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use gpui::{Anchor, AnyElement, Context, FontWeight, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, Styled, Window, base::{Button, Popup}, div, px, rgb};
-use skiff_core::{PROTOCOL, VERSION, session::{SessionInfo, SessionState}};
+use skiff_core::{VERSION, session::{SessionInfo, SessionState}};
 
 use super::Page;
 use crate::{Workspace, i18n::{current, fill, tn, tr}, project::branch_name,
@@ -95,7 +95,7 @@ impl Workspace {
             return Some((Kind::Hung, i18n::tr("gpui.hung").into()));
         }
         let order = skiff_core::compare_versions(v, VERSION);
-        if self.connection.protocol != PROTOCOL {
+        if !skiff_core::compatible_protocol(self.connection.protocol) {
             let n = self.live_sessions().count();
             let running = i18n::fill(i18n::local(
                 if n == 1 { "{count} session is running" } else { "{count} sessions are running" },

@@ -256,7 +256,11 @@ async fn a_compatible_remote_host_serves_lifecycle_groups_and_its_own_agents() {
 async fn a_remote_host_on_another_protocol_is_offered_no_mutation() {
     let Some(f) = Fixture::new("proto") else { return };
     f.report("A");
-    for protocol in [skiff_core::PROTOCOL - 1, skiff_core::PROTOCOL + 1] {
+    // Protocol 28 supports all session frames, but lacks program lookup.
+    f.protocol(28);
+    let compatible = host(&f.selection(Some("A"))).await;
+    assert!(compatible.connection().hello().capabilities.contains(&Capability::session_lifecycle()));
+    for protocol in [27, skiff_core::PROTOCOL + 1] {
         f.protocol(protocol);
         let selection = f.selection(Some("A"));
         let host = host(&selection).await;

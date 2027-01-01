@@ -103,11 +103,11 @@
 "apps/gpui/src/files.rs" = { access = "config is_dir ledger skiff_core skiff_core::config skiff_core::files skiff_core::git", reason = "Lists local Git roots and saves local Files settings. Remote pages use HostConnection." }
 "apps/gpui/src/fleet.rs" = { access = "config env::current_exe is_dir is_file ledger process::Command process::Stdio skiff_client skiff_client::Client skiff_client::fleet skiff_client::ledger skiff_client::skipper skiff_core::config skiff_core::open skiff_core::session skiff_core::state skipper", reason = "Manages local fleets and Skippers through local config, session and CLI operations." }
 "apps/gpui/src/glass.rs" = { access = "skiff_core::project skiff_core::theme", reason = "Uses project and theme types to draw the window background." }
-"apps/gpui/src/hosts/link.rs" = { access = "skiff_core::PROTOCOL skiff_core::VERSION", reason = "Checks connection identity and versions during SSH setup." }
+"apps/gpui/src/hosts/link.rs" = { access = "skiff_core::PROTOCOL skiff_core::VERSION skiff_core::compatible_protocol", reason = "Checks connection identity and versions during SSH setup." }
 "apps/gpui/src/hosts/managed.rs" = { access = "skiff_core::VERSION", reason = "Manages client preferences for managed connections." }
 "apps/gpui/src/hosts/place.rs" = { access = "ledger skiff_core", reason = "Stores pane, group and Ledger focus per connection." }
 "apps/gpui/src/hosts/recovery.rs" = { access = "dirs env::consts env::current_exe env::var home_dir skiff_core::VERSION skiff_core::private_file", reason = "Locates local SSH files for confirmed connection repairs." }
-"apps/gpui/src/hosts/restart.rs" = { access = "env::current_exe fs::PermissionsExt is_file skiff_core skiff_core::compare_versions", reason = "Checks local executables before requesting a service restart." }
+"apps/gpui/src/hosts/restart.rs" = { access = "env::current_exe fs::PermissionsExt is_file skiff_core skiff_core::compare_versions skiff_core::compatible_protocol", reason = "Checks local executables before requesting a service restart." }
 "apps/gpui/src/hosts/store.rs" = { access = "env::temp_dir fs::File fs::create_dir_all fs::remove_dir_all process::id skiff_core::private_file", reason = "Locks and saves the client list of known Hosts." }
 "apps/gpui/src/hosts/views.rs" = { access = "ledger skiff_core::files skiff_core::git", reason = "Parks session, Ledger and UI state for each connection." }
 "apps/gpui/src/hosts.rs" = { access = "env::var_os fs::read fs::read_to_string read_to_string skiff_core::private_file skiff_core::protocol skiff_core::session", reason = "Reads known Hosts and saves the connected Host list on this computer." }
@@ -161,7 +161,7 @@
 "apps/gpui/src/settings/kit/select.rs" = { access = "ledger", reason = "Uses Ledger field identifiers in settings controls." }
 "apps/gpui/src/settings/kit.rs" = { access = "skiff_client::Client", reason = "Runs settings requests on the selected session client." }
 "apps/gpui/src/settings/look.rs" = { access = "config skiff_core::config", reason = "Saves local language, theme, clock and menu preferences." }
-"apps/gpui/src/settings/open_with.rs" = { access = "canonicalize config dirs env::split_paths env::var env::var_os fs::PermissionsExt fs::metadata fs::read_dir fs::read_to_string home_dir is_file metadata process read_dir read_to_string skiff_core skiff_core::open", reason = "Discovers applications and executables installed on this computer." }
+"apps/gpui/src/settings/open_with.rs" = { access = "canonicalize config dirs env::var env::var_os fs::read_dir fs::read_to_string home_dir read_dir read_to_string skiff_core skiff_core::RESOLVE_PROGRAMS_PROTOCOL skiff_core::open", reason = "Reads local desktop entries and checks daemon protocol support." }
 "apps/gpui/src/settings/schedules/draft.rs" = { access = "ledger skiff_client::schedule", reason = "Edits schedule fields using Ledger types." }
 "apps/gpui/src/settings/schedules/focus.rs" = { access = "ledger", reason = "Moves focus between Ledger schedule controls." }
 "apps/gpui/src/settings/schedules/kind.rs" = { access = "skiff_client::schedule", reason = "Maps a schedule's cron line to the kind and fields the edit page shows." }

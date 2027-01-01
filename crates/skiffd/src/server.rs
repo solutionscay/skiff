@@ -287,6 +287,7 @@ pub async fn handle(stream: UnixStream, pool: Arc<SessionPool>) -> Result<()> {
             },
             Request::DaemonMetrics => Response::DaemonMetrics { metrics: pool.metrics() },
             req @ (Request::CreateSession { .. }
+            | Request::ResolvePrograms { .. }
             | Request::ListAgents
             | Request::ListAgentSessions { .. }
             | Request::Coordinator { .. }) => {
