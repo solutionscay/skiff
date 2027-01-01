@@ -142,12 +142,9 @@ async fn a_full_log_spends_its_reserve_then_is_degraded_and_one_gap_says_the_cou
 
     let dir = scratch("full-log");
     let flag = dir.join("fail");
-    let retry = dir.join("retry");
+    let retried = flag.with_extension("retried");
     let reserve = dir.join("events.reserve");
-    let env = [
-        ("SKIFF_EVENTS_FAIL", format!("commit:{}", flag.display())),
-        ("SKIFF_EVENTS_HOLD", format!("queue:{}", retry.display())),
-    ];
+    let env = [("SKIFF_EVENTS_FAIL", format!("commit:{}", flag.display()))];
     let (_daemon, c) = start_with(&dir, &env, Stdio::null()).await;
     let first = c.create_session(sleeper(&dir)).await.unwrap();
     let before = through_creation(&c, &first.id).await.len();
@@ -176,17 +173,13 @@ async fn a_full_log_spends_its_reserve_then_is_degraded_and_one_gap_says_the_cou
     c.write(&cat.id, b"still here\n".to_vec(), skiff_core::protocol::InputOrigin::Program).await.unwrap();
     let list = c.session_list().await.unwrap();
     assert_eq!(list.sessions.len(), 2 + made.len() - 1, "every session runs");
-    // Stop at the next commit. The same writer answers status requests, so
-    // its reply after release proves that the retry ran with the fault set.
-    std::fs::write(&retry, "").unwrap();
-    let held = retry.with_extension("held");
-    let reached = tokio::time::timeout(Duration::from_secs(15), async {
-        while !held.exists() {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    }).await;
-    std::fs::remove_file(&retry).unwrap();
-    reached.expect("the log did not retry the commit");
+    // The fault injector records a failed recovery commit even if the
+    // test is descheduled across the retry. Do not stall the writer.
+    let until = Instant::now() + Duration::from_secs(40);
+    while !retried.exists() {
+        assert!(Instant::now() < until, "no failed recovery commit: {:?}", state(&c).await);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     let retried = state(&c).await;
     assert_eq!(retried.state, DEGRADED);
     assert!(retried.why.as_deref().is_some_and(|w| w.contains("is full")), "{retried:?}");

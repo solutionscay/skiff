@@ -108,7 +108,7 @@ fn hold(_: &str) {}
 /// `SKIFF_EVENTS_FAIL=STEP:FILE`, the step `STEP` fails with `SQLITE_FULL`
 /// while `FILE` exists. The steps: `commit` and `probe`.
 #[cfg(debug_assertions)]
-fn injected(step: &str) -> Option<rusqlite::Error> {
+fn failure_flag(step: &str) -> Option<&'static Path> {
     static FAIL: std::sync::OnceLock<Option<(String, PathBuf)>> = std::sync::OnceLock::new();
     let (at, flag) = FAIL
         .get_or_init(|| {
@@ -117,7 +117,12 @@ fn injected(step: &str) -> Option<rusqlite::Error> {
             Some((at.to_string(), PathBuf::from(flag)))
         })
         .as_ref()?;
-    (at == step && flag.exists()).then(|| rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_FULL), None))
+    (at == step && flag.exists()).then_some(flag)
+}
+
+#[cfg(debug_assertions)]
+fn injected(step: &str) -> Option<rusqlite::Error> {
+    failure_flag(step).map(|_| rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_FULL), None))
 }
 
 #[cfg(not(debug_assertions))]
@@ -489,6 +494,13 @@ impl Writer {
                 rows.drain(..usize::from(gap));
                 self.rows = rows;
                 self.fail(e);
+                // Record a failed recovery commit without pausing the writer.
+                #[cfg(debug_assertions)]
+                if gap {
+                    if let Some(flag) = failure_flag("commit") {
+                        let _ = std::fs::File::create_new(flag.with_extension("retried"));
+                    }
+                }
             }
         }
     }
