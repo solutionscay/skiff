@@ -294,6 +294,15 @@ fn terminal_config(peek: bool) -> alacritty_terminal::term::Config {
 }
 
 impl Screen {
+    /// When this client saw the session start to wait. `None` when it did
+    /// not see it begin, and on a system with no notifications.
+    pub(crate) fn wait_began(&self) -> Option<std::time::Instant> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        return self.wait.as_ref().map(crate::notify::Wait::started);
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        None
+    }
+
     pub fn new(info: SessionInfo) -> Self {
         let size = GridSize(info.cols, info.rows).usable();
         let replies = Replies::default();
