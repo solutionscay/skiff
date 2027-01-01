@@ -466,7 +466,7 @@ impl Watcher {
                     // The program said its turn ended in an error: say so, not idle.
                     let failed = s.turn.end.as_deref() == Some("error") || s.program_status.as_ref().is_some_and(|p| p.state == "error");
                     let phrase = if failed { "failed" } else { "is idle" };
-                    f.tell.push(Fact::new(key, format!("{who} {phrase}. Read it, then mark it seen.")));
+                    f.tell.push(Fact::new(key, format!("{who} {phrase}. Read it, then run skiff seen {}.", crate::print::short_id(&s.id))));
                 }
             }
         }

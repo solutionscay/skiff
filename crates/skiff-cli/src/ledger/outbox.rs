@@ -65,21 +65,27 @@ pub fn pending_key(s: &SessionInfo, uid: &str) -> String {
     format!("pending:{}:{}:{uid}:{}", s.id, s.generation().unwrap_or(0), s.turn.seq)
 }
 
+fn turn_prefix(kind: &str, s: &SessionInfo) -> String {
+    format!("{kind}:{}:{}:", s.id, s.generation().unwrap_or(0))
+}
+
 pub fn turn_key(s: &SessionInfo) -> String {
-    format!("turn:{}:{}:{}", s.id, s.generation().unwrap_or(0), s.turn.seq)
+    format!("{}{}", turn_prefix("turn", s), s.turn.seq)
 }
 
 pub fn after_prompt_key(s: &SessionInfo) -> String {
-    format!("after-prompt:{}:{}:{}", s.id, s.generation().unwrap_or(0), s.turn.seq)
+    format!("{}{}", turn_prefix("after-prompt", s), s.turn.seq)
 }
 
-/// An explicit `skiff seen` acknowledges the observed pane turn, even if
-/// background work resumed. Never acknowledge a later turn or a plan.
+/// The daemon can be ahead of the watcher's last ledger sync. Acknowledge
+/// turns through the one we observed, only for this pane generation.
 pub fn seen(db: &Connection, s: &SessionInfo) -> Result<()> {
     db.execute(
         &format!("UPDATE outbox SET processed_at = {NOW}, escalated_at = NULL, next_at = NULL
-                  WHERE key IN (?1, ?2) AND processed_at IS NULL"),
-        params![turn_key(s), after_prompt_key(s)],
+                  WHERE processed_at IS NULL AND (
+                    (substr(key, 1, length(?1)) = ?1 AND CAST(substr(key, length(?1) + 1) AS INTEGER) <= ?3)
+                 OR (substr(key, 1, length(?2)) = ?2 AND CAST(substr(key, length(?2) + 1) AS INTEGER) <= ?3))"),
+        params![turn_prefix("turn", s), turn_prefix("after-prompt", s), i64::try_from(s.turn.seq)?],
     )?;
     Ok(())
 }

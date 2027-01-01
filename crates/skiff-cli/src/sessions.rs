@@ -286,10 +286,16 @@ pub async fn rename(c: &Client, arg: &str, name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Clear the unread mark and acknowledge the observed turn in the outbox.
+/// Clear the unread mark and acknowledge turns through the observed one.
 pub async fn seen(c: &Client, arg: &str) -> Result<()> {
     let all = c.list_sessions().await?;
-    let s = resolve::session(&all, arg)?;
+    let s = resolve::session(&all, arg).map_err(|err| {
+        if arg.parse::<i64>().is_ok() {
+            anyhow::anyhow!("{err}. For a notice number, run skiff inbox ack {arg}")
+        } else {
+            err
+        }
+    })?;
     c.seen(&s.id).await?;
     if let Some(db) = ledger::outbox::open(&ledger::path()?)? {
         ledger::outbox::seen(&db, s)?;

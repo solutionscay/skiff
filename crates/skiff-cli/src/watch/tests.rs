@@ -251,7 +251,7 @@ fn an_idle_pane_is_told_once_for_each_turn() {
     let f = read(&mut w, &rows, &idle);
     assert_eq!(keys(&f), ["turn:a:5:1"]);
     assert_eq!(sync(&mut db, &f), ["turn:a:5:1"]);
-    assert_eq!(waiting(&db), ["pane a a is idle. Read it, then mark it seen."]);
+    assert_eq!(waiting(&db), ["pane a a is idle. Read it, then run skiff seen a."]);
     // The Skipper is busy for an hour: every read gives the same row.
     for _ in 0..3 {
         assert!(sync(&mut db, &read(&mut w, &rows, &idle)).is_empty());
@@ -275,10 +275,34 @@ fn an_idle_pane_is_told_once_for_each_turn() {
     let mut failed = pane_at("a", "idle", 2);
     failed.turn.end = Some("error".into());
     assert_eq!(sync(&mut db, &read(&mut w, &rows, &[failed])), ["turn:a:5:2"]);
-    assert_eq!(waiting(&db), ["pane a a failed. Read it, then mark it seen."]);
+    assert_eq!(waiting(&db), ["pane a a failed. Read it, then run skiff seen a."]);
     // The task is closed: its fact is no longer true, and its row goes.
     assert!(sync(&mut db, &read(&mut w, &[], &[pane_at("a", "idle", 2)])).is_empty());
     assert!(waiting(&db).is_empty());
+}
+
+#[test]
+fn seen_clears_a_delivered_idle_notice_before_the_watcher_catches_up() {
+    use ledger::outbox;
+
+    let mut db = outbox();
+    let mut w = Watcher::default();
+    let rows = [row(1, "u1", "a", "sent", None)];
+    let idle = [pane_at("a", "idle", 9)];
+    sync(&mut db, &read(&mut w, &rows, &idle));
+    let id = outbox::waiting(&db, "grand").unwrap()[0].id;
+    outbox::delivered(&mut db, "grand", &[id], Some(5)).unwrap();
+
+    // The pane finished another turn before the watcher read the ledger.
+    let observed = pane_at("a", "idle", 10);
+    outbox::seen(&db, &observed).unwrap();
+    assert!(outbox::open_notices(&db, "grand").unwrap().is_empty());
+    // A delayed sample cannot reopen the notice or clear a later one.
+    sync(&mut db, &read(&mut w, &rows, &idle));
+    assert!(outbox::open_notices(&db, "grand").unwrap().is_empty());
+    sync(&mut db, &read(&mut w, &rows, &[pane_at("a", "idle", 11)]));
+    outbox::seen(&db, &observed).unwrap();
+    assert_eq!(outbox::open_notices(&db, "grand").unwrap().len(), 1);
 }
 
 #[test]
