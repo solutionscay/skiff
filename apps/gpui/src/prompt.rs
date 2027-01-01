@@ -336,6 +336,7 @@ impl RenderOnce for Frame {
         let action = if self.busy { "…".to_owned() } else { self.action };
         let enter = self.view.clone();
         let ground = self.view.clone();
+        let esc = self.view.clone();
         Dialog::new(cx)
             .pt(top)
             // The dialog's own focus handle: the Kit keeps Tab among the
@@ -344,7 +345,20 @@ impl RenderOnce for Frame {
             .accessibility_label(self.title.clone())
             // The app closes the dialog: a fault keeps it open.
             .on_cancel(move |e, window, cx| {
-                cancel(e, window, cx);
+                // Esc in the workspace search with text clears it first.
+                let cleared = esc.update(cx, |this, cx| {
+                    let clear = this.editing.is_some()
+                        && this.input_focused(crate::workspace::SEARCH)
+                        && !this.input_text(crate::workspace::SEARCH).is_empty();
+                    if clear {
+                        this.editing_search_clear();
+                        cx.notify();
+                    }
+                    clear
+                });
+                if !cleared {
+                    cancel(e, window, cx);
+                }
                 false
             })
             // Enter, from a stop that is no field.
@@ -859,10 +873,14 @@ impl Workspace {
             _ => {}
         }
         if self.editing.is_some() {
+            if bare && key == "down" && self.editing_search_down(window, cx) {
+                return true;
+            }
             if bare && matches!(key, "up" | "down") && self.editing_step(key == "up", window, cx) {
                 return true;
             }
-            return !self.input_focused(crate::workspace::NAME)
+            return !(self.input_focused(crate::workspace::NAME)
+                || self.input_focused(crate::workspace::SEARCH))
                 || self.input_key(key, m, window, cx);
         }
         // Range keys stop at the focused Kit slider before this window handler.

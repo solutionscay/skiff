@@ -26,6 +26,8 @@ use crate::{
 pub const EXT: &str = "skiffw";
 /// The name field of the workspace dialog.
 pub const NAME: &str = "workspace.name";
+/// The search field of the workspace dialog.
+pub const SEARCH: &str = "workspace.search";
 
 /// The profile of a workspace file. Lists are kept in file order.
 #[derive(Clone, Default, PartialEq)]
@@ -98,6 +100,41 @@ const REMOVE: &str = "ws-rm:";
 /// The stop of the Remove button of a reference that is not found.
 fn remove_id(fleet: bool, reference: &str) -> String {
     format!("{REMOVE}{}:{reference}", if fleet { "f" } else { "p" })
+}
+
+/// The rows of the dialog that the search shows, as indices into the
+/// projects: the projects in no fleet, then each fleet with its projects.
+/// `whole`: the fleet's name matches, so all its projects show.
+#[derive(Debug, Default, PartialEq)]
+struct Shown {
+    loose: Vec<usize>,
+    fleets: Vec<(String, bool, Vec<usize>)>,
+}
+
+/// A fleet shows when its name matches, with all its projects, or when a
+/// project matches, with only the projects that match. Case is ignored. An
+/// empty query shows every row.
+fn shown(projects: &[(&str, Option<&str>)], query: &str) -> Shown {
+    let q = query.trim().to_lowercase();
+    let hit = |name: &str| q.is_empty() || name.to_lowercase().contains(&q);
+    let mut out = Shown::default();
+    for (i, (name, fleet)) in projects.iter().enumerate() {
+        match fleet {
+            None if hit(name) => out.loose.push(i),
+            None => {}
+            Some(f) => {
+                if !out.fleets.iter().any(|(x, ..)| x == f) {
+                    out.fleets.push(((*f).to_owned(), hit(f), Vec::new()));
+                }
+                let entry = out.fleets.iter_mut().find(|(x, ..)| x == f).expect("pushed");
+                if entry.1 || hit(name) {
+                    entry.2.push(i);
+                }
+            }
+        }
+    }
+    out.fleets.retain(|(_, _, kids)| !kids.is_empty());
+    out
 }
 
 /// A box of the dialog: Select all, a fleet by name or a project by folder.
@@ -1195,6 +1232,7 @@ impl Workspace {
         };
         // The name has the keys, selected.
         self.input_open_selected(NAME, &name);
+        self.input_put(SEARCH, "");
         self.editing = Some(Editing {
             new,
             fleets: base.fleets,
@@ -1207,7 +1245,8 @@ impl Workspace {
     pub fn close_editing(&mut self) {
         if self.editing.take().is_some() {
             self.inputs_clear(NAME);
-            if self.input_focused(NAME) {
+            self.inputs_clear(SEARCH);
+            if self.input_focused(NAME) || self.input_focused(SEARCH) {
                 self.input_focus = None;
             }
         }
@@ -1360,75 +1399,122 @@ impl Workspace {
         }
     }
 
-    /// Select all: every project in no fleet and every fleet, or none of them.
-    fn select_all_editing(&mut self) {
-        let all = self.editing_all() == CheckboxState::Checked;
-        let loose: Vec<String> = self
+    /// The rows that the search shows.
+    fn editing_shown(&self) -> Shown {
+        let pairs: Vec<(&str, Option<&str>)> = self
             .projects
             .iter()
-            .filter(|p| p.fleet.is_none())
-            .map(folder)
+            .map(|p| (p.name.as_str(), p.fleet.as_deref()))
             .collect();
-        let fleets = self.editing_fleets();
-        let known: Vec<String> = self.projects.iter().map(folder).collect();
+        shown(&pairs, self.input_text(SEARCH))
+    }
+
+    /// The search has text.
+    fn editing_filtered(&self) -> bool {
+        !self.input_text(SEARCH).trim().is_empty()
+    }
+
+    /// What Select all changes, as (fleet, reference): each shown project in
+    /// no fleet, each fleet whose name matches, and the shown projects of a
+    /// fleet that shows in part. `covered`: a fleet that shows in part is
+    /// checked, so its shown projects cannot change.
+    fn editing_targets(&self, rows: &Shown) -> (Vec<(bool, String)>, bool) {
+        let Some(e) = &self.editing else {
+            return (Vec::new(), false);
+        };
+        let mut targets: Vec<(bool, String)> = rows
+            .loose
+            .iter()
+            .map(|&i| (false, folder(&self.projects[i])))
+            .collect();
+        let mut covered = false;
+        for (f, whole, kids) in &rows.fleets {
+            if *whole {
+                targets.push((true, f.clone()));
+            } else if e.fleets.contains(f) {
+                covered = true;
+            } else {
+                targets.extend(kids.iter().map(|&i| (false, folder(&self.projects[i]))));
+            }
+        }
+        (targets, covered)
+    }
+
+    /// Select all: every shown row, or none of them. A checked project that
+    /// the search hides stays checked.
+    fn select_all_editing(&mut self) {
+        let all = self.editing_all() == CheckboxState::Checked;
+        let rows = self.editing_shown();
+        let (targets, _) = self.editing_targets(&rows);
+        // A fleet's own projects, listed alone, go with the fleet.
+        let within: Vec<String> = rows
+            .fleets
+            .iter()
+            .filter(|(_, whole, _)| *whole)
+            .flat_map(|(_, _, kids)| kids.iter().map(|&i| folder(&self.projects[i])))
+            .collect();
         let Some(e) = &mut self.editing else { return };
+        for (fleet, reference) in targets {
+            let list = if fleet {
+                &mut e.fleets
+            } else {
+                &mut e.projects
+            };
+            if all {
+                list.retain(|x| *x != reference);
+            } else if !list.contains(&reference) {
+                list.push(reference);
+            }
+        }
         if all {
-            // A reference that is not found keeps its place.
-            e.projects.retain(|x| !known.contains(x));
-            e.fleets.retain(|x| !fleets.contains(x));
-        } else {
-            for path in loose {
-                if !e.projects.contains(&path) {
-                    e.projects.push(path);
-                }
-            }
-            for f in fleets {
-                if !e.fleets.contains(&f) {
-                    e.fleets.push(f);
-                }
-            }
+            e.projects.retain(|x| !within.contains(x));
         }
     }
 
-    /// The fleets of the open projects, in the side panel's order.
-    fn editing_fleets(&self) -> Vec<String> {
-        let mut fleets: Vec<String> = Vec::new();
-        for p in &self.projects {
-            if let Some(f) = &p.fleet
-                && !fleets.contains(f)
-            {
-                fleets.push(f.clone());
-            }
-        }
-        fleets
-    }
-
-    /// The Select all box: checked with every fleet and every project in no
-    /// fleet checked, mixed with some box checked.
+    /// The Select all box: checked with every shown row checked, mixed with
+    /// some shown box checked.
     fn editing_all(&self) -> CheckboxState {
         let Some(e) = &self.editing else {
             return CheckboxState::Unchecked;
         };
-        let fleets = self.editing_fleets();
-        let loose: Vec<&Project> = self.projects.iter().filter(|p| p.fleet.is_none()).collect();
-        let tops = fleets.len() + loose.len();
-        let on = fleets.iter().filter(|f| e.fleets.contains(f)).count()
-            + loose
-                .iter()
-                .filter(|p| e.projects.contains(&folder(p)))
-                .count();
+        let rows = self.editing_shown();
+        let (targets, covered) = self.editing_targets(&rows);
+        let on = targets
+            .iter()
+            .filter(|(fleet, r)| {
+                if *fleet {
+                    e.fleets.contains(r)
+                } else {
+                    e.projects.contains(r)
+                }
+            })
+            .count();
         let some = on > 0
-            || self
-                .projects
+            || covered
+            || rows
+                .fleets
                 .iter()
-                .any(|p| e.projects.contains(&folder(p)));
-        if tops > 0 && on == tops {
+                .flat_map(|(_, _, kids)| kids)
+                .any(|&i| e.projects.contains(&folder(&self.projects[i])));
+        if !targets.is_empty() && on == targets.len() {
             CheckboxState::Checked
         } else if some {
             CheckboxState::Indeterminate
         } else {
             CheckboxState::Unchecked
         }
+    }
+
+    /// The open projects in the workspace: listed alone or in a checked fleet.
+    fn editing_count(&self) -> usize {
+        let Some(e) = &self.editing else { return 0 };
+        self.projects
+            .iter()
+            .filter(|p| {
+                e.projects.contains(&folder(p))
+                    || p.fleet.as_ref().is_some_and(|f| e.fleets.contains(f))
+            })
+            .count()
     }
 
     fn toggle_editing(&mut self, fleet: bool, reference: &str) {
@@ -1459,8 +1545,8 @@ impl Workspace {
     }
 
     /// The boxes that can change, in the dialog's order: Select all, the
-    /// projects in no fleet, then each fleet and its projects that it does
-    /// not cover.
+    /// shown projects in no fleet, then each shown fleet and its shown
+    /// projects that it does not cover.
     fn editing_boxes(&self) -> Vec<String> {
         let Some(e) = &self.editing else {
             return Vec::new();
@@ -1468,22 +1554,17 @@ impl Workspace {
         if self.projects.is_empty() {
             return Vec::new();
         }
+        let rows = self.editing_shown();
         let mut ids = vec![BOX_ALL.to_owned()];
         ids.extend(
-            self.projects
+            rows.loose
                 .iter()
-                .filter(|p| p.fleet.is_none())
-                .map(|p| format!("ws-p:{}", p.name)),
+                .map(|&i| format!("ws-p:{}", self.projects[i].name)),
         );
-        for f in self.editing_fleets() {
+        for (f, _, kids) in &rows.fleets {
             ids.push(format!("ws-f:{f}"));
-            if !e.fleets.contains(&f) {
-                ids.extend(
-                    self.projects
-                        .iter()
-                        .filter(|p| p.fleet.as_ref() == Some(&f))
-                        .map(|p| format!("ws-p:{}", p.name)),
-                );
+            if !e.fleets.contains(f) {
+                ids.extend(kids.iter().map(|&i| format!("ws-p:{}", self.projects[i].name)));
             }
         }
         ids
@@ -1509,6 +1590,16 @@ impl Workspace {
             (now + 1) % n
         };
         stop(&boxes[next], cx).focus(window, cx);
+        true
+    }
+
+    /// Down from the search gives the keys to Select all.
+    pub(crate) fn editing_search_down(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.input_focused(SEARCH) || self.projects.is_empty() {
+            return false;
+        }
+        self.input_focus = None;
+        stop(BOX_ALL, cx).focus(window, cx);
         true
     }
 
@@ -1660,6 +1751,66 @@ impl Workspace {
             .text_color(rgb(t.text_dim))
     }
 
+    /// One quiet line in place of the rows.
+    fn editing_note(&self, words: &str) -> gpui::Div {
+        div()
+            .flex_none()
+            .px(px(20.))
+            .py(px(8.))
+            .text_size(px(12.))
+            .text_color(rgb(self.tokens.text_3))
+            .child(words.to_owned())
+    }
+
+    /// The search field: a search icon, the Kit input, and Clear while it
+    /// has text.
+    fn editing_search(&self, window: &Window, cx: &Context<Self>) -> gpui::Div {
+        let t = self.tokens;
+        let look = Look {
+            mono: false,
+            size: 13.,
+            medium: false,
+        };
+        let hint = i18n::local("Search projects", "Buscar proyectos", "搜索项目");
+        let view = cx.entity();
+        div().flex_none().px(px(20.)).pb(px(12.)).child(
+            self.field_box("ws-search", SEARCH)
+                .gap(px(8.))
+                .child(
+                    svg()
+                        .path(icons::path("search"))
+                        .size(px(14.))
+                        .flex_none()
+                        .text_color(rgb(t.text_3)),
+                )
+                .child(self.input_el(SEARCH, look, t.text, hint, window, cx))
+                .when(!self.input_text(SEARCH).is_empty(), |d| {
+                    d.child(
+                        self.icon_btn(
+                            "ws-search-clear",
+                            "x",
+                            i18n::local("Clear search", "Borrar búsqueda", "清除搜索"),
+                            12.,
+                            (20., 20.),
+                        )
+                        .mr(px(-6.))
+                        .on_click(move |_, _, cx| {
+                            view.update(cx, |this, cx| {
+                                this.editing_search_clear();
+                                cx.notify();
+                            })
+                        }),
+                    )
+                }),
+        )
+    }
+
+    /// Clear empties the search, and the search keeps the keys.
+    pub(crate) fn editing_search_clear(&mut self) {
+        self.input_put(SEARCH, "");
+        self.input_focus = Some(SEARCH.to_owned());
+    }
+
     pub fn editing_view(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
         let t = self.tokens;
         let e = self.editing.as_ref()?;
@@ -1693,10 +1844,12 @@ impl Workspace {
             }
         };
         // One tree in the side panel's order: projects in no fleet, then each
-        // fleet with its projects under it.
+        // fleet with its projects under it. The search keeps the rows that match.
+        let shown_rows = self.editing_shown();
         let mut rows: Vec<AnyElement> = Vec::new();
         let listed = |p: &Project| e.projects.contains(&folder(p));
-        for p in self.projects.iter().filter(|p| p.fleet.is_none()) {
+        for &i in &shown_rows.loose {
+            let p = &self.projects[i];
             rows.push(
                 self.editing_check(
                     format!("ws-p:{}", p.name),
@@ -1711,17 +1864,16 @@ impl Workspace {
                 .into_any_element(),
             );
         }
-        for f in self.editing_fleets() {
-            let whole = e.fleets.contains(&f);
-            let kids: Vec<&Project> = self
-                .projects
-                .iter()
-                .filter(|p| p.fleet.as_ref() == Some(&f))
-                .collect();
-            // Some projects alone: the fleet is mixed.
+        for (f, _, shown_kids) in &shown_rows.fleets {
+            let whole = e.fleets.contains(f);
+            // The fleet's state counts all its projects, also the hidden ones.
             let state = if whole {
                 CheckboxState::Checked
-            } else if kids.iter().any(|p| listed(p)) {
+            } else if self
+                .projects
+                .iter()
+                .any(|p| p.fleet.as_ref() == Some(f) && listed(p))
+            {
                 CheckboxState::Indeterminate
             } else {
                 CheckboxState::Unchecked
@@ -1739,7 +1891,8 @@ impl Workspace {
                 )
                 .into_any_element(),
             );
-            for p in kids {
+            for &i in shown_kids {
+                let p = &self.projects[i];
                 // A checked fleet covers its projects: they show checked and cannot change.
                 rows.push(
                     self.editing_check(
@@ -1761,22 +1914,18 @@ impl Workspace {
             size: 13.,
             medium: false,
         };
+        // The head stays in place: the name, the search and Select all. Only
+        // the rows under it scroll.
         // `.ws-field`: the name.
-        let mut body = div()
-            .id("ws-body")
-            .min_h_0()
-            .overflow_y_scroll()
+        let mut head = div()
+            .flex_none()
             .flex()
             .flex_col()
-            .border_b_1()
-            .border_color(rgb(t.rule))
             .child(
                 div()
                     .flex_none()
                     .flex()
                     .items_center()
-                    .border_b_1()
-                    .border_color(rgb(t.rule))
                     .child(
                         div()
                             .w(px(72.))
@@ -1796,39 +1945,86 @@ impl Workspace {
                     ),
             );
         if let Some(err) = &e.error {
-            body = body.child(self.dialog_error(err));
+            head = head.child(self.dialog_error(err));
         }
-        // The Select all head: its box sits in the rows' box column.
+        let mut body = div()
+            .id("ws-body")
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .border_b_1()
+            .border_color(rgb(t.rule));
         if self.projects.is_empty() {
-            body = body.child(self.editing_sec().child(i18n::tr("workspace.projects"))).child(
+            head = head.child(self.editing_sec().child(i18n::tr("workspace.projects")));
+            body = body.child(self.editing_note(i18n::tr("workspace.noProjects")));
+        } else {
+            head = head.child(self.editing_search(window, cx));
+            let filtered = self.editing_filtered();
+            let label = if filtered {
+                i18n::local("Select all shown", "Seleccionar lo mostrado", "全选显示项")
+            } else {
+                i18n::tr("workspace.selectAll")
+            };
+            // The Select all head: its box sits in the rows' box column. The
+            // count of checked projects sits at its end.
+            head = head.child(
                 div()
                     .flex_none()
-                    .px(px(20.))
-                    .py(px(8.))
-                    .text_size(px(12.))
-                    .text_color(rgb(t.text_3))
-                    .child(i18n::tr("workspace.noProjects")),
+                    .flex()
+                    .items_end()
+                    .border_t_1()
+                    .border_color(rgb(t.rule))
+                    .child(
+                        self.editing_check(
+                            BOX_ALL.into(),
+                            label.into(),
+                            self.editing_all(),
+                            false,
+                            false,
+                            Check::All,
+                            window,
+                            cx,
+                        )
+                        .flex_1()
+                        .min_w_0()
+                        .items_end()
+                        .pb(px(4.))
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(t.text_dim)),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .pr(px(20.))
+                            .pb(px(4.))
+                            .text_size(px(11.))
+                            .text_color(rgb(t.text_3))
+                            .child(i18n::arg("images.selected", "n", self.editing_count())),
+                    ),
             );
-        } else {
-            body = body.child(
-                self.editing_check(
-                    BOX_ALL.into(),
-                    i18n::tr("workspace.selectAll").into(),
-                    self.editing_all(),
-                    false,
-                    false,
-                    Check::All,
-                    window,
-                    cx,
-                )
-                .items_end()
-                .pb(px(4.))
-                .border_t_1()
-                .border_color(rgb(t.rule))
-                .text_size(px(11.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(t.text_dim)),
-            );
+            // The list keeps its full height while the search filters it, so
+            // the dialog does not move under the typing.
+            if filtered {
+                let full = self.projects.len()
+                    + self
+                        .projects
+                        .iter()
+                        .filter_map(|p| p.fleet.as_ref())
+                        .collect::<std::collections::HashSet<_>>()
+                        .len();
+                let lost = self.editing_lost().len();
+                let lost_h = if lost == 0 { 0. } else { 28. + 41. * lost as f32 };
+                body = body.h(px(28. * full as f32 + lost_h));
+            }
+            if filtered && rows.is_empty() {
+                body = body.child(self.editing_note(i18n::local(
+                    "No projects match.",
+                    "Ningún proyecto coincide.",
+                    "没有匹配的项目。",
+                )));
+            }
         }
         body = body.children(rows);
         // The references that are not found. Remove takes one out; the others stay in the file.
@@ -1903,11 +2099,38 @@ impl Workspace {
                 i18n::tr("workspace.editTitle").into()
             },
             560.,
-            vec![crate::prompt::scrolled("ws.body", body, t).into_any_element()],
+            vec![
+                head.into_any_element(),
+                crate::prompt::scrolled("ws.body", body, t).into_any_element(),
+            ],
             Vec::new(),
             i18n::tr("workspace.done").into(),
             false,
             cx,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_shows_a_fleet_whole_or_its_matching_projects() {
+        let rows = [
+            ("alpha", None),
+            ("beta", Some("Tools")),
+            ("alpha-kit", Some("Tools")),
+            ("gamma", Some("Web")),
+        ];
+        // A project matches: its fleet shows with only that project.
+        let s = shown(&rows, "ALPHA");
+        assert_eq!(s.loose, vec![0]);
+        assert_eq!(s.fleets, vec![("Tools".to_owned(), false, vec![2])]);
+        // The fleet's name matches: all its projects show.
+        let s = shown(&rows, "tool");
+        assert!(s.loose.is_empty());
+        assert_eq!(s.fleets, vec![("Tools".to_owned(), true, vec![1, 2])]);
+        assert_eq!(shown(&rows, "zzz"), Shown::default());
     }
 }

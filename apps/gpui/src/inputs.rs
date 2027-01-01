@@ -504,6 +504,12 @@ impl Workspace {
                     self.submit_editing();
                 }
             }
+            // The search filters the rows. Enter in it does nothing.
+            crate::workspace::SEARCH => {
+                if by_key {
+                    self.input_focus = Some(key.to_owned());
+                }
+            }
             crate::fleet::NAME => self.name_fleet_done(true, !by_key, cx),
             // The find bar stays open without the keys.
             crate::find::FIELD => {}
@@ -528,7 +534,7 @@ impl Workspace {
             RENAME => self.finish_rename(false),
             crate::prompt::FIELD => self.close_prompt(),
             crate::prompt::HEX => self.close_color(),
-            crate::workspace::NAME => self.close_editing(),
+            crate::workspace::NAME | crate::workspace::SEARCH => self.close_editing(),
             crate::fleet::NAME => self.name_fleet_done(false, false, cx),
             crate::find::FIELD => self.close_find(),
             crate::theme_picker::FIELD => self.close_theme_pick(window, cx),
@@ -555,6 +561,7 @@ impl Workspace {
                     e.error = None;
                 }
             }
+            crate::workspace::SEARCH => {}
             crate::fleet::NAME => {
                 if let Some((_, fault)) = &mut self.naming_fleet {
                     *fault = None;

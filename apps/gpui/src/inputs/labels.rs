@@ -45,6 +45,7 @@ impl Workspace {
                 "Nombre del espacio de trabajo",
                 "工作区名称",
             ),
+            crate::workspace::SEARCH => local("Search projects", "Buscar proyectos", "搜索项目"),
             crate::fleet::NAME => tr("fleet.nameLabel"),
             crate::ledger::K_WORKTREE => local("Worktree", "Worktree", "Worktree"),
             "set.files.search" | "set.files.pick" => tr("fixed.images.search"),
