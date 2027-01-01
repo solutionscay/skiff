@@ -5994,7 +5994,7 @@ dependencies = [
 
 [[package]]
 name = "skiff-core"
-version = "0.6.76"
+version = "0.6.77"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6010,7 +6010,7 @@ dependencies = [
 
 [[package]]
 name = "skiff-gpui"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
