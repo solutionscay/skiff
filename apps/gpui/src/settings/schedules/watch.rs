@@ -20,6 +20,22 @@ use skiff_client::{
     schedule::{Summary, cron},
 };
 
+/// The width of `text` in the page's 13px face.
+fn text_width(window: &Window, text: &str) -> f32 {
+    let run = gpui::TextRun {
+        len: text.len(),
+        font: gpui::font("Inter"),
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window
+        .text_system()
+        .shape_line(text.to_owned().into(), px(13.), &[run], None);
+    f32::from(line.width()).ceil()
+}
+
 /// Now, in seconds since the epoch.
 pub(super) fn now() -> i64 {
     std::time::SystemTime::now()
@@ -239,34 +255,76 @@ impl Workspace {
         cx.notify();
     }
 
-    /// `.sw-row`: a label at the left and its value at the right.
-    fn watch_row(&self, label: &str, lead: Option<AnyElement>, value: String) -> AnyElement {
+    /// `.sw-row`: a label at the left and its value at the right. A value
+    /// that does not fit beside its label goes under it at the full width;
+    /// one too long even there ends in an ellipsis, whole in a tooltip.
+    fn watch_row(
+        &self,
+        window: &Window,
+        label: &str,
+        lead: Option<AnyElement>,
+        value: String,
+    ) -> AnyElement {
         let t = self.tokens;
+        // The page's width inside its 16px sides, beside the panel's rail.
+        let room = self.ledger_panel_width() - crate::ledger::RAIL - 32.;
+        let lead_w = if lead.is_some() { 16. + 6. } else { 0. };
+        let beside = text_width(window, label) + 12. + lead_w + text_width(window, &value) <= room;
+        let words = self.tip(
+            div()
+                .id(SharedString::from(format!("sw-value:{label}")))
+                .min_w_0()
+                .truncate()
+                .child(value.clone()),
+            value,
+        );
+        let label = div()
+            .flex_none()
+            .text_color(rgb(t.text_3))
+            .child(label.to_owned());
+        if beside {
+            return div()
+                .h(px(30.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .px(px(16.))
+                .text_size(px(13.))
+                .child(label)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap(px(6.))
+                        .text_color(rgb(t.text))
+                        .children(lead)
+                        .child(words),
+                )
+                .into_any_element();
+        }
         div()
-            .h(px(30.))
             .flex_none()
             .flex()
-            .items_center()
-            .gap(px(12.))
+            .flex_col()
+            .gap(px(2.))
             .px(px(16.))
+            .py(px(5.))
             .text_size(px(13.))
+            .child(label)
             .child(
                 div()
-                    .flex_none()
-                    .text_color(rgb(t.text_3))
-                    .child(label.to_owned()),
-            )
-            .child(
-                div()
-                    .flex_1()
+                    .w_full()
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .justify_end()
                     .gap(px(6.))
                     .text_color(rgb(t.text))
                     .children(lead)
-                    .child(div().min_w_0().truncate().child(value)),
+                    .child(words),
             )
             .into_any_element()
     }
@@ -342,7 +400,7 @@ impl Workspace {
     }
 
     /// Who gets the task, as rows: the session, the project and the task type.
-    fn watch_target_rows(&self, s: &Summary) -> Vec<AnyElement> {
+    fn watch_target_rows(&self, window: &Window, s: &Summary) -> Vec<AnyElement> {
         let t = self.tokens;
         let sc = &s.schedule;
         let mut rows = Vec::new();
@@ -351,17 +409,26 @@ impl Workspace {
             Some("skipper") => {
                 let owner = sc.owner.as_deref().unwrap_or("grand");
                 rows.push(self.watch_row(
+                    window,
                     session,
                     Some(self.face((owner != "grand").then_some(owner), 16.)),
                     self.sched_skipper_name(owner),
                 ));
             }
             Some("type") => {
-                rows.push(self.watch_row(session, None, tr("schedules.newSession").to_owned()));
+                rows.push(self.watch_row(
+                    window,
+                    session,
+                    None,
+                    tr("schedules.newSession").to_owned(),
+                ));
             }
-            Some("pane") => {
-                rows.push(self.watch_row(session, None, sc.pane.clone().unwrap_or_default()))
-            }
+            Some("pane") => rows.push(self.watch_row(
+                window,
+                session,
+                None,
+                sc.pane.clone().unwrap_or_default(),
+            )),
             _ => {}
         }
         if let Some(project) = sc
@@ -370,6 +437,7 @@ impl Workspace {
             .filter(|_| sc.target.as_deref() != Some("skipper"))
         {
             rows.push(self.watch_row(
+                window,
                 tr("schedules.project"),
                 self.schedule_tag(Some(project)),
                 project.to_owned(),
@@ -388,7 +456,7 @@ impl Workspace {
                 .flatten()
                 .find(|x| x.name == kind)
                 .map(|x| self.agent_glyph(&x.agent, x.command.as_deref(), 14.));
-            rows.push(self.watch_row(tr("schedules.taskType"), lead, kind.to_owned()));
+            rows.push(self.watch_row(window, tr("schedules.taskType"), lead, kind.to_owned()));
         }
         if let Some(command) = &sc.command {
             rows.push(
@@ -435,7 +503,7 @@ impl Workspace {
     }
 
     /// The watch view of the open schedule.
-    pub(crate) fn schedule_watch(&self, _window: &Window, cx: &Context<Self>) -> AnyElement {
+    pub(crate) fn schedule_watch(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
         let st = &self.ledger.editor;
         let t = self.tokens;
         let c24 = !crate::timeset::hour12();
@@ -615,9 +683,10 @@ impl Workspace {
             },
         );
         body.push(self.set_band(tr("gpui.scheduleBand"), "", vec![edit]));
-        let mut rows = vec![self.watch_row(tr("gpui.frequency"), None, cadence(s, c24))];
-        rows.extend(self.watch_target_rows(s));
+        let mut rows = vec![self.watch_row(window, tr("gpui.frequency"), None, cadence(s, c24))];
+        rows.extend(self.watch_target_rows(window, s));
         rows.push(self.watch_row(
+            window,
             tr("gpui.stopAfter"),
             None,
             if sc.goal_check.is_some() {
@@ -639,6 +708,7 @@ impl Workspace {
         ));
         if sc.target.is_some() {
             rows.push(self.watch_row(
+                window,
                 &i18n::arg("schedules.reportTo", "name", &self.main_name),
                 None,
                 if sc.report {
