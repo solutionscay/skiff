@@ -514,7 +514,8 @@ impl Workspace {
             .clone()
             .or_else(|| a.command.split_whitespace().next().map(str::to_owned))
             .filter(|_| a.installed)
-            .map(|p| short_path(&p))
+            // A remote Host's path shows as the Host gave it: this computer's home does not apply.
+            .map(|p| if self.remote() { p } else { short_path(&p) })
             .unwrap_or_default();
         // A long path keeps its end.
         let shown: Vec<char> = program.chars().collect();
