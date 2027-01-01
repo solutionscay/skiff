@@ -92,6 +92,15 @@ pub fn sync(db: &mut Connection, owner: &str, tell: &[(String, String)], keep: &
     let mut live: HashSet<&str> = keep.iter().map(String::as_str).collect();
     for (key, text) in tell {
         live.insert(key);
+        // A restarted watcher no longer remembers the prompt. Preserve the
+        // existing notice and its delivery state for this same pane turn.
+        if let Some(turn) = key.strip_prefix("turn:") {
+            tx.execute(
+                "UPDATE outbox SET key = ?3 WHERE owner = ?1 AND key = ?2
+                 AND NOT EXISTS (SELECT 1 FROM outbox WHERE owner = ?1 AND key = ?3)",
+                params![owner, format!("after-prompt:{turn}"), key],
+            )?;
+        }
         // Not INSERT OR IGNORE: an ignored insert still takes an id, so a
         // fact that stays true would move the notice ids at each step.
         let n = tx.execute(
@@ -136,6 +145,38 @@ pub fn waiting(db: &Connection, owner: &str) -> Result<Vec<Entry>> {
     Ok(it.collect::<rusqlite::Result<_>>()?)
 }
 
+/// Commit before writing to the terminal. If the watcher dies during the
+/// paste, the inbox still has the notice but a successor cannot paste it
+/// again. An inbox read, ack or takeover can invalidate the whole batch.
+pub fn claim(db: &mut Connection, owner: &str, new: &[Entry], again: &[Entry], now: i64) -> Result<bool> {
+    let tx = db.transaction()?;
+    for (rows, repeat) in [(new, false), (again, true)] {
+        for row in rows {
+            let changed = tx.execute(
+                "UPDATE outbox SET inbox_only = 1
+                 WHERE id = ?1 AND owner = ?2 AND processed_at IS NULL AND inbox_only IS NULL
+                   AND (delivered_at IS NOT NULL) = ?3 AND (NOT ?3 OR next_at <= ?4)",
+                params![row.id, owner, repeat, now],
+            )?;
+            if changed == 0 {
+                return Ok(false); // Drop rolls back earlier rows too.
+            }
+        }
+    }
+    tx.commit()?;
+    Ok(true)
+}
+
+/// Only a definite refusal guarantees that no input entered the pane.
+pub fn release(db: &mut Connection, owner: &str, ids: &[i64]) -> Result<()> {
+    let tx = db.transaction()?;
+    for id in ids {
+        tx.execute("UPDATE outbox SET inbox_only = NULL WHERE owner = ?1 AND id = ?2 AND processed_at IS NULL", params![owner, id])?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 /// The Skipper of `owner` of generation `gen` took the message that
 /// carried the rows `ids`, or `skiff inbox` printed them: a fact keeps its
 /// row, marked delivered, so it is not told again while it is true; a note
@@ -143,18 +184,22 @@ pub fn waiting(db: &Connection, owner: &str) -> Result<Vec<Entry>> {
 /// longer `owner`'s stays as it is: a takeover moved it after it was read,
 /// and its new owner has not seen it.
 pub fn delivered(db: &mut Connection, owner: &str, ids: &[i64], gen: Option<i64>) -> Result<()> {
-    settle(db, owner, ids, gen, true)
+    finish(db, owner, ids, gen, true, false)
 }
 
 /// A paste without a confirmed turn can still be in the input box. Keep
 /// both notes and facts for the inbox alone until read or acknowledged.
 pub fn settle(db: &mut Connection, owner: &str, ids: &[i64], gen: Option<i64>, confirmed: bool) -> Result<()> {
+    finish(db, owner, ids, gen, confirmed, true)
+}
+
+fn finish(db: &mut Connection, owner: &str, ids: &[i64], gen: Option<i64>, confirmed: bool, claimed: bool) -> Result<()> {
     let tx = db.transaction()?;
     for id in ids {
         if !confirmed {
             tx.execute(
                 "UPDATE outbox SET inbox_only = 1, delivered_at = NULL, next_at = NULL
-                 WHERE id = ?1 AND owner = ?2 AND processed_at IS NULL",
+                 WHERE id = ?1 AND owner = ?2 AND processed_at IS NULL AND inbox_only IS NOT NULL",
                 params![id, owner],
             )?;
             continue;
@@ -163,8 +208,8 @@ pub fn settle(db: &mut Connection, owner: &str, ids: &[i64], gen: Option<i64>, c
             continue;
         }
         tx.execute(
-            &format!("UPDATE outbox SET inbox_only = NULL, repeats = CASE WHEN delivered_at IS NULL THEN repeats ELSE coalesce(repeats, 0) + 1 END, delivered_at = {NOW}, escalated_at = NULL, next_at = NULL, told_gen = ?3 WHERE id = ?1 AND owner = ?2 AND processed_at IS NULL"),
-            params![id, owner, gen],
+            &format!("UPDATE outbox SET inbox_only = NULL, repeats = CASE WHEN delivered_at IS NULL THEN repeats ELSE coalesce(repeats, 0) + 1 END, delivered_at = {NOW}, escalated_at = NULL, next_at = NULL, told_gen = ?3 WHERE id = ?1 AND owner = ?2 AND processed_at IS NULL AND (NOT ?4 OR inbox_only IS NOT NULL)"),
+            params![id, owner, gen, claimed],
         )?;
     }
     tx.commit()?;
@@ -190,7 +235,7 @@ pub fn schedule(db: &Connection, owner: &str, ended: i64) -> Result<()> {
 pub fn due(db: &Connection, owner: &str, now: i64) -> Result<Vec<Entry>> {
     let mut st = db.prepare(
         "SELECT id, key, text FROM outbox WHERE owner = ?1 AND key IS NOT NULL AND delivered_at IS NOT NULL AND processed_at IS NULL
-         AND coalesce(repeats, 0) < ?2 AND next_at <= ?3 ORDER BY id",
+         AND inbox_only IS NULL AND coalesce(repeats, 0) < ?2 AND next_at <= ?3 ORDER BY id",
     )?;
     let it = st.query_map(params![owner, REPEATS, now], |r| Ok(Entry { id: r.get(0)?, key: r.get(1)?, text: r.get(2)? }))?;
     Ok(it.collect::<rusqlite::Result<_>>()?)

@@ -371,6 +371,12 @@ fn a_pane_that_goes_idle_from_a_prompt_is_told() {
     assert!(sync(&mut db, &f).is_empty());
     let f = read(&mut w, &rows, &[pane_at("a", "idle", 1)]);
     assert_eq!(sync(&mut db, &f), ["after-prompt:a:5:1"]);
+    let id = ledger::outbox::waiting(&db, "grand").unwrap()[0].id;
+    ledger::outbox::delivered(&mut db, "grand", &[id], Some(5)).unwrap();
+    let mut w = Watcher::default();
+    assert!(sync(&mut db, &read(&mut w, &rows, &[pane_at("a", "idle", 1)])).is_empty());
+    assert!(waiting(&db).is_empty());
+    assert_eq!(ledger::outbox::open_notices(&db, "grand").unwrap()[0].id, id);
     // At work again, the prompt is history.
     read(&mut w, &rows, &[pane_at("a", "working", 1)]);
     assert_eq!(keys(&read(&mut w, &rows, &[pane_at("a", "idle", 2)])), ["turn:a:5:2"]);
@@ -551,6 +557,37 @@ fn deliveries_set_and_clear_the_failure() {
 /// The times of a notice that the Skipper took and did not act on (#320).
 fn times(db: &rusqlite::Connection, id: i64) -> (Option<i64>, Option<i64>) {
     db.query_row("SELECT repeats, next_at FROM outbox WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
+}
+
+#[test]
+fn a_watcher_interrupted_during_a_paste_leaves_the_notice_for_the_inbox() {
+    use ledger::outbox;
+
+    let mut db = outbox();
+    let owner = "grand";
+    let rows = [row(1, "u1", "a", "sent", None)];
+    let idle = [pane_at("a", "idle", 1)];
+    sync(&mut db, &read(&mut Watcher::default(), &rows, &idle));
+    let batch = outbox::waiting(&db, owner).unwrap();
+    let id = batch[0].id;
+    assert!(outbox::claim(&mut db, owner, &batch, &[], 0).unwrap());
+    outbox::release(&mut db, owner, &[id]).unwrap();
+    assert_eq!(outbox::waiting(&db, owner).unwrap(), batch);
+
+    // Kill after the terminal accepted the line but before settlement.
+    assert!(outbox::claim(&mut db, owner, &batch, &[], 0).unwrap());
+    sync(&mut db, &read(&mut Watcher::default(), &rows, &idle));
+    assert!(outbox::waiting(&db, owner).unwrap().is_empty());
+    assert_eq!(outbox::open_notices(&db, owner).unwrap()[0].id, id);
+    outbox::delivered(&mut db, owner, &[id], Some(5)).unwrap();
+    assert!(!outbox::claim(&mut db, owner, &batch, &[], 0).unwrap());
+    outbox::schedule(&db, owner, 1).unwrap();
+    let again = outbox::due(&db, owner, i64::MAX).unwrap();
+    assert_eq!(again, batch);
+    assert!(outbox::claim(&mut db, owner, &[], &again, i64::MAX).unwrap());
+    assert!(outbox::due(&db, owner, i64::MAX).unwrap().is_empty());
+    outbox::settle(&mut db, owner, &[id], Some(5), true).unwrap();
+    assert_eq!(times(&db, id), (Some(1), None));
 }
 
 /// A delivered notice that is not processed comes again 3 times, 2, 4 and 8

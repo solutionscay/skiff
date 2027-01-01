@@ -665,9 +665,8 @@ pub(super) fn route(
 }
 
 /// Types the rows that wait in `owner`'s outbox into its coordinator
-/// `skipper`, as one message, when it can take one. A row leaves the wait
-/// only when a turn started after the message: until then it is in the
-/// ledger, so a restart, a reload or a long hold loses none.
+/// `skipper`, as one message, when it can take one. Claim the batch before
+/// submitting it so a crash leaves uncertain input available in the inbox.
 async fn deliver(c: &Client, w: &mut Watcher, db: &mut rusqlite::Connection, file: &Path, owner: &str, skipper: &SessionInfo, notify: bool) -> Result<()> {
     let rows = match ledger::outbox::waiting(db, owner) {
         Ok(rows) => rows,
@@ -708,6 +707,9 @@ async fn deliver(c: &Client, w: &mut Watcher, db: &mut rusqlite::Connection, fil
     let (line, n, m) = message(&new, &old);
     let sent = &rows[..n];
     let repeated = &again[..m];
+    if !ledger::outbox::claim(db, owner, sent, repeated, now_ms() as i64)? {
+        return Ok(());
+    }
     // A child's report: recorded before it goes in, settled after.
     let reports: Vec<String> = sent.iter().filter_map(|r| r.key.as_deref()?.strip_prefix("reported:").map(String::from)).collect();
     let attempts = if reports.is_empty() {
@@ -734,7 +736,9 @@ async fn deliver(c: &Client, w: &mut Watcher, db: &mut rusqlite::Connection, fil
     }
     // Only a refusal guarantees that nothing entered the pane. Keep
     // uncertain input in the inbox without automatically pasting again.
-    if !matches!(d, Delivery::Refused) {
+    if matches!(d, Delivery::Refused) {
+        ledger::outbox::release(db, owner, &ids)?;
+    } else {
         ledger::outbox::settle(db, owner, &ids, skiff_client::ledger::gen(skipper), matches!(d, Delivery::Taken))?;
     }
     let msg = report(d, &line);
