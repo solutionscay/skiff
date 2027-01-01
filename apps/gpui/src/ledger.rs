@@ -231,10 +231,8 @@ pub struct Line {
 
 /// A line of the Schedules tab.
 enum Sched<'a> {
-    /// A Skipper with more than one schedule: its scope and the count.
+    /// An owner's header: its scope and the count.
     Head(&'a str, usize),
-    /// A Skipper with one schedule: its head is the schedule's row.
-    Single(&'a str, &'a Summary),
     Row(&'a Summary),
 }
 
@@ -1868,7 +1866,7 @@ impl Workspace {
             } else {
                 // A head with no row of its own is a line of the list too.
                 self.schedule_lines().iter().position(|line| match line {
-                    Sched::Single(_, s) | Sched::Row(s) => {
+                    Sched::Row(s) => {
                         lit.strip_prefix("sc:") == Some(s.schedule.uid.as_str())
                     }
                     Sched::Head(..) => false,
@@ -2240,9 +2238,10 @@ impl Workspace {
         true
     }
 
-    /// Every schedule of the Host, whatever pane has the focus: Admiral's
-    /// first, then each Skipper's, by name.
+    /// Every schedule of the Host, whatever pane has the focus, grouped by
+    /// owner. Inside a group by next run; the groups by their soonest next run.
     fn shown_schedules(&self) -> Vec<&Summary> {
+        use crate::settings::schedules::list::next_key;
         let mut list: Vec<(String, &Summary)> = self
             .ledger
             .editor
@@ -2250,20 +2249,34 @@ impl Workspace {
             .iter()
             .map(|s| (self.schedule_lane(Self::schedule_owner(s)).0, s))
             .collect();
+        let mut soonest: HashMap<&str, (u8, String)> = HashMap::new();
+        for (_, s) in &list {
+            let key = next_key(s);
+            soonest
+                .entry(Self::schedule_owner(s))
+                .and_modify(|k| {
+                    if key < *k {
+                        *k = key.clone();
+                    }
+                })
+                .or_insert(key);
+        }
         list.sort_by(|a, b| {
-            Self::lane_order(
-                (Self::schedule_owner(a.1), &a.0),
-                (Self::schedule_owner(b.1), &b.0),
-            )
-            .then_with(|| {
-                let name = |s: &Summary| s.schedule.name.to_lowercase();
-                name(a.1).cmp(&name(b.1))
-            })
+            let (oa, ob) = (Self::schedule_owner(a.1), Self::schedule_owner(b.1));
+            soonest[oa]
+                .cmp(&soonest[ob])
+                .then_with(|| Self::lane_order((oa, &a.0), (ob, &b.0)))
+                .then_with(|| next_key(a.1).cmp(&next_key(b.1)))
+                .then_with(|| {
+                    let name = |s: &Summary| s.schedule.name.to_lowercase();
+                    name(a.1).cmp(&name(b.1))
+                })
         });
         list.into_iter().map(|(_, s)| s).collect()
     }
 
-    /// The lines of the Schedules tab, top to bottom.
+    /// The lines of the Schedules tab, top to bottom: each owner's header,
+    /// then its schedules.
     fn schedule_lines(&self) -> Vec<Sched<'_>> {
         let list = self.shown_schedules();
         let mut out = Vec::new();
@@ -2274,12 +2287,8 @@ impl Workspace {
                 .iter()
                 .take_while(|s| Self::schedule_owner(s) == owner)
                 .count();
-            if count == 1 {
-                out.push(Sched::Single(owner, list[at]));
-            } else {
-                out.push(Sched::Head(owner, count));
-                out.extend(list[at..at + count].iter().map(|s| Sched::Row(s)));
-            }
+            out.push(Sched::Head(owner, count));
+            out.extend(list[at..at + count].iter().map(|s| Sched::Row(s)));
             at += count;
         }
         out

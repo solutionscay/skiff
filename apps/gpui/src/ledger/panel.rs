@@ -5,6 +5,7 @@
 //! shows. A window too narrow for the open panel lets it cover the panes.
 use crate::i18n;
 use std::collections::HashSet;
+use crate::settings::schedules::list as schedule_list;
 use gpui::{
     Animation, AnimationExt, AnyElement, Context, Div, FontWeight, InteractiveElement, IntoElement,
     MouseButton, ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled,
@@ -796,23 +797,6 @@ impl Workspace {
         }
     }
 
-    /// The mark of a schedule that runs, waits, failed, ended or is paused.
-    /// A schedule that only waits for its next time has none.
-    fn series_mark(&self, s: &skiff_client::schedule::Summary) -> Option<AnyElement> {
-        let (state, color, icon) = self.series_parts(s);
-        let plain = !s.open
-            && icon != "bell"
-            && s.schedule.stop_reason.is_none()
-            && s.schedule.paused_at.is_none()
-            && s.last != Some("failed");
-        (!plain).then(|| {
-            let mark = div()
-                .id(SharedString::from(format!("schedule-mark:{}", s.schedule.uid)))
-                .child(self.series_icon(icon, color));
-            self.tip(mark, state).into_any_element()
-        })
-    }
-
     pub(crate) fn series_icon(&self, icon: &str, color: u32) -> AnyElement {
         match icon {
             "none" => div()
@@ -888,124 +872,6 @@ impl Workspace {
             cx.notify();
         }))
         .into_any_element()
-    }
-
-    /// The head of a Skipper with more than one schedule: its face, its name
-    /// and the count. The name column of Mission control's lanes draws the same.
-    fn schedule_head(&self, owner: &str, count: usize) -> AnyElement {
-        let (name, life) = self.schedule_lane(owner);
-        div()
-            .id(SharedString::from(format!("lg-lane:{owner}")))
-            .role(gpui::Role::Heading)
-            .aria_label(format!("{name} · {}", i18n::tn("schedules.count", count, &[])))
-            .h(px(Self::lane_head_height(owner)))
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(12.))
-            .pl(px(12.))
-            .pr(px(16.))
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .child(self.lane_face(owner, life))
-            .child(self.lane_words(&name, false, self.lane_count(count)))
-            .into_any_element()
-    }
-
-    /// A schedule in the Schedules tab. With `head`, its Skipper has no
-    /// other schedule: the Skipper's head is its row.
-    fn schedule_line(
-        &self,
-        s: &skiff_client::schedule::Summary,
-        head: Option<&str>,
-        lit: bool,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let t = self.tokens;
-        let dim = if s.schedule.paused_at.is_some() { 0.6 } else { 1. };
-        let cadence = crate::settings::schedules::cadence(s, !crate::timeset::hour12());
-        let waiting = self.series_parts(s).2 == "bell";
-        let mark = self.series_mark(s);
-        let h = head.map_or(28., Self::lane_head_height);
-        let (face, words) = match head {
-            Some(owner) => {
-                let (name, life) = self.schedule_lane(owner);
-                let second = self.lane_single(mark, &s.schedule.name, &cadence, dim);
-                (
-                    Some(self.lane_face(owner, life)),
-                    self.lane_words(&name, waiting, second),
-                )
-            }
-            None => (
-                None,
-                self.lane_row_words(mark, &s.schedule.name, &cadence, waiting, dim),
-            ),
-        };
-        let uid = s.schedule.uid.clone();
-        let menu = uid.clone();
-        let primary = Button::new("lg-edit")
-            .focusable(false)
-            .accessibility_label(format!("{} {}", i18n::tr("schedules.edit"), s.schedule.name))
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .gap(px(12.))
-            .pl(px(if head.is_some() { 12. } else { 64. }))
-            // The menu button's place.
-            .pr(px(12. + 24. + 8.))
-            .line_height(phi())
-            .justify_start()
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .children(face)
-            .child(words)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.show_series(Some(uid.clone()), cx);
-                cx.notify();
-            }));
-        div()
-            .id(SharedString::from(format!("lg:sc:{}", s.schedule.uid)))
-            .group("schedule-row")
-            .relative()
-            .h(px(h))
-            .flex_none()
-            .flex()
-            .items_center()
-            .cursor_pointer()
-            .when(waiting, |d| d.bg(rgb(t.waiting_bg)))
-            .when(lit && !waiting, |d| d.bg(t.row_sel()))
-            .when(!lit && !waiting, |d| d.hover(|s| s.bg(t.hover())))
-            .child(primary)
-            .when(lit, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top_0()
-                        .bottom_0()
-                        .w(px(2.))
-                        .bg(rgb(t.sel_bar)),
-                )
-            })
-            .child(
-                div()
-                    .absolute()
-                    .right(px(12.))
-                    .top(px((h - 24.) / 2.))
-                    .when(!lit, |d| {
-                        d.invisible().group_hover("schedule-row", |s| s.visible())
-                    })
-                    .child(self.series_more(&s.schedule.uid, true, cx)),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
-                    this.schedule_menu(&menu, e.position, true);
-                    cx.stop_propagation();
-                    cx.notify();
-                }),
-            )
-            .into_any_element()
     }
 
     /// A section label: Working, Open, Finished.
@@ -1177,18 +1043,17 @@ impl Workspace {
                 }
                 let mut y = 0.;
                 for line in lines {
-                    let (s, head) = match line {
+                    let s = match line {
                         Sched::Head(owner, count) => {
-                            y += Self::lane_head_height(owner);
-                            keyed.push((None, self.schedule_head(owner, count)));
+                            y += schedule_list::HEAD;
+                            keyed.push((None, self.schedule_owner_head(owner, count)));
                             continue;
                         }
-                        Sched::Single(owner, s) => (s, Some(owner)),
-                        Sched::Row(s) => (s, None),
+                        Sched::Row(s) => s,
                     };
                     let key = format!("sc:{}", s.schedule.uid);
                     tops.push((key.clone(), y));
-                    y += head.map_or(28., Self::lane_head_height);
+                    y += schedule_list::ROW;
                     let lit = self.lit_ledger_row() == Some(key.as_str());
                     if lit {
                         active = Some(keyed.len());
@@ -1202,11 +1067,11 @@ impl Workspace {
                         .flex_none()
                         .flex()
                         .flex_col()
-                        .child(self.schedule_line(s, head, lit, cx));
+                        .child(self.schedule_list_row(s, lit, cx));
                     if let Some(e) = st.failure(&s.schedule.uid) {
                         row = row.child(
                             div()
-                                .pl(px(64.))
+                                .pl(px(46.))
                                 .pr(px(16.))
                                 .pt(px(2.))
                                 .pb(px(8.))

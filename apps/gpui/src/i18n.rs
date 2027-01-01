@@ -252,6 +252,11 @@ pub fn unavailable(what: &str, name: &str) -> String {
 // Messages specific to this client. Shared text comes from the desktop catalogs.
 fn gpui_message(key: &str) -> Option<&'static str> {
     Some(match key {
+        "gpui.afterRun" => local("After run", "Al terminar", "运行后"),
+        "gpui.completed" => local("Completed", "Finalizada", "已完成"),
+        "gpui.stopped" => local("Stopped", "Detenida", "已停止"),
+        "gpui.todayWord" => local("today", "hoy", "今天"),
+        "gpui.tomorrowWord" => local("tomorrow", "mañana", "明天"),
         "gpui.afterThisRun" => local("After this run", "Tras esta ejecución", "本次运行之后"),
         "gpui.countOf" => local("{n} of {max}", "{n} de {max}", "{n} / {max}"),
         "gpui.editSchedule" => local("Edit schedule", "Editar programación", "编辑计划"),

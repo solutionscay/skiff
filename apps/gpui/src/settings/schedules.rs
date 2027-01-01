@@ -3,6 +3,7 @@
 mod draft;
 mod focus;
 mod kind;
+pub(crate) mod list;
 mod pickers;
 mod sheet;
 mod time;
@@ -1926,19 +1927,6 @@ impl Workspace {
             )
             .into_any_element();
         self.select_picker(id, title, &shows, options, face, false, cx)
-    }
-
-    /// `.sent`: the words and pickers of a sentence, on one line that can wrap.
-    fn schedule_sentence(&self, parts: Vec<AnyElement>) -> AnyElement {
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(6.))
-            .text_size(px(14.))
-            .text_color(rgb(self.tokens.text_2))
-            .children(parts)
-            .into_any_element()
     }
 
     /// `.sp-label`: the name of a part of the page.

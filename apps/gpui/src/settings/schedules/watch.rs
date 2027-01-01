@@ -21,14 +21,14 @@ use skiff_client::{
 };
 
 /// Now, in seconds since the epoch.
-fn now() -> i64 {
+pub(super) fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64)
 }
 
 /// The local day number and weekday of a time: days since the epoch, and 0 for Sunday.
-fn local_day(t: i64) -> Option<(i64, usize)> {
+pub(super) fn local_day(t: i64) -> Option<(i64, usize)> {
     let tt = t as libc::time_t;
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     // SAFETY: both pointers are valid for the call.
@@ -53,6 +53,22 @@ fn week_words(t: i64, c24: bool) -> Option<String> {
     })
 }
 
+/// A local date in the app's words: "Jan 14".
+pub(super) fn day_words(t: i64) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let short = cron::short_time(t);
+    let mut parts = short.split(' ');
+    let (Some(month), Some(day)) = (parts.next(), parts.next()) else {
+        return String::new();
+    };
+    MONTHS
+        .iter()
+        .position(|m| *m == month)
+        .map_or_else(String::new, |i| i18n::month_day(i, day))
+}
+
 /// The local day of a time, as `Nov 11`.
 fn day_of(t: i64) -> String {
     let short = cron::short_time(t);
@@ -65,7 +81,7 @@ fn day_of(t: i64) -> String {
 }
 
 /// The clock time of a local time: "9:20 AM" or "09:20".
-fn clock_of(t: i64, c24: bool) -> Option<String> {
+pub(super) fn clock_of(t: i64, c24: bool) -> Option<String> {
     let short = cron::short_time(t);
     let (h, m) = short.split(' ').nth(2)?.split_once(':')?;
     Some(super::wall(h.parse().ok()?, m.parse().ok()?, c24))
