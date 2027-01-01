@@ -6,6 +6,7 @@
 mod select;
 pub(super) mod table;
 pub(crate) use select::SelectOption;
+use select::agent_glyph;
 
 use std::{rc::Rc, sync::Arc};
 
@@ -640,23 +641,49 @@ impl Workspace {
         current: &str,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let options = options.into_iter().map(|(v, l)| (v, l, None)).collect();
+        self.set_agent_picker(key, label, shown, None, quiet, options, current, cx)
+    }
+
+    /// `set_picker` whose rows and trigger lead with an agent glyph, by kind:
+    /// `shown_glyph` for the trigger, the third field of an option for its row.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_agent_picker(
+        &self,
+        key: &str,
+        label: &str,
+        shown: &str,
+        shown_glyph: Option<&'static str>,
+        quiet: bool,
+        options: Vec<(String, String, Option<&'static str>)>,
+        current: &str,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let enabled = !options.is_empty();
         let options = options
             .into_iter()
-            .map(|(value, label)| SelectOption {
+            .map(|(value, label, glyph)| SelectOption {
                 key: key.to_owned(),
                 selected: value == current,
                 value,
                 label,
                 disabled: false,
+                glyph,
             })
             .collect();
         let id = format!("pick:{key}");
-        let face = self.picker_face(&id, shown, quiet, enabled);
+        let face = self.picker_face(&id, shown, shown_glyph, quiet, enabled);
         self.select_picker(id, label, shown, options, face, true, cx)
     }
 
-    fn picker_face(&self, id: &str, shown: &str, quiet: bool, enabled: bool) -> AnyElement {
+    fn picker_face(
+        &self,
+        id: &str,
+        shown: &str,
+        glyph: Option<&'static str>,
+        quiet: bool,
+        enabled: bool,
+    ) -> AnyElement {
         let t = self.tokens;
         let group = SharedString::from(format!("{id}:hover"));
         div()
@@ -668,7 +695,6 @@ impl Workspace {
                     .size_full()
                     .flex()
                     .items_center()
-                    .justify_between()
                     .gap(px(8.))
                     .pl(px(12.))
                     .pr(px(11.))
@@ -677,7 +703,8 @@ impl Workspace {
                     .when(quiet, |d| d.text_color(rgb(t.text_3)))
                     .when(!enabled, |d| d.text_color(rgb(t.text_dim)))
                     .when(enabled, |d| d.group_hover(group, |s| s.bg(t.btn_fill())))
-                    .child(div().min_w_0().truncate().child(shown.to_owned()))
+                    .children(glyph.map(|kind| agent_glyph(t, kind)))
+                    .child(div().flex_1().min_w_0().truncate().child(shown.to_owned()))
                     .when(enabled, |d| {
                         d.child(
                             svg()

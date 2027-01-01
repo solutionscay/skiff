@@ -20,6 +20,7 @@ use crate::{
     Workspace,
     daemon::Command,
     i18n::{fill, tr},
+    icons,
     ui::{Act, Confirm},
 };
 
@@ -493,7 +494,8 @@ impl Workspace {
         let agents: &[AgentInfo] = self.agents.as_deref().unwrap_or_default();
         let known = agents.iter().find(|a| a.id == task.agent);
         let kind = self.set_name_field(&format!("{TYPE}{name}"), window, cx);
-        let mut options: Vec<(String, String)> = agents
+        let list = || agents.iter().map(|a| (a.id.as_str(), a.command.as_str()));
+        let mut options: Vec<(String, String, Option<&'static str>)> = agents
             .iter()
             .filter(|a| a.enabled || a.custom)
             .map(|a| {
@@ -502,27 +504,29 @@ impl Workspace {
                 } else {
                     a.id.clone()
                 };
-                (a.id.clone(), label)
+                (a.id.clone(), label, Some(icons::agent_id_kind(&a.id, &a.command)))
             })
             .collect();
         // A row keeps an agent that is off or gone, so the picker shows the truth.
+        let glyph = icons::agent_in(list(), &task.agent);
         if !options.iter().any(|o| o.0 == task.agent) {
             let label = if known.is_some() {
                 i18n::arg("tasks.agentOff", "id", &task.agent)
             } else {
                 i18n::arg("tasks.agentGone", "id", &task.agent)
             };
-            options.insert(0, (task.agent.clone(), label));
+            options.insert(0, (task.agent.clone(), label, Some(glyph)));
         }
         let shown = options
             .iter()
             .find(|o| o.0 == task.agent)
             .map(|o| o.1.clone())
             .unwrap_or_default();
-        let agent = self.set_picker(
+        let agent = self.set_agent_picker(
             &format!("{AGENT}{name}"),
             &i18n::fill(i18n::local("{name} agent", "Agente de {name}", "{name} 的代理"), &[("name", &name)]),
             &shown,
+            Some(glyph),
             false,
             options,
             &task.agent,

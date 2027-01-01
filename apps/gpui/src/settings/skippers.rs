@@ -355,12 +355,21 @@ fn label(a: &AgentInfo) -> String {
     }
 }
 
-/// The agents to pick from, after `first` (value "") when given.
-fn entries(choices: &[&AgentInfo], first: Option<String>) -> Vec<(String, String)> {
+/// The agent glyph of `a`; none picked: the generic one.
+fn glyph(a: Option<&AgentInfo>) -> Option<&'static str> {
+    Some(a.map_or("other", |a| icons::agent_id_kind(&a.id, &a.command)))
+}
+
+/// The agents to pick from, each with its glyph, after `first` (value "")
+/// when given. `first` shows the glyph of the agent it stands for.
+fn entries(
+    choices: &[&AgentInfo],
+    first: Option<(String, Option<&AgentInfo>)>,
+) -> Vec<(String, String, Option<&'static str>)> {
     first
-        .map(|f| (String::new(), f))
+        .map(|(f, a)| (String::new(), f, glyph(a)))
         .into_iter()
-        .chain(choices.iter().map(|a| (a.id.clone(), label(a))))
+        .chain(choices.iter().map(|a| (a.id.clone(), label(a), glyph(Some(a)))))
         .collect()
 }
 
@@ -1383,12 +1392,20 @@ impl Workspace {
         let options = if d.choices.is_empty() {
             Vec::new()
         } else {
-            entries(&d.choices, Some(tr("skipper.sameAsAll").to_owned()))
+            entries(&d.choices, Some((tr("skipper.sameAsAll").to_owned(), d.shared)))
         };
-        let agent = self.set_picker(
+        let shown_glyph = match own {
+            None => glyph(d.shared),
+            Some(o) => Some(icons::agent_in(
+                d.agents.iter().map(|a| (a.id.as_str(), a.command.as_str())),
+                &o.agent,
+            )),
+        };
+        let agent = self.set_agent_picker(
             &format!("{KEY}a.{scope}"),
             &i18n::arg("skipper.agentOf", "name", &skipper_label(scope, &d.word)),
             &shows,
+            shown_glyph,
             own.is_none(),
             options,
             own.map_or("", |o| o.agent.as_str()),
@@ -1609,10 +1626,11 @@ impl Workspace {
                         self.face(None, 28.),
                         self.skp_name(&format!("{KEY}name"), skipper::DEFAULT_NAME, window, cx),
                     ),
-                    self.set_picker(
+                    self.set_agent_picker(
                         &format!("{KEY}agent"),
                         &i18n::arg("skipper.agentOf", "name", &self.main_name),
                         &chosen.map_or_else(|| tr("skipper.noAgentOnShort").to_owned(), label),
+                        chosen.and_then(|a| glyph(Some(a))),
                         false,
                         entries(&choices, None),
                         chosen.map_or("", |a| a.id.as_str()),
@@ -1750,12 +1768,13 @@ impl Workspace {
                             .into_any_element(),
                         self.skp_name(&format!("{KEY}word"), "Skipper", window, cx),
                     ),
-                    self.set_picker(
+                    self.set_agent_picker(
                         &format!("{KEY}pagent"),
                         tr("skipper.projectAgent"),
                         &own.map_or_else(|| same.clone(), label),
+                        glyph(shared),
                         false,
-                        entries(&choices, Some(same.clone())),
+                        entries(&choices, Some((same.clone(), chosen))),
                         own.map_or("", |a| a.id.as_str()),
                         cx,
                     ),

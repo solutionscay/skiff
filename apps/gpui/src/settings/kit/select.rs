@@ -28,6 +28,8 @@ pub(crate) struct SelectOption {
     pub label: String,
     pub selected: bool,
     pub disabled: bool,
+    /// The agent glyph before the label, by kind.
+    pub glyph: Option<&'static str>,
 }
 
 struct State {
@@ -187,6 +189,7 @@ impl Picker {
                             .text_color(rgb(t.text_3)),
                     )
                 }))
+                .children(option.glyph.map(|kind| agent_glyph(t, kind)))
                 .child(div().min_w_0().truncate().child(option.label.clone()))
                 .a11y_disabled(option.disabled)
         });
@@ -255,6 +258,16 @@ impl Picker {
             )
             .into_any_element()
     }
+}
+
+/// An agent's glyph in its color, at the size of a row's lead.
+pub(crate) fn agent_glyph(t: Tokens, kind: &'static str) -> AnyElement {
+    svg()
+        .path(icons::path(kind))
+        .size(px(14.))
+        .flex_none()
+        .text_color(rgb(t.ink(icons::agent_color(kind))))
+        .into_any_element()
 }
 
 #[derive(IntoElement)]
