@@ -189,26 +189,29 @@ def release_tests(state, sha):
     if "skiff-sessions.slice" in Path("/proc/self/cgroup").read_text():
         scope = ["systemd-run", "--user", "--scope", "--slice=app.slice", "--collect"]
     commands = [
-        ("workspace", [sys.executable, HERE / "workspace.py"]),
-        ("pages", [*pnpm_command(), "test"]),
-        ("boundary", [sys.executable, "scripts/host-boundary/check.py"]),
+        ("workspace", [[sys.executable, HERE / "workspace.py"]]),
+        ("pages", [[*pnpm_command(), "test"]]),
+        ("boundary", [[sys.executable, "scripts/host-boundary/check.py"],
+                      [sys.executable, "-m", "unittest", "discover", "-s", "scripts/host-boundary",
+                       "-p", "test_*.py"]]),
     ]
 
-    def run_phase(name, command):
+    def run_phase(name, phase):
         marker = state / name
         if marker.exists():
             require(marker.read_text() == sha, f"Invalid test record: {marker}")
             return
         pinned(sha)
-        subprocess.run([*scope, "env", "-u", "SKIFF_SOCKET", "-u", "SKIFF_SESSION",
-                        "-u", "SKIFF_SHELL", "-u", "XDG_RUNTIME_DIR", *command],
-                       cwd="apps/desktop" if name == "pages" else ROOT, check=True)
+        for command in phase:
+            subprocess.run([*scope, "env", "-u", "SKIFF_SOCKET", "-u", "SKIFF_SESSION",
+                            "-u", "SKIFF_SHELL", "-u", "XDG_RUNTIME_DIR", *command],
+                           cwd="apps/desktop" if name == "pages" else ROOT, check=True)
         pinned(sha)
         with marker.open("x") as record:
             record.write(sha)
 
     with ThreadPoolExecutor(max_workers=len(commands)) as pool:
-        jobs = [pool.submit(run_phase, name, command) for name, command in commands]
+        jobs = [pool.submit(run_phase, name, phase) for name, phase in commands]
         for job in as_completed(jobs):
             job.result()
 

@@ -169,11 +169,11 @@ For a quick GPUI-only release at the operator's request, run
 the commit in `gpui/skipped-tests` under the release cache for that commit.
 Verify, draft and publish report the skipped tests. A normal GPUI build
 clears the record. Server and joint releases require all three test results.
-Package verification and the host-boundary check on pushes to `main` still run.
+Package verification still runs, and `release.sh --prepare` runs the host-boundary check.
 
 By default, build runs the Rust workspace tests, `pnpm test` in
-`apps/desktop` and `python3 scripts/host-boundary/check.py` in parallel
-once per commit. The workspace runner uses Cargo to build all test binaries,
+`apps/desktop`, and `python3 scripts/host-boundary/check.py` with its unit tests,
+in parallel once per commit. The workspace runner uses Cargo to build all test binaries,
 runs up to four at a time in their package directories, then runs Cargo
 doctests. To reproduce a failure with Cargo alone, run
 `CARGO_BUILD_JOBS=8 cargo test --workspace --no-fail-fast`.

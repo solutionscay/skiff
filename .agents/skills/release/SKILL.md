@@ -78,5 +78,6 @@ export CARGO_BUILD_JOBS=8
 unset SKIFF_SOCKET SKIFF_SESSION SKIFF_SHELL XDG_RUNTIME_DIR
 cargo test --workspace --no-fail-fast &&
   (cd apps/desktop && pnpm test) &&
-  python3 scripts/host-boundary/check.py
+  python3 scripts/host-boundary/check.py &&
+  python3 -m unittest discover -s scripts/host-boundary -p 'test_*.py'
 ```

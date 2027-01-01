@@ -78,8 +78,8 @@ A full test run uses too much CPU and takes too long. Run it only at release tim
 - Use one worktree target for each task.
 - Do not add tests by default. Add one test only when it guards the exact bug or rule of
   the task.
-- The host-boundary check (`python3 scripts/host-boundary/check.py`) runs on pushes to main
-  and on pull requests. It needs Python 3.11+ (macOS `python3` is 3.9): use `python3.11` or
+- The host-boundary check (`python3 scripts/host-boundary/check.py`) runs at release time.
+  A task that adds or changes GPUI or Classic files runs it before it finishes. It needs Python 3.11+ (macOS `python3` is 3.9): use `python3.11` or
   `uv run --no-project --python 3.12 scripts/host-boundary/check.py`.
 
 ## Rust imports
