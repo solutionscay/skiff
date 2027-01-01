@@ -2,6 +2,7 @@ use crate::i18n;
 use super::{Check, Page, Phase, store};
 use crate::{
     Workspace, icons,
+    edge::Edge,
     ui::{Act, Confirm, Entry, item},
 };
 use gpui::{prelude::*, *};
@@ -113,8 +114,9 @@ impl Workspace {
         }
         div()
             .id("sidebar")
-            .w(px(284.))
+            .w(px(self.side_width()))
             .flex_none()
+            .relative()
             .h_full()
             .flex()
             .flex_col()
@@ -124,6 +126,10 @@ impl Workspace {
             .child(self.view_tabs(cx))
             .child(div().flex().flex_col().flex_1().min_h_0().children(pins).child(list))
             .children(self.selection_bar(cx))
+            .child(self.edge_handle(Edge::Side, cx))
+            .on_drag_move(cx.listener(|this, e: &DragMoveEvent<Edge>, window, cx| {
+                this.drag_edge(Edge::Side, e, window, cx)
+            }))
     }
 
     fn host_head(

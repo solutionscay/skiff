@@ -9,7 +9,7 @@ use crate::settings::schedules::list as schedule_list;
 use gpui::{
     Animation, AnimationExt, AnyElement, Context, Div, FontWeight, InteractiveElement, IntoElement,
     MouseButton, ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    Transformation,
+    DragMoveEvent, Transformation,
     Axis,
     base::{Button, Tab as KitTab, Tabs},
     div, phi,
@@ -21,7 +21,7 @@ use super::{
     FADE, Item, Line, MOVE, Mark, Projection, RAIL, Sched, Stop, Tab, model::St, model::Target,
 };
 use crate::{
-    Keys, Workspace, icons, theme,
+    Keys, Workspace, edge::Edge, icons, theme,
     tree::rgba_of,
 };
 
@@ -994,14 +994,18 @@ impl Workspace {
                     .into_any_element(),
             );
         }
+        let handle = self.edge_handle(Edge::Ledger, cx);
         Some(
             div()
                 .id("ledger")
                 .h_full()
                 .flex_none()
                 .flex()
-                .child(content.w(px(width)).flex_none())
+                .child(content.w(px(width)).flex_none().child(handle))
                 .child(rail)
+                .on_drag_move(cx.listener(|this, e: &DragMoveEvent<Edge>, window, cx| {
+                    this.drag_edge(Edge::Ledger, e, window, cx)
+                }))
                 .into_any_element(),
         )
     }

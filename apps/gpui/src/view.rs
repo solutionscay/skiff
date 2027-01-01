@@ -744,7 +744,7 @@ impl Workspace {
         let origin = if self.modes_on() {
             point(px(0.), px(self.title_h() + self.menu_bar_height()))
         } else {
-            point(px(284.), px(self.title_h() + 48. + self.menu_bar_height()))
+            point(px(self.side_width()), px(self.title_h() + 48. + self.menu_bar_height()))
         };
         let origin = origin + point(px(0.), px(self.error_height(window)));
         Bounds::new(origin, size(px(w), px(h)))
@@ -1992,7 +1992,7 @@ impl Workspace {
         if self.modes_on() {
             (w, h.max(0.))
         } else {
-            ((w - 284.).max(0.), (h - 80.).max(0.))
+            ((w - self.side_width()).max(0.), (h - 80.).max(0.))
         }
     }
 }
@@ -2147,10 +2147,11 @@ impl Render for Workspace {
         self.sliders_sync(window, cx);
         self.tips_begin(cx);
         // The room the panes and the Ledger share: the window without the side panel.
-        let side = if self.modes_on() { 0. } else { 284. };
-        self.ledger
-            .room
-            .set(f32::from(window.viewport_size().width) - side);
+        let wide = f32::from(window.viewport_size().width);
+        self.side.set(self.side_fit(self.side_want, wide));
+        let side = self.side_width();
+        self.ledger.wide.set(wide);
+        self.ledger.room.set(wide - side);
         self.ledger_settle(cx);
         let (local, total) = self.session_counts();
         self.mission_settle(window, cx);

@@ -6,6 +6,7 @@ mod clipboard;
 mod controls;
 mod daemon;
 mod drag;
+mod edge;
 mod face;
 mod files;
 mod find;
@@ -193,6 +194,9 @@ hosts::host_fields! { define_workspace;
     mode: launch::Mode,
     /// The side panel shows the Skippers list in place of the tree.
     skippers_view: bool,
+    /// The side panel's chosen width, and its width in the last frame.
+    side_want: f32,
+    side: std::cell::Cell<f32>,
     /// Errors from work off the window's thread.
     errors: async_channel::Sender<(u64, String)>,
     /// The keyboard is in use: the row with the keys shows its focus lines.
@@ -422,6 +426,8 @@ impl Workspace {
             socket: launch.socket.display().to_string(),
             mode: launch.mode,
             skippers_view: store::get("sidebar_view").as_deref() == Some("skippers"),
+            side_want: edge::saved_side(),
+            side: std::cell::Cell::new(edge::SIDE),
             errors,
             kbd: false,
             host: host_name(),

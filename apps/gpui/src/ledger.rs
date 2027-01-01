@@ -46,14 +46,14 @@ pub(crate) use pick::K_WORKTREE;
 
 pub use work::is_work_key;
 
-/// The panel's width, and the width of its rail of views.
+/// The panel's default width, and the width of its rail of views.
 pub const WIDTH: f32 = 360.;
 pub const RAIL: f32 = 40.;
 /// In a narrow window the panel gives room to the panes: the width the
 /// panes keep, and the least width that holds the panel's head. With less
 /// room the open panel covers the right of the panes.
-const PANES: f32 = 320.;
-const LEAST: f32 = 260.;
+pub(crate) const PANES: f32 = 320.;
+pub(crate) const LEAST: f32 = 260.;
 
 const FOLD_KEY: &str = "skiff.ledgerFolded";
 const TAB_KEY: &str = "skiff.ledgerTab";
@@ -339,8 +339,11 @@ pub struct Ledger {
     pub(crate) editor: crate::settings::schedules::State,
     list_scroll: Option<ScrollHandle>,
     pub folded: bool,
-    /// The width the panes and the panel share, from the last frame.
+    /// The width the panes and the panel share, and the window's width, from the last frame.
     pub room: Cell<f32>,
+    pub wide: Cell<f32>,
+    /// The chosen width of the open panel, with its rail.
+    pub width: f32,
     /// The open workspace does not filter the rows.
     all_work: bool,
     has_schedules: bool,
@@ -397,6 +400,8 @@ impl Ledger {
             views: HashMap::new(),
             folded: store::get(FOLD_KEY).as_deref() == Some("1"),
             room: Cell::new(f32::MAX),
+            wide: Cell::new(f32::MAX),
+            width: crate::edge::saved(crate::edge::LEDGER_KEY, WIDTH),
             all_work: store::get(ALL_KEY).as_deref() == Some("1"),
             has_schedules: true,
             tab: Tab::from_stored(store::get(TAB_KEY).as_deref()),
@@ -1450,7 +1455,13 @@ impl Workspace {
         match (self.ledger_shown(), self.ledger_railed() || self.ledger_over()) {
             (false, _) => 0.,
             (true, true) => RAIL,
-            (true, false) => (self.ledger.room.get() - PANES).clamp(LEAST, WIDTH),
+            (true, false) => crate::edge::fit(
+                self.ledger.width,
+                LEAST,
+                WIDTH,
+                self.ledger.wide.get(),
+                self.ledger.room.get() - PANES,
+            ),
         }
     }
 
