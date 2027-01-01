@@ -203,9 +203,10 @@ async fn install_sh_installs_updates_with_handover_and_uninstalls() {
     assert!(ok, "{text}");
     assert!(text.contains("It was 9.9.8-test; its sessions kept running."), "{text}");
     // skiff-host restarts on the new version (slice 6 with slice 7's restart).
-    let second_host = host_pid().unwrap();
+    let second_host = host_pid().expect("install.sh recorded the replacement host");
     s.pids.push(second_host);
     assert_ne!(second_host, first_host, "skiff-host restarted on the update");
+    assert!(!text.contains("does not stay running"), "{text}");
     let c = client(&socket).await;
     assert_eq!(c.daemon_info().await.unwrap().pid, daemon, "skiffd kept its pid");
     let after = c.list_sessions().await.unwrap().into_iter().find(|x| x.id == session.id).expect("the session survived");

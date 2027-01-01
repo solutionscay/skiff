@@ -117,22 +117,43 @@ async fn state(c: &Client) -> skiff_core::events::LogStatus {
 #[tokio::test]
 async fn a_full_log_spends_its_reserve_then_is_degraded_and_one_gap_says_the_count() {
     use skiff_core::events::{DEGRADED, LOG_GAP, OK, SESSION_CREATED};
+    use std::time::Instant;
+
+    async fn through_creation(c: &Client, id: &str) -> Vec<skiff_core::events::LogEvent> {
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            let events = all(c).await;
+            if events.iter().any(|e| e.kind == SESSION_CREATED && e.session.as_deref() == Some(id)) {
+                return events;
+            }
+            assert!(Instant::now() < until, "missing creation event for {id}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    async fn wait_for_reserve(path: &Path) {
+        // The writer creates the file before it fills it in 64 KiB chunks.
+        let until = Instant::now() + Duration::from_secs(15);
+        while !std::fs::metadata(path).is_ok_and(|m| m.len() == 8 * 1024 * 1024) {
+            assert!(Instant::now() < until, "missing full 8 MiB reserve: {:?}", std::fs::metadata(path).map(|m| m.len()));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
     let dir = scratch("full-log");
     let flag = dir.join("fail");
+    let retry = dir.join("retry");
     let reserve = dir.join("events.reserve");
-    let (_daemon, c) = start_with(&dir, &[("SKIFF_EVENTS_FAIL", format!("commit:{}", flag.display()))], Stdio::null()).await;
+    let env = [
+        ("SKIFF_EVENTS_FAIL", format!("commit:{}", flag.display())),
+        ("SKIFF_EVENTS_HOLD", format!("queue:{}", retry.display())),
+    ];
+    let (_daemon, c) = start_with(&dir, &env, Stdio::null()).await;
     let first = c.create_session(sleeper(&dir)).await.unwrap();
-    for _ in 0..100 {
-        let written = all(&c).await.iter().any(|e| e.session.as_deref() == Some(first.id.as_str()));
-        if written && std::fs::metadata(&reserve).is_ok_and(|m| m.len() == 8 * 1024 * 1024) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert_eq!(std::fs::metadata(&reserve).map(|m| m.len()).ok(), Some(8 * 1024 * 1024), "the reserve beside the log");
+    let before = through_creation(&c, &first.id).await.len();
+    wait_for_reserve(&reserve).await;
     assert_eq!(state(&c).await.state, OK);
     assert!(!dir.join("events.db-shm").exists(), "the log maps no index file");
-    let before = all(&c).await.len();
 
     // The disk is full from here.
     std::fs::write(&flag, "").unwrap();
@@ -140,7 +161,7 @@ async fn a_full_log_spends_its_reserve_then_is_degraded_and_one_gap_says_the_cou
     for _ in 0..5 {
         made.push(c.create_session(sleeper(&dir)).await.unwrap().id);
     }
-    let began = std::time::Instant::now();
+    let began = Instant::now();
     while state(&c).await.state != DEGRADED {
         assert!(began.elapsed() < Duration::from_secs(2), "the log is degraded at its first failed commit");
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -155,26 +176,30 @@ async fn a_full_log_spends_its_reserve_then_is_degraded_and_one_gap_says_the_cou
     c.write(&cat.id, b"still here\n".to_vec(), skiff_core::protocol::InputOrigin::Program).await.unwrap();
     let list = c.session_list().await.unwrap();
     assert_eq!(list.sessions.len(), 2 + made.len() - 1, "every session runs");
-    // One try while the disk is still full: the file opens, the commit fails, and the count stays.
-    tokio::time::sleep(Duration::from_secs(11)).await;
-    assert_eq!(state(&c).await.state, DEGRADED);
+    // Stop at the next commit. The same writer answers status requests, so
+    // its reply after release proves that the retry ran with the fault set.
+    std::fs::write(&retry, "").unwrap();
+    let held = retry.with_extension("held");
+    let reached = tokio::time::timeout(Duration::from_secs(15), async {
+        while !held.exists() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }).await;
+    std::fs::remove_file(&retry).unwrap();
+    reached.expect("the log did not retry the commit");
+    let retried = state(&c).await;
+    assert_eq!(retried.state, DEGRADED);
+    assert!(retried.why.as_deref().is_some_and(|w| w.contains("is full")), "{retried:?}");
 
     // Space is back.
     std::fs::remove_file(&flag).unwrap();
-    let began = std::time::Instant::now();
+    let began = Instant::now();
     while state(&c).await.state != OK {
         assert!(began.elapsed() < Duration::from_secs(12), "ok within 10 s, the time of one try");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     let after = c.create_session(sleeper(&dir)).await.unwrap();
-    let mut events = all(&c).await;
-    for _ in 0..50 {
-        if events.iter().any(|e| e.session.as_deref() == Some(after.id.as_str())) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        events = all(&c).await;
-    }
+    let events = through_creation(&c, &after.id).await;
     let gaps: Vec<_> = events.iter().filter(|e| e.kind == LOG_GAP).collect();
     assert_eq!(gaps.len(), 1, "one gap: {gaps:?}");
     assert_eq!(gaps[0].data["reason"], "disk");
@@ -191,14 +216,7 @@ async fn a_full_log_spends_its_reserve_then_is_degraded_and_one_gap_says_the_cou
     let failure = st.failure.expect("the last failure stays");
     assert!(failure.recovered_at.is_some());
     assert_eq!(failure.lost, lost);
-    // The reserve comes back with the space.
-    for _ in 0..150 {
-        if reserve.exists() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    assert_eq!(std::fs::metadata(&reserve).map(|m| m.len()).ok(), Some(8 * 1024 * 1024));
+    wait_for_reserve(&reserve).await;
 }
 
 /// #333: a write of the workspace file that stalls holds no request, also

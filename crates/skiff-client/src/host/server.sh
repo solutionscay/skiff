@@ -171,6 +171,7 @@ start() {
   while [ ! -S "$sock" ] && [ $n -lt 50 ]; do sleep 0.1; n=$((n + 1)); done
   if [ -S "$sock" ]; then step "skiffd runs"; else step "skiffd did not start"; fi
   step "Starting skiff-host"
+  host_child=
   if [ "$os" = Darwin ]; then
     kick=${restart_host:+-k} agent "$hlabel" '<true/>' "$d/current/skiff-host" --session-socket "$sock"
   elif ! has_systemd; then
@@ -178,7 +179,17 @@ start() {
   fi
   hs=$rt/skiff/skiffd-host.sock
   n=0
-  while [ ! -S "$hs" ] && [ $n -lt 50 ] && host_alive; do sleep 0.1; n=$((n + 1)); done
+  while [ $n -lt 50 ]; do
+    if host_alive; then
+      [ -S "$hs" ] && break
+    elif [ -z "$host_child" ] || ! kill -0 "$host_child" 2>/dev/null; then
+      break
+    fi
+    # A new fallback child can still be the shell before exec. Only
+    # host_alive and the socket together prove that the host started.
+    sleep 0.1
+    n=$((n + 1))
+  done
   if [ -S "$hs" ] && host_alive; then step "skiff-host runs"; echo host=running; else step "skiff-host did not start"; echo host=stopped; fi
   if [ -S "$sock" ] && [ -O "$sock" ]; then echo "skiff-start=running"; else echo "skiff-start=stopped"; fi
 }
@@ -226,7 +237,8 @@ host_fallback() {
   else
     nohup "$d/current/skiff-host" --session-socket "$1" </dev/null >/dev/null 2>&1 &
   fi
-  echo $! > "$d/skiff-host.pid"
+  host_child=$!
+  echo "$host_child" > "$d/skiff-host.pid"
 }
 
 # Combined releases named the archive after the desktop. Use the daemon
