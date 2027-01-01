@@ -951,3 +951,30 @@ async fn overdue_on_the_watch_socket() {
         assert_eq!(result.unwrap(), 0);
     }).await.unwrap();
 }
+
+/// A schedule that does not report to Admiral: a step that goes well tells
+/// nothing, and a step that fails is told as any other.
+#[test]
+fn a_quiet_step_is_told_only_when_it_fails() {
+    let quiet: HashSet<String> = ["t1".to_string(), "h1".to_string()].into();
+    let sent = row(1, "t1", "pane1", "sent", None);
+    let mut handoff = row(2, "h1", "s1", "done", None);
+    handoff.kind = "handoff".into();
+    let facts = |all: &[SessionInfo], handed: &[ledger::Row]| {
+        let (tasks, handed) = heard(std::slice::from_ref(&sent), handed, &quiet, all);
+        Watcher::default().facts(&tasks, &[], &handed, &[], &[], all, &["skipper"]).tell
+    };
+    // Its pane is idle after its turn, and the Skipper finished the hand-off: no notice.
+    assert!(facts(&[info("pane1", "idle", true)], std::slice::from_ref(&handoff)).is_empty());
+    // The same rows of a schedule that reports are told.
+    let (tasks, handed) = heard(std::slice::from_ref(&sent), std::slice::from_ref(&handoff), &HashSet::new(), &[info("pane1", "idle", true)]);
+    assert_eq!((tasks.len(), handed.len()), (1, 1));
+    // A turn that ended in an error, a pane that exited or is gone, and a hand-off that failed are told.
+    let mut failed = info("pane1", "idle", true);
+    failed.turn.end = Some("error".into());
+    assert_eq!(facts(&[failed], &[]).len(), 1);
+    assert_eq!(facts(&[info("pane1", "done", true)], &[]).len(), 1);
+    assert_eq!(facts(&[], &[]).len(), 1);
+    handoff.outcome = Some("failed".into());
+    assert_eq!(facts(&[info("pane1", "idle", true)], &[handoff]).len(), 1);
+}

@@ -131,6 +131,10 @@ pub struct HostSchedule {
     pub stop_reason: Option<String>,
     #[serde(default)]
     pub last_check: Option<String>,
+    /// Admiral hears of each run. `false`: only of a run that did not
+    /// succeed. A Host from before the setting reports each run.
+    #[serde(default = "yes")]
+    pub report: bool,
     #[serde(default)]
     pub command: Option<String>,
     /// Seconds. Absent: 600.
@@ -206,6 +210,10 @@ pub struct HostCronPreview {
     pub when: String,
     #[serde(default)]
     pub custom: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 fn grand() -> String {

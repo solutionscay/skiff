@@ -52,6 +52,7 @@ pub(super) fn schedule_list(all: Option<&[SessionInfo]>) -> Result<Vec<HostSched
                 run_count: x.run_count,
                 stop_reason: x.stop_reason,
                 last_check: x.last_check,
+                report: x.report,
                 command: x.command,
                 timeout: x.timeout,
                 gate: x.gate,

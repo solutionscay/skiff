@@ -1,6 +1,6 @@
 //! The long-running process: the lock, the build handover, the event loop, the ledger reads, routing and delivery.
 use super::model::{message, Options};
-use super::state::{on_socket, recovery_text, report, Delivery, Facts, Watcher};
+use super::state::{heard, on_socket, recovery_text, report, Delivery, Facts, Watcher};
 use super::terminal::desktop_notify;
 use super::{log, not_the_agent, LOCK_WAIT, RECONNECT_LIMIT, SETTLE, TICK};
 use crate::{ledger, print, sessions};
@@ -287,6 +287,8 @@ struct Snapshot {
     tasks: Vec<ledger::Row>,
     gone: Vec<ledger::Row>,
     handed: Vec<ledger::Row>,
+    /// The agent steps of schedules that do not report to Admiral.
+    quiet: HashSet<String>,
     plans: Vec<ledger::Row>,
     ready: Vec<ledger::Ready>,
 }
@@ -334,6 +336,7 @@ impl Reader {
                 tasks: ledger::open_tasks_in(&tx)?,
                 gone: ledger::gone_unreported(&tx)?,
                 handed: ledger::handed_back(&tx)?,
+                quiet: ledger::quiet_steps(&tx)?,
                 plans: ledger::plan_tasks(&tx)?,
                 ready: ledger::handoffs_ready_in(&tx)?,
             };
@@ -514,7 +517,8 @@ async fn step(c: &Client, o: &Options, ws: &mut Watchers, reader: &mut Option<Re
         }
     }
     // Each Skipper's facts, read now, made the keyed rows of its outbox.
-    for (owner, mut facts) in route(ws, &targets, &tasks, &gone, handed, &plan_rows, &ready, &all) {
+    let (told, told_handed) = heard(&tasks, handed, &snapshot.quiet, &all);
+    for (owner, mut facts) in route(ws, &targets, &told, &gone, &told_handed, &plan_rows, &ready, &all) {
         let w = ws.get_mut(&owner).expect("added above");
         let to = if owner == ledger::GRAND { String::new() } else { format!(" (to the {owner} Skipper)") };
         facts.tell.retain(|f| !defer.contains(&f.key));

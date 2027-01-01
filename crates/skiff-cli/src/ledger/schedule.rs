@@ -56,7 +56,7 @@ pub async fn run(socket: &Path, cmd: ScheduleCmd, person: bool) -> Result<i32> {
     check_writer(socket, &db, person).await?;
     match cmd {
         ScheduleCmd::Add { name, spec } => {
-            let mut d = Draft { name, ..Draft::default() };
+            let mut d = Draft { name, report: true, ..Draft::default() };
             apply(&mut d, spec)?;
             check(&d)?;
             let tx = db.unchecked_transaction()?;
@@ -67,10 +67,10 @@ pub async fn run(socket: &Path, cmd: ScheduleCmd, person: bool) -> Result<i32> {
             let next = d.next();
             tx.execute(
                 &format!(
-                    "INSERT INTO schedules (uid, name, cron, command, timeout, gate, target, project, type, pane, owner, created_at, next_at, continuous, max_runs, goal_check)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, {NOW}, ?12, ?13, ?14, ?15)"
+                    "INSERT INTO schedules (uid, name, cron, command, timeout, gate, target, project, type, pane, owner, created_at, next_at, continuous, max_runs, goal_check, report)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, {NOW}, ?12, ?13, ?14, ?15, ?16)"
                 ),
-                params![uid, d.name, d.cron, d.command, d.timeout, d.gate, d.target, d.project, d.task_type, d.pane, d.owner, next, d.continuous, d.max_runs, d.goal_check],
+                params![uid, d.name, d.cron, d.command, d.timeout, d.gate, d.target, d.project, d.task_type, d.pane, d.owner, next, d.continuous, d.max_runs, d.goal_check, d.report],
             )?;
             // The prompt file first: a schedule never fires without the prompt it was given.
             let prompt = sched::write_prompt(&agent_dir(&file)?, &uid, &d.name, d.text.as_deref().unwrap_or_default())?;
@@ -114,8 +114,8 @@ pub async fn run(socket: &Path, cmd: ScheduleCmd, person: bool) -> Result<i32> {
             }
             tx.execute(
                 "UPDATE schedules SET name = ?2, cron = ?3, command = ?4, timeout = ?5, gate = ?6, target = ?7, project = ?8, type = ?9, pane = ?10, owner = ?11, next_at = ?12,
-                 continuous = ?13, max_runs = ?14, goal_check = ?15, last_check = CASE WHEN ?16 THEN NULL ELSE last_check END WHERE id = ?1",
-                params![s.id, d.name, d.cron, d.command, d.timeout, d.gate, d.target, d.project, d.task_type, d.pane, d.owner, next, d.continuous, d.max_runs, d.goal_check, changed],
+                 continuous = ?13, max_runs = ?14, goal_check = ?15, last_check = CASE WHEN ?16 THEN NULL ELSE last_check END, report = ?17 WHERE id = ?1",
+                params![s.id, d.name, d.cron, d.command, d.timeout, d.gate, d.target, d.project, d.task_type, d.pane, d.owner, next, d.continuous, d.max_runs, d.goal_check, changed, d.report],
             )?;
             // With a run open, the limit stops the schedule when that run ends.
             if open.is_none() && d.max_runs.is_some_and(|n| n <= s.run_count) {
@@ -199,6 +199,7 @@ struct Draft {
     name: String,
     cron: String,
     continuous: bool,
+    report: bool,
     max_runs: Option<i64>,
     goal_check: Option<String>,
     command: Option<String>,
@@ -223,6 +224,7 @@ impl Draft {
             name: s.name.clone(),
             cron: s.cron.clone(),
             continuous: s.continuous,
+            report: s.report,
             max_runs: s.max_runs,
             goal_check: s.goal_check.clone(),
             command: s.command.clone(),
@@ -264,6 +266,9 @@ fn apply(d: &mut Draft, spec: ScheduleSpec) -> Result<()> {
         d.cron.clear();
     } else if d.cron.is_empty() {
         bail!("give the time with --every and its words, or with --cron. Nothing changed");
+    }
+    if let Some(v) = spec.report {
+        d.report = v;
     }
     if let Some(n) = spec.max_runs {
         if n < 0 {
@@ -1010,6 +1015,46 @@ mod tests {
         finish(&mut db, &r, SUCCEEDED, Some("exit 0")).unwrap();
         assert!(!open(&db), "a done run is not");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A schedule that does not report to Admiral: the agent step of a run
+    /// that succeeds closes done and reported, so no one hears of it. The
+    /// step of a run that failed stays not reported, for Admiral.
+    #[test]
+    fn a_quiet_run_that_succeeds_closes_reported_and_a_failed_one_does_not() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("skiff-schedule-quiet-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir)?;
+        let file = dir.join("ledger.db");
+        let mut db = open_at(&file)?;
+        db.execute(&format!("INSERT INTO schedules (uid,name,cron,target,owner,report,created_at)
+            VALUES ('s1','triage','@monthly','skipper','web',0,{NOW})"), [])?;
+        assert!(!find(&db, "s1")?.report);
+        // One run with its hand-off, as the Skipper left it.
+        let mut run_with = |db: &mut Connection, outcome: Option<&str>| -> Result<String> {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let s = find(&tx, "s1")?;
+            let run = start_run(&tx, &file, &s)?;
+            tx.execute(&format!("INSERT INTO tasks (uid,kind,parent,project,task,sent_at,state,updated_at,owner,outcome)
+                VALUES (?1,'handoff',?2,'web','t',{NOW},'done',{NOW},'grand',?3)"), params![format!("h{run}"), run, outcome])?;
+            tx.execute(&format!("UPDATE tasks SET state='done', reported_at={NOW} WHERE uid=?1"), [&run])?;
+            tx.execute("UPDATE schedules SET phase='settle' WHERE uid='s1'", [])?;
+            tx.commit()?;
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let s = find(&tx, "s1")?;
+            execution::settle(&tx, &s, Some(&[]), true)?;
+            tx.commit()?;
+            Ok(format!("h{run}"))
+        };
+        let quiet = run_with(&mut db, None)?;
+        assert!(super::super::quiet_steps(&db)?.contains(&quiet));
+        let step = one(&db, &quiet)?;
+        assert!(step.reported_at.is_some() && step.outcome.as_deref() == Some(SUCCEEDED));
+        assert!(super::super::handed_back(&db)?.is_empty(), "Admiral hears of a quiet run that succeeded");
+        let failed = run_with(&mut db, Some(FAILED))?;
+        assert!(one(&db, &failed)?.reported_at.is_none());
+        assert_eq!(super::super::handed_back(&db)?.iter().map(|r| r.uid.clone()).collect::<Vec<_>>(), [failed]);
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
     }
 
     #[test]

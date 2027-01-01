@@ -55,6 +55,20 @@ pub(super) fn complete(db: &Connection, s: &Schedule, run: &Row, check: Option<&
     Ok(false)
 }
 
+/// The run `run` succeeded, and its schedule does not report to Admiral: its
+/// agent step closes done and reported. Nobody has to read it, and it never
+/// shows as not reported. A run that did not succeed does not come here.
+fn close_quiet(db: &Connection, run: &str) -> Result<()> {
+    db.execute(
+        &format!(
+            "UPDATE tasks SET state='done', outcome=coalesce(outcome,'{SUCCEEDED}'), reported_at=coalesce(reported_at,{NOW}), updated_at={NOW}
+             WHERE parent=?1 AND (state='sent' OR (state='done' AND reported_at IS NULL))"
+        ),
+        [run],
+    )?;
+    Ok(())
+}
+
 pub(super) fn settle(db: &Transaction, s: &Schedule, all: Option<&[SessionInfo]>, manual: bool) -> Result<Option<Action>> {
     let Some(stage) = phase(db, s)? else { return Ok(None) };
     let (uid, worker, before): (String, Option<i32>, Option<i64>) =
@@ -118,6 +132,9 @@ pub(super) fn settle(db: &Transaction, s: &Schedule, all: Option<&[SessionInfo]>
     if run.outcome.as_deref() != Some(outcome) {
         db.execute(&format!("UPDATE tasks SET outcome=?2, updated_at={NOW} WHERE uid=?1"), params![uid, outcome])?;
         run.outcome = Some(outcome.into());
+    }
+    if outcome == SUCCEEDED && !s.report {
+        close_quiet(db, &uid)?;
     }
     if s.goal_check.is_some() {
         db.execute("UPDATE schedules SET phase='verify' WHERE id=?1", [s.id])?;

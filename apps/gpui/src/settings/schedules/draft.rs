@@ -112,6 +112,9 @@ impl Workspace {
         if old.is_some_and(|s| s.continuous) != l.continuous {
             args.push(format!("--continuous={}", l.continuous));
         }
+        if old.is_none_or(|s| s.report) != f.report {
+            args.push(format!("--report={}", f.report));
+        }
         if old.and_then(|s| s.max_runs) != cap {
             args.push(format!("--max-runs={}", cap.unwrap_or(0)));
         }

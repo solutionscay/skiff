@@ -210,6 +210,31 @@ pub(super) fn recovery_text(tasks: &[ledger::Row], handed: &[ledger::Row], all: 
     Some(text)
 }
 
+/// The rows a Skipper hears of. `quiet`: the agent steps of schedules that
+/// do not report to Admiral. Such a step tells nothing while it goes well:
+/// not that it waits to be sent, not that its pane is idle after its turn,
+/// and not that a Skipper finished its hand-off. The scheduler closes it
+/// reported. A step whose pane exited, restarted, failed its turn, is gone or
+/// waits for the person is told as any other, and so is a hand-off that
+/// ended badly.
+pub(super) fn heard(tasks: &[ledger::Row], handed: &[ledger::Row], quiet: &HashSet<String>, all: &[SessionInfo]) -> (Vec<ledger::Row>, Vec<ledger::Row>) {
+    let calm = |t: &ledger::Row| match t.state.as_str() {
+        "pending" => true,
+        "sent" if !t.is_handoff() => {
+            let s = t.pane_id.as_deref().and_then(|p| resolve::session(all, p).ok());
+            s.is_some_and(|s| {
+                let failed = s.turn.end.as_deref() == Some("error") || s.program_status.as_ref().is_some_and(|p| p.state == "error");
+                !t.interrupted_in(Some(s)) && Now::of(Some(s)) == Now::Idle && !failed
+            })
+        }
+        _ => false,
+    };
+    (
+        tasks.iter().filter(|t| !(quiet.contains(&t.uid) && calm(t))).cloned().collect(),
+        handed.iter().filter(|h| !(quiet.contains(&h.uid) && !h.ended_badly())).cloned().collect(),
+    )
+}
+
 /// What came of a message typed into the agent's pane.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Delivery {

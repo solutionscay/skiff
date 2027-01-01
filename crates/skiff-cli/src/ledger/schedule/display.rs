@@ -44,9 +44,19 @@ pub(super) async fn ls(socket: &Path, json: bool) -> Result<()> {
     };
     let next = |s: &Summary| next_text(s).unwrap_or_else(|| "paused".into());
     let (wn, ww, wt, wx) = (w(&|s| s.schedule.name.clone(), 4), w(&|s| s.when.clone(), 4), w(&target, 6), w(&next, 4));
-    println!("{:wn$}  {:ww$}  {:wt$}  {:wx$}  LAST  RUNS  CHECK", "NAME", "WHEN", "TARGET", "NEXT");
+    println!("{:wn$}  {:ww$}  {:wt$}  {:wx$}  LAST  RUNS  CHECK  REPORT", "NAME", "WHEN", "TARGET", "NEXT");
     for s in &list {
-        println!("{:wn$}  {:ww$}  {:wt$}  {:wx$}  {}  {}  {}", s.schedule.name, s.when, target(s), next(s), s.last.unwrap_or("-"), count(&s.schedule), s.schedule.last_check.as_deref().unwrap_or("-"));
+        println!(
+            "{:wn$}  {:ww$}  {:wt$}  {:wx$}  {}  {}  {}  {}",
+            s.schedule.name,
+            s.when,
+            target(s),
+            next(s),
+            s.last.unwrap_or("-"),
+            count(&s.schedule),
+            s.schedule.last_check.as_deref().unwrap_or("-"),
+            if s.schedule.report { "each run" } else { "failures" }
+        );
     }
     Ok(())
 }
@@ -105,6 +115,7 @@ pub(super) async fn show(socket: &Path, name: &str, json: bool) -> Result<()> {
         Some(n) => println!("prompt   {} ({n} bytes)", f.display()),
         None => println!("prompt   {} (none)", f.display()),
     }
+    println!("report   {}", if s.report { "each run, to Admiral" } else { "only a run that did not succeed, to Admiral" });
     println!("next     {}", next_text(&sum).as_deref().unwrap_or("paused"));
     if s.skipped > 0 {
         println!("skipped  {} (busy or waiting)", s.skipped);

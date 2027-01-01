@@ -2136,6 +2136,7 @@ Older Hosts can omit all six fields. Older clients ignore them.
 | `run_count` | Runs started across the series, excluding skips | `0` |
 | `stop_reason` | `goal`, `limit`, `failures` or `error` | `null` |
 | `last_check` | Latest goal check result | `null` |
+| `report` | Admiral hears of each run. `false`: only of a run that did not succeed | `true` |
 
 `schedule_call { args }` accepts `add`, `edit`, `rm`, `pause`, `resume` and
 `run-now`. The Host selects the socket, removes `SKIFF_SESSION` and calls

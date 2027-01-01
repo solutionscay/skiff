@@ -51,6 +51,10 @@ pub struct ScheduleSpec {
     /// Run on the next tick after work ends. Requires a limit or goal check.
     #[arg(long, action = clap::ArgAction::Set)]
     pub continuous: Option<bool>,
+    /// Tell Admiral of each run, for a report to the person. false: only of
+    /// a run that did not succeed. Default: true.
+    #[arg(long, action = clap::ArgAction::Set)]
+    pub report: Option<bool>,
     /// Limit total starts, including manual runs. Zero clears the limit.
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(i64).range(0..))]
     pub max_runs: Option<i64>,

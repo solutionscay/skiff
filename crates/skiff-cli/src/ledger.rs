@@ -26,7 +26,7 @@ pub use delivery::{end_reports, end_reports_uncertain, start_reports, Evidence};
 pub use paths::results_dir;
 use paths::{label, make_work_folder, new_uid, result_in, work_folder};
 pub(crate) use read::{
-    gone_unreported, handed_back, handoffs_ready_in, open_tasks, open_tasks_in, plan_tasks, sweep_in, unreported, Ready,
+    gone_unreported, handed_back, quiet_steps, handoffs_ready_in, open_tasks, open_tasks_in, plan_tasks, sweep_in, unreported, Ready,
 };
 #[cfg(test)]
 use read::{close_gone_in, open_tasks_at, sweep, unreported_at};

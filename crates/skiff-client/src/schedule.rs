@@ -48,7 +48,8 @@ CREATE TABLE IF NOT EXISTS schedules (
   active_run TEXT,
   phase TEXT,
   worker INTEGER,
-  turn_seq INTEGER
+  turn_seq INTEGER,
+  report INTEGER NOT NULL DEFAULT 1
 );
 ";
 
@@ -67,6 +68,9 @@ pub struct Schedule {
     pub run_count: i64,
     pub stop_reason: Option<String>,
     pub last_check: Option<String>,
+    /// Admiral hears of each run and reports it. `false`: only of a run that
+    /// did not succeed. A run that succeeds closes reported.
+    pub report: bool,
     /// Run by skiffd in the project folder. `None`: prompt only.
     pub command: Option<String>,
     /// Seconds, for the command. `None`: [`TIMEOUT`].
@@ -106,13 +110,16 @@ fn has_rules(db: &Connection) -> Result<bool> {
     }
 }
 
-/// Until the CLI opens the ledger, count retained runs just as its migration does.
-fn rule_columns(db: &Connection) -> Result<&'static str> {
-    Ok(if has_rules(db)? {
+/// Until the CLI opens the ledger, count retained runs just as its migration
+/// does, and each schedule reports, as it did before the setting.
+fn rule_columns(db: &Connection) -> Result<String> {
+    let rules = if has_rules(db)? {
         "continuous, max_runs, goal_check, run_count, stop_reason, last_check"
     } else {
         "0, NULL, NULL, (SELECT count(*) FROM tasks WHERE schedule = schedules.uid), NULL, NULL"
-    })
+    };
+    let report: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('schedules') WHERE name = 'report')", [], |r| r.get(0))?;
+    Ok(format!("{rules}, {}", if report { "report" } else { "1" }))
 }
 
 fn map(r: &rusqlite::Row) -> rusqlite::Result<Schedule> {
@@ -140,6 +147,7 @@ fn map(r: &rusqlite::Row) -> rusqlite::Result<Schedule> {
         run_count: r.get(20)?,
         stop_reason: r.get(21)?,
         last_check: r.get(22)?,
+        report: r.get(23)?,
     })
 }
 
@@ -231,8 +239,10 @@ pub fn get(db: &Connection, name: &str) -> Result<Option<Schedule>> {
 pub fn check_cli(cli: &Path, args: &[String]) -> Result<()> {
     let Some(action) = args.first() else { return Ok(()) };
     let flags = ["--continuous", "--max-runs", "--goal-check"];
-    let changes_rules = args.iter().any(|a| flags.contains(&a.split_once('=').map_or(a.as_str(), |(key, _)| key)));
-    if !changes_rules {
+    let key = |a: &String| a.split_once('=').map_or(a.as_str(), |(key, _)| key).to_owned();
+    let changes_rules = args.iter().any(|a| flags.contains(&key(a).as_str()));
+    let report = args.iter().any(|a| key(a) == "--report");
+    if !changes_rules && !report {
         if !matches!(action.as_str(), "edit" | "resume" | "run-now") {
             return Ok(());
         }
@@ -252,8 +262,12 @@ pub fn check_cli(cli: &Path, args: &[String]) -> Result<()> {
         bail!("cannot check skiff schedule options ({}): {}", out.status, String::from_utf8_lossy(&out.stderr).trim());
     }
     let help = String::from_utf8(out.stdout)?;
-    if !flags.iter().all(|flag| help.split_whitespace().any(|word| word == *flag)) {
+    let has = |flag: &str| help.split_whitespace().any(|word| word == flag);
+    if !flags.iter().all(|flag| has(flag)) {
         bail!("Update the skiff CLI on this Host to use run limits, goal checks or continuous runs.");
+    }
+    if report && !has("--report") {
+        bail!("Update the skiff CLI on this Host to change who hears of each run.");
     }
     Ok(())
 }

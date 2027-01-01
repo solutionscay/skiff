@@ -124,6 +124,17 @@ pub(crate) fn gone_unreported(db: &Connection) -> Result<Vec<Row>> {
     rows(db, "WHERE kind IN ('task', 'handoff') AND state = 'done' AND gone_at IS NOT NULL AND reported_at IS NULL AND flushed_at IS NULL", None)
 }
 
+/// The agent steps of the runs whose schedule does not report to Admiral: a
+/// step that succeeds tells no one. A run whose schedule is gone reports.
+pub(crate) fn quiet_steps(db: &Connection) -> Result<std::collections::HashSet<String>> {
+    let mut st = db.prepare(
+        "SELECT t.uid FROM tasks t JOIN tasks r ON r.uid = t.parent JOIN schedules s ON s.uid = r.schedule
+         WHERE s.report = 0 AND t.closed_at IS NULL",
+    )?;
+    let out = st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    Ok(out)
+}
+
 /// The tasks of each plan that is not closed, in any state, oldest first.
 /// `skiff watch` holds a plan task's idle line until every one of them
 /// ended.

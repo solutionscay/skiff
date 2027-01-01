@@ -222,6 +222,32 @@ impl Workspace {
         let st = &self.ledger.editor;
         let mut body = vec![self.schedule_label(tr("schedules.when"))];
         body.extend(self.sched_when_fields(f, window, cx));
+        // A schedule with no agent step has nothing for the Skiff agent to report.
+        let report = f
+            .original
+            .as_ref()
+            .is_none_or(|s| s.target.is_some())
+            .then(|| {
+                let picks = vec![
+                    Pick {
+                        value: "each",
+                        label: tr("schedules.report.each").to_owned(),
+                        on: f.report,
+                        off: false,
+                    },
+                    Pick {
+                        value: "failed",
+                        label: tr("schedules.report.failed").to_owned(),
+                        on: !f.report,
+                        off: false,
+                    },
+                ];
+                let title = i18n::arg("schedules.reportTo", "name", &self.main_name);
+                [
+                    self.schedule_label(&title),
+                    self.schedule_toggles("sched-report", &title, "set.schedules.report", picks, cx),
+                ]
+            });
         body.push(self.schedule_label(tr("schedules.stop")));
         if let Some(goal) = f.goal() {
             let mut rule = vec![
@@ -246,6 +272,7 @@ impl Workspace {
                 ));
             }
             body.push(self.schedule_note(rule.join(" · ")));
+            body.extend(report.into_iter().flatten());
             return body;
         }
         if !l.continuous {
@@ -301,6 +328,7 @@ impl Workspace {
                     .into_any_element(),
             );
         }
+        body.extend(report.into_iter().flatten());
         body
     }
 

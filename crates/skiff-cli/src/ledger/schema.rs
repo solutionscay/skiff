@@ -178,6 +178,10 @@ fn shape(file: &Path) -> Result<Connection> {
     skiff_client::ledger::outbox_ready(&db)?;
     move_prompts(&mut db, file)?;
     schedule_rules(&mut db)?;
+    // Each schedule made before the setting reports to Admiral, as it did.
+    if !db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('schedules') WHERE name='report')", [], |r| r.get::<_, bool>(0))? {
+        db.execute("ALTER TABLE schedules ADD COLUMN report INTEGER NOT NULL DEFAULT 1", [])?;
+    }
     // A continuous schedule has no time. One made before this rule kept the
     // cron line of the timed schedule it was.
     db.execute("UPDATE schedules SET cron = '' WHERE continuous = 1 AND cron != ''", [])?;

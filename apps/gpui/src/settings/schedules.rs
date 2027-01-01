@@ -118,6 +118,8 @@ struct Form {
     target: Option<Target>,
     /// The kind of When on the page. A week of every day stays Weekly here.
     kind: Kind,
+    /// The Skiff agent hears of each run. `false`: only of a failed one.
+    report: bool,
     /// The last target of each kind: a change of kind and back keeps the picks.
     kept_skipper: Option<Target>,
     kept_type: Option<Target>,
@@ -331,6 +333,7 @@ pub(crate) fn host_list(list: Vec<HostSchedule>) -> Vec<Summary> {
                 run_count: s.run_count,
                 stop_reason: s.stop_reason,
                 last_check: s.last_check,
+                report: s.report,
                 command: s.command,
                 timeout: s.timeout,
                 gate: s.gate,
@@ -1020,6 +1023,7 @@ impl Workspace {
         let mut form = match &uid {
             None => Form {
                 cron: "0 9 * * *".to_owned(),
+                report: true,
                 target: Some(Target::Skipper(owner.unwrap_or_else(|| "grand".to_owned()))),
                 saved_text: Some(String::new()),
                 ..Form::default()
@@ -1041,6 +1045,7 @@ impl Workspace {
                     },
                     target: saved_target(&s.schedule),
                     kind: Kind::of(s.schedule.continuous, &s.schedule.cron),
+                    report: s.schedule.report,
                     // No prompt: there is no file to read.
                     saved_text: s.prompt.is_none().then(String::new),
                     ..Form::default()
@@ -1458,6 +1463,14 @@ impl Workspace {
             "resume" => return self.schedule_act(value, Do::Resume, cx),
             "rm" => return self.schedule_act(value, Do::Rm, cx),
             "kind" => return self.sched_change_kind(value == "type", cx),
+            "report" => {
+                if let Some(f) = self.ledger.editor.form.as_mut() {
+                    f.report = value == "each";
+                    f.save_error = None;
+                    cx.notify();
+                }
+                return;
+            }
             "stop" => {
                 if let Some(f) = self.ledger.editor.form.as_mut()
                     && !f.limits.continuous
