@@ -959,15 +959,16 @@ impl Workspace {
                 self.keys = Keys::Terminal;
             }
             Act::Worktree(project, path) => {
-                self.selected_project = Some(project.clone());
-                self.folds.remove(&format!("project:{project}"));
-                let key = path.display().to_string();
-                self.current = Some(if self.rows.borrow().contains(&key) {
-                    key
-                } else {
+                let Some(p) = self.projects.iter().find(|p| p.name == project).cloned() else {
+                    return;
+                };
+                // One worktree: the project row stands for it.
+                let key = if crate::tree::bare_worktree(&p) {
                     format!("project:{project}")
-                });
-                self.keys = Keys::Tree;
+                } else {
+                    path.display().to_string()
+                };
+                self.land_on_project_row(&p, key);
             }
             Act::Settings => self.open_settings(cx),
             Act::AddKnown(path) => self.add_known(&path),
