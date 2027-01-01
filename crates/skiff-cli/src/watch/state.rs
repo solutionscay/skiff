@@ -1,6 +1,7 @@
 //! The watcher's rules: the facts that are true now, by owner, read from the ledger and the session list; and what one run remembers.
 use super::model::{pane, skipper_line, tasks, Fact, Now};
 use super::{log, HELD_AFTER, LEDGER_FAILS};
+use crate::ledger::outbox::{after_prompt_key, turn_key};
 use crate::{ledger, resolve};
 use anyhow::Result;
 use skiff_client::Client;
@@ -316,18 +317,14 @@ pub(super) fn follows(groups: &[Group]) -> Vec<String> {
 pub(super) struct Facts {
     /// The facts that are true now. One not in the outbox yet is added.
     pub(super) tell: Vec<Fact>,
-    /// Keys of facts that cannot be read now and may still be true: the
-    /// turn a pane last ended, while it works again or waits. Their rows
-    /// stay, so work with no new turn (a shell left running) tells nothing.
+    /// Keys of facts that cannot be read now and may still be true.
     pub(super) keep: HashSet<String>,
+    /// Work resumed. Close the idle notice but remember the turn so a
+    /// background shell going quiet cannot announce the same turn again.
+    pub(super) retired: HashSet<String>,
     /// The panes that wait for the person: id and name. The person is
     /// notified; the agent gets nothing.
     pub(super) waits: Vec<(String, String)>,
-}
-
-/// The key of the last turn of pane `s`: what an idle fact is told once for.
-fn turn_key(s: &SessionInfo) -> String {
-    format!("turn:{}:{}:{}", s.id, s.generation().unwrap_or(0), s.turn.seq)
 }
 
 impl Watcher {
@@ -415,7 +412,7 @@ impl Watcher {
                 Now::Exit => f.tell.push(Fact::new(format!("exited:{}:{gen}", s.id), format!("{who} exited. Read it, then mark it seen."))),
                 Now::Working => {
                     self.waited.remove(&s.id);
-                    f.keep.insert(turn_key(s));
+                    f.retired.insert(turn_key(s));
                 }
                 Now::Waiting => {
                     self.waited.insert(s.id.clone());
@@ -430,7 +427,7 @@ impl Watcher {
                     }
                     // Idle from a prompt, answered or turned down: a fact of
                     // its own, so it is told though the turn's fact was.
-                    let key = if self.waited.contains(&s.id) { format!("after-prompt:{}:{gen}:{}", s.id, s.turn.seq) } else { turn_key(s) };
+                    let key = if self.waited.contains(&s.id) { after_prompt_key(s) } else { turn_key(s) };
                     if let Some(plan) = plan_of(g, tasks_, &plan_ids) {
                         match plans.iter_mut().find(|p| p.0 == plan) {
                             Some(p) => {

@@ -13,6 +13,7 @@ use std::path::Path;
 
 use anyhow::Result;
 use rusqlite::{params, Connection};
+use skiff_core::session::SessionInfo;
 
 use super::NOW;
 
@@ -60,12 +61,32 @@ pub fn open(file: &Path) -> Result<Option<Connection>> {
     Ok(Some(skiff_client::ledger::open_write(file)?))
 }
 
+pub fn turn_key(s: &SessionInfo) -> String {
+    format!("turn:{}:{}:{}", s.id, s.generation().unwrap_or(0), s.turn.seq)
+}
+
+pub fn after_prompt_key(s: &SessionInfo) -> String {
+    format!("after-prompt:{}:{}:{}", s.id, s.generation().unwrap_or(0), s.turn.seq)
+}
+
+/// An explicit `skiff seen` acknowledges the observed pane turn, even if
+/// background work resumed. Never acknowledge a later turn or a plan.
+pub fn seen(db: &Connection, s: &SessionInfo) -> Result<()> {
+    db.execute(
+        &format!("UPDATE outbox SET processed_at = {NOW}, escalated_at = NULL, next_at = NULL
+                  WHERE key IN (?1, ?2) AND processed_at IS NULL"),
+        params![turn_key(s), after_prompt_key(s)],
+    )?;
+    Ok(())
+}
+
 /// Makes the keyed rows of `owner` the facts that are true now. `tell`: each
 /// fact's key and text; one not in the outbox yet is added. `keep`: keys of
-/// facts that cannot be read now and may still be true; their rows stay. A
+/// facts that cannot be read now and may still be true; their rows stay.
+/// `retired` closes an existing row but keeps its key for deduplication. A
 /// row with any other key goes: its fact is no longer true. A row that
 /// still waits takes the fact's newest text. Returns the keys added.
-pub fn sync(db: &mut Connection, owner: &str, tell: &[(String, String)], keep: &HashSet<String>) -> Result<Vec<String>> {
+pub fn sync(db: &mut Connection, owner: &str, tell: &[(String, String)], keep: &HashSet<String>, retired: &HashSet<String>) -> Result<Vec<String>> {
     let tx = db.transaction()?;
     let mut added = Vec::new();
     let mut live: HashSet<&str> = keep.iter().map(String::as_str).collect();
@@ -88,8 +109,16 @@ pub fn sync(db: &mut Connection, owner: &str, tell: &[(String, String)], keep: &
         let it = st.query_map([owner], |r| Ok((r.get(0)?, r.get(1)?)))?;
         it.collect::<rusqlite::Result<_>>()?
     };
-    for (id, _) in have.iter().filter(|(_, k)| !live.contains(k.as_str())) {
-        tx.execute("DELETE FROM outbox WHERE id = ?1", [id])?;
+    for (id, key) in have {
+        if retired.contains(&key) {
+            tx.execute(
+                &format!("UPDATE outbox SET processed_at = {NOW}, escalated_at = NULL, next_at = NULL
+                          WHERE id = ?1 AND processed_at IS NULL"),
+                [id],
+            )?;
+        } else if !live.contains(key.as_str()) {
+            tx.execute("DELETE FROM outbox WHERE id = ?1", [id])?;
+        }
     }
     tx.commit()?;
     Ok(added)

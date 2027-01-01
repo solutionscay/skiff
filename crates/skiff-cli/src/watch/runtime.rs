@@ -505,7 +505,7 @@ async fn step(c: &Client, o: &Options, ws: &mut Watchers, reader: &mut Option<Re
                 Err(e) => { complete = false; log(format!("cannot write the recovery notice: {e:#}")); }
             }
         }
-        match ledger::outbox::sync(db, &owner, &tell, &facts.keep) {
+        match ledger::outbox::sync(db, &owner, &tell, &facts.keep, &facts.retired) {
             Ok(added) => {
                 for (_, text) in tell.iter().filter(|(k, _)| added.contains(k)) {
                     log(format!("new: {text}{to}"));

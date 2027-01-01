@@ -286,11 +286,15 @@ pub async fn rename(c: &Client, arg: &str, name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Clears the session's unread mark, as focusing its pane in the app does.
+/// Clear the unread mark and acknowledge the observed turn in the outbox.
 pub async fn seen(c: &Client, arg: &str) -> Result<()> {
     let all = c.list_sessions().await?;
     let s = resolve::session(&all, arg)?;
-    c.seen(&s.id).await
+    c.seen(&s.id).await?;
+    if let Some(db) = ledger::outbox::open(&ledger::path()?)? {
+        ledger::outbox::seen(&db, s)?;
+    }
+    Ok(())
 }
 
 /// Ends the wait of the session `arg` when a send set it (`send not

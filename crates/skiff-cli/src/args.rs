@@ -272,7 +272,7 @@ pub(super) enum Cmd {
         #[command(subcommand)]
         cmd: Option<InboxCmd>,
     },
-    /// Mark a session seen, as focusing its pane does.
+    /// Clear the unread mark and close the open notice for the current turn.
     Seen { session: String },
     /// Stop the open turn of a known agent, and keep its session.
     #[command(

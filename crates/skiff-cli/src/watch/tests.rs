@@ -179,7 +179,7 @@ fn outbox() -> rusqlite::Connection {
 /// Makes the facts the outbox rows of the grand Skipper. Returns the keys added.
 fn sync(db: &mut rusqlite::Connection, f: &Facts) -> Vec<String> {
     let tell: Vec<(String, String)> = f.tell.iter().map(|f| (f.key.clone(), f.text.clone())).collect();
-    ledger::outbox::sync(db, "grand", &tell, &f.keep).unwrap()
+    ledger::outbox::sync(db, "grand", &tell, &f.keep, &f.retired).unwrap()
 }
 
 fn waiting(db: &rusqlite::Connection) -> Vec<String> {
@@ -225,10 +225,10 @@ fn a_fact_told_again_takes_no_id() {
     let fact = |k: &str| vec![(k.to_string(), format!("{k} text"))];
     let keep = std::collections::HashSet::new();
     for _ in 0..3 {
-        ledger::outbox::sync(&mut db, "grand", &fact("a"), &keep).unwrap();
+        ledger::outbox::sync(&mut db, "grand", &fact("a"), &keep, &HashSet::new()).unwrap();
     }
     let both = [fact("a"), fact("b")].concat();
-    assert_eq!(ledger::outbox::sync(&mut db, "grand", &both, &keep).unwrap(), ["b"]);
+    assert_eq!(ledger::outbox::sync(&mut db, "grand", &both, &keep, &HashSet::new()).unwrap(), ["b"]);
     let ids: Vec<i64> = db.prepare("SELECT id FROM outbox ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
     assert_eq!(ids, [ids[0], ids[0] + 1]);
 }
@@ -279,6 +279,37 @@ fn an_idle_pane_is_told_once_for_each_turn() {
     // The task is closed: its fact is no longer true, and its row goes.
     assert!(sync(&mut db, &read(&mut w, &[], &[pane_at("a", "idle", 2)])).is_empty());
     assert!(waiting(&db).is_empty());
+}
+
+#[test]
+fn seen_and_resumed_work_each_stop_idle_repeats() {
+    use ledger::outbox;
+
+    let rows = [row(1, "u1", "a", "sent", None)];
+    for seen_first in [true, false] {
+        let mut db = outbox();
+        let mut w = Watcher::default();
+        let idle = [pane_at("a", "idle", 1)];
+        sync(&mut db, &read(&mut w, &rows, &idle));
+        let id = outbox::waiting(&db, "grand").unwrap()[0].id;
+        outbox::delivered(&mut db, "grand", &[id], Some(5)).unwrap();
+        outbox::schedule(&db, "grand", 1).unwrap();
+        assert_eq!(outbox::due(&db, "grand", i64::MAX).unwrap().len(), 1);
+
+        let mut working = pane_at("a", "working", 1);
+        working.turn.open = true;
+        for seen in [seen_first, !seen_first] {
+            if seen {
+                outbox::seen(&db, &working).unwrap();
+            } else {
+                sync(&mut db, &read(&mut w, &rows, std::slice::from_ref(&working)));
+            }
+            assert!(outbox::open_notices(&db, "grand").unwrap().is_empty());
+            assert!(outbox::due(&db, "grand", i64::MAX).unwrap().is_empty());
+        }
+        assert!(sync(&mut db, &read(&mut w, &rows, &idle)).is_empty());
+        assert!(waiting(&db).is_empty());
+    }
 }
 
 /// #313: a hand-off a project Skipper reported is a fact while the ledger
@@ -533,7 +564,7 @@ fn a_delivered_notice_repeats_three_times_and_then_escalates() {
     let mut db = outbox();
     let tell = [("turn:a:5:1".to_string(), "pane a is idle.".to_string())];
     let keep = HashSet::from(["turn:a:5:1".to_string()]);
-    outbox::sync(&mut db, "grand", &tell, &keep).unwrap();
+    outbox::sync(&mut db, "grand", &tell, &keep, &HashSet::new()).unwrap();
     let id = outbox::waiting(&db, "grand").unwrap()[0].id;
     outbox::delivered(&mut db, "grand", &[id], Some(5)).unwrap();
     // The turn that took it ends far in the future of the row's own clock,
@@ -564,11 +595,11 @@ fn a_delivered_notice_repeats_three_times_and_then_escalates() {
     let open = outbox::open_notices(&db, "grand").unwrap();
     assert!(open.len() == 1 && open[0].escalated && open[0].delivered);
     // The fact is no longer true: the notice goes, with no ack.
-    outbox::sync(&mut db, "grand", &[], &HashSet::new()).unwrap();
+    outbox::sync(&mut db, "grand", &[], &HashSet::new(), &HashSet::new()).unwrap();
     assert!(outbox::open_notices(&db, "grand").unwrap().is_empty());
 
     // An ack stops the repeats, and the fact is not told again while true.
-    outbox::sync(&mut db, "grand", &tell, &keep).unwrap();
+    outbox::sync(&mut db, "grand", &tell, &keep, &HashSet::new()).unwrap();
     let id = outbox::waiting(&db, "grand").unwrap()[0].id;
     outbox::delivered(&mut db, "grand", &[id], Some(5)).unwrap();
     outbox::schedule(&db, "grand", end).unwrap();
@@ -576,7 +607,7 @@ fn a_delivered_notice_repeats_three_times_and_then_escalates() {
     assert!(outbox::ack(&mut db, "grand", &[id]).unwrap().is_empty());
     assert!(outbox::due(&db, "grand", i64::MAX).unwrap().is_empty());
     assert!(outbox::to_escalate(&db, "grand", i64::MAX).unwrap().is_empty());
-    assert!(outbox::sync(&mut db, "grand", &tell, &keep).unwrap().is_empty());
+    assert!(outbox::sync(&mut db, "grand", &tell, &keep, &HashSet::new()).unwrap().is_empty());
     assert!(waiting(&db).is_empty());
     assert_eq!(outbox::ack(&mut db, "grand", &[id]).unwrap(), [id], "processed already");
 }
@@ -588,7 +619,7 @@ fn a_notice_held_for_ten_minutes_escalates() {
     use ledger::outbox;
     let mut db = outbox();
     outbox::note(&db, "grand", "task u1 could not be sent").unwrap();
-    outbox::sync(&mut db, "grand", &[("gone:a".to_string(), "pane a is gone".to_string())], &HashSet::from(["gone:a".to_string()])).unwrap();
+    outbox::sync(&mut db, "grand", &[("gone:a".to_string(), "pane a is gone".to_string())], &HashSet::from(["gone:a".to_string()]), &HashSet::new()).unwrap();
     assert!(outbox::to_escalate(&db, "grand", 0).unwrap().is_empty());
     db.execute("UPDATE outbox SET at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-601 seconds')", []).unwrap();
     let rows = outbox::to_escalate(&db, "grand", 0).unwrap();
@@ -608,7 +639,7 @@ fn a_new_generation_requeues_delivered_notices_once() {
     let mut db = outbox();
     let tell = [("turn:a:5:1".to_string(), "pane a is idle.".to_string())];
     let keep = HashSet::from(["turn:a:5:1".to_string()]);
-    outbox::sync(&mut db, "grand", &tell, &keep).unwrap();
+    outbox::sync(&mut db, "grand", &tell, &keep, &HashSet::new()).unwrap();
     let id = outbox::waiting(&db, "grand").unwrap()[0].id;
     outbox::delivered(&mut db, "grand", &[id], Some(100)).unwrap();
     db.execute("UPDATE outbox SET at = datetime('now','-601 seconds'), repeats = 3", []).unwrap();
