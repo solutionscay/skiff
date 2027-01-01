@@ -37,8 +37,11 @@ mod children;
 mod model;
 mod panel;
 mod remote;
+mod pick;
 mod series;
 mod work;
+
+pub(crate) use pick::K_WORKTREE;
 
 pub use work::is_work_key;
 
@@ -1189,7 +1192,9 @@ impl Workspace {
             self.ledger.ours = None;
         }
         self.work_settle();
+        self.read_project_counts(cx);
         self.settle_tab();
+        self.sync_worktree_field();
         let open = self.ledger_shown() && !self.ledger_railed();
         if open && self.ledger.tab == Tab::Schedules && !self.hosts.background {
             self.schedule_fields();
@@ -1941,6 +1946,9 @@ impl Workspace {
             .unwrap_or(self.ledger.tab.stop());
         let mut out = vec![strip];
         let target = self.ledger.work.target.as_ref();
+        if self.ledger.tab.work() && target.is_some_and(|w| w.picker) {
+            out.push(Stop::Field(K_WORKTREE));
+        }
         if self.ledger.tab == Tab::Changes
             && target.is_some_and(|w| self.changes_total(&w.root).is_some())
         {

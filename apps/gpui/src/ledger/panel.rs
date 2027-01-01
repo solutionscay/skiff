@@ -182,15 +182,55 @@ impl Workspace {
             Some(k) => format!("{word} ({k})"),
             None => word.to_owned(),
         };
+        // Changes: the changed files of every worktree of the project.
+        let badge = self.rail_badge(tab);
+        let name = match badge {
+            Some(1) => format!(
+                "{word}, {}",
+                i18n::local("1 changed file", "1 archivo cambiado", "1 个已更改文件")
+            ),
+            Some(n) => format!(
+                "{word}, {}",
+                i18n::fill(
+                    i18n::local(
+                        "{count} changed files",
+                        "{count} archivos cambiados",
+                        "{count} 个已更改文件"
+                    ),
+                    &[("count", &n.to_string())]
+                )
+            ),
+            None => word.to_owned(),
+        };
         let el = KitTab::new(id)
             .selected(on)
-            .accessibility_label(word)
+            .accessibility_label(name)
             .set_position(at, of)
             .group(id)
+            .relative()
             .w(px(RAIL))
             .h(px(TAB))
             .flex_none()
             .cursor_pointer()
+            .children(badge.map(|n| {
+                div()
+                    .absolute()
+                    .top(px(3.))
+                    .right(px(3.))
+                    .min_w(px(16.))
+                    .h(px(14.))
+                    .px(px(3.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(7.))
+                    .bg(rgb(t.rule_strong))
+                    .font_family("JetBrains Mono")
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(10.))
+                    .text_color(rgb(t.text))
+                    .child(if n > 99 { "99+".to_owned() } else { n.to_string() })
+            }))
             .child(
                 div()
                     .size(px(32.))

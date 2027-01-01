@@ -17,6 +17,7 @@ use super::Look;
 use crate::{
     Workspace,
     i18n::tr,
+    ledger::K_WORKTREE,
     icons,
     settings::{schedules::K_SKIPPER, stops::Kind},
     tree::rgba_of,
@@ -89,12 +90,15 @@ impl Choices {
 
 /// The fields with a list of choices.
 fn listed(field: &str) -> bool {
-    field == ZONE || field == K_SKIPPER || Workspace::open_command_row(field).is_some()
+    field == ZONE
+        || field == K_SKIPPER
+        || field == K_WORKTREE
+        || Workspace::open_command_row(field).is_some()
 }
 
 /// The fields whose text filters the list.
 fn filters(field: &str) -> bool {
-    field == ZONE || field == K_SKIPPER
+    field == ZONE || field == K_SKIPPER || field == K_WORKTREE
 }
 
 impl Workspace {
@@ -102,6 +106,7 @@ impl Workspace {
         listed(field)
             && (self.choice_trigger_contains(field, at)
                 || field == K_SKIPPER && self.schedule_skipper_contains(at)
+                || field == K_WORKTREE && self.worktree_picker_contains(at)
                 || self
                     .inputs
                     .get(field)
@@ -114,6 +119,8 @@ impl Workspace {
             self.zone_options()
         } else if field == K_SKIPPER {
             self.schedule_skipper_options()
+        } else if field == K_WORKTREE {
+            self.worktree_options()
         } else if let Some(rows) = self.command_options(field) {
             rows
         } else {
@@ -138,6 +145,8 @@ impl Workspace {
             && let Some(name) = self.schedule_skipper_value()
         {
             self.input_put(field, &name);
+        } else if field == K_WORKTREE {
+            self.input_put(field, &self.worktree_value());
         }
     }
 
@@ -191,6 +200,9 @@ impl Workspace {
             if let Some(name) = self.schedule_skipper_value() {
                 self.input_put(field, &name);
             }
+            self.input_tabbed = true;
+        } else if field == K_WORKTREE {
+            self.pick_worktree(&value);
             self.input_tabbed = true;
         } else {
             self.command_pick(field, &value, cx);

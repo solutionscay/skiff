@@ -560,7 +560,9 @@ impl Workspace {
                     *fault = None;
                 }
             }
-            ZONE | crate::settings::schedules::K_SKIPPER => self.filter_choices(key),
+            ZONE | crate::settings::schedules::K_SKIPPER | crate::ledger::K_WORKTREE => {
+                self.filter_choices(key)
+            }
             crate::find::FIELD => self.find_step(false),
             crate::theme_picker::FIELD => self.theme_pick_typed(),
             _ => self.settings_typed(key, cx),
@@ -601,7 +603,9 @@ impl Workspace {
         match key {
             "enter" if !multiline => self.input_commit(&name, true, window, cx),
             "escape" => self.input_cancel(&name, window, cx),
-            "tab" if !paged && name.starts_with("set.schedules.") => {
+            "tab" if !paged
+                && (name.starts_with("set.schedules.") || name == crate::ledger::K_WORKTREE) =>
+            {
                 self.input_commit(&name, true, window, cx);
                 self.series_tab_from(&name, m.shift);
             }

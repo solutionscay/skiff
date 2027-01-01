@@ -31,6 +31,8 @@ pub struct WorkTarget {
     pub branch: String,
     /// The worktree has git: the Changes view shows.
     pub git: bool,
+    /// The head shows the worktree picker: the Skippers view is on.
+    pub picker: bool,
 }
 
 #[derive(Default)]
@@ -45,6 +47,10 @@ pub struct Work {
     pub scroll: ScrollHandle,
     /// A remote Host's diff text for the preview of this generation.
     pub diff: Option<RemoteDiff>,
+    /// The worktree picked in the Skippers view: the project and the root.
+    pub pick: Option<(String, PathBuf)>,
+    /// Where the picker was drawn, for a press on it.
+    pub picker_at: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
 }
 
 pub struct RemoteDiff {
@@ -119,9 +125,26 @@ impl Workspace {
     /// The worktree of the selected pane, else the worktree that the tree
     /// names alone: a worktree row, or a project row with one worktree.
     pub(crate) fn work_target(&self) -> Option<WorkTarget> {
-        let place = self
+        let pane = self
             .active_index()
-            .and_then(|i| self.session_place(&self.screens[i].info))
+            .and_then(|i| self.session_place(&self.screens[i].info));
+        // The Skippers view: the picked worktree of the pane's project.
+        if self.skippers_view
+            && let Some(pl) = pane
+            && self.projects[pl.project].kind != ProjectKind::Folder
+        {
+            let wi = self.picked_worktree(pl.project, pl.worktree);
+            let p = &self.projects[pl.project];
+            let w = &p.worktrees[wi];
+            return Some(WorkTarget {
+                project: p.name.clone(),
+                root: w.path.clone(),
+                branch: crate::project::branch_name(w),
+                git: true,
+                picker: true,
+            });
+        }
+        let place = pane
             .or_else(|| {
                 let row = self.current.as_deref()?;
                 if let Some(name) = row.strip_prefix("project:") {
@@ -146,12 +169,27 @@ impl Workspace {
             root: w.path.clone(),
             branch: crate::project::branch_name(w),
             git: p.kind != ProjectKind::Folder,
+            picker: false,
         })
     }
 
     /// Each frame: a new worktree clears the old rows, and the preview a
     /// row of the views opened ends.
     pub(crate) fn work_settle(&mut self) {
+        // A pane of another project ends the pick.
+        let project = self
+            .active_index()
+            .and_then(|i| self.session_place(&self.screens[i].info))
+            .map(|pl| self.projects[pl.project].name.clone());
+        if self
+            .ledger
+            .work
+            .pick
+            .as_ref()
+            .is_some_and(|(p, _)| project.is_some_and(|now| now != *p))
+        {
+            self.ledger.work.pick = None;
+        }
         let target = self.work_target();
         if target.as_ref().map(|t| &t.root) == self.ledger.work.target.as_ref().map(|t| &t.root) {
             self.ledger.work.target = target;
@@ -446,16 +484,22 @@ impl Workspace {
                     .text_color(rgb(t.text))
                     .child(tab.word()),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .font_family("JetBrains Mono")
-                    .text_size(px(12.))
-                    .text_color(rgb(t.text_3))
-                    .children(place),
-            );
+            .map(|d| {
+                if target.is_some_and(|w| w.picker) {
+                    d.child(self.worktree_picker(cx))
+                } else {
+                    d.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_family("JetBrains Mono")
+                            .text_size(px(12.))
+                            .text_color(rgb(t.text_3))
+                            .children(place),
+                    )
+                }
+            });
         let Some(w) = target else {
             return head.into_any_element();
         };

@@ -62,6 +62,11 @@ macro_rules! host_fields {
                 changes: HashMap<PathBuf, skiff_core::git::Changes> = Default::default(),
                 changes_asked: std::cell::RefCell<std::collections::HashSet<PathBuf>> = Default::default(),
                 changes_stale: std::cell::RefCell<std::collections::HashSet<PathBuf>> = Default::default(),
+                /// Worktrees whose last read failed: no count shows for them.
+                changes_failed: HashSet<PathBuf> = Default::default(),
+                /// When each worktree's changes last changed: the newest changed
+                /// file here, else the read that first saw the new list.
+                changes_when: HashMap<PathBuf, std::time::SystemTime> = Default::default(),
                 /// The current preview, its generation and the last row checked.
                 peek: Option<peek::Peek> = Default::default(),
                 peek_gen: u64 = Default::default(),

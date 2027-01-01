@@ -46,6 +46,7 @@ impl Workspace {
                 "工作区名称",
             ),
             crate::fleet::NAME => tr("fleet.nameLabel"),
+            crate::ledger::K_WORKTREE => local("Worktree", "Worktree", "Worktree"),
             "set.files.search" | "set.files.pick" => tr("fixed.images.search"),
             "set.agents.ranks" => tr("settings.names.titles"),
             "set.agents.nouns" => tr("settings.names.names"),

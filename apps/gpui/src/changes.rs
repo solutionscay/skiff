@@ -5,6 +5,7 @@ use crate::i18n;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
@@ -70,12 +71,26 @@ fn change_suffix(path: &str, counts: &HashMap<&str, usize>) -> String {
 static LOCAL_READS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 static REMOTE_READS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
-async fn load_changes(dir: PathBuf, source: Option<Arc<HostConnection>>) -> Option<Changes> {
+/// The newest change time of the files that are on disk.
+fn newest(dir: &Path, list: &Changes) -> Option<SystemTime> {
+    list.files
+        .iter()
+        .filter_map(|f| std::fs::symlink_metadata(dir.join(&f.path)).ok()?.modified().ok())
+        .max()
+}
+
+/// A worktree's changes, and on this computer the newest change time.
+async fn load_changes(
+    dir: PathBuf,
+    source: Option<Arc<HostConnection>>,
+) -> Option<(Changes, Option<SystemTime>)> {
     let Some(c) = source else {
         let permit = LOCAL_READS.acquire().await.ok()?;
         return tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            skiff_core::git::changes(&dir).ok()
+            let list = skiff_core::git::changes(&dir).ok()?;
+            let when = newest(&dir, &list);
+            Some((list, when))
         })
         .await
         .ok()?;
@@ -87,7 +102,7 @@ async fn load_changes(dir: PathBuf, source: Option<Arc<HostConnection>>) -> Opti
     let list = skiff_client::host::data::git_changes(&c, &dir.to_string_lossy())
         .await
         .ok()?;
-    Some(Changes {
+    Some((Changes {
         base: list.base,
         files: list
             .changes
@@ -108,7 +123,7 @@ async fn load_changes(dir: PathBuf, source: Option<Arc<HostConnection>>) -> Opti
                 }
             })
             .collect(),
-    })
+    }, None))
 }
 
 impl Workspace {
@@ -155,7 +170,7 @@ impl Workspace {
         &mut self,
         path: PathBuf,
         source: Option<Arc<HostConnection>>,
-        list: Option<Changes>,
+        list: Option<(Changes, Option<SystemTime>)>,
         cx: &mut Context<Self>,
     ) {
         // Data replacement clears outstanding reads. A new forward may
@@ -181,8 +196,24 @@ impl Workspace {
             return;
         }
         // Cache an empty first failure until the next refresh.
-        // A failed remote request keeps the last good rows.
-        if let Some(list) = list {
+        // A failed remote request keeps the last good rows. Neither gives a count.
+        if list.is_none() {
+            self.changes_failed.insert(path.clone());
+        }
+        if let Some((list, when)) = list {
+            self.changes_failed.remove(&path);
+            match when {
+                Some(when) => {
+                    self.changes_when.insert(path.clone(), when);
+                }
+                // A Host gives no times: the read that sees a new list dates it.
+                None if !list.files.is_empty()
+                    && self.changes.get(&path).is_none_or(|old| old.files != list.files) =>
+                {
+                    self.changes_when.insert(path.clone(), SystemTime::now());
+                }
+                None => {}
+            }
             self.changes.insert(path, list);
         } else if source.is_none() || !self.changes.contains_key(&path) {
             self.changes.insert(
