@@ -591,6 +591,7 @@ impl Workspace {
                     .pl(px(EDGE - 2.))
             })
             .when(ringed, |d| d.border_t_1().border_b_1())
+            .map(|d| self.selection_cursor(d, current))
             .when(!current && has_children, |d| d.hover(|s| s.bg(t.hover())))
             .child(badge)
             .child(
@@ -848,6 +849,7 @@ impl Workspace {
                     .pl(px(IN_PROJECT - 2.))
             })
             .when(ringed, |d| d.border_t_1().border_b_1())
+            .map(|d| self.selection_cursor(d, current))
             .when(!current, |d| d.hover(|s| s.bg(t.hover())))
             .child(
                 svg()

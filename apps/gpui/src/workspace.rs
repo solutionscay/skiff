@@ -869,6 +869,33 @@ impl Workspace {
         self.error = None;
     }
 
+    /// A palette pick lands on a tree row of the project. The Tree tab shows.
+    /// A project outside the open workspace opens the first workspace that
+    /// shows it, else All projects. No workspace file changes its project list.
+    pub fn land_on_project_row(&mut self, p: &Project, key: String) {
+        self.set_skippers_view(false);
+        if !self.shows(p) {
+            let other = self
+                .workspace_paths()
+                .into_iter()
+                .find(|path| read(path).is_ok_and(|(profile, _)| profile.shows(p)));
+            match other {
+                Some(path) => self.open_workspace(&path),
+                None => self.close_workspace(),
+            }
+            // A workspace that cannot open leaves the project hidden.
+            if !self.shows(p) {
+                self.close_workspace();
+            }
+        }
+        self.folds.remove(&format!("project:{}", p.name));
+        self.selected_project = Some(p.name.clone());
+        self.tree_selection = Default::default();
+        self.current = Some(key);
+        self.keys = crate::Keys::Tree;
+        self.tree_selection.reveal.set(true);
+    }
+
     /// Show all projects: the workspace closes.
     pub fn close_workspace(&mut self) {
         if !self.remote() && self.workspace_restore.take().is_some() && self.workspace.is_none() {

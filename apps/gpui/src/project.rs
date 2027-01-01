@@ -649,9 +649,15 @@ impl Workspace {
                 }
             }
             Act::OpenClosed(name) => {
-                self.selected_project = Some(name.clone());
-                self.current = Some(format!("project:{name}"));
-                self.folds.remove(&format!("project:{name}"));
+                let key = format!("project:{name}");
+                match self.closed.iter().find(|p| p.name == name).cloned() {
+                    Some(p) => self.land_on_project_row(&p, key),
+                    None => {
+                        self.selected_project = Some(name.clone());
+                        self.current = Some(key);
+                        self.folds.remove(&format!("project:{name}"));
+                    }
+                }
                 self.project_edit(cx, move || {
                     skiff_core::config::set_project_closed(&name, false)
                 });
