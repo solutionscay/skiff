@@ -31,6 +31,7 @@ mod peek;
 mod perf;
 mod project;
 mod prompt;
+mod regions;
 mod resume;
 mod screen;
 mod session_theme;

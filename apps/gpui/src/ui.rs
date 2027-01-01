@@ -32,6 +32,8 @@ pub enum Act {
     Resume(Box<crate::resume::Pick>),
     RestartDaemon(u64),
     Schedules,
+    /// Leave a saved schedule's fields and drop their changes.
+    DropScheduleEdits,
     MissionSchedule(crate::mission::SchedulePick),
     Selection(
         crate::tree_selection::Action,
@@ -868,6 +870,7 @@ impl Workspace {
                 }
                 self.open_mission_schedules(cx);
             }
+            Act::DropScheduleEdits => self.back_series(),
             Act::MissionSchedule(pick) => self.pick_mission_schedule(pick, cx),
             Act::Host(id, generation, action) => self.host_action(id, generation, action, cx),
             Act::Selection(action, batch) => self.run_selection(action, *batch),

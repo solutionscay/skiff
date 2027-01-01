@@ -1903,7 +1903,7 @@ impl Workspace {
     }
 
     /// The keys go to the panel. A folded panel opens first.
-    fn ledger_enter(&mut self) {
+    pub(crate) fn ledger_enter(&mut self) {
         if self.ledger.folded {
             self.toggle_ledger();
         }
@@ -1911,30 +1911,49 @@ impl Workspace {
         self.kbd = true;
         self.ledger.stop = None;
         if self.ledger.tab.work() {
-            return self.work_first();
+            self.work_first();
+        } else {
+            self.ledger.lit = self.ledger_lit();
+            self.ledger_reveal();
         }
-        self.ledger.lit = self.ledger_lit();
-        self.ledger_reveal();
+        // With no row, the keys go to the rail.
+        let row = if self.ledger.tab.work() {
+            self.ledger.work.lit.is_some()
+        } else {
+            self.ledger.lit.is_some()
+        };
+        if !row {
+            self.ledger.stop = Some(self.ledger.tab.stop());
+        }
     }
 
-    /// The keys go back to the Skipper's pane, or to the focused pane. A
-    /// preview that a row of the panel opened ends: the pane shows.
-    fn ledger_leave(&mut self) {
+    /// The keys go back to the pane they came from, else to the Skipper's
+    /// pane. A preview that a row of the panel opened ends: the pane shows.
+    /// Another preview over the panes takes the keys.
+    pub(crate) fn ledger_leave(&mut self) {
         self.keys = Keys::Terminal;
         self.ledger.stop = None;
         if self.peek.as_ref().is_some_and(|p| is_work_key(&p.key)) {
             self.end_preview();
             self.keys = Keys::Terminal;
         }
-        if let Some(sk) = self.ledger.view.clone() {
+        let shown = self
+            .active
+            .as_ref()
+            .is_some_and(|a| self.shown_ids().contains(a));
+        if !shown && let Some(sk) = self.ledger.view.clone() {
             self.select(&sk);
+        }
+        if self.peek_on() {
+            self.keys = Keys::Peek;
         } else if self.active_index().is_none() {
             self.keys = Keys::Tree;
         }
     }
 
-    /// The head's controls that Tab stops at: the two tabs, and "+" on
-    /// Schedules. The scope button, the count and the chevron take a click only.
+    /// The head's controls that Tab stops at, in their order on screen: the
+    /// rail, then the worktree picker and Refresh, or the scope, Needs you and
+    /// "+". The chevron and the rail's count take a click only.
     fn ledger_stops(&self) -> Vec<Stop> {
         // The rail is one stop: its focused view, else the view on screen.
         let strip = self
@@ -1949,6 +1968,14 @@ impl Workspace {
         }
         if self.ledger.tab.work() && target.is_some() {
             out.push(Stop::Refresh);
+        }
+        if !self.ledger.tab.work() {
+            if self.workspace.is_some() {
+                out.push(Stop::Scope);
+            }
+            if self.ledger_view_of(self.ledger_filter().as_deref()).need > 0 {
+                out.push(Stop::Need);
+            }
         }
         if self.ledger.tab == Tab::Schedules {
             out.push(Stop::Add);
@@ -2041,7 +2068,11 @@ impl Workspace {
                     self.toggle_ledger();
                 }
                 if self.ledger.tab != Tab::Tasks {
-                    return;
+                    self.set_tab(Tab::Tasks, cx);
+                    self.settle_tab();
+                    if self.ledger.tab != Tab::Tasks {
+                        return;
+                    }
                 }
                 let view = self.ledger_view_of(self.ledger_filter().as_deref());
                 let first = view.items.iter().find_map(|i| match i {
@@ -2055,7 +2086,7 @@ impl Workspace {
                 }
             }
             Stop::Add => self.show_series(None, cx),
-            Stop::Back => self.back_series(),
+            Stop::Back => self.leave_series(),
             Stop::More => self.series_menu_key(window),
             Stop::Field(field) => self.input_focus = Some(field.to_owned()),
             Stop::Control(_) => {} // Kit activates the focused editor control on key release.
@@ -2145,7 +2176,7 @@ impl Workspace {
                     && self.ledger.tab == Tab::Schedules
                     && self.ledger.editor.page().is_some() =>
             {
-                self.back_series()
+                self.leave_series()
             }
             _ if shift => return false,
             "down" | "up" => self.ledger_step(key == "up"),
@@ -2162,8 +2193,7 @@ impl Workspace {
     }
 
     /// An app key that the Ledger takes: its own key, the child keys, and
-    /// the list keys while it has the keys. Ctrl+Shift+Right from the
-    /// Skipper's pane goes into the panel. False: the key keeps its meaning.
+    /// the list keys while it has the keys. False: the key keeps its meaning.
     pub fn ledger_app_key(
         &mut self,
         key: &str,
@@ -2186,8 +2216,6 @@ impl Workspace {
         }
         if self.keys == Keys::Ledger && self.ledger.tab.work() {
             match key {
-                "left" => self.ledger_leave(),
-                "right" => {}
                 "down" | "up" | "enter" => {
                     self.ledger.stop = None;
                     let _ = self.work_key(key, false, cx);
@@ -2200,36 +2228,16 @@ impl Workspace {
             match key {
                 "down" | "up" => self.ledger_step(key == "up"),
                 "m" if self.ledger.tab == Tab::Schedules => self.series_menu_key(window),
-                "left" => self.ledger_leave(),
                 // Ctrl+Shift+Enter opens the lit row, as Enter does. No pane to maximize from here.
                 "enter" => self.ledger_open_lit(cx),
-                "right" => {}
                 _ => return false,
             }
             return true;
         }
         // Close pane in the split's child closes the split.
-        if key == "w"
+        key == "w"
             && !self.peek_on()
-            && let Some(active) = self.active.clone()
-            && self.ledger_close_pane(&active)
-        {
-            return true;
-        }
-        if key != "right" {
-            return false;
-        }
-        // From a project or fleet row, the key keeps its list meaning.
-        let on_head = self.keys == Keys::Tree
-            && self
-                .current
-                .as_deref()
-                .is_some_and(|c| c.starts_with("project:") || c.starts_with("fleet:"));
-        if on_head {
-            return false;
-        }
-        self.ledger_enter();
-        true
+            && self.active.clone().is_some_and(|active| self.ledger_close_pane(&active))
     }
 
     /// Every schedule of the Host, whatever pane has the focus, grouped by

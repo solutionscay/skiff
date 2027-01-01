@@ -443,8 +443,8 @@ impl Workspace {
             ),
             cmd(
                 "View",
-                "ledger.tabSchedules",
-                "Schedules",
+                "gpui.cmdBoardSchedules",
+                "Schedules in mission control",
                 None,
                 Act::Schedules,
                 true,
@@ -517,6 +517,22 @@ impl Workspace {
                 Some("project-files"),
                 Act::Key("h"),
                 self.ledger_shown() && self.tab_ok(crate::ledger::Tab::Files),
+            ),
+            cmd(
+                "View",
+                "gpui.cmdTasks",
+                "Tasks",
+                Some("ledger-tasks"),
+                Act::Key("ledger-tasks"),
+                self.ledger_shown() && self.tab_ok(crate::ledger::Tab::Tasks),
+            ),
+            cmd(
+                "View",
+                "gpui.cmdSchedules",
+                "Schedules",
+                Some("ledger-schedules"),
+                Act::Key("ledger-schedules"),
+                self.ledger_shown() && self.tab_ok(crate::ledger::Tab::Schedules),
             ),
             cmd(
                 "View",

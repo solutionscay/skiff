@@ -10,7 +10,7 @@ use crate::settings::Tab;
 
 /// The actions this client has, each with its default key as `[keys]` spells
 /// it, and its key after Ctrl+Shift as the menus name it.
-const ACTIONS: [(&str, &str, Option<&str>); 52] = [
+const ACTIONS: [(&str, &str, Option<&str>); 54] = [
     ("palette", "ctrl+shift+p", Some("p")),
     ("new-session", "ctrl+shift+t", Some("t")),
     ("new-worktree", "ctrl+shift+n", Some("n")),
@@ -66,6 +66,8 @@ const ACTIONS: [(&str, &str, Option<&str>); 52] = [
     ("project-color", "ctrl+shift+i", Some("i")),
     ("project-changes", "ctrl+shift+g", Some("g")),
     ("project-files", "ctrl+shift+h", Some("h")),
+    ("ledger-tasks", "ctrl+shift+alt+g", None),
+    ("ledger-schedules", "ctrl+shift+alt+h", None),
     ("region-next", "f6", None),
     ("region-prev", "shift+f6", None),
     ("session-next", "ctrl+shift+down", Some("down")),

@@ -439,12 +439,15 @@ impl Workspace {
         } else if key == "menu" && plain
             || key == "f10" && m.shift && !m.control && (!cfg!(target_os = "macos") || plain)
         {
-            // The Menu key and Shift+F10: the menu of the highlighted row.
-            self.row_menu_key();
+            // The Menu key and Shift+F10: the menu of the highlighted row,
+            // or of the schedule in the Ledger's Schedules view.
+            if !self.schedules_menu_key(window) {
+                self.row_menu_key();
+            }
         } else if let Some((step, app)) = crate::keys::font_key(e) {
             self.font_key(step, app, cx);
         } else if key == "f6" && !m.control && !m.alt && !m.platform {
-            self.cycle_region();
+            self.region_cycle(m.shift);
         } else if (!cfg!(target_os = "macos") && m.control || shortcut) && !m.alt && key == "<" {
             // Ctrl+Shift+comma, when Shift changes the key's character.
             self.open_settings(cx);
@@ -471,6 +474,9 @@ impl Workspace {
                 (true, "l") => self.app_key("ledger", window, cx),
                 // File › Files…
                 (true, "f") => self.app_key("images", window, cx),
+                // The Ledger's Tasks and Schedules views.
+                (true, "g") => self.app_key("ledger-tasks", window, cx),
+                (true, "h") => self.app_key("ledger-schedules", window, cx),
                 // Maximize shows one pane: the pane keys do nothing.
                 (true, "left" | "right" | "up" | "down") if self.maximized.is_some() => {}
                 (true, "left" | "right" | "up" | "down") => self.focus_beside(&key, window),
@@ -621,14 +627,14 @@ impl Workspace {
                 .is_some_and(|id| self.active.as_deref() == Some(id))
     }
 
-    fn navigation_index(&self, key: &str) -> Option<usize> {
+    pub(crate) fn navigation_index(&self, key: &str) -> Option<usize> {
         self.hosts
             .navigation
             .iter()
             .position(|(route, row)| *route == self.hosts.generation && row == key)
     }
 
-    fn list_index(&self) -> Option<usize> {
+    pub(crate) fn list_index(&self) -> Option<usize> {
         self.current.as_deref().and_then(|row| self.navigation_index(row))
             .or_else(|| self.focused_skipper_index())
     }
@@ -647,42 +653,12 @@ impl Workspace {
             })
     }
 
-    fn reveal_skipper(&self, index: usize) {
+    pub(crate) fn reveal_skipper(&self, index: usize) {
         if let Some(&i) = self.hosts.skippers.navigation.get(index) {
             self.tree_selection.reveal.set(false);
             self.hosts.skippers.scroll.scroll_to_item(i);
         } else {
             self.tree_selection.reveal.set(true);
-        }
-    }
-
-    /// F6 and Shift+F6: the tree's current row, then the terminal.
-    fn cycle_region(&mut self) {
-        if self.modes_on() {
-            return;
-        }
-        if self.keys == Keys::Tree {
-            // A preview covers the panes: it takes the keys, not a pane.
-            if self.peek_on() {
-                self.keys = Keys::Peek;
-            } else if let Some(id) = self.current_skipper_group().map(str::to_owned) {
-                self.land_skipper_group(&id, true);
-            } else if self.active_index().is_some() {
-                self.resume_session_row();
-                self.keys = Keys::Terminal;
-            }
-        } else {
-            if self.skippers_view
-                && let Some(i) = self.list_index()
-            {
-                self.current = Some(self.hosts.navigation[i].1.clone());
-                self.reveal_skipper(i);
-            } else if self.current.is_none() {
-                self.current = self.rows.borrow().first().cloned();
-            }
-            if self.current.is_some() {
-                self.keys = Keys::Tree;
-            }
         }
     }
 
@@ -915,14 +891,9 @@ impl Workspace {
         {
             return cx.notify();
         }
-        // From a group head, List Back returns to its pane. From the
-        // pane the same action still enters Tasks or Schedules.
-        if key == "right"
-            && self.keys == Keys::Tree
-            && !self.modes_on()
-            && let Some(id) = self.current_skipper_group().map(str::to_owned)
-        {
-            self.land_skipper_group(&id, true);
+        // Ctrl+Shift+Left and Right: one region, list, panes, Ledger.
+        if matches!(key, "left" | "right") {
+            self.region_move(key == "right");
             return cx.notify();
         }
         if self.ledger_app_key(key, window, cx) {
@@ -938,7 +909,7 @@ impl Workspace {
                     self.step_pane(key == "up");
                     return cx.notify();
                 }
-                "left" | "right" | "home" => return,
+                "home" => return,
                 "d" | "s" if self.maximized.is_some() => return,
                 "t" | "o" => self.leave_modes(),
                 _ => {}
@@ -1035,6 +1006,8 @@ impl Workspace {
             // The Changes and Files views of the panel open and take the keys.
             "g" => self.open_work(crate::ledger::Tab::Changes, cx),
             "h" => self.open_work(crate::ledger::Tab::Files, cx),
+            "ledger-tasks" => self.open_work(crate::ledger::Tab::Tasks, cx),
+            "ledger-schedules" => self.open_work(crate::ledger::Tab::Schedules, cx),
             // The highlighted file or folder: its place in the file manager, and its path.
             "z" | "y" if self.work_row_path().is_some() => {
                 if let Some((path, file)) = self.work_row_path() {
@@ -1074,8 +1047,6 @@ impl Workspace {
             "," | "<" => self.open_settings(cx),
             "q" => cx.quit(),
             "up" | "down" => self.step_list(key == "up"),
-            "left" => self.to_project(),
-            "right" => self.from_project(),
             "home" => self.to_main_worktree(),
             _ => return,
         }
@@ -1253,52 +1224,6 @@ impl Workspace {
             if self.skippers_view {
                 self.reveal_skipper(next);
             }
-        }
-    }
-
-    /// Ctrl+Shift+Left: the keys go to the current project's row. The panes stay.
-    fn to_project(&mut self) {
-        if self.skippers_view {
-            if self.keys == Keys::Tree
-                && self
-                    .current
-                    .as_deref()
-                    .is_none_or(|row| !row.starts_with("session:"))
-            {
-                return;
-            }
-            // The Skippers list has group heads in place of project rows.
-            if let Some(group) = self
-                .active_skipper_owner()
-                .and_then(|id| self.skipper_member_group(id))
-            {
-                let head = format!("{SKIPPER_GROUP}{}", group.id);
-                if let Some(i) = self.navigation_index(&head) {
-                    self.land_on(&head);
-                    self.reveal_skipper(i);
-                }
-            }
-            return;
-        }
-        // The Skiff agent has no project: its row stays the current one.
-        let Some(pi) = self.current_project() else {
-            return;
-        };
-        let key = format!("project:{}", self.projects[pi].name);
-        self.land_on(&key);
-    }
-
-    /// Ctrl+Shift+Right: from a project row back to the session on screen.
-    fn from_project(&mut self) {
-        let on_project = self
-            .current
-            .as_deref()
-            .is_some_and(|c| c.starts_with("project:"));
-        if self.keys != Keys::Tree || !on_project {
-            return;
-        }
-        if let Some(id) = self.active.clone() {
-            self.land_on(&format!("session:{id}"));
         }
     }
 

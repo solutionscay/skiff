@@ -5,7 +5,10 @@ use super::{
     Item, Line, Mark, Tab,
     model::{St, Target},
 };
-use crate::{Keys, Workspace};
+use crate::{
+    Keys, Workspace,
+    ui::{Act, Confirm},
+};
 use gpui::{Context, ScrollHandle, Window, point, px};
 use skiff_client::ledger::Row;
 
@@ -72,6 +75,48 @@ impl Workspace {
             self.ledger.scroll = scroll;
         }
         self.keys = Keys::Ledger;
+    }
+
+    /// Esc and Back on a schedule's page. The changed fields of a saved
+    /// schedule ask first.
+    pub(crate) fn leave_series(&mut self) {
+        if !self.mission.open && self.schedule_edited() {
+            let name = self
+                .ledger
+                .editor
+                .page()
+                .flatten()
+                .and_then(|uid| self.ledger.editor.list.iter().find(|s| s.schedule.uid == uid))
+                .map(|s| s.schedule.name.clone())
+                .unwrap_or_default();
+            self.confirm = Some(Confirm {
+                title: i18n::arg("gpui.dropEditsTitle", "name", &name),
+                body: i18n::tr("gpui.dropEditsBody").to_owned(),
+                action: i18n::tr("gpui.dropEdits").to_owned(),
+                act: Act::DropScheduleEdits,
+            });
+            return;
+        }
+        self.back_series();
+    }
+
+    /// Esc in a field of the page: the keys stay on the field's stop.
+    pub(crate) fn series_field_left(&mut self, name: &str) {
+        self.keys = Keys::Ledger;
+        self.ledger.stop = self
+            .ledger_stops()
+            .into_iter()
+            .find(|s| matches!(s, super::Stop::Field(id) if *id == name));
+    }
+
+    /// The Menu key and Shift+F10 while the Schedules view has the keys.
+    /// False: another view, or the keys are elsewhere.
+    pub(crate) fn schedules_menu_key(&mut self, window: &Window) -> bool {
+        if self.keys != Keys::Ledger || self.ledger.tab != Tab::Schedules {
+            return false;
+        }
+        self.series_menu_key(window);
+        true
     }
 
     pub(super) fn series_menu_key(&mut self, window: &Window) {

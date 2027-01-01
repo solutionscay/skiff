@@ -170,8 +170,8 @@ impl Workspace {
     fn ledger_tab_el(&self, tab: Tab, at: usize, of: usize, cx: &Context<Self>) -> AnyElement {
         let t = self.tokens;
         let (id, icon, key) = match tab {
-            Tab::Tasks => ("lg-tab-tasks", "tab-tasks", None),
-            Tab::Schedules => ("lg-tab-schedules", "tab-schedules", None),
+            Tab::Tasks => ("lg-tab-tasks", "tab-tasks", Some("ledger-tasks")),
+            Tab::Schedules => ("lg-tab-schedules", "tab-schedules", Some("ledger-schedules")),
             Tab::Changes => ("lg-tab-changes", "changes", Some("project-changes")),
             Tab::Files => ("lg-tab-files", "files", Some("project-files")),
         };
@@ -331,6 +331,9 @@ impl Workspace {
                 .text_color(rgb(t.text_2))
                 .bg(t.btn_fill())
                 .hover(|s| s.bg(rgba_of(t.text, 0.14)))
+                .when(self.kbd && self.stop_on(Stop::Scope), |d| {
+                    d.border_1().border_color(rgb(t.text_3))
+                })
                 .child(
                     div()
                         .min_w_0()
@@ -366,6 +369,9 @@ impl Workspace {
                 .text_size(px(13.))
                 .text_color(rgb(t.waiting_text))
                 .hover(|s| s.underline())
+                .when(self.kbd && self.stop_on(Stop::Need), |d| {
+                    d.rounded(px(theme::SMALL_RADIUS)).border_1().border_color(rgb(t.text_3))
+                })
                 .when(schedules, |d| {
                     d.child(div().size(px(6.)).flex_none().rounded_full().bg(rgb(t.waiting)))
                 })

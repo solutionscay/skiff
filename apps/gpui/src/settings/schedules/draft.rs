@@ -145,6 +145,28 @@ impl Workspace {
         Ok(args)
     }
 
+    /// The fields of a saved schedule differ from the schedule.
+    pub(crate) fn schedule_edited(&self) -> bool {
+        let st = &self.ledger.editor;
+        let Some(f) = st.form.as_ref().filter(|f| f.editing) else {
+            return false;
+        };
+        let Some(s) = f
+            .uid
+            .as_deref()
+            .and_then(|uid| st.list.iter().find(|s| s.schedule.uid == uid))
+        else {
+            return false;
+        };
+        if f.text_typed {
+            return true;
+        }
+        match self.schedule_args(f) {
+            Ok(args) => args.len() > 2,
+            Err(e) => self.schedule_args(&Form::saved(s)).err() != Some(e),
+        }
+    }
+
     pub(super) fn save_schedule(&mut self, cx: &mut Context<Self>) {
         let st = &self.ledger.editor;
         let Some(f) = st.form.as_ref() else { return };

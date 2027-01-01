@@ -413,6 +413,116 @@ fn gpui_message(key: &str) -> Option<&'static str> {
             "Mostrar Archivos del worktree del panel seleccionado",
             "显示所选窗格的 worktree 的文件",
         ),
+        "gpui.keyTasks" => local(
+            "Show Tasks in the Ledger",
+            "Mostrar Tareas en el Ledger",
+            "在 Ledger 中显示任务",
+        ),
+        "gpui.keySchedules" => local(
+            "Show Schedules in the Ledger",
+            "Mostrar Programaciones en el Ledger",
+            "在 Ledger 中显示计划",
+        ),
+        "gpui.keyRegionLeft" => local(
+            "One region to the left: Ledger, panes, list. In the list, to the project row or the Skipper group. In Settings, to the section tabs. In mission control, the nearest card to the left",
+            "Una región a la izquierda: Ledger, paneles, lista. En la lista, a la fila del proyecto o al grupo de Skippers. En Ajustes, a las pestañas de sección. En el control de misión, la tarjeta más cercana a la izquierda",
+            "向左移动一个区域：Ledger、窗格、列表。在列表中，移到项目行或 Skipper 组。在设置中，移到分区标签。在任务控制中，移到左侧最近的卡片",
+        ),
+        "gpui.keyRegionRight" => local(
+            "One region to the right: list, panes, Ledger. In the Ledger, the current row. In Settings, into the section. In mission control, the nearest card to the right",
+            "Una región a la derecha: lista, paneles, Ledger. En el Ledger, la fila actual. En Ajustes, dentro de la sección. En el control de misión, la tarjeta más cercana a la derecha",
+            "向右移动一个区域：列表、窗格、Ledger。在 Ledger 中，移到当前行。在设置中，进入分区。在任务控制中，移到右侧最近的卡片",
+        ),
+        "gpui.keyRegionNext" => local(
+            "Next region: list, panes, Ledger",
+            "Región siguiente: lista, paneles, Ledger",
+            "下一个区域：列表、窗格、Ledger",
+        ),
+        "gpui.keyRegionPrev" => local(
+            "Previous region",
+            "Región anterior",
+            "上一个区域",
+        ),
+        "gpui.cmdTasks" => local(
+            "Tasks",
+            "Tareas",
+            "任务",
+        ),
+        "gpui.cmdSchedules" => local(
+            "Schedules",
+            "Programaciones",
+            "计划",
+        ),
+        "gpui.cmdBoardSchedules" => local(
+            "Schedules in mission control",
+            "Programaciones en el control de misión",
+            "任务控制中的计划",
+        ),
+        "gpui.ledgerRail" => local(
+            "Highlight a view. Enter or Space shows it",
+            "Resaltar una vista. Intro o Espacio la muestra",
+            "高亮一个视图。Enter 或空格键显示它",
+        ),
+        "gpui.ledgerHead" => local(
+            "Rail, head buttons and fields, current row",
+            "Carril, botones y campos de la cabecera, fila actual",
+            "侧栏、标题按钮和字段、当前行",
+        ),
+        "gpui.ledgerWork" => local(
+            "Preview the previous or next row, or the first or last",
+            "Vista previa de la fila anterior o siguiente, o de la primera o la última",
+            "预览上一行或下一行，或第一行或最后一行",
+        ),
+        "gpui.ledgerFold" => local(
+            "Open or close the folder",
+            "Abrir o cerrar la carpeta",
+            "打开或关闭文件夹",
+        ),
+        "gpui.ledgerWorktree" => local(
+            "Open the worktree picker",
+            "Abrir el selector de worktree",
+            "打开 worktree 选择器",
+        ),
+        "gpui.ledgerLeaveField" => local(
+            "Close the list, then leave the field",
+            "Cerrar la lista y después salir del campo",
+            "关闭列表，然后离开字段",
+        ),
+        "gpui.schedulesWatch" => local(
+            "Open the schedule",
+            "Abrir la programación",
+            "打开计划",
+        ),
+        "gpui.schedulesRun" => local(
+            "Go to the run's task or result",
+            "Ir a la tarea o al resultado de la ejecución",
+            "转到该次运行的任务或结果",
+        ),
+        "gpui.schedulesBack" => local(
+            "Back: from the fields to the schedule, from the schedule to the list",
+            "Atrás: de los campos a la programación, de la programación a la lista",
+            "返回：从字段回到计划，从计划回到列表",
+        ),
+        "gpui.dropEditsTitle" => local(
+            "Drop the changes to {name}?",
+            "¿Descartar los cambios de {name}?",
+            "放弃对 {name} 的更改？",
+        ),
+        "gpui.dropEditsBody" => local(
+            "The schedule keeps its saved values.",
+            "La programación conserva sus valores guardados.",
+            "计划保留已保存的值。",
+        ),
+        "gpui.dropEdits" => local(
+            "Drop changes",
+            "Descartar cambios",
+            "放弃更改",
+        ),
+        "gpui.ledgerBack" => local(
+            "Close the preview, then back to the pane",
+            "Cerrar la vista previa y volver al panel",
+            "关闭预览，然后回到窗格",
+        ),
         "gpui.keyLedger" => local(
             "Fold or open the Ledger panel at the right of the panes. Maximize hides it. In mission control, fold or open the panel under the canvas",
             "Plegar o abrir el panel Ledger a la derecha de los paneles. Maximizar lo oculta. En el control de misión, pliega o abre el panel bajo el lienzo",

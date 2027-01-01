@@ -374,9 +374,10 @@ impl Workspace {
             if self.mission.open {
                 self.dismiss_schedule_sheet(cx);
             } else {
+                // The field keeps its place in the Tab order. Esc again leaves the page.
                 let text = self.input_text(key).to_owned();
                 self.commit_schedules(key, &text, cx);
-                self.back_series();
+                self.series_field_left(key);
             }
         } else if let Some(tab) = Tab::of_key(key) {
             self.open_tab(tab, true, cx);
