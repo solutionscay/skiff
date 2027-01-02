@@ -1616,7 +1616,7 @@ impl Workspace {
         let Some(p) = self.projects.iter().find(|p| p.name == project) else {
             return;
         };
-        let start = p.color.as_deref().and_then(hex_of).unwrap_or(DEFAULT_COLOR);
+        let start = crate::theme::project_color(&p.name, p.color.as_deref());
         self.ctx = None;
         self.input_put(HEX, &format!("#{start:06x}"));
         self.color = Some(ColorPick {

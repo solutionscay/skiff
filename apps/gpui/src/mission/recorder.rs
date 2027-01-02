@@ -100,11 +100,11 @@ fn times_text(start: f64, end: Option<f64>, now: f64) -> [String; 2] {
 
 /// Where row `i` of a lane's `n` rows of blocks stands: its top from the
 /// lane's top, and its height. A Skipper lane keeps its foot for its turns.
-fn row_at(worker: bool, lane_h: f32, n: usize, i: usize) -> (f32, f32) {
+fn row_at(u: f32, worker: bool, lane_h: f32, n: usize, i: usize) -> (f32, f32) {
     let n = n.max(1);
-    let pad = if worker { 1. } else { 2. };
-    let top = if worker { 0. } else { 3. };
-    let each = (lane_h - if worker { 0. } else { top + FOOT_ROOM }) / n as f32;
+    let pad = if worker { u } else { 2. * u };
+    let top = if worker { 0. } else { 3. * u };
+    let each = (lane_h - if worker { 0. } else { top + FOOT_ROOM * u }) / n as f32;
     (
         (top + i.min(n - 1) as f32 * each + pad).round(),
         (each - 2. * pad).round(),
@@ -112,9 +112,9 @@ fn row_at(worker: bool, lane_h: f32, n: usize, i: usize) -> (f32, f32) {
 }
 
 /// A lane's height: a worker's rows, or a head with a row of blocks and 24px for each more.
-fn lane_height(kind: LaneKind, rows: usize) -> f32 {
+fn lane_height(u: f32, kind: LaneKind, rows: usize) -> f32 {
     let rows = rows.max(1) as f32;
-    match kind {
+    u * match kind {
         LaneKind::Worker => LANE_H * rows,
         LaneKind::Admiral | LaneKind::Fleet => 56. + 24. * (rows - 1.),
         _ => LANE_HEAD + 24. * (rows - 1.),
@@ -1186,8 +1186,8 @@ fn bar_of(r: &Run, start: f64, end: f64, now: f64, tw: f32, least: f32) -> Optio
 
 /// A wait's words: how long it took, and what it asked where there is
 /// room. `width`: the wait's width. `tall`: what it asked has its own line.
-fn wait_words(s: &Seg, width: f32, tall: bool, ui_w: &dyn Fn(&str) -> f32) -> Option<gpui::Div> {
-    let room = width - 2. * PAD;
+fn wait_words(u: f32, s: &Seg, width: f32, tall: bool, ui_w: &dyn Fn(&str) -> f32) -> Option<gpui::Div> {
+    let room = width - 2. * PAD * u;
     if room <= 0. {
         return None;
     }
@@ -1199,30 +1199,30 @@ fn wait_words(s: &Seg, width: f32, tall: bool, ui_w: &dyn Fn(&str) -> f32) -> Op
     let what = s.wait_what();
     let ww = ui_w(&what);
     let ask = if tall {
-        room >= NAME_LEAST || ww <= room
+        room >= NAME_LEAST * u || ww <= room
     } else {
-        room - tw - GAP >= ww.min(NAME_LEAST)
+        room - tw - GAP * u >= ww.min(NAME_LEAST * u)
     };
     Some(
         div()
             .absolute()
-            .left(px(PAD))
+            .left(px(PAD * u))
             .top_0()
-            .bottom(px(2.))
+            .bottom(px(2. * u))
             .max_w(px(room))
             .flex()
             .flex_col()
             .justify_center()
             .overflow_hidden()
             .whitespace_nowrap()
-            .text_size(px(13.))
+            .text_size(px(13. * u))
             .font_weight(FontWeight::MEDIUM)
-            .line_height(px(17.))
+            .line_height(px(17. * u))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(GAP))
+                    .gap(px(GAP * u))
                     .min_w_0()
                     .child(div().flex_none().child(time))
                     .when(ask && !tall, |d| {
@@ -1739,12 +1739,13 @@ impl Workspace {
             let rows = self.recorder_rows();
             let all = self.build_lanes(&rows);
             let rec = &self.mission.rec;
-            let slack = 6. * (rec.win.len + pad(rec.win.len))
+            let u = self.recorder_scale();
+            let slack = 6. * f64::from(u) * (rec.win.len + pad(rec.win.len))
                 / f64::from(f32::from(rec.time.get().size.width)).max(1.);
             let marks = self.recorder_marks(&all, rows, slack);
             let rec = &mut self.mission.rec;
             rec.marks = marks;
-            rec.update_lanes(all, now);
+            rec.update_lanes(all, now, u);
         }
         let rec = &self.mission.rec;
         let place = |lane: &str| rec.lanes.iter().position(|l| l.key == lane).unwrap_or(0);
@@ -1865,10 +1866,14 @@ impl Workspace {
         true
     }
 
+    fn recorder_scale(&self) -> f32 {
+        self.font_px / crate::screen::FONT_SIZE
+    }
+
     /// A Host block's head, framed as Crew frames a Host: its icon and
     /// name, then how many of its sessions wait or its connection's state,
     /// and how many of its lanes hide as quiet.
-    pub(super) fn recorder_host_head(&self, b: &Block, hidden: usize, now_x: Option<f32>) -> AnyElement {
+    pub(super) fn recorder_host_head(&self, b: &Block, hidden: usize, now_x: Option<f32>, u: f32) -> AnyElement {
         let t = self.tokens;
         let status = if b.up {
             (b.waits > 0).then(|| (i18n::tn("mission.wait", b.waits as usize, &[]), t.waiting_text))
@@ -1878,18 +1883,18 @@ impl Workspace {
         let note = |text: String, ink: u32| {
             div()
                 .flex_none()
-                .text_size(px(14.))
+                .text_size(px(14. * u))
                 .font_weight(FontWeight::NORMAL)
                 .text_color(rgb(ink))
                 .child(text)
         };
         div()
-            .h(px(40.))
+            .h(px(40. * u))
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(10.))
-            .px(px(16.))
+            .gap(px(10. * u))
+            .px(px(16. * u))
             // The head of a Crew Host frame: `--bg-raised`.
             .bg(rgb(t.bg_raised))
             // A strong rule above it, a rule under it.
@@ -1907,14 +1912,14 @@ impl Workspace {
                     .bg(rgb(t.rule_strong)),
             )
             .text_color(rgb(t.text))
-            .text_size(px(15.))
+            .text_size(px(15. * u))
             .font_weight(FontWeight::SEMIBOLD)
             .whitespace_nowrap()
             .when(!b.up, |d| d.opacity(0.45))
             .child(
                 svg()
                     .path(icons::path(if b.host.is_some() { "host-remote" } else { "host" }))
-                    .size(px(20.))
+                    .size(px(20. * u))
                     .flex_none()
                     .text_color(rgb(t.text)),
             )
@@ -1937,14 +1942,12 @@ impl Workspace {
 
     /// In a Host's context: its lanes for the board's window, one element
     /// for each lane, in order.
-    fn recorder_lanes(&self, window: &Window, cx: &Context<Self>) -> Vec<AnyElement> {
+    fn recorder_lanes(&self, u: f32, narrow: bool, name_w: f32, window: &Window, cx: &Context<Self>) -> Vec<AnyElement> {
         let t = self.tokens;
         let rec = &self.mission.rec;
         let host = self.hosts.shown.clone().unwrap_or_default();
         let now = now_ms() as f64;
         let (start, end) = rec.win.range(now);
-        let narrow = f32::from(window.viewport_size().width) < 600.;
-        let name_w = if narrow { 72. } else { NAME_W };
         let b = rec.time.get();
         let tw = if b.size.width > px(0.) {
             f32::from(b.size.width)
@@ -1953,7 +1956,7 @@ impl Workspace {
         };
         let k = f64::from(tw) / (end - start).max(1.);
         let x = |ms: f64| ((ms - start) * k) as f32;
-        let least = min_bar(end - start);
+        let least = min_bar(end - start) * u;
         // `--sel`: the item with the text at 12%, 10% on a light theme.
         let sel = mix(t.item, t.text, if t.light { 0.1 } else { 0.12 });
         let indices: HashMap<&str, usize> = rec
@@ -1962,13 +1965,13 @@ impl Workspace {
             .enumerate()
             .map(|(i, l)| (l.key.as_str(), i))
             .collect();
-        let ui_w = |text: &str| text_w(window, text, 13., FontWeight::MEDIUM, false).ceil() + 1.;
+        let ui_w = |text: &str| text_w(window, text, 13. * u, FontWeight::MEDIUM, false).ceil() + 1.;
         // Each lane's rows of blocks, its height and its top among this Host's lanes.
         let mut dims: Vec<(usize, f32, f32)> = Vec::new();
         let mut top = 0.;
         for l in &rec.lanes {
             let rows = rec.rows(l, start, end, now);
-            let h = lane_height(l.kind, rows);
+            let h = lane_height(u, l.kind, rows);
             dims.push((rows, h, top));
             top += h;
         }
@@ -1995,11 +1998,11 @@ impl Workspace {
             if a == b || at < 0. || at > tw {
                 continue;
             }
-            let to = row_at(rec.lanes[b].kind == LaneKind::Worker, dims[b].1, dims[b].0, m.row);
+            let to = row_at(u, rec.lanes[b].kind == LaneKind::Worker, dims[b].1, dims[b].0, m.row);
             let (y0, y1) = if a < b {
-                (dims[a].2 + dims[a].1 - 4., dims[b].2 + to.0)
+                (dims[a].2 + dims[a].1 - 4. * u, dims[b].2 + to.0)
             } else {
-                (dims[b].2 + to.0 + to.1, dims[a].2 + dims[a].1 - 9.)
+                (dims[b].2 + to.0 + to.1, dims[a].2 + dims[a].1 - 9. * u)
             };
             ticks.push(Tick {
                 x: at,
@@ -2013,7 +2016,7 @@ impl Workspace {
         let mut sends: Vec<Tick> = Vec::new();
         for tick in ticks {
             match sends.last_mut() {
-                Some(cur) if cur.from == tick.from && tick.x - cur.x < 6. => {
+                Some(cur) if cur.from == tick.from && tick.x - cur.x < 6. * u => {
                     cur.x = tick.x;
                     cur.y0 = cur.y0.min(tick.y0);
                     cur.y1 = cur.y1.max(tick.y1);
@@ -2050,9 +2053,9 @@ impl Workspace {
                 .h_full()
                 .flex()
                 .items_center()
-                .gap(px(if worker { 8. } else { 12. }))
-                .pl(px(if worker && !narrow { 64. } else { 12. }))
-                .pr(px(16.))
+                .gap(px((if worker { 8. } else { 12. }) * u))
+                .pl(px((if worker && !narrow { 64. } else { 12. }) * u))
+                .pr(px(16. * u))
                 .border_r_1()
                 .border_color(rgb(t.rule))
                 .overflow_hidden()
@@ -2068,28 +2071,28 @@ impl Workspace {
                     LaneKind::Worker => Some(
                         svg()
                             .path(icons::path(l.icon))
-                            .size(px(13.))
+                            .size(px(13. * u))
                             .flex_none()
                             .text_color(rgb(icons::agent_color(l.icon)))
                             .into_any_element(),
                     ),
                     // A face with no running Skipper, or a done one, does not move.
                     LaneKind::Admiral if l.face => {
-                        Some(self.face_as(None, 40., Life::of_session(live.map(|s| s.state))))
+                        Some(self.face_as(None, 40. * u, Life::of_session(live.map(|s| s.state))))
                     }
                     LaneKind::Fleet if l.face => Some(self.face_as(
                         l.scope.as_deref(),
-                        40.,
+                        40. * u,
                         Life::of_session(live.map(|s| s.state)),
                     )),
                     // The project faces are 36px: they stand in the 40px of the others.
                     LaneKind::Project if l.face => Some(
                         div()
                             .flex_none()
-                            .mx(px(2.))
+                            .mx(px(2. * u))
                             .child(self.face_as(
                                 l.scope.as_deref(),
-                                36.,
+                                36. * u,
                                 Life::of_session(live.map(|s| s.state)),
                             ))
                             .into_any_element(),
@@ -2106,7 +2109,8 @@ impl Workspace {
                                 div()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(if worker { 13. } else { 15. }))
+                                    .text_size(px((if worker { 13. } else { 15. }) * u))
+                                    .line_height(px(20. * u))
                                     .font_weight(if worker {
                                         FontWeight::NORMAL
                                     } else {
@@ -2127,8 +2131,8 @@ impl Workspace {
                                     .flex()
                                     .overflow_hidden()
                                     .whitespace_nowrap()
-                                    .text_size(px(13.))
-                                    .line_height(px(17.))
+                                    .text_size(px(13. * u))
+                                    .line_height(px(17. * u))
                                     .text_color(rgb(t.text_3));
                                 for (i, (mark, text)) in sum_words.iter().enumerate() {
                                     if i > 0 {
@@ -2162,8 +2166,8 @@ impl Workspace {
                 .min_w_0()
                 .h_full()
                 .overflow_hidden();
-            let foot = if worker { 3. } else { 5. };
-            let turn = if worker { 6. } else { 3. };
+            let foot = if worker { 3. } else { 5. } * u;
+            let turn = if worker { 6. } else { 3. } * u;
             let mut jobs: Vec<Paint> = Vec::new();
             for tick in &sends {
                 let (y0, y1) = (tick.y0.max(lane_top), tick.y1.min(lane_top + h));
@@ -2189,9 +2193,9 @@ impl Workspace {
                     jobs.push(Paint {
                         ink: Ink::Dots,
                         x: bx1,
-                        y: 4.,
+                        y: 4. * u,
                         w: 1.,
-                        h: h - 8.,
+                        h: h - 8. * u,
                         color: t.text_3,
                     });
                 }
@@ -2222,10 +2226,10 @@ impl Workspace {
             // A Skipper's wait belongs to none of the hand-offs above it: with hand-offs on the lane it is a low mark, as its turns are.
             let low = !worker && tasked;
             let spans: Vec<(f32, f32)> = blocks.iter().map(|b| (b.x0, b.x1)).collect();
-            let tick_w = if worker { 2. } else { 3. };
+            let tick_w = if worker { 2. } else { 3. } * u;
             let working_now = live.is_some_and(|s| s.state == SessionState::Working);
             let last = segs.len().saturating_sub(1);
-            let lane_row = row_at(worker, h, rows, 0);
+            let lane_row = row_at(u, worker, h, rows, 0);
             let wait_ground = mix(t.item, t.waiting, 0.34);
             // The waits and the tooltips, over the painted marks.
             let mut over: Vec<AnyElement> = Vec::new();
@@ -2309,14 +2313,14 @@ impl Workspace {
                                 .id(("rec-mark", id))
                                 .absolute()
                                 .left(px(a))
-                                .top(px(2.))
-                                .bottom(px(2.))
+                                .top(px(2. * u))
+                                .bottom(px(2. * u))
                                 .w(px(w))
                                 .bg(rgb(wait_ground))
                                 .overflow_hidden()
                                 .text_color(rgb(t.waiting_text))
-                                .child(div().absolute().left_0().bottom_0().w_full().h(px(3.)).bg(rgb(t.waiting)))
-                                .children(wait_words(sg, w, lane_row.1 >= TWO_LINES, &ui_w));
+                                .child(div().absolute().left_0().bottom_0().w_full().h(px(3. * u)).bg(rgb(t.waiting)))
+                                .children(wait_words(u, sg, w, lane_row.1 >= TWO_LINES * u, &ui_w));
                             over.push(self.tip(part, sg.wait_title()).into_any_element());
                         }
                     }
@@ -2326,8 +2330,8 @@ impl Workspace {
             for blk in &blocks {
                 let m = blk.m;
                 let (x0, width) = (blk.x0, blk.width);
-                let (row_top, row_h) = row_at(worker, h, rows, m.row);
-                let tall = row_h >= TWO_LINES;
+                let (row_top, row_h) = row_at(u, worker, h, rows, m.row);
+                let tall = row_h >= TWO_LINES * u;
                 // A task is one filled block: its ground says how it stands.
                 // A hand-off is quieter. Not sent: no ground, a dashed edge.
                 let (ink, foot_ink) = match m.tone {
@@ -2401,8 +2405,8 @@ impl Workspace {
                         };
                         match sg.state {
                             St::Waiting => waits.push((a, c, sg.clone())),
-                            St::Working if sg.stalled() => foots.push(part(Ink::Hatch, 3., foot_ink)),
-                            St::Working => foots.push(part(Ink::Fill, 3., foot_ink)),
+                            St::Working if sg.stalled() => foots.push(part(Ink::Hatch, 3. * u, foot_ink)),
+                            St::Working => foots.push(part(Ink::Fill, 3. * u, foot_ink)),
                             St::Shell => foots.push(part(Ink::Dash, 1., t.text_3)),
                             St::Idle => {}
                         }
@@ -2420,8 +2424,8 @@ impl Workspace {
                     outside(v0, v1, &wide)
                 };
                 let mut room = clear(0.);
-                if !room.iter().any(|(a, c)| c - a >= NAME_LEAST) {
-                    room = clear(10.);
+                if !room.iter().any(|(a, c)| c - a >= NAME_LEAST * u) {
+                    room = clear(10. * u);
                 }
                 // The words: in the first clear part that holds the whole
                 // name, else the widest. Where no name fits, the result icon
@@ -2432,17 +2436,17 @@ impl Workspace {
                     .iter()
                     .map(|w| {
                         let width = if w.kind == 'c' {
-                            text_w(window, &w.text, 13., FontWeight::NORMAL, true).ceil() + 1.
+                            text_w(window, &w.text, 13. * u, FontWeight::NORMAL, true).ceil() + 1.
                         } else {
                             ui_w(&w.text)
                         };
                         (w.tier, width)
                     })
                     .collect();
-                let icon = if m.result { ICON } else { 0. };
+                let icon = if m.result { ICON * u } else { 0. };
                 // In a high block the icon stands in the second line, after the times.
-                let beside = if icon > 0. && !tall { icon + GAP } else { 0. };
-                let need = widths[0].1 + beside + 2. * PAD;
+                let beside = if icon > 0. && !tall { icon + GAP * u } else { 0. };
+                let need = widths[0].1 + beside + 2. * PAD * u;
                 let at = room.iter().copied().find(|(a, c)| c - a >= need).or_else(|| {
                     room.iter().copied().fold(None, |best: Option<(f32, f32)>, c| match best {
                         Some(b) if c.1 - c.0 <= b.1 - b.0 => Some(b),
@@ -2457,14 +2461,14 @@ impl Workspace {
                             .focusable(false)
                             .accessibility_label(i18n::tr("ledger.openResult"))
                             .cursor_pointer()
-                            .size(px(ICON))
+                            .size(px(ICON * u))
                             .flex_none()
                             .opacity(0.75)
                             .hover(|s| s.opacity(1.))
                             .child(
                                 svg()
                                     .path(icons::path("documents-file"))
-                                    .size(px(ICON))
+                                    .size(px(ICON * u))
                                     .text_color(rgb(text)),
                             )
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -2482,13 +2486,13 @@ impl Workspace {
                 let mut words: Option<gpui::Div> = None;
                 if let Some((a0, a1)) = at {
                     let span = a1 - a0;
-                    let fit = fit_words(&widths, span - 2. * PAD, GAP, NAME_LEAST, beside);
-                    if fit.is_some() || (icon > 0. && span >= icon + 4.) {
+                    let fit = fit_words(&widths, span - 2. * PAD * u, GAP * u, NAME_LEAST * u, beside);
+                    if fit.is_some() || (icon > 0. && span >= icon + 4. * u) {
                         let alone = fit.is_none();
-                        let pad = if alone { ((span - icon) / 2.).floor() } else { PAD };
+                        let pad = if alone { ((span - icon) / 2.).floor() } else { PAD * u };
                         let (keep, _, icon_fits) = fit.unwrap_or_default();
                         let times = if tall && !alone {
-                            let left = span - 2. * PAD - if icon > 0. { icon + GAP } else { 0. };
+                            let left = span - 2. * PAD * u - if icon > 0. { icon + GAP * u } else { 0. };
                             times_text(m.start, m.stop, now)
                                 .into_iter()
                                 .find(|text| ui_w(text) <= left)
@@ -2505,7 +2509,7 @@ impl Workspace {
                         } else {
                             0
                         };
-                        let mut line = div().flex().items_center().gap(px(GAP)).min_w_0();
+                        let mut line = div().flex().items_center().gap(px(GAP * u)).min_w_0();
                         for &i in &keep {
                             let w = &parts[i];
                             line = line.child(match w.kind {
@@ -2530,20 +2534,20 @@ impl Workspace {
                             .absolute()
                             .left(px(a0 + pad - x0))
                             .top_0()
-                            .bottom(px(2.))
+                            .bottom(px(2. * u))
                             .max_w(px((span - 2. * pad).max(0.)))
                             .flex()
                             .flex_col()
                             .justify_center()
                             .overflow_hidden()
-                            .line_height(px(17.))
+                            .line_height(px(17. * u))
                             .child(line);
                         if times.is_some() || icon_at == 2 {
                             col = col.child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(GAP))
+                                    .gap(px(GAP * u))
                                     .min_w_0()
                                     .font_weight(FontWeight::NORMAL)
                                     .children(times.map(|text| {
@@ -2565,7 +2569,7 @@ impl Workspace {
                     .bg(rgb(bg))
                     .overflow_hidden()
                     .text_color(rgb(text))
-                    .text_size(px(13.))
+                    .text_size(px(13. * u))
                     .font_weight(FontWeight::MEDIUM)
                     .whitespace_nowrap()
                     .when(!selected, |d| {
@@ -2602,8 +2606,8 @@ impl Workspace {
                         .bg(rgb(wait_ground))
                         .overflow_hidden()
                         .text_color(rgb(t.waiting_text))
-                        .child(div().absolute().left_0().bottom_0().w_full().h(px(3.)).bg(rgb(t.waiting)))
-                        .children(wait_words(sg, c - a, tall, &ui_w));
+                        .child(div().absolute().left_0().bottom_0().w_full().h(px(3. * u)).bg(rgb(t.waiting)))
+                        .children(wait_words(u, sg, c - a, tall, &ui_w));
                     block = block.child(self.tip(part, sg.wait_title()));
                 }
                 if !foots.is_empty() {
@@ -2676,6 +2680,9 @@ impl Workspace {
 
     /// The Recorder: the axis head, then the name column and the timeline.
     pub(super) fn recorder_view(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let u = self.recorder_scale();
+        let narrow = f32::from(window.viewport_size().width) < 600. * u;
+        let name_w = if narrow { 72. } else { NAME_W } * u;
         // The lines: each Host's head, then its lanes, which that Host draws.
         let blocks = std::mem::take(&mut self.mission.board.blocks);
         let heads = self.mission.rec.heads.clone();
@@ -2684,7 +2691,6 @@ impl Workspace {
             let rec = &self.mission.rec;
             let now = now_ms() as f64;
             let (start, end) = rec.win.range(now);
-            let name_w = if f32::from(window.viewport_size().width) < 600. { 72. } else { NAME_W };
             let width = rec.time.get().size.width;
             let tw = if width > px(0.) { f32::from(width) } else { 800. };
             let nx = ((now - start) * f64::from(tw) / (end - start).max(1.)) as f32;
@@ -2694,11 +2700,11 @@ impl Workspace {
         for (i, b) in blocks.iter().enumerate() {
             let (head, hidden) = heads.get(i).copied().unwrap_or((false, 0));
             if head {
-                lines.push(self.recorder_host_head(b, hidden, now_x));
+                lines.push(self.recorder_host_head(b, hidden, now_x, u));
             }
             if let Some(route) = b.route.filter(|_| b.up) {
                 let shown: &Context<Self> = cx;
-                let lanes = self.with_host(route, |this| this.recorder_lanes(window, shown));
+                let lanes = self.with_host(route, |this| this.recorder_lanes(u, narrow, name_w, window, shown));
                 lines.extend(lanes.unwrap_or_default());
             }
         }
@@ -2708,8 +2714,6 @@ impl Workspace {
         let rec = &self.mission.rec;
         let now = now_ms() as f64;
         let (start, end) = rec.win.range(now);
-        let narrow = f32::from(window.viewport_size().width) < 600.;
-        let name_w = if narrow { 72. } else { NAME_W };
         let b = rec.time.get();
         let tw = if b.size.width > px(0.) {
             f32::from(b.size.width)
@@ -2734,11 +2738,11 @@ impl Workspace {
                     .h_full()
                     .flex()
                     .items_center()
-                    .pl(px(6.))
+                    .pl(px(6. * u))
                     .border_l_1()
                     .border_color(rgb(t.rule))
                     .font_family("JetBrains Mono")
-                    .text_size(px(13.))
+                    .text_size(px(13. * u))
                     .text_color(rgb(t.text_3))
                     .whitespace_nowrap()
                     .child(axis_label(at, step, first)),
@@ -2748,7 +2752,7 @@ impl Workspace {
         }
         let cell = rec.time.clone();
         let head = div()
-            .h(px(HEAD_H))
+            .h(px(HEAD_H * u))
             .flex_none()
             .flex()
             .bg(rgb(t.head))
@@ -2763,8 +2767,8 @@ impl Workspace {
                     .border_color(rgb(t.rule))
                     .flex()
                     .items_center()
-                    .px(px(16.))
-                    .text_size(px(12.))
+                    .px(px(16. * u))
+                    .text_size(px(12. * u))
                     .text_color(rgb(t.text_3))
                     .children(rec.error.clone())
                     .when(rec.error.is_none() && rec.none, |d| {
@@ -2803,7 +2807,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .bg(rgb(t.bg))
-            .text_size(px(14.))
+            .text_size(px(14. * u))
             .child(self.navigator(window, cx))
             .child(
                 div()
@@ -2837,6 +2841,17 @@ impl Workspace {
             )
             .into_any_element()
     }
+}
+
+#[test]
+fn text_size_scales_lanes_and_blocks_before_rounding() {
+    let u = 16. / crate::screen::FONT_SIZE;
+    let workers = lane_height(u, LaneKind::Worker, 2);
+    assert_eq!(workers.round(), 54.);
+    assert_eq!(row_at(u, true, workers, 2, 1), (28., 25.));
+    let project = lane_height(u, LaneKind::Project, 1);
+    assert_eq!(project.round(), 59.);
+    assert_eq!(row_at(u, false, project, 1, 0), (6., 37.));
 }
 
 #[test]

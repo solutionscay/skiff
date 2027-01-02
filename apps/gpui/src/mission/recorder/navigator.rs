@@ -226,14 +226,18 @@ impl Recorder {
         }
         self.set_win(self.strip.keep(self.win, now));
     }
-    fn geometry(&self, now: f64) -> (f32, f32, f64) {
-        let inner = (f32::from(self.bounds.get().size.width) - 2. * ROOM).max(1.);
+    pub(super) fn strip_width(&self, u: f32) -> f32 {
+        (f32::from(self.bounds.get().size.width) - 2. * ROOM * u).max(1.)
+    }
+
+    fn geometry(&self, now: f64, u: f32) -> (f32, f32, f64) {
+        let inner = self.strip_width(u);
         let per = self.strip.width() / f64::from(inner);
         let (a, b) = self.win.range(now);
-        let right = ROOM + ((b - self.strip.s) / per) as f32;
-        (right - (((b - a) / per) as f32).max(12.), right, per)
+        let right = ROOM * u + ((b - self.strip.s) / per) as f32;
+        (right - (((b - a) / per) as f32).max(12. * u), right, per)
     }
-    fn press(&mut self, p: Point<Pixels>, lane: bool) {
+    fn press(&mut self, p: Point<Pixels>, lane: bool, u: f32) {
         self.suppress_click = false;
         let now = now_ms() as f64;
         let (part, per_px, center) = if lane {
@@ -247,17 +251,18 @@ impl Recorder {
                 None,
             )
         } else {
-            let (l, r, per) = self.geometry(now);
+            let (l, r, per) = self.geometry(now, u);
             let x = f32::from(p.x - self.bounds.get().origin.x);
-            let part = if (l - 12. ..=l + 2.).contains(&x) {
+            let outside = ROOM * u - 2.;
+            let part = if (l - outside ..=l + 2.).contains(&x) {
                 Part::Left
-            } else if (r - 2. ..=r + 12.).contains(&x) {
+            } else if (r - 2. ..=r + outside).contains(&x) {
                 Part::Right
             } else {
                 Part::Box
             };
             let center =
-                (x < l - 12. || x > r + 12.).then_some(self.strip.s + f64::from(x - ROOM) * per);
+                (x < l - outside || x > r + outside).then_some(self.strip.s + f64::from(x - ROOM * u) * per);
             (part, per, center)
         };
         self.drag = Some(Drag {
@@ -354,14 +359,15 @@ impl Workspace {
 
     pub(super) fn lane_press(&mut self, e: &MouseDownEvent) {
         self.input_focus = None;
-        self.mission.rec.press(e.position, true);
+        self.mission.rec.press(e.position, true, self.recorder_scale());
     }
 
     pub(super) fn navigator(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
         let rec = &self.mission.rec;
         let t = self.tokens;
         let now = rec.drag.map_or_else(|| now_ms() as f64, |d| d.now);
-        let width = f32::from(window.viewport_size().width);
+        let u = self.recorder_scale();
+        let width = f32::from(window.viewport_size().width) / u;
         let narrow = width < 600.;
         let (a, _) = rec.win.range(now);
         let stop = if rec.win.follow { now } else { rec.win.at };
@@ -405,7 +411,7 @@ impl Workspace {
                 .line_height(phi())
                 .flex_none()
                 .h_full()
-                .px(px(2.))
+                .px(px(2. * u))
                 .when(enabled, |d| d.cursor_pointer())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.input_focus = None;
@@ -415,12 +421,12 @@ impl Workspace {
                 .child(
                     div()
                         .id("fill")
-                        .rounded(px(6.))
-                        .h(px(28.))
+                        .rounded(px(6. * u))
+                        .h(px(28. * u))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(px(13.))
+                        .text_size(px(13. * u))
                         .text_color(rgb(color))
                         .when(on && enabled, |d| {
                             d.bg(t.btn_fill()).font_weight(FontWeight::SEMIBOLD)
@@ -429,10 +435,10 @@ impl Workspace {
                             d.hover(|s| s.bg(t.btn_fill()).text_color(rgb(t.text)))
                         })
                         .when(arrow, |d| {
-                            d.w(px(28.)).child(
+                            d.w(px(28. * u)).child(
                                 svg()
                                     .path(icons::path("chevron"))
-                                    .size(px(14.))
+                                    .size(px(14. * u))
                                     .text_color(rgb(color))
                                     .with_transformation(gpui::Transformation::rotate(
                                         gpui::percentage(if matches!(action, Action::Earlier) {
@@ -444,7 +450,7 @@ impl Workspace {
                             )
                         })
                         .when(!arrow, |d| {
-                            d.px(px(if narrow { 4. } else { 10. })).child(name.clone())
+                            d.px(px((if narrow { 4. } else { 10. }) * u)).child(name.clone())
                         }),
                 );
             if arrow {
@@ -461,12 +467,12 @@ impl Workspace {
         let mut bar = div()
             .flex()
             .flex_none()
-            .h(px(40.))
+            .h(px(40. * u))
             .items_center()
             .bg(rgb(t.frame))
             .border_b_1()
             .border_color(rgb(t.rule))
-            .px(px(8.))
+            .px(px(8. * u))
             .child(button(
                 Action::Earlier,
                 i18n::tr("recorder.earlier").into(),
@@ -486,7 +492,7 @@ impl Workspace {
                 i == rec.strip.span,
             ));
         }
-        let (l, r, per) = rec.geometry(now);
+        let (l, r, per) = rec.geometry(now, u);
         let bounds = rec.bounds.clone();
         let view = cx.entity();
         let track = canvas(
@@ -530,7 +536,7 @@ impl Workspace {
             .id("rec-strip")
             .flex_1()
             .min_w_0()
-            .mx(px(8.))
+            .mx(px(8. * u))
             .relative()
             .h_full()
             .overflow_hidden()
@@ -541,18 +547,18 @@ impl Workspace {
             })
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
                     this.input_focus = None;
-                    this.mission.rec.press(e.position, false);
+                    this.mission.rec.press(e.position, false, u);
                     cx.notify();
                 }),
             )
             .child(track)
-            .children(self.activity_columns(per))
+            .children(self.activity_columns(per, u))
             .child(
                 div()
                     .absolute()
-                    .left(px(ROOM + ((now - rec.strip.s) / per) as f32))
+                    .left(px(ROOM * u + ((now - rec.strip.s) / per) as f32))
                     .h_full()
                     .w(px(1.))
                     .bg(rgb(t.text)),
@@ -573,14 +579,14 @@ impl Workspace {
             .children([l, r].into_iter().enumerate().map(|(i, x)| {
                 div()
                     .absolute()
-                    .left(px(x - if i == 0 { 12. } else { 2. }))
+                    .left(px(x - if i == 0 { ROOM * u - 2. } else { 2. }))
                     .h_full()
-                    .w(px(14.))
+                    .w(px(ROOM * u))
                     .cursor(CursorStyle::ResizeLeftRight)
                     .child(
                         div()
                             .absolute()
-                            .left(px(if i == 0 { 12. } else { 0. }))
+                            .left(px(if i == 0 { ROOM * u - 2. } else { 0. }))
                             .h_full()
                             .w(px(2.))
                             .bg(rgb(t.text_3)),
@@ -606,12 +612,12 @@ impl Workspace {
                         372.
                     } else {
                         254.
-                    }))
+                    } * u))
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .px(px(if narrow { 4. } else { 14. }))
+                    .px(px((if narrow { 4. } else { 14. }) * u))
                     .font_family("JetBrains Mono")
-                    .text_size(px(13.))
+                    .text_size(px(13. * u))
                     .text_color(rgb(t.text_2))
                     .child(text),
                 if rec.win.follow {
@@ -630,7 +636,7 @@ impl Workspace {
         .into_any_element()
     }
 
-    fn activity_columns(&self, per: f64) -> Vec<gpui::Div> {
+    fn activity_columns(&self, per: f64, u: f32) -> Vec<gpui::Div> {
         let t = self.tokens;
         let rec = &self.mission.rec;
         let mut out = vec![];
@@ -642,7 +648,7 @@ impl Workspace {
             .max()
             .unwrap_or(1)
             .max(4) as f32;
-        let x = |at: f64| ROOM + ((at - rec.strip.s) / per) as f32;
+        let x = |at: f64| ROOM * u + ((at - rec.strip.s) / per) as f32;
         let mut day =
             ((rec.strip.s + local(rec.strip.s).0) / DAY).ceil() * DAY - local(rec.strip.s).0;
         while rec.strip.width() > DAY && day < rec.strip.e {
@@ -658,13 +664,13 @@ impl Workspace {
         }
         for (at, values) in &rec.board_columns {
             let mut y = 0.;
-            let left = x(*at).max(ROOM);
+            let left = x(*at).max(ROOM * u);
             let right = x(*at + rec.slice).min(x(rec.strip.e));
             for (i, &n) in values.iter().enumerate() {
                 if n == 0 || right <= left {
                     continue;
                 }
-                let h = (34. * n as f32 / max).max(1.);
+                let h = (34. * u * n as f32 / max).max(1.);
                 out.push(
                     div()
                         .absolute()

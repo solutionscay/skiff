@@ -1195,11 +1195,10 @@ impl Workspace {
 
     /// The project color, readable on the surfaces.
     pub fn project_color(&self, p: Option<&Project>) -> u32 {
-        let c = p
-            .and_then(|p| p.color.as_deref())
-            .and_then(theme::hex)
-            .unwrap_or(self.tokens.project_default);
-        self.tokens.ink(c)
+        let color = p.map_or(self.tokens.project_default, |p| {
+            theme::project_color(&p.name, p.color.as_deref())
+        });
+        self.tokens.ink(color)
     }
 
     pub fn term_colors(&self, s: &SessionInfo) -> &TermColors {

@@ -188,6 +188,20 @@ impl Tokens {
     }
 }
 
+/// Keep the same default when projects move in the tree or another Host opens.
+pub fn project_color(name: &str, configured: Option<&str>) -> u32 {
+    const COLORS: [u32; 8] = [
+        0xf28fd0, 0x7ee0cb, 0xeba7cc, 0xc3e88d,
+        0xff9e7a, 0x99d8dc, 0xd6c6ff, 0xb69cff,
+    ];
+    configured.and_then(hex).unwrap_or_else(|| {
+        // Use the high bits for the swatch and the low bits for its tint.
+        let hash = crate::face::hash(name);
+        let swatch = COLORS[(hash >> 29) as usize];
+        mix(swatch, 0xffffff, f64::from(hash & 0xff) / 255. * 0.2)
+    })
+}
+
 fn overlay(light: bool, alpha: f32) -> gpui::Hsla {
     let mut c: gpui::Hsla = gpui::rgb(if light { 0 } else { 0xffffff }).into();
     c.a = alpha;
