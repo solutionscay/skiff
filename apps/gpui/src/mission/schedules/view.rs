@@ -709,7 +709,7 @@ impl Workspace {
         for line in &board.lines {
             lines.push(match line {
                 Line::Host(i) => match self.mission.board.blocks.get(*i) {
-                    Some(block) => self.recorder_host_head(block, 0, now_x.map(|x| name_w + x)),
+                    Some(block) => self.recorder_host_head(block, 0, now_x.map(|x| name_w + x), 1.),
                     None => continue,
                 },
                 Line::Fault(message) => div()

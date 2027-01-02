@@ -776,7 +776,7 @@ impl Sum {
 }
 
 impl Recorder {
-    pub(super) fn update_lanes(&mut self, all: Vec<Lane>, now: f64) {
+    pub(super) fn update_lanes(&mut self, all: Vec<Lane>, now: f64, u: f32) {
         let (a, b) = self.win.range(now);
         let full = self.sweep == 0. || now - self.sweep >= 60. * SEC;
         if full {
@@ -805,7 +805,7 @@ impl Recorder {
                 own.entry(key).or_default().push(m);
             }
         }
-        let inner = (f32::from(self.bounds.get().size.width) - 28.).max(1.) as f64;
+        let inner = f64::from(self.strip_width(u) / u);
         let span = self.strip.e - self.strip.s;
         self.slice = [
             1., 2., 5., 10., 15., 20., 30., 60., 120., 180., 240., 360., 720., 1440.,
