@@ -33,7 +33,9 @@ export const zh = {
   "section.missionControl": "任务控制",
 
   "cmd.newSession": "新建会话…",
+  "cmd.newSessionInProject": "在项目中新建会话…",
   "cmd.newWorktree": "新建 worktree…",
+  "cmd.sendTask": "发送任务…",
   "cmd.addProject": "添加项目…",
   "cmd.openClosedProject": "打开已关闭的项目",
   "cmd.projectMenu": "项目菜单…",
@@ -227,7 +229,9 @@ export const zh = {
   "about.unreachable": "无法连接",
 
   "key.new-session": "在高亮的 worktree 中新建会话，与其 + 相同。只有一个 worktree 的项目，其启动选项在 ⋯ 菜单中。在远程 Host 上，于该 Host 的文件夹中",
+  "key.new-session-in-project": "在所选项目和 worktree 中新建某任务类型的会话。任务作为其第一条消息",
   "key.new-worktree": "新建 worktree",
+  "key.send-task": "向会话或 Skipper 发送任务。默认为高亮的会话。会话收到一条 ledger 任务；Skipper 收到一次交接",
   "key.add-project": "添加项目",
   "key.settings": "设置",
   "key.usage": "设置 › 用量：每个代理的套餐限额、已用 % 和重置时间。在该页面再按一次关闭设置",

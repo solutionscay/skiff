@@ -30,7 +30,9 @@ export const es = {
   "section.missionControl": "Control de misión",
 
   "cmd.newSession": "Nueva sesión…",
+  "cmd.newSessionInProject": "Nueva sesión en proyecto…",
   "cmd.newWorktree": "Nuevo worktree…",
+  "cmd.sendTask": "Enviar tarea…",
   "cmd.addProject": "Añadir proyecto…",
   "cmd.openClosedProject": "Abrir proyecto cerrado",
   "cmd.projectMenu": "Menú del proyecto…",
@@ -229,7 +231,9 @@ export const es = {
   "about.unreachable": "sin conexión",
 
   "key.new-session": "Nueva sesión en el worktree resaltado, como hace su +. Un proyecto con un solo worktree tiene sus opciones de inicio en su menú ⋯. En un Host remoto, en una carpeta de ese Host",
+  "key.new-session-in-project": "Nueva sesión de un tipo de tarea en el proyecto y el worktree que elijas. Una tarea entra como su primer mensaje",
   "key.new-worktree": "Nuevo worktree",
+  "key.send-task": "Enviar una tarea a una sesión o a un Skipper. Empieza en la sesión resaltada. Una sesión recibe una tarea del ledger; un Skipper, un traspaso",
   "key.add-project": "Añadir proyecto",
   "key.settings": "Ajustes",
   "key.usage": "Ajustes › Uso: los límites del plan de cada agente, el % usado y las horas de reinicio. Pulsa otra vez en la página para cerrar Ajustes",

@@ -401,6 +401,9 @@ impl Workspace {
 
     /// A pick in a page's picker.
     pub fn settings_pick(&mut self, key: &str, value: &str, cx: &mut Context<Self>) {
+        if crate::task_dialog::owns(key) {
+            return self.task_select(key, value);
+        }
         // The Files dialog has the gallery's picks with Settings closed.
         if self.settings.is_none() && self.images.is_none() {
             if (self.ledger_shown() || self.mission.open) && key.starts_with(schedules::PREFIX) {

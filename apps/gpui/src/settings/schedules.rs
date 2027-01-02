@@ -215,6 +215,11 @@ pub struct State {
 }
 
 impl State {
+    /// The Host's task types, as the last read gave them.
+    pub(crate) fn task_types(&self) -> &Option<Vec<TaskType>> {
+        &self.tasks
+    }
+
     /// Replies from the previous connection cannot complete these jobs.
     /// Keep the cached list and drafts, but never replay a write.
     pub(crate) fn disconnected(&mut self) {
@@ -1397,7 +1402,7 @@ impl Workspace {
     /// `skipperChoices`: the Skiff agent, each fleet's Skipper, then the Skipper
     /// of each project, as (owner key, `--skipper` value, name). A project
     /// whose fleet Skipper runs has no row: its hand-offs go to the fleet.
-    fn sched_skippers(&self) -> Vec<(String, String, String)> {
+    pub(crate) fn sched_skippers(&self) -> Vec<(String, String, String)> {
         let mut fleets: Vec<&str> = Vec::new();
         for p in &self.projects {
             if let Some(f) = p.fleet.as_deref()

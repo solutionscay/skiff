@@ -231,6 +231,7 @@ impl Workspace {
         // DESCRIBE in app/keys.ts, then FIXED_SHORTCUTS in ui/infoDialogs.ts.
         vec![
             (i18n::tr("section.file"), i18n::tr("key.new-session").into(), label_of("new-session")),
+            (i18n::tr("section.file"), i18n::tr("key.new-session-in-project").into(), label_of("new-session-in-project")),
             (i18n::tr("section.file"), i18n::tr("key.new-worktree").into(), label_of("new-worktree")),
             (i18n::tr("section.file"), i18n::tr("key.add-project").into(), label_of("add-project")),
             (i18n::tr("section.file"), i18n::tr("key.images").into(), label_of("images")),
@@ -242,6 +243,7 @@ impl Workspace {
             (i18n::tr("section.edit"), i18n::tr("key.find").into(), label_of("find")),
             (i18n::tr("section.edit"), i18n::tr("key.rename").into(), label_of("rename")),
             (i18n::tr("section.edit"), i18n::tr("key.theme").into(), label_of("theme")),
+            (i18n::tr("section.edit"), i18n::tr("key.send-task").into(), label_of("send-task")),
             (i18n::tr("section.edit"), i18n::tr("key.end-session").into(), label_of("end-session")),
             (i18n::tr("section.project"), i18n::tr("key.project-menu").into(), label_of("project-menu")),
             (i18n::tr("section.project"), i18n::tr("key.project-folder").into(), label_of("project-folder")),

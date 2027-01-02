@@ -10,7 +10,7 @@ use crate::settings::Tab;
 
 /// The actions this client has, each with its default key as `[keys]` spells
 /// it, and its key after Ctrl+Shift as the menus name it.
-const ACTIONS: [(&str, &str, Option<&str>); 54] = [
+const ACTIONS: [(&str, &str, Option<&str>); 56] = [
     ("palette", "ctrl+shift+p", Some("p")),
     ("new-session", "ctrl+shift+t", Some("t")),
     ("new-worktree", "ctrl+shift+n", Some("n")),
@@ -89,6 +89,8 @@ const ACTIONS: [(&str, &str, Option<&str>); 54] = [
     ("mission-control", "ctrl+shift+a", Some("a")),
     ("images", "ctrl+shift+alt+f", None),
     ("images-gallery", "", None),
+    ("send-task", "ctrl+shift+alt+d", None),
+    ("new-session-in-project", "ctrl+shift+alt+t", None),
 ];
 
 /// A key with its modifiers. Ctrl means the platform's primary modifier.

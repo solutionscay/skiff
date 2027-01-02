@@ -82,6 +82,7 @@ impl Workspace {
             || self.color.is_some()
             || self.opacity.is_some()
             || self.editing.is_some()
+            || self.task_dialog.is_some()
             || self.theme_pick.is_some()
             || self.avatar.is_some()
             || self.settings.is_some()

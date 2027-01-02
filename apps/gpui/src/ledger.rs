@@ -383,6 +383,11 @@ pub struct Ledger {
 }
 
 impl Ledger {
+    /// The rows of the last read.
+    pub(crate) fn rows(&self) -> &[Row] {
+        &self.rows
+    }
+
     pub fn new() -> Self {
         Self {
             rows: Vec::new(),

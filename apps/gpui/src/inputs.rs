@@ -178,6 +178,11 @@ impl Workspace {
         key.starts_with("set.schedules.") && self.ledger.editor.making()
     }
 
+    /// The field's list of choices is open.
+    pub(crate) fn choices_open(&self, key: &str) -> bool {
+        self.inputs.get(key).is_some_and(|s| s.choices.is_some())
+    }
+
     pub fn input_focused(&self, key: &str) -> bool {
         self.input_focus.as_deref() == Some(key)
     }
@@ -240,7 +245,7 @@ impl Workspace {
                 let (kit, events) = if slot.multiline {
                     let e = cx.new(|cx| {
                         let mut state = TextareaState::new(window, cx)
-                            .soft_wrap(key == crate::settings::schedules::K_TEXT)
+                            .soft_wrap(key == crate::settings::schedules::K_TEXT || key == crate::task_dialog::K_TEXT)
                             .auto_grow(1, 1000)
                             .context_menu(false);
                         state.set_accessibility(labels::metadata(&key, label, "", true, false));
@@ -396,10 +401,17 @@ impl Workspace {
             || self.color.is_some()
             || self.opacity.is_some()
             || self.editing.is_some()
+            || self.task_dialog.is_some()
             || self.theme_pick.is_some()
             || self.avatar.is_some()
             || self.images.is_some();
         if dialog && !over {
+            // A picker of Send task… closed: its trigger takes the keys back.
+            if let Some(name) = self.task_dialog.as_mut().and_then(|d| d.refocus.take()) {
+                window.focus(&crate::prompt::stop(name, cx), cx);
+                self.input_real = None;
+                return;
+            }
             // A press on the dialog's ground took the keys from its field,
             // and the window's focus is still in it: the field keeps them.
             if let Some(key) = self.input_real.clone() {
@@ -513,6 +525,8 @@ impl Workspace {
             crate::fleet::NAME => self.name_fleet_done(true, !by_key, cx),
             // The find bar stays open without the keys.
             crate::find::FIELD => {}
+            // Send task…: the fields keep their text until the send.
+            k if crate::task_dialog::owns(k) => {}
             // Enter in the theme dialog's search does nothing.
             crate::theme_picker::FIELD => {
                 if by_key {
@@ -537,6 +551,7 @@ impl Workspace {
             crate::workspace::NAME | crate::workspace::SEARCH => self.close_editing(),
             crate::fleet::NAME => self.name_fleet_done(false, false, cx),
             crate::find::FIELD => self.close_find(),
+            k if crate::task_dialog::owns(k) => self.close_task_dialog(),
             crate::theme_picker::FIELD => self.close_theme_pick(window, cx),
             _ => self.settings_cancel(key, cx),
         }
@@ -568,6 +583,7 @@ impl Workspace {
                 }
             }
             _ if combo::filters(key) => self.filter_choices(key),
+            crate::task_dialog::K_TEXT => {}
             crate::find::FIELD => self.find_step(false),
             crate::theme_picker::FIELD => self.theme_pick_typed(),
             _ => self.settings_typed(key, cx),
@@ -739,7 +755,7 @@ impl Workspace {
             .id(SharedString::from(format!("input:{key}")))
             .flex_1()
             .min_w_0()
-            .when(key != crate::settings::schedules::K_TEXT, |d| {
+            .when(key != crate::settings::schedules::K_TEXT && key != crate::task_dialog::K_TEXT, |d| {
                 d.h(px(height))
             })
             .overflow_hidden()

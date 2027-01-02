@@ -35,7 +35,9 @@ export const en = {
 
   // Menu bar and palette.
   "cmd.newSession": "New session…",
+  "cmd.newSessionInProject": "New session in project…",
   "cmd.newWorktree": "New worktree…",
+  "cmd.sendTask": "Send task…",
   "cmd.addProject": "Add project…",
   "cmd.openClosedProject": "Open closed project",
   "cmd.projectMenu": "Project menu…",
@@ -246,7 +248,9 @@ export const en = {
 
   // What each keymap action does, for F1. `{skiff-agent}` is the Skiff agent's name.
   "key.new-session": "New session in the highlighted worktree, as its + does. A project with one worktree has its start choices in its ⋯ menu. On a remote Host, in a folder on that Host",
+  "key.new-session-in-project": "New session of a task type in a project and worktree you pick. A task goes in as its first message",
   "key.new-worktree": "New worktree",
+  "key.send-task": "Send a task to a session or a Skipper. It starts on the highlighted session. A session gets a ledger task; a Skipper gets a hand-off",
   "key.add-project": "Add project",
   "key.settings": "Settings",
   "key.usage": "Settings › Usage: each agent's plan limits, % used and reset times. Press again on the page to close Settings",

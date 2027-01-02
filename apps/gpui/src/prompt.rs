@@ -786,11 +786,14 @@ impl Workspace {
         self.close_color();
         self.opacity = None;
         self.close_editing();
+        self.close_task_dialog();
     }
 
     /// Enter or the action button of the dialog on screen.
     pub(crate) fn dialog_submit(&mut self, cx: &mut Context<Self>) {
-        if self.editing.is_some() {
+        if self.task_dialog.is_some() {
+            self.task_submit(false, cx);
+        } else if self.editing.is_some() {
             self.submit_editing();
         } else if self.opacity.is_some() {
             self.opacity_submit(cx);
@@ -853,6 +856,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.task_dialog.is_some() {
+            return self.task_key(key, m, window, cx);
+        }
         if self.pick_key(key, m, cx) {
             return true;
         }
@@ -1087,6 +1093,7 @@ impl Workspace {
             || self.color.is_some()
             || self.opacity.is_some()
             || self.editing.is_some()
+            || self.task_dialog.is_some()
             || self.theme_pick.is_some()
             || self.avatar.is_some()
             // The F1 sheet, About and the palette keep their stops too.
@@ -1106,8 +1113,8 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> AnyElement {
         Frame {
-            extra: self.pick_new_button(cx),
-            unavailable: self.pick_unavailable(),
+            extra: self.pick_new_button(cx).or_else(|| self.task_extra(cx)),
+            unavailable: self.pick_unavailable() || self.task_unavailable(),
             danger: matches!(
                 self.prompt.as_ref().map(|p| &p.ask),
                 Some(Ask::HostSecret(
@@ -1197,6 +1204,9 @@ impl Workspace {
         }
         if self.editing.is_some() {
             return self.editing_view(window, cx);
+        }
+        if self.task_dialog.is_some() {
+            return self.task_view(window, cx);
         }
         let t = self.tokens;
         let Some(p) = self.prompt.as_ref() else {

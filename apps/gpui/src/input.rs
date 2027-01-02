@@ -253,6 +253,7 @@ impl Workspace {
             || self.color.is_some()
             || self.opacity.is_some()
             || self.editing.is_some()
+            || self.task_dialog.is_some()
         {
             if !self.prompt_key(&key, m, window, cx) {
                 return;
@@ -474,6 +475,9 @@ impl Workspace {
                 (true, "l") => self.app_key("ledger", window, cx),
                 // File › Files…
                 (true, "f") => self.app_key("images", window, cx),
+                // Send task… and New session in project….
+                (true, "d") => self.app_key("send-task", window, cx),
+                (true, "t") => self.app_key("new-session-in-project", window, cx),
                 // The Ledger's Tasks and Schedules views.
                 (true, "g") => self.app_key("ledger-tasks", window, cx),
                 (true, "h") => self.app_key("ledger-schedules", window, cx),
@@ -1003,6 +1007,8 @@ impl Workspace {
             // The Changes and Files views of the panel open and take the keys.
             "g" => self.open_work(crate::ledger::Tab::Changes, cx),
             "h" => self.open_work(crate::ledger::Tab::Files, cx),
+            "send-task" => self.open_send_task(cx),
+            "new-session-in-project" => self.open_new_in_project(cx),
             "ledger-tasks" => self.open_work(crate::ledger::Tab::Tasks, cx),
             "ledger-schedules" => self.open_work(crate::ledger::Tab::Schedules, cx),
             // The highlighted file or folder: its place in the file manager, and its path.

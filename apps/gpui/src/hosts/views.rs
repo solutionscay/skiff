@@ -89,6 +89,9 @@ macro_rules! host_fields {
                 icons: HashMap<String, PathBuf> = Default::default(),
                 /// The requested Skipper by scope and the target fleet for a new project.
                 skipper_wanted: Option<String> = Default::default(),
+                /// Send task… or New session in project…, and the session it started.
+                task_dialog: Option<crate::task_dialog::Dialog> = Default::default(),
+                task_show: Option<String> = Default::default(),
                 add_to_fleet: Option<String> = Default::default(),
                 /// The open workspace and its New or Edit dialog.
                 workspace: Option<workspace::Doc> = Default::default(),
