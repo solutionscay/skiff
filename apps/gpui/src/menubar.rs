@@ -8,6 +8,7 @@
 //! outside close it. The row or the terminal that had the keys has them again.
 use crate::i18n;
 mod cli_install;
+pub(crate) use cli_install::Replacement;
 mod help;
 mod latency;
 pub use latency::Latency;

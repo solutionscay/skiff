@@ -1,4 +1,4 @@
-//! Help shares the command list with the palette. Sparkle owns the macOS update window.
+//! Help shares the command list with the palette.
 #[cfg(target_os = "linux")]
 use super::Info;
 use super::cli_install;
@@ -51,7 +51,10 @@ impl Workspace {
     /// While a requested check runs, the item is off and says so.
     fn check_updates_command(&self, mut command: Cmd) -> Cmd {
         #[cfg(target_os = "linux")]
-        if self.updater.checking() {
+        let checking = self.updater.checking();
+        #[cfg(target_os = "macos")]
+        let checking = crate::macos_update::checking();
+        if checking {
             command.label = tr("update.tagChecking").to_owned();
             command.on = false;
         }
@@ -60,23 +63,40 @@ impl Workspace {
 
     pub fn ask_install_cli(&mut self) {
         if cli_install::source(self.mode).is_some() {
+            let links = cli_install::replacements();
+            let body = if links.is_empty() {
+                tr("installCli.body").into()
+            } else {
+                links
+                    .iter()
+                    .map(|link| {
+                        let key = if link.broken {
+                            "installCli.broken"
+                        } else {
+                            "installCli.classic"
+                        };
+                        fill(tr(key), &[("path", &link.path.to_string_lossy())])
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
             self.confirm = Some(Confirm {
                 title: tr("installCli.title").into(),
-                body: tr("installCli.body").into(),
+                body,
                 action: tr("installCli.action").into(),
-                act: Act::InstallCli,
+                act: Act::InstallCli(links),
             });
         }
     }
 
-    pub fn install_cli(&mut self, cx: &mut Context<Self>) {
+    pub fn install_cli(&mut self, links: Vec<cli_install::Replacement>, cx: &mut Context<Self>) {
         self.cli_notice = None;
         self.error = None;
         let Some(source) = cli_install::source(self.mode) else {
             self.error = Some(tr("gpui.unavailable").into());
             return;
         };
-        let task = cx.background_spawn(async move { cli_install::install(source) });
+        let task = cx.background_spawn(async move { cli_install::install(source, links) });
         Self::window_task(cx, task, |this, result, cx| {
             match result {
                 Ok(path) => {

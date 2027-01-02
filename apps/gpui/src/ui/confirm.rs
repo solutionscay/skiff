@@ -286,6 +286,10 @@ impl Workspace {
             self.host_cancel_run();
             return;
         }
+        #[cfg(target_os = "macos")]
+        if matches!(self.confirm.as_ref().map(|c| &c.act), Some(Act::InstallUpdate)) {
+            crate::macos_update::reply(false);
+        }
         self.confirm = None;
         self.pending_drop = None;
     }
@@ -338,6 +342,9 @@ impl Workspace {
     pub fn confirm_view(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let c = self.confirm.as_ref()?;
         let restart = matches!(c.act, Act::RestartDaemon(_));
+        let go = matches!(c.act, Act::InstallCli(..) | Act::SkipperRun(..) | Act::JoinFleet(..));
+        #[cfg(target_os = "macos")]
+        let go = go || matches!(c.act, Act::InstallUpdate);
         let cancel_first = self.confirm_cancel_first();
         // Fingerprints and session names must stay readable in a short window.
         let host = matches!(&c.act, Act::Pick(k, _) if k.starts_with("set.hosts."));
@@ -370,7 +377,7 @@ impl Workspace {
                 host: self.host_dialog(&c.act),
                 action: c.action.clone(),
                 // A takeover's confirm starts something.
-                go: matches!(c.act, Act::InstallCli | Act::SkipperRun(..) | Act::JoinFleet(..)),
+                go,
                 cancel_first,
                 disabled: matches!(&c.act, Act::Selection(_, batch) if !batch.eligible()),
                 selection: matches!(c.act, Act::Selection(..)),

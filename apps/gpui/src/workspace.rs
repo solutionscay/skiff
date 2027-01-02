@@ -451,7 +451,7 @@ pub(crate) fn watch(cx: &mut Context<Workspace>) {
                     #[cfg(target_os = "macos")]
                     {
                         let available = crate::macos_update::update_available();
-                        if available != reminder {
+                        if view.poll_update() || available != reminder {
                             reminder = available;
                             cx.notify();
                         }
