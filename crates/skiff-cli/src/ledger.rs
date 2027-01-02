@@ -130,7 +130,32 @@ pub(crate) fn say(line: &str) {
 
 /// The exit code: `send`'s for `send` and `add --send`, else 0.
 pub async fn run(socket: &Path, cmd: LedgerCmd, person: bool) -> Result<i32> {
-    run_adding(socket, cmd, person, &mut None).await
+    let json = matches!(cmd, LedgerCmd::Add { json: true, .. } | LedgerCmd::Handoff { json: true, .. });
+    if !json {
+        return run_adding(socket, cmd, person, &mut None).await;
+    }
+    // `--json`: stdout ends with one line for the client, from the row as
+    // it was inserted. Session names and stop results go to stderr.
+    lines_to_stderr();
+    let mut inserted = None;
+    let (code, error) = match run_adding(socket, cmd, person, &mut inserted).await {
+        Ok(code) => (code, None),
+        Err(e) => {
+            eprintln!("skiff: {e:#}");
+            (1, Some(format!("{e:#}")))
+        }
+    };
+    println!("{}", added_doc(inserted.as_ref(), code, error.as_deref()));
+    Ok(code)
+}
+
+/// The `--json` line of `add` and `handoff`.
+fn added_doc(inserted: Option<&Inserted>, code: i32, error: Option<&str>) -> serde_json::Value {
+    let (uid, pane, generation) = match inserted {
+        Some(i) => (Some(i.uid.as_str()), i.pane.as_deref(), i.generation),
+        None => (None, None, None),
+    };
+    serde_json::json!({ "uid": uid, "pane": pane, "generation": generation, "code": code, "error": error })
 }
 
 /// [`run`], and the uid of the row this call added, also when it fails

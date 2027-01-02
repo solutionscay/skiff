@@ -70,6 +70,10 @@ pub fn send_args(to: &To, replace: bool, confirmed: &[String]) -> Vec<String> {
             args.push(format!("--confirmed={}", confirmed.join(",")));
         }
     }
+    if !matches!(to, To::Task { .. }) {
+        // The row's uid, pane and generation come back as one JSON line.
+        args.push("--json".into());
+    }
     args.push("--person".into());
     args
 }
@@ -93,10 +97,12 @@ pub fn send(cli: &Path, socket: &Path, to: &To, task: &str, replace: bool, confi
     }
     match run(cli, socket, &send_args(to, replace, confirmed), task) {
         Ok((code, out, err)) => {
-            let mut r = report(code, &err, uid_of(&out));
-            // The pane and generation the insert wrote, from its own output.
-            r.pane = line_of(&out, "pane ");
-            r.generation = line_of(&out, "generation ").and_then(|g| g.parse().ok());
+            let added = added_of(&out);
+            let mut r = report(code, &err, added.uid);
+            // The pane and generation the insert wrote. No snapshot (an
+            // older CLI): none, and Send again stays off.
+            r.pane = added.pane;
+            r.generation = added.generation;
             if let To::Task { uid, pane, generation } = to {
                 r.task.get_or_insert_with(|| uid.clone());
                 r.pane = Some(pane.clone());
@@ -164,9 +170,22 @@ fn refused(line: &str) -> TaskReport {
     TaskReport { error: Some(line.to_owned()), ..Default::default() }
 }
 
-/// The uid `ledger add` and `handoff` print on their `uid` line.
-fn uid_of(out: &str) -> Option<String> {
-    line_of(out, "uid ")
+/// The row `ledger add --json` or `handoff --json` added: the last
+/// stdout line, one JSON document. Without it, only the `uid` line counts:
+/// no pane and no generation.
+#[derive(Debug, Default, PartialEq)]
+struct Added {
+    uid: Option<String>,
+    pane: Option<String>,
+    generation: Option<i64>,
+}
+
+fn added_of(out: &str) -> Added {
+    let Some(doc) = out.lines().rev().map(str::trim).find(|l| !l.is_empty()).and_then(|l| serde_json::from_str::<serde_json::Value>(l).ok()) else {
+        return Added { uid: line_of(out, "uid "), ..Added::default() };
+    };
+    let text = |k: &str| doc[k].as_str().filter(|v| !v.is_empty()).map(str::to_owned);
+    Added { uid: text("uid"), pane: text("pane"), generation: doc["generation"].as_i64() }
 }
 
 /// The value of the first stdout line that starts with `key`.
@@ -330,7 +349,16 @@ mod tests {
         assert_eq!((r.session.as_deref(), r.task.as_deref(), r.delivery), (Some("s2"), Some("dd000001"), TaskDelivery::Pending));
         // The snapshot the insert wrote, not a later read.
         assert_eq!((r.pane.as_deref(), r.generation), (Some("s2"), Some(7)));
-        let add = "id 4\nuid ee000001\nfolder /f\nresult /f/result.md\npane p9\ngeneration 11\n";
-        assert_eq!((line_of(add, "uid ").as_deref(), line_of(add, "pane ").as_deref(), line_of(add, "generation ").as_deref()), (Some("ee000001"), Some("p9"), Some("11")));
+    }
+
+    /// A stopped session whose name starts with "pane " or "generation "
+    /// leaves the snapshot as the insert wrote it: only the last JSON line
+    /// counts. An older CLI gives the uid and no snapshot.
+    #[test]
+    fn a_session_name_never_becomes_the_snapshot() {
+        let out = "pane x (ab12): the turn stopped (end: closed). The session runs.\ngeneration y (cd34): the session closed.\n{\"uid\":\"ee000001\",\"pane\":\"p9\",\"generation\":11,\"code\":0,\"error\":null}\n";
+        assert_eq!(added_of(out), Added { uid: Some("ee000001".into()), pane: Some("p9".into()), generation: Some(11) });
+        let old = "id 4\nuid ee000001\nfolder /f\nresult /f/result.md\npane p9\ngeneration 11\n";
+        assert_eq!(added_of(old), Added { uid: Some("ee000001".into()), pane: None, generation: None });
     }
 }

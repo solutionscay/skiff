@@ -490,7 +490,7 @@ pub(super) fn replace(db: &mut Connection, held: &[Row], verb: &str) -> Result<(
             params![r.id, INTERRUPTED_OUTCOME],
         )?;
         if n == 1 {
-            println!("{verb} task {}: done, interrupted", r.uid);
+            super::say(&format!("{verb} task {}: done, interrupted", r.uid));
         }
     }
     tx.commit()?;

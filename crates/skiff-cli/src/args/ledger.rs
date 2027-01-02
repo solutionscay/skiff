@@ -202,6 +202,10 @@ pub enum LedgerCmd {
         /// set refuses: nothing stops and nothing is sent.
         #[arg(long, value_name = "UIDS", value_delimiter = ',', requires = "replace")]
         confirmed: Vec<String>,
+        /// Print one JSON line last: uid, pane and generation of the row
+        /// added, exit code and error. Every other line goes to stderr.
+        #[arg(long)]
+        json: bool,
     },
     /// Hand a task to a project's or a fleet's Skipper: add a hand-off row,
     /// start that Skipper if none runs, and send it the task. Exits with
@@ -230,6 +234,10 @@ pub enum LedgerCmd {
         /// Write no brief.md, and name none in the message.
         #[arg(long)]
         no_brief: bool,
+        /// Print one JSON line last: uid, pane and generation of the row
+        /// added, exit code and error. Every other line goes to stderr.
+        #[arg(long)]
+        json: bool,
     },
     /// Send a pending or interrupted task to its pane, then mark it sent.
     /// Exits with `send`'s code.

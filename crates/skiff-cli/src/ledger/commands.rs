@@ -230,7 +230,7 @@ fn task_text(task: String) -> Result<String> {
 /// later error still names it.
 pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool, inserted: &mut Option<Inserted>) -> Result<i32> {
     match cmd {
-        LedgerCmd::Add { pane: p, task, title, plan: is_plan, parent, project, state: st, result, reference, task_type, expect, send, enter, shell, replace, confirmed } => {
+        LedgerCmd::Add { pane: p, task, title, plan: is_plan, parent, project, state: st, result, reference, task_type, expect, send, enter, shell, replace, confirmed, json: _ } => {
             let task_type = task_type.as_deref().map(skiff_core::tasks::check_name).transpose()?.map(str::to_string);
             let expects = expect.as_deref().map(evidence::expects).transpose()?.map(str::to_string);
             let task = task_text(task)?;
@@ -283,7 +283,7 @@ pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool, inserte
                 return replaced(&mut db, &held, code);
             }
         }
-        LedgerCmd::Handoff { project, task, title, parent, expect, no_brief } => {
+        LedgerCmd::Handoff { project, task, title, parent, expect, no_brief, json: _ } => {
             let task = task_text(task)?;
             let expects = expect.as_deref().map(evidence::expects).transpose()?.map(str::to_string);
             let file = path()?;

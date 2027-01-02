@@ -86,12 +86,12 @@ pub async fn stop_turn(c: &Client, s: &SessionInfo) -> Result<i32> {
         tokio::time::sleep(POLL).await;
         let all = c.list_sessions().await?;
         let Some(now) = all.iter().find(|x| x.id == s.id) else {
-            println!("{who}: the session closed.");
+            crate::ledger::say(&format!("{who}: the session closed."));
             return Ok(0);
         };
         if !now.turn.open || now.state == SessionState::Done {
             let end = now.turn.end.as_deref().filter(|_| now.turn.seq > s.turn.seq).unwrap_or("closed");
-            println!("{who}: the turn stopped (end: {end}). The session runs.");
+            crate::ledger::say(&format!("{who}: the turn stopped (end: {end}). The session runs."));
             return Ok(0);
         }
         if tokio::time::Instant::now() >= deadline {
